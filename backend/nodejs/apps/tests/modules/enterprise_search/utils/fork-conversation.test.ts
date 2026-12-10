@@ -335,6 +335,58 @@ describe('copySessionUpToMessage', () => {
     })
   })
 
+  describe('the people a turn was filtered to', () => {
+    afterEach(() => resetVisibility())
+    const PEOPLE = [{ roles: ['author'], ids: ['person-1'], labels: ['Priya Shah'] }]
+    const applied = () => ({ people: PEOPLE, apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }], records: [] })
+
+    const forkOf = async (forker: 'owner' | 'other') => {
+      const store = new InMemoryChatStore()
+      store.install()
+      const orgId = oid()
+      const owner = oid()
+      const other = oid()
+      const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Shared', sessionType: 'chat' })
+      // Sent by the owner (no sender stored), as the owner's first question.
+      configureVisibility({
+        labelRule: async () => true,
+        readable: async (_who, ids) => ({ readable: new Set<string>(), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+      })
+      store.addMessage(source, { messageType: 'user_query', content: 'Q', appliedFilters: applied() } as any)
+      // Answered, with an answer the owner shared: a fork leaves out another person's question that has no answer.
+      const content = 'A'
+      const parts = [{ type: 'text', content }]
+      const ver = String(oid())
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      const last = store.addMessage(source, {
+        messageType: 'bot_response', requestedBy: owner, content, parts, labelVer: ver,
+        provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+        consent: { by: owner, ver, scope: 'everyone' },
+      } as never)
+      const result = await copySessionUpToMessage(
+        source as unknown as ChatSessionDto,
+        String(last._id),
+        String(forker === 'owner' ? owner : other),
+        String(orgId),
+        { sessionType: 'chat' },
+      )
+      return store.messagesOf(result.conversation._id)[0] as any
+    }
+
+    it('the asker forks and keeps their people and place chips', async () => {
+      const copy = await forkOf('owner')
+      expect(copy.appliedFilters.people).to.deep.equal(PEOPLE)
+      expect(copy.appliedFilters.apps).to.deep.equal(applied().apps)
+    })
+
+    it('someone who did not ask forks and gets no people, but keeps the place chips', async () => {
+      const copy = await forkOf('other')
+      expect(copy.appliedFilters).to.not.have.property('people')
+      expect(JSON.stringify(copy)).to.not.contain('Priya Shah')
+      expect(copy.appliedFilters.apps).to.deep.equal(applied().apps)
+    })
+  })
+
   it('rejects a message that does not belong to the source session', async () => {
     const store = new InMemoryChatStore()
     store.install()

@@ -76,6 +76,9 @@ describe('OAuth repositories against a real MongoDB', function () {
       clearOwnerFormat: async (id) => {
         await OAuthApp.collection.updateOne({ _id: oid(id) }, { $unset: { ownerFormat: '' } });
       },
+      setRawKnowledgeLimit: async (id, limit) => {
+        await OAuthApp.collection.updateOne({ _id: oid(id) }, { $set: { knowledgeLimit: limit } });
+      },
     });
   });
 

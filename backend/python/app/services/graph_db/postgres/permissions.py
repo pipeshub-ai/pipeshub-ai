@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, Connectors, RecordTypes
 from app.config.constants.neo4j import parse_node_id
-from app.core.org_context import current_or_system, current_org_id
+from app.core.org_context import OrgMismatch, current_or_system, current_org_id
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import AppUserGroup, User, substitute_user_email
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES, RETIRED_ROLES
@@ -143,6 +143,28 @@ _META_FILTERS = (("departments", "belongsToDepartment", "departments", "departme
                  ("subcategories1", "belongsToCategory", "subcategories1", "name"), ("subcategories2", "belongsToCategory", "subcategories2", "name"),
                  ("subcategories3", "belongsToCategory", "subcategories3", "name"), ("languages", "belongsToLanguage", "languages", "name"),
                  ("topics", "belongsToTopic", "topics", "name"))
+
+
+# The date rule of a search ($5-$8 the four bounds, $9 an upload passes a before-bound, $10 dated only), on record r.
+_DATE_FILTER = """AND ($5::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sourceCreatedAtTimestamp') = 'number' THEN (r.doc->>'sourceCreatedAtTimestamp')::numeric END) >= $5)
+                      AND ($6::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sourceCreatedAtTimestamp') = 'number' THEN (r.doc->>'sourceCreatedAtTimestamp')::numeric END) <= $6
+                           OR ($9 AND coalesce(r.doc->>'sourceTimestampOrigin', '') = 'upload'))
+                      AND ($7::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sourceLastModifiedTimestamp') = 'number' THEN (r.doc->>'sourceLastModifiedTimestamp')::numeric END) >= $7)
+                      AND ($8::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sourceLastModifiedTimestamp') = 'number' THEN (r.doc->>'sourceLastModifiedTimestamp')::numeric END) <= $8
+                           OR ($9 AND coalesce(r.doc->>'sourceTimestampOrigin', '') = 'upload'))
+                      AND (NOT $10 OR coalesce(r.doc->>'sourceTimestampOrigin', '') <> 'upload')"""
+
+# The search reads a record that has an indexed copy and a virtual record id.
+_SEARCHABLE_GATE = "r.doc->>'virtualRecordId' IS NOT NULL AND (r.doc->>'indexingStatus' = 'COMPLETED' OR r.doc->>'hasIndexedCopy' = 'true')"
+
+
+def _date_params(time_range: dict[str, Any] | None) -> tuple[Any, Any, Any, Any, bool, bool]:
+    """The parameters of ``_DATE_FILTER`` ($5-$10) for a search's time range."""
+    tr = time_range or {}
+    dated_only = bool(tr.get(DATED_ONLY_TIME_RANGE_KEY)) and upload_times_undated()
+    undated = upload_times_undated() and not dated_only
+    return (*(tr.get(k) for k in ("source_created_after_ms", "source_created_before_ms", "source_updated_after_ms", "source_updated_before_ms")),
+            undated, dated_only)
 
 
 def _ctx_perms(role: str, *, admin: bool | None = None) -> dict[str, Any]:
@@ -913,108 +935,8 @@ class PermissionsMixin(PgBase):
         record-level connector what a walk down from the app, from the records and groups granted to the user and from the groups that declare a scope
         reaches (``access.reachable_records``). Records the user cannot reach are never read. The grants are read once."""
         try:
-            org = current_org_id()
-            if org_id != org:
-                return {}
-            user = await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error)
-            user_key = (user or {}).get("id") or (user or {}).get("_key")
-            if not user_key:
-                return {}
-            filters = filters or {}
-            scope = requested_scope_ids(filters)
-            if filters.get(STRICT_SCOPE_FILTER_KEY) and scope is None:
-                return {}
-            meta = [(edge, coll, field, filters[k]) for k, edge, coll, field in _META_FILTERS if filters.get(k)]
-            access = await self.get_knowledge_hub_access_v3(user_key, org_id)
-            gated = [a for a in access["gated_app_ids"] if a not in exclude_app_ids]
-            docs = {r["id"]: _doc(r["doc"]) for r in await self._q(lambda tx: tx.fetch(
-                "/* pipeshub:graph.accessible_apps */ SELECT id, doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])", org, gated), None)}
-            chosen = {i: d for i, d in docs.items() if (i in scope if scope is not None else d.get("type") != _KB_TYPE or not d.get("isHidden"))}
-            kbs = [i for i, d in chosen.items() if d.get("type") == _KB_TYPE]
-            wide = [i for i, d in chosen.items() if d.get("type") != _KB_TYPE and d.get("permissionModel") == "APP_LEVEL"]
-            level = {i: d for i, d in chosen.items() if i not in kbs and i not in wide}
-            if not chosen:
-                return {}
-            tr = time_range or {}
-            dated_only = bool(tr.get(DATED_ONLY_TIME_RANGE_KEY)) and upload_times_undated()
-            undated = upload_times_undated() and not dated_only
-            bounds = [tr.get(k) for k in ("source_created_after_ms", "source_created_before_ms", "source_updated_after_ms", "source_updated_before_ms")]
-
-            granted = {g for ids in access["by_connector"].values() for g in ids}
-            scope = (_j([{"edge": e, "coll": c, "field": f, "vals": v} for e, c, f, v in meta]), *bounds, undated, dated_only)
-
-            async def candidates(tx: Tx) -> list[Any]:
-                """The scope filters are applied where the records are read: every record of a collection or app-level connector in one statement, and the
-                records the walk reached, by key, in another."""
-                rows = list(await tx.fetch("""/* pipeshub:graph.accessible_candidates_app_wide */ SELECT r.id, {cols} FROM graph.nodes r
-                    WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $1 AND r.doc->>'virtualRecordId' IS NOT NULL
-                      AND ((r.doc->>'connectorId' = ANY($2::text[])) OR (r.doc->>'connectorId' = ANY($3::text[]) AND r.doc->>'origin' = 'UPLOAD'))
-                      AND (r.doc->>'indexingStatus' = 'COMPLETED' OR r.doc->>'hasIndexedCopy' = 'true') AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
-                      AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) f(edge text, coll text, field text, vals jsonb) WHERE NOT EXISTS (
-                          SELECT 1 FROM graph.edges e JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = f.coll AND m.id = e.to_id
-                          WHERE e.org_id = $1 AND e.coll = f.edge AND e.from_coll = 'records' AND e.from_id = r.id AND m.doc->f.field IN (SELECT jsonb_array_elements(f.vals))))
-                      AND ($5::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sourceCreatedAtTimestamp') = 'number' THEN (r.doc->>'sourceCreatedAtTimestamp')::numeric END) >= $5)
-                      AND ($6::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sourceCreatedAtTimestamp') = 'number' THEN (r.doc->>'sourceCreatedAtTimestamp')::numeric END) <= $6
-                           OR ($9 AND coalesce(r.doc->>'sourceTimestampOrigin', '') = 'upload'))
-                      AND ($7::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sourceLastModifiedTimestamp') = 'number' THEN (r.doc->>'sourceLastModifiedTimestamp')::numeric END) >= $7)
-                      AND ($8::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sourceLastModifiedTimestamp') = 'number' THEN (r.doc->>'sourceLastModifiedTimestamp')::numeric END) <= $8
-                           OR ($9 AND coalesce(r.doc->>'sourceTimestampOrigin', '') = 'upload'))
-                      AND (NOT $10 OR coalesce(r.doc->>'sourceTimestampOrigin', '') <> 'upload')
-                    ORDER BY r.id""".replace("{cols}", _CANDIDATE_COLUMNS), org, wide, kbs, *scope)) if wide or kbs else []
-                have = {r["id"] for r in rows}
-                by_class, walked_apps = await _kg_admitted(tx, org, sorted(level), access)
-                reached, below = await access_sql.reachable_records(tx, org, access, walked_apps) if walked_apps else (set(), {})
-                for a, (sure, undecided) in by_class.items():
-                    below[a] = sure      # admitted by its class in this snapshot: what the access check answers for it
-                    reached |= sure | undecided
-                # shortcut: the set path reads a whole app (every child, every membership), so it runs only for an app that more than a chunk of the
-                # candidates come from and that is at most twice the size of them; a narrow search of a big app keeps the per-record check. Upgrade: a count
-                # per app that does not scan its index.
-                found: dict[str, int] = {}
-                for r in rows:
-                    found[r["app"]] = found.get(r["app"], 0) + 1
-                sizes = {r["app"]: r["n"] for r in await tx.fetch(
-                    "/* pipeshub:graph.accessible_app_sizes */ SELECT doc->>'connectorId' AS app, count(*) AS n FROM graph.nodes WHERE org_id = $1 AND coll = 'records'"
-                    " AND doc->>'connectorId' = ANY($2::text[]) GROUP BY 1", org, [a for a, n in found.items() if n > _CHECK_CHUNK])} if any(n > _CHECK_CHUNK for n in found.values()) else {}
-                whole = [a for a in (*kbs, *wide) if a in sizes and 2 * found[a] >= sizes[a]]
-                for a in whole:
-                    if a in wide:
-                        below[a] = await access_sql.records_below_app(tx, org, a, granted, opens=True)
-                walked = [i for i in sorted(reached) if i not in have]
-                for i in range(0, len(walked), _CHECK_CHUNK * 5):
-                    rows += await tx.fetch("""/* pipeshub:graph.accessible_candidates */ SELECT r.id, {cols} FROM graph.nodes r
-                    WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $1 AND r.doc->>'virtualRecordId' IS NOT NULL
-                      AND r.doc->>'connectorId' = ANY($3::text[])
-                      AND (r.doc->>'indexingStatus' = 'COMPLETED' OR r.doc->>'hasIndexedCopy' = 'true') AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
-                      AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) f(edge text, coll text, field text, vals jsonb) WHERE NOT EXISTS (
-                          SELECT 1 FROM graph.edges e JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = f.coll AND m.id = e.to_id
-                          WHERE e.org_id = $1 AND e.coll = f.edge AND e.from_coll = 'records' AND e.from_id = r.id AND m.doc->f.field IN (SELECT jsonb_array_elements(f.vals))))
-                      AND ($5::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sourceCreatedAtTimestamp') = 'number' THEN (r.doc->>'sourceCreatedAtTimestamp')::numeric END) >= $5)
-                      AND ($6::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sourceCreatedAtTimestamp') = 'number' THEN (r.doc->>'sourceCreatedAtTimestamp')::numeric END) <= $6
-                           OR ($9 AND coalesce(r.doc->>'sourceTimestampOrigin', '') = 'upload'))
-                      AND ($7::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sourceLastModifiedTimestamp') = 'number' THEN (r.doc->>'sourceLastModifiedTimestamp')::numeric END) >= $7)
-                      AND ($8::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sourceLastModifiedTimestamp') = 'number' THEN (r.doc->>'sourceLastModifiedTimestamp')::numeric END) <= $8
-                           OR ($9 AND coalesce(r.doc->>'sourceTimestampOrigin', '') = 'upload'))
-                      AND (NOT $10 OR coalesce(r.doc->>'sourceTimestampOrigin', '') <> 'upload')
-                    ORDER BY r.id""".replace("{cols}", _CANDIDATE_COLUMNS), org, walked[i:i + _CHECK_CHUNK * 5], sorted(level), *scope)
-                members = {(m["from_id"], m["to_id"]) for m in await tx.fetch(      # one scan of the memberships of these apps, not a lookup per record
-                    "/* pipeshub:graph.accessible_members */ SELECT from_id, to_id FROM graph.edges WHERE org_id = $1 AND coll = 'belongsTo' AND from_coll = 'records'"
-                    " AND to_coll = 'apps' AND to_id = ANY($2::text[])", org, whole)} if whole else set()
-                return sorted(rows, key=lambda r: r["id"]), below, members
-            # one snapshot: what kg admits by class is read with the currency check that lets it answer
-            kept, below, members = await self._db.run(candidates, isolation="repeatable_read", custom_plan=True, jobs=current_or_system().kind == "system")
-            # What the arms of the access check admit in a set (a member of a collection or of an app that opens everything; a record the walk down from
-            # its own app takes) is admitted here; the rest, which only a grant, a declared group or a seed can open, is checked one chunk at a time.
-            ok = {c["id"] for c in kept if c["plain"] and ((c["id"], c["app"]) in members or c["id"] in below.get(c["app"], ()))}
-            left = [c for c in kept if c["id"] not in ok]
-            for i in range(0, len(left), _CHECK_CHUNK):
-                rows = await self._kh_v3_accessible_rows(user_key, org_id, [c["id"] for c in left[i:i + _CHECK_CHUNK]], [], access=access, transaction=None)
-                ok |= {r["id"] for r in rows if not r.get("isInternal") and not r.get("isPlaceholder")}
-            out: dict[str, str] = {}
-            for c in kept:
-                if c["id"] in ok:
-                    out.setdefault(c["vrid"], c["id"])
-            return out
+            return await self._accessible_records(user_id, org_id, filters, time_range, raise_on_error=raise_on_error,
+                                                  exclude_app_ids=exclude_app_ids)
         except Exception as e:
             if raise_on_error:
                 raise
@@ -1022,14 +944,136 @@ class PermissionsMixin(PgBase):
                                     op="get_accessible_virtual_record_ids")
             return {}
 
+    async def get_accessible_virtual_record_copies(self, user_id: str, org_id: str, filters: dict[str, list[str]] | None = None,
+                                                   time_range: dict[str, int] | None = None, *, exclude_app_ids: frozenset[str] = frozenset()) -> dict[str, tuple[str, ...]]:
+        """See ``IGraphDBProvider.get_accessible_virtual_record_copies``: the records ``get_accessible_virtual_record_ids`` reads and decides,
+        every one of them kept. Raises on any failure."""
+        return await self._accessible_records(user_id, org_id, filters, time_range, raise_on_error=True, exclude_app_ids=exclude_app_ids,
+                                              copies=True)
+
+    async def _accessible_records(self, user_id: str, org_id: str, filters: dict[str, list[str]] | None, time_range: dict[str, int] | None, *,
+                                  raise_on_error: bool, exclude_app_ids: frozenset[str],
+                                  copies: bool = False, cap: int | None = None, result_cap: int | None = None) -> dict[str, Any]:
+        """``{virtualRecordId: recordId}`` of what the user may open; with ``copies``, ``{virtualRecordId: (recordId, ...)}`` of every such record.
+        With ``cap`` (``record_filter_readable``'s read budget), every read before the access check that could grow past it is cut a row past it
+        and raises ``access.ReachOverflow`` when it reaches that row; a result of more than ``result_cap`` (default ``cap``) virtual record ids
+        raises too. The reads count what the walk reaches (groups, records not indexed, out of the dates or filters, restricted), so the budget is
+        larger than the result cap: a reader whose reach is a little wider than what they may open still gets a complete answer."""
+        org = current_org_id()
+        if org_id != org:
+            if raise_on_error:
+                # A caller that acts on the map must not read another org's binding as "reaches nothing".
+                raise OrgMismatch("the asked org is not the bound org")
+            return {}
+        user = await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error)
+        user_key = (user or {}).get("id") or (user or {}).get("_key")
+        if not user_key:
+            return {}
+        filters = filters or {}
+        scope = requested_scope_ids(filters)
+        if filters.get(STRICT_SCOPE_FILTER_KEY) and scope is None:
+            return {}
+        meta = [(edge, coll, field, filters[k]) for k, edge, coll, field in _META_FILTERS if filters.get(k)]
+        access = await self.get_knowledge_hub_access_v3(user_key, org_id)
+        gated = [a for a in access["gated_app_ids"] if a not in exclude_app_ids]
+        docs = {r["id"]: _doc(r["doc"]) for r in await self._q(lambda tx: tx.fetch(
+            "/* pipeshub:graph.accessible_apps */ SELECT id, doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])", org, gated), None)}
+        chosen = {i: d for i, d in docs.items() if (i in scope if scope is not None else d.get("type") != _KB_TYPE or not d.get("isHidden"))}
+        kbs = [i for i, d in chosen.items() if d.get("type") == _KB_TYPE]
+        wide = [i for i, d in chosen.items() if d.get("type") != _KB_TYPE and d.get("permissionModel") == "APP_LEVEL"]
+        level = {i: d for i, d in chosen.items() if i not in kbs and i not in wide}
+        if not chosen:
+            return {}
+        tr = time_range or {}
+        dated_only = bool(tr.get(DATED_ONLY_TIME_RANGE_KEY)) and upload_times_undated()
+        undated = upload_times_undated() and not dated_only
+        bounds = [tr.get(k) for k in ("source_created_after_ms", "source_created_before_ms", "source_updated_after_ms", "source_updated_before_ms")]
+
+        granted = {g for ids in access["by_connector"].values() for g in ids}
+        scope = (_j([{"edge": e, "coll": c, "field": f, "vals": v} for e, c, f, v in meta]), *bounds, undated, dated_only)
+
+        gate = _SEARCHABLE_GATE
+        async def candidates(tx: Tx) -> list[Any]:
+            """The scope filters are applied where the records are read: every record of a collection or app-level connector in one statement, and the
+            records the walk reached, by key, in another."""
+            rows = list(await tx.fetch("""/* pipeshub:graph.accessible_candidates_app_wide */ SELECT r.id, {cols} FROM graph.nodes r
+                WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $1
+                  AND ((r.doc->>'connectorId' = ANY($2::text[])) OR (r.doc->>'connectorId' = ANY($3::text[]) AND r.doc->>'origin' = 'UPLOAD'))
+                  AND {gate} AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
+                  AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) f(edge text, coll text, field text, vals jsonb) WHERE NOT EXISTS (
+                      SELECT 1 FROM graph.edges e JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = f.coll AND m.id = e.to_id
+                      WHERE e.org_id = $1 AND e.coll = f.edge AND e.from_coll = 'records' AND e.from_id = r.id AND m.doc->f.field IN (SELECT jsonb_array_elements(f.vals))))
+                  {dates}
+                ORDER BY r.id{limit}""".replace("{cols}", _CANDIDATE_COLUMNS).replace("{gate}", gate).replace("{dates}", _DATE_FILTER)
+                .replace("{limit}", "" if cap is None else f" LIMIT {int(cap) + 1}"), org, wide, kbs, *scope)) if wide or kbs else []
+            access_sql.over_cap(cap, len(rows))
+            have = {r["id"] for r in rows}
+            by_class, walked_apps = await _kg_admitted(tx, org, sorted(level), access, cap=cap)
+            reached, below = await access_sql.reachable_records(tx, org, access, walked_apps, cap=cap) if walked_apps else (set(), {})
+            for a, (sure, undecided) in by_class.items():
+                below[a] = sure      # admitted by its class in this snapshot: what the access check answers for it
+                reached |= sure | undecided
+            # shortcut: the set path reads a whole app (every child, every membership), so it runs only for an app that more than a chunk of the
+            # candidates come from and that is at most twice the size of them; a narrow search of a big app keeps the per-record check. Upgrade: a count
+            # per app that does not scan its index.
+            found: dict[str, int] = {}
+            for r in rows:
+                found[r["app"]] = found.get(r["app"], 0) + 1
+            sizes = {r["app"]: r["n"] for r in await tx.fetch(
+                "/* pipeshub:graph.accessible_app_sizes */ SELECT doc->>'connectorId' AS app, count(*) AS n FROM graph.nodes WHERE org_id = $1 AND coll = 'records'"
+                " AND doc->>'connectorId' = ANY($2::text[]) GROUP BY 1", org, [a for a, n in found.items() if n > _CHECK_CHUNK])} if any(n > _CHECK_CHUNK for n in found.values()) else {}
+            whole = [a for a in (*kbs, *wide) if a in sizes and 2 * found[a] >= sizes[a]]
+            for a in whole:
+                if a in wide:
+                    below[a] = await access_sql.records_below_app(tx, org, a, granted, opens=True, cap=None if cap is None else 2 * int(cap) + 2)
+            walked = [i for i in sorted(reached) if i not in have]
+            for i in range(0, len(walked), _CHECK_CHUNK * 5):
+                rows += await tx.fetch("""/* pipeshub:graph.accessible_candidates */ SELECT r.id, {cols} FROM graph.nodes r
+                WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $1
+                  AND r.doc->>'connectorId' = ANY($3::text[])
+                  AND {gate} AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
+                  AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) f(edge text, coll text, field text, vals jsonb) WHERE NOT EXISTS (
+                      SELECT 1 FROM graph.edges e JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = f.coll AND m.id = e.to_id
+                      WHERE e.org_id = $1 AND e.coll = f.edge AND e.from_coll = 'records' AND e.from_id = r.id AND m.doc->f.field IN (SELECT jsonb_array_elements(f.vals))))
+                  {dates}
+                ORDER BY r.id""".replace("{cols}", _CANDIDATE_COLUMNS).replace("{gate}", gate).replace("{dates}", _DATE_FILTER), org, walked[i:i + _CHECK_CHUNK * 5], sorted(level), *scope)
+            members = {(m["from_id"], m["to_id"]) for m in await tx.fetch(      # one scan of the memberships of these apps, not a lookup per record
+                "/* pipeshub:graph.accessible_members */ SELECT from_id, to_id FROM graph.edges WHERE org_id = $1 AND coll = 'belongsTo' AND from_coll = 'records'"
+                " AND to_coll = 'apps' AND to_id = ANY($2::text[])", org, whole)} if whole else set()
+            return sorted(rows, key=lambda r: r["id"]), below, members
+        # one snapshot: what kg admits by class is read with the currency check that lets it answer
+        kept, below, members = await self._db.run(candidates, isolation="repeatable_read", custom_plan=True, jobs=current_or_system().kind == "system")
+        # What the arms of the access check admit in a set (a member of a collection or of an app that opens everything; a record the walk down from
+        # its own app takes) is admitted here; the rest, which only a grant, a declared group or a seed can open, is checked one chunk at a time.
+        ok = {c["id"] for c in kept if c["plain"] and ((c["id"], c["app"]) in members or c["id"] in below.get(c["app"], ()))}
+        left = [c for c in kept if c["id"] not in ok]
+        for i in range(0, len(left), _CHECK_CHUNK):
+            rows = await self._kh_v3_accessible_rows(user_key, org_id, [c["id"] for c in left[i:i + _CHECK_CHUNK]], [], access=access, transaction=None)
+            ok |= {r["id"] for r in rows if not r.get("isInternal") and not r.get("isPlaceholder")}
+        if copies:
+            grouped: dict[str, list[str]] = {}
+            for c in kept:
+                if c["id"] in ok:
+                    grouped.setdefault(c["vrid"], []).append(c["id"])
+            access_sql.over_cap(cap if result_cap is None else result_cap, len(grouped))
+            return {v: tuple(sorted(ids)) for v, ids in grouped.items()}
+        out: dict[str, str] = {}
+        for c in kept:
+            if c["id"] in ok:
+                out.setdefault(c["vrid"], c["id"])
+        return out
+
+
 
 # The records of a connector kg serves that a viewer's classes admit (as kg.listing.count_sql reads them): stamped, not hidden, of no class kg cannot vouch for ($3), and of
 # a class the viewer's grants meet with no grant of the record's own ($4) or one that needs the record's own grant ($5, $6).
 _KG_ADMITTED = f"""/* pipeshub:kg.accessible_records */ SELECT r.id FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.kind = 3 AND {kgl.LIVE} AND {kgl.DECIDED}
-    AND NOT r.class_id = ANY($3::bigint[]) AND (r.class_id = ANY($4::bigint[]) OR (r.class_id = ANY($5::bigint[]) AND r.id = ANY($6::text[])))"""
+    AND NOT r.class_id = ANY($3::bigint[]) AND (r.class_id = ANY($4::bigint[]) OR (r.class_id = ANY($5::bigint[]) AND r.id = ANY($6::text[])))
+    LIMIT $7"""
 
 
-async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any]) -> tuple[dict[str, tuple[set[str], set[str]]], list[str]]:
+async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any], *,
+                       cap: int | None = None) -> tuple[dict[str, tuple[set[str], set[str]]], list[str]]:
     """For each record-level connector kg serves in this snapshot: the records its classes admit, and the few rows no class decides (the access check's). Every other
     connector, and one with more undecided rows or classes than a listing evaluates, is left to the walk (the second value)."""
     if not kg_read.enabled() or current_or_system().kind == "system":
@@ -1047,6 +1091,8 @@ async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any]
             rest.append(a)
             continue
         own = sorted(access["by_connector"].get(a) or [])
-        admitted = await tx.fetch(_KG_ADMITTED, org, sk, unvouched, sorted(sets["plain"]), sorted(sets["own"]), own)
+        admitted = await tx.fetch(_KG_ADMITTED, org, sk, unvouched, sorted(sets["plain"]), sorted(sets["own"]), own,
+                                  None if cap is None else cap + 1)  # LIMIT NULL reads every row
+        access_sql.over_cap(cap, len(admitted))
         out[a] = ({r["id"] for r in admitted}, set(undecided))
     return out, rest

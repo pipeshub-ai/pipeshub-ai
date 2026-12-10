@@ -44,6 +44,14 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         stripsNul: true,
         aclVersions: false,
         newId,
+        storeRawAppliedFilters: (sessionId, appliedFilters) =>
+          stack.admin(async (c) => {
+            const { rowCount } = await c.query(
+              'UPDATE conversation.chat_messages SET applied_filters = $2::jsonb WHERE session_id = $1',
+              [sessionId, JSON.stringify(appliedFilters)],
+            );
+            expect(rowCount).to.be.greaterThan(0);
+          }),
         stampsOf: (ref) =>
           stack.admin(async (c) => {
             const { rows } = await c.query<{ rev: string; change_rev: string; updated_at: Date }>(

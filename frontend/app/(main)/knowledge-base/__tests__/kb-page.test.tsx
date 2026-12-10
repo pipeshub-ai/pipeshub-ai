@@ -2051,6 +2051,17 @@ describe('Knowledge base page — All Records', () => {
     expect(screen.getByText('All records')).toBeTruthy();
   });
 
+  it('F5: a listing refused with 400 (Author filter) shows the normal error state, not the server text', async () => {
+    withCollections();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.hub.getAllRootItems.mockRejectedValue({ type: 'VALIDATION_ERROR', message: 'Invalid author id format', statusCode: 400 });
+    openAt('/knowledge-base?view=all-records&authorIds=u-priya');
+
+    expect(await screen.findByText('Failed to load records')).toBeTruthy();
+    expect(screen.queryByText(/Invalid author id format/)).toBeNull();
+    expect(api.hub.getAllRootItems.mock.calls.at(-1)?.[0]).toMatchObject({ authorIds: 'u-priya' });
+  });
+
   it('loads the next page of all records', async () => {
     withCollections();
     const later = hubNode({ id: 'rec-later', name: 'Later.xlsx', origin: 'CONNECTOR', connector: 'GOOGLE_DRIVE' });

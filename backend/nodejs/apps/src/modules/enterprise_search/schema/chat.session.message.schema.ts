@@ -341,6 +341,18 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
           _id: false,
         },
       ],
+      // No default: a turn that picked no people keeps the stored shape it always had.
+      people: {
+        type: [
+          {
+            roles: [String],
+            ids: [String],
+            labels: [String],
+            _id: false,
+          },
+        ],
+        default: undefined,
+      },
     },
     attachments: [attachmentRefSchema],
     // The /command a user_query was expanded from (SLASH1); `content` holds the expanded text, or only what was typed for `/review` (LC2FIX `storedQuestion`).

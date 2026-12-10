@@ -282,6 +282,9 @@ export const mongoBackend = ({
         _id: ref.replace(/^mongo:/, ''),
       });
     },
+    unrank: async (orgId, runId) => {
+      await AgentRunModel.updateOne({ orgId, runId }, { $unset: { priorityClass: 1, priorityRank: 1 } });
+    },
     admissionStore: new MongoRunAdmissionStore({
       sessions: new HarnessChatSessionRepository(),
       history: new HarnessHistorySource(),
