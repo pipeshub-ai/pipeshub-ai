@@ -100,6 +100,7 @@ import {
   conversationsExistInternal,
   redactRecordsInternal,
   citedRecordsInternal,
+  readRecordsInternal,
   updateAgent,
   agentVersions,
   listAgents,
@@ -148,6 +149,7 @@ import {
   conversationsExistSchema,
   redactRecordsSchema,
   citedRecordsSchema,
+  readRecordsSchema,
   agentChatsSoftDeleteSchema,
   enterpriseSearchCreateSchema,
   slackStreamCreateSchema,
@@ -471,6 +473,14 @@ export function createConversationalRouter(container: Container): Router {
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
     ValidationMiddleware.validate(citedRecordsSchema),
     citedRecordsInternal,
+  );
+
+  // The same sweep's pass over the records answers read without citing them.
+  router.post(
+    '/internal/records/read',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(readRecordsSchema),
+    readRecordsInternal,
   );
 
   router.post(

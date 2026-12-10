@@ -2040,6 +2040,19 @@ export const citedRecordsSchema = z.object({
     .strict(),
 });
 
+/** Rows read in one page of the deleted-record sweep's pass over the answers' `sourcesRead`. */
+export const READ_RECORD_ROWS_MAX = 500;
+
+/** That pass's page: after the row `after` (the org is the token's). */
+export const readRecordsSchema = z.object({
+  body: z
+    .object({
+      after: objectId('message ID').nullable().optional(),
+      limit: z.number().int().min(1).max(READ_RECORD_ROWS_MAX).optional(),
+    })
+    .strict(),
+});
+
 export const compareListParamsSchema = z.object({
   params: z.object(conversationIdParam),
 });

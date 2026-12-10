@@ -93,3 +93,17 @@ export function namesGraphRecord(citationType: unknown, m: unknown): boolean {
   if (m.sourceKind === 'web' || m.sourceKind === 'live') return false;
   return !m.recordId.startsWith('live:');
 }
+
+/** The record ids of rows' `sourcesRead.recordIds`, each once: a live item's temporary id names no record. */
+export const readRecordIds = (lists: readonly unknown[]): string[] => [
+  ...new Set(
+    lists.flatMap((ids) =>
+      Array.isArray(ids)
+        ? ids.filter(
+            (id): id is string =>
+              typeof id === 'string' && id !== '' && !id.startsWith('live:'),
+          )
+        : [],
+    ),
+  ),
+];

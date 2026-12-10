@@ -2295,6 +2295,25 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(read!.metadata).to.include({ recordDeleted: true, recordName: '' });
       });
 
+      it("lists the records the org's answers say they read, by page of rows, leaving out live items", async () => {
+        const org = fx.newId(), user = fx.newId();
+        const s1 = await open(org, user);
+        const read = (ids: string[]) => botMsg('a', { sourcesRead: { recordIds: ids, complete: true } } as Partial<NewMessage>);
+        await repo.appendMessages(s1._id, org, [read(['r2', 'r1']), botMsg('no list'), read(['r1', 'live:drive:9']), read(['r3'])]);
+        const otherOrg = fx.newId();
+        await repo.appendMessages((await open(otherOrg, user))._id, otherOrg, [read(['other-org'])]);
+
+        const all = await repo.listReadRecordIds(org, null, 100);
+        expect(all.next).to.equal(null);
+        expect([...all.recordIds].sort()).to.deep.equal(['r1', 'r2', 'r3']);
+        const first = await repo.listReadRecordIds(org, null, 2);
+        expect([...first.recordIds].sort()).to.deep.equal(['r1', 'r2']);
+        expect(first.next).to.be.a('string');
+        const second = await repo.listReadRecordIds(org, first.next, 2);
+        expect(second).to.deep.equal({ recordIds: ['r3'], next: null });
+        expect(await repo.listReadRecordIds(fx.newId(), null, 100)).to.deep.equal({ recordIds: [], next: null });
+      });
+
       it("lists the records the org's unredacted citations name, in order and by page, leaving out web pages and live items", async () => {
         const org = fx.newId();
         await repo.createCitations([

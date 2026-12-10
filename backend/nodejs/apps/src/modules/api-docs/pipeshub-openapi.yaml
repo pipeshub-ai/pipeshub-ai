@@ -65065,7 +65065,7 @@ paths:
                     maxLength: 128
       responses:
         '200':
-          description: How many citations, messages and saved searches this call changed.
+          description: How many citations, messages and saved searches this call changed (saved searches are cleaned before and after the citations, and both counted).
           content:
             application/json:
               schema:
@@ -65119,6 +65119,58 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 5000
+      responses:
+        '200':
+          description: The page of record ids.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - recordIds
+                  - next
+                properties:
+                  recordIds:
+                    type: array
+                    items:
+                      type: string
+                  next:
+                    type: string
+                    nullable: true
+        '400':
+          description: The body is not valid.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/read:
+    post:
+      tags:
+        - Internal Conversations
+      summary: A page of the records answers read (service-to-service)
+      description: |
+        The record ids that answers in the org named by the scoped token list as read by their tools (`sourcesRead`),
+        live items left out, from at most `limit` answers in id order after the answer `after`. An answer can read a
+        record it never cites. `next` is the answer the following page starts after, null at the end. The connectors
+        service's deleted-record sweep calls it. Not callable with a user's bearer token.
+      operationId: internalReadConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                after:
+                  type: string
+                  nullable: true
+                  pattern: '^[a-fA-F0-9]{24}$'
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 500
       responses:
         '200':
           description: The page of record ids.

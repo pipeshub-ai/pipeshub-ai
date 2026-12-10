@@ -122,6 +122,7 @@ import { unusedCitationIds } from './citations';
 import {
   REDACT_PAGE,
   namesGraphRecord,
+  readRecordIds,
   partsWithoutToolResults,
   redactableRecordIds,
   redactedCitationMetadata,
@@ -3921,6 +3922,29 @@ export class PgConversationRepository
       return {
         recordIds,
         next: rows.length === limit && last !== undefined ? last : null,
+      };
+    });
+  }
+
+  async listReadRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }> {
+    if (!oidOf(orgId) || limit <= 0) return { recordIds: [], next: null };
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ id: string; ids: unknown }>(
+        `/* pipeshub:conversation.read_records */ SELECT m.id, m.harness->'sourcesRead'->'recordIds' AS ids
+          FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.harness ? 'sourcesRead' AND ($2::text IS NULL OR m.id > $2::text)
+          ORDER BY m.id LIMIT $3`,
+        [k.orgId, after, limit],
+      );
+      const last = rows[rows.length - 1];
+      return {
+        recordIds: readRecordIds(rows.map((r) => r.ids)),
+        next: rows.length === limit && last !== undefined ? last.id : null,
       };
     });
   }

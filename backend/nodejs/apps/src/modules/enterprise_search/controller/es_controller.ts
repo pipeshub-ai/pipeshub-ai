@@ -1,6 +1,7 @@
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
 import {
   CITED_RECORDS_MAX,
+  READ_RECORD_ROWS_MAX,
   withServedAssistantMode,
 } from '../validators/es_validators';
 import {
@@ -6566,10 +6567,40 @@ export const redactRecordsInternal = async (
     if (!orgId) throw new BadRequestError('Organization ID is required');
     const { recordIds } = req.body as { recordIds: string[] };
     // Saved searches first: the citations are redacted last, as an unredacted one is how the sweep finds what a
-    // failed call left, saved searches included.
-    const searchesChanged = await searches().dropRecords(orgId, recordIds);
+    // failed call left, saved searches included. And again after: a search saved while this ran may have its hits
+    // among the citations just marked, which the sweep no longer lists.
+    const before = await searches().dropRecords(orgId, recordIds);
     const changed = await convRepo().redactRecordText(orgId, recordIds);
+    const searchesChanged =
+      before + (await searches().dropRecords(orgId, recordIds));
     res.status(HTTP_STATUS.OK).json({ ...changed, searches: searchesChanged });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** The deleted-record sweep: a page of the records the token's org's answers say their tools read. */
+export const readRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { after, limit } = req.body as {
+      after?: string | null;
+      limit?: number;
+    };
+    res
+      .status(HTTP_STATUS.OK)
+      .json(
+        await convRepo().listReadRecordIds(
+          orgId,
+          after ?? null,
+          limit ?? READ_RECORD_ROWS_MAX,
+        ),
+      );
   } catch (error) {
     next(error);
   }

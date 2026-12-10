@@ -1600,6 +1600,16 @@ export interface ConversationRepository {
     after: string | null,
     limit: number,
   ): Promise<{ recordIds: string[]; next: string | null }>;
+  /**
+   * The record ids the org's answers say their tools read (`sourcesRead`, live items left out), from at most `limit`
+   * rows in id order after the row `after`; `next` is the row the following page starts after, null at the end. An
+   * answer can read a record it never cites, so a sweep that only follows citations misses its tool results.
+   */
+  listReadRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }>;
   /** For each record id some message of the org attaches, one session whose message does. */
   findAttachmentCarriers(
     orgId: string,

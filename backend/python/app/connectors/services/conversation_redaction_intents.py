@@ -113,11 +113,13 @@ async def settle_after_delete(
 
 
 async def due_entries(
-    config_service: ConfigurationService, *, now_ms: int, limit: int,
+    config_service: ConfigurationService, *, now_ms: int, limit: int, org_id: str | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Up to ``limit`` entries to settle: armed ones, and unarmed ones a day old. Raises when the store cannot answer."""
+    """Up to ``limit`` entries to settle (one org's only, with ``org_id``): armed ones, and unarmed ones a day old.
+    Raises when the store cannot answer."""
     due: list[tuple[str, dict[str, Any]]] = []
-    for key in sorted(await config_service.list_keys_in_directory(DIRECTORY)):
+    directory = DIRECTORY if org_id is None else f"{DIRECTORY}{org_id}/"
+    for key in sorted(await config_service.list_keys_in_directory(directory)):
         entry = await config_service.get_config(key, use_cache=False, raise_on_error=True)
         if not isinstance(entry, dict):
             continue

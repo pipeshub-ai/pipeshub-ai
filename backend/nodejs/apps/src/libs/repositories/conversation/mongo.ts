@@ -39,6 +39,7 @@ import { unusedCitationIds } from './citations';
 import {
   REDACT_PAGE,
   namesGraphRecord,
+  readRecordIds,
   partsWithoutToolResults,
   redactableRecordIds,
   redactedCitationMetadata,
@@ -3118,6 +3119,38 @@ export class MongoConversationRepository implements ConversationRepository {
     return {
       recordIds,
       next: docs.length === limit && last !== undefined ? last : null,
+    };
+  }
+
+  async listReadRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }> {
+    if (!validIds(orgId) || limit <= 0) return { recordIds: [], next: null };
+    if (after !== null && !mongoose.Types.ObjectId.isValid(after))
+      return { recordIds: [], next: null };
+    const rows = await ChatSessionMessage.find(
+      {
+        orgId: oid(orgId),
+        'sourcesRead.recordIds.0': { $exists: true },
+        ...(after !== null ? { _id: { $gt: oid(after) } } : {}),
+      },
+      { _id: 1, 'sourcesRead.recordIds': 1 },
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          sourcesRead?: { recordIds?: unknown };
+        }>
+      >();
+    const last = rows[rows.length - 1];
+    return {
+      recordIds: readRecordIds(rows.map((r) => r.sourcesRead?.recordIds)),
+      next:
+        rows.length === limit && last !== undefined ? String(last._id) : null,
     };
   }
 
