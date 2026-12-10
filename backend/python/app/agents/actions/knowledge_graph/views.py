@@ -412,6 +412,7 @@ def render_lookup_result_with_ids(
     """
     lines: list[str] = []
     owners: list[tuple[int, str]] = []
+    starts: list[int] = []
 
     if result.matches:
         for m in result.matches:
@@ -420,6 +421,7 @@ def render_lookup_result_with_ids(
             id_line = _name_line(block) if m.context_block else next(
                 i for i, line in enumerate(block) if line.startswith("Record ID: ")
             )
+            starts.append(len(lines))
             owners.append((len(lines) + id_line, m.id))
             lines.extend(block)
             if len(result.matches) > 1:
@@ -443,4 +445,26 @@ def render_lookup_result_with_ids(
             else:
                 lines.append(f"Not found (or no access): {ident}")
 
-    return _cap(lines, owners, strip=True)
+    return _cap_whole_matches(lines, owners, starts)
+
+
+def _cap_whole_matches(
+    lines: list[str], owners: list[tuple[int, str]], starts: list[int],
+) -> tuple[str, list[str]]:
+    """`_cap` for a lookup, which never shows part of a match: a match the cap
+    cuts before its own line (its `Record ID:` and `Name:` lines, or its
+    `Found:` name and `Record ID:` line) is left out whole, with everything
+    after it.
+
+    The ids returned as shown are the ones the answer's label names and the
+    model may fetch, so the text must hold no other match's id or name.
+    """
+    text, emitted = _cap(lines, owners, strip=True)
+    shown = set(emitted)
+    cut = next((i for i, (_, rid) in enumerate(owners) if rid not in shown), None)
+    if cut is None:
+        return text, emitted
+    kept = "\n".join(lines[: starts[cut]]).strip()
+    if not kept:
+        return _TRUNCATION_LINE, []
+    return kept + "\n" + _TRUNCATION_LINE, emitted

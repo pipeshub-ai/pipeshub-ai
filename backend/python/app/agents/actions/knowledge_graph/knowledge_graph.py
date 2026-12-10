@@ -889,9 +889,6 @@ class KnowledgeGraph:
             state, graph_provider, org_id, {m.id: context_facts(m.context_block) for m in result.matches},
         )
         text, emitted = render_lookup_result_with_ids(result, record_id_shortener, cite_refs)
-        # The answer's label names every match, even one whose name line the byte cap cut: its id may still show, and
-        # a label must never be complete without a record the model was shown. Only what it may fetch is cut.
-        note_shown(records=[m.id for m in result.matches])
         remember_record_ids(
             state,
             emitted,
