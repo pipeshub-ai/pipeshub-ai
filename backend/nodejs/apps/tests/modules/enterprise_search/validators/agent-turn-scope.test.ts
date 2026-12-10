@@ -137,3 +137,22 @@ describe('stream turns: a chatMode that is not given takes the default', () => {
     expect(parsed.success).to.equal(false)
   })
 })
+
+describe('a stored scope is accepted back as it was stored', () => {
+  const stored = storedScopeOf({ filters: { kb: [KB_1, KB_2] } })
+
+  for (const route of ROUTES) {
+    it(`${route.name}: takes the id-only scope stored for an API caller as appliedFilters (asking again)`, () => {
+      const body = parsedBody(route, { query: 'q', filters: { kb: [KB_1, KB_2] }, appliedFilters: stored })
+      expect(body.appliedFilters).to.deep.equal({ kb: [{ id: KB_1 }, { id: KB_2 }] })
+    })
+  }
+
+  it('still refuses a node without an id', () => {
+    const parsed = agentStreamCreateSchema.safeParse({
+      params: { agentKey: 'agent-1' },
+      body: { query: 'q', appliedFilters: { kb: [{ name: 'Policies' }] } },
+    })
+    expect(parsed.success).to.equal(false)
+  })
+})

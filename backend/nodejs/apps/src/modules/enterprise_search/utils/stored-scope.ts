@@ -41,10 +41,7 @@ export const storedScopeOf = (body: {
     // Only the id is known here; the UI looks the names up when it shows the selection.
     scope[key] = ids
       .filter((id): id is string => typeof id === 'string' && id !== '')
-      .map((id) => {
-        const node: Pick<IAppliedFilterNode, 'id'> = { id };
-        return node as IAppliedFilterNode;
-      });
+      .map((id): IAppliedFilterNode => ({ id }));
   }
   return narrowed ? scope : undefined;
 };

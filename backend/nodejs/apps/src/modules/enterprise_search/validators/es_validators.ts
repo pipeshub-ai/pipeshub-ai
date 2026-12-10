@@ -103,11 +103,13 @@ const agentListLimitSchema = z.preprocess(
 // ---------------------------------------------------------------------------
 
 /** Rich filter node (appliedFilters) — used for display/persistence only. */
+// The display fields are optional: a scope stored from an API caller's ids holds the id alone
+// (stored-scope.ts), and asking again resends the stored scope as it is.
 const appliedFilterNodeSchema = z.object({
   id: z.string(),
-  name: z.string(),
-  nodeType: z.string(),
-  connector: z.string(),
+  name: z.string().optional(),
+  nodeType: z.string().optional(),
+  connector: z.string().optional(),
   // For the chip's file-type icon.
   extension: z.string().optional(),
   mimeType: z.string().optional(),

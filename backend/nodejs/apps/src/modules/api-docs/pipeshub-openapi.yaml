@@ -13840,12 +13840,11 @@ components:
       additionalProperties: false
       description: |
         A single filter node selected by the user (used for display/persistence of active
-        filters). The gateway refuses a node that lacks any of the four fields.
+        filters). Only `id` is required: a scope stored from a request's `filters` ids holds
+        the id alone, and such a node is accepted back on a later request. The web app sends
+        the display fields too.
       required:
         - id
-        - name
-        - nodeType
-        - connector
       properties:
         id:
           type: string
@@ -13875,9 +13874,11 @@ components:
         Rich filter state selected by the user, used for display and persistence only.
         This mirrors the active selection shown in the UI and is distinct from the
         machine-readable `filters` field used for retrieval scoping.
-        On a saved user message it is absent when the turn was sent without a scope (in an
-        agent chat: the agent's own knowledge). When a request sent `filters` but no
-        `appliedFilters`, it holds the ids the turn was narrowed to, without names.
+        On a saved user message it is what the request sent as `appliedFilters`. When the
+        request sent none, it holds the ids the turn was narrowed to in `filters`, without
+        names, and it is absent when the request sent no `filters` either (in an agent chat:
+        the agent's own knowledge). Its nodes may hold only `id`; such a node is accepted
+        back on a later request.
       properties:
         apps:
           type: array
@@ -14548,9 +14549,9 @@ components:
             be a valid UUID. Omit for agent defaults; send `{ "apps": [], "kb": [] }`
             to force no knowledge sources for this turn.
             Omitted, or `null`, the turn searches the agent's own knowledge and nothing
-            else, and the saved user message carries no `appliedFilters`. A scope sent
-            here can only narrow the agent's knowledge: an id the agent was not given is
-            dropped.
+            else. A scope sent here can only narrow the agent's knowledge: an id the agent
+            was not given is dropped. What the saved user message carries as
+            `appliedFilters` is described there.
         appliedFilters:
           allOf:
             - $ref: '#/components/schemas/AppliedFilters'

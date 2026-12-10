@@ -38,13 +38,6 @@
       "modelInfo": {
         "chatMode": "internal_search"
       },
-      "appliedFilters": {
-        "apps": [],
-        "kb": [],
-        "recordGroups": [],
-        "records": [],
-        "recordsExact": []
-      },
       "sessionId": "oid-3",
       "orgId": "oid-2",
       "seq": 1,
@@ -68,13 +61,6 @@
     {
       "modelInfo": {
         "chatMode": "internal_search"
-      },
-      "appliedFilters": {
-        "apps": [],
-        "kb": [],
-        "recordGroups": [],
-        "records": [],
-        "recordsExact": []
       },
       "sessionId": "oid-3",
       "orgId": "oid-2",
