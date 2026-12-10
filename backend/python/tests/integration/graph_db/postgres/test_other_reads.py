@@ -18,6 +18,7 @@ import pytest
 
 from app.core.org_context import OrgMismatch
 from app.services.graph_db.postgres.kg.model import CODE_EPOCH
+from tests.support.log_capture import assert_event_absent
 
 from .test_access import APP, World, _org, rec
 from .test_access import w as w
@@ -448,6 +449,11 @@ async def foreign_xid(request: pytest.FixtureRequest) -> AsyncIterator[str]:
         await con.close()
 
 
+async def _marked_edges(pg_db, w: World) -> int:
+    return await pg_db.run(lambda tx: tx.fetchval("""SELECT count(*) FROM graph.edges WHERE org_id = $1 AND coll = 'userAppRelation' AND to_coll = 'apps' AND to_id = $2
+        AND doc ? 'reapMarkXid'""", w.org, APP))
+
+
 async def marked_long_ago(pg_db, w: World) -> None:
     """The app's flagged edges that the reaper has marked, marked at transaction id 3: every transaction open when they were marked has ended.
 
@@ -487,11 +493,12 @@ async def test_an_external_collaborator_keeps_the_app_only_while_a_grant_holds_i
     assert await p.reap_stale_external_app_relations(APP) == 0                                      # the first pass marks, removes nothing
     if foreign_xid == "another-transaction-open":      # the horizon rule: a mark made while an older transaction is open is not passed, so the next pass removes nothing
         before = {e["from_id"] for e in await p.get_edges_to_node(f"apps/{APP}", "userAppRelation")}
+        assert await _marked_edges(pg_db, w) > 0      # the first pass marked: a pass that failed marks nothing, and the next would be the one that marks
         caplog.set_level(logging.WARNING)
         caplog.clear()
         assert await p.reap_stale_external_app_relations(APP) == 0
         # A pass that failed also answers 0 and leaves the edges (it logs graph.provider.failed): it would pass this case without the horizon deciding.
-        assert not [r for r in caplog.records if r.getMessage() == "graph.provider.failed"]
+        assert_event_absent(caplog.records, "graph.provider.failed")
         assert {e["from_id"] for e in await p.get_edges_to_node(f"apps/{APP}", "userAppRelation")} == before
     await marked_long_ago(pg_db, w)
     assert await p.reap_stale_external_app_relations(APP) == 1                                      # the second: the one person left with nothing

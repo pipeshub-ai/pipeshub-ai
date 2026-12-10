@@ -14,6 +14,7 @@ import pytest
 from app.connectors.core.base.data_store.graph_data_store import GraphTransactionStore
 from app.core.org_context import current_org_id
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
+from tests.support.log_capture import assert_event_absent
 
 from .pg_support import new_org
 from .test_kg_derivation import ctx, edge
@@ -301,18 +302,28 @@ async def _x2_flagged(p, org: str) -> None:
     await p.reap_stale_external_app_relations("app1")      # the reaper's first pass marks x2 (no grant yet): the next pass, a test's, sweeps it
 
 
-async def test_a_mark_made_while_another_transaction_is_open_is_not_swept_before_it_ends(pg_db) -> None:
+async def test_a_mark_made_while_another_transaction_is_open_is_not_swept_before_it_ends(pg_db, caplog: pytest.LogCaptureFixture) -> None:
     """The horizon rule, with no aging: a session holds a transaction id from before the mark, so the horizon has not passed the mark and the pass removes nothing."""
     p, org = PostgresGraphProvider(logging.getLogger("live-group"), pg_db), new_org()
+    caplog.set_level(logging.WARNING)
     with ctx(org):
         con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
         try:
             await con.execute("BEGIN")
             await con.fetchval("SELECT pg_current_xact_id()::text")
             await _x2_flagged(p, org)      # the first pass marks x2 while that transaction is open
+
+            async def marks() -> int:
+                return await pg_db.run(lambda tx: tx.fetchval("""SELECT count(*) FROM graph.edges WHERE org_id = $1 AND coll = 'userAppRelation'
+                    AND to_id = 'app1' AND doc ? 'reapMarkXid'""", org))
+
+            assert await marks() == 1      # a pass that failed marks nothing, and would pass the checks below with the horizon deciding nothing
             for _ in range(3):
+                caplog.clear()
                 assert await p.reap_stale_external_app_relations("app1") == 0
+                assert_event_absent(caplog.records, "graph.provider.failed")
                 assert "x2" in await _app_edges(pg_db, org)
+                assert await marks() == 1
         finally:
             await con.execute("ROLLBACK")
             await con.close()
