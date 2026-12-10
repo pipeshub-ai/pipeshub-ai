@@ -260,9 +260,14 @@ async def test_a_summary_point_that_is_not_stored_on_restore_fails_the_delivery_
     io.save_error = IndexingError("Summary point of record r1 was not stored")
     kept = SemanticMetadata(summary="s", categories=["Security"]).model_dump_json()
 
+    stage = ClassifyStage()
     with pytest.raises(IndexingError):
-        await ClassifyStage().restore_output(_job(), io, kept)
+        await stage.restore_output(_job(), io, kept)
     assert io.classified == 0
+
+    io.save_error = None      # the consumer's retry: the same kept output, restored again, still with no model call
+    assert await stage.restore_output(_job(), io, kept)
+    assert io.classified == 0 and [m.categories for m in io.restored] == [["Security"]]
 
 
 @pytest.mark.asyncio
