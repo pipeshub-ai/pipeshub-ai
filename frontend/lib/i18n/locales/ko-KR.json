@@ -10083,6 +10083,7 @@
       "decided": "내가 결정함",
       "answered": "내 답변: {{answer}}",
       "skipped": "건너뜀 (새 메시지를 보냄)",
+      "answeredWithheld": "답변됨",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "내가 거부함, 사유: “{{reason}}”",
       "approvedWithChanges": "변경 사항으로 승인됨"

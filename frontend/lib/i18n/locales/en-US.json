@@ -10206,6 +10206,7 @@
       "decided": "Decided by you",
       "answered": "You answered: {{answer}}",
       "skipped": "Skipped (you sent a new message)",
+      "answeredWithheld": "Answered",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "Denied by you, because “{{reason}}”",
       "approvedWithChanges": "Approved with your changes"

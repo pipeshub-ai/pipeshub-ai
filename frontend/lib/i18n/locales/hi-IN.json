@@ -10142,6 +10142,7 @@
       "decided": "आपने निर्णय लिया",
       "answered": "आपका उत्तर: {{answer}}",
       "skipped": "छोड़ा गया (आपने नया संदेश भेजा)",
+      "answeredWithheld": "उत्तर दिया गया",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "आपने अस्वीकार किया, क्योंकि “{{reason}}”",
       "approvedWithChanges": "आपके बदलावों के साथ स्वीकृत"

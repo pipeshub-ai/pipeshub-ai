@@ -271,6 +271,8 @@ export interface ChatResponseProps {
   /** Persisted ask_user_question payload from a historical tool_call — renders read-only question card */
   persistedAskUserQuestion?: AskUserQuestionPayload;
   persistedAskUserQuestionAnswers?: Record<string, AskUserQuestionAnswer>;
+  /** The card was answered, with none of what was picked readable here: it reads as answered, never as skipped. */
+  persistedAskUserQuestionAnswerWithheld?: boolean;
   /** Persisted feedback value from the backend — initialises the like/dislike button state */
   feedbackInfo?: { value?: 'like' | 'dislike' };
   /** Set when this response was cut short by a user-initiated Stop (see `IMessage.status`, Node). */
@@ -368,6 +370,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   createdAt,
   persistedAskUserQuestion,
   persistedAskUserQuestionAnswers,
+  persistedAskUserQuestionAnswerWithheld,
   feedbackInfo,
   status,
   truncatedBy,
@@ -940,7 +943,9 @@ export const ChatResponse = React.memo(function ChatResponse({
       ? 'pending'
       : Object.keys(questionAnswers).length > 0 && pendingAskUserQuestion?.status !== 'skipped'
         ? 'answered'
-        : 'skipped';
+        : !askQuestionMatchesRow && persistedAskUserQuestionAnswerWithheld
+          ? 'answered'
+          : 'skipped';
   // ANSWER-CONTRACT-FU-5: a question is not an answer. A row whose turn ended on its card (still open, skipped by a
   // new message, or replied to in the chat) shows no confidence; an answered card's row shows its answer's.
   const endedOnQuestion =
@@ -1093,6 +1098,10 @@ export const ChatResponse = React.memo(function ChatResponse({
     }
     if (questionState === 'skipped') {
       return <InteractionReceipt tone="muted" status="skipped" text={t('interaction.receipt.skipped')} />;
+    }
+    if (questionState === 'answered' && !rerunAnswers && persistedAskUserQuestionAnswerWithheld && Object.keys(questionAnswers).length === 0) {
+      // Answered by someone whose picks this reader may not read: who answered, never what.
+      return <InteractionReceipt tone="ok" status="answered" text={ext.answeredByOther ?? t('interaction.receipt.answeredWithheld')} />;
     }
     if (questionState === 'answered') {
       const answer = answerSummary(
