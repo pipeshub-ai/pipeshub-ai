@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis_jsonschema import from_schema
+from jsonschema import Draft202012Validator
 
 from harness_core.contracts import RESERVED_KEY, dump_contract, validate_contract
 from harness_core.contracts.canonical_json import canonical_json
@@ -31,6 +32,13 @@ _OPAQUE_OBJECT = {
     "propertyNames": _NO_RESERVED_KEY,
     "additionalProperties": {"type": ["string", "boolean", "null"]},
 }
+
+
+def _names_free_keys(node: dict[str, Any]) -> bool:
+    """An object node (``type`` "object", or a list holding it) whose keys are not all named in ``properties``."""
+    kind = node.get("type")
+    is_object = kind == "object" or (isinstance(kind, list) and "object" in kind)
+    return is_object and (node.get("additionalProperties") is not False or "patternProperties" in node)
 
 
 def _merge_all_of(node: dict[str, Any]) -> dict[str, Any]:
@@ -58,9 +66,11 @@ def _for_generation(node: object) -> object:
         if node.get("type") == "object" and not {"properties", "patternProperties", "additionalProperties"} & node.keys():
             return {**node, **_OPAQUE_OBJECT}
         out = {k: _for_generation(v) for k, v in node.items()}
-        if out.get("type") == "object" and out.get("additionalProperties") is not False:
-            # The reserved key is rejected outside the schemas (canonical_json, validate_contract).
-            out.setdefault("propertyNames", _NO_RESERVED_KEY)
+        if _names_free_keys(out):
+            # The reserved key is rejected outside the schemas (canonical_json, validate_contract), so it is excluded
+            # on top of any key rule the schema has of its own (mcp[].pins in run-spec names only a length).
+            own = out.get("propertyNames")
+            out["propertyNames"] = _NO_RESERVED_KEY if own is None else {"allOf": [own, _NO_RESERVED_KEY]}
         pattern = out.get("pattern")
         if isinstance(pattern, str) and pattern.endswith("$"):
             out["pattern"] = pattern[:-1] + r"\Z"
@@ -108,6 +118,42 @@ def test_generated_instances_validate_in_pydantic_and_zod(schema: ContractSchema
     rejected = [(b, r["error"]) for b, r in zip(items, results, strict=True) if not r["ok"]]
     assert rejected[:3] == []
     assert [r["canonical"].encode("utf-8") for r in results] == items
+
+
+def _free_key_objects(node: object) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            if _names_free_keys(item):
+                found.append(item)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return found
+
+
+@pytest.mark.parametrize("schema", instance_schemas(), ids=str)
+def test_generation_never_names_a_key_canonical_json_refuses(schema: ContractSchema) -> None:
+    # The generator once kept a schema's own propertyNames (run-spec's mcp[].pins) without the reserved key's exclusion
+    # and, now and then, generated {"__proto__": ...}, which canonical_json refuses.
+    objects = _free_key_objects(_for_generation(bundle(schema)))
+    admitted = [o for o in objects if Draft202012Validator(o["propertyNames"]).is_valid(RESERVED_KEY)]
+    assert admitted == []
+
+
+def test_a_schemas_own_key_rule_keeps_the_reserved_key_out() -> None:
+    node = _for_generation({"type": "object", "propertyNames": {"minLength": 1}, "additionalProperties": {"type": "string"}})
+    assert isinstance(node, dict)
+    names = Draft202012Validator(node["propertyNames"])
+    assert names.is_valid("pin") and not names.is_valid(RESERVED_KEY) and not names.is_valid("")
+    pattern_only = _for_generation({"type": "object", "additionalProperties": False, "patternProperties": {"^_": {}}})
+    assert isinstance(pattern_only, dict)
+    assert not Draft202012Validator(pattern_only["propertyNames"]).is_valid(RESERVED_KEY)
+    object_or_text = _for_generation({"type": ["object", "string"]})  # question.asked's toolData
+    assert isinstance(object_or_text, dict) and object_or_text["type"] == ["object", "string"]
+    assert not Draft202012Validator(object_or_text["propertyNames"]).is_valid(RESERVED_KEY)
 
 
 def _schema(rel: str) -> ContractSchema:
