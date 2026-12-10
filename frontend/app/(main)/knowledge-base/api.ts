@@ -250,7 +250,7 @@ export const KnowledgeHubApi = {
   /**
    * The Author filter's options: people whose name starts with `q` who authored a record the caller can read in
    * `connectorIds` (the open collection or app; every source when omitted). Asked only when the filter is opened or
-   * typed into, never with the listing. An empty `q` returns only the caller.
+   * typed into, never with the listing. An empty `q` returns the caller, then people who wrote the caller's most recent readable records.
    */
   async searchAuthors(
     params: { q: string; connectorIds?: string[] },

@@ -97,7 +97,11 @@ from app.modules.retrieval.people_lookup import (
 from app.modules.retrieval.people_lookup import (
     MIN_QUERY_CHARS as PEOPLE_MIN_QUERY_CHARS,
 )
-from app.modules.retrieval.people_lookup import lookup_readable_people, narrowed
+from app.modules.retrieval.people_lookup import (
+    lookup_readable_people,
+    lookup_recent_people,
+    narrowed,
+)
 from app.modules.retrieval.person_roles import (
     AUTHOR_FACET_ROLES,
     LAST_MODIFIED_FACET_ROLES,
@@ -377,7 +381,9 @@ async def search_people(
     """People to pick in an Author (or, with ``role=editor``, a Last modified by) filter: those whose name starts with
     ``q`` (or whose email is ``q``) and who are linked by that role to a record the caller can read, inside the
     agent's knowledge when ``agentKey`` is given and inside ``connectorIds`` (apps or collections) when given. An empty
-    ``q`` lists only the caller."""
+    ``q`` lists the caller first, then the people linked by that role to the caller's most recent readable records
+    (up to ``RECENT_RECORD_SCAN`` readable ones), newest first: each is a person the same call returns for their exact
+    email."""
     org_id, user_id = _user(request)
     asked = " ".join(q.split())
     if asked and len(asked) < PEOPLE_MIN_QUERY_CHARS:
@@ -398,13 +404,17 @@ async def search_people(
         me_key, mine, me = await _caller_nodes(graph_provider, org_id, user_id)
         # A removed or switched-off account lists no one, even on a session that has not expired yet.
         require_live_person(me)
-        if not asked:
-            name = (me.get("fullName") or "").strip() or (me.get("email") or "").strip()
-            return [PersonOption(id=me_key, name=name, isCurrentUser=True)] if name else []
         try:
             context = narrowed(await load_entity_access_context(state), within)
         except (EntityAccessError, SelectionNotReadyError) as exc:
             raise PermissionVerificationUnavailableError() from exc
+        if not asked:
+            name = (me.get("fullName") or "").strip() or (me.get("email") or "").strip()
+            people = await lookup_recent_people(
+                graph_provider, context, roles=_PEOPLE_ROLES[role], limit=limit, caller_nodes=mine,
+                caller={"id": me_key, "name": name, "isCurrentUser": True} if name else None,
+            )
+            return [PersonOption(**p) for p in people]
         people = await lookup_readable_people(
             graph_provider, context, q=asked, roles=_PEOPLE_ROLES[role], limit=limit, caller_nodes=mine,
         )

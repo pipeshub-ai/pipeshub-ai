@@ -624,7 +624,7 @@ if TYPE_CHECKING:
     from app.modules.retrieval.record_query.pushdown import Pushdown
     from app.services.graph_db.common.full_sync_unlink import FullSyncRemovalPlan
     from app.services.graph_db.common.record_filter_spec import RecordFilterSpec
-    from app.services.graph_db.common.record_query_rows import RecordCandidates
+    from app.services.graph_db.common.record_query_rows import CandidateKey, RecordCandidates
     from app.services.graph_db.common.utils import (
         EntityCandidateRows,
         PermittedEntityRows,
@@ -10683,6 +10683,35 @@ class IGraphDBProvider(ABC):
         Returns:
             ``RecordCandidates(keys, capped, walk, walk_capped)``, ``keys``
             a list of ``CandidateKey(id, sort_ts)``.
+
+        Raises:
+            Exception: on any query failure, including the timeout.
+        """
+        pass
+
+    @abstractmethod
+    async def get_recent_record_keys(
+        self,
+        org_id: str,
+        *,
+        connector_ids: list[str],
+        limit: int,
+        after: tuple[int, str] | None = None,
+        within: list[dict[str, list[str]]] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> "list[CandidateKey]":
+        """One page of the candidate records of ``org_id`` in ``connector_ids`` (the filter of
+        :meth:`get_record_query_candidates`: live, indexed, inside ``within``), newest first. Not an access decision:
+        the caller decides every one with ``check_access``.
+
+        The order is the entity candidate order: ``sourceLastModifiedTimestamp``, else ``updatedAtTimestamp``, else 0
+        (an upload's time counts as 0 where the deployment says so), descending, then record id ascending. The sort
+        runs before the limit, so a page is the next ``limit`` records of the whole set and never a part of a scan cut
+        short. ``after`` is the ``(sort_ts, id)`` of the last record of the page before: the page holds the records
+        that sort after it, so every record lands on exactly one page, undated ones by their fallback time.
+
+        Returns:
+            At most ``limit`` ``CandidateKey(id, sort_ts)``; fewer means no record sorts after the last one.
 
         Raises:
             Exception: on any query failure, including the timeout.

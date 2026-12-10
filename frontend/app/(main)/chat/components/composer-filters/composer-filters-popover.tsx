@@ -15,7 +15,7 @@ import type { PersonOption } from '@/chat/types';
 import { COMPOSER_PANEL_WIDTH } from './constants';
 import { useComposerFilters } from './use-composer-filters';
 
-/** The lookup needs two letters; an empty one returns only the caller. */
+/** The lookup needs two letters; an empty one lists the caller and recent authors. */
 const MIN_QUERY = 2;
 
 /**

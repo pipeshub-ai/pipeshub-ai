@@ -29288,6 +29288,43 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or []]
         return RecordCandidates(keys, capped=len(keys) >= cap, walk=walk, walk_capped=walk_capped)
 
+    async def get_recent_record_keys(
+        self,
+        org_id: str,
+        *,
+        connector_ids: list[str],
+        limit: int,
+        after: tuple[int, str] | None = None,
+        within: list[dict[str, list[str]]] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> list[CandidateKey]:
+        """See :meth:`IGraphDBProvider.get_recent_record_keys`."""
+        if not org_id or not connector_ids:
+            return []
+        if not self.client:
+            raise RuntimeError("Neo4j client is not connected")
+        # The records of the connectors are filtered, then sorted and cut by the keyset in one statement: a Top-N over
+        # the filtered records, so the page is exact however many the connectors hold.
+        rows = await self.client.execute_query(
+            f"""
+            WITH {{id: 'recent', connectorIds: $connector_ids}} AS ref
+            MATCH (rec:Record) WHERE {self._ENTITY_CANDIDATE_RECORD_FILTER}
+                AND {self._ENTITY_WITHIN_FILTER}
+            WITH rec, {self._entity_candidate_newest} AS sort_ts
+            WHERE $after_ts IS NULL OR sort_ts < $after_ts OR (sort_ts = $after_ts AND rec.id > $after_id)
+            RETURN rec.id AS id, sort_ts
+            ORDER BY sort_ts DESC, rec.id ASC
+            LIMIT $limit
+            """,
+            parameters={
+                "org_id": org_id, "connector_ids": list(connector_ids), "within": within_param(within),
+                "completed": ProgressStatus.COMPLETED.value, "record_types": None, "limit": max(1, limit),
+                "after_ts": after[0] if after else None, "after_id": after[1] if after else None,
+            },
+            **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
+        )
+        return [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or [] if r.get("id")]
+
     # One level of a walk: the children of the frontier it may enter, and on
     # the first level the records a root links to as their member. Only the
     # frontier is expanded, so a diamond or a cycle costs one read per level,

@@ -13,6 +13,21 @@ listed ahead of every person not yet probed (``_Walk``). So who is listed, and i
 same world with every record the caller cannot read deleted, and the cost follows the people listed, not the people
 the name matches. No count of anything the caller cannot read is taken: only the deadline (``DEADLINE_SECONDS``, one
 for the whole lookup) stops it, and then the lookup fails with the generic "try again" error, never a part of the list.
+
+With no name asked, ``lookup_recent_people`` lists the people who wrote the caller's most recent readable records:
+the candidate records of the caller's apps, paged newest first by a keyset on (sort time, id)
+(``get_recent_record_keys``: sorted in the store before the page limit, each record on exactly one page), each kept
+only when the same access check admits it (``admitted_node_ids``), until ``RECENT_RECORD_SCAN`` readable records are
+held or the records end (a record the caller cannot read never takes a place, so it can neither add nor remove a
+person). Their author or last editor is read for the admitted records only (``get_records_people_summary``), grouped
+as ``_people`` groups them, and each group kept only through the nodes ``_readable`` decides. So every person listed is
+one the caller would get by typing their exact email, and the order (a person's newest admitted record, then the listed
+name and id) depends on records and nodes the caller can read alone. A store that does not serve the scan lists no one
+but the caller. No count of anything the caller cannot read is taken: only the deadline stops it, as undecided.
+
+
+Shortcut: each page is an unindexed Top-N over the caller's candidate records; past ~30k newer records the deadline
+answers 503; upgrade with an indexed stored sort time.
 """
 from __future__ import annotations
 
@@ -28,6 +43,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     EntityAccessError,
     _person_ref,
+    admitted_node_ids,
     probe_any_readable,
 )
 from app.modules.retrieval.people_filter import (
@@ -35,6 +51,7 @@ from app.modules.retrieval.people_filter import (
     _words,
 )
 from app.modules.retrieval.person_roles import edge_types_for
+from app.modules.retrieval.selection_scope import candidate_filters
 from app.services.graph_db.common.utils import is_full_address
 
 if TYPE_CHECKING:
@@ -51,6 +68,14 @@ DIRECTORY_PAGE = 1000
 # read per page of that read.
 EMAILS_PER_READ = 200
 EMAIL_PAGE = 1000
+# The readable records an empty name reads, newest first: the list is the authors of these, so a stop at this bound is
+# the whole answer, never a part of a larger one. Only records the access check admits count towards it.
+RECENT_RECORD_SCAN = 500
+# Candidate records read per page (doubling up to the maximum) before the access check decides them.
+RECENT_PAGE = RECENT_RECORD_SCAN
+RECENT_PAGE_MAX = 4000
+# Nodes read for the authors of those records (their email mates included); past it the lookup is undecided.
+RECENT_NODE_READ = 2000
 
 _USERS = CollectionNames.USERS.value
 _PEOPLE = CollectionNames.PEOPLE.value
@@ -106,6 +131,117 @@ async def lookup_readable_people(
     wanted = asked.lower()
     walk = _Walk(graph_provider, context, wanted, edge_types_for(roles), set(caller_nodes), deadline)
     return await walk.first(max(1, min(limit, MAX_LIMIT)))
+
+
+async def lookup_recent_people(
+    graph_provider: IGraphDBProvider,
+    context: EntityAccessContext,
+    *,
+    roles: tuple[str, ...],
+    limit: int,
+    caller_nodes: list[tuple[str, str]],
+    caller: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """``caller`` (``{id, name, isCurrentUser}``, when they have a name) first, then the people linked by one of
+    ``roles`` to the caller's most recent readable records, newest first (see the module docstring); at most ``limit``
+    in all. Each is a person ``lookup_readable_people`` lists for their exact email in the same ``context``.
+
+    Raises:
+        ValueError: the context has no org (before any read).
+        PermissionVerificationUnavailableError: a graph read or the access check failed. Never read as "no one".
+        PeopleLookupUndecided: the deadline left the answer undecided.
+    """
+    if not context.org_id:
+        raise ValueError("A people lookup needs an org")
+    head = [caller] if caller else []
+    need = max(1, min(limit, MAX_LIMIT)) - len(head)
+    if need <= 0 or not context.app_ids:
+        return head[:max(1, min(limit, MAX_LIMIT))]
+    if not graph_provider.serves("get_recent_record_keys"):
+        # A store that cannot scan the caller's records lists the caller alone, as an empty name always did.
+        return head
+    deadline = time.monotonic() + DEADLINE_SECONDS
+    mine, edge_types = set(caller_nodes), edge_types_for(roles)
+    org = context.org_id
+    stamp = await _recent_readable_records(graph_provider, context, deadline)
+    if not stamp:
+        return head
+    summary = await _within_deadline(graph_provider.get_records_people_summary(
+        list(stamp), org, author_edges=edge_types, modifier_edges=[]), deadline)
+    newest: dict[tuple[str, str], int] = {}
+    for record_id, roles_of in summary.items():
+        person = (roles_of or {}).get("author")
+        if person and record_id in stamp and person.get("id") and person.get("collection") in (_USERS, _PEOPLE):
+            node_key = (person["collection"], str(person["id"]))
+            newest[node_key] = max(newest.get(node_key, stamp[record_id]), stamp[record_id])
+    if not newest:
+        return head
+    wanted = sorted({i for _, i in newest})
+    nodes = await _within_deadline(graph_provider.get_person_nodes(org, wanted, limit=RECENT_NODE_READ), deadline)
+    if len(nodes) >= RECENT_NODE_READ:
+        raise PeopleLookupUndecided()
+    rows = [{"id": str(n["id"]), "collection": n["collection"], "fullName": n.get("name"), "email": n.get("email")}
+            for n in nodes if n.get("id") and n.get("collection") in (_USERS, _PEOPLE)]
+    # The asked nodes (an id may exist in both collections) and the nodes that share an email with one of them.
+    asked = {(c, i) for c, i in newest}
+    emails = {_people_key(r) for r in rows if (r["collection"], r["id"]) in asked and (r.get("email") or "").strip()}
+    rows = [r for r in rows if (r["collection"], r["id"]) in asked or _people_key(r) in emails]
+    # Groups come in order of their newest admitted record only: no name, and no node the caller cannot see through a
+    # readable record, takes part in who is read next.
+    groups = []
+    for people in _people(rows):
+        if any((r["collection"], r["id"]) in mine for r in people):
+            continue
+        at = max((newest.get((r["collection"], r["id"]), 0) for r in people), default=0)
+        groups.append((-at, min(r["id"] for r in people), people))
+    groups.sort(key=lambda g: g[:2])
+    listed: list[tuple[int, dict[str, Any]]] = []
+    at, batch = 0, need
+    while at < len(groups):
+        ranked = sorted(listed, key=lambda t: (t[0], t[1]["name"].casefold(), t[1]["id"]))
+        # Every group that ties with the last person wanted is read too, so the cut is the answer's own.
+        if len(ranked) >= need and groups[at][0] > ranked[need - 1][0]:
+            break
+        take = groups[at:at + batch]
+        at, batch = at + len(take), batch * 2
+        readable = {(r["collection"], r["id"]) for r in await _readable(
+            graph_provider, context, [r for g in take for r in g[2]], edge_types, deadline)}
+        for neg, _id, people in take:
+            seen = [r for r in people if (r["collection"], r["id"]) in readable]
+            entry = _entry(seen, mine) if seen else None
+            if entry is not None:
+                listed.append((neg, entry))
+    listed.sort(key=lambda t: (t[0], t[1]["name"].casefold(), t[1]["id"]))
+    return [*head, *(entry for _, entry in listed[:need])]
+
+
+async def _recent_readable_records(
+    graph: IGraphDBProvider, context: EntityAccessContext, deadline: float,
+) -> dict[str, int]:
+    """``{record id: source time}`` of the caller's newest ``RECENT_RECORD_SCAN`` readable records (fewer when they run
+    out), newest first. The bound counts readable records only: a record the caller cannot read never takes a place.
+
+    The candidates are paged by a keyset on ``(sort time, id)`` (``get_recent_record_keys``): the store sorts before it
+    cuts, every record lands on exactly one page (an undated record by its updated time), and no page can come back
+    capped. Each page is decided by the access check in order; the reads stop at 500 readable records or when no
+    record sorts after the last page. Only the deadline (undecided, as in the typed lookup) stops it otherwise."""
+    stamp: dict[str, int] = {}
+    after: tuple[int, str] | None = None
+    page = RECENT_PAGE
+    while True:
+        keys = await _within_deadline(graph.get_recent_record_keys(
+            context.org_id, connector_ids=sorted(context.app_ids), limit=page, after=after,
+            within=candidate_filters(context.row_scopes), timeout_seconds=max(0.0, deadline - time.monotonic()),
+        ), deadline)
+        if keys:
+            admitted = await _within_deadline(admitted_node_ids(graph, context, (k.id for k in keys)), deadline)
+            for k in keys:
+                if k.id in admitted and len(stamp) < RECENT_RECORD_SCAN:
+                    stamp[k.id] = k.sort_ts
+        if len(stamp) >= RECENT_RECORD_SCAN or len(keys) < page:
+            return stamp
+        after = (keys[-1].sort_ts, keys[-1].id)
+        page = min(page * 2, RECENT_PAGE_MAX)
 
 
 class _Walk:
@@ -386,6 +522,6 @@ def _entry(group: list[dict[str, Any]], mine: set[tuple[str, str]]) -> dict[str,
 
 
 __all__ = [
-    "DEADLINE_SECONDS", "MAX_LIMIT", "MIN_QUERY_CHARS", "PeopleLookupUndecided",
-    "lookup_readable_people", "narrowed",
+    "DEADLINE_SECONDS", "MAX_LIMIT", "MIN_QUERY_CHARS", "PeopleLookupUndecided", "RECENT_RECORD_SCAN",
+    "lookup_readable_people", "lookup_recent_people", "narrowed",
 ]

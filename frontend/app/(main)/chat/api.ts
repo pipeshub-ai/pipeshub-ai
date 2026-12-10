@@ -1383,7 +1383,7 @@ export const ChatApi = {
   /**
    * People the composer's Author picker offers: only authors of records the caller can read (inside
    * the agent's knowledge when `agentKey` is set), never the org directory. An empty `q` returns the
-   * caller only. Errors reach the picker, which says so.
+   * caller, then people who wrote the caller's most recent readable records. Errors reach the picker, which says so.
    */
   async searchPeople(
     params: { q: string; agentKey?: string | null; role?: 'author' | 'editor' },

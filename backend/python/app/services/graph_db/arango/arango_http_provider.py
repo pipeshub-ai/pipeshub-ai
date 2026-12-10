@@ -26517,6 +26517,43 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         return RecordCandidates(keys, capped=bool(found.get("capped")) or len(keys) >= cap, walk=walk,
                                 walk_capped=walk_capped)
 
+    async def get_recent_record_keys(
+        self,
+        org_id: str,
+        *,
+        connector_ids: list[str],
+        limit: int,
+        after: tuple[int, str] | None = None,
+        within: list[dict[str, list[str]]] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> list[CandidateKey]:
+        """See :meth:`IGraphDBProvider.get_recent_record_keys`."""
+        if not org_id or not connector_ids:
+            return []
+        newest = self._entity_candidate_newest("rec")
+        # Filtered, then sorted and cut by the keyset in one statement: the sort runs before the limit.
+        rows = await self.execute_query(
+            f"""
+            FOR rec IN {CollectionNames.RECORDS.value}
+                FILTER rec.orgId == @org_id AND rec.isDeleted != true
+                FILTER {aql_searchable_record("rec", "completed")}
+                FILTER rec.connectorId IN @connector_ids
+                FILTER {self._entity_within_aql("rec")}
+                LET sort_ts = {newest}
+                FILTER @after_ts == null OR sort_ts < @after_ts OR (sort_ts == @after_ts AND rec._key > @after_id)
+                SORT sort_ts DESC, rec._key ASC
+                LIMIT @limit
+                RETURN {{id: rec._key, sort_ts}}
+            """,
+            bind_vars={
+                "org_id": org_id, "connector_ids": list(connector_ids), "within": within_param(within),
+                "completed": ProgressStatus.COMPLETED.value, "limit": max(1, limit),
+                "after_ts": after[0] if after else None, "after_id": after[1] if after else None,
+            },
+            **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
+        )
+        return [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or [] if r]
+
     _WALK_OK = "v.orgId == @org_id AND v.isDeleted != true AND v.recordType IN @record_types"
     # The walk: the records each root links to as members (one hop),
     # then a breadth-first walk down PARENT_CHILD from the roots and those,

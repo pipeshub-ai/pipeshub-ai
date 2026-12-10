@@ -42,6 +42,8 @@ class World:
     readable: set[str] = field(default_factory=set)
     apps: tuple[str, ...] = (APP,)
     record_apps: dict[str, str] = field(default_factory=dict)
+    # A record's source time (``sourceLastModifiedTimestamp``); a record without one is the oldest.
+    record_ts: dict[str, int] = field(default_factory=dict)
 
     def pruned(self) -> World:
         """The same world with every record the reader cannot read deleted, and every non-member left linked to
@@ -55,6 +57,7 @@ class World:
             readable=set(self.readable),
             apps=self.apps,
             record_apps=dict(self.record_apps),
+            record_ts=dict(self.record_ts),
         )
 
 
@@ -137,6 +140,47 @@ def graph_of(world: World, *, fail: str | None = None, me: dict[str, Any] | None
                and (after is None or (coll, n["id"]) > after)]
         return sorted(out, key=lambda r: (r["collection"], r["id"]))[:5_000 if limit is None else limit]
 
+    async def recent_keys(org_id: str, *, connector_ids: list[str], limit: int, after: tuple[int, str] | None = None,
+                          within: Any = None, timeout_seconds: float | None = None) -> list:  # noqa: ANN401
+        # Every record some node links to, in the connectors asked, sorted newest first then id BEFORE the limit
+        # (a record without a time sorts as 0), after the ``(sort_ts, id)`` keyset.
+        if org_id != ORG:
+            return []
+        keys = {k for ls in world.links.values() for k, _ in ls if world.record_apps.get(k, APP) in connector_ids}
+        ordered = sorted(keys, key=lambda k: (-world.record_ts.get(k, 0), k))
+        if after is not None:
+            ordered = [k for k in ordered if (world.record_ts.get(k, 0), k) != after
+                       and ((-world.record_ts.get(k, 0), k) > (-after[0], after[1]))]
+        return [SimpleNamespace(id=k, sort_ts=world.record_ts.get(k, 0)) for k in ordered[:limit]]
+
+    async def people_summary(record_ids: Any, org_id: str, *, author_edges: Any, modifier_edges: Any) -> dict:  # noqa: ANN401
+        # The earliest-listed author node of each asked record, as the stores pick it (by node id here).
+        assert len(set(record_ids)) <= 500
+        out: dict[str, dict] = {}
+        if org_id != ORG:
+            return out
+        for rid in record_ids:
+            hits = sorted((n_id, coll) for coll, n in nodes for n_id in [n["id"]] if (n.get("fullName") or "").strip()
+                          and any(k == rid and e in set(author_edges) for k, e in world.links.get(n_id, ())))
+            if hits:
+                n_id, coll = hits[0]
+                name = next(n for c, n in nodes if c == coll and n["id"] == n_id)["fullName"]
+                out[rid] = {"author": {"id": n_id, "collection": coll, "name": name}, "lastModifiedBy": None}
+        return out
+
+    async def person_nodes(org_id: str, ids: list[str], *, limit: int = 200) -> list[dict]:
+        if org_id != ORG:
+            return []
+        asked = [(c, n) for c, n in nodes if n["id"] in set(ids)]
+        emails = {(n.get("email") or "").lower() for _, n in asked if n.get("email")}
+        rows = [(c, n) for c, n in nodes if (c, n) in asked or (n.get("email") or "").lower() in emails]
+        rows.sort(key=lambda cn: (cn[1]["id"], cn[0]))
+        return [{"id": n["id"], "collection": c, "name": n.get("fullName"), "email": n.get("email")}
+                for c, n in rows][:limit]
+
+    graph.get_recent_record_keys = AsyncMock(side_effect=recent_keys)
+    graph.get_records_people_summary = AsyncMock(side_effect=people_summary)
+    graph.get_person_nodes = AsyncMock(side_effect=person_nodes)
     graph.find_named_nodes = AsyncMock(side_effect=find_named_nodes)
     graph.find_nodes_by_emails = AsyncMock(side_effect=find_nodes_by_emails)
     graph.get_permitted_entity_records = AsyncMock(side_effect=permitted)

@@ -520,6 +520,7 @@ EXERCISED_HERE: dict[str, str] = {
     "record_filter_page": "test_record_filter_page",
     "get_record_query_candidates": "test_record_query_candidates",
     "get_record_query_rows": "test_record_query_rows",
+    "get_recent_record_keys": "test_recent_record_keys",
     "page_record_ids_by_type": "test_record_ids_by_type",
     "get_records_for_named_entities": "test_named_entity_records",
     "get_knowledge_hub_connector_page_v3": "test_knowledge_hub_listing",
@@ -864,6 +865,11 @@ async def test_record_query_candidates(world: _World) -> None:
         world.org_id, connector_ids=[world.connector_id], pushdown={},
     )
     assert {key.id for key in got.keys} & {world.ids["live"], world.ids["trashed"]} == {world.ids["live"]}
+
+
+async def test_recent_record_keys(world: _World) -> None:
+    got = await world.graph.get_recent_record_keys(world.org_id, connector_ids=[world.connector_id], limit=50)
+    assert {key.id for key in got} & {world.ids["live"], world.ids["trashed"]} == {world.ids["live"]}
 
 
 async def test_record_query_rows(world: _World) -> None:
