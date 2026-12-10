@@ -70,6 +70,7 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   permissionSync: null,
   ignored: 0,
   hadDevelopmentKey: false,
+  hadPurchasedKey: false,
   upgradeGrace: null,
   ...over,
 });
@@ -285,30 +286,39 @@ describe('License page: the development key', () => {
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Development key installed' }));
   });
 
-  it('is not offered once a development key was installed here, nor with a purchased key in force', async () => {
-    // In force, ended, or ended behind a later purchase that has lapsed too: billing gives a development key once.
+  it('is not offered once a development key was installed here, nor on an install that has had a bought key', async () => {
+    // A development key is one-time; a paid install is a production install, so none there even once the purchase lapsed.
     for (const current of [
       view({ status: 'active', license: license({ type: 'development' }), hadDevelopmentKey: true }),
       view({ status: 'expired', license: license({ type: 'development' }), hadDevelopmentKey: true }),
-      view({ status: 'expired', license: license({ type: 'pro' }), hadDevelopmentKey: true }),
+      view({ status: 'expired', license: license({ type: 'pro' }), hadPurchasedKey: true }),
+      view({ status: 'active', license: license({ type: 'pro' }), hadPurchasedKey: true }),
     ]) {
       api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
       api.getStatus.mockResolvedValue(current);
       renderPage();
-      await screen.findAllByText('Buy Business');
+      await screen.findAllByText(/^(Subscription|Buy Business)$/);
       expect(screen.queryByRole('button', { name: 'Get a free development key' })).toBeNull();
       cleanup();
     }
-    // A lapsed purchase on an install that never had one still gets the offer.
-    api.getStatus.mockResolvedValue(view({ status: 'expired', license: license({ type: 'pro' }) }));
+    // A trial install that never paid still gets the offer.
+    api.getStatus.mockResolvedValue(view({ status: 'active', license: license() }));
     renderPage();
     expect(await screen.findByRole('button', { name: 'Get a free development key' })).toBeTruthy();
-    cleanup();
-    api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
-    api.getStatus.mockResolvedValue(view({ status: 'active', license: license({ type: 'pro' }) }));
+  });
+
+  it('words the refusal for an install that has paid', async () => {
+    api.startEmailCheck.mockResolvedValue({ requestId: 'req_2', expiresAt: iso(0) });
+    api.verifyEmail.mockResolvedValue(undefined);
+    api.developmentKey.mockRejectedValue(refusal('paid_install'));
     renderPage();
-    await screen.findByText('Subscription');
-    expect(screen.queryByRole('button', { name: 'Get a free development key' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'Get a free development key' }));
+    type('Work email', 'dev@example.com');
+    click('Send code');
+    await screen.findByLabelText('6-digit code');
+    type('6-digit code', '654321');
+    click('Verify and install');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/counts as a production installation/);
   });
 
   it('words a development key held elsewhere plainly', async () => {
