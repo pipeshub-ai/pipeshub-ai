@@ -8657,7 +8657,7 @@
       "finding": "Finding where this repository starts…",
       "noStart": "Nothing in this repository can be opened yet.",
       "optionalSearch": "If you already know a name, you can search for it.",
-      "directions": "Both shows what this uses and what uses it. Used by shows only the code that uses it. Uses shows only the code it uses. Back and forward step through nodes you have already opened."
+      "directions": "Both shows what this uses and what uses it. Used by shows only the code that uses it. Uses shows only the code it uses. The browser's Back and Forward return to nodes you have already centred."
     },
     "path": {
       "start": "Find how it connects",

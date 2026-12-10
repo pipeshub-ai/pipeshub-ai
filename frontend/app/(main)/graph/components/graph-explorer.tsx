@@ -576,7 +576,7 @@ export function GraphExplorer() {
   const edgeCount = Object.keys(model.edges).length;
   const detailsLabel = t(detailsOpen ? 'graph.ui.hideDetails' : 'graph.ui.showDetails', { defaultValue: detailsOpen ? 'Hide details' : 'Show details' });
   const helpLines = [
-    ...(store.graphSource === 'code' ? [t('graph.code.directions', { defaultValue: 'Both shows what this calls and what calls it. Callers shows only the code that uses it. Callees shows only the code it uses. Back and forward step through nodes you have already opened.' })] : []),
+    ...(store.graphSource === 'code' ? [t('graph.code.directions', { defaultValue: 'Both shows what this calls and what calls it. Callers shows only the code that uses it. Callees shows only the code it uses. The browser\'s Back and Forward return to nodes you have already centred.' })] : []),
     t('graph.ui.disclosure'),
   ];
 
@@ -619,16 +619,12 @@ export function GraphExplorer() {
           <Toolbar
             direction={store.direction}
             includeTests={store.includeTests}
-            canBack={store.trailIndex > 0}
-            canForward={store.trailIndex < store.trail.length - 1}
             hasGraph={hasNodes}
             tableView={tableView}
             tableOnly={Boolean(quality?.tableOnly)}
             compact={narrow}
             onDirection={(direction: Direction) => void controller.applyFilters({ direction })}
             onIncludeTests={(includeTests) => void controller.applyFilters({ includeTests })}
-            onBack={() => void controller.go(-1)}
-            onForward={() => void controller.go(1)}
             onFit={() => engine.current?.reveal()}
             onToggleView={() => setTableView((v) => !v)}
             codeControls={store.graphSource === 'code' && hasNodes}

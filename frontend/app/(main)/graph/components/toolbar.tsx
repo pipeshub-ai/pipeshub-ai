@@ -8,8 +8,6 @@ import type { Direction } from '../types';
 export interface ToolbarProps {
   direction: Direction;
   includeTests: boolean;
-  canBack: boolean;
-  canForward: boolean;
   /** Something is drawn: Fit and the view switch have nothing to act on before that. */
   hasGraph: boolean;
   tableView: boolean;
@@ -19,8 +17,6 @@ export interface ToolbarProps {
   compact?: boolean;
   onDirection: (direction: Direction) => void;
   onIncludeTests: (include: boolean) => void;
-  onBack: () => void;
-  onForward: () => void;
   onFit: () => void;
   onToggleView: () => void;
   /** Direction and include-tests belong to the code graph. */
@@ -33,11 +29,17 @@ const icon = (name: string) => (
   </span>
 );
 
-/** The controls of the header, in groups: where you were, how the code reads, and the view. All at one height (Radix size 2). */
+/**
+ * The controls of the header, in groups: how the code reads, and the view. All at one height (Radix size 2). There are no
+ * Back and Forward buttons: each node the person centres is an entry in the browser's history, so the browser's own Back
+ * and Forward (and the mouse's side buttons) step through them.
+ */
 export function Toolbar(props: ToolbarProps) {
   const { t } = useTranslation();
   const compact = Boolean(props.compact);
   const code = props.codeControls !== false;
+  // On a phone, a row of controls that cannot be used yet (nothing is drawn) is only height: it comes with the graph.
+  if (compact && !props.hasGraph) return null;
   const codeControls = (
     <>
       <SegmentedControl.Root size="2" value={props.direction} onValueChange={(v) => props.onDirection(v as Direction)} style={{ maxWidth: '100%', ...(compact ? { flex: 1 } : {}) }}>
@@ -62,20 +64,9 @@ export function Toolbar(props: ToolbarProps) {
       wrap="wrap"
       role="toolbar"
       aria-label={t('graph.title')}
-      style={compact ? { flexBasis: '100%', order: 2, minWidth: 0 } : { maxWidth: '100%', minWidth: 0 }}
+      // With the code controls a phone gives the toolbar a row of its own; without them it is two buttons and shares the tabs' row.
+      style={compact ? (code ? { flexBasis: '100%', order: 2, minWidth: 0 } : { order: 1, minWidth: 0 }) : { maxWidth: '100%', minWidth: 0 }}
     >
-      <Flex align="center" gap="1">
-        <Tooltip content={t('graph.ui.backHint', { defaultValue: 'The node you opened before this one' })}>
-          <IconButton size="2" variant="soft" color="gray" disabled={!props.canBack} aria-label={t('graph.ui.back')} onClick={props.onBack}>
-            {icon('arrow_back')}
-          </IconButton>
-        </Tooltip>
-        <Tooltip content={t('graph.ui.forwardHint', { defaultValue: 'The node you opened after this one' })}>
-          <IconButton size="2" variant="soft" color="gray" disabled={!props.canForward} aria-label={t('graph.ui.forward')} onClick={props.onForward}>
-            {icon('arrow_forward')}
-          </IconButton>
-        </Tooltip>
-      </Flex>
       {code && !compact ? codeControls : null}
       <Flex align="center" gap="1" style={compact ? { marginLeft: 'auto' } : undefined}>
         {!props.tableView && !props.tableOnly ? (

@@ -161,8 +161,8 @@ describe('Retry is a control on the failure', () => {
 
 describe('the toolbar has nothing active before there is a graph', () => {
   const props = {
-    direction: 'any' as const, includeTests: false, canBack: false, canForward: false, tableView: false, tableOnly: false,
-    onDirection: vi.fn(), onIncludeTests: vi.fn(), onBack: vi.fn(), onForward: vi.fn(), onFit: vi.fn(), onToggleView: vi.fn(),
+    direction: 'any' as const, includeTests: false, tableView: false, tableOnly: false,
+    onDirection: vi.fn(), onIncludeTests: vi.fn(), onFit: vi.fn(), onToggleView: vi.fn(),
   };
   it('disables Fit and the view switch without a graph and enables them with one', () => {
     ui(<Toolbar {...props} hasGraph={false} />);
@@ -362,10 +362,10 @@ describe('window focus checks access too, and leaving the page leaves nothing be
 
 describe('review finding and small a11y and honesty fixes', () => {
   it('names no icon word to a screen reader on the toolbar buttons', () => {
-    const p = { direction: 'any' as const, includeTests: false, canBack: true, canForward: true, hasGraph: true, tableView: false, tableOnly: false,
-      onDirection: vi.fn(), onIncludeTests: vi.fn(), onBack: vi.fn(), onForward: vi.fn(), onFit: vi.fn(), onToggleView: vi.fn() };
+    const p = { direction: 'any' as const, includeTests: false, hasGraph: true, tableView: false, tableOnly: false,
+      onDirection: vi.fn(), onIncludeTests: vi.fn(), onFit: vi.fn(), onToggleView: vi.fn() };
     const { container } = ui(<Toolbar {...p} />);
-    expect(container.querySelectorAll('button [aria-hidden="true"]').length).toBeGreaterThanOrEqual(4);
+    expect(container.querySelectorAll('button [aria-hidden="true"]').length).toBeGreaterThanOrEqual(2);
   });
 
   it('offers to read a node\'s links only until they have been read, and says what a row is to the centre', () => {
