@@ -312,7 +312,7 @@ describe('OAuthAppService - knowledge limit on client_credentials apps', () => {
 
         expect((error as Error).message).to.equal('down')
         expect(app.allowedGrantTypes).to.deep.equal([OAuthGrantType.AUTHORIZATION_CODE])
-        expect(app.knowledgeLimit).to.equal(malformed)
+        expect(app.knowledgeLimit).to.deep.equal(malformed)
         expect(app.save.callCount).to.equal(3)
       })
 
