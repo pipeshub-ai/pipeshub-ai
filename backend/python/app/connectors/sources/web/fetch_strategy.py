@@ -41,7 +41,7 @@ from typing import (
     Tuple,
     cast,
 )
-from urllib.parse import urldefrag, urljoin, urlparse
+from urllib.parse import urldefrag, urljoin, urlparse, urlsplit
 
 import aiohttp
 
@@ -843,21 +843,39 @@ def _curl_proxy_options(proxy: WebFetchProxy) -> dict[Any, Any]:
     return options
 
 
-def _checked_proxy_adapter(base: Any, **adapter_kwargs: object) -> Any:  # noqa: ANN401 -- requests adapters
-    """An adapter of class ``base`` that checks every request's URL before sending it through the
-    proxy: cloudscraper requests a solved challenge's own target itself, past the hop walk."""
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(url)
+    return parts.scheme, (parts.hostname or "").lower().removesuffix("."), parts.port or _DEFAULT_PORTS.get(parts.scheme)
+
+
+def _checked_proxy_adapter(base: Any, hop_url: str, **adapter_kwargs: object) -> Any:  # noqa: ANN401 -- requests adapters
+    """An adapter of class ``base`` that sends a request through the proxy only if it goes to the
+    hop's own origin (scheme, host and port), each URL checked first. cloudscraper sends a solved
+    challenge's follow-up and its ``Location`` itself, before ``_walk_hops`` can ask the caller's
+    ``allow_hop``. Pinned, those requests could only reach the hop's checked address; through the
+    proxy they may only reach the hop's own origin. Anything else is refused before it is sent,
+    so a cross-host ``Location`` never reaches a host the caller's policy forbids."""
+    origin = _origin(hop_url)
 
     class CheckedProxyAdapter(base):  # type: ignore[misc,valid-type]
         def send(self, request: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if _origin(request.url) != origin:
+                raise UnsafeAddressError(
+                    f"{redact_urls_in_text(request.url)} is not on the origin of {redact_urls_in_text(hop_url)}"
+                )
             check_proxied_target(request.url)
             return super().send(request, *args, **kwargs)
 
     return CheckedProxyAdapter(**adapter_kwargs)
 
 
-def _proxy_scraper(scraper: Any, tls_adapter: Any, proxy: WebFetchProxy) -> None:  # noqa: ANN401 -- cloudscraper is untyped
-    """Send every request the scraper makes through the deployment's proxy, each URL checked first.
-    https keeps cloudscraper's TLS context, which carries its cipher suite."""
+def _proxy_scraper(scraper: Any, tls_adapter: Any, proxy: WebFetchProxy, hop_url: str) -> None:  # noqa: ANN401 -- cloudscraper is untyped
+    """Send every request the scraper makes for this hop through the deployment's proxy, only to
+    the hop's own origin and each URL checked first. https keeps cloudscraper's TLS context,
+    which carries its cipher suite."""
     from requests.adapters import HTTPAdapter
 
     scraper.trust_env = False
@@ -865,8 +883,8 @@ def _proxy_scraper(scraper: Any, tls_adapter: Any, proxy: WebFetchProxy) -> None
     scraper.verify = proxy.verify
     tls = {"ssl_context": tls_adapter.ssl_context} if hasattr(tls_adapter, "ssl_context") else {}
     for prefix, adapter in (
-        ("http://", _checked_proxy_adapter(HTTPAdapter)),
-        ("https://", _checked_proxy_adapter(type(tls_adapter), **tls)),
+        ("http://", _checked_proxy_adapter(HTTPAdapter, hop_url)),
+        ("https://", _checked_proxy_adapter(type(tls_adapter), hop_url, **tls)),
     ):
         adapter.proxy_manager_for(proxy.url).pool_classes_by_scheme = _watched_pools()
         scraper.mount(prefix, adapter)
@@ -908,7 +926,7 @@ async def _hops_cloudscraper(walk: _HopWalk, timeout: int, logger: logging.Logge
     async def get(url: str, headers: dict, pin: PublicTarget | None) -> _Hop:
         proxy = web_fetch_proxy(url)
         if proxy is not None:
-            _proxy_scraper(scraper, tls_adapter, proxy)
+            _proxy_scraper(scraper, tls_adapter, proxy, url)
         elif pin is None:
             raise ConnectionError(f"{url} did not resolve")
         else:

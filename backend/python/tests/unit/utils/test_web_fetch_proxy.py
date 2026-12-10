@@ -227,7 +227,41 @@ class TestPublicHttp:
         response = await self._fetcher(seen).get("https://example.com/x", PublicFetchLimits(max_bytes=10))
         assert response.content == b"ok"
         assert seen[0].url.host == "example.com"
-        assert clients[0]["proxy"] == PROXY and clients[0]["trust_env"] is False
+        assert str(clients[0]["proxy"].url) == PROXY and clients[0]["trust_env"] is False
+        assert clients[0]["proxy"].ssl_context is None and clients[0]["verify"] is True
+
+    @pytest.mark.parametrize("proxy_url", ["http://proxy.corp.test:8080", "https://proxy.corp.test:8443"])
+    async def test_on_a_real_client_is_built_for_either_proxy_scheme_with_a_ca_bundle(
+        self, dns, proxied, monkeypatch, proxy_url,
+    ) -> None:
+        # No stand-in for httpx here: it refuses a proxy TLS context on an http:// proxy.
+        import certifi
+
+        monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url)
+        built: list[httpx.AsyncClient] = []
+
+        async def send(self: httpx.AsyncClient, request: httpx.Request, **_: Any) -> httpx.Response:  # noqa: ANN401
+            built.append(self)
+            return httpx.Response(200, content=b"ok", request=request)
+
+        monkeypatch.setattr(httpx.AsyncClient, "send", send)
+        response = await PublicUrlFetcher().get("https://example.com/x", PublicFetchLimits(max_bytes=10))
+        assert response.content == b"ok"
+        assert len(built) == 1
+
+    async def test_on_an_https_proxy_is_verified_with_the_ca_bundle(self, dns, clients, proxied, monkeypatch, tmp_path) -> None:
+        import certifi
+
+        bundle = tmp_path / "bundle.pem"
+        bundle.write_text(open(certifi.where()).read())
+        monkeypatch.setenv("SSL_CERT_FILE", str(bundle))
+        monkeypatch.setenv("HTTPS_PROXY", "https://proxy.corp.test:8443")
+        await self._fetcher([]).get("https://example.com/x", PublicFetchLimits(max_bytes=10))
+        proxy = clients[0]["proxy"]
+        assert str(proxy.url) == "https://proxy.corp.test:8443"
+        # The proxy's own certificate and the site's are checked against the same bundle.
+        assert proxy.ssl_context is not None and proxy.ssl_context is clients[0]["verify"]
 
     async def test_on_a_private_answer_is_still_refused(self, dns, clients, proxied) -> None:
         dns.return_value = _answers("192.168.1.10")

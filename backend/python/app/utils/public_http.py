@@ -14,7 +14,7 @@ import asyncio
 import ssl
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -191,12 +191,17 @@ class PublicUrlFetcher:
             raise UnsafeUrlError(f"Invalid URL: {e}") from e
         if request_url.scheme == "http" and (request_url.username or request_url.password):
             raise UnsafeUrlError("Credentials in the URL are not allowed over plain HTTP")
+        context = ssl.create_default_context(cafile=proxy.ca_file) if proxy.ca_file else None
+        # An https:// proxy's own certificate is verified with the same bundle as the site, so a
+        # proxy certified by the deployment's private CA works; httpx refuses the argument for an
+        # http:// proxy, which has no certificate.
+        proxy_tls = context if urlsplit(proxy.url).scheme == "https" else None
         client = httpx.AsyncClient(
             trust_env=False,
             follow_redirects=False,
             timeout=timeout_s,
-            proxy=proxy.url,
-            verify=ssl.create_default_context(cafile=proxy.ca_file) if proxy.ca_file else True,
+            proxy=httpx.Proxy(proxy.url, ssl_context=proxy_tls),
+            verify=context or True,
             transport=self._transport,
         )
         try:

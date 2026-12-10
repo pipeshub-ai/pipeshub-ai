@@ -27,7 +27,9 @@ from urllib.parse import unquote, urlsplit
 
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
+from aiohttp.helpers import strip_auth_from_url
 from aiohttp.resolver import DefaultResolver
+from yarl import URL
 
 from app.utils.url_fetcher import (
     FetchError,
@@ -204,27 +206,42 @@ async def _check_resolved_here(host: str, port: int | None, *, allow_private: bo
         _check(host, str(info[4][0]), allow_private=allow_private, allowed_hosts=allowed_hosts)
 
 
+def _route_through_proxy(request: ClientRequest, proxy: WebFetchProxy) -> None:
+    """Send ``request`` through ``proxy``. Set on each request rather than left to aiohttp's
+    ``trust_env``, which ignores ``ALL_PROXY`` and drops ``https://`` proxy URLs, so every fetch
+    path takes the proxy ``web_fetch_proxy`` chose (``NO_PROXY`` included). An ``https://`` proxy
+    is verified with the session's CA context, as the sites are."""
+    proxy_url, proxy_auth = strip_auth_from_url(URL(proxy.url))
+    request.update_proxy(proxy_url, proxy_auth, None)
+
+
 async def _guard_request(
     request: ClientRequest, handler: ClientHandlerType, *, allow_private: bool = False, public_https_only: bool = False,
     via_proxy: bool = False,
 ) -> ClientResponse:
     """Runs for every request the session sends, redirects included. aiohttp connects to an IP
-    literal without asking the resolver, so literals are checked here."""
+    literal without asking the resolver, so literals are checked here. With ``via_proxy``, each
+    request is also given the proxy ``web_fetch_proxy`` picks for its URL, if any."""
     parts = urlsplit(str(request.url))
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise UnsafeAddressError(f"Only http and https URLs can be fetched, not {parts.scheme!r}")
     if public_https_only and parts.scheme != "https":
         # A 307 keeps the POST body, which can carry the client secret and a code or token.
         raise UnsafeAddressError(f"Only https URLs can be fetched here, not {parts.scheme!r}")
+    proxy = web_fetch_proxy(str(request.url)) if via_proxy else None
     try:
         ipaddress.ip_address(parts.hostname)
     except ValueError:
-        if via_proxy:
+        if proxy is not None:
+            # The proxy resolves the name, so the session's resolver never sees it: check it here.
             await _check_resolved_here(
                 parts.hostname, parts.port, allow_private=allow_private, allowed_hosts=not public_https_only,
             )
+            _route_through_proxy(request, proxy)
         return await handler(request)
     _check(parts.hostname, parts.hostname, allow_private=allow_private, allowed_hosts=not public_https_only)
+    if proxy is not None:
+        _route_through_proxy(request, proxy)
     return await handler(request)
 
 
@@ -243,19 +260,18 @@ def guarded_session_kwargs(
     (internal hosts an admin opened to the Web connector) does not apply. It overrides
     ``allow_private``.
 
-    ``via_proxy`` is for untrusted web fetches: with ``PIPESHUB_WEB_FETCH_VIA_PROXY`` on, the
-    session sends its requests through the environment's ``HTTP(S)_PROXY`` (``NO_PROXY``
-    honoured) and verifies sites against the proxy CA bundle.
+    ``via_proxy`` is for untrusted web fetches: with ``PIPESHUB_WEB_FETCH_VIA_PROXY`` on, each
+    request, every redirect included, goes through the proxy ``web_fetch_proxy`` picks for its
+    URL (``NO_PROXY`` honoured), and sites and an ``https://`` proxy are verified against the
+    proxy CA bundle. ``trust_env`` stays off, so aiohttp never picks a proxy of its own.
     """
     allow_private = allow_private and not public_https_only
     proxied = via_proxy and web_fetch_via_proxy_enabled()
     connector_kwargs: dict[str, object] = {}
-    session_kwargs: dict[str, object] = {}
     if proxied:
         ca_file = proxy_ca_file()
         if ca_file:
             connector_kwargs["ssl"] = ssl.create_default_context(cafile=ca_file)
-        session_kwargs["trust_env"] = True
     return {
         "connector": aiohttp.TCPConnector(
             resolver=GuardedResolver(
@@ -270,7 +286,6 @@ def guarded_session_kwargs(
                 _guard_request, allow_private=allow_private, public_https_only=public_https_only, via_proxy=proxied,
             ),
         ),
-        **session_kwargs,
     }
 
 

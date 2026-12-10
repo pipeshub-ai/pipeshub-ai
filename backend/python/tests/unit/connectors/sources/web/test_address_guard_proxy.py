@@ -59,10 +59,12 @@ class TestSessionKwargs:
         _use_proxy(monkeypatch, "http://proxy.test:8080")
         assert "trust_env" not in guarded_session_kwargs()
 
-    async def test_on_uses_the_environment_proxy(self, monkeypatch) -> None:
+    async def test_on_never_lets_aiohttp_pick_a_proxy(self, monkeypatch) -> None:
+        # aiohttp's own environment lookup ignores ALL_PROXY and https:// proxies, so the
+        # middleware routes each request instead.
         _use_proxy(monkeypatch, "http://proxy.test:8080")
         kwargs = guarded_session_kwargs(via_proxy=True)
-        assert kwargs["trust_env"] is True
+        assert "trust_env" not in kwargs
         assert kwargs["connector"]._resolver._proxy_hosts == frozenset({"proxy.test"})  # type: ignore[attr-defined]
 
 
@@ -77,20 +79,60 @@ class TestResolver:
 
 
 class TestMiddleware:
+    @pytest.fixture(autouse=True)
+    def proxied(self, monkeypatch) -> None:
+        _use_proxy(monkeypatch, "http://proxy.test:8080")
+
     @staticmethod
-    async def _send(url: str) -> AsyncMock:
+    async def _send(url: str, *, via_proxy: bool = True) -> tuple[AsyncMock, MagicMock]:
         handler = AsyncMock(return_value="sent")
         request = MagicMock(url=url)
-        await address_guard._guard_request(request, handler, via_proxy=True)
-        return handler
+        await address_guard._guard_request(request, handler, via_proxy=via_proxy)
+        return handler, request
 
-    async def test_a_public_name_is_sent(self, dns) -> None:
-        handler = await self._send("https://example.com/")
+    async def test_a_public_name_is_sent_through_the_proxy(self, dns) -> None:
+        from yarl import URL
+
+        handler, request = await self._send("https://example.com/")
         handler.assert_awaited_once()
+        request.update_proxy.assert_called_once_with(URL("http://proxy.test:8080"), None, None)
+
+    async def test_all_proxy_alone_is_used(self, dns, monkeypatch) -> None:
+        from yarl import URL
+
+        for name in ("HTTP_PROXY", "HTTPS_PROXY"):
+            monkeypatch.delenv(name)
+        monkeypatch.setenv("ALL_PROXY", "http://all.test:3128")
+        _, request = await self._send("https://example.com/")
+        request.update_proxy.assert_called_once_with(URL("http://all.test:3128"), None, None)
+
+    async def test_an_https_proxy_with_credentials_is_used_and_its_credentials_kept_apart(self, dns, monkeypatch) -> None:
+        import aiohttp
+        from yarl import URL
+
+        monkeypatch.setenv("HTTPS_PROXY", "https://user:p%40ss@secure-proxy.test:8443")
+        _, request = await self._send("https://example.com/")
+        request.update_proxy.assert_called_once_with(
+            URL("https://secure-proxy.test:8443"), aiohttp.BasicAuth("user", "p@ss"), None,
+        )
+
+    async def test_no_proxy_sends_directly(self, dns, monkeypatch) -> None:
+        monkeypatch.setenv("NO_PROXY", "example.com")
+        handler, request = await self._send("https://example.com/")
+        handler.assert_awaited_once()
+        request.update_proxy.assert_not_called()
+
+    async def test_a_session_not_asked_for_a_proxy_never_gets_one(self, dns) -> None:
+        _, request = await self._send("https://example.com/", via_proxy=False)
+        request.update_proxy.assert_not_called()
+
+    async def test_a_literal_public_address_is_sent_through_the_proxy(self, dns) -> None:
+        _, request = await self._send(f"https://{PUBLIC}/")
+        request.update_proxy.assert_called_once()
 
     async def test_a_name_that_does_not_resolve_here_is_sent(self, dns) -> None:
         dns.side_effect = socket.gaierror("no such host")
-        handler = await self._send("https://only-the-proxy-knows.test/")
+        handler, _ = await self._send("https://only-the-proxy-knows.test/")
         handler.assert_awaited_once()
 
     @pytest.mark.parametrize("url", ["https://localhost/", "http://printer.local/"])
@@ -103,6 +145,60 @@ class TestMiddleware:
         dns.return_value = _answers("172.16.0.9")
         with pytest.raises(UnsafeAddressError):
             await self._send("https://intranet.example/")
+
+
+class TestSessionThroughTheProxy:
+    """A real guarded aiohttp session: every request, each redirect hop included, reaches the
+    deployment's proxy, picked by ``web_fetch_proxy`` (ALL_PROXY here, which aiohttp alone ignores)."""
+
+    @pytest.fixture
+    async def stub_proxy(self) -> AsyncIterator[tuple[int, list[bytes]]]:
+        heads: list[bytes] = []
+
+        async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            while True:
+                try:
+                    head = await reader.readuntil(b"\r\n\r\n")
+                except (asyncio.IncompleteReadError, ConnectionError):
+                    break
+                heads.append(head)
+                if head.startswith(b"GET http://first.test/"):
+                    writer.write(b"HTTP/1.1 302 Found\r\nLocation: http://second.test/page\r\nContent-Length: 0\r\n\r\n")
+                else:
+                    writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        yield server.sockets[0].getsockname()[1], heads
+        server.close()
+
+    async def test_every_hop_goes_through_all_proxy(self, stub_proxy, monkeypatch, dns) -> None:
+        import aiohttp
+
+        port, heads = stub_proxy
+        monkeypatch.setenv("PIPESHUB_WEB_FETCH_VIA_PROXY", "true")
+        monkeypatch.setenv("ALL_PROXY", f"http://127.0.0.1:{port}")
+        async with aiohttp.ClientSession(**guarded_session_kwargs(via_proxy=True)) as session:  # type: ignore[arg-type]
+            async with session.get("http://first.test/") as response:
+                assert response.status == 200
+                assert await response.read() == b"ok"
+        assert [h.split(b"\r\n", 1)[0] for h in heads] == [
+            b"GET http://first.test/ HTTP/1.1",
+            b"GET http://second.test/page HTTP/1.1",
+        ]
+
+    async def test_a_redirect_to_a_private_name_never_reaches_the_proxy(self, stub_proxy, monkeypatch, dns) -> None:
+        import aiohttp
+
+        port, heads = stub_proxy
+        monkeypatch.setenv("PIPESHUB_WEB_FETCH_VIA_PROXY", "true")
+        monkeypatch.setenv("ALL_PROXY", f"http://127.0.0.1:{port}")
+        dns.side_effect = lambda host, *a, **k: _answers("10.0.0.7" if host == "second.test" else PUBLIC)
+        async with aiohttp.ClientSession(**guarded_session_kwargs(via_proxy=True)) as session:  # type: ignore[arg-type]
+            with pytest.raises(UnsafeAddressError):
+                await session.get("http://first.test/")
+        assert [h.split(b"\r\n", 1)[0] for h in heads] == [b"GET http://first.test/ HTTP/1.1"]
 
 
 class TestCheckProxiedTarget:
@@ -203,12 +299,41 @@ class TestFetchStrategyHops:
     def test_a_proxied_scraper_checks_every_url_it_sends(self, dns) -> None:
         cloudscraper = pytest.importorskip("cloudscraper")
         scraper = cloudscraper.create_scraper()
-        fetch_strategy._proxy_scraper(scraper, scraper.adapters["https://"], WebFetchProxy("http://p.test:1", "/ca.pem"))
+        fetch_strategy._proxy_scraper(
+            scraper, scraper.adapters["https://"], WebFetchProxy("http://p.test:1", "/ca.pem"), "https://intranet.example/a",
+        )
         assert scraper.proxies == {"http": "http://p.test:1", "https": "http://p.test:1"}
         assert scraper.verify == "/ca.pem" and scraper.trust_env is False
         dns.return_value = _answers("10.0.0.5")
         with pytest.raises(UnsafeAddressError):
             scraper.adapters["https://"].send(MagicMock(url="https://intranet.example/"))
+
+    @pytest.mark.parametrize("follow_up", [
+        "https://other.example/",  # another public host
+        "https://intranet.example/",  # an internal host the Web connector's allowlist opens
+        "http://example.com/",  # the same host on another scheme
+        "https://example.com:8443/",  # the same host on another port
+    ])
+    def test_a_proxied_scraper_sends_only_to_the_hops_origin(self, dns, monkeypatch, follow_up) -> None:
+        from requests.adapters import HTTPAdapter
+
+        cloudscraper = pytest.importorskip("cloudscraper")
+        monkeypatch.setenv("WEB_CONNECTOR_ALLOWED_HOSTS", "intranet.example")
+        address_guard._allowed_hosts.cache_clear()
+        sent = MagicMock(return_value="sent")
+        monkeypatch.setattr(HTTPAdapter, "send", sent)
+        scraper = cloudscraper.create_scraper()
+        fetch_strategy._proxy_scraper(
+            scraper, scraper.adapters["https://"], WebFetchProxy("http://p.test:1", None), "https://example.com/start",
+        )
+        # A solved challenge's own follow-up to the origin goes out...
+        assert scraper.adapters["https://"].send(MagicMock(url="https://example.com/after-challenge")) == "sent"
+        # ...but a Location anywhere else is refused before anything is sent.
+        sent.reset_mock()
+        adapter = scraper.adapters["https://" if follow_up.startswith("https") else "http://"]
+        with pytest.raises(UnsafeAddressError):
+            adapter.send(MagicMock(url=follow_up))
+        sent.assert_not_called()
 
     def test_a_pinned_hop_after_a_proxied_one_drops_the_proxy(self) -> None:
         import ipaddress
@@ -218,7 +343,7 @@ class TestFetchStrategyHops:
         cloudscraper = pytest.importorskip("cloudscraper")
         scraper = cloudscraper.create_scraper()
         tls_adapter = scraper.adapters["https://"]
-        fetch_strategy._proxy_scraper(scraper, tls_adapter, WebFetchProxy("http://p.test:1", None))
+        fetch_strategy._proxy_scraper(scraper, tls_adapter, WebFetchProxy("http://p.test:1", None), "https://example.com/")
         pin = PublicTarget("https", "example.com", 443, (ipaddress.ip_address(PUBLIC),))
         fetch_strategy._pin_scraper(scraper, tls_adapter, pin)
         assert scraper.proxies == {}
