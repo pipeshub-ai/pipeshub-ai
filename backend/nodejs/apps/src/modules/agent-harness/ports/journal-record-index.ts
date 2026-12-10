@@ -69,10 +69,11 @@ export interface JournalRecordIndex<Tx = unknown> {
     next: { sealed: SealedContent } | { payloadRef: PayloadRef },
   ): Promise<boolean>;
   /**
-   * Sets `rev` on the run's events from `fromSeq` on to one more than any of the run's events carries: a reader that
-   * meets a `rev` above the highest it holds reads the run again, whichever page it meets it on.
+   * Stamps every event of the run with a new `rev`, taken from the stream's counter: above any the stream gave before
+   * and any the run's events carry, and never lowering one. A reader that meets a `rev` above the highest it holds, on
+   * any page of a read, reads the run again; two rewrites never stamp the same value.
    */
-  markRewritten(orgId: string, runId: string, fromSeq: number): Promise<void>;
+  markRewritten(orgId: string, streamId: string, runId: string): Promise<void>;
   /** Deletes stored payloads by their payload store refs (a ref of another org or store is ignored). */
   dropPayloads(tx: Tx, orgId: string, refs: readonly string[]): Promise<void>;
 }

@@ -134,7 +134,7 @@ export class JournalRecordRedaction<Tx> {
          * Each run's first event this call or an earlier one that stopped may have rewritten: its readers are told
          * even when this call finds the rewrite done already.
          */
-        const rewrittenFrom = new Map<string, number>();
+        const rewrittenFrom = new Set<string>();
         const ended = new Set<string>();
         let through: number;
         try {
@@ -152,12 +152,12 @@ export class JournalRecordRedaction<Tx> {
               !rewrittenFrom.has(event.runId) &&
               (rewritten || inScope)
             )
-              rewrittenFrom.set(event.runId, event.seq);
+              rewrittenFrom.add(event.runId);
           });
         } finally {
           // Before the refs go, and when the scan failed part way too: what committed is told to every reader.
-          for (const [runId, fromSeq] of rewrittenFrom) {
-            await this.deps.index.markRewritten(orgId, runId, fromSeq);
+          for (const runId of rewrittenFrom) {
+            await this.deps.index.markRewritten(orgId, streamId, runId);
             rewrittenRuns.add(runId);
           }
         }

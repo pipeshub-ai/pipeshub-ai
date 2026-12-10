@@ -115,10 +115,10 @@ export class InMemoryJournalRecordIndex implements JournalRecordIndex {
 
   async markRewritten(
     orgId: string,
+    _streamId: string,
     runId: string,
-    fromSeq: number,
   ): Promise<void> {
-    this.journal.bumpRevision(orgId, runId, fromSeq);
+    this.journal.bumpRevision(orgId, runId);
   }
 
   async dropPayloads(

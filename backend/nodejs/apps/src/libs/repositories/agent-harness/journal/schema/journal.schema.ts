@@ -16,6 +16,8 @@ interface StreamCounterDocument {
   ts: Date;
   /** Every event of the stream is in the journal's record index: true from a stream's first append, false or absent on a stream begun before the index. */
   refsIndexed?: boolean;
+  /** The last `rev` a redaction stamped on a run of the stream (`JournalRecordIndex.markRewritten`). */
+  rev?: number;
 }
 
 export interface JournalPayloadDocument {
@@ -95,6 +97,7 @@ const streamCounterSchema = new Schema<StreamCounterDocument>(
     lastSeq: { type: Number, required: true },
     ts: { type: Date, required: true },
     refsIndexed: { type: Boolean },
+    rev: { type: Number },
   },
   { collection: 'sessionStreamCounters', versionKey: false, autoIndex: false },
 );

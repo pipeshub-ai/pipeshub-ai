@@ -17,6 +17,8 @@ CREATE INDEX journal_record_refs_by_session ON harness.journal_record_refs (org_
 -- A stream begun before the index has its events indexed by the deleted-record sweep; a new stream is indexed from its
 -- first append. NULL: not yet. db.migrate adds it before the upgrade's transaction (ONLINE_COLUMNS); a new install here.
 ALTER TABLE harness.stream_counters ADD COLUMN IF NOT EXISTS refs_indexed boolean;
+-- The last `rev` a redaction stamped on a run of the stream: a reader holding a rewritten run reads it again.
+ALTER TABLE harness.stream_counters ADD COLUMN IF NOT EXISTS rev bigint;
 
 SELECT kernel.apply_rls('harness.journal_record_refs', 'org', p_jobs => true);
 GRANT SELECT, INSERT, UPDATE, DELETE ON harness.journal_record_refs TO pipeshub_node, pipeshub_jobs;

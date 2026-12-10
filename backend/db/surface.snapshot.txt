@@ -630,6 +630,7 @@ column harness.stream_counters.last_seq type=bigint notnull=true identity= gener
 column harness.stream_counters.org_id type=text notnull=true identity= generated= default=-
 column harness.stream_counters.refs_indexed type=boolean notnull=false identity= generated= default=-
 column harness.stream_counters.region type=text notnull=true identity= generated= default=-
+column harness.stream_counters.rev type=bigint notnull=false identity= generated= default=-
 column harness.stream_counters.stream_id type=text notnull=true identity= generated= default=-
 column harness.stream_counters.ts type=timestamp with time zone notnull=true identity= generated= default=-
 column harness.workspace_heads.doc type=jsonb notnull=true identity= generated= default=-

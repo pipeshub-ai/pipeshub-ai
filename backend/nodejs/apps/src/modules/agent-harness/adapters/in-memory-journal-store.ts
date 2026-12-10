@@ -95,13 +95,17 @@ export class InMemoryJournalStore implements JournalStore<unknown> {
     return true;
   }
 
-  /** Moves `rev` on the run's events from `fromSeq` on (`JournalRecordIndex.markRewritten`). */
-  bumpRevision(orgId: string, runId: string, fromSeq: number): void {
-    const runs = [...this.streams]
+  private revisions = 0;
+
+  /** Stamps every event of the run with a `rev` no stamp had before (`JournalRecordIndex.markRewritten`). */
+  bumpRevision(orgId: string, runId: string): void {
+    const run = [...this.streams]
       .filter(([key]) => (JSON.parse(key) as [string, string])[0] === orgId)
       .flatMap(([, events]) => events.filter((e) => e.runId === runId));
-    const rev = Math.max(0, ...runs.map((e) => e.rev ?? 0)) + 1;
-    for (const event of runs) if (event.seq >= fromSeq) event.rev = rev;
+    this.revisions =
+      Math.max(this.revisions, ...run.map((e) => e.rev ?? 0)) + 1;
+    for (const event of run)
+      event.rev = Math.max(event.rev ?? 0, this.revisions);
   }
 
   /** Every stream of the org, in the order first appended. */

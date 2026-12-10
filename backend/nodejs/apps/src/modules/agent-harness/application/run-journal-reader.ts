@@ -302,6 +302,8 @@ export class RunJournalReader {
       const rev = Math.max(0, ...page.map((event) => event.rev ?? 0));
       if (run.events.length > 0 && rev > run.rev) {
         this.release(run);
+        // What the run carries now: a restart that meets it again on a later page settles there.
+        run.rev = rev;
         anchor = undefined;
         after = 0;
         generation = run.generation;

@@ -160,8 +160,8 @@ export class MongoJournalRecordIndex implements JournalRecordIndex<Tx> {
 
   async markRewritten(
     orgId: string,
+    streamId: string,
     runId: string,
-    fromSeq: number,
   ): Promise<void> {
     const [top] = await SessionEventModel.collection
       .find(
@@ -171,9 +171,24 @@ export class MongoJournalRecordIndex implements JournalRecordIndex<Tx> {
       .sort({ rev: -1 })
       .limit(1)
       .toArray();
+    const carried = typeof top?.rev === 'number' ? top.rev : 0;
+    // One atomic step on the stream's counter: every stamp is a value no other stamp of the stream gets.
+    const counter =
+      (await SessionStreamCounterModel.collection.findOneAndUpdate(
+        { orgId, streamId },
+        [
+          {
+            $set: {
+              rev: { $add: [{ $max: [{ $ifNull: ['$rev', 0] }, carried] }, 1] },
+            },
+          },
+        ],
+        { returnDocument: 'after', ...MAJORITY_WRITE },
+      )) as { rev?: number } | null;
+    if (typeof counter?.rev !== 'number') return;
     await SessionEventModel.collection.updateMany(
-      { orgId, runId, seq: { $gte: fromSeq } },
-      { $set: { rev: (typeof top?.rev === 'number' ? top.rev : 0) + 1 } },
+      { orgId, runId },
+      [{ $set: { rev: { $max: [{ $ifNull: ['$rev', 0] }, counter.rev] } } }],
       MAJORITY_WRITE,
     );
   }

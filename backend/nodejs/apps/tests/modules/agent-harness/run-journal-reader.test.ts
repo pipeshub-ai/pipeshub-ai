@@ -191,7 +191,7 @@ describe('RunJournalReader', () => {
         // The first page (with the canary) is taken; a redaction on another Node rewrites and moves the run's rev.
         for (const events of stored.values())
           for (const event of events) if (event.type === 'tool.outcome') event.data = { ...event.data, receipt: { body: 'gone' } };
-        w.store.bumpRevision(ORG, 'run-1', 1);
+        w.store.bumpRevision(ORG, 'run-1');
       }
       return page;
     };
@@ -231,6 +231,34 @@ describe('RunJournalReader', () => {
     ).to.be.instanceOf(JournalPayloadMissingError);
   });
 
+  it('a read meeting a higher rev only past its first page settles: it reads again once, not forever', async () => {
+    const w = new World();
+    const reader = w.reader({ pageSize: 2 });
+    await w.append('run-1', [turnStarted(1), turnStarted(2), turnStarted(3), turnStarted(4)]);
+    // A stamp that reached only the later events (as one from an older build would): revs [0, 0, 1, 1].
+    const stored = (w.store as unknown as { streams: Map<string, JournalEvent[]> }).streams;
+    for (const events of stored.values()) for (const event of events) if (event.seq >= 3) event.rev = 1;
+    w.reads.length = 0;
+    const read = await reader.read(ORG, 'run-1');
+    expect(read).to.deep.equal(await w.whole('run-1'));
+    expect(w.reads.length, 'page 1, page 2 (rev above), then the run read again once').to.be.at.most(5);
+    // Held now, at that rev: a later read finds nothing new.
+    w.reads.length = 0;
+    await reader.read(ORG, 'run-1');
+    expect(w.reads).to.deep.equal([['run-1', 3, 1]]);
+  });
+
+  it('two stamps of one run never carry the same rev, and none lowers one', async () => {
+    const w = new World();
+    await w.append('run-1', [turnStarted(1), turnStarted(2)]);
+    w.store.bumpRevision(ORG, 'run-1');
+    const first = (await w.store.readRun(ORG, 'run-1', 0, 10)).map((e) => e.rev);
+    w.store.bumpRevision(ORG, 'run-1');
+    const second = (await w.store.readRun(ORG, 'run-1', 0, 10)).map((e) => e.rev);
+    expect(first).to.deep.equal([1, 1]);
+    expect(second).to.deep.equal([2, 2]);
+  });
+
   it('a run whose rewritten events moved its last event\'s rev is read again, on any Node', async () => {
     const w = new World();
     const reader = w.reader();
@@ -240,7 +268,7 @@ describe('RunJournalReader', () => {
     for (const events of stored.values())
       for (const event of events) if (event.type === 'tool.outcome') event.data = { ...event.data, receipt: { body: 'gone' } };
     // What a redaction on another Node does after its rewrite (JournalRecordIndex.markRewritten).
-    w.store.bumpRevision(ORG, 'run-1', 1);
+    w.store.bumpRevision(ORG, 'run-1');
     const again = await reader.read(ORG, 'run-1');
     expect(JSON.stringify(again)).to.not.include(CANARY);
     expect(again).to.deep.equal(await w.whole('run-1'));
