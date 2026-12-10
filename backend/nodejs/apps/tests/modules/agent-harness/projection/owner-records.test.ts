@@ -1,9 +1,9 @@
 import { expect } from 'chai';
 import { CitationAccess } from '../../../../src/modules/agent-harness/projection/citation-access';
 import {
-  addCallRecords,
   OwnerRecords,
   ownerSources,
+  RunReads,
 } from '../../../../src/modules/agent-harness/projection/owner-records';
 
 /** What the owner of an ended run reads of the records its calls read: re-checked, fail closed, live items kept. */
@@ -27,9 +27,8 @@ const access = (readable: string[]) =>
   );
 
 describe('owner records', () => {
-  const calls = new Map<string, unknown[]>();
-  const added = addCallRecords(
-    calls,
+  const reads = new RunReads();
+  const added = reads.add(
     [
       recorded('c-search', {
         records: { 'vr-1': record('rec-open'), 'vr-2': null },
@@ -55,21 +54,131 @@ describe('owner records', () => {
     ],
     RUN,
   );
-  const owner = new OwnerRecords(access(['rec-open']), calls);
+  const owner = new OwnerRecords(access(['rec-open']), reads);
 
   it('reads what each call of the run added, by call id, a fetch that failed (null) left out', () => {
-    expect([...calls.keys()]).to.deep.equal([
-      'c-search',
-      'c-fetch',
-      'c-names',
-      'c-odd',
-    ]);
-    expect(added).to.have.length(5);
+    expect(reads.of('c-search')).to.have.length(2);
+    expect(reads.of('c-other'), 'another run').to.equal(undefined);
+    // What a step without a call id recorded (the run's pre-run steps) counts too.
+    expect(added).to.have.length(6);
     expect(ownerSources(added).map((s) => s.kind)).to.deep.equal([
       'indexed',
       'indexed',
       'indexed',
+      'indexed',
     ]);
+  });
+
+  it('withholds a call whose result came after an unreadable record entered the run: a repeated read adds nothing', () => {
+    const run = new RunReads();
+    run.add(
+      [
+        {
+          type: 'x.pipeshub.tool.result_presented',
+          runId: RUN,
+          seq: 2,
+          data: { callId: 'c-before' },
+        },
+        {
+          type: 'x.pipeshub.tool.result_presented',
+          runId: RUN,
+          seq: 4,
+          data: { callId: 'c-first' },
+        },
+        {
+          ...recorded('c-first', { toolRecords: [record('rec-gone')] }),
+          seq: 5,
+        },
+        // The same record fetched again: its state is unchanged, so the journal adds nothing for it.
+        {
+          type: 'x.pipeshub.tool.result_presented',
+          runId: RUN,
+          seq: 8,
+          data: { callId: 'c-again' },
+        },
+        {
+          type: 'x.pipeshub.tool.result_presented',
+          runId: RUN,
+          seq: 9,
+          data: { callId: 'c-open' },
+        },
+        {
+          ...recorded('c-open', { toolRecords: [record('rec-open')] }),
+          seq: 10,
+        },
+      ],
+      RUN,
+    );
+    const lost = new OwnerRecords(access(['rec-open']), run);
+    expect(lost.withheld('c-first')).to.equal(true);
+    expect(lost.withheld('c-again')).to.equal(true);
+    expect(lost.withheld('c-open'), 'after it, whatever it added').to.equal(
+      true,
+    );
+    expect(lost.withheld('c-before'), 'before it entered the run').to.equal(
+      false,
+    );
+    expect(lost.withheld('c-never'), 'no result').to.equal(false);
+    const kept = new OwnerRecords(access(['rec-open', 'rec-gone']), run);
+    expect(
+      ['c-before', 'c-first', 'c-again', 'c-open'].map((c) => kept.withheld(c)),
+    ).to.deep.equal([false, false, false, false]);
+  });
+
+  it("a finished conversation keeps the owner's live citations, hides the rest, and drops withheld calls' results", () => {
+    const live = {
+      metadata: {
+        sourceKind: 'live',
+        connector: 'DRIVE',
+        externalRecordId: 'f1',
+        recordId: 'live:1',
+      },
+    };
+    const rows = [
+      { messageType: 'user_query', content: 'q' },
+      {
+        messageType: 'bot_response',
+        citations: [
+          {
+            citationId: 'a',
+            citationData: { ...record('rec-open'), chunkIndex: 1 },
+          },
+          {
+            citationId: 'b',
+            citationData: { ...record('rec-gone'), chunkIndex: 2 },
+          },
+          { citationId: 'c', citationData: { ...live, chunkIndex: 3 } },
+        ],
+        parts: [
+          {
+            type: 'tool_call',
+            toolCallId: 'c-search',
+            resultPreview: 'gone text',
+          },
+        ],
+      },
+      'raw',
+    ];
+    const [question, answer, raw] = owner.messages(rows) as Array<
+      Record<string, unknown>
+    >;
+    expect(question).to.deep.equal(rows[0]);
+    expect(raw).to.equal('raw');
+    const cited = answer!['citations'] as Array<Record<string, unknown>>;
+    expect(cited[0]).to.deep.equal({
+      citationId: 'a',
+      citationData: { ...record('rec-open'), chunkIndex: 1 },
+    });
+    expect(cited[1]).to.deep.include({ redacted: true });
+    expect(JSON.stringify(cited[1])).to.not.include('rec-gone');
+    expect(cited[2]).to.deep.equal({
+      citationId: 'c',
+      citationData: { ...live, chunkIndex: 3 },
+    });
+    expect(answer!['parts']).to.deep.equal([
+      { type: 'tool_call', toolCallId: 'c-search' },
+    ]);
+    expect(owner.messages('x')).to.equal('x');
   });
 
   it('withholds a call that read a record the owner cannot read now, or one nothing names; keeps their own live reads', () => {
@@ -88,7 +197,7 @@ describe('owner records', () => {
   });
 
   it('a check that could not be made withholds every call that read a record', () => {
-    const failed = new OwnerRecords(CitationAccess.denyRecords(true), calls);
+    const failed = new OwnerRecords(CitationAccess.denyRecords(true), reads);
     expect(failed.withheld('c-names')).to.equal(true);
     expect(
       failed.citations([

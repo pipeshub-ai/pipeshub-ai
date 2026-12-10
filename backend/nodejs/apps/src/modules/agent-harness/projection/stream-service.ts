@@ -40,11 +40,12 @@ import { CitationAccess } from './citation-access';
 import {
   CheckedSource,
   checkedSources,
+  citationDataOf,
   messageSources,
   sourceKey,
 } from './citation-source';
 import { ChildInteractions, StateFrame } from './child-interactions';
-import { addCallRecords, OwnerRecords, ownerSources } from './owner-records';
+import { OwnerRecords, ownerSources, RunReads } from './owner-records';
 import { planReplay, ReplayOptions } from './replay';
 import { RunProjector } from './run-projector';
 import { type AnswerAccess, AUDIENCE_VIEWS } from './audiences';
@@ -255,8 +256,8 @@ class RunStream implements StreamHandle {
    * owner): null while the run is still going, whose tools just read it with the owner's permission.
    */
   private owner: OwnerRecords | null = null;
-  /** What each of the run's calls read, by call id, and the sources the owner's access was decided on. */
-  private readonly ownerCalls = new Map<string, unknown[]>();
+  /** What the run's calls read, and the sources the owner's access was decided on. */
+  private readonly ownerReads = new RunReads();
   private readonly ownerSources = new Map<string, CheckedSource>();
   /** A shared view's access to the answer, decided with the finished conversation. */
   private answer: AnswerAccess = 'undecided';
@@ -388,7 +389,7 @@ class RunStream implements StreamHandle {
   ): Promise<void> {
     const run = this.request.run;
     if (!this.ownerChecked()) return;
-    const read = addCallRecords(this.ownerCalls, events, run.runId);
+    const read = this.ownerReads.add(events, run.runId);
     for (const event of events) {
       if (event.runId !== run.runId) continue;
       const cited = event.data?.['citations'];
@@ -405,7 +406,7 @@ class RunStream implements StreamHandle {
       this.ownerViewer(),
       this.ownerSources.values(),
     );
-    this.owner = new OwnerRecords(access, this.ownerCalls);
+    this.owner = new OwnerRecords(access, this.ownerReads);
   }
 
   /** The owner reads a run that had ended when the stream opened: what its tools read is checked again. */
@@ -501,11 +502,17 @@ class RunStream implements StreamHandle {
     const seen = await this.visibleTo(conversation);
     if (seen === null || !this.ownerChecked()) return seen;
     const messages = seen['messages'];
-    const access = await this.deps.sharedCitations.decide(
-      this.ownerViewer(),
-      messageSources(messages),
-    );
-    return { ...seen, messages: access.messages(messages) };
+    // Its citations and its calls' results, judged on one check over what the conversation cites and the run read.
+    const access = await this.deps.sharedCitations.decide(this.ownerViewer(), [
+      ...this.ownerSources.values(),
+      ...ownerSources(
+        Array.isArray(messages) ? messages.flatMap(citationDataOf) : [],
+      ),
+    ]);
+    return {
+      ...seen,
+      messages: new OwnerRecords(access, this.ownerReads).messages(messages),
+    };
   }
 
   private async visibleTo(

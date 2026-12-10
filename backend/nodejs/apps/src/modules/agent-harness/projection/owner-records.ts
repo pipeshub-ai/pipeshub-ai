@@ -5,12 +5,19 @@
  * else, and a tool call that read one shows no result. A check that cannot be made hides them too. The owner's own live
  * items stay theirs, as on a conversation read.
  *
- * What each call read is what it added to the run's citation state (`x.pipeshub.citations.recorded`, by `callId`):
- * the journal names every record a tool returned there (PA-8). A call that added nothing read no record.
+ * What each call read is what it added to the run's citation state (`x.pipeshub.citations.recorded`, by `callId`). The
+ * journal records a record once: a later call that reads it again adds nothing (its state is unchanged). So once a
+ * record the owner cannot read entered the run, every call whose result came after it is withheld too, whatever it
+ * added; a call whose result came before it is judged by what it added alone.
  */
-import { CitationAccess, placeholder } from './citation-access';
+import {
+  CitationAccess,
+  placeholder,
+  withheldCitation,
+} from './citation-access';
 import {
   CheckedSource,
+  citationDataOf,
   citationSource,
   isChecked,
   LIVE_RECORD_ID_PREFIX,
@@ -24,7 +31,9 @@ const STEP_FIELDS = ['action', 'count'];
 const ID_KEYS = ['recordId', 'record_id', 'id', '_key'];
 
 type Json = Record<string, unknown>;
-type RunEvent = { type: string; runId?: string; data?: unknown };
+type RunEvent = { type: string; runId?: string; seq?: number; data?: unknown };
+
+const RESULT_EVENT = 'x.pipeshub.tool.result_presented';
 
 const isObject = (value: unknown): value is Json =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -76,23 +85,50 @@ export function ownerSources(citations: readonly unknown[]): CheckedSource[] {
   });
 }
 
-/** Adds what `events` of `runId` show each call read to `calls` (by call id); the citations added. */
-export function addCallRecords(
-  calls: Map<string, unknown[]>,
-  events: readonly RunEvent[],
-  runId: string,
-): unknown[] {
-  const added: unknown[] = [];
-  for (const event of events) {
-    if (event.type !== CITATIONS_EVENT || event.runId !== runId) continue;
-    if (!isObject(event.data)) continue;
-    const callId = event.data['callId'];
-    if (typeof callId !== 'string') continue;
-    const items = itemsOf(event.data);
-    calls.set(callId, [...(calls.get(callId) ?? []), ...items]);
-    added.push(...items);
+/** What a run's calls read and when their results came, from its journal, added to as it is read. */
+export class RunReads {
+  private readonly byCall = new Map<string, unknown[]>();
+  /** Every item the run recorded, a call's or its pre-run steps', with the seq it was recorded at. */
+  private readonly recorded: Array<{ item: unknown; seq: number }> = [];
+  private readonly resultAt = new Map<string, number>();
+
+  /** Adds what `events` of `runId` show; the citations they added. */
+  add(events: readonly RunEvent[], runId: string): unknown[] {
+    const added: unknown[] = [];
+    for (const event of events) {
+      if (event.runId !== runId || !isObject(event.data)) continue;
+      const callId = event.data['callId'];
+      const seq = typeof event.seq === 'number' ? event.seq : 0;
+      if (event.type === RESULT_EVENT && typeof callId === 'string') {
+        this.resultAt.set(callId, seq);
+        continue;
+      }
+      if (event.type !== CITATIONS_EVENT) continue;
+      const items = itemsOf(event.data);
+      if (typeof callId === 'string')
+        this.byCall.set(callId, [...(this.byCall.get(callId) ?? []), ...items]);
+      for (const item of items) this.recorded.push({ item, seq });
+      added.push(...items);
+    }
+    return added;
   }
-  return added;
+
+  of(callId: string): readonly unknown[] | undefined {
+    return this.byCall.get(callId);
+  }
+
+  /** The seq of the call's result; undefined when it has none. */
+  result(callId: string): number | undefined {
+    return this.resultAt.get(callId);
+  }
+
+  /** The seq the first item `hidden` holds was recorded at; Infinity when none. */
+  firstHidden(hidden: (item: unknown) => boolean): number {
+    let first = Number.POSITIVE_INFINITY;
+    for (const { item, seq } of this.recorded)
+      if (seq < first && hidden(item)) first = seq;
+    return first;
+  }
 }
 
 /** `value` with its `step` reduced to what it did and how many. */
@@ -110,19 +146,27 @@ function withBareStep<T extends Json>(value: T): T {
 export class OwnerRecords {
   constructor(
     private readonly access: CitationAccess,
-    /** What each call read, by call id: read live, so calls added after the check are judged too. */
-    private readonly calls: ReadonlyMap<string, readonly unknown[]>,
+    /** What the run's calls read: read live, so calls added after the check are judged too. */
+    private readonly reads: RunReads,
   ) {}
 
   private hidden(citation: unknown): boolean {
     return !isLive(citation) && this.access.reason(citation) !== undefined;
   }
 
-  /** Whether the call read a record the owner may not read now (or nothing could confirm they may). */
+  /**
+   * Whether the call read a record the owner may not read now (or nothing could confirm they may): one it added, or,
+   * for a call whose result came after such a record entered the run, one it may have read again unrecorded.
+   */
   withheld(callId: unknown): boolean {
-    const items =
-      typeof callId === 'string' ? this.calls.get(callId) : undefined;
-    return items !== undefined && items.some((item) => this.hidden(item));
+    if (typeof callId !== 'string') return false;
+    if (this.reads.of(callId)?.some((item) => this.hidden(item)) === true)
+      return true;
+    const at = this.reads.result(callId);
+    return (
+      at !== undefined &&
+      this.reads.firstHidden((item) => this.hidden(item)) < at
+    );
   }
 
   /** Finalizer-shaped citations, each hidden one reduced to its place. */
@@ -134,7 +178,7 @@ export class OwnerRecords {
   }
 
   /** The parts without the results of withheld calls or hidden citations, sub-agents' included. */
-  private parts(parts: unknown): unknown {
+  parts(parts: unknown): unknown {
     if (!Array.isArray(parts)) return parts;
     return (parts as unknown[]).map((part) => {
       if (!isObject(part)) return part;
@@ -149,6 +193,29 @@ export class OwnerRecords {
         kept['citations'] = this.citations(part['citations']);
       if ('parts' in part) kept['parts'] = this.parts(part['parts']);
       return kept;
+    });
+  }
+
+  /** Conversation rows: each hidden citation reduced to its place (`withheldCitation`), withheld calls' results gone. */
+  messages(messages: unknown): unknown {
+    if (!Array.isArray(messages)) return messages;
+    return (messages as unknown[]).map((message) => {
+      if (!isObject(message)) return message;
+      const data = citationDataOf(message);
+      return {
+        ...message,
+        ...(Array.isArray(message['citations'])
+          ? {
+              citations: (message['citations'] as unknown[]).map(
+                (entry, index) =>
+                  this.hidden(data[index])
+                    ? withheldCitation(index, data[index])
+                    : entry,
+              ),
+            }
+          : {}),
+        ...('parts' in message ? { parts: this.parts(message['parts']) } : {}),
+      };
     });
   }
 

@@ -1,9 +1,9 @@
 import { SharedCitationService } from './shared-citations';
 import { CitationAccess } from '../projection/citation-access';
 import {
-  addCallRecords,
   OwnerRecords,
   ownerSources,
+  RunReads,
 } from '../projection/owner-records';
 import type { PipeshubCommandFinishedEvent } from '../contracts/generated/ext/pipeshub/events/x-pipeshub-command-finished';
 import {
@@ -144,11 +144,10 @@ export class RunActivityService {
     if (detail === null) throw new HarnessNotFoundError();
     // The result is shown only while the owner can still read every record the call read, as a conversation read
     // judges its answers; a check that cannot be made withholds it.
-    const calls = new Map<string, unknown[]>();
-    addCallRecords(calls, events, runId);
-    const read = calls.get(toolCallId);
-    if (read === undefined) return detail;
-    const owner = await ownerRecordsOf(this.deps, run, viewer, calls, read);
+    const reads = new RunReads();
+    const read = reads.add(events, runId);
+    if (read.length === 0) return detail;
+    const owner = await ownerRecordsOf(this.deps, run, viewer, reads, read);
     return owner.step(toolCallId, detail);
   }
 
@@ -190,12 +189,12 @@ export class RunActivityService {
   }
 }
 
-/** The owner's access to what `read` names, the calls judged by it `calls`; no decider or a failed check hides records. */
+/** The owner's access to what `read` names, the run's calls judged by it; no decider or a failed check hides records. */
 async function ownerRecordsOf(
   deps: RunActivityDependencies,
   run: HarnessRun,
   viewer: { authorization?: string; requestId?: string },
-  calls: ReadonlyMap<string, readonly unknown[]>,
+  reads: RunReads,
   read: readonly unknown[],
 ): Promise<OwnerRecords> {
   const access =
@@ -214,7 +213,7 @@ async function ownerRecordsOf(
           },
           ownerSources(read),
         );
-  return new OwnerRecords(access, calls);
+  return new OwnerRecords(access, reads);
 }
 
 const sseEvent = (name: string, data: unknown): string =>
@@ -237,7 +236,7 @@ class ActivityStream implements ActivityStreamHandle {
   private congested = false;
   private behind = false;
   /** What each call read, and the owner's access to it: a step whose call read what they cannot read has no outcome. */
-  private readonly calls = new Map<string, unknown[]>();
+  private readonly reads = new RunReads();
   private readonly read: unknown[] = [];
   private owner: OwnerRecords | null = null;
   private resolveDone!: () => void;
@@ -377,7 +376,7 @@ class ActivityStream implements ActivityStreamHandle {
     );
     if (events.length === 0) return false;
     for (const event of events) this.fold.apply(event);
-    const added = addCallRecords(this.calls, events, this.run.runId);
+    const added = this.reads.add(events, this.run.runId);
     if (added.length > 0) {
       this.read.push(...added);
       this.owner = await ownerRecordsOf(
@@ -391,7 +390,7 @@ class ActivityStream implements ActivityStreamHandle {
             ? { requestId: this.requestId }
             : {}),
         },
-        this.calls,
+        this.reads,
         this.read,
       );
     }
