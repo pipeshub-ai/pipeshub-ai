@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis_jsonschema import from_schema
+from jsonschema import Draft202012Validator
 
 from harness_core.contracts import RESERVED_KEY, dump_contract, validate_contract
 from harness_core.contracts.canonical_json import canonical_json
@@ -60,7 +61,9 @@ def _for_generation(node: object) -> object:
         out = {k: _for_generation(v) for k, v in node.items()}
         if out.get("type") == "object" and out.get("additionalProperties") is not False:
             # The reserved key is rejected outside the schemas (canonical_json, validate_contract).
-            out.setdefault("propertyNames", _NO_RESERVED_KEY)
+            # Keep a schema's own name rules (run-spec's mcp pins bound their length) and add the guard to them.
+            names = out.get("propertyNames")
+            out["propertyNames"] = _NO_RESERVED_KEY if names is None else {"allOf": [names, _NO_RESERVED_KEY]}
         pattern = out.get("pattern")
         if isinstance(pattern, str) and pattern.endswith("$"):
             out["pattern"] = pattern[:-1] + r"\Z"
@@ -68,6 +71,17 @@ def _for_generation(node: object) -> object:
     if isinstance(node, list):
         return [_for_generation(v) for v in node]
     return node
+
+
+def test_generation_keeps_a_schemas_own_property_names_and_still_skips_the_reserved_key() -> None:
+    # run-spec's mcp pins bound their names' length; that kept the guard out and generated a "__proto__" pin.
+    pins = _for_generation(
+        {"type": "object", "propertyNames": {"minLength": 1, "maxLength": 4}, "additionalProperties": {"type": "string"}}
+    )
+    check = Draft202012Validator(pins)
+    assert check.is_valid({"tool": "x"})
+    assert not check.is_valid({RESERVED_KEY: "x"})
+    assert not check.is_valid({"tools": "x", "": "x"})
 
 
 def _generate(schema: ContractSchema) -> list[Any]:
