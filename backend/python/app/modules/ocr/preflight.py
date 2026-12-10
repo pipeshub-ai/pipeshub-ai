@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Final
 
+from app.modules.parsers.pdf.pdfium_lock import PDFIUM_LOCK
+
 # How deep into nested form XObjects a page's objects are walked. pdfium stops loading nested forms at 40 levels and
 # never loads a form inside itself, so this sees every object it loaded: an image under a few wrapping forms is
 # neither missed by the detector (a page read as blank) nor left out of the pixel cap.
@@ -31,38 +33,39 @@ def preflight(pdf: bytes | str, max_pages: int, max_page_mpixels: float, candida
     import pypdfium2
     import pypdfium2.raw as pdfium_c
 
-    document = pypdfium2.PdfDocument(pdf)
-    try:
-        total = len(document)
-        wanted = sorted(set(candidates)) if candidates is not None else list(range(1, total + 1))
-        allowed: list[int] = []
-        skipped: dict[int, str] = {}
-        limit = max_page_mpixels * 1_000_000
-        for number in wanted:
-            if not 1 <= number <= total:
-                continue
-            if len(allowed) >= max_pages:
-                skipped[number] = "page_cap"
-                continue
-            try:
-                page = document[number - 1]
+    with PDFIUM_LOCK:
+        document = pypdfium2.PdfDocument(pdf)
+        try:
+            total = len(document)
+            wanted = sorted(set(candidates)) if candidates is not None else list(range(1, total + 1))
+            allowed: list[int] = []
+            skipped: dict[int, str] = {}
+            limit = max_page_mpixels * 1_000_000
+            for number in wanted:
+                if not 1 <= number <= total:
+                    continue
+                if len(allowed) >= max_pages:
+                    skipped[number] = "page_cap"
+                    continue
                 try:
-                    pixels = sum(_pixels(obj) for obj in page.get_objects(
-                        filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=MAX_FORM_DEPTH,
-                    ))
-                    pixels += _annotation_pixels(document, page)
-                finally:
-                    page.close()
-            except Exception:
-                skipped[number] = "unreadable_page"
-                continue
-            if pixels > limit:
-                skipped[number] = "image_too_large"
-            else:
-                allowed.append(number)
-        return Preflight(total, tuple(allowed), skipped)
-    finally:
-        document.close()
+                    page = document[number - 1]
+                    try:
+                        pixels = sum(_pixels(obj) for obj in page.get_objects(
+                            filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=MAX_FORM_DEPTH,
+                        ))
+                        pixels += _annotation_pixels(document, page)
+                    finally:
+                        page.close()
+                except Exception:
+                    skipped[number] = "unreadable_page"
+                    continue
+                if pixels > limit:
+                    skipped[number] = "image_too_large"
+                else:
+                    allowed.append(number)
+            return Preflight(total, tuple(allowed), skipped)
+        finally:
+            document.close()
 
 
 def _pixels(image: object) -> int:
