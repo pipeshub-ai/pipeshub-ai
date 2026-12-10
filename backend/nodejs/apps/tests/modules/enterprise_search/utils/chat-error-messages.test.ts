@@ -34,13 +34,6 @@ describe('enterprise_search/utils/chat-error-messages', () => {
       )
     })
 
-    it('says the answer took too long when the answering service sent no reply in time', () => {
-      const headersTimeout = Object.assign(new TypeError('fetch failed'), {
-        cause: Object.assign(new Error('Headers Timeout Error'), { code: 'UND_ERR_HEADERS_TIMEOUT' }),
-      })
-      expect(userFacingChatError(headersTimeout)).to.equal(CHAT_ERROR_MESSAGES.timedOut)
-    })
-
     it('keeps a deliberate 4xx message, which already speaks to the user', () => {
       const msg = 'No AI model is set up for this workspace yet.'
       expect(userFacingChatError(new BadRequestError(msg))).to.equal(msg)
@@ -73,7 +66,6 @@ describe('enterprise_search/utils/chat-error-messages', () => {
     it('keeps a 4xx message and replaces 5xx text', () => {
       expect(userFacingStatusError(400, 'That model name is not valid.')).to.equal('That model name is not valid.')
       expect(userFacingStatusError(503, 'upstream connect error')).to.equal(CHAT_ERROR_MESSAGES.unavailable)
-      expect(userFacingStatusError(504, 'The answer took too long.')).to.equal(CHAT_ERROR_MESSAGES.timedOut)
       expect(userFacingStatusError(500, 'KeyError: llm')).to.equal(CHAT_ERROR_MESSAGES.failed)
       expect(userFacingStatusError(undefined, 'x')).to.equal(CHAT_ERROR_MESSAGES.failed)
     })

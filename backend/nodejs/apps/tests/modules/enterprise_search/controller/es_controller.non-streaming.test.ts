@@ -434,7 +434,7 @@ describe('es_controller non-streaming chat routes', () => {
         })
 
         for (const [code, status, answered, message] of [
-          ['timeout', 504, 504, CHAT_ERROR_MESSAGES.timedOut],
+          ['timeout', 504, 504, CHAT_ERROR_MESSAGES.unavailable],
           ['needs_reconciliation', 409, 409, WORDS],
           ['unknown', 500, 502, CHAT_ERROR_MESSAGES.failed],
         ] as const) {
@@ -494,29 +494,6 @@ describe('es_controller non-streaming chat routes', () => {
         expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.unavailable)
       })
 
-      it('reports an AI backend that sent no headers in time as a 504 that says the answer took too long', async () => {
-        const headersTimeout = Object.assign(new TypeError('fetch failed'), {
-          cause: Object.assign(new Error('Headers Timeout Error'), { code: 'UND_ERR_HEADERS_TIMEOUT' }),
-        })
-        const r = await run(flow, (ai) => ai.failNetwork(exactPath(flow.aiPath), headersTimeout))
-
-        expect(r.ai.calls).to.have.length(1)
-        expect(r.error()?.statusCode).to.equal(504)
-        expect(r.error()?.message).to.equal(CHAT_ERROR_MESSAGES.timedOut)
-        expect(r.conversation().status).to.equal('Failed')
-        expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.timedOut)
-      })
-
-      it('passes on the AI backend stopping a run at its deadline as a 504', async () => {
-        const r = await run(flow, (ai) =>
-          ai.reply(exactPath(flow.aiPath), 504, { status: 'error', code: 'timeout', message: 'The answer took too long.' }),
-        )
-
-        expect(r.error()?.statusCode).to.equal(504)
-        expect(r.error()?.message).to.equal(CHAT_ERROR_MESSAGES.timedOut)
-        expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.timedOut)
-      })
-
       it('aborts the AI call when its client disconnects before the answer', async () => {
         const r = start(flow, (ai) => ai.stall(exactPath(flow.aiPath)))
         while (r.ai.calls.length === 0) await new Promise((resolve) => setImmediate(resolve))
@@ -546,7 +523,7 @@ describe('es_controller non-streaming chat routes', () => {
         expect(r.res.writableFinished).to.equal(true)
         expect(r.ai.signals[0]).to.not.equal(undefined)
         expect(r.ai.signals[0]?.aborted).to.equal(false)
-        })
+      })
 
       it('ends a run that outlasts its deadline with a JSON 504 and saves the turn as failed', async () => {
         sinon.stub(process, 'env').value({ ...process.env, NON_STREAMING_RUN_DEADLINE_S: '0.05' })

@@ -1,27 +1,21 @@
 """`stream_collector` turns a chat SSE stream into the JSON reply of the
 non-streaming `/chat` and `/agent/{id}/chat` routes."""
 
-import asyncio
 import json
-import logging
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock
 
 import pytest
 
 from app.agents.agent_loop.error_classification import _USER_MESSAGES
-from app.agents.agent_loop.protocol import stream_collector
 from app.agents.agent_loop.protocol.stream_collector import (
     _ERROR_CODE_STATUS,
     NO_RESPONSE_MESSAGE,
-    NON_STREAMING_RUN_DEADLINE_S,
-    RUN_DEADLINE_MESSAGE,
     SSEFrame,
     SSEFrameParser,
     StreamOutcome,
     collect_stream_outcome,
 )
-from tests.support.log_capture import assert_text_free
 
 
 def _frame(event: str, data: dict) -> str:
@@ -189,197 +183,6 @@ class TestCollectStreamOutcome:
         with pytest.raises(RuntimeError):
             await collect_stream_outcome(stream)
         assert stream.closed
-
-
-class _StallsAfter(_Stream):
-    """Yields its chunks, then never yields again: a run stuck on a model call."""
-
-    def __init__(self, *chunks: str | bytes) -> None:
-        super().__init__(*chunks)
-        self.stall_cancelled = False
-
-    async def __anext__(self) -> str | bytes:
-        if self._chunks:
-            return self._chunks.pop(0)
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            self.stall_cancelled = True
-            raise
-        raise AssertionError("unreachable")
-
-
-class TestRunDeadline:
-    """The non-streaming routes' own bound on a run, a backstop behind the caller's deadline."""
-
-    async def test_a_run_that_stalls_ends_at_the_deadline_as_a_504(self) -> None:
-        stream = _StallsAfter(_frame("STEP_STARTED", {}))
-
-        outcome = await asyncio.wait_for(collect_stream_outcome(stream, deadline_s=0.05), timeout=5)
-
-        response = outcome.to_response()
-        assert response.status_code == 504
-        assert _body(response)["code"] == "timeout"
-        assert _body(response)["message"] == RUN_DEADLINE_MESSAGE
-        assert stream.stall_cancelled
-        assert stream.closed
-
-    async def test_a_stream_whose_cleanup_stalls_does_not_hold_the_reply_past_the_deadline(
-        self, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        release_close = asyncio.Event()
-
-        class _CloseStalls(_StallsAfter):
-            async def aclose(self) -> None:
-                await release_close.wait()
-
-        monkeypatch.setattr(stream_collector, "DEADLINE_CLOSE_TIMEOUT_S", 0.05)
-        stream = _CloseStalls(_frame("STEP_STARTED", {}))
-
-        outcome = await asyncio.wait_for(collect_stream_outcome(stream, deadline_s=0.05), timeout=5)
-
-        assert outcome.error is not None
-        assert outcome.error["code"] == "timeout"
-        (close,) = stream_collector._PENDING_CLOSES
-        release_close.set()
-        await asyncio.wait_for(asyncio.wait({close}), timeout=5)
-        assert not stream_collector._PENDING_CLOSES
-
-    async def test_a_close_that_fails_after_its_allowance_is_logged_without_its_text_and_retired(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        release_close = asyncio.Event()
-
-        class _LateCloseFails(_StallsAfter):
-            async def aclose(self) -> None:
-                await release_close.wait()
-                raise OSError("connection reset by 10.0.0.7")
-
-        monkeypatch.setattr(stream_collector, "DEADLINE_CLOSE_TIMEOUT_S", 0.05)
-        stream = _LateCloseFails(_frame("STEP_STARTED", {}))
-
-        with caplog.at_level(logging.WARNING, logger="app.agents.agent_loop.protocol.stream_collector"):
-            outcome = await asyncio.wait_for(collect_stream_outcome(stream, deadline_s=0.05), timeout=5)
-            assert outcome.error is not None
-            assert outcome.error["code"] == "timeout"
-            (close,) = stream_collector._PENDING_CLOSES
-            release_close.set()
-            await asyncio.wait_for(asyncio.wait({close}), timeout=5)
-
-        failed = [r for r in caplog.records if r.getMessage() == "chat.run_close_failed"]
-        assert len(failed) == 1
-        assert (failed[0].error_type, failed[0].outcome, failed[0].levelno) == ("OSError", "failure", logging.WARNING)
-        assert_text_free(caplog.records, "10.0.0.7")
-        assert not stream_collector._PENDING_CLOSES
-
-    async def test_a_close_that_keeps_tearing_down_does_not_hold_the_reply(
-        self, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        release_teardown = asyncio.Event()
-        teardown_done = asyncio.Event()
-
-        class _SlowClose(_StallsAfter):
-            async def aclose(self) -> None:
-                # A teardown that goes on even when cancelled (producer and sandbox cleanup).
-                while not release_teardown.is_set():
-                    try:
-                        await release_teardown.wait()
-                    except asyncio.CancelledError:
-                        continue
-                teardown_done.set()
-
-        monkeypatch.setattr(stream_collector, "DEADLINE_CLOSE_TIMEOUT_S", 0.05)
-        stream = _SlowClose(_frame("STEP_STARTED", {}))
-
-        outcome = await asyncio.wait_for(collect_stream_outcome(stream, deadline_s=0.05), timeout=5)
-
-        # The reply came back while the teardown was still going on.
-        assert outcome.error is not None
-        assert outcome.error["code"] == "timeout"
-        assert not teardown_done.is_set()
-        (close,) = stream_collector._PENDING_CLOSES
-        release_teardown.set()
-        await asyncio.wait_for(asyncio.wait({close}), timeout=5)
-        assert teardown_done.is_set()
-        assert not stream_collector._PENDING_CLOSES
-
-    async def test_an_async_generator_stream_is_closed_after_the_deadline(self) -> None:
-        closed = asyncio.Event()
-
-        async def _generator() -> AsyncIterator[str]:
-            try:
-                yield _frame("STEP_STARTED", {})
-                await asyncio.Event().wait()
-            finally:
-                closed.set()
-
-        outcome = await asyncio.wait_for(collect_stream_outcome(_generator(), deadline_s=0.05), timeout=5)
-
-        assert outcome.error is not None
-        assert outcome.error["code"] == "timeout"
-        assert closed.is_set()
-
-    async def test_a_close_that_fails_after_the_deadline_keeps_the_504(self) -> None:
-        class _CloseFails(_StallsAfter):
-            async def aclose(self) -> None:
-                raise OSError("connection reset")
-
-        outcome = await asyncio.wait_for(
-            collect_stream_outcome(_CloseFails(_frame("STEP_STARTED", {})), deadline_s=0.05), timeout=5,
-        )
-
-        assert outcome.error is not None
-        assert outcome.error["code"] == "timeout"
-
-    async def test_a_close_that_fails_after_the_deadline_keeps_the_answer(self) -> None:
-        class _CloseFails(_StallsAfter):
-            async def aclose(self) -> None:
-                raise OSError("connection reset")
-
-        outcome = await asyncio.wait_for(
-            collect_stream_outcome(_CloseFails(_run_finished({"answer": "in time"})), deadline_s=0.05), timeout=5,
-        )
-
-        assert outcome == StreamOutcome(completion={"answer": "in time"})
-
-    async def test_an_answer_already_sent_is_kept_when_the_deadline_passes(self) -> None:
-        stream = _StallsAfter(_run_finished({"answer": "in time"}))
-
-        outcome = await asyncio.wait_for(collect_stream_outcome(stream, deadline_s=0.05), timeout=5)
-
-        assert outcome == StreamOutcome(completion={"answer": "in time"})
-
-    async def test_an_error_already_sent_is_kept_when_the_deadline_passes(self) -> None:
-        stream = _StallsAfter(_run_error("Provider quota exceeded", code="rate_limit"))
-
-        outcome = await asyncio.wait_for(collect_stream_outcome(stream, deadline_s=0.05), timeout=5)
-
-        assert outcome.error is not None
-        assert outcome.error["code"] == "rate_limit"
-        assert outcome.error["message"] == "Provider quota exceeded"
-
-    async def test_the_deadline_is_logged_as_a_deadline(self, caplog: pytest.LogCaptureFixture) -> None:
-        stream = _StallsAfter(_frame("STEP_STARTED", {}))
-
-        with caplog.at_level(logging.WARNING, logger="app.agents.agent_loop.protocol.stream_collector"):
-            await asyncio.wait_for(collect_stream_outcome(stream, deadline_s=0.05), timeout=5)
-
-        records = [r for r in caplog.records if r.getMessage() == "chat.run_deadline"]
-        assert len(records) == 1
-        assert (records[0].deadline_s, records[0].answered, records[0].failed) == (0.05, False, False)
-
-    async def test_a_timeout_raised_by_the_stream_itself_is_not_the_deadline(self) -> None:
-        class _Raises(_Stream):
-            async def __anext__(self) -> str:
-                raise TimeoutError("inner")
-
-        with pytest.raises(TimeoutError, match="inner"):
-            await collect_stream_outcome(_Raises(), deadline_s=60)
-
-    def test_the_backstop_deadline_stays_under_the_header_timeout_a_fetch_caller_runs_under(self) -> None:
-        # undici's default headersTimeout; Node's own, shorter deadline normally ends the call first.
-        node_headers_timeout_s = 300
-        assert 0 < NON_STREAMING_RUN_DEADLINE_S <= node_headers_timeout_s - 20
 
 
 class TestErrorResponse:

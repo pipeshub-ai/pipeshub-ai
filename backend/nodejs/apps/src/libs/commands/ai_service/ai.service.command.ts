@@ -90,14 +90,13 @@ export class AIServiceCommand<T> extends BaseCommand<AIServiceResponse<T>> {
       method: this.method,
       headers: sanitizedHeaders,
       body: this.body,
-      // A total budget across attempts, set above the AI service's own
-      // ceiling (600s for a first-time embedding-model download,
-      // `health.py`'s HEALTH_CHECK_TIMEOUT). It does not lift undici's own
-      // limits: the default dispatcher's headersTimeout (300s) still ends any
-      // call whose response headers have not arrived by then, with
-      // UND_ERR_HEADERS_TIMEOUT, so in practice no call here waits past 300s
-      // for an answer to start. Not applied to executeStream(), whose SSE
-      // progress stream is meant to outlive any single request.
+      // Above the AI service's own ceiling (600s for a first-time
+      // embedding-model download, `health.py`'s HEALTH_CHECK_TIMEOUT).
+      // Without it, undici's ~300s default cuts the call off first and the
+      // caller sees a transport error instead of the "model is still
+      // downloading, retry shortly" message the health check produced.
+      // Not applied to executeStream(), whose SSE progress stream is meant to
+      // outlive any single request.
       signal: budget,
     };
 

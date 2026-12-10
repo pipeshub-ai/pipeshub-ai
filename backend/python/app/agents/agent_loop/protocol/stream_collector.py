@@ -8,18 +8,13 @@ duplicated -- only the framing is undone here.
 
 from __future__ import annotations
 
-import asyncio
 import json
-import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from fastapi.responses import JSONResponse
 
 from app.agents.agent_loop.protocol.agui import AGUIEventType
-from app.core.org_context import spawn_in_request
-from app.utils.error_class import log_failure
-from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterable, Awaitable, Callable, Iterator
@@ -29,17 +24,6 @@ _ERROR_EVENTS = frozenset({"error", AGUIEventType.RUN_ERROR.value})
 
 NO_RESPONSE_MESSAGE = "The assistant did not produce a response. Please try again."
 CLIENT_DISCONNECTED_MESSAGE = "The request was cancelled before the answer finished."
-RUN_DEADLINE_MESSAGE = "The answer took too long and was stopped. Please send your message again."
-# A backstop: Node's non-streaming call gives up first (its own deadline, 90 s by
-# default) and the run stops as a disconnect. This bound holds when the caller
-# does not: a raised Node deadline, or a client that never aborts. It stays under
-# fetch's default headersTimeout (300 s), past which a reply is dropped unexplained.
-NON_STREAMING_RUN_DEADLINE_S = 270.0
-# Past the deadline the stream's cleanup gets this long: a cleanup that stalls
-# must not hold the reply the deadline exists to send.
-DEADLINE_CLOSE_TIMEOUT_S = 5.0
-
-logger = logging.getLogger(__name__)
 
 # User-facing codes from `error_classification.classify_exception` and the
 # chat routes. Node only shows the message of a sub-500 reply, so codes whose
@@ -208,50 +192,10 @@ def _kept_event(frame: SSEFrame, keep: frozenset[str]) -> dict[str, Any] | None:
     return {"name": name, "value": value} if isinstance(name, str) and name in keep else None
 
 
-# Closes still running past their allowance: held so they are not collected before they finish.
-_PENDING_CLOSES: set[asyncio.Task[Any]] = set()
-
-
-def _close_finished(close: asyncio.Task[Any]) -> None:
-    """Retire a close, in time or late: a failure is logged without its text, so asyncio never reports it unretrieved."""
-    _PENDING_CLOSES.discard(close)
-    if close.cancelled():
-        return
-    error = close.exception()
-    if error is not None:
-        # A warning: the reply was already chosen; the text can echo what the run was sent.
-        log_failure(logger, "chat.run_close_failed", error, level=logging.WARNING, include_error_text=False)
-
-
-async def _close_within_allowance(aclose: Callable[[], Awaitable[Any]]) -> None:
-    """Close the stream after the deadline without letting its cleanup hold the reply.
-
-    `wait_for` would wait for a cancelled close to finish its own teardown, so the close
-    runs as a task: past the allowance it is left to finish in the background. A close
-    that fails is logged, so the outcome already chosen still goes back.
-    """
-    async def _close() -> None:
-        # An async generator's `aclose()` is an awaitable, not a coroutine a task can run directly.
-        await aclose()
-
-    close = spawn_in_request(_close(), name="chat.run_close")
-    done, _ = await asyncio.wait({close}, timeout=DEADLINE_CLOSE_TIMEOUT_S)
-    if not done:
-        _PENDING_CLOSES.add(close)
-        close.add_done_callback(_close_finished)
-        log_event(
-            logger, "chat.run_close_timeout", level=logging.WARNING,
-            close_timeout_s=DEADLINE_CLOSE_TIMEOUT_S,
-        )
-        return
-    _close_finished(close)
-
-
 async def collect_stream_outcome(
     body_iterator: AsyncIterable[str | bytes],
     is_disconnected: Callable[[], Awaitable[bool]] | None = None,
     keep_events: frozenset[str] = frozenset(),
-    deadline_s: float | None = None,
 ) -> StreamOutcome:
     """Consumes the whole stream and returns its root run's LAST terminal frame.
 
@@ -268,10 +212,6 @@ async def collect_stream_outcome(
 
     `keep_events` names the root run's custom events that go back with the
     answer (`StreamOutcome.events`); every other one is dropped as before.
-
-    `deadline_s` bounds the whole run: past it the stream is cancelled, which
-    stops the agent loop as a disconnect does, and the outcome is a `timeout`
-    error unless the run had already ended with an answer or an error.
     """
     parser = SSEFrameParser()
     completion: dict[str, Any] | None = None
@@ -294,32 +234,18 @@ async def collect_stream_outcome(
                 completion, error = None, frame.data
 
     iterator = body_iterator.__aiter__()
-    deadline = asyncio.timeout(deadline_s)
     try:
-        async with deadline:
-            async for chunk in iterator:
-                absorb(parser.feed(chunk))
-                if completion is None and is_disconnected is not None and await is_disconnected():
-                    return StreamOutcome(
-                        error={"message": CLIENT_DISCONNECTED_MESSAGE, "code": "client_disconnected"},
-                    )
-            absorb(parser.flush())
-    except TimeoutError:
-        if not deadline.expired():
-            raise
-        log_event(
-            logger, "chat.run_deadline", level=logging.WARNING,
-            deadline_s=deadline_s, answered=completion is not None, failed=error is not None,
-        )
-        if completion is None and error is None:
-            return StreamOutcome(error={"message": RUN_DEADLINE_MESSAGE, "code": "timeout"})
+        async for chunk in iterator:
+            absorb(parser.feed(chunk))
+            if completion is None and is_disconnected is not None and await is_disconnected():
+                return StreamOutcome(
+                    error={"message": CLIENT_DISCONNECTED_MESSAGE, "code": "client_disconnected"},
+                )
+        absorb(parser.flush())
     finally:
         aclose = getattr(iterator, "aclose", None)
         if aclose is not None:
-            if deadline.expired():
-                await _close_within_allowance(aclose)
-            else:
-                await aclose()
+            await aclose()
     return StreamOutcome(completion=completion, error=error, events=tuple(events))
 
 
@@ -329,6 +255,4 @@ __all__ = [
     "StreamOutcome",
     "collect_stream_outcome",
     "NO_RESPONSE_MESSAGE",
-    "NON_STREAMING_RUN_DEADLINE_S",
-    "RUN_DEADLINE_MESSAGE",
 ]

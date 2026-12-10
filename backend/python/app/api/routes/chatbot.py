@@ -30,10 +30,7 @@ from app.agents.agent_loop.cancellation.registry import (
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
 from app.agents.agent_loop.protocol import AGUIEventType, frame, resolve_protocol
-from app.agents.agent_loop.protocol.stream_collector import (
-    NON_STREAMING_RUN_DEADLINE_S,
-    collect_stream_outcome,
-)
+from app.agents.agent_loop.protocol.stream_collector import collect_stream_outcome
 from app.agents.agent_loop.skills.graph_store import (
     erase_session_learned_skills,
     erase_session_skill_candidates,
@@ -2760,128 +2757,119 @@ async def _stream_chat_via_agent_loop(
         user_context_flag_task, entity_vector_store_task,
     ]
 
-    setup_tasks = [llm_task, *background_tasks]
     try:
-        try:
-            turn_profile, llm_bundle = await llm_task
-            if not llm_bundle or llm_bundle[0] is None:
-                raise LLMNotConfiguredError(LLM_MISSING_FOR_CHAT)
-            llm, model_config, ai_models_config = llm_bundle
-        except Exception as exc:
-            for pending in background_tasks:
-                pending.cancel()
-            await asyncio.gather(*background_tasks, return_exceptions=True)
-            log_turn_end(logger_, "error", exc=exc, code="llm_initialization_failed", run_id=query_info.runId)
-            error_code, user_message = classify_exception(exc)
-            if error_code == "unknown":
-                user_message = CHAT_MODEL_START_FAILED
-            if protocol == "agui":
-                # A Private AI mode's refusal of the model keeps its own code (`AI_MODE_PLACEMENT_REFUSED`), as the
-                # agent route's stream does: the same request gets the same refusal.
-                refusal = getattr(exc, "code", None) if isinstance(exc, ModelNotAllowedError) else None
-                evt = frame(AGUIEventType.RUN_ERROR, **with_unopened_provenance({
-                    "message": user_message,
-                    "code": refusal if isinstance(refusal, str) and refusal else "llm_initialization_failed",
-                }))
-                yield f"event: {evt['event']}\ndata: {json.dumps(evt['data'])}\n\n"
-            else:
-                yield create_sse_event("error", with_unopened_provenance({"error": user_message}))
-            return
-
-        system_prompts_config: dict[str, Any] = await prompts_task
-
-        policy = resolve_chat_mode_policy(query_info.chatMode)
-        is_multimodal_llm = bool(model_config.get("isMultimodal"))
-        context_length = turn_profile.window(model_config.get("contextLength") or DEFAULT_CONTEXT_LENGTH)
-        configured_window = _shaping_window(turn_profile, model_config.get("contextLength"), context_length)
-
-        # When the request carries agentCapabilities and we're in agent mode,
-        # build a capabilities-aware policy instead of the static AGENT_POLICY.
-        chat_mode_str = (query_info.chatMode or "").strip().lower()
-        if chat_mode_str == "agent" or chat_mode_str.startswith("agent:"):
-            raw_caps = query_info.agentCapabilities
-            if raw_caps and isinstance(raw_caps, dict):
-                caps = AgentCapabilities(
-                    internal_search=bool(raw_caps.get("internalSearch", True)),
-                    web_search=bool(raw_caps.get("webSearch", True)),
-                    deep_search=bool(raw_caps.get("deepSearch", False)),
-                )
-                policy = resolve_agent_policy(caps)
-        policy = _turn_policy(policy, query_info.agentCapabilities, turn_profile)
-
-        # strictScope rides along inside `filters` (not a separate top-level key)
-        # so every downstream consumer that already forwards `filters` straight
-        # into `get_accessible_virtual_record_ids` picks it up for free.
-        effective_filters: dict[str, Any] = dict(query_info.filters or {})
-        if query_info.strictScope:
-            effective_filters["strictScope"] = True
-
-        extension_fields = chat_extension.query_fields(query_info)
-        attachments, previous_conversations = await keep_accessible_attachments(
-            graph_provider,
-            org_id=org_id,
-            user_id=user_id,
-            is_service_account=bool(user.get("isServiceAccount")),
-            attachments=query_info.attachments,
-            # The edition may rewrite the history the run reads (shared-chat rows): filter that copy.
-            previous_conversations=extension_fields.pop("previous_conversations", query_info.previousConversations),
-            logger=logger_,
-            connection_sources=connection_limit(user),
-            conversation_id=query_info.conversationId,
-            acl_version=query_info.aclVersion,
-        )
-        query_dict = {
-            "query": query_info.query,
-            "limit": query_info.limit,
-            "previous_conversations": previous_conversations,
-            "historyLabel": query_info.historyLabel,
-            "filters": effective_filters,
-            "allowedFilters": query_info.allowedFilters,
-            "connectionLimit": connection_limit(user),
-            "retrievalMode": query_info.retrievalMode,
-            "quickMode": query_info.quickMode,
-            "chatMode": query_info.chatMode,
-            "timezone": query_info.timezone,
-            "currentTime": query_info.currentTime,
-            "conversationId": query_info.conversationId,
-            "projectInstructions": query_info.projectInstructions,
-            "projectId": query_info.projectId,
-            "attachments": attachments,
-            "enableRecordIdShortening": query_info.enableRecordIdShortening,
-            "includeRetrievalContext": query_info.includeRetrievalContext,
-            "keywordSearchBudget": query_info.keywordSearchBudget,
-            "codeVectorScope": query_info.codeVectorScope,
-            "runId": query_info.runId,
-            "aclVersion": query_info.aclVersion,
-            "is_service_account": bool(user.get("isServiceAccount")),
-            "resolvedFlowRules": resolved.flow if resolved is not None else None,
-            "scheduleFiring": scheduled_turn(request.headers),
-            "nodeAuthorization": request.headers.get("authorization"),
-        }
-        query_dict.update(extension_fields)
-        user_info = {
-            "userId": user_id,
-            "orgId": org_id,
-            "userEmail": user.get("email") or "",
-            "sendUserInfo": send_user_info_param(request),
-            "isServiceAccount": bool(user.get("isServiceAccount")),
-        }
-
-        user_doc, org_doc, user_context_flag = await asyncio.gather(
-            user_doc_task, org_doc_task, user_context_flag_task, return_exceptions=True,
-        )
-        org_info = enrich_chat_identity(
-            user_info, org_id, user_doc, org_doc, user_context_flag, logger_,
-        )
-
-        entity_vector_store = await entity_vector_store_task
-    except BaseException:
-        # A deadline or a disconnect during setup is a CancelledError, which the
-        # handlers above do not catch: the loaders still running must stop too.
-        for pending in setup_tasks:
+        turn_profile, llm_bundle = await llm_task
+        if not llm_bundle or llm_bundle[0] is None:
+            raise LLMNotConfiguredError(LLM_MISSING_FOR_CHAT)
+        llm, model_config, ai_models_config = llm_bundle
+    except Exception as exc:
+        for pending in background_tasks:
             pending.cancel()
-        await asyncio.gather(*setup_tasks, return_exceptions=True)
-        raise
+        await asyncio.gather(*background_tasks, return_exceptions=True)
+        log_turn_end(logger_, "error", exc=exc, code="llm_initialization_failed", run_id=query_info.runId)
+        error_code, user_message = classify_exception(exc)
+        if error_code == "unknown":
+            user_message = CHAT_MODEL_START_FAILED
+        if protocol == "agui":
+            # A Private AI mode's refusal of the model keeps its own code (`AI_MODE_PLACEMENT_REFUSED`), as the
+            # agent route's stream does: the same request gets the same refusal.
+            refusal = getattr(exc, "code", None) if isinstance(exc, ModelNotAllowedError) else None
+            evt = frame(AGUIEventType.RUN_ERROR, **with_unopened_provenance({
+                "message": user_message,
+                "code": refusal if isinstance(refusal, str) and refusal else "llm_initialization_failed",
+            }))
+            yield f"event: {evt['event']}\ndata: {json.dumps(evt['data'])}\n\n"
+        else:
+            yield create_sse_event("error", with_unopened_provenance({"error": user_message}))
+        return
+
+    system_prompts_config: dict[str, Any] = await prompts_task
+
+    policy = resolve_chat_mode_policy(query_info.chatMode)
+    is_multimodal_llm = bool(model_config.get("isMultimodal"))
+    context_length = turn_profile.window(model_config.get("contextLength") or DEFAULT_CONTEXT_LENGTH)
+    configured_window = _shaping_window(turn_profile, model_config.get("contextLength"), context_length)
+
+    # When the request carries agentCapabilities and we're in agent mode,
+    # build a capabilities-aware policy instead of the static AGENT_POLICY.
+    chat_mode_str = (query_info.chatMode or "").strip().lower()
+    if chat_mode_str == "agent" or chat_mode_str.startswith("agent:"):
+        raw_caps = query_info.agentCapabilities
+        if raw_caps and isinstance(raw_caps, dict):
+            caps = AgentCapabilities(
+                internal_search=bool(raw_caps.get("internalSearch", True)),
+                web_search=bool(raw_caps.get("webSearch", True)),
+                deep_search=bool(raw_caps.get("deepSearch", False)),
+            )
+            policy = resolve_agent_policy(caps)
+    policy = _turn_policy(policy, query_info.agentCapabilities, turn_profile)
+
+    # strictScope rides along inside `filters` (not a separate top-level key)
+    # so every downstream consumer that already forwards `filters` straight
+    # into `get_accessible_virtual_record_ids` picks it up for free.
+    effective_filters: dict[str, Any] = dict(query_info.filters or {})
+    if query_info.strictScope:
+        effective_filters["strictScope"] = True
+
+    extension_fields = chat_extension.query_fields(query_info)
+    attachments, previous_conversations = await keep_accessible_attachments(
+        graph_provider,
+        org_id=org_id,
+        user_id=user_id,
+        is_service_account=bool(user.get("isServiceAccount")),
+        attachments=query_info.attachments,
+        # The edition may rewrite the history the run reads (shared-chat rows): filter that copy.
+        previous_conversations=extension_fields.pop("previous_conversations", query_info.previousConversations),
+        logger=logger_,
+        connection_sources=connection_limit(user),
+        conversation_id=query_info.conversationId,
+        acl_version=query_info.aclVersion,
+    )
+    query_dict = {
+        "query": query_info.query,
+        "limit": query_info.limit,
+        "previous_conversations": previous_conversations,
+        "historyLabel": query_info.historyLabel,
+        "filters": effective_filters,
+        "allowedFilters": query_info.allowedFilters,
+        "connectionLimit": connection_limit(user),
+        "retrievalMode": query_info.retrievalMode,
+        "quickMode": query_info.quickMode,
+        "chatMode": query_info.chatMode,
+        "timezone": query_info.timezone,
+        "currentTime": query_info.currentTime,
+        "conversationId": query_info.conversationId,
+        "projectInstructions": query_info.projectInstructions,
+        "projectId": query_info.projectId,
+        "attachments": attachments,
+        "enableRecordIdShortening": query_info.enableRecordIdShortening,
+        "includeRetrievalContext": query_info.includeRetrievalContext,
+        "keywordSearchBudget": query_info.keywordSearchBudget,
+        "codeVectorScope": query_info.codeVectorScope,
+        "runId": query_info.runId,
+        "aclVersion": query_info.aclVersion,
+        "is_service_account": bool(user.get("isServiceAccount")),
+        "resolvedFlowRules": resolved.flow if resolved is not None else None,
+        "scheduleFiring": scheduled_turn(request.headers),
+        "nodeAuthorization": request.headers.get("authorization"),
+    }
+    query_dict.update(extension_fields)
+    user_info = {
+        "userId": user_id,
+        "orgId": org_id,
+        "userEmail": user.get("email") or "",
+        "sendUserInfo": send_user_info_param(request),
+        "isServiceAccount": bool(user.get("isServiceAccount")),
+    }
+
+    user_doc, org_doc, user_context_flag = await asyncio.gather(
+        user_doc_task, org_doc_task, user_context_flag_task, return_exceptions=True,
+    )
+    org_info = enrich_chat_identity(
+        user_info, org_id, user_doc, org_doc, user_context_flag, logger_,
+    )
+
+    entity_vector_store = await entity_vector_store_task
 
     client_name = request.headers.get("client-name")
 
@@ -3004,7 +2992,6 @@ async def askAI(
     ))
     outcome = await collect_stream_outcome(
         stream, request.is_disconnected, keep_events=get_chat_extension().completion_events(),
-        deadline_s=NON_STREAMING_RUN_DEADLINE_S,
     )
     return outcome.to_response()
 

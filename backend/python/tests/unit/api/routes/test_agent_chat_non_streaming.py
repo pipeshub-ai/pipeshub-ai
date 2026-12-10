@@ -3,9 +3,6 @@ runs `chat_stream()` and drains its `body_iterator` through
 `stream_collector` rather than duplicating the agent-loop pipeline.
 Frame-level parsing is covered in `test_stream_collector.py`."""
 
-import asyncio
-import json
-from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -198,20 +195,3 @@ class TestChatNonStreaming:
             await chat(request, "agent-1")
 
         assert request.state.chat_streaming is False
-
-    async def test_a_run_that_outlasts_the_deadline_is_a_504(self) -> None:
-        from app.api.routes.agent import chat
-
-        async def _stalls() -> AsyncIterator[str]:
-            yield 'event: STEP_STARTED\ndata: {"type": "STEP_STARTED"}\n\n'
-            await asyncio.Event().wait()
-
-        stream = StreamingResponse(_stalls(), media_type="text/event-stream")
-        with (
-            patch("app.api.routes.agent.chat_stream", new=AsyncMock(return_value=stream)),
-            patch("app.api.routes.agent.NON_STREAMING_RUN_DEADLINE_S", 0.05),
-        ):
-            response = await asyncio.wait_for(chat(_request(), "agent-1"), timeout=5)
-
-        assert response.status_code == 504
-        assert json.loads(response.body)["code"] == "timeout"

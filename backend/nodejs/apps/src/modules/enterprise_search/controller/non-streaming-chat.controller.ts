@@ -9,6 +9,7 @@ import {
 } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
 import { logLevelFor } from '../../../libs/utils/error.middleware.utils';
+import { abortOnClientClose } from '../../../libs/utils/release-on-close';
 import {
   validateNoFormatSpecifiers,
   validateNoXSS,
@@ -229,15 +230,6 @@ const nonStreamingTurn =
         void ProjectService.touchActivity(conversation.projectId.toString());
       }
 
-      // `res` closes before it finishes only when the client went away; `req`'s
-      // 'close' fires once its body is read, so it cannot tell the two apart.
-      const clientGone = new AbortController();
-      const onClose = (): void => {
-        if (!res.writableFinished) clientGone.abort();
-      };
-      res.on('close', onClose);
-      // A client that left while the turn was set up closed `res` before anyone listened.
-      if (res.destroyed) clientGone.abort();
       const turn = await completeTurn({
         target,
         conversation,
@@ -271,8 +263,8 @@ const nonStreamingTurn =
         requestId,
         run,
         answer: turns.streamFor(req, deps).answer,
-        signal: clientGone.signal,
-      }).finally(() => res.off('close', onClose));
+        signal: abortOnClientClose(res),
+      });
       outcome = outcomeForStatus(turn.conversation.status as string);
       // Release before replying: a client that sends again on seeing the answer must not meet our lease.
       await gate?.settle(outcome);

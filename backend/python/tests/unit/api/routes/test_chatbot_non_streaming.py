@@ -2,10 +2,8 @@
 route Node's `createConversation` / `addMessage` call. It must run the same
 agent-loop stream `/chat/stream` runs and return only its final result."""
 
-import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import ExitStack
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -109,65 +107,6 @@ class TestAskAINonStreaming:
 
         assert response.status_code == 500
         assert json.loads(response.body)["code"] == "no_response"
-
-    async def test_a_run_that_outlasts_the_deadline_is_a_504(self) -> None:
-        from app.api.routes.chatbot import askAI
-
-        async def _stalls() -> AsyncIterator[str]:
-            yield 'event: STEP_STARTED\ndata: {"type": "STEP_STARTED"}\n\n'
-            await asyncio.Event().wait()
-
-        with (
-            patch("app.api.routes.chatbot._generate_chat_stream_via_agent_loop", new=MagicMock(return_value=_stalls())),
-            patch("app.api.routes.chatbot.record_event"),
-            patch("app.api.routes.chatbot.NON_STREAMING_RUN_DEADLINE_S", 0.05),
-        ):
-            response = await asyncio.wait_for(askAI(
-                _request(),
-                retrieval_service=MagicMock(),
-                graph_provider=_live_graph(),
-                config_service=MagicMock(),
-                cancellation_registry=_registry(),
-            ), timeout=5)
-
-        assert response.status_code == 504
-        assert json.loads(response.body)["code"] == "timeout"
-
-    async def test_a_deadline_during_setup_stops_the_setup_work(self) -> None:
-        from app.api.routes.chatbot import askAI
-        from app.modules.agents.chat_extension import get_chat_extension
-
-        loaders = (
-            "get_llm_for_chat", "load_system_prompts", "_load_user_doc", "_load_org_doc",
-            "is_user_context_enabled", "load_entity_vector_store",
-        )
-        cancelled: list[str] = []
-
-        def _never_returns(name: str) -> Callable[..., Awaitable[None]]:
-            async def _wait(*_args, **_kwargs) -> None:
-                try:
-                    await asyncio.Event().wait()
-                except asyncio.CancelledError:
-                    cancelled.append(name)
-                    raise
-            return _wait
-
-        with ExitStack() as stack:
-            for name in loaders:
-                stack.enter_context(patch(f"app.api.routes.chatbot.{name}", new=_never_returns(name)))
-            stack.enter_context(patch.object(get_chat_extension(), "preflight", new=AsyncMock(return_value=None)))
-            stack.enter_context(patch("app.api.routes.chatbot.record_event"))
-            stack.enter_context(patch("app.api.routes.chatbot.NON_STREAMING_RUN_DEADLINE_S", 0.05))
-            response = await asyncio.wait_for(askAI(
-                _request(),
-                retrieval_service=MagicMock(),
-                graph_provider=_live_graph(),
-                config_service=MagicMock(),
-                cancellation_registry=_registry(),
-            ), timeout=5)
-
-        assert response.status_code == 504
-        assert sorted(cancelled) == sorted(loaders)
 
     async def test_records_a_non_streaming_session(self):
         _, _, record_event = await _call(
