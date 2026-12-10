@@ -26,6 +26,7 @@ from harness_core.kernel.session_tools import (
     encode_tools,
     tools_digest,
 )
+from harness_core.tools.budget import MAX_TOOLS_PER_REQUEST
 from harness_core.tools.call_tool import CALL_TOOL, unwrapped
 
 if TYPE_CHECKING:
@@ -46,6 +47,12 @@ RUN_TOOLS = frozenset({SUBMIT_PLAN})
 
 def _session_tools(tools: tuple[ToolSchema, ...]) -> tuple[ToolSchema, ...]:
     return tuple(s for s in tools if s.name not in RUN_TOOLS)
+
+
+def _with_run_tools(listed: tuple[ToolSchema, ...], run_tools: list[ToolSchema]) -> list[ToolSchema] | None:
+    """The session's list and the run's gate tools within one request's limit: the gate tools always go (without
+    ``submit_plan`` a plan-gated run cannot act), so a list pinned full before is cut at its end to make room."""
+    return [*listed[: max(MAX_TOOLS_PER_REQUEST - len(run_tools), 0)], *run_tools] or None
 
 class SessionToolLists:
     def __init__(
@@ -76,11 +83,13 @@ class SessionToolLists:
                 return call
             pinned = _session_tools(pinned)
             self._held(key, _session_tools(offered), pinned)
-            return dataclasses.replace(call, tools=[*pinned, *run_tools] or None)
-        listed, event = self._pinning.get(key) or await self._pin(key, _session_tools(offered))
+            return dataclasses.replace(call, tools=_with_run_tools(pinned, run_tools))
+        # The list keeps room for the gate tools a later run of the session may add beside it.
+        session_tools = _session_tools(offered)[: MAX_TOOLS_PER_REQUEST - len(RUN_TOOLS)]
+        listed, event = self._pinning.get(key) or await self._pin(key, session_tools)
         if not any(e is event for e in events):
             events.append(event)
-        return dataclasses.replace(call, tools=[*listed, *run_tools] or None)
+        return dataclasses.replace(call, tools=_with_run_tools(listed, run_tools))
 
     def unwrap(self, call: ToolCall) -> ToolCall:
         if call.name != CALL_TOOL or self._tools.describe(CALL_TOOL) is None:

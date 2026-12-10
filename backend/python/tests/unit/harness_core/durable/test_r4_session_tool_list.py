@@ -32,6 +32,8 @@ from harness_core.tools.call_tool import (
 from .support import ORG, RUN, SESSION, Crash, World, reply, scripted
 
 if TYPE_CHECKING:
+    import pytest
+
     from harness_core.kernel.durable.ports import ModelCall
     from harness_core.kernel.fold import RunState
 
@@ -277,3 +279,46 @@ async def test_r4_a_plan_gated_first_run_does_not_pin_submit_plan_for_later_runs
     session = fold_session(world.journal.events(SESSION), stream_id=SESSION)
     entry = session.tool_lists["react"]
     assert isinstance(entry, dict) and entry["count"] == 2
+
+
+async def test_r4_a_full_pinned_list_and_submit_plan_stay_within_the_request_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat whose first run filled the request (no gate) pins a list that leaves room for ``submit_plan``, so a
+    later plan-gated run sends the pinned list and ``submit_plan`` and never more than the limit."""
+    from harness_core.kernel.durable import tool_lists
+
+    monkeypatch.setattr(tool_lists, "MAX_TOOLS_PER_REQUEST", 3, raising=False)
+    world = _world()
+    shaper = GrowingShaper(world, extra=["extra_tool"])
+    _, port = scripted(reply("READY"))
+    assert (await world.run(world.kernel(port, shaper=shaper))).status == "completed"
+    assert len(port.calls[0].tools or []) <= 3
+
+    shaper.plan = True
+    _admit_next(world)
+    _, later = scripted(reply("planned"))
+    assert (await world.run(world.kernel(later, shaper=shaper), NEXT)).status == "completed"
+    names = [t.name for t in later.calls[0].tools or []]
+    assert SUBMIT_PLAN in names
+    assert len(names) <= 3
+
+
+async def test_r4_a_list_pinned_full_before_still_fits_submit_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A list pinned full earlier (at the limit) is cut at its end for a plan-gated run: ``submit_plan`` goes, and the
+    request stays within the limit."""
+    from harness_core.kernel.durable import tool_lists
+
+    monkeypatch.setattr(tool_lists, "MAX_TOOLS_PER_REQUEST", 4, raising=False)
+    world = _world()
+    shaper = GrowingShaper(world, extra=["extra_tool"])
+    _, port = scripted(reply("READY"))
+    assert (await world.run(world.kernel(port, shaper=shaper))).status == "completed"
+    first = [t.name for t in port.calls[0].tools or []]
+    assert len(first) == 3
+
+    monkeypatch.setattr(tool_lists, "MAX_TOOLS_PER_REQUEST", 3, raising=False)
+    shaper.plan = True
+    _admit_next(world)
+    _, later = scripted(reply("planned"))
+    assert (await world.run(world.kernel(later, shaper=shaper), NEXT)).status == "completed"
+    names = [t.name for t in later.calls[0].tools or []]
+    assert names == [*first[:2], SUBMIT_PLAN]
