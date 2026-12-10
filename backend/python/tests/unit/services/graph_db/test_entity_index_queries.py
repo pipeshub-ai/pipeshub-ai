@@ -60,7 +60,7 @@ def test_sources_are_a_fixed_set() -> None:
         CollectionNames.CATEGORIES.value, CollectionNames.LANGUAGES.value,
         CollectionNames.SUBCATEGORIES1.value, CollectionNames.SUBCATEGORIES2.value,
         CollectionNames.SUBCATEGORIES3.value, CollectionNames.USERS.value, CollectionNames.PEOPLE.value,
-        CollectionNames.ORGS.value,
+        CollectionNames.ORGS.value, CollectionNames.NAMED_ENTITIES.value,
     }
 
 
@@ -191,6 +191,21 @@ class TestArango:
         query, _ = _arango_call(p)
         assert "(n.orgId == @scope_id OR n.orgId == null)" in query
         assert "name: n.departmentName" in query
+
+
+async def test_named_entities_are_paged_by_org_with_their_kind_and_merge() -> None:
+    """The rebuild drops merged and non-embeddable rows itself, so the page
+    keeps them (a short page still means the source is exhausted)."""
+    neo, arango = _neo4j([]), _arango([])
+    await neo.page_entity_index_source(CollectionNames.NAMED_ENTITIES.value, "org-1", "n1", 10)
+    await arango.page_entity_index_source(CollectionNames.NAMED_ENTITIES.value, "org-1", "n1", 10)
+    cypher, aql = _neo4j_call(neo)[0], _arango_call(arango)[0]
+    assert "MATCH (n:NamedEntity)" in cypher and "n.orgId = $scope_id" in cypher and "n.id > $after_key" in cypher
+    assert "n.kind AS kind" in cypher and "n.mergedInto AS mergedInto" in cypher
+    assert "mergedInto IS NULL" not in cypher
+    assert "n.orgId == @scope_id" in aql and "n._key > @after_key" in aql
+    assert "kind: n.kind" in aql and "mergedInto: n.mergedInto" in aql
+    assert "mergedInto == null" not in aql
 
 
 async def test_record_group_name_falls_back_like_the_index_path() -> None:

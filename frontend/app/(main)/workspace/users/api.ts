@@ -204,6 +204,21 @@ export const UsersApi = {
   },
 
   /**
+   * One person's row as the list shows it, wherever they fall in it (a "View profile" link can name anyone): found by
+   * their email, as a search would. Null when they are not listed here or a lookup fails.
+   */
+  async findListedUser(id: string): Promise<User | null> {
+    try {
+      const { email } = await UsersApi.getUser(id);
+      if (!email) return null;
+      const { users } = await UsersApi.listUsers({ search: email, limit: 25 }, { suppressErrorToast: true });
+      return users.find((u) => u.userId === id) ?? null;
+    } catch {
+      return null;
+    }
+  },
+
+  /**
    * Batch lookup users by their MongoDB IDs.
    * POST /api/v1/users/by-ids
    * Use this to enrich known user IDs with name/email without scanning

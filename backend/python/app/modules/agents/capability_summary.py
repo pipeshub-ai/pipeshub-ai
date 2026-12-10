@@ -221,7 +221,7 @@ def build_capability_summary(state: dict[str, Any]) -> str:
     domains, domain_notes = _get_all_tool_domains(state)
     toolset_failures: dict[str, Any] = state.get("toolset_load_failures") or {}
     has_failures = (
-        any(reason == "not_authenticated" for reason in toolset_failures.values())
+        any(reason in ("not_authenticated", "misconfigured") for reason in toolset_failures.values())
         or bool(state.get("mcp_tool_load_failures"))
         or bool(state.get("mcp_server_instructions"))
     )
@@ -234,6 +234,7 @@ def build_capability_summary(state: dict[str, Any]) -> str:
     if domains:
         _build_actions_section(domains=domains, domain_notes=domain_notes, parts=parts)
     _build_auth_status_section(state=state, parts=parts)
+    _build_admin_setup_section(state=state, parts=parts)
     _build_mcp_failures_section(state=state, parts=parts)
     _build_mcp_instructions_section(state=state, parts=parts)
 
@@ -272,6 +273,30 @@ def _build_auth_status_section(state: dict[str, Any], *, parts: list[str]) -> No
     )
     for name in unauthenticated:
         parts.append(f"- {name}")
+    parts.append("")
+
+
+def _build_admin_setup_section(state: dict[str, Any], *, parts: list[str]) -> None:
+    """Toolsets configured for this agent whose saved settings can never work
+    (`toolset_load_failures[name] == "misconfigured"`), each with the fix the
+    factory wrote. Signing in again cannot fix these, so the model must not
+    send the user to authenticate."""
+    failures: dict[str, Any] = state.get("toolset_load_failures") or {}
+    misconfigured = sorted(name for name, reason in failures.items() if reason == "misconfigured")
+    if not misconfigured:
+        return
+    fixes: dict[str, Any] = state.get("toolset_misconfigurations") or {}
+    parts.append("### Needs Its Settings Fixed")
+    parts.append(
+        "The following toolsets are configured for this agent but their saved "
+        "settings are wrong, so their tools are unavailable. Signing in again "
+        "won't help. If the user's query targets one of these, tell them plainly "
+        "that whoever set the toolset up must fix its settings (its owner for a "
+        "personal one, an administrator for a shared one), and what to fix:"
+    )
+    for name in misconfigured:
+        fix = fixes.get(name)
+        parts.append(f"- {name}: {fix}" if isinstance(fix, str) and fix else f"- {name}")
     parts.append("")
 
 

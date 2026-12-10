@@ -819,6 +819,22 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
     # Initialization & Configuration
     # ============================================================================
 
+    @classmethod
+    def auth_save_problem(
+        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None
+    ) -> str | None:
+        """The site check ``init`` makes for a client that sends credentials to the site URL itself."""
+        if str(auth_config.get("authType") or "").strip().upper() not in ("API_TOKEN", "BASIC_AUTH"):
+            return None
+        site = auth_config.get("baseUrl")
+        if not isinstance(site, str) or not site.strip():
+            return None
+        try:
+            atlassian_cloud_site_root(site)
+        except ValueError as e:
+            return str(e)
+        return None
+
     async def _build_jira_client(self):
         """EE override point: swap to EE JiraClient for org-scoped OAuth inheritance."""
         return await JiraClient.build_from_services(

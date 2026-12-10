@@ -967,6 +967,7 @@
     "record": "记录"
   },
   "chat": {
+    "waitingForUpload": "正在等待上传完成…",
     "promptLibrary": {
       "title": "提示词库",
       "newTitle": "新建提示词",
@@ -1098,6 +1099,8 @@
     "recents": "最近",
     "sharedChats": "共享的聊天",
     "sharedBy": "由 {{name}} 共享",
+    "sharedReadOnly": "此聊天已与您共享。您可以阅读，但不能回复。",
+    "sharedReadOnlyBy": "{{name}} 与您共享了此聊天。您可以阅读，但不能回复。",
     "noSharedChats": "没有共享的聊天",
     "yourChats": "您的聊天",
     "noChatsFound": "未找到聊天",
@@ -6185,6 +6188,13 @@
         "offForEveryone": "管理员已为所有人关闭。",
         "everyoneLabel": "向所有人提供演示",
         "everyoneDescription": "关闭后，演示数据会从所有人的回答、搜索和记录中隐藏，示例账号也无法登录。不会删除任何数据。"
+      },
+      "chatPanel": {
+        "description": "在每个聊天旁打开显示每个回答的来源、引用和产出的面板。你仍可在任何聊天中打开或关闭它。",
+        "failed": "无法保存此设置，请重试。",
+        "label": "默认显示上下文面板",
+        "loadFailed": "无法加载此设置。",
+        "title": "聊天"
       }
     },
     "services": {
@@ -7148,8 +7158,8 @@
     "svcAcctAckKnowledge": "我了解适用哪些知识、搜索将使用我（保存此智能体的人）的权限，并且我组织中的用户可能会看到从我可访问的这些来源内容中得出的答案。",
     "svcAcctAckToolsets": "我了解工具集使用为此智能体存储的凭据（面板中的钥匙图标），并且使用此智能体的人不会以他们个人的登录信息运行工具集。",
     "svcAcctAckOrg": "我了解此智能体对我组织中的所有人可用。",
-    "svcAcctCheckboxHintConvert": "勾选全部三个复选框以进行转换。",
-    "svcAcctCheckboxHintCreate": "勾选全部三个复选框以进行创建。",
+    "svcAcctCheckboxHintConvert": "勾选所有复选框以进行转换。",
+    "svcAcctCheckboxHintCreate": "勾选所有复选框以进行创建。",
     "toolsetCredentialsTitle": "智能体工具集凭据",
     "toolsetCredentialsBadge": "服务智能体",
     "toolsetCredentialsDesc": "仅为此智能体存储。所有人的运行都将使用这些凭据。",
@@ -10097,6 +10107,7 @@
       "decided": "您已决定",
       "answered": "您的回答：{{answer}}",
       "skipped": "已跳过（您发送了新消息）",
+      "answeredWithheld": "已回答",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "你已拒绝，理由：“{{reason}}”",
       "approvedWithChanges": "已按你的更改批准"

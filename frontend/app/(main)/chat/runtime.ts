@@ -1156,6 +1156,8 @@ export function loadHistoricalMessages(
           ?? (forOpenCard ? lastUnansweredAnswers : {})
         );
         const answers = { ...prevAnswers, ...parsed };
+        // Answered, with none of what was picked in the words this reader gets (withheld from them): still answered.
+        const picksWithheld = taken && Boolean(payload) && Object.keys(answers).length === 0;
         Object.assign(last, {
           // The text an earlier run saved on the row is not the reply the server is still writing.
           ...(resumesOnServer ? { content: [{ type: 'text' as const, text: '' }] } : {}),
@@ -1174,6 +1176,7 @@ export function loadHistoricalMessages(
               ...(taken && Object.keys(answers).length
                 ? { persistedAskUserQuestionAnswers: answers }
                 : {}),
+              ...(picksWithheld ? { persistedAskUserQuestionAnswerWithheld: true } : {}),
               ...(resumesOnServer ? { resumesOnServer: true } : {}),
             },
           },
