@@ -123,6 +123,8 @@ class AgentContext(BaseModel):
     # The flow rules Node resolved for this turn (its verified X-PipesHub-Resolved); None: the request carried none.
     resolved_flow_rules: tuple[FlowRule, ...] | None = None
     send_user_info: bool = True
+    # Org-wide answer language set in Labs; None leaves each agent to its own prompt.
+    response_language: str | None = None
 
     # Services (injected, not serializable)
     retrieval_service: Any = None
@@ -374,6 +376,11 @@ class AgentContext(BaseModel):
     virtual_filesystem: Any = Field(default=None, exclude=True)
     workspace_manifest: Any = Field(default=None, exclude=True)
 
+    # Files of every skill `load_skill` loaded in this run (`skills/<name>/<path>` -> bytes). Each tool call runs in
+    # its own task, so a skill loaded in one call reaches a later `run_code` only through this run-wide map, which
+    # `sandbox_bridge.coding_sandbox_skill_staging` stages into each code run.
+    skill_sandbox_files: dict[str, bytes] = Field(default_factory=dict, exclude=True)
+
     # Flipped to True by `sandbox_bridge.py::coding_sandbox_artifact_bridge`
     # the moment ANY `run_code` call (top-level or from a spawned
     # `coding_agent` child — both dispatch through this same shared
@@ -575,6 +582,7 @@ class AgentContext(BaseModel):
             history_label=state.get("history_label"),
             resolved_flow_rules=state.get("resolved_flow_rules"),
             send_user_info=state.get("send_user_info", True) is not False,
+            response_language=state.get("response_language"),
             retrieval_service=state.get("retrieval_service"),
             graph_provider=state.get("graph_provider"),
             config_service=state.get("config_service"),

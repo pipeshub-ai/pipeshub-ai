@@ -39,6 +39,8 @@ export { useMemberAccountActions } from '@/app/(main)/workspace/users/components
 export { isMcpInstanceReadOnly, McpInheritedBadge, McpInheritedCallout, McpInstanceBadges } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-inheritance-guards';
 // Who may use an organization MCP server (OSS: everyone, so nothing to manage)
 export { McpManageAccess } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-manage-access';
+// Adding a file to a skill from an upload (OSS: none; skill files are written as text)
+export { SkillFileUpload } from '@/app/(main)/workspace/skills/personal/components/skill-file-upload';
 export { useUserPermission } from '@/lib/hooks/use-user-permission';
 export { PermissionLockIcon } from '@/app/components/ui/permission-lock-icon';
 export { PermissionDeniedDialog, usePermissionDeniedDialog } from '@/app/components/ui/permission-denied-dialog';
@@ -76,6 +78,7 @@ export { KbSelectionActions } from '@/app/(main)/knowledge-base/components/kb-se
 export { useKbUploadExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-upload-extras';
 export { useKbListExtraColumns } from '@/app/(main)/knowledge-base/hooks/use-kb-list-extra-columns';
 export { useKbItemMenuExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-item-menu-extras';
+export { useRecordDetailsExtras } from '@/app/(main)/record/hooks/use-record-details-extras';
 export { ConnectorOverviewExtras } from '@/app/(main)/workspace/connectors/components/instance-panel/connector-overview-extras';
 export { ConnectorConfigureExtras } from '@/app/(main)/workspace/connectors/components/configure-tab/connector-configure-extras';
 // Team connectors to warn about before setup: their data is searchable by the whole organization (OSS: no source permissions applied)

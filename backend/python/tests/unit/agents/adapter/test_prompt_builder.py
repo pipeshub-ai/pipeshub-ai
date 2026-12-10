@@ -175,6 +175,34 @@ class TestLayering:
         assert "## Custom Instructions" in result
         assert "Always respond in Spanish." in result
 
+    def test_response_language_section_when_set(self) -> None:
+        context = make_context(response_language="Hindi")
+        result = _build(context)
+        assert "## Response Language" in result
+        assert "in Hindi" in result
+
+    def test_no_response_language_section_when_unset(self) -> None:
+        """Agent Builder agents get no language, so their prompt must not change."""
+        assert "## Response Language" not in _build(make_context())
+
+    def test_no_response_language_section_when_blank(self) -> None:
+        assert "## Response Language" not in _build(make_context(response_language=""))
+
+    def test_labs_language_replaces_the_locale_line(self) -> None:
+        """Two language directives in one prompt would contradict each other."""
+        locale_only = _build(make_context(locale="en-US"))
+        both = _build(make_context(locale="en-US", response_language="Hindi"))
+        assert locale_only != both
+        assert both.count("in Hindi") == 1
+        assert both.replace("in Hindi", "") .count("English") <= locale_only.count("English") - 1
+
+    def test_response_language_sits_after_the_operating_rules(self) -> None:
+        context = make_context(
+            instructions="Answer in English only.", response_language="Hindi",
+        )
+        result = _build(context)
+        assert result.index("Answer in English only.") < result.index("## Response Language")
+
     def test_project_instructions_included_when_set(self) -> None:
         """Author-set Project instructions (Node `ProjectService.
         buildContext`) render as their own section, distinct from both

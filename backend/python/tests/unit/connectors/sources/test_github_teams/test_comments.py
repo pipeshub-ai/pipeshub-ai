@@ -59,6 +59,25 @@ class TestIsGithubAttachmentUrl:
     def test_wrong_host_rejected(self) -> None:
         assert _is_github_attachment_url("https://evil.com/user-attachments/files/1/x.pdf") is False
 
+    @pytest.mark.parametrize("url", [
+        # httpx resolves the dot segments, so each of these would reach another github.com path.
+        "https://github.com/user-attachments/files/../../victim/private/raw/main/secrets.env",
+        "https://github.com/user-attachments/assets/../../victim/private/raw/main/x.png",
+        "https://github.com/user-attachments/files/%2e%2e/%2E%2E/victim/private/raw/main/x",
+        "https://github.com/user-attachments/files/1/..",
+        "https://github.com/user-attachments/files/1/a%5c..%5cb",
+        "https://github.com/user-attachments/files/1/2/x.pdf",
+        "https://github.com/user-attachments/other/1",
+    ])
+    def test_a_url_that_can_leave_user_attachments_is_rejected(self, url: str) -> None:
+        assert _is_github_attachment_url(url) is False
+
+    def test_look_alike_host_rejected(self) -> None:
+        assert _is_github_attachment_url("https://github.com.evil.example/user-attachments/assets/x") is False
+
+    def test_plain_http_rejected(self) -> None:
+        assert _is_github_attachment_url("http://github.com/user-attachments/assets/x") is False
+
 
 class TestCleanGithubContent:
     async def test_extracts_image_and_leaves_regular_links(self) -> None:
@@ -195,7 +214,7 @@ class TestFetchAttachmentContent:
         c = make_mock_connector()
         helper = CommentsHelper(c)
 
-        async def fake_stream(weburl: str, max_bytes: int | None = None):
+        async def fake_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             yield b"chunk-1"
             yield b"chunk-2"
 
@@ -210,7 +229,7 @@ class TestFetchAttachmentContent:
         c = make_mock_connector()
         helper = CommentsHelper(c)
 
-        async def failing_stream(weburl: str, max_bytes: int | None = None):
+        async def failing_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             raise ValueError("over the limit")
             yield b""  # pragma: no cover - marks this an async generator
 
@@ -237,7 +256,7 @@ class TestFetchAttachmentContent:
         helper = CommentsHelper(c)
         fetched: list[str] = []
 
-        async def fake_stream(url: str, max_bytes: int | None = None):
+        async def fake_stream(url: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             fetched.append(url)
             yield b"x"
 
@@ -737,7 +756,7 @@ class TestFetchAttachmentContentSizeLimit:
         c = make_mock_connector()
         helper = CommentsHelper(c)
 
-        async def too_big(weburl: str, max_bytes: int | None = None):
+        async def too_big(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             raise ValueError("over the limit")
             yield b""  # pragma: no cover
 
@@ -758,7 +777,7 @@ class TestFetchAttachmentContentSizeLimit:
         request = httpx.Request("GET", "https://github.com/user-attachments/files/1/x.pdf")
         response = httpx.Response(HttpStatusCode.FORBIDDEN.value, request=request)
 
-        async def boom(weburl: str, max_bytes: int | None = None):
+        async def boom(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             raise httpx.HTTPStatusError("forbidden", request=request, response=response)
             yield b""  # pragma: no cover
 
@@ -1337,3 +1356,91 @@ class TestAttachmentMetByTwoWritersAtOnce:
         (update,) = await helper.make_file_records_from_list([_PDF_ATTACHMENT], _parent_ticket())
 
         assert update.record.id == "stored-node"
+
+
+def _repo_lookup_then(c: MagicMock, repo: object, other: object = None) -> None:
+    """ds_call answers the repository lookup with ``repo`` and anything else with ``other``."""
+    def _call(method: object, *args: object, **kwargs: object) -> object:
+        if method is c.data_source.get_repo_by_id:
+            return repo
+        return other
+    c.runtime.ds_call.side_effect = _call
+
+
+class TestTokenOnlyForNonPublicRepos:
+    """A public repository's own uploads need no token, so the token would only fetch
+    someone else's upload and show it to that repository's readers."""
+
+    _RECORD = SimpleNamespace(external_record_group_id="42-work-items")
+
+    @pytest.mark.parametrize(("repo", "expected"), [
+        (SimpleNamespace(visibility="public"), False),
+        (SimpleNamespace(visibility="private"), True),
+        (SimpleNamespace(visibility="internal"), True),
+        (SimpleNamespace(private=False), False),
+        (SimpleNamespace(private=True), True),
+    ])
+    async def test_token_follows_the_citing_repository(self, repo: object, expected: bool) -> None:
+        c = make_mock_connector()
+        _repo_lookup_then(c, ok_response(repo))
+        assert await CommentsHelper(c)._with_token(self._RECORD) is expected
+
+    async def test_a_failed_repository_lookup_raises_its_source_error(self) -> None:
+        """Without the token a private upload answers 404 and would read as deleted;
+        with it the upload could reach the wrong people. Neither is safe to guess."""
+        c = make_mock_connector()
+        _repo_lookup_then(c, failed_response("rate limited", status_code=429))
+        with pytest.raises(HTTPException) as exc:
+            await CommentsHelper(c)._with_token(self._RECORD)
+        assert exc.value.status_code == 429
+
+    async def test_no_token_without_a_repository_id(self) -> None:
+        c = make_mock_connector()
+        assert await CommentsHelper(c)._with_token(None) is False
+        c.runtime.ds_call.assert_not_called()
+
+    async def test_an_attachment_is_not_reported_gone_when_the_lookup_fails(self) -> None:
+        c = make_mock_connector()
+        _repo_lookup_then(c, failed_response("unavailable", status_code=503))
+        record = SimpleNamespace(
+            id="f1", external_record_group_id="42-work-items",
+            external_record_id="https://github.com/user-attachments/files/1/a.pdf",
+        )
+        with pytest.raises(HTTPException) as exc:
+            async for _ in CommentsHelper(c).fetch_attachment_content(record):
+                pass
+        assert exc.value.status_code != HttpStatusCode.NOT_FOUND.value
+        c.data_source.get_attachment_files_content.assert_not_called()
+
+    async def test_an_image_in_a_public_issue_is_fetched_without_the_token(self) -> None:
+        c = make_mock_connector()
+        _repo_lookup_then(c, ok_response(SimpleNamespace(visibility="public")), ok_response(b"\x89PNG\r\n\x1a\n0"))
+        await CommentsHelper(c).embed_images_as_base64(
+            "![s](https://github.com/user-attachments/assets/1)", self._RECORD,
+        )
+        image_call = c.runtime.ds_call.call_args_list[-1]
+        assert image_call.args[0] is c.data_source.get_img_bytes
+        assert image_call.kwargs["with_token"] is False
+
+    async def test_a_file_in_a_private_issue_is_fetched_with_the_token(self) -> None:
+        c = make_mock_connector()
+        _repo_lookup_then(c, ok_response(SimpleNamespace(visibility="private")))
+        seen: list[bool] = []
+
+        async def fake_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
+            seen.append(with_token)
+            yield b"x"
+
+        c.data_source.get_attachment_files_content = fake_stream
+        record = _attachment_record("https://github.com/user-attachments/files/1/x.pdf")
+        record.external_record_group_id = "42-work-items"
+        assert [chunk async for chunk in CommentsHelper(c).fetch_attachment_content(record)] == [b"x"]
+        assert seen == [True]
+
+    async def test_a_stored_url_that_leaves_user_attachments_is_not_fetched(self) -> None:
+        c = make_mock_connector()
+        c.data_source.get_attachment_files_content = MagicMock()
+        record = _attachment_record("https://github.com/user-attachments/files/../../victim/private/raw/main/x")
+        with pytest.raises(HTTPException):
+            [chunk async for chunk in CommentsHelper(c).fetch_attachment_content(record)]
+        c.data_source.get_attachment_files_content.assert_not_called()

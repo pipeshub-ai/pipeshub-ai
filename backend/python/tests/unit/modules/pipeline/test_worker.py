@@ -29,6 +29,7 @@ from app.modules.pipeline.worker import (
 )
 from app.services.messaging.config import IndexingEvent, StreamMessage
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+from app.utils.user_errors import ENRICHMENT_FAILED
 from tests.support import stage_worker_harness as _harness
 from tests.unit.modules.pipeline.fakes import ClassifyStage, StubIO
 
@@ -201,7 +202,20 @@ async def test_failed_is_terminal_and_marks_the_record() -> None:
         await h.deliver(job)
     assert isinstance(raised.value, ProcessingError)
     assert h.state(job).status is ProgressStatus.FAILED
-    assert h.headlines.writes[-1][2:] == (ProgressStatus.FAILED, "rev-a", "document rejected")
+    # The record shows what the failure means for the file; the stage's own text stays in its state.
+    assert h.headlines.writes[-1][2:] == (ProgressStatus.FAILED, "rev-a", ENRICHMENT_FAILED)
+    assert h.state(job).reason == "document rejected"
+
+
+@pytest.mark.asyncio
+async def test_exhausted_retries_mark_the_record_without_the_internal_reason() -> None:
+    raw = "Classification failed: 1 validation error for DocumentClassification Invalid JSON"
+    h, job = _Harness(), _job()
+    h.seed(job)
+    message = StreamMessage(eventType="stageJob", payload=job.model_dump(mode="json", by_alias=True))
+    await h.handler.on_message_abandoned(message, reason=raw, attempts=3)
+    assert h.headlines.writes[-1][2:] == (ProgressStatus.FAILED, "rev-a", ENRICHMENT_FAILED)
+    assert raw in (h.state(job).reason or "")
 
 
 @pytest.mark.asyncio
@@ -1583,6 +1597,154 @@ class TestStageOutcomeOnEndLine:
         await h.handler.on_message_abandoned(message, reason="terminal error", attempts=1)
         assert timeline.facts.get("stage_outcome") == ("failed" if ran else None)
         timing.end_record(timeline, token, outcome="failed", logger=logging.getLogger("t.consumer"))
+
+
+# --- the follower hook ---------------------------------------------------------------
+
+
+class _FollowerHarness(_Harness):
+    """The worker with the follower publisher on a fake broker, and the coordinator's sweep wired to it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        from app.modules.pipeline.followers import FollowerPublisher
+
+        self.publisher = FollowerPublisher(self.producer, self.states, logger=logging.getLogger("t"), clock_ms=self.clock)  # type: ignore[arg-type]
+        self.handler = StageJobHandler(
+            self.registry, self.states, self.headlines, self.coordinator, StubIO,
+            logger=logging.getLogger("t"), worker_id="w1", clock_ms=self.clock, followers=self.publisher,
+        )
+        self.coordinator._followers = self.publisher
+
+    def follower_jobs(self) -> list[dict[str, object]]:
+        return self.producer.jobs("pipeline-followers")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "result, status, superseded",
+    [
+        (StageResult(outcome=StageOutcome.COMPLETED), ProgressStatus.COMPLETED, False),
+        (StageResult(outcome=StageOutcome.SKIPPED, reason="nothing"), ProgressStatus.SKIPPED, False),
+        (StageResult(outcome=StageOutcome.STALE), ProgressStatus.SKIPPED, True),
+    ],
+    ids=["completed", "skipped", "stale"],
+)
+async def test_the_terminal_cas_writes_followers_due_and_one_follower_job_is_published(
+    result: StageResult, status: ProgressStatus, superseded: bool
+) -> None:
+    h, job = _FollowerHarness(), _job()
+    h.seed(job)
+    h.stage.result = result
+    await h.deliver(job)
+    state = h.state(job)
+    assert state.status is status and state.superseded is superseded
+    assert state.followers_due is True and state.followers_after_key is None
+    jobs = h.follower_jobs()
+    assert len(jobs) == 1  # one job, and the worker did nothing else in the stage slot
+    assert (jobs[0]["stage"], jobs[0]["rev"], jobs[0]["row"], jobs[0]["attempt"], jobs[0]["afterKey"]) == (
+        "classify", "rev-a", True, state.attempt, ""
+    )
+
+
+@pytest.mark.asyncio
+async def test_publishing_does_not_clear_followers_due() -> None:  # M31
+    h, job = _FollowerHarness(), _job()
+    h.seed(job)
+    await h.deliver(job)
+    assert len(h.follower_jobs()) == 1 and h.state(job).followers_due is True
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_publishes_a_follower_job() -> None:
+    h, job = _FollowerHarness(), _job()
+    h.seed(job)
+    h.stage.result = StageResult(outcome=StageOutcome.FAILED, reason="rejected")
+    with contextlib.suppress(StageFailed):
+        await h.deliver(job)
+    assert h.state(job).status is ProgressStatus.FAILED and h.state(job).followers_due is True
+    assert len(h.follower_jobs()) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_redelivery_publishes_again() -> None:
+    h, job = _FollowerHarness(), _job()
+    h.seed(job, ProgressStatus.COMPLETED, fingerprint=h.expected_fingerprint(job), followers_due=False)
+    await h.deliver(job)
+    assert h.stage.runs == 0 and h.state(job).followers_due is True and len(h.follower_jobs()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_dead_lettered_job_publishes_a_follower_job() -> None:  # M22
+    h, job = _FollowerHarness(), _job()
+    h.seed(job, ProgressStatus.IN_PROGRESS, attempt=1)
+    from app.services.messaging.config import StreamMessage as _SM
+
+    await h.handler.on_message_abandoned(
+        _SM(eventType="stageJob", payload=job.model_dump(mode="json", by_alias=True)), reason="poison", attempts=5
+    )
+    assert h.state(job).status is ProgressStatus.FAILED and h.state(job).followers_due is True
+    assert len(h.follower_jobs()) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_hook_runs_when_no_bound_record_is_left() -> None:  # M11
+    h, job = _FollowerHarness(), _job()
+    h.seed(job)
+    h.headlines.moved_on = True
+    await h.deliver(job)
+    assert len(h.follower_jobs()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_publish_error_does_not_fail_the_delivery_and_the_flag_stands() -> None:
+    h, job = _FollowerHarness(), _job()
+    h.seed(job)
+    h.producer.reject_next = 1
+    await h.deliver(job)
+    assert h.follower_jobs() == [] and h.state(job).followers_due is True
+
+
+@pytest.mark.asyncio
+async def test_other_stages_get_no_follower_job() -> None:
+    h = _FollowerHarness()
+    job = _job(stage="summary-embed")
+    h.seed(job)
+    await h.deliver(job)
+    assert h.follower_jobs() == [] and h.state(job).followers_due is False
+
+
+def test_the_follower_is_not_a_registered_stage() -> None:  # M29
+    h = _FollowerHarness()
+    assert h.registry.names() == ("classify", "summary-embed")
+    assert not h.registry.has("pipeline-followers") and not h.registry.has("followers")
+
+
+@pytest.mark.asyncio
+async def test_the_coordinator_sweep_republishes_a_standing_followers_due_with_its_key() -> None:  # M28
+    h, job = _FollowerHarness(), _job()
+    h.seed(job, ProgressStatus.COMPLETED, followers_due=True, followers_after_key="copy-007", attempt=3, published_at_ms=None)
+    h.clock.advance(11 * 60 * 1000)
+    report = await h.coordinator.sweep(queued_older_than_ms=10 * 60 * 1000, limit=10)
+    assert report.followers_republished == 1
+    (sent,) = h.follower_jobs()
+    assert (sent["afterKey"], sent["attempt"], sent["row"]) == ("copy-007", 3, True)
+    # Published and marked: not republished again before the backstop.
+    h.clock.advance(11 * 60 * 1000)
+    assert (await h.coordinator.sweep(queued_older_than_ms=10 * 60 * 1000, limit=10)).followers_republished == 0
+
+
+@pytest.mark.asyncio
+async def test_the_chain_end_clear_is_fenced_on_the_attempt_and_the_key_it_read() -> None:  # M32
+    h, job = _FollowerHarness(), _job()
+    h.seed(job, ProgressStatus.COMPLETED, followers_due=True, attempt=2, followers_after_key="k1")
+    key = job.state_key
+    # A chain of attempt 1 (or one that read another key) cannot clear attempt 2's flag.
+    assert not await h.states.followers_cas(key, expected_attempt=1, expected_after_key="k1", after_key=None, clear_due=True)
+    assert not await h.states.followers_cas(key, expected_attempt=2, expected_after_key=None, after_key=None, clear_due=True)
+    assert h.states.states[key].followers_due is True
+    assert await h.states.followers_cas(key, expected_attempt=2, expected_after_key="k1", after_key=None, clear_due=True)
+    assert h.states.states[key].followers_due is False
 
 
 @pytest.mark.asyncio

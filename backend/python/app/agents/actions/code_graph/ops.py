@@ -312,13 +312,20 @@ async def _code_files_at(
         ) or []
     scope = {"orgId": org_id, "filePath": path, "connectorId": connector_id}
     if groups is None:
-        return await graph_provider.get_nodes_by_filters(collection=_CODE_FILES, filters=scope, return_fields=fields, raise_on_error=True) or []
-    rows: list[dict[str, Any]] = []
-    for group in groups:
-        rows += await graph_provider.get_nodes_by_filters(
-            collection=_CODE_FILES, filters={**scope, "recordGroupId": group}, return_fields=fields, raise_on_error=True,
-        ) or []
-    return rows
+        rows = await graph_provider.get_nodes_by_filters(collection=_CODE_FILES, filters=scope, return_fields=fields, raise_on_error=True) or []
+    else:
+        rows = []
+        for group in groups:
+            rows += await graph_provider.get_nodes_by_filters(
+                collection=_CODE_FILES, filters={**scope, "recordGroupId": group}, return_fields=fields, raise_on_error=True,
+            ) or []
+    # A code file written without its scope (by a build that predates it, after the backfill settled) is found by its path and org, and the caller's
+    # ``choose`` keeps it only if its record is in the connector and repo. The (orgId, filePath) index serves this; few rows lack the scope.
+    unscoped = await graph_provider.get_nodes_by_filters(
+        collection=_CODE_FILES, filters={"orgId": org_id, "filePath": path, "connectorId": None}, return_fields=fields, raise_on_error=True,
+    ) or []
+    seen = {row.get("_key") or row.get("id") for row in rows}
+    return rows + [row for row in unscoped if (row.get("_key") or row.get("id")) not in seen]
 
 
 async def _records_for_path(

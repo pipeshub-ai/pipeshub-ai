@@ -25,6 +25,10 @@ from app.utils.encryption.encryption_service import EncryptionService
 
 _ = dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
 
+# Published now and then by readers that need to know the change subscription still delivers (``change_feed_seen_at``).
+# Every process drops nothing for it: no value is stored under it.
+CHANGE_HEARTBEAT_KEY = "/system/config-change-heartbeat"
+
 # Upper bound on how long close() waits for the watch thread to hand over the
 # Pub/Sub state lock before giving up and cancelling anyway.
 _PUBSUB_LOCK_TIMEOUT_SECONDS = 5.0
@@ -67,6 +71,11 @@ class ConfigurationService:
         self._cache_lock = threading.Lock()
         # When each cached value was stored (monotonic seconds), for ``max_age_seconds``.
         self._cached_at: dict[str, float] = {}
+        # Bumped whenever a key's cached copy stops being trustworthy (an invalidation, a clear, a local write or
+        # delete). A read keeps what it fetched only if nothing was bumped during its await: otherwise a slow read
+        # that started before another process saved the key would put the old value back with a fresh timestamp.
+        self._generation: dict[str, int] = {}
+        self._generation_all = 0
         self.logger.debug("📦 Initialized LRU cache with max size 1000")
 
         self.store = key_value_store
@@ -88,6 +97,8 @@ class ConfigurationService:
         self._change_subscription: object | None = None
         # Called with every changed key after the cache drops it (from the watch thread): must be quick and not block.
         self._change_listeners: list[Callable[[str], None]] = []
+        # When the change subscription last delivered anything (monotonic seconds); None: never.
+        self._change_seen_at: float | None = None
 
         # Start watching for cross-process invalidation, regardless of
         # backend: every KeyValueStore implements subscribe_changes(),
@@ -128,6 +139,10 @@ class ConfigurationService:
         if not self._may_read(key):
             return default
         try:
+            with self._cache_lock:
+                read_from = self._generation_of(key)
+            # A value is as old as the moment its read began: a store that answers slowly must not make it look fresh.
+            read_started = time.monotonic()
             # Check cache first
             if use_cache:
                 with self._cache_lock:
@@ -155,14 +170,14 @@ class ConfigurationService:
                 if env_fallback is not None:
                     self.logger.debug("📦 Using environment variable fallback for a config key")
                     with self._cache_lock:
-                        self._remember(key, env_fallback)
+                        self._remember_unless_changed(key, env_fallback, read_from, read_started)
                     return env_fallback
 
                 self.logger.debug("📦 Config cache miss")
                 return default
             if keep_in_cache:
                 with self._cache_lock:
-                    self._remember(key, value)
+                    self._remember_unless_changed(key, value, read_from, read_started)
             return value
         except Exception as e:
             self.logger.error("❌ Failed to get config %s: %s", key, type(e).__name__)
@@ -177,9 +192,36 @@ class ConfigurationService:
             return default
 
     def _remember(self, key: str, value: object) -> None:
-        """Cache *value*; the caller holds ``_cache_lock``."""
+        """Cache *value* this process just wrote; the caller holds ``_cache_lock``. A read still in flight for the
+        key started before this value existed, so it must not replace it."""
+        self._bump(key)
         self.cache[key] = value
         self._cached_at[key] = time.monotonic()
+
+    def _generation_of(self, key: str) -> tuple[int, int]:
+        """The key's invalidation generation; the caller holds ``_cache_lock``."""
+        # getattr: a test double built without ``__init__`` still reads and caches.
+        return getattr(self, "_generation_all", 0), getattr(self, "_generation", {}).get(key, 0)
+
+    def _bump(self, key: str | None) -> None:
+        """Mark the key's cached copy (every key's for ``None``) as changed; the caller holds ``_cache_lock``."""
+        if key is None:
+            self._generation_all = getattr(self, "_generation_all", 0) + 1
+        else:
+            generation = self.__dict__.setdefault("_generation", {})
+            generation[key] = generation.get(key, 0) + 1
+
+    def _remember_unless_changed(
+        self, key: str, value: object, read_from: tuple[int, int], read_started: float
+    ) -> None:
+        """Cache what a read fetched, stamped with when the read began, unless the key was invalidated while it was
+        being read (the value is still returned to that caller, just not kept); the caller holds ``_cache_lock``. The
+        start stamp keeps ``max_age_seconds`` a bound on how old a value is, even when a change notification was lost
+        and the read was slow."""
+        if self._generation_of(key) != read_from:
+            return
+        self.cache[key] = value
+        self._cached_at[key] = read_started
 
     def _get_env_fallback(self, key: str) -> dict | None:
         """Get environment variable fallback for specific configuration keys"""
@@ -364,12 +406,14 @@ class ConfigurationService:
         Special keys:
         - __CLEAR_ALL__: Clears the entire cache (used after migration)
         """
+        self._change_seen_at = time.monotonic()
         try:
             if key == "__CLEAR_ALL__":
                 self.clear_cache()
                 self._log_safe("📦 Entire cache cleared via change notification")
             else:
                 with self._cache_lock:
+                    self._bump(key)
                     self.cache.pop(key, None)
                 self._log_safe("📦 Cache invalidated for key: %s" % key, level="debug")
             for listener in self._change_listeners:
@@ -380,6 +424,22 @@ class ConfigurationService:
     def add_change_listener(self, listener: Callable[[str], None]) -> None:
         """``listener(key)`` on every cross-process change notification (``__CLEAR_ALL__`` included)."""
         self._change_listeners.append(listener)
+
+    def cached_at(self, key: str) -> float | None:
+        """When the cached value of ``key`` was read from the store (monotonic seconds); None when none is cached."""
+        with self._cache_lock:
+            return self._cached_at.get(key) if key in self.cache else None
+
+    def change_feed_seen_at(self) -> float | None:
+        """When the change subscription last delivered a notification, heartbeats included (monotonic seconds);
+        ``None`` when it never has: no subscription, a store that notifies no one (etcd publishes nothing of its own,
+        a PostgreSQL store without a LISTEN address), or a subscription that died."""
+        return getattr(self, "_change_seen_at", None)
+
+    async def publish_change_heartbeat(self) -> None:
+        """Publish a notification no value stands behind, so every subscribed process, this one included, sees its
+        subscription deliver (``change_feed_seen_at``). Never raises."""
+        await self._publish_cache_invalidation(CHANGE_HEARTBEAT_KEY)
 
     def _log_safe(self, msg: str, level: str = "info") -> None:
         """Log a message, suppressing errors from closed file handles during shutdown."""
@@ -398,6 +458,7 @@ class ConfigurationService:
         """
         try:
             with self._cache_lock:
+                self._bump(None)
                 self.cache.clear()
                 self._cached_at.clear()
             self._log_safe("📦 In-memory configuration cache cleared")
@@ -417,7 +478,7 @@ class ConfigurationService:
         (a route, so an outage answers 503). A store that answers False without
         raising is False either way."""
         try:
-            self.logger.info("📝 set_config called for key: %s (store type: %s)", key, type(self.store).__name__)
+            self.logger.debug("set_config called for key: %s (store type: %s)", key, type(self.store).__name__)
 
             # Store in KV store
             try:
@@ -434,8 +495,9 @@ class ConfigurationService:
                     if keep_in_cache:
                         self._remember(key, value)
                     else:
+                        self._bump(key)
                         self.cache.pop(key, None)
-                self.logger.info("✅ Successfully set config for key: %s, now publishing cache invalidation", key)
+                self.logger.debug("Set config for key: %s, now publishing cache invalidation", key)
 
                 # Publish cache invalidation for other processes (Redis only)
                 await self._publish_cache_invalidation(key)
@@ -475,9 +537,29 @@ class ConfigurationService:
             # Someone else owns the value; drop any cached guess so the caller's
             # read-back sees theirs rather than ours.
             with self._cache_lock:
+                self._bump(key)
                 self.cache.pop(key, None)
             self.logger.debug("Config key %s already exists; leaving it untouched", key)
         return created
+
+    async def compare_and_set_config(
+        self, key: str, expected: str | int | float | bool | dict | list | None, new: str | int | float | bool | dict | list,  # noqa: FBT001
+    ) -> bool:
+        """Atomically replace ``key`` with ``new`` only if it still holds ``expected`` (None: the key is absent).
+
+        For read-modify-write across processes: read with ``get_config(key, use_cache=False, raise_on_error=True)``,
+        change it, then call this; False means another writer got there first, so read again and retry. Like
+        :meth:`create_config_if_absent` a store failure raises instead of answering False, which a retry loop
+        would read as "lost the race" forever.
+        """
+        swapped = await self.store.compare_and_set(key, expected, new)
+        # Evicted either way. On a win, ``new`` is not cached: a later writer's invalidation can arrive while the
+        # store call is still returning, and caching after it would serve ``new`` over that writer's value.
+        # On a loss, the value is not what the caller last read, so the cached one may be stale too.
+        self._evict(key)
+        if swapped:
+            await self._publish_cache_invalidation(key)
+        return swapped
 
     async def update_config(self, key: str, value: str | int | float | bool | dict | list) -> bool:
         """Update configuration value with optional encryption"""
@@ -535,6 +617,7 @@ class ConfigurationService:
 
     def _evict(self, key: str) -> None:
         with self._cache_lock:
+            self._bump(key)
             self.cache.pop(key, None)
 
     def _log_store_failure(self, event: str, error: Exception, key: str) -> None:
@@ -615,9 +698,9 @@ class ConfigurationService:
         except Exception as e:
             self.logger.warning("Error closing ConfigurationService: %s", str(e))
 
-    async def get_redis_config(self) -> RedisConfig:
-        """Get typed Redis connection configuration."""
-        raw = await self.get_config(config_node_constants.REDIS.value) or {}
+    async def get_redis_config(self, *, raise_on_error: bool = False) -> RedisConfig:
+        """Get typed Redis connection configuration. A failed read falls back to the environment unless ``raise_on_error``."""
+        raw = await self.get_config(config_node_constants.REDIS.value, raise_on_error=raise_on_error) or {}
         # A stored value of null (an install with no Redis writes its Redis entry from unset variables) reads as absent
         return RedisConfig(
             host=raw.get("host") or os.getenv(RedisEnv.HOST, RedisDefaults.HOST),

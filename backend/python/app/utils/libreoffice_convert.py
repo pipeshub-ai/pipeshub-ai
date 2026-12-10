@@ -96,10 +96,21 @@ _PROBE_FAILURE_TTL_SECONDS = 300.0
 _RECENT_PROBE_SECONDS = 60.0
 _format_probe_results: dict[tuple[str, str], tuple[bool, float]] = {}
 _probes_in_flight: dict[tuple[str, str], asyncio.Task[bool]] = {}
+# The known-good file a probe made of each input format, so a probe of a kept profile needs one run, not two.
+_probe_samples: dict[str, bytes] = {}
 
 
 class LibreOfficeCouldNotReadFileError(DocumentProcessingError):
     """LibreOffice ran but could not open or convert this particular file."""
+
+
+class LibreOfficeLoadUnconfirmedError(DocumentProcessingError):
+    """LibreOffice could not load this file, and the caller asked not to wait here for the probe that tells a
+    damaged file from a broken install (``probe=False``): :func:`known_good_file_converts` answers that."""
+
+
+class LibreOfficeNotInstalledError(DocumentProcessingError):
+    """There is no ``libreoffice`` on this host (the native bundle, a from-source setup)."""
 
 
 @contextmanager
@@ -204,7 +215,9 @@ class _Run:
     output: bytes | None
 
 
-async def _run_libreoffice(binary: bytes, input_ext: str, output_ext: str, stem: str = "input") -> _Run:
+async def _run_libreoffice(
+    binary: bytes, input_ext: str, output_ext: str, stem: str = "input", profile_dir: Path | None = None,
+) -> _Run:
     with tempfile.TemporaryDirectory() as temp_dir:
         input_path = os.path.join(temp_dir, f"{stem}.{input_ext}")
         output_path = os.path.join(temp_dir, f"{stem}.{output_ext}")
@@ -213,7 +226,8 @@ async def _run_libreoffice(binary: bytes, input_ext: str, output_ext: str, stem:
 
         # A private profile per conversion: runs that share the default profile
         # lock each other out, and the loser fails or exits having written nothing.
-        profile_url = Path(temp_dir, "lo-profile").as_uri()
+        # A caller that never runs two at once may keep one (*profile_dir*): creating it costs seconds.
+        profile_url = (profile_dir or Path(temp_dir, "lo-profile")).as_uri()
         async with conversion_slots.slot():
             convert_proc = await asyncio.create_subprocess_exec(
                 "libreoffice",
@@ -265,6 +279,21 @@ async def can_convert_known_good_file(input_ext: str, output_ext: str) -> bool:
     return await _libreoffice_can_convert(input_ext, output_ext, success_ttl=_RECENT_PROBE_SECONDS) is True
 
 
+async def known_good_file_converts(input_ext: str, output_ext: str, *, profile_dir: Path | None = None) -> bool:
+    """Whether LibreOffice on this host converts a known-good *input_ext* file to *output_ext*: the probe a
+    ``probe=False`` caller runs on its own deadline, sharing its cached answer with every other caller.
+
+    With *profile_dir*, whether it does so through that kept profile, whose own I/O error also reads as a load
+    failure. That answer is about the profile, not the install, so it neither reads nor writes the shared cache;
+    the caller must hold the profile, as for :func:`convert_with_libreoffice`."""
+    if profile_dir is None:
+        return await _libreoffice_can_convert(input_ext, output_ext) is True
+    sample = _PROBE_SAMPLES.get(input_ext) or _PREVIEW_PROBE_SAMPLES.get(input_ext)
+    if sample is None:
+        return False
+    return await _probe_profile(input_ext, output_ext, sample, profile_dir)
+
+
 async def _libreoffice_can_convert(
     input_ext: str, output_ext: str, *, success_ttl: float = math.inf
 ) -> bool | None:
@@ -297,6 +326,7 @@ async def _probe_format(key: tuple[str, str], sample: tuple[str, str]) -> bool:
     try:
         made = await _run_libreoffice(sample_text.encode("utf-8"), sample_ext, input_ext, stem="probe")
         if made.returncode == 0 and made.output:
+            _probe_samples[input_ext] = made.output
             read = await _run_libreoffice(made.output, input_ext, output_ext, stem="probe")
             ok = read.returncode == 0 and read.output is not None
     # Any failure here, expected or not, means support could not be confirmed.
@@ -306,12 +336,37 @@ async def _probe_format(key: tuple[str, str], sample: tuple[str, str]) -> bool:
     return ok
 
 
-async def convert_with_libreoffice(binary: bytes, input_ext: str, output_ext: str) -> bytes:
+async def _probe_profile(input_ext: str, output_ext: str, sample: tuple[str, str], profile_dir: Path) -> bool:
+    sample_ext, sample_text = sample
+    try:
+        made = _probe_samples.get(input_ext)
+        if made is None:
+            run = await _run_libreoffice(
+                sample_text.encode("utf-8"), sample_ext, input_ext, stem="probe", profile_dir=profile_dir,
+            )
+            if run.returncode != 0 or not run.output:
+                return False
+            made = run.output
+        read = await _run_libreoffice(made, input_ext, output_ext, stem="probe", profile_dir=profile_dir)
+        return read.returncode == 0 and read.output is not None
+    except Exception:
+        logger.debug("LibreOffice probe of a kept profile for .%s -> .%s raised", input_ext, output_ext, exc_info=True)
+        return False
+
+
+async def convert_with_libreoffice(
+    binary: bytes, input_ext: str, output_ext: str, *, probe: bool = True, profile_dir: Path | None = None,
+) -> bytes:
     """Convert *binary* from *input_ext* to *output_ext* via headless LibreOffice.
 
     Runs the LibreOffice subprocess without blocking the calling event loop.
     Temp-file I/O runs on the default executor so it doesn't block the loop
     either.
+
+    *probe* False leaves the known-good-file probe after a load failure to the caller, for one (a chat upload) that
+    must bound the wait for it by its own deadline: the failure is then ``LibreOfficeLoadUnconfirmedError``, and
+    :func:`known_good_file_converts` tells whether the file is to blame. *profile_dir* reuses a LibreOffice profile; never pass one that two
+    conversions can use at once.
 
     Raises:
         UnsupportedFormatError: *input_ext* is a format LibreOffice cannot open
@@ -320,6 +375,9 @@ async def convert_with_libreoffice(binary: bytes, input_ext: str, output_ext: st
             (its "could not be loaded" message, or a clean exit with no output
             and no other diagnostics), and it does load a known-good file of
             the same format on this host.
+        LibreOfficeLoadUnconfirmedError: with *probe* False, LibreOffice
+            could not load this file; it is not yet known whether it loads
+            this format at all.
         DocumentProcessingError: LibreOffice is missing, times out, is killed,
             cannot load this format at all, or fails for any other reason.
     """
@@ -328,12 +386,12 @@ async def convert_with_libreoffice(binary: bytes, input_ext: str, output_ext: st
 
     which_code, which_stderr = await _run_subprocess("which", "libreoffice")
     if which_code != 0:
-        raise DocumentProcessingError(
+        raise LibreOfficeNotInstalledError(
             "LibreOffice is not installed. Please install it using: sudo apt-get install libreoffice",
             details={"stderr": which_stderr.decode("utf-8", errors="replace")},
         )
 
-    run = await _run_libreoffice(binary, input_ext, output_ext)
+    run = await _run_libreoffice(binary, input_ext, output_ext, profile_dir=profile_dir)
     returncode = run.returncode
     details = {"exit_code": returncode, "stdout": run.stdout, "stderr": run.stderr}
     if returncode is not None and returncode < 0:
@@ -355,6 +413,8 @@ async def convert_with_libreoffice(binary: bytes, input_ext: str, output_ext: st
     if not load_failed and (returncode != 0 or run.stderr.strip()):
         raise DocumentProcessingError(message, details=details)
 
+    if not probe:
+        raise LibreOfficeLoadUnconfirmedError(message, details=details)
     can_convert = await _libreoffice_can_convert(input_ext, output_ext)
     if can_convert is None:
         raise DocumentProcessingError(

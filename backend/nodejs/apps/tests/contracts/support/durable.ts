@@ -279,6 +279,13 @@ export function normalizeFrames(frames: AguiFrame[], opts: { goal?: string } = {
       delete value['runId']
       shaped = { ...shaped, value }
     }
+    // A legacy error answer's provider reason (`errorDetail`): a durable run journals only its model failure's class,
+    // never the provider's words, so its answer has none to show.
+    if (frame.type === 'STATE_SNAPSHOT' && 'errorDetail' in (frame.snapshot as Record<string, unknown>)) {
+      const snapshot = { ...(frame.snapshot as Record<string, unknown>) }
+      delete snapshot['errorDetail']
+      shaped = { ...shaped, snapshot }
+    }
     if (opts.goal !== undefined && frame.type === 'STATE_SNAPSHOT' && 'goal_description' in (frame.snapshot as Record<string, unknown>)) {
       shaped = { ...shaped, snapshot: { ...(frame.snapshot as Record<string, unknown>), goal_description: opts.goal } }
     }

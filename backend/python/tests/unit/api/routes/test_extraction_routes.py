@@ -15,6 +15,7 @@ from httpx import Response
 
 from app.api.middlewares.auth import authMiddleware
 from app.api.routes.extraction import router as extraction_router
+from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.models.blocks import SemanticMetadata
 from app.modules.transformers.document_extraction import (
     DocumentClassification,
@@ -23,7 +24,11 @@ from app.modules.transformers.document_extraction import (
     SubCategories,
     semantic_metadata_from_classification,
 )
-from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
+from app.utils.llm import (
+    AI_SETTINGS_UNREADABLE,
+    LLMNotConfiguredError,
+    LLMUnavailableError,
+)
 from tests.support.log_capture import assert_text_free, failure_line
 from tests.support.provider_errors import MARK, SENTINELS, openai_error, with_cause
 
@@ -629,6 +634,32 @@ def test_an_outage_before_the_circuit_opens_names_no_wait() -> None:
     )
     assert response.status_code == 424
     assert "Retry-After" not in response.headers
+
+
+def test_unreadable_ai_settings_are_a_424_that_sent_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    """No model was picked, so nothing was sent: the caller's job waits uncounted. Not a 500, which the client would
+    charge to its breaker and the stage count as a retry. Every wake of a paused job meets it, so the line is DEBUG."""
+    store_text = "Failed to get key: config store at 10.0.0.7:2379 did not answer"
+    error = AISettingsUnavailableError(AI_SETTINGS_UNREADABLE)
+    error.__cause__ = ConnectionError(store_text)
+    mock_extraction = MagicMock()
+    mock_extraction.classify = AsyncMock(side_effect=error)
+    caplog.set_level(logging.DEBUG, logger="app.api.routes.extraction")
+
+    response = TestClient(_build_app(mock_extraction)).post(
+        "/api/v1/extract/classify", json={"block_container": _empty_bc_dict(), "org_id": "org-123"}
+    )
+
+    assert response.status_code == 424
+    assert "Retry-After" not in response.headers
+    body = response.json()
+    assert (body["error_code"], body["sent"], body["requests"]) == (LLMUnavailableError.code, False, 0)
+    assert body["error"] == AI_SETTINGS_UNREADABLE
+    route_lines = [r for r in caplog.records if r.name == "app.api.routes.extraction"]
+    assert [r.getMessage() for r in route_lines] == ["document_classify.deferred"]
+    fields = failure_line(caplog.records, "document_classify.deferred", "unavailable", logging.DEBUG, "10.0.0.7")
+    assert fields["org_id"] == "org-123"
+    assert_text_free(caplog.records, "10.0.0.7")
 
 
 def test_the_424_body_says_whether_a_request_reached_the_provider() -> None:

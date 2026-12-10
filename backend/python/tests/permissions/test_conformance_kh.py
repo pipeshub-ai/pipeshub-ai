@@ -52,7 +52,12 @@ from .kh_worlds import (
     DEPTHDEL,
     FLATSIDE,
     FOLDERSTUB,
+    FROMAPPSEED2,
+    FROMAPPSEED2B,
+    GROUPBELONGS,
     HIDESEED,
+    INHERITKID,
+    INHERITSEED,
     KEYCLASH,
     KH_WORLDS,
     LEVELS,
@@ -67,11 +72,13 @@ from .kh_worlds import (
     REACHSTUB,
     SCOPEDSIDE,
     SCOPEDTWO,
+    SEEDREACH,
     SIDEKID,
     SIDESEED,
     STUBQ,
     STUBSEED,
     STUBTOP,
+    TWODECL,
     TWOWAY,
     UNPLACED,
     WIDE,
@@ -152,6 +159,16 @@ async def test_golden_worlds_count_what_the_viewer_may_read(graph_layers) -> Non
     worlds = [*dict.fromkeys(s.final_world() for s in scenarios), *KH_WORLDS]      # shapes no generator builds: the connector check of every arm, arrows, a multi-page walk
     results = await on_every_store(graph_layers, partial(check_worlds, worlds=worlds, tag="golden"))
     _assert_each_store(results, "{store} golden", "{store}")
+
+
+@pytest.mark.parametrize("withdrawn", [False, True], ids=["listed", "withdrawn"])
+async def test_linked_source_accounts_count_what_the_viewer_may_read(account_layers, withdrawn_layers, withdrawn: bool) -> None:
+    """The worlds that link a user to a source account, the account stored as a SourceAccount node (listed, or withdrawn: it gives nothing):
+    every row, total, count, facet and arrow is still the oracle's on each store."""
+    worlds = [*dict.fromkeys(w for w in (*(s.final_world() for s in load_all()), *KH_WORLDS) if w.links), *(w for _, w in gen.linked_cover())]
+    assert worlds
+    results = await on_every_store(withdrawn_layers if withdrawn else account_layers, partial(check_worlds, worlds=worlds, tag="linked"))
+    _assert_each_store(results, "{store} linked", "{store}")
 
 
 async def test_a_stub_on_the_way_to_a_node_the_open_app_reads_is_listed_and_opens(graph_layers) -> None:
@@ -669,6 +686,47 @@ async def test_generated_worlds_count_what_the_viewer_may_read(graph_layers, kin
         _assert_each_store(results, where, where)
 
 
+async def test_a_child_inheriting_from_a_node_read_as_an_open_apps_member_is_listed_only_where_it_opens(graph_layers) -> None:
+    """INHERITKID: r1 is read as a member of the open App and lists what the check admits below it. r4 inherits from r1 but is no seed's child and
+    is not reached from the App, so the oracle denies it: the browse of r1 lists nothing, and neither does any other listing."""
+    v = OracleLayer().explain(INHERITKID, "u", ["r1", "r4"])
+    assert (v["r1"].admitted, v["r4"].admitted) == (True, False)
+    for layer in graph_layers:
+        await layer.preload([INHERITKID])
+        try:
+            assert await layer.admitted(INHERITKID, "u", ["r1", "r4"]) == {"r1"}, layer.name
+            assert await children_of(layer, INHERITKID, "u", "r1", "record") == {}, layer.name
+            # the arrows and the sidebar read the same rule: r1 shows no expand arrow and its sidebar lists no container
+            assert await children_of(layer, INHERITKID, "u", "r1", "record", only_containers=True) == {}, layer.name
+            assert (await children_of(layer, INHERITKID, "u", "A", "app") or {}).get("r1") is not True, layer.name
+            assert (await children_of(layer, INHERITKID, "u", "A", "app", flattened=True) or {}).get("r4") is None, layer.name
+            bad = _bad(await check_world(layer, INHERITKID, "inheritkid"))
+            assert not bad, f"{layer.name}\n{_describe(bad)}"
+        finally:
+            await layer.release([INHERITKID])
+
+
+async def test_a_seed_another_arm_admits_and_one_past_the_hop_limit_list_no_child_the_check_denies(graph_layers) -> None:
+    """INHERITSEED: the declared group s2, granted and OPEN, is admitted by its declaration, so it is no seed for r4 below r1. SEEDREACH: a seed 50 hops up
+    reads n50, and n51 is out of the check's reach, so a browse of n50 lists nothing. The listing applies the check's rule in both."""
+    oracle = OracleLayer()
+    assert not oracle.explain(INHERITSEED, "u", ["r4"])["r4"].admitted
+    seen = oracle.explain(SEEDREACH, "u", ["n50", "n51"])
+    assert (seen["n50"].admitted, seen["n51"].admitted) == (True, False)
+    for layer in graph_layers:
+        await layer.preload([INHERITSEED, SEEDREACH])
+        try:
+            assert await children_of(layer, INHERITSEED, "u", "r1", "record") == {}, layer.name
+            assert await children_of(layer, SEEDREACH, "u", "n50", "record") == {}, layer.name
+            assert await children_of(layer, SEEDREACH, "u", "n49", "record") == {"n50": False}, layer.name
+            for world, tag in ((INHERITSEED, "inheritseed"), (SEEDREACH, "seedreach")):
+                bad = _bad(await check_world(layer, world, tag))
+                assert not bad, f"{layer.name}\n{_describe(bad)}"
+        finally:
+            await layer.release([INHERITSEED, SEEDREACH])
+
+
+
 @pytest.mark.parametrize("window", [None, 1, "undecided"], ids=["default-window", "one-stub-window", "undecided-window-1"])
 async def test_a_stub_filed_elsewhere_under_a_declared_group_is_listed_where_opening_it_lists_a_member(graph_layers, monkeypatch, window) -> None:
     """DECLMEMBERSTUB: d is a declared group u is granted, below a seed the walk from the App does not reach; its child s is a stub filed in a
@@ -874,6 +932,56 @@ async def test_the_world_seed_80413_made_for_the_stub_under_a_declared_group_is_
             await layer.release([world])
 
     _assert_each_store(await on_every_store(graph_layers, run), "{store} world 24 of seed 80413", "{store} world 24 of seed 80413")
+
+
+async def test_a_seed_the_walk_from_the_app_admits_is_no_seed_for_what_hangs_below_a_declaration(graph_layers) -> None:
+    """FROMAPPSEED2: S is granted and the walk from the open App reaches it, so the check leaves it out as a seed and denies c below X; the browse of X, the
+    flatten below X and a search for c's name list nothing, in every browse mode. FROMAPPSEED2B (S not reached from the App) is the control: c is read."""
+    oracle = OracleLayer()
+    assert not oracle.explain(FROMAPPSEED2, "u", ["c"])["c"].admitted
+    assert oracle.explain(FROMAPPSEED2B, "u", ["c"])["c"].admitted
+    for layer in graph_layers:
+        await layer.preload([FROMAPPSEED2, FROMAPPSEED2B])
+        try:
+            assert await children_of(layer, FROMAPPSEED2, "u", "X", "record") == {}, layer.name
+            assert await children_of(layer, FROMAPPSEED2, "u", "X", "record", flattened=True) == {}, layer.name
+            assert await children_of(layer, FROMAPPSEED2B, "u", "X", "record") == {"c": False}, layer.name
+            for world, tag in ((FROMAPPSEED2, "fromappseed2"), (FROMAPPSEED2B, "fromappseed2b")):
+                bad = _bad(await check_world(layer, world, tag))
+                assert not bad, f"{layer.name}\n{_describe(bad)}"
+        finally:
+            await layer.release([FROMAPPSEED2, FROMAPPSEED2B])
+
+
+async def test_a_granted_group_that_only_belongs_to_a_declaration_is_a_seed_for_what_hangs_below_it(graph_layers) -> None:
+    """GROUPBELONGS: the declared scope of a group follows hierarchy edges alone, so a group that merely belongs to a declaration is still a seed, and the
+    record below it is read and listed, in the browse and in the flatten."""
+    assert OracleLayer().explain(GROUPBELONGS, "u", ["g", "k"])["k"].admitted
+    for layer in graph_layers:
+        await layer.preload([GROUPBELONGS])
+        try:
+            assert await children_of(layer, GROUPBELONGS, "u", "g", "recordGroup") == {"k": False}, layer.name
+            assert await children_of(layer, GROUPBELONGS, "u", "g", "recordGroup", flattened=True) == {"k": False}, layer.name
+            bad = _bad(await check_world(layer, GROUPBELONGS, "groupbelongs"))
+            assert not bad, f"{layer.name}\n{_describe(bad)}"
+        finally:
+            await layer.release([GROUPBELONGS])
+
+
+async def test_a_seed_that_another_declaration_admits_is_no_seed_in_a_flatten_from_a_record_either(graph_layers) -> None:
+    """TWODECL: s belongs to the declaration e, which the viewer holds, so the check admits it by the declared arm and c below it is denied. A flatten that
+    starts at p (whose own declared scope is d's) reads the scope of the whole App, so it lists nothing below s that the check denies."""
+    oracle = OracleLayer()
+    assert not oracle.explain(TWODECL, "u", ["c"])["c"].admitted
+    for layer in graph_layers:
+        await layer.preload([TWODECL])
+        try:
+            assert "c" not in (await children_of(layer, TWODECL, "u", "p", "record", flattened=True) or {}), layer.name
+            assert await children_of(layer, TWODECL, "u", "s", "record") == {}, layer.name
+            bad = _bad(await check_world(layer, TWODECL, "twodecl"))
+            assert not bad, f"{layer.name}\n{_describe(bad)}"
+        finally:
+            await layer.release([TWODECL])
 
 
 async def test_a_chain_top_nothing_else_lists_is_listed_under_the_app(graph_layers) -> None:

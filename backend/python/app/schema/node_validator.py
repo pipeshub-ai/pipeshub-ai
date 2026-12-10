@@ -70,6 +70,8 @@ INTERNAL_PROPERTIES = frozenset({
     "khSortName", "khScope", "khFrom", "khOrd", "khChild",
     "matchLock", "moveLock", "purgeLock", "_aliasLock",
     "createdMark", "__created", "edgeNew",
+    # True while a record is parked by a connector turn-off; the Neo4j provider derives it from status and reason (record_diagnostics.parked_flag).
+    "parkedWhileOff",
 })
 
 #: Edge endpoints, in both input formats ({_from, _to} and {from_id, to_id, from_collection, to_collection}).

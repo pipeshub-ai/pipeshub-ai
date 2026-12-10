@@ -9,6 +9,20 @@ The tools forgive what a model often sends, and so does this check, at any depth
 (read as absent), an enum value in other case or spacing (read as the member it names), and a number or boolean
 sent as a string (``"5"``, ``"true"``: the MCP adapter and the connectors' Pydantic models coerce it). The check reads
 the forgiven form; the tool still receives the arguments as sent.
+
+Validation is stock ``jsonschema``, with Python's ``re`` for ``pattern`` and ``patternProperties``. Known gap, accepted
+and documented (G-148): Python's ``$`` also matches before a final newline, so a value such as ``"x\\n"`` passes a
+pattern like ``^x$`` here where pydantic (Rust ``regex``) and zod refuse it, and ``\\s`` and ``\\w`` are not the same
+sets in every engine. The first-party contract schemas spell their patterns without engine-defined classes (explicit
+classes, no ``\\s``: ``tests/unit/contracts_harness/test_c4_portable_patterns.py``), which removes the class
+differences but not this one: a first-party ``^...$`` pattern (``schedule_update``'s ``id``, for one) also lets a
+trailing newline through here, and the tool's own model, which matches with Rust, refuses it behind the gateway.
+
+Two things are not stock. A ``$ref`` is never fetched: the validator is given an empty registry, so a remote
+reference is a reference that does not resolve (a sender's say-so must not cause an outbound request on the event
+loop). And a call that reaches a reference that does not resolve is refused, not judged and not accepted: the tool's
+own definition is broken, nothing the caller sends can fix it, and ``SchemaRefusal`` says so (not retryable). That is
+decided per call, as jsonschema decides it; the schema is not walked up front.
 """
 
 from __future__ import annotations
@@ -22,6 +36,8 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from jsonschema import Draft202012Validator, FormatChecker, SchemaError
 from jsonschema import exceptions as _exceptions
 from jsonschema.validators import validator_for
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 from harness_core.tools.base import fuzzy_match_enum
 
@@ -53,6 +69,7 @@ _WORDS: Final[Mapping[str, str]] = {
     "maxProperties": "at most",
 }
 
+_SHOWN_REF: Final = 120
 _INTEGER = re.compile(r"[+-]?\d+")
 _best_match = cast("BestMatch", _exceptions.best_match)  # pyright: ignore[reportUnknownMemberType]
 
@@ -236,6 +253,24 @@ def _lenient(schema: Mapping[str, object], value: object) -> object:
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class SchemaRefusal(FieldError):
+    """A call refused because the tool's own argument schema cannot be read, not because of the arguments: nothing
+    the caller sends can fix it."""
+
+
+def _unreadable(why: str) -> SchemaRefusal:
+    return SchemaRefusal(
+        "",
+        f"cannot be checked: the tool's argument schema cannot be read ({why})",
+        "this is a fault in the tool's definition, not in the arguments: use another tool or tell an administrator",
+    )
+
+
+def _shown_reference(reference: str) -> str:
+    return reference if len(reference) <= _SHOWN_REF else reference[:_SHOWN_REF] + "..."
+
+
 class ArgumentCheck:
     """Validators compiled once per tool schema; ``check`` answers ``()`` for valid arguments."""
 
@@ -250,7 +285,8 @@ class ArgumentCheck:
         cls = validator_for(document, default=Draft202012Validator)
         try:
             cls.check_schema(document)
-            validator: Validator | None = cls(document, format_checker=FormatChecker())
+            # An empty registry: a remote `$ref` is never fetched (the meta-schemas still resolve).
+            validator: Validator | None = cls(document, format_checker=FormatChecker(), registry=Registry())
         except SchemaError:
             validator = None
         self._compiled[name] = (schema, validator)
@@ -266,9 +302,30 @@ class ArgumentCheck:
         if validator is None:
             return ()
         found: list[FieldError] = []
-        for error in validator.iter_errors(cast("dict[str, Any]", _lenient(schema, dict(arguments)))):
-            found.extend(e for e in _field_errors(error) if e not in found)
+        try:
+            for error in validator.iter_errors(cast("dict[str, Any]", _lenient(schema, dict(arguments)))):
+                found.extend(e for e in _field_errors(error) if e not in found)
+        except Unresolvable as error:
+            # A `$ref` that points nowhere: the call is refused (never accepted), whichever branch it took.
+            return (_unreadable(f"unresolvable reference {_shown_reference(error.ref)}"),)
+        except RecursionError:
+            # A reference that leads back to itself without reaching a child value: stock follows it until the stack
+            # runs out. The call is refused, not left to fail without an answer.
+            return (_unreadable("a reference in it leads back to itself"),)
+        except (AttributeError, TypeError):
+            # A `$ref` that resolves to data (a list, a string, a number) and not to a schema: stock fails inside the
+            # keyword code. The call is refused with the same answer as for a broken reference.
+            return (_unreadable("a reference in it points at something that is not a schema"),)
         return tuple(sorted(found, key=lambda e: e.field)[:MAX_FIELD_ERRORS])
+
+
+def schema_refusal_text(tool: str, refusal: FieldError) -> str:
+    """What a model is told when the tool's own definition is broken: retrying cannot help."""
+    return (
+        f"{tool} cannot be called with these arguments: its argument schema is broken ({refusal.problem}). "
+        "Nothing was run. This is a fault in the tool's definition, not in the values you sent; do not retry this call "
+        "as it is. Leave out the field that needs it if you can, or use another tool or tell the user it is unavailable."
+    )
 
 
 def invalid_arguments_text(tool: str, errors: Iterable[FieldError]) -> str:
@@ -280,4 +337,11 @@ def invalid_arguments_text(tool: str, errors: Iterable[FieldError]) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["MAX_FIELD_ERRORS", "ArgumentCheck", "FieldError", "invalid_arguments_text"]
+__all__ = [
+    "MAX_FIELD_ERRORS",
+    "ArgumentCheck",
+    "FieldError",
+    "SchemaRefusal",
+    "invalid_arguments_text",
+    "schema_refusal_text",
+]

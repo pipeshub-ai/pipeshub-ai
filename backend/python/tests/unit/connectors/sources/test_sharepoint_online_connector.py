@@ -43,6 +43,9 @@ from app.connectors.sources.microsoft.sharepoint_online.connector import (
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
 )
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 # =============================================================================
 # Helpers
@@ -54,6 +57,7 @@ MODULE = "app.connectors.sources.microsoft.sharepoint_online.connector"
 def _make_mock_deps():
     logger = logging.getLogger("test.sharepoint.online.coverage")
     dep = MagicMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.org_id = "org-sp-cov"
     dep.on_new_app_users = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
@@ -79,7 +83,7 @@ def _make_mock_deps():
 
 def _make_connector():
     logger, dep, dsp, cs = _make_mock_deps()
-    c = SharePointConnector(logger, dep, dsp, cs, "conn-sp-cov", "team", "test-user-id")
+    c = stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-cov", "team", "test-user-id"))
     return c
 
 

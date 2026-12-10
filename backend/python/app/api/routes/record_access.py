@@ -48,10 +48,20 @@ MAX_RECORD_IDS = 1000
 Source = PipeshubRecordSource | PipeshubLiveSource
 
 
+# Node asks this while running, forking and steering chats and agents, and for memories, under those routes' scopes.
 @router.post(
     "/records/access",
     dependencies=[
-        Depends(require_scopes(OAuthScopes.CONVERSATION_READ, OAuthScopes.AGENT_READ))
+        Depends(require_scopes(
+            OAuthScopes.CONVERSATION_READ,
+            OAuthScopes.AGENT_READ,
+            OAuthScopes.CONVERSATION_CHAT,
+            OAuthScopes.CONVERSATION_WRITE,
+            OAuthScopes.AGENT_EXECUTE,
+            OAuthScopes.AGENT_WRITE,
+            OAuthScopes.USER_READ,
+            OAuthScopes.USER_WRITE,
+        ))
     ],
     response_model_exclude_none=True,
 )

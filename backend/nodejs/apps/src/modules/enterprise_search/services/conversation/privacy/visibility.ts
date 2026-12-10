@@ -23,6 +23,7 @@ import {
   labelContentHash,
   labelProblems,
   labelStateOf,
+  runIdOfRow,
   type LabelState,
 } from './label';
 import {
@@ -67,10 +68,12 @@ import {
   ANSWER_UNCONFIRMED,
   REDACTED,
   beforeDeadline,
+  historyForModel,
   newReadable,
   readableRecordIds,
   redactMessagesFor,
   startsTurn,
+  viewerOf,
   type Readable,
   type ViewerMessage,
 } from '../../../utils/viewer-redaction';
@@ -645,9 +648,8 @@ const SHARED_ANSWER = 'shared_answer';
 const isLabelledType = (row: ReaderRow): boolean =>
   typeof row.messageType === 'string' && LABELLED.has(row.messageType);
 
-/** The run that wrote a row (stamped on every row of a turn that held a lease). */
-const runOf = (row: ReaderRow): string | undefined =>
-  typeof row.runId === 'string' && row.runId !== '' ? row.runId : undefined;
+/** The run that wrote a row: stamped on it, or named by its own steps on a row saved without a lease. */
+const runOf = (row: ReaderRow): string | undefined => runIdOfRow(row);
 
 /** The card a question answers, as it was bound when sent. */
 const answeredCardOf = (row: ReaderRow): string | undefined =>
@@ -1600,8 +1602,9 @@ class Judge {
         continue;
       // Each version of the row a run asked for wrote: the current one, or one archived on a regenerate or an edit.
       const wrote: Array<{ runId: string; ver: string }> = [];
-      if (typeof row.runId === 'string' && asked.has(row.runId)) {
-        wrote.push({ runId: row.runId, ver: versionOf(row) });
+      const runId = runOf(row);
+      if (runId !== undefined && asked.has(runId)) {
+        wrote.push({ runId, ver: versionOf(row) });
       }
       for (const entry of listOf<unknown>(row.labelHistory)) {
         if (
@@ -5498,8 +5501,10 @@ const failedRowFor = (row: ReaderRow & Plain): Record<string, unknown> => ({
   reasonWithheld: true,
 });
 
-const HIDDEN_LOST = 'This answer used content you can no longer access.';
-const HIDDEN_UNCHECKED = "We couldn't confirm your access. Try again.";
+const HIDDEN_LOST =
+  "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+const HIDDEN_UNCHECKED =
+  "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.";
 
 /**
  * What a reader is told of someone else's hidden answer, by the marker's reason: one class, never which source, tool or
@@ -6703,6 +6708,160 @@ export interface IncludableOptions extends VisibleRowsOptions {
    * be kept to that agent's users too. Left out, rows are not judged by what they are kept to.
    */
   keptTo?: readonly string[];
+  /**
+   * `rows` as they were before the history filter (`historyForModel`) emptied any, one for one and in the same order:
+   * the sender's own answers a service agent's run wrote go by their label alone (`unemptiedServiceAnswers`). Left
+   * out, every row goes as the filter left it.
+   */
+  unfiltered?: readonly object[];
+}
+
+/** Whether a stored answer's label says a service agent's run wrote it: its `direct.agents` names one as `service`. */
+const writtenByServiceAgent = (row: ReaderRow | undefined): boolean => {
+  const label = (row as Plain | undefined)?.provenance;
+  const direct: Plain =
+    isPlain(label) && isPlain(label.direct) ? label.direct : {};
+  return listOf<unknown>(direct.agents).some(
+    (agent) => isPlain(agent) && agent.kind === 'service',
+  );
+};
+
+/** The filter lists a question saved before `mentioned` was stored keeps: its folders and records, as its chat shows them. */
+const NAMED_BEFORE_THE_FLAG = new Set([
+  'recordGroups',
+  'records',
+  'recordsExact',
+]);
+
+/**
+ * A question's filters with only the sources its asker named with @ (`mentioned`). In an agent's chat every other entry
+ * is the agent's own knowledge: its chat can only narrow the agent's sources, and the run never searches past them. A
+ * question saved before `mentioned` was stored, where no node says either way, keeps its folders and records (what its
+ * chat shows as named, `mentionedNodes`) and drops its apps and collections.
+ */
+const namedByAsker = (filters: unknown): unknown => {
+  if (!isPlain(filters)) return filters;
+  const flagged = Object.values(filters).some(
+    (nodes) =>
+      Array.isArray(nodes) &&
+      nodes.some(
+        (node) => isPlain(node) && typeof node.mentioned === 'boolean',
+      ),
+  );
+  return Object.fromEntries(
+    Object.entries(filters).map(([key, nodes]) => [
+      key,
+      Array.isArray(nodes)
+        ? nodes.filter(
+            (node) =>
+              isPlain(node) &&
+              (flagged
+                ? node.mentioned === true
+                : NAMED_BEFORE_THE_FLAG.has(key)),
+          )
+        : nodes,
+    ]),
+  );
+};
+
+/**
+ * Of the rows the history filter (`historyForModel`) emptied, those that go to the sender's model as stored, each by the
+ * row the filter left: the sender's own answers a service agent's run wrote whose label the reader check, judged now,
+ * let through by itself (`basis: 'label'`), and that the filter, run again without the agent's own knowledge in their
+ * turn's questions' filters (`namedByAsker`), leaves whole; and the cards of a turn whose every emptied answer is one of
+ * them.
+ *
+ * Such a run reads knowledge and calls tools as the agent's own identity, and what it read goes to the people who can
+ * use the agent: its label names the agent, which the check asks the sender may still use, and, checked for each
+ * reader, what the asker brought themself (files, attached records, earlier answers). The history filter instead
+ * checks every source the turn names as the sender, its question's filters among them, and in an agent's chat those
+ * are the agent's knowledge, which the sender may never have been able to open by themself: it emptied the answer as
+ * lost when nothing was, and with it the row a card the answer holds is found by, so Allow on that card was refused
+ * (`access_lost`). Only the agent's knowledge is left out of the second run: an answer it still empties, for a source
+ * the answer itself names (a citation the label may not), a source its asker named with @, or a file on its question,
+ * stays emptied. So does one whose label the check did not settle (`unchecked`) or settled as hidden, and every answer
+ * of any other run, whose sources were read as the sender.
+ */
+async function unemptiedServiceAnswers<R extends object>(
+  rows: readonly R[],
+  unfiltered: readonly object[] | undefined,
+  verdicts: ReadonlyMap<string, RowVerdict>,
+  stored: ReadonlyMap<string, ReaderRow>,
+  reader: Reader,
+  ownerId: string | undefined,
+  opts: IncludableOptions,
+): Promise<Map<R, R>> {
+  const out = new Map<R, R>();
+  if (unfiltered?.length !== rows.length) return out;
+  const asRows = rows as unknown as Array<ReaderRow & Plain>;
+  /** The row as stored, when it is the same row: the filter keeps each row's id and place. */
+  const storedAt = (i: number): R | undefined => {
+    const before = unfiltered[i] as (ReaderRow & Plain) | undefined;
+    const id = idOf(asRows[i]?._id);
+    return before !== undefined && id !== undefined && idOf(before._id) === id
+      ? (before as unknown as R)
+      : undefined;
+  };
+  const emptied = (row: Plain | undefined): boolean =>
+    row?.answerHidden !== undefined && row.answerHidden !== null;
+  const answers = asRows.flatMap((row, i) =>
+    isLabelledType(row) && emptied(row) ? [i] : [],
+  );
+  const byLabel = new Set(
+    answers.filter((i) => {
+      const row = asRows[i] as ReaderRow & Plain;
+      const id = idOf(row._id);
+      const verdict = id === undefined ? undefined : verdicts.get(id);
+      const before = storedAt(i) as ReaderRow | undefined;
+      const judged = id === undefined ? undefined : stored.get(id);
+      return (
+        before !== undefined &&
+        judged !== undefined &&
+        // The version the check judged (the store's), never an earlier one read under the same id: each write mints one.
+        versionOf(before) === versionOf(judged) &&
+        verdict?.verdict === 'visible' &&
+        verdict.basis === 'label' &&
+        rowAuthorOf(row, ownerId) === reader.userId &&
+        writtenByServiceAgent(judged)
+      );
+    }),
+  );
+  if (byLabel.size === 0) return out;
+  const appConfig = opts.appConfig ?? appConfigOf?.();
+  if (appConfig === undefined) return out;
+  // The same request's access results (`known`): only what the first run could not settle is asked again.
+  const withoutQuestionFilters = await historyForModel(
+    appConfig,
+    viewerOf(reader.userId, reader.orgId),
+    unfiltered.map((m) =>
+      (m as Plain).messageType === 'user_query'
+        ? { ...m, appliedFilters: namedByAsker((m as Plain).appliedFilters) }
+        : m,
+    ) as ViewerMessage[],
+    opts.known,
+  );
+  const turns = turnsOf(asRows);
+  /** Each turn with an emptied answer: whether every such answer of it goes as stored. */
+  const turnGoes = new Map<number, boolean>();
+  for (const i of answers) {
+    const goes =
+      byLabel.has(i) &&
+      !emptied(withoutQuestionFilters[i] as Plain | undefined);
+    const turn = turns[i] ?? 0;
+    turnGoes.set(turn, (turnGoes.get(turn) ?? true) && goes);
+    if (goes) out.set(rows[i] as R, storedAt(i) as R);
+  }
+  asRows.forEach((row, i) => {
+    const before = storedAt(i);
+    if (
+      row.messageType === 'tool_call' &&
+      emptied(row) &&
+      before !== undefined &&
+      turnGoes.get(turns[i] ?? 0) === true
+    )
+      out.set(rows[i] as R, before);
+  });
+  return out;
 }
 
 /**
@@ -6922,8 +7081,19 @@ export async function includableRows<R extends object>(
   const oldCards = othersReadIt
     ? cardsFromBeforeLabels(asRows)
     : new Set<object>();
-  return kept.map((m) => {
-    const row = m as unknown as ReaderRow & Plain;
+  const unemptied = await unemptiedServiceAnswers(
+    rows,
+    opts.unfiltered,
+    verdicts,
+    judged.rows,
+    reader,
+    ownerId,
+    opts,
+  );
+  return kept.map((passed) => {
+    // The row as stored, where the history filter emptied it only for sources a service agent's run read as itself.
+    const m = unemptied.get(passed) ?? passed;
+    const row = passed as unknown as ReaderRow & Plain;
     const id = idOf(row._id);
     const verdict = id === undefined ? idlessVerdict(row) : verdicts.get(id);
     const author = rowAuthorOf(row, ownerId);

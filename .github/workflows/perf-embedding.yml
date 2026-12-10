@@ -1,0 +1,144 @@
+name: Embedding Throughput
+
+# The embedding loop against a fake provider that enforces a requests-per-minute and tokens-per-minute limit
+# (backend/python/tests/perf/indexing_throughput/). No stack and no secrets: the production VectorStore runs in several
+# processes against a local fake, so the runs are repeatable and spend nothing. Scheduled and by hand, never on a pull
+# request (one case is 90 s of load plus the start-up of its processes).
+#
+# Each case is one scenario: how much of the provider's limit the indexing loop uses, how many requests the
+# provider answered 429, and how many records failed. Every case that is expected to fail today names its reason code in
+# budgets.json (expected_fail_before_limiter); a case that passes while listed fails the job. The job fails on any skipped
+# test (EMBED_PERF=1 is set here), so a case that did not run is not a pass.
+on:
+  # 21:40 UTC, clear of the Saturday indexing benchmark (21:00) and the nightly integration run (18:30).
+  schedule:
+    - cron: '40 21 * * *'
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Seconds of load per case (the gates read the middle 80%)'
+        required: true
+        default: '90'
+      seed:
+        description: 'Seed of the synthetic records'
+        required: true
+        default: '1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-embedding
+  cancel-in-progress: false
+
+env:
+  EMBED_PERF: '1'
+  # One fixed place for the fastembed model files (the sparse model every process loads), so the cache step, the
+  # pre-download step and the cases all use the same directory and do not depend on the model hub at run time.
+  FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.fastembed-cache
+  # Routed through env (never interpolated into the shell) so dispatch input cannot inject; validated as integers before use.
+  DURATION_INPUT: ${{ github.event.inputs.duration || '90' }}
+  SEED_INPUT: ${{ github.event.inputs.seed || '1' }}
+
+jobs:
+  embedding-throughput:
+    name: Embedding throughput (fake provider)
+    # The 4-CPU runner of perf-indexing.yml: the processes share its cores with the fake provider, so the numbers in
+    # budgets.json are only comparable on this runner.
+    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
+    timeout-minutes: 90
+
+    # The limited cases bind the shared rate bucket's store, as the indexing service does. Without it they would run unlimited and
+    # a row that depends on the limiter would pass or fail for the wrong reason.
+    services:
+      redis:
+        image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs
+        run: |
+          # At most 180: a case runs the duration plus start-up and drain, and the whole set of timed cases (a test pins the count) must fit the job's timeout-minutes.
+          [[ "$DURATION_INPUT" =~ ^[0-9]+$ ]] && [ "$DURATION_INPUT" -ge 30 ] && [ "$DURATION_INPUT" -le 180 ] || { echo "duration must be a whole number from 30 to 180"; exit 1; }
+          [[ "$SEED_INPUT" =~ ^[0-9]+$ ]] || { echo "seed must be a whole number"; exit 1; }
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install the Python dependencies
+        working-directory: backend/python
+        run: requirements/install.sh dev --project . --editable
+
+      # Same cache key and download as unit-test.yml: the key follows the dependency manifest, which pins fastembed.
+      - name: Cache fastembed model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.FASTEMBED_CACHE_PATH }}
+          key: fastembed-bm25-${{ hashFiles('backend/python/pyproject.toml') }}
+
+      - name: Pre-download fastembed model
+        run: |
+          for attempt in 1 2 3 4; do
+            if python3 -c "from fastembed import SparseTextEmbedding; SparseTextEmbedding(model_name='Qdrant/bm25')"; then
+              exit 0
+            fi
+            echo "attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 10))
+          done
+          echo "Could not download Qdrant/bm25; the cases cannot start" >&2
+          exit 1
+
+      - name: Embedding throughput cases
+        working-directory: backend/python
+        env:
+          EMBED_PERF_DURATION: ${{ env.DURATION_INPUT }}
+          EMBED_PERF_SEED: ${{ env.SEED_INPUT }}
+          EMBED_PERF_OUT: ${{ runner.temp }}/embed-perf/embed.jsonl
+          EMBED_PERF_REDIS_URL: redis://127.0.0.1:6379/0
+          # the heavy-tail gate writes the seeds it drew here, so a failure can be replayed from the uploaded results
+          RECORD_CONCURRENCY_TAIL_OUT: ${{ runner.temp }}/embed-perf/record-concurrency-tail.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/embed-perf"
+          args=(tests/perf/indexing_throughput -p no:cacheprovider -m slow)
+          # fails when a file does not import or holds no selected case
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/embed-perf/collected" "${args[@]}"
+          python -m pytest "${args[@]}" --timeout=1500 -rs --junitxml="$RUNNER_TEMP/embed-perf/junit.xml"
+
+      - name: No skipped case, and every case ran
+        # always(), and no hashFiles: hashFiles reads only the workspace, not runner.temp, and a missing report must fail the step.
+        if: always()
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/embed-perf/junit.xml" --collected "$RUNNER_TEMP/embed-perf/collected"
+
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        run: |
+          [ -f "$RUNNER_TEMP/embed-perf/embed.jsonl" ] || { echo "no result rows were written"; exit 0; }
+          {
+            echo '### Embedding throughput'
+            echo
+            echo '| case | % of binding limit | 429 % | records failed | verdict | reasons |'
+            echo '| --- | --- | --- | --- | --- | --- |'
+            jq -r 'select(.t1 != null) | "| \(.case) | \(.t1.numbers.pct_binding_limit) | \(.t1.numbers.rate_429_pct) | \(.t1.numbers.records_failed) | \(.t1.verdict) | \(.t1.reasons | join(", ")) |"' \
+              "$RUNNER_TEMP/embed-perf/embed.jsonl"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-embedding-${{ github.run_id }}
+          path: ${{ runner.temp }}/embed-perf/
+          if-no-files-found: ignore

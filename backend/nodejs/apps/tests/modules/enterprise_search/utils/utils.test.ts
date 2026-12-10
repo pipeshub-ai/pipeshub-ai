@@ -486,6 +486,15 @@ describe('Enterprise Search Utils', () => {
       expect(message.unavailableTools).to.deep.equal([{ ...gmail, needed: true }, { ...gmail, instanceId: 'i-2' }])
     })
 
+    it("keeps an action's scope (org, personal or unknown), and only a known one", () => {
+      const jira = { kind: 'toolset', instanceId: 'i-jira', displayName: 'Jira', problem: 'not_configured', sharedCredential: false, userCanConnect: false }
+      const message = buildAIResponseMessage({
+        statusCode: 200,
+        data: { answer: 'x', unavailableTools: [{ ...jira, scope: 'personal' }, { ...jira, instanceId: 'i-2', scope: 'everyone' }, { ...jira, instanceId: 'i-3', scope: 'unknown' }] },
+      } as any)
+      expect(message.unavailableTools).to.deep.equal([{ ...jira, scope: 'personal' }, { ...jira, instanceId: 'i-2' }, { ...jira, instanceId: 'i-3', scope: 'unknown' }])
+    })
+
     it('stores no unavailableTools when the run had none', () => {
       const message = buildAIResponseMessage({ statusCode: 200, data: { answer: 'Hi', unavailableTools: [] } } as any)
       expect(message).to.not.have.property('unavailableTools')
@@ -526,6 +535,40 @@ describe('Enterprise Search Utils', () => {
       } as any)
       expect(result.messageType).to.equal('error')
     })
+    it("keeps a failure answer's provider reason, trimmed and capped, so a reload shows it", () => {
+      const error = buildAIResponseMessage({
+        statusCode: 200,
+        data: {
+          answer: "The AI model's provider rejected its API key.",
+          answerMatchType: 'Error',
+          errorCode: 'auth_error',
+          errorDetail: '  Incorrect API key provided  ',
+        },
+      } as any)
+      expect(error).to.include({ messageType: 'error', errorDetail: 'Incorrect API key provided' })
+
+      const long = buildAIResponseMessage({
+        statusCode: 200,
+        data: { answer: 'x', answerMatchType: 'Error', errorCode: 'unknown', errorDetail: 'y'.repeat(2000) },
+      } as any)
+      expect(long.errorDetail).to.have.length(500)
+
+      for (const errorDetail of ['', '   ', 42, null]) {
+        const none = buildAIResponseMessage({
+          statusCode: 200,
+          data: { answer: 'x', answerMatchType: 'Error', errorCode: 'unknown', errorDetail },
+        } as any)
+        expect(none).to.not.have.property('errorDetail')
+      }
+
+      // Only a failure answer keeps one.
+      const plain = buildAIResponseMessage({
+        statusCode: 200,
+        data: { answer: 'Twenty-five days.', answerMatchType: 'Derived From Blocks', errorDetail: 'stray' },
+      } as any)
+      expect(plain).to.not.have.property('errorDetail')
+    })
+
 
     it('should handle empty citations', () => {
       const aiResponse = {

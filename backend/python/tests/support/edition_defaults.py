@@ -124,3 +124,8 @@ def record_diagnostic_exemptions_extra() -> frozenset[str]:
 def connector_service_keeps_an_entity_store() -> bool:
     """Whether the connector service's container defines ``entity_vector_store``."""
     return False
+
+
+# Whether the parsing and extraction services read each requesting org's own settings. Here not: settings belong to the
+# whole install.
+WORKER_SETTINGS_PER_ORG = False

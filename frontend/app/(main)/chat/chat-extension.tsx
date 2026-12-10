@@ -19,6 +19,7 @@ import { createChatShareAdapter } from './share-adapter';
 import type {
   AppliedFilterNode,
   AttachmentRef,
+  ChatKnowledgeFilters,
   ChatSlot,
   Conversation,
   ConversationMessage,
@@ -36,7 +37,7 @@ import type { CitationMaps } from './components/message-area/response-tabs/citat
 import type { ComposerInputHandle, ComposerInputProps } from './components/composer/composer-input.types';
 import { ComposerField as TextareaComposerField } from './components/composer/composer-field';
 import type { MentionNode } from './utils/node-mentions';
-import type { MentionGroupView } from './utils/mention-groups';
+import type { MentionGroupView, MentionMenuItem } from './utils/mention-groups';
 import type { QueuedMessage } from './utils/queued-send';
 import { useQueuedSends } from './hooks/use-send-when-free';
 import { useAnswerSlotId } from './components/message-area/answer-slot-scope';
@@ -229,6 +230,11 @@ export interface ChatExtension {
     /** Any run completed. */
     onCompleted(request: StreamChatRequest): void;
     /**
+     * The viewer's own answer finished (not stopped), in view or not: `inView` says whether its chat is on screen in
+     * the chat page. Unset: only the shared "Answer ready" toast, for one out of view.
+     */
+    onAnswerReady?(answer: { conversationId: string; answerId?: string | null; href: string; inView: boolean; title?: string }): void;
+    /**
      * This tab lost the stream of a run the server goes on with: `draw` gets what the row shows each time more of the
      * run comes another way, until the returned function is called. `shown` is what the row shows now, `runId` the id
      * the server has the run under, as far as it is known. Unset: nothing more of it comes until it ends.
@@ -261,6 +267,11 @@ export interface ChatExtension {
       pair: MessagePair,
       ctx: { user?: RowCustom; assistant?: RowCustom; standaloneBefore: number },
     ): MessagePair;
+    /**
+     * More of what a question was scoped to, drawn with its applied filters: as chips under the question
+     * (`question`), or as rows of the answer panel's Context tab (`context`). Null when there is none.
+     */
+    filterExtras(pair: MessagePair, place: 'question' | 'context'): ReactNode;
   };
   question: {
     truncate(text: string, limit: number): string;
@@ -347,6 +358,7 @@ export const defaultChatExtension: ChatExtension = {
     isStandalone: () => false,
     standalonePair: () => null,
     decorate: (pair) => pair,
+    filterExtras: () => null,
   },
   question: {
     truncate: (text, limit) => text.slice(0, limit),
@@ -491,6 +503,34 @@ export interface MentionGroupsResult {
   footer?: ReactNode | null;
   /** Sources come before these groups. */
   sourcesFirst?: boolean;
+}
+
+/** What a composer tells the host's trigger menu about the field it sits in. */
+export interface ComposerTriggerContext {
+  /** The field's text and the caret's place in it. */
+  value: string;
+  caret: number;
+  /** False while another menu is open or the field is read-only: the host fetches nothing and returns `null`. */
+  enabled: boolean;
+  /** What the chat is scoped to, for the host to tell what the menu may offer beside it. */
+  selection?: ChatKnowledgeFilters;
+  surface: MentionSurface;
+}
+
+/** A menu the host opens at the caret from text it recognises, besides `@`. */
+export interface ComposerTriggerMenu {
+  /** Where the text it runs on starts, that text as typed (trigger character and query), and the query alone. */
+  start: number;
+  typed: string;
+  query: string;
+  /** Rows, already matched to the query. The menu is not shown while they hold no row. */
+  groups: MentionGroupView[];
+  /** The menu's one footer line; `undefined` shows none. */
+  footer?: ReactNode | null;
+  /** The list's accessible name. */
+  label?: string;
+  /** A row was picked. The menu stays open; when it closes after a pick, `typed` is cut from the text. */
+  onPick(item: MentionMenuItem): void;
 }
 
 /** Row layout passed by a list body to `ChatResponse`. */
@@ -676,6 +716,8 @@ export interface ChatSlots {
   useComposerInput(opts: ComposerInputOptions): ComposerInputExtension;
   /** The `@` menu's groups besides Sources; the default adds none, so `@` names sources only. */
   useMentionGroups(ctx: MentionGroupsContext): MentionGroupsResult;
+  /** A menu opened from typed text other than `@`; the default opens none. A plain field only. */
+  useComposerTrigger(ctx: ComposerTriggerContext): ComposerTriggerMenu | null;
   ComposerField: ForwardRefExoticComponent<ComposerFieldProps & RefAttributes<ComposerInputHandle>>;
   /**
    * The message list of a chat that has messages; `renderDefault` draws the default list, its composer docked in it.
@@ -868,6 +910,7 @@ export const defaultChatSlots: ChatSlots = {
   useQueueList: () => PLAIN_QUEUE_LIST,
   useComposerInput: () => PLAIN_COMPOSER_INPUT,
   useMentionGroups: () => NO_MENTION_GROUPS,
+  useComposerTrigger: () => null,
   ComposerField: PlainComposerField,
   MessageList: DefaultMessageList,
   MessageListBody: DefaultMessageListBody,

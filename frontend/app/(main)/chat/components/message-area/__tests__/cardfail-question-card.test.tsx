@@ -17,6 +17,8 @@ import type { MessagePart } from '@/chat/types';
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
+// Its licence poll is an interval SWR keeps rescheduling, which the fake timers below would run forever.
+vi.mock('@/app/components/license-notices/limited-sources-note', () => ({ LimitedSourcesNote: () => null }));
 vi.mock('@/app/(main)/workspace/mcp-servers/api', () => ({ McpServersApi: {} }));
 vi.mock('../../../streaming', () => ({ streamMessageForSlot: vi.fn() }));
 vi.mock('../../../runtime', async (importOriginal) => ({

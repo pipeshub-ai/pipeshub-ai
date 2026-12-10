@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import gc
 import logging
 import os
 import time
@@ -9,22 +10,18 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 import app.utils.runtime_threads  # noqa: E402 - must precede all ML library imports
-from app.api.middlewares.request_log import (
-    install_request_logging,
-    mark_request_failure,
-)
-from app.api.middlewares.websocket_auth import AuthenticateWebSockets
+from app.api.middlewares.request_log import install_request_logging
+from app.api.middlewares.service_auth import install_service_auth
 from app.api.validation_errors import input_free_422
 from app.core.envelope import configure_from_config as configure_envelope
 from app.core.org_context import for_org, spawn_detached, system
 from app.core.org_jobs import for_each_org, of_org
 from app.edition_config import (
-    authMiddleware,
     connector_router,
     ensure_org_context,
     entity_extension_router,
@@ -34,6 +31,7 @@ from app.edition_config import (
 )
 from app.modules.demo_data.router import demo_data_router
 from app.utils import error_class
+from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import install_log_redaction
 from app.utils.loop_lag_monitor import loop_lag_monitor_from_env
 from app.utils.request_context import set_service_suffix
@@ -127,6 +125,7 @@ from app.telemetry.setup import setup_telemetry
 from app.utils.pdf_stream_conversion import document_conversion_available  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from harness_core.logs import HarnessLog  # noqa: E402 - after set_service_suffix(), like the imports around it
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -1013,12 +1012,26 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager for FastAPI"""
     mark_process_non_dumpable()
     install_log_redaction()
+    # What the imports built (about a million objects) lives as long as the process: no gen-2 collection walks it again. Each
+    # walk held the GIL, and with it this loop, for about half a second, more than once a minute in a large sync. Frozen
+    # before anything starts, so no work in flight (a token refresh holding a credential in a cycle) is kept for good.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
     # Initialize container
     app_container = await get_initialized_container()
+    # What the container and its stores built lives as long as the imports: frozen too, before the next await. The container
+    # has scheduled its background tasks (knowledge hub listing, plan keeper, departments), and none has run yet.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
     app.container = app_container  # type: ignore
 
     app.state.config_service = app_container.config_service()
     await configure_envelope(app.state.config_service)
+    # Skill files live in blob storage (graph_store.py); every service that reads or writes skills needs this.
+    from app.agents.agent_loop.skills.resource_blobs import (
+        StorageSkillResourceBlobs,
+        configure_skill_resource_blobs,
+    )
+
+    configure_skill_resource_blobs(StorageSkillResourceBlobs(app.state.config_service, app_container.logger()))
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(app.state.config_service, app_container.logger(), "connectors")
@@ -1406,6 +1419,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.flat_storage_migration_task = spawn_detached(
         run_flat_storage_migration(app_container, graph_provider), name="flat_storage_migration",
     )
+    # Skill files still held inline in the graph move to blob storage; one replica leads.
+    from app.migrations.skill_resources_blob_migration import (
+        run_skill_resources_blob_migration_loop,
+    )
+
+    app.state.skill_resources_blob_migration_task = spawn_detached(
+        run_skill_resources_blob_migration_loop(app_container, graph_provider),
+        name="skill_resources_blob_migration",
+    )
     from app.services.janitor.registry import start_janitor
     app.state.janitor_task = start_janitor(app_container, graph_provider)
 
@@ -1431,6 +1453,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     loop_lag_monitor = loop_lag_monitor_from_env(logger, "connector-main")
     if loop_lag_monitor is not None:
         loop_lag_monitor.start()
+
+    # A knowledge hub page decodes and drops thousands of rows: young collections at every 10,000 allocations instead of 700, as the query
+    # service, so fewer of them promote a page's rows to the older generations.
+    gc.set_threshold(10_000, 10, 10)
 
     try:
         yield
@@ -1458,7 +1484,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     for task_name in (
         "connector_metrics_task", "trash_purge_task", "storage_release_task",
         "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
-        "flat_storage_migration_task", "stale_sync_repair_task", "licence_watch_task", "janitor_task",
+        "flat_storage_migration_task", "skill_resources_blob_migration_task",
+        "stale_sync_repair_task", "licence_watch_task", "janitor_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():
@@ -1526,25 +1553,7 @@ EXCLUDE_PATHS = [
     "/api/v1/connectors/user-access/link/opt-out",
 ]
 
-@app.middleware("http")
-async def authenticate_requests(request: Request, call_next) -> JSONResponse:
-    """
-    Authentication middleware that authenticates all requests by default,
-    except for paths explicitly excluded (webhooks, health checks).
-    """
-    if request.url.path in EXCLUDE_PATHS:
-        return await call_next(request)
-
-    try:
-        authenticated_request = await authMiddleware(request)
-    except HTTPException as exc:
-        mark_request_failure(request, exc)
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
-    # A route's exception is logged and answered by http.request.end (request_log).
-    return await call_next(authenticated_request)
-
-
-app.add_middleware(AuthenticateWebSockets, authenticate=authMiddleware, is_open=lambda path: path in EXCLUDE_PATHS)
+authenticate_requests = install_service_auth(app, EXCLUDE_PATHS)
 
 
 # Trace context and the request line — outside auth, so both see every request.

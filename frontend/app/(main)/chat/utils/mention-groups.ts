@@ -33,6 +33,8 @@ export interface MentionMenuItem {
   /** The row's accessible name, when its text alone does not say it. */
   ariaLabel?: string;
   icon?: ReactNode;
+  /** Before the icon: a checkbox the host draws for a row that can be ticked (the row itself takes the click). */
+  checkbox?: ReactNode;
   /** After the text (a mark, a button). */
   trailing?: ReactNode;
   disabled?: boolean;

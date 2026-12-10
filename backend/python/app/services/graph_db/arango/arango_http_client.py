@@ -37,7 +37,7 @@ from app.services.graph_db.common.utils import (
     new_incarnation_id,
     record_incarnation_write,
 )
-from app.utils import error_class
+from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import query_ended, query_logged
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
@@ -152,8 +152,17 @@ def describe_arango_error(error: Exception) -> tuple[int | None, str, dict[str, 
     return (nums[0] if nums else None), cls, ({"status": status} if status is not None else {}), True
 
 
+# The operations that change data: a call to one of them is no read of the record whose id it mentions (graph_call_metrics).
+_WRITE_OPS = frozenset({
+    "create_document", "update_document", "delete_document", "batch_insert_documents", "batch_upsert_documents",
+    "batch_delete_documents", "create_edge",
+})
+
+
 def _logged(op: str):  # noqa: ANN202
-    return query_logged("arango", op, describe=describe_arango_error, skip=_SKIP)
+    logged = query_logged("arango", op, describe=describe_arango_error, skip=_SKIP)
+    timed = graph_call_metrics.measured("arango", op, skip=_SKIP, writes=True if op in _WRITE_OPS else None)
+    return lambda method: logged(timed(method))
 
 
 
@@ -629,6 +638,8 @@ class ArangoHTTPClient:
 
     # ==================== Document Operations ====================
 
+    # Its failures are answered here (None), not raised, so a failed lookup is a sample without an error class.
+    @graph_call_metrics.measured("arango", "get_document", skip=_SKIP)
     async def get_document(
         self,
         collection: str,
@@ -930,23 +941,41 @@ class ArangoHTTPClient:
             result = await resp.json()
             self._check_response_for_errors(result, "Query execution")
             results = result.get("result", [])
+            server_s = self._cursor_seconds(result)
 
-            # Handle cursor for large result sets
-            while result.get("hasMore"):
-                cursor_id = result.get("id")
-                cursor_url = f"{self.base_url}/_db/{self.database}/_api/cursor/{cursor_id}"
+            try:
+                # Handle cursor for large result sets
+                while result.get("hasMore"):
+                    cursor_id = result.get("id")
+                    cursor_url = f"{self.base_url}/_db/{self.database}/_api/cursor/{cursor_id}"
 
-                async with session.put(cursor_url, headers=headers, **limit) as cursor_resp:
-                    if cursor_resp.status not in [200, 201]:
-                        error = await cursor_resp.text()
-                        raise ArangoQueryError("Cursor fetch failed", cursor_resp.status, error)
+                    async with session.put(cursor_url, headers=headers, **limit) as cursor_resp:
+                        if cursor_resp.status not in [200, 201]:
+                            error = await cursor_resp.text()
+                            raise ArangoQueryError("Cursor fetch failed", cursor_resp.status, error)
 
-                    result = await cursor_resp.json()
-                    self._check_response_for_errors(result, "Cursor fetch")
-                    results.extend(result.get("result", []))
-
+                        result = await cursor_resp.json()
+                        self._check_response_for_errors(result, "Cursor fetch")
+                        results.extend(result.get("result", []))
+                        server_s = max(server_s, self._cursor_seconds(result))
+            finally:
+                self._note_cursor_time(server_s)      # a failed page keeps the time already reported
             return results
 
+
+    @staticmethod
+    def _cursor_seconds(body: dict) -> float:
+        """``extra.stats.executionTime`` of one cursor reply, in seconds (0 when it has none). The figure describes the query, not the page:
+        a reply repeats it, or carries it only on the last page, so the pages of one cursor are not summed (the largest is the query's)."""
+        seconds = ((body.get("extra") or {}).get("stats") or {}).get("executionTime")
+        return float(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else 0.0
+
+    @staticmethod
+    def _note_cursor_time(seconds: float) -> None:
+        """The server's own time for one cursor, for the call being measured; a retried call adds its attempts up."""
+        call = graph_call_metrics.current_call()
+        if call is not None and seconds > 0:
+            call.note_server(seconds * 1000.0)
 
     # ==================== Batch Operations ====================
 
@@ -1442,7 +1471,8 @@ class ArangoHTTPClient:
             name: Index name, for queries that hint it. An index that already
                 exists on the same fields keeps the name it has.
             in_background: Build without the collection's exclusive lock, so writes go
-                on during the build; queries use the index once it is built.
+                on during the build; queries use the index once it is built
+                (``get_indexes`` says ``isBuilding`` until then).
 
         Returns:
             bool: True if index exists or was created

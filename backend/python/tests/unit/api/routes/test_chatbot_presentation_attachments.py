@@ -57,6 +57,11 @@ class _Upload:
         self.sunk: list[Any] = []
 
     async def __call__(self, req: MagicMock, **patches: Any) -> dict[str, Any]:  # noqa: ANN401
+        [out] = await self.many([req], **patches)
+        return out
+
+    async def many(self, reqs: list[MagicMock], **patches: Any) -> list[Any]:  # noqa: ANN401
+        """Every request at once, under one set of patches (patches started per call would undo each other)."""
         from app.api.routes.chatbot import upload_chat_attachments
 
         def record(doc: dict[str, Any]) -> MagicMock:
@@ -76,10 +81,16 @@ class _Upload:
             for each in ctx:
                 each.start()
             try:
-                return await upload_chat_attachments(req, self.graph, AsyncMock())
+                results = await asyncio.gather(
+                    *(upload_chat_attachments(req, self.graph, AsyncMock()) for req in reqs), return_exceptions=True,
+                )
             finally:
                 for each in ctx:
                     each.stop()
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        return results
 
 
 def _admission_timeout() -> BaseException:
@@ -125,13 +136,15 @@ async def test_a_deck_is_read_in_the_deck_pool_and_stored_with_its_real_size() -
 @pytest.mark.parametrize(
     ("content", "status", "message"),
     [
-        (decks.OLE2_MAGIC + b"\x00" * 600, 400, "is an older PowerPoint (.ppt) file"),
+        (decks.OLE2_MAGIC + b"\x00" * 600, 400, "It may be damaged"),
         (_ENCRYPTED_PPTX.read_bytes(), 400, "is password-protected"),
+        (decks.ole2("PowerPoint Document", "EncryptedSummary"), 400, "is password-protected"),
+        (decks.ole2("WordDocument", "1Table"), 400, "isn't a PowerPoint file"),
         (b"%PDF-1.7 not a deck", 400, "isn't a PowerPoint file"),
         (decks.with_slide_count(decks.text_deck(1), 201), 400, "has 201 slides, more than the 200 slides"),
         (decks.with_encrypted_entry(decks.text_deck(1)), 400, "is password-protected"),
     ],
-    ids=["legacy-ppt", "encrypted", "not-a-deck", "too-many-slides", "zip-encrypted"],
+    ids=["damaged-ole2", "encrypted", "encrypted-ppt", "word-ole2", "not-a-deck", "too-many-slides", "zip-encrypted"],
 )
 async def test_a_deck_that_will_never_be_read_is_refused_before_anything_is_stored(
     content: bytes, status: int, message: str,
@@ -146,7 +159,7 @@ async def test_a_deck_that_will_never_be_read_is_refused_before_anything_is_stor
         )
 
     assert exc.value.status_code == status
-    assert exc.value.detail.startswith("deck.pptx ")
+    assert "deck.pptx" in exc.value.detail
     assert message in exc.value.detail
     upload.blob.save_binary_to_storage.assert_not_called()
     submit.assert_not_called()
@@ -469,6 +482,295 @@ def test_the_chat_limits_are_decisions() -> None:
     assert presentations.CHAT_PRESENTATION_SLIDE_CAP == 200
     assert presentations.CHAT_PRESENTATION_PICTURE_CAP == 60
     assert presentations._POOL.workers == 2
+
+
+PPT = "application/vnd.ms-powerpoint"
+_PPT_LIKE = decks.ole2("PowerPoint Document", "Current User")
+
+
+class TestLegacyPpt:
+    """A .ppt is converted by LibreOffice (in a subprocess the deadline kills), then read like a .pptx."""
+
+    @staticmethod
+    async def _upload(content: bytes, convert: Any, *, name: str = "old.ppt", mime: str = PPT,  # noqa: ANN401
+                      **patches: Any) -> dict[str, Any]:  # noqa: ANN401
+        async def submit(_spec: Any, _fn: Any, content: bytes, *_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
+            seen.append(content)
+            return _blocks()
+
+        seen: list[bytes] = []
+        out = await _Upload()(
+            _request(_item(name, content, mime=mime)),
+            **{
+                "app.services.chat_attachments.presentations.convert_with_libreoffice": convert,
+                "app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit,
+                **patches,
+            },
+        )
+        out["read"] = seen
+        return out
+
+    @pytest.mark.asyncio
+    async def test_a_ppt_is_converted_without_the_probe_in_a_kept_profile_then_read(self) -> None:
+        pptx = decks.text_deck(2)
+        convert = AsyncMock(return_value=pptx)
+
+        out = await self._upload(_PPT_LIKE, convert)
+
+        convert.assert_awaited_once()
+        assert convert.await_args.args == (_PPT_LIKE, "ppt", "pptx")
+        assert convert.await_args.kwargs["probe"] is False
+        assert convert.await_args.kwargs["profile_dir"] == presentations._Profile.current()
+        assert out["read"] == [pptx]
+        assert out["attachments"][0]["parseMode"] == "presentation"
+        assert out["attachments"][0]["extension"] == "ppt"
+
+    @pytest.mark.asyncio
+    async def test_the_bytes_choose_the_reader_not_the_name(self) -> None:
+        pptx = decks.text_deck(1)
+        convert = AsyncMock(return_value=pptx)
+
+        zip_named_ppt = await self._upload(pptx, convert, name="really-a-pptx.ppt")
+        ole_named_pptx = await self._upload(_PPT_LIKE, convert, name="really-a-ppt.pptx", mime=PPTX)
+
+        assert zip_named_ppt["read"] == [pptx]
+        assert convert.await_count == 1
+        assert convert.await_args.args[0] == _PPT_LIKE
+        assert ole_named_pptx["read"] == [pptx]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "status", "message"),
+        [
+            ("not_installed", 400, "old.ppt is an older PowerPoint (.ppt) file, which this server can't read. "
+                                   "Save it as .pptx in PowerPoint and attach that."),
+            ("unreadable", 400, "Couldn't read old.ppt. It may be damaged or password-protected. "
+                                "Open it in PowerPoint, save it as .pptx, and attach that."),
+            ("not_loaded", 400, "Couldn't read old.ppt. It may be damaged or password-protected. "
+                                "Open it in PowerPoint, save it as .pptx, and attach that."),
+            ("not_loaded_nor_known_good", 503, "old.ppt wasn't attached because presentations can't be read on "
+                                               "this server right now. Try again later, or attach it as a PDF."),
+            ("crashed", 503, "old.ppt wasn't attached because presentations can't be read on this server right now. "
+                             "Try again later, or attach it as a PDF."),
+            ("no_profile", 503, "old.ppt wasn't attached because presentations can't be read on this server right now."),
+        ],
+    )
+    async def test_a_ppt_libreoffice_cannot_convert_says_what_to_do(
+        self, error: str, status: int, message: str,
+    ) -> None:
+        from app.exceptions.indexing_exceptions import DocumentProcessingError
+        from app.utils.libreoffice_convert import (
+            LibreOfficeCouldNotReadFileError,
+            LibreOfficeLoadUnconfirmedError,
+            LibreOfficeNotInstalledError,
+        )
+
+        raised = {
+            "not_installed": LibreOfficeNotInstalledError("LibreOffice is not installed"),
+            "unreadable": LibreOfficeCouldNotReadFileError("could not be loaded"),
+            "not_loaded": LibreOfficeLoadUnconfirmedError("could not be loaded"),
+            "not_loaded_nor_known_good": LibreOfficeLoadUnconfirmedError("could not be loaded"),
+            "crashed": DocumentProcessingError("LibreOffice was stopped by signal 9"),
+            "no_profile": None,
+        }[error]
+        patches: dict[str, Any] = {
+            "app.services.chat_attachments.presentations.convert_with_libreoffice": AsyncMock(side_effect=raised),
+        }
+        if error.startswith("not_loaded"):
+            patches["app.services.chat_attachments.presentations.known_good_file_converts"] = AsyncMock(
+                return_value=error == "not_loaded")
+        if error == "no_profile":
+            patches["app.services.chat_attachments.presentations._Profile.get"] = MagicMock(
+                side_effect=OSError(28, "No space left on device"))
+        upload = _Upload()
+
+        with pytest.raises(HTTPException) as exc:
+            await upload(_request(_item("old.ppt", _PPT_LIKE, mime=PPT)), **patches)
+
+        assert exc.value.status_code == status
+        assert exc.value.detail.startswith(message)
+        upload.blob.purge_document.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_conversion_past_the_deadline_is_stopped_and_explained(self) -> None:
+        stopped = asyncio.Event()
+
+        async def never_finishes(*_args: Any, **_kwargs: Any) -> bytes:  # noqa: ANN401
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stopped.set()
+                raise
+            return b""
+
+        with pytest.raises(HTTPException) as exc:
+            await _Upload()(
+                _request(_item("old.ppt", _PPT_LIKE, mime=PPT)),
+                **{
+                    "app.services.chat_attachments.presentations.convert_with_libreoffice": never_finishes,
+                    "app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 0.3,
+                    "app.services.chat_attachments.presentations._CONVERT_RESERVE_S": 0.0,
+                    "app.services.chat_attachments.presentations._CONVERT_MIN_S": 0.0,
+                },
+            )
+
+        assert stopped.is_set()
+        assert exc.value.status_code == 422
+        assert "took too long to read" in exc.value.detail
+
+    @pytest.mark.asyncio
+    async def test_a_second_ppt_waits_for_the_conversion_ahead_of_it_while_the_deadline_leaves_room(self) -> None:
+        uploads = 3
+        running = 0
+        most = 0
+        arrived = 0
+        started = asyncio.Event()
+        all_waiting = asyncio.Event()
+        release = asyncio.Event()
+        gate = presentations._gate("convert")
+        real_acquire = gate.acquire
+
+        async def acquire() -> bool:
+            nonlocal arrived
+            arrived += 1
+            if arrived == uploads:
+                all_waiting.set()
+            return await real_acquire()
+
+        async def convert(*_args: Any, **_kwargs: Any) -> bytes:  # noqa: ANN401
+            nonlocal running, most
+            running += 1
+            most = max(most, running)
+            started.set()
+            await release.wait()
+            await asyncio.sleep(0)  # let a conversion that should still be waiting run, if the gate let it in
+            running -= 1
+            return decks.text_deck(1)
+
+        async def submit(*_args: Any, **_kwargs: Any) -> BlocksContainer:  # noqa: ANN401
+            return _blocks()
+
+        with patch.object(gate, "acquire", acquire):
+            uploading = asyncio.create_task(_Upload().many(
+                [_request(_item(f"old{i}.ppt", _PPT_LIKE, mime=PPT)) for i in range(uploads)],
+                **{
+                    "app.services.chat_attachments.presentations.convert_with_libreoffice": convert,
+                    "app.services.chat_attachments.presentations.parse_pool.submit_dedicated": submit,
+                },
+            ))
+            await started.wait()
+            await all_waiting.wait()
+            assert running == 1
+            release.set()
+            outs = await uploading
+
+        assert most == 1
+        assert len(outs) == uploads
+        assert all(out["attachments"][0]["parseMode"] == "presentation" for out in outs)
+
+    @pytest.mark.asyncio
+    async def test_a_ppt_that_cannot_start_converting_in_time_is_told_the_service_is_busy(self) -> None:
+        gate = presentations._gate("convert")
+        await gate.acquire()
+        convert = AsyncMock()
+        try:
+            with pytest.raises(HTTPException) as exc:
+                await _Upload()(
+                    _request(_item("old.ppt", _PPT_LIKE, mime=PPT)),
+                    **{
+                        "app.services.chat_attachments.presentations.convert_with_libreoffice": convert,
+                        "app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 10.3,
+                    },
+                )
+        finally:
+            gate.release()
+
+        assert exc.value.status_code == 503
+        convert.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_ppt_with_too_little_time_left_is_told_the_service_is_busy_even_when_no_one_is_converting(
+        self,
+    ) -> None:
+        """A free gate admits without suspending, so the admission timeout alone never fires: with eight seconds
+        of budget, three are left to convert, under the least a conversion is given."""
+        convert = AsyncMock(return_value=decks.text_deck(1))
+
+        with pytest.raises(HTTPException) as exc:
+            await _Upload()(
+                _request(_item("old.ppt", _PPT_LIKE, mime=PPT)),
+                **{
+                    "app.services.chat_attachments.presentations.convert_with_libreoffice": convert,
+                    "app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S": 8.0,
+                },
+            )
+
+        assert exc.value.status_code == 503
+        convert.assert_not_called()
+        assert not presentations._gate("convert").locked()
+
+    @pytest.mark.asyncio
+    async def test_a_ppt_admitted_with_too_little_time_left_gives_its_turn_back_and_is_told_the_service_is_busy(
+        self,
+    ) -> None:
+        import time
+
+        loop = asyncio.get_running_loop()
+        gate = presentations._gate("convert")
+        real_acquire = gate.acquire
+
+        async def slow_admission() -> bool:
+            # Time passes inside an admission that never suspends, so no timeout can see it.
+            time.sleep(0.2)
+            return await real_acquire()
+
+        convert = AsyncMock(return_value=decks.text_deck(1))
+        deadline = loop.time() + presentations._CONVERT_RESERVE_S + presentations._CONVERT_MIN_S + 0.1
+        with (
+            patch.object(gate, "acquire", slow_admission),
+            patch("app.services.chat_attachments.presentations.convert_with_libreoffice", convert),
+            pytest.raises(presentations.PresentationAttachmentError) as exc,
+        ):
+            await presentations._convert_legacy(_PPT_LIKE, "old.ppt", deadline=deadline, record_id="r1")
+
+        assert exc.value.status == 503
+        assert exc.value.message == presentations.busy("old.ppt")
+        convert.assert_not_called()
+        assert not gate.locked()
+
+    @pytest.mark.asyncio
+    async def test_the_kept_profile_is_dropped_after_a_conversion_that_did_not_end_cleanly(self) -> None:
+        from app.exceptions.indexing_exceptions import DocumentProcessingError
+
+        await self._upload(_PPT_LIKE, AsyncMock(return_value=decks.text_deck(1)))
+        kept = presentations._Profile.current()
+        assert kept is not None and kept.exists()
+
+        with pytest.raises(HTTPException):
+            await self._upload(_PPT_LIKE, AsyncMock(side_effect=DocumentProcessingError("killed")))
+
+        assert presentations._Profile.current() is None
+        assert not kept.exists()
+
+    @pytest.mark.asyncio
+    async def test_a_converted_deck_over_the_slide_cap_is_refused(self) -> None:
+        with pytest.raises(HTTPException) as exc:
+            await self._upload(
+                _PPT_LIKE, AsyncMock(return_value=decks.with_slide_count(decks.text_deck(1), 201)),
+            )
+
+        assert exc.value.status_code == 400
+        assert "has 201 slides" in exc.value.detail
+
+    @pytest.mark.asyncio
+    async def test_a_converted_deck_over_the_byte_cap_is_too_heavy(self) -> None:
+        big = b"PK\x03\x04" + b"\x00" * presentations.CHAT_PRESENTATION_MAX_BYTES
+
+        with pytest.raises(HTTPException) as exc:
+            await self._upload(_PPT_LIKE, AsyncMock(return_value=big))
+
+        assert exc.value.status_code == 422
+        assert "too large or complex" in exc.value.detail
 
 
 @pytest.mark.asyncio

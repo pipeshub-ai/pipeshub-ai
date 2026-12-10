@@ -10,6 +10,7 @@ work.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import math
 from typing import Any, Literal, Union
@@ -20,18 +21,37 @@ from pydantic import (
     Field,
     PrivateAttr,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
-from app.modules.retrieval.record_fields import FIELDS, FieldKind, canonical_role, field
+from app.modules.retrieval.record_fields import (
+    FIELDS,
+    FieldKind,
+    Store,
+    canonical_field,
+    canonical_record_type,
+    canonical_role,
+    field,
+)
 from app.modules.retrieval.record_query.paging import NEWEST, OLDEST, decode_cursor
 
 MAX_ROWS = 50
 MAX_GROUPS = 20
 MAX_DESCRIBED_VALUES = 20
+# Longest attribute name describe looks up; a lookup names one attribute, not a sentence.
+MAX_ATTRIBUTE_LOOKUP_CHARS = 100
 _RANGE_KINDS = (FieldKind.DATE, FieldKind.NUMBER)
 _LIST_KINDS = (FieldKind.VALUE, FieldKind.TEXT, FieldKind.RECORD)
 _DAY_MS = 86_400_000
+
+
+def _value_key(value: str) -> str:
+    return value.strip().upper().replace(" ", "_").replace("-", "_")
+
+
+def _field_name(name: object) -> object:
+    return canonical_field(name) if isinstance(name, str) else name
 
 
 def day_start_ms(value: str) -> int:
@@ -52,17 +72,36 @@ class FieldCondition(_Strict):
     in_: list[str] | None = Field(default=None, alias="in")
     from_: str | float | None = Field(default=None, alias="from")
     to: str | float | None = None
+    # ``{"field": name, "missing": true}``: the record carries no value for it
+    # (no property, or an empty list). Decided by the engine, never pushed.
+    missing: bool | None = None
+
+    @field_validator("field", mode="before")
+    @classmethod
+    def _canonical(cls, name: object) -> object:
+        return _field_name(name)
 
     @model_validator(mode="after")
     def _matches_kind(self) -> FieldCondition:
         spec = field(self.field)
+        if self.missing is not None:
+            if self.missing is not True or self.in_ is not None or self.from_ is not None or self.to is not None:
+                raise ValueError(f"{self.field} takes \"missing\": true alone")
+            if spec.store is Store.EDGE:
+                raise ValueError(f"{self.field} is matched with its own condition, not \"field\"")
+            return self
         if spec.kind in _LIST_KINDS:
             if not self.in_ or self.from_ is not None or self.to is not None:
                 raise ValueError(f"{self.field} takes \"in\": [values]")
             if spec.values:
-                unknown = {v for v in self.in_ if v.upper() not in spec.values}
+                declared = {_value_key(v): v for v in spec.values}
+                unknown = {v for v in self.in_ if _value_key(v) not in declared}
                 if unknown:
                     raise ValueError(f"{self.field} has no value {sorted(unknown)}; values: {', '.join(spec.values)}")
+                # Echoed and evaluated as stored: "Not started" is not_started.
+                self.in_ = [declared[_value_key(v)] for v in self.in_]
+            elif self.field == "record_type":
+                self.in_ = [canonical_record_type(v) for v in self.in_]
         elif spec.kind in _RANGE_KINDS:
             if self.in_ is not None or (self.from_ is None and self.to is None):
                 raise ValueError(f"{self.field} takes \"from\" and/or \"to\"")
@@ -250,6 +289,67 @@ class EntityCondition(_Strict):
     entity: _Entity
 
 
+class ExtensionCondition(_Strict):
+    """A condition a module added (``record_query.extensions``), written
+    ``{"<name>": value}``. The engine resolves it before the scan to the
+    record query's own conditions and/or a walk; until then it matches nothing."""
+
+    name: str
+    value: Any
+    _resolution: Any = PrivateAttr(default=None)
+    # The records its walk reached through records the user can open; None until the scan ran.
+    _walk_members: frozenset[str] | None = PrivateAttr(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _keyed(cls, data: object) -> object:
+        if isinstance(data, dict) and len(data) == 1:
+            ((name, value),) = data.items()
+            if name in _extension_conditions():
+                return {"name": name, "value": value}
+        return data
+
+    @model_validator(mode="after")
+    def _parsed(self) -> ExtensionCondition:
+        ext = _extension_conditions().get(self.name)
+        if ext is None:
+            raise ValueError(f"unknown condition {self.name!r}")
+        if not isinstance(self.value, ext.model):
+            self.value = ext.model.model_validate(self.value)
+        return self
+
+    @model_serializer
+    def _as_written(self) -> dict[str, Any]:
+        value = self.value.model_dump(by_alias=True) if isinstance(self.value, BaseModel) else self.value
+        return {self.name: value}
+
+    @property
+    def resolution(self) -> Any:  # noqa: ANN401 - extensions.Resolution; imported late
+        return self._resolution
+
+    def resolve(self, resolution: Any) -> None:  # noqa: ANN401
+        self._resolution = resolution
+
+    @property
+    def walk_members(self) -> frozenset[str] | None:
+        return self._walk_members
+
+    def set_walk_members(self, members: frozenset[str]) -> None:
+        self._walk_members = members
+
+
+def _extension_conditions() -> dict[str, Any]:
+    from app.modules.retrieval.record_query.extensions import registry
+
+    return registry().conditions
+
+
+def _extension_aggregates() -> dict[str, Any]:
+    from app.modules.retrieval.record_query.extensions import registry
+
+    return registry().aggregates
+
+
 class AllOf(_Strict):
     all_of: list[Condition] = Field(min_length=1)
 
@@ -264,16 +364,35 @@ class Not(_Strict):
 
 Condition = Union[  # noqa: UP007 - pydantic resolves the recursive union by name
     FieldCondition, PersonCondition, OrganizationCondition, LinkCondition, EntityCondition, MentionCondition,
-    AllOf, AnyOf, Not,
+    ExtensionCondition, AllOf, AnyOf, Not,
 ]
+# The where-item keys the record query's own conditions use; no extension may take one.
+BUILTIN_CONDITION_KEYS = frozenset({
+    "field", "person", "organization", "linked_to", "entity", "mentions", "all_of", "any_of", "not",
+})
+BUILTIN_AGGREGATES = ("count", "sum", "min", "max", "avg")
 
 
 class Aggregate(_Strict):
-    op: Literal["count", "sum", "min", "max", "avg"] = "count"
+    """One of ``BUILTIN_AGGREGATES``, or an aggregate an extension added."""
+
+    op: str = "count"
     field: str | None = None
+
+    @field_validator("field", mode="before")
+    @classmethod
+    def _canonical(cls, name: object) -> object:
+        return _field_name(name)
 
     @model_validator(mode="after")
     def _numeric(self) -> Aggregate:
+        added = _extension_aggregates().get(self.op)
+        if added is not None:
+            added.check_field(self.field)
+            return self
+        if self.op not in BUILTIN_AGGREGATES:
+            ops = [*BUILTIN_AGGREGATES, *_extension_aggregates()]
+            raise ValueError(f"unknown aggregate {self.op!r}; aggregates: {', '.join(ops)}")
         if self.op == "count":
             if self.field is not None:
                 raise ValueError("count takes no field")
@@ -296,6 +415,11 @@ class GroupBy(_Strict):
     @classmethod
     def _known_role(cls, role: str | None) -> str | None:
         return None if role is None else canonical_role(role)
+
+    @field_validator("field", "month", mode="before")
+    @classmethod
+    def _canonical(cls, name: object) -> object:
+        return _field_name(name)
 
     @model_validator(mode="after")
     def _one(self) -> GroupBy:
@@ -330,7 +454,7 @@ def _is_container(cond: object) -> bool:
 
 def _top_level_only(cond: object) -> bool:
     """Conditions the provider applies to the scan and the evaluator cannot decide nested."""
-    return isinstance(cond, (EntityCondition, MentionCondition)) or _is_container(cond)
+    return isinstance(cond, (EntityCondition, MentionCondition, ExtensionCondition)) or _is_container(cond)
 
 
 class RecordQuery(_Strict):
@@ -351,6 +475,9 @@ class RecordQuery(_Strict):
         if sort in (NEWEST, OLDEST):
             return sort
         name, _, direction = sort.partition(" ")
+        with contextlib.suppress(ValueError):
+            name = canonical_field(name)
+        sort = f"{name} {direction}"
         if direction not in ("asc", "desc") or name not in FIELDS or FIELDS[name].kind not in _RANGE_KINDS:
             sortable = sorted(n for n, f in FIELDS.items() if f.kind in _RANGE_KINDS)
             raise ValueError(f"sort is newest, oldest, or \"<field> asc\" / \"<field> desc\" with one of "
@@ -368,9 +495,13 @@ class RecordQuery(_Strict):
 
         if any(nested(c) for c in self.where if not _top_level_only(c)):
             raise ValueError(
-                "an entity, container or mentions condition goes in the top-level where list, "
-                "not inside all_of, any_of or not"
+                "an entity, container, mentions or "
+                + "".join(f"{n}, " for n in _extension_conditions())
+                + "condition goes in the top-level where list, not inside all_of, any_of or not"
             )
+        added = [c.name for c in self.where if isinstance(c, ExtensionCondition)]
+        if twice := sorted({n for n in added if added.count(n) > 1}):
+            raise ValueError(f"one {twice[0]} condition per query")
         return self
 
     @model_validator(mode="after")
@@ -382,10 +513,28 @@ class RecordQuery(_Strict):
     @field_validator("describe")
     @classmethod
     def _describable(cls, names: list[str]) -> list[str]:
-        for name in names:
-            if field(name).kind not in (FieldKind.VALUE, FieldKind.TEXT):
-                raise ValueError(f"describe lists values of value fields; {name} is {field(name).kind.value}")
-        return names
+        """A declared value field (or another name of one) lists its values; any other name is looked up in the
+        attribute catalog."""
+        kept: list[str] = []
+        for raw in names:
+            name = " ".join(str(raw).split())
+            try:
+                name = canonical_field(name)
+            except ValueError:
+                if not name or len(name) > MAX_ATTRIBUTE_LOOKUP_CHARS:
+                    raise ValueError(f"describe takes a field name or an attribute name of at most "
+                                     f"{MAX_ATTRIBUTE_LOOKUP_CHARS} characters") from None
+            else:
+                if FIELDS[name].kind not in (FieldKind.VALUE, FieldKind.TEXT):
+                    raise ValueError(f"describe lists values of value fields; {name} is {FIELDS[name].kind.value}")
+            if name not in kept:
+                kept.append(name)
+        return kept
+
+    @property
+    def attribute_lookups(self) -> list[str]:
+        """``describe`` names that are not declared fields: attributes to find in the catalog."""
+        return [n for n in self.describe if n not in FIELDS]
 
 
 class Group(BaseModel):
@@ -393,6 +542,8 @@ class Group(BaseModel):
     label: str
     count: int
     value: float | None = None
+    # An added aggregate's value for the group (``extensions.AggregateExtension``).
+    extension_value: Any = None
 
 
 class RecordQueryResult(BaseModel):
@@ -402,6 +553,10 @@ class RecordQueryResult(BaseModel):
     # the candidate ceiling stopped the count; it says nothing of how many more records match).
     stopped: Literal["limit", "incomplete"] | None = None
     value: float | None = None
+    # An added aggregate's value over every match.
+    extension_value: Any = None
+    # Lines the added conditions say about what they counted (a walk's reach, a bound that stopped it).
+    notes: list[str] = Field(default_factory=list)
     # Matched records that do not carry the aggregate's field, so are not in ``value``.
     value_missing: int = 0
     groups: list[Group] = Field(default_factory=list)
@@ -409,6 +564,11 @@ class RecordQueryResult(BaseModel):
     unassigned: list[Group] = Field(default_factory=list)
     unknown: dict[str, int] = Field(default_factory=dict)
     described: dict[str, list[Group]] = Field(default_factory=dict)
+    # Records whose status maps to no state category, by raw status, when the query
+    # filters on state category or describes it; a grouping by state category lists them itself.
+    no_state_category: dict[str, int] = Field(default_factory=dict)
+    # How many of those a state category condition could not judge (counted in ``unknown`` too).
+    no_state_category_unjudged: int = 0
     rows: list[dict[str, Any]] = Field(default_factory=list)
     # Where ``rows`` starts among the matches, for "records 21-40 of 57".
     offset: int = 0
@@ -435,7 +595,10 @@ __all__ = [
     "AllOf",
     "AnyOf",
     "Condition",
+    "BUILTIN_AGGREGATES",
+    "BUILTIN_CONDITION_KEYS",
     "EntityCondition",
+    "ExtensionCondition",
     "FieldCondition",
     "Group",
     "GroupBy",

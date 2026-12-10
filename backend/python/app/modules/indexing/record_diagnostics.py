@@ -30,10 +30,15 @@ from app.config.constants.arangodb import ProgressStatus
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+QUEUED_AT = "queuedAtTimestamp"
 FIRST_QUEUED_AT = "firstQueuedAt"
 FAILED_AT = "failedAt"
 INDEXING_ATTEMPTS = "indexingAttempts"
 PAGE_COUNT = "pageCount"
+#: True while a record is parked by a connector turn-off (AUTO_INDEX_OFF with the CONNECTOR_OFF reason). The index that finds parked rows is
+#: keyed on it, so that it holds those rows and not every record that carries a free-text ``reason``. ``parked_flag`` sets it on a plain
+#: field write; the status statements clear it with the fragments below, so every write that leaves AUTO_INDEX_OFF drops the row out of the index.
+PARKED_WHILE_OFF = "parkedWhileOff"
 RUN_FIELDS = (FIRST_QUEUED_AT, INDEXING_ATTEMPTS, FAILED_AT)
 ALL_FIELDS = (*RUN_FIELDS, PAGE_COUNT)
 
@@ -44,6 +49,7 @@ _QUEUE_STATUSES = (ProgressStatus.NOT_STARTED.value, ProgressStatus.QUEUED.value
 _ACTIVE_STATUSES = (ProgressStatus.QUEUED.value, ProgressStatus.IN_PROGRESS.value)
 _OPEN_STATUSES = (ProgressStatus.NOT_STARTED.value, *_ACTIVE_STATUSES)
 _FAILED = ProgressStatus.FAILED.value
+_OFF = ProgressStatus.AUTO_INDEX_OFF.value
 
 MAX_PAGE_COUNT = 1_000_000
 
@@ -126,7 +132,8 @@ def reference(
     s: Mapping[str, Any] = stored or {}
     if kind is WriteKind.STATUS_VAR:
         if status in _QUEUE_STATUSES:
-            kind = WriteKind.QUEUE
+            # A status written from a variable that puts the record in line also sets the clock the stranded sweep ages it from.
+            return {**reference(stored, WriteKind.QUEUE, now), QUEUED_AT: now}
         elif status == _FAILED:
             kind = WriteKind.FAILED
         else:
@@ -157,6 +164,31 @@ def reference(
     raise ValueError(f"unknown write kind {kind!r}")
 
 
+def parked_flag(fields: Mapping[str, Any]) -> dict[str, Any]:
+    """The flag a plain field write of a record needs: True when it parks the record for a connector turn-off, None (clear) when it moves
+    the record to another status or gives another reason. A write that names neither leaves the flag alone."""
+    from app.utils.user_errors import CONNECTOR_OFF
+
+    status = fields.get("indexingStatus")
+    if status is None and fields.get("reason") == CONNECTOR_OFF:
+        # The park is a status and a reason together: a reason alone cannot say whether the record is parked, and the flag would then
+        # disagree with the reason walk. Write the status with it.
+        raise ValueError("the turn-off reason is written with its status (indexingStatus), not alone")
+    if status is not None and status != _OFF:
+        return {PARKED_WHILE_OFF: None}
+    if "reason" in fields and fields["reason"] != CONNECTOR_OFF:
+        return {PARKED_WHILE_OFF: None}
+    if status == _OFF and fields.get("reason") == CONNECTOR_OFF:
+        return {PARKED_WHILE_OFF: True}
+    return {}
+
+
+def with_parked_flag(fields: dict[str, Any]) -> dict[str, Any]:
+    """``fields`` plus the flag it needs (see ``parked_flag``); the same dict when it needs none."""
+    flag = parked_flag(fields)
+    return {**fields, **flag} if flag else fields
+
+
 def apply_reference(stored: Mapping[str, Any] | None, kind: WriteKind, now: int, **kw: Any) -> dict[str, Any]:  # noqa: ANN401
     """``stored`` after the write's diagnostics (a cleared field is dropped), for comparisons."""
     out = dict(stored or {})
@@ -175,6 +207,12 @@ def stamped(fields: dict[str, Any], stored: Mapping[str, Any] | None, kind: Writ
 
 #: Rounds of the revision rule's decision before it gives up on a record that keeps changing.
 _REVISION_RULE_TRIES = 5
+
+
+def _revision_bound_fields() -> frozenset[str]:
+    from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
+
+    return REVISION_BOUND_FIELDS
 
 
 async def write_with_revision_rule(graph: Any, record_id: str, collection: str, fields: dict[str, Any]) -> bool:  # noqa: ANN401
@@ -198,7 +236,9 @@ async def write_with_revision_rule(graph: Any, record_id: str, collection: str, 
         held = stored.get("contentRev")
         if held == revision:
             continue  # it caught up with the revision written: the first statement now keeps the count
-        if await graph.update_node_fields_if_match(record_id, collection, {**fields, PAGE_COUNT: None}, {"contentRev": held}):
+        # Every revision-bound field goes with the revision, in the same statement (a field the write itself sets is kept).
+        cleared = {name: None for name in _revision_bound_fields() if name not in fields}
+        if await graph.update_node_fields_if_match(record_id, collection, {**fields, **cleared}, {"contentRev": held}):
             return True
     return False
 
@@ -265,8 +305,10 @@ def aql_parts(
             f"(_open ? {{ firstQueuedAt: _fill, indexingAttempts: BIT_OR((IS_NUMBER({d}.indexingAttempts) ? {d}.indexingAttempts : 0) + 1, 0) }}"
             f" : {{ firstQueuedAt: _start, indexingAttempts: 1 }})"
         )
+        patch = f"MERGE({patch}, {{ waitingMarker: null }})"        # the attempt's status is IN_PROGRESS: the record has left the waiting set
         if rev is not None:
-            patch = f"MERGE({patch}, (!IS_STRING({d}.contentRev) OR {d}.contentRev != {rev}) ? {{ pageCount: null }} : {{}})"
+            cleared = ", ".join(f"{name}: null" for name in sorted(_revision_bound_fields()))
+            patch = f"MERGE({patch}, (!IS_STRING({d}.contentRev) OR {d}.contentRev != {rev}) ? {{ {cleared} }} : {{}})"
         return lets, patch
     if kind is WriteKind.FAILED:
         return "", f"{{ failedAt: {now} }}"
@@ -274,7 +316,9 @@ def aql_parts(
         return "", "{ firstQueuedAt: null }"
     if kind is WriteKind.STATUS_VAR:
         patch = (
-            f"({status} IN {_q(_QUEUE_STATUSES)} ? {queue} : ({status} == '{_FAILED}' ? {{ failedAt: {now} }} : {{}}))"
+            # waitingMarker is the key of the sweep's sparse index on ArangoDB: true while the record waits, null once it has left
+            f"({status} IN {_q(_QUEUE_STATUSES)} ? MERGE({queue}, {{ queuedAtTimestamp: {now}, waitingMarker: true }}) : "
+            f"({status} == '{_FAILED}' ? {{ failedAt: {now}, waitingMarker: null }} : {{ waitingMarker: null }}))"
         )
         return lets, patch
     raise ValueError(f"unknown write kind {kind!r}")
@@ -338,7 +382,8 @@ def cypher_parts(
             f"indexingAttempts: CASE WHEN {open_} THEN {attempts} + 1 ELSE 1 END"
         )
         if rev is not None:
-            patch += f", pageCount: CASE WHEN _cr IS NULL OR NOT _cr = {rev} THEN null ELSE {node}.pageCount END"
+            for name in sorted(_revision_bound_fields()):
+                patch += f", {name}: CASE WHEN _cr IS NULL OR NOT _cr = {rev} THEN null ELSE {node}.{name} END"
         return with_clause, "{ " + patch + " }"
     if kind is WriteKind.FAILED:
         return with_clause, f"{{ failedAt: {now} }}"
@@ -347,7 +392,7 @@ def cypher_parts(
     if kind is WriteKind.STATUS_VAR:
         return with_clause, (
             f"CASE WHEN {status} IN {_q(_QUEUE_STATUSES)} THEN {{ firstQueuedAt: CASE WHEN {open_} THEN {fill} ELSE {start} END, "
-            f"indexingAttempts: CASE WHEN {open_} THEN _at ELSE 0 END }} "
+            f"indexingAttempts: CASE WHEN {open_} THEN _at ELSE 0 END, queuedAtTimestamp: {now} }} "
             f"WHEN {status} = '{_FAILED}' THEN {{ failedAt: {now} }} ELSE {{}} END"
         )
     raise ValueError(f"unknown write kind {kind!r}")
@@ -414,9 +459,15 @@ def sql_patch(
             f"ELSE jsonb_build_object('firstQueuedAt', {start}, 'indexingAttempts', 1) END"
         )
         if rev is not None:
+            # Revision-bound fields (the page count and the owed-enrichment markers) go with the revision; the callers drop null keys.
+            from app.services.graph_db.interface.graph_db_provider import (
+                REVISION_BOUND_FIELDS,
+            )
+
+            cleared = ", ".join(f"'{name}', null" for name in sorted(REVISION_BOUND_FIELDS))
             patch += (
                 f" || CASE WHEN jsonb_typeof({d}->'contentRev') IS DISTINCT FROM 'string' OR {d}->>'contentRev' <> {rev} "
-                f"THEN jsonb_build_object('pageCount', null) ELSE '{{}}'::jsonb END"
+                f"THEN jsonb_build_object({cleared}) ELSE '{{}}'::jsonb END"
             )
         return patch
     if kind is WriteKind.FAILED:
@@ -425,7 +476,7 @@ def sql_patch(
         return "jsonb_build_object('firstQueuedAt', null)"
     if kind is WriteKind.STATUS_VAR:
         return (
-            f"CASE WHEN {status} IN {_sq(_QUEUE_STATUSES)} THEN {queue} "
+            f"CASE WHEN {status} IN {_sq(_QUEUE_STATUSES)} THEN ({queue}) || jsonb_build_object('queuedAtTimestamp', ({now})::bigint) "
             f"WHEN {status} = '{_FAILED}' THEN jsonb_build_object('failedAt', {now}) ELSE '{{}}'::jsonb END"
         )
     raise ValueError(f"unknown write kind {kind!r}")
@@ -433,6 +484,22 @@ def sql_patch(
 
 def _sq(values: tuple[str, ...]) -> str:
     return "(" + ", ".join(f"'{v}'" for v in values) + ")"
+
+
+def cypher_parked_flag(node: str, status: str, reason: str | None = None) -> str:
+    """A ``SET`` clause for a Cypher statement that writes the status ``status`` (a parameter expression) and, when ``reason`` is given (a
+    parameter expression), that reason too: the flag is set for the turn-off park and removed for any other status or reason. Without a
+    reason it keeps the flag while the status is AUTO_INDEX_OFF and removes it otherwise."""
+    from app.utils.user_errors import CONNECTOR_OFF
+
+    flag = f"{node}.{PARKED_WHILE_OFF}"
+    if reason is None:
+        return f"SET {flag} = CASE WHEN {status} = '{_OFF}' THEN {flag} ELSE null END"
+    return f"SET {flag} = CASE WHEN {status} = '{_OFF}' AND {reason} = {_cypher_literal(CONNECTOR_OFF)} THEN true ELSE null END"
+
+
+def _cypher_literal(text: str) -> str:
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def with_run_patch(statement: str, patch: str) -> str:

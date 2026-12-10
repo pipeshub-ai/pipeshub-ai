@@ -110,6 +110,7 @@ class ChatState(TypedDict):
     system_prompt: str | None  # User-defined system prompt
     instructions: str | None  # Agent-specific instructions for the LLM
     custom_instructions: str | None  # Org-level Chat Assistant / Universal Agent Mode instructions
+    response_language: str | None  # Labs answer language; global agent only
     project_instructions: str | None  # Author-set instructions from a linked Project (Node ProjectService)
     project_id: str | None  # The project those instructions came from, which the answer's label names
     project_tools_selected: bool  # A project chat whose tools are the ones enabled on the project
@@ -696,6 +697,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "system_prompt": system_prompt,
         "instructions": instructions,
         "custom_instructions": custom_instructions,
+        "response_language": chat_query.get("response_language"),
         "project_instructions": project_instructions,
         "project_id": project_id,
         "project_tools_selected": project_tools_selected,

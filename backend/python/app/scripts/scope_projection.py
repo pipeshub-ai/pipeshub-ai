@@ -195,6 +195,11 @@ async def _main(argv: list[str]) -> int:
         return EXIT_FAILED
     finally:
         await graph_provider.disconnect()
+        # this job's refused-bump counts would die with it: hand them to the service's operator metrics
+        from app.services.vector_db.membership_seq import metrics_snapshot
+        from app.telemetry.ops_exporter import publish_counters_at_exit
+
+        publish_counters_at_exit("scope_projection", metrics_snapshot)
 
 
 if __name__ == "__main__":

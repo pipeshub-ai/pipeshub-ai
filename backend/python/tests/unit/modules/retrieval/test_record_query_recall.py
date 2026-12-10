@@ -110,7 +110,7 @@ async def test_a_hit_the_graph_contradicts_is_dropped_and_one_it_cannot_decide_i
 ) -> None:
     rows = [
         _row("matched", assignee="ravi"),
-        _row("other_assignee", assignee="ann"),     # the role is filled by someone else: a miss
+        _row("other_assignee", assignee="ann"),     # a ticket may have several assignees: unknown, possible
         _row("no_assignee"),                        # no edge at all: unknown, possible
         _row("closed", status="CLOSED"),            # a status that differs: a miss
         _row("no_status", status=None),             # no field: unknown, possible
@@ -124,8 +124,8 @@ async def test_a_hit_the_graph_contradicts_is_dropped_and_one_it_cannot_decide_i
     graph = _Graph(rows)
     check = await recall.reconcile(graph, CONTEXT, _result(query, {"matched"}, {"v-matched"}),
                                    [r["_key"] for r in rows], correlation_id="q1")
-    assert sorted(r["_key"] for r in check.possible) == ["no_assignee", "no_status"]
-    assert check.ran and check.dropped == 5
+    assert sorted(r["_key"] for r in check.possible) == ["no_assignee", "no_status", "other_assignee"]
+    assert check.ran and check.dropped == 4
     (scan,) = graph.scans
     # Edges extraction writes are left to the evaluator, never to the scan.
     assert "people" not in scan["pushdown"] and scan["pushdown"]["sources"] == ["ZENDESK"]

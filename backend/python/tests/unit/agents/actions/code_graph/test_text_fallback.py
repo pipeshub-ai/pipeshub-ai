@@ -60,6 +60,14 @@ class TestReadCode:
         assert out["blocks"][0]["start_line"] == 5 and out["blocks"][0]["end_line"] == 15
         assert _code(out) == "\n".join(GN_LINES[4:15])
 
+    @pytest.mark.parametrize("lines", ["[5, 15]", "[5-15]", "5, 15", " 5 - 15 "])
+    async def test_a_range_written_as_a_list_reads_the_same_lines(self, lines: str) -> None:
+        # Models send "[5, 15]" as often as "5-15"; refusing it cost a quarter of one model's reads.
+        out = await _read(lines=lines)
+        assert "error" not in out
+        assert out["blocks"][0]["start_line"] == 5 and out["blocks"][0]["end_line"] == 15
+        assert _code(out) == "\n".join(GN_LINES[4:15])
+
     async def test_a_range_across_blank_lines_and_window_boundaries_is_exact(self) -> None:
         out = await _read(lines="4-9", blob=_store("\n".join(["x" * 3000] * 5 + ["", "", "tail"]) + "\n"))
         assert _code(out).split("\n")[-1] == "tail"
@@ -228,6 +236,26 @@ class TestOutlineOfCode:
         out = await outline_impl(graph_provider=QueryGraphProvider(), connector_id=CONN, blob_store=blob,
                                  org_id=ORG, user_id=USER, file_path="src/b.py")
         assert "source" not in out and out["symbols"] == [] and "re-index" not in str(out.get("note", "")).lower()
+
+
+class TestOutlineChoosesByCodeSpans:
+    """The text outline is for a file with no code spans at all; a record with spans, named or not, is code."""
+
+    @pytest.mark.parametrize("named", [True, False])
+    async def test_a_record_with_code_spans_never_gets_the_text_outline(self, named: bool) -> None:
+        meta = {"kind": "function" if named else "imports", "start_line": 1, "end_line": 2}
+        if named:
+            meta["qualified_name"] = "function:t"
+        blob = FakeBlobStore({"v-b": {"block_containers": {"blocks": [
+            {"index": 0, "code_metadata": meta, "data": {"text": "def t():\n    pass"}}], "block_groups": []}}})
+        out = await outline_impl(graph_provider=QueryGraphProvider(), connector_id=CONN, blob_store=blob,
+                                 org_id=ORG, user_id=USER, file_path="src/b.py")
+        assert "source" not in out and "spans" not in out
+        assert [s["qualified_name"] for s in out["symbols"]] == (["function:t"] if named else [])
+
+    async def test_a_record_with_no_code_span_and_text_gets_the_text_outline(self) -> None:
+        out = await outline_impl(graph_provider=_graph(), connector_id=CONN, blob_store=_store(), org_id=ORG, user_id=USER, file_path=PATH)
+        assert out["source"] == "indexed_text" and out["spans"] and out["symbols"] == []
 
 
 class TestSearchProvenance:

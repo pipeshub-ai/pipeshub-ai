@@ -9,7 +9,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -37,6 +39,7 @@ from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector_registry import ConnectorRegistry
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.models.entities import AppRole, AppUser, AppUserGroup, RecordGroup
 from app.models.permission import EntityType, Permission, PermissionType
@@ -46,6 +49,9 @@ from tests.unit.connectors.core.test_data_source_entities_processor import (
     _make_record,
     _make_tx_store,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 _LOG = logging.getLogger("test.licence_gate")
 CONNECTOR = "conn-1"
@@ -79,7 +85,20 @@ def _real_write(proc: DataSourceEntitiesProcessor, monkeypatch: pytest.MonkeyPat
 def _config(value: object) -> MagicMock:
     config = MagicMock()
     config.get_config = AsyncMock(return_value=value)
+    # the processor keeps a connector's source-account state in the store by compare-and-set
+    config.compare_and_set_config = AsyncMock(return_value=True)
+    config.set_config = AsyncMock(return_value=True)
     return config
+
+
+@contextlib.contextmanager
+def _in_run(run_id: str = "run-1") -> Iterator[None]:
+    """Inside a sync run: only a run's own skips are noted for its end (``skips_permission_writes``)."""
+    token = set_run_sync_id(run_id)
+    try:
+        yield
+    finally:
+        reset_run_sync_id(token)
 
 
 def _gate_processor(
@@ -560,7 +579,8 @@ async def test_an_issue_moved_while_unlicensed_keeps_its_held_level_seen() -> No
     from app.models.entities import TicketRecord
 
     proc, tx_store = _gate_processor(UNLICENSED)
-    assert await proc.skips_permission_writes(CONNECTOR) is True
+    with _in_run():
+        assert await proc.skips_permission_writes(CONNECTOR) is True
     stored = _make_record()
     stored.id, stored.record_group_id = "rec-1", "project-old"
     tx_store.get_record_by_external_id = AsyncMock(return_value=stored)

@@ -11,6 +11,8 @@ export interface ComposerMentionContext {
   preferredSources?: readonly MentionNode[] | null;
   /** Sources come before the other groups (a page about sources). */
   sourcesFirst?: boolean;
+  /** The sources a send is scoped to when the field carries no selection of its own (an agent's or a project's). */
+  sourceScope?: ChatKnowledgeFilters | null;
 }
 
 export interface ComposerValue {

@@ -130,6 +130,15 @@ class TestGetMimeTypeFromRecord:
         record = _mock_record(mime_type="text/plain")
         assert get_mime_type_from_record(record) == "text/plain"
 
+    def test_a_folded_stored_type_keeps_its_charset_only(self) -> None:
+        record = _mock_record(mime_type="text/plain;\r\n name=a.txt; charset=iso-8859-1")
+        assert get_mime_type_from_record(record) == "text/plain; charset=iso-8859-1"
+
+    def test_a_stored_type_that_is_not_text_falls_back_to_the_name(self) -> None:
+        # A record whose mime_type is unset on a mock, or not a string, never raises.
+        record = _mock_record(mime_type=MagicMock(), record_name="book.epub")
+        assert get_mime_type_from_record(record) == "application/epub+zip"
+
     def test_fallback_to_guess_from_record_name(self):
         record = _mock_record(mime_type=None, record_name="slides.pptx")
         result = get_mime_type_from_record(record)
@@ -1132,7 +1141,10 @@ class TestGetRecordById:
     """Tests for get_record_by_id route handler."""
 
     async def test_success(self):
-        from app.connectors.api.router import get_record_by_id
+        from app.connectors.api.router import (
+            RECORD_FIELDS_ANSWERED_AS_NULL,
+            get_record_by_id,
+        )
 
         gp = AsyncMock()
         access = InMemoryRecordAccess().readable("user-1", "org-1", "rec-1")
@@ -1143,8 +1155,13 @@ class TestGetRecordById:
         request = _mock_request(container=container)
 
         result = await get_record_by_id("rec-1", request, gp)
+        details = await access.check_record_access_with_details("user-1", "org-1", "rec-1")
         # No revision on the record, so no stage states.
-        assert result == {**await access.check_record_access_with_details("user-1", "org-1", "rec-1"), "stageStates": []}
+        assert result == {
+            **details,
+            "record": {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **details["record"]},
+            "stageStates": [],
+        }
 
     async def test_the_record_leaves_out_internal_bookkeeping(self) -> None:
         """The response schema rejects fields it does not list, and these are

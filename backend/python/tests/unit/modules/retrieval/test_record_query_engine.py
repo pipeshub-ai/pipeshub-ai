@@ -388,3 +388,45 @@ async def test_records_waiting_for_classification_are_handed_back_bounded(readab
     shown = await run_record_query(FakeProvider(rows), CONTEXT, q(limit=5))
     assert [d["_key"] for d in shown.not_classified] == [r["record_id"] for r in shown.rows
                                                           if int(r["record_id"][1:]) % 2]
+
+
+class _RowLeavesAfterFirstScan(FakeProvider):
+    """A record deleted between the first scan and the rescan."""
+
+    def __init__(self, rows: list[dict[str, Any]], leaves: str) -> None:
+        super().__init__(rows)
+        self.leaves = leaves
+
+    async def get_record_query_candidates(self, org_id: str, **kw: Any) -> Any:  # noqa: ANN401
+        if self.scans == 1:
+            self.rows = [r for r in self.rows if r["_key"] != self.leaves]
+        return await super().get_record_query_candidates(org_id, **kw)
+
+
+async def test_an_admitted_record_that_leaves_before_the_rescan_still_marks_the_unchecked_rest(readable: set[str]) -> None:
+    rows = [_row(i, assignee="ravi") for i in range(4)]  # newest first: r003, r002, r001, r000
+    readable.update({"r003", "r001", "r000"})
+    result = await run_record_query(_RowLeavesAfterFirstScan(rows, "r003"), CONTEXT, q(), scan_cap=2, window=1)
+    # The rescan admitted r001 and stopped at the cap before r000 was checked: the total is a lower bound.
+    assert [r["record_id"] for r in result.rows] == ["r001"]
+    assert (result.approximate, result.stopped) == (True, "limit")
+
+
+_TWO_APPS = EntityAccessContext(
+    org_id="org", user_key="u", app_level_app_ids=frozenset({"drive"}), record_level_app_ids=frozenset({"zd"}),
+    record_group_ids=frozenset({"queue"}), app_names={"zd": "Zendesk", "drive": "Drive"},
+)
+
+
+async def test_a_container_list_keeps_the_connectors_of_the_groups_the_user_reaches(readable: set[str]) -> None:
+    provider = FakeProvider([])
+    await run_record_query(provider, _TWO_APPS, q(where=[{"field": "container", "in": ["queue", "secret"]}]))
+    assert sorted(provider.calls[0]["connector_ids"]) == ["drive", "zd"]
+
+
+async def test_every_container_condition_must_hold_so_an_unreached_one_narrows_to_app_level(readable: set[str]) -> None:
+    provider = FakeProvider([])
+    await run_record_query(provider, _TWO_APPS, q(where=[
+        {"field": "container", "in": ["queue"]}, {"entity": {"type": "record_group", "id": "secret"}},
+    ]))
+    assert provider.calls[0]["connector_ids"] == ["drive"]

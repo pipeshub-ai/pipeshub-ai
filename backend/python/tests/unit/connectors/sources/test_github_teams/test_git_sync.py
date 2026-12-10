@@ -388,6 +388,9 @@ async def test_every_chunk_is_gated_again_just_before_its_persist(rig: Rig) -> N
             state["status"] = "DELETING"
 
     repos.git._observe = observe  # type: ignore[method-assign]
+    # The gate is under test, not the stall limit: one derived from this sync's own fast listing can kill the
+    # 2,000-want chunk on a loaded runner, and the REST fallback it takes then never reaches the observer.
+    repos.git._chunk_limits = lambda _plan: None  # type: ignore[method-assign]
     assert await repos._full_sync(rig.repo(), rig.head()) is False
     assert not blobs(rig.proc), "records of a chunk were written after the connector's delete"
     assert not rig.rest.await_count

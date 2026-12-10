@@ -397,8 +397,8 @@ describe('OAuth endpoints answer a schema refusal and a rate limit in RFC shape'
     ['/device_authorization', { scope: 'org:read' }, 400, 'invalid_request'],
     ['/register', { token_endpoint_auth_method: 'private_key_jwt' }, 400, 'invalid_client_metadata'],
     ['/register', { redirect_uris: [''] }, 400, 'invalid_redirect_uri'],
-    // RFC 7662 §2.1: the caller must authenticate, so a missing client credential is the client's 401.
-    ['/introspect', { token: 'pha_at' }, 401, 'invalid_client'],
+    // RFC 7662 §2.1: the caller must authenticate, so a malformed client credential is the client's 401.
+    // A missing client_id passes the schema (it may be in the Basic header); the controller refuses it.
     ['/introspect', { token: 'pha_at', client_id: 'pha_c', client_secret: 7 }, 401, 'invalid_client'],
     ['/introspect', { client_id: 'pha_c', client_secret: 's' }, 400, 'invalid_request'],
   ] as const) {
@@ -464,7 +464,7 @@ describe('OAuth endpoints answer a schema refusal and a rate limit in RFC shape'
     servers.push(server)
     await new Promise<void>((resolve) => server.once('listening', () => resolve()))
     const res = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1/oauth2/introspect`, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-request-id': id }, body: JSON.stringify({ token: 'pha_at' }),
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-request-id': id }, body: JSON.stringify({ token: 'pha_at', client_id: 'pha_c', client_secret: 7 }),
     })
     expect(res.status).to.equal(401)
     const deadline = Date.now() + 3000

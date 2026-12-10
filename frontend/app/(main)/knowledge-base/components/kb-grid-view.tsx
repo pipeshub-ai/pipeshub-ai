@@ -17,6 +17,7 @@ import {
 } from './kb-list-view';
 import { rowRevealDelay } from '../utils/row-reveal';
 import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
+import { useIndexingReasonReader } from '../hooks/use-indexing-reason-reader';
 import { formatDate, formatSize } from '@/lib/utils/formatters';
 import {
   needsCollectionContext,
@@ -84,6 +85,8 @@ function GridCard({
   revealIndex = 0,
 }: GridCardProps) {
   const { t } = useTranslation();
+  const hubItem = isKnowledgeHubNode(item) ? item : null;
+  const reasonReader = useIndexingReasonReader(hubItem?.uploadedBy, hubItem?.reason);
   const [isHovered, setIsHovered] = useState(false);
   const canHover = useCanHover();
   const [isFocused, setIsFocused] = useState(false);
@@ -187,7 +190,7 @@ function GridCard({
   const hideStatus = shouldHideIndexingStatusForHubRecord(item);
   const statusIcon = getKbItemStatusIcon(item, isFolder);
   // The card shows the short label; the reason (often a long sentence) is in the tooltip.
-  const statusLabel = statusIcon ? getKbItemStatusLabel(item, t) : '';
+  const statusLabel = statusIcon ? getKbItemStatusLabel(item, t, true, hubItem ? reasonReader : undefined) : '';
   const statusShort = statusIcon ? getKbItemStatusLabel(item, t, false) : '';
   const size = isHubNode ? item.sizeInBytes : item.size;
   // One line of facts: where it comes from (All Records), how big, when it last changed.

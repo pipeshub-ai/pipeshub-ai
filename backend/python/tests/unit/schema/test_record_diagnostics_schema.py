@@ -155,6 +155,7 @@ _ALLOWED = {
     _APP / "services" / "graph_db" / "common" / "utils.py",
     _APP / "models" / "entities.py",
     _APP / "modules" / "indexing" / "record_diagnostics.py",
+    _APP / "services" / "graph_db" / "interface" / "graph_db_provider.py",  # REVISION_BOUND_FIELDS names pageCount
     _APP / "modules" / "indexing" / "parse_now_marker.py",
     _APP / "modules" / "transformers" / "sink_orchestrator.py",
     _APP / "events" / "events.py",

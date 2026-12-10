@@ -51,6 +51,8 @@ export type PlatformSettings = {
   agentHarness?: AgentHarnessPlatformSettings;
   /** Stored values with defaults filled in, no environment overrides. */
   dataRetention?: DataRetentionDisplay;
+  /** Language agents answer in; '' leaves each agent to its own prompt and the user's language. */
+  responseLanguage?: string;
 };
 
 const parseAgentHarnessSettings = (
@@ -118,6 +120,10 @@ export function platformSettingsOf(
     notices: state.notices,
     agentHarness: parseAgentHarnessSettings(stored['agentHarness']),
     dataRetention: resolveDataRetentionForDisplay(stored['dataRetention']),
+    responseLanguage:
+      typeof stored['responseLanguage'] === 'string'
+        ? stored['responseLanguage']
+        : '',
   };
 }
 
@@ -156,6 +162,7 @@ export async function readStoredAiModelsConfig(
 export interface PlatformSettingsExpected {
   featureFlags?: Record<string, boolean>;
   fileUploadMaxSizeBytes?: number;
+  responseLanguage?: string;
 }
 
 export interface PlatformSettingsSave extends FlagChanges {
@@ -163,6 +170,7 @@ export interface PlatformSettingsSave extends FlagChanges {
   agentHarness?: AgentHarnessPlatformSettings;
   /** Replaces the stored value as a whole; omitted keeps it. */
   dataRetention?: DataRetention;
+  responseLanguage?: string;
   expected?: PlatformSettingsExpected;
 }
 
@@ -198,6 +206,16 @@ export function staleChoices(
     current.fileUploadMaxSizeBytes !== size
   ) {
     stale.push('fileUploadMaxSizeBytes');
+  }
+  const language = save.responseLanguage;
+  const seenLanguage = expected.responseLanguage;
+  if (
+    language !== undefined &&
+    seenLanguage !== undefined &&
+    current.responseLanguage !== seenLanguage &&
+    current.responseLanguage !== language
+  ) {
+    stale.push('responseLanguage');
   }
   return stale.sort();
 }
@@ -267,6 +285,7 @@ export async function savePlatformSettings(
             ),
           }
         : {}),
+      responseLanguage: save.responseLanguage ?? current.responseLanguage,
       updatedAt: now().toISOString(),
     };
     // Server-side only, never taken from the request: the artifact-read generation follows the effective flags.

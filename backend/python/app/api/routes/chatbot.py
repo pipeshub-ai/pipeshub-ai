@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import json
 import logging
 from collections.abc import AsyncGenerator, Mapping
@@ -8,7 +9,6 @@ from concurrent.futures.process import BrokenProcessPool
 from contextlib import aclosing
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
-from uuid import uuid4
 
 from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -38,7 +38,16 @@ from app.agents.agent_loop.skills.graph_store import (
 from app.agents.agent_loop.stream_bridge import run_chat_stream
 from app.agents.agent_loop.turn_log import log_turn_end
 from app.agents.chat_modes import resolve_chat_mode_policy
-from app.agents.chat_modes.policy import AgentCapabilities, resolve_agent_policy
+from app.agents.chat_modes.policy import (
+    AgentCapabilities,
+    ChatModePolicy,
+    resolve_agent_policy,
+)
+from app.agents.chat_modes.private_mode import (
+    ChatProfile,
+    chat_profile,
+    private_mode_policy,
+)
 from app.agents.chat_modes.setup import enrich_chat_identity
 from app.api.middlewares.auth import (
     connection_limit,
@@ -113,7 +122,7 @@ from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
 from app.services.cache.invalidation_hooks import notify_principals_changed
-from app.services.chat_attachments import presentations
+from app.services.chat_attachments import documents, presentations
 from app.services.chat_attachments.abandoned import (
     CarriedLookupError,
     NodeCarriedLookup,
@@ -178,10 +187,12 @@ from app.utils.llm import (
     LLM_MISSING_FOR_CHAT,
     LLMNotConfiguredError,
     LLMUnavailableError,
+    ModelNotAllowedError,
     build_chat_model,
 )
 from app.utils.streaming import create_sse_event
 from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
+from app.utils.time_ordered_id import new_time_ordered_id
 from app.utils.user_errors import EXCEL_TOO_LARGE
 from app.utils.user_lookup import (
     await_or_503,
@@ -410,21 +421,6 @@ async def _build_text_blocks(file_content: bytes) -> BlocksContainer:
     return await parser.parse_to_blocks(decode_text(file_content).strip())
 
 
-async def _build_docx_blocks(
-    file_content: bytes,
-    file_name: str,
-    config_service: ConfigurationService,
-) -> BlocksContainer:
-    """Parse a DOCX file into blocks via in-process Docling (same path as FileContentParser)."""
-    from app.modules.parsers.pdf.docling_processor import DoclingProcessor
-
-    processor = DoclingProcessor(logger=logger, config=config_service)
-    stem = Path(file_name).stem if file_name else "document"
-    doc_name = file_name if file_name.lower().endswith(".docx") else f"{stem}.docx"
-    doc = await processor.parse_document(doc_name, file_content)
-    return await processor.create_blocks(doc)
-
-
 async def _build_excel_blocks(
     file_content: bytes,
     file_name: str,
@@ -457,6 +453,17 @@ async def _build_csv_blocks(
     )
 
 
+_FALSE_PARAM_VALUES = frozenset({"false", "0", "no", "off"})
+
+
+def send_user_info_param(request: Request) -> bool:
+    """``?sendUserInfo=`` as a bool. Query values are strings, and the prompt builders only drop the caller's
+    name, email and organisation on ``False``. Off when any value (the parameter may repeat) is a false value;
+    absent or any other value keeps the default (on)."""
+    values = request.query_params.getlist("sendUserInfo")
+    return not any(str(value).strip().lower() in _FALSE_PARAM_VALUES for value in values)
+
+
 # Dependency injection functions
 async def get_retrieval_service(request: Request) -> RetrievalService:
     container: QueryAppContainer = request.app.container
@@ -479,6 +486,47 @@ async def get_config_service(request: Request) -> ConfigurationService:
 async def get_run_cancellation_registry(request: Request) -> RunCancellationRegistry:
     container: QueryAppContainer = request.app.container
     return container.run_cancellation_registry()
+
+
+async def _selected_model_key(
+    config_service: ConfigurationService, model_key: str | None, model_name: str | None,
+) -> str | None:
+    """The key of the model this turn runs, for its budget: the entry `get_llm_for_chat` builds, with the same
+    selection and fallbacks (a key, else a name, else the default; an unmatched one falls back to the first entry).
+    None reads as the default model: no selection, or none configured (which the build refuses)."""
+    if model_key is None and model_name is None:
+        # `get_model_config`'s own test for no selection: an empty name is a name that matches nothing.
+        return None
+    selected, _ = await get_model_config(config_service, model_key, model_name)
+    if isinstance(selected, list):
+        selected = selected[0] if selected else None
+    key = selected.get("modelKey") if isinstance(selected, dict) else None
+    return key if isinstance(key, str) and key else None
+
+
+def _without_disabled_search(policy: ChatModePolicy, raw_caps: object) -> ChatModePolicy:
+    """``policy`` with no knowledge search when the caller turned internal search off, in any chat mode: an
+    assistant's agent turn that an AI mode runs as a quick search keeps the capabilities it was sent with."""
+    if isinstance(raw_caps, dict) and raw_caps.get("internalSearch") is False and policy.has_knowledge:
+        return dataclasses.replace(policy, has_knowledge=False, prefetch_retrieval=False)
+    return policy
+
+
+def _turn_policy(policy: ChatModePolicy, raw_caps: object, profile: ChatProfile) -> ChatModePolicy:
+    """The chat mode a turn runs as: the AI mode's adaptation first (it may turn a mode into a workspace search),
+    then, in a Private mode, the caller's disabled internal search, which that adaptation never turns back on. Cloud
+    keeps its contract: `agentCapabilities` is an agent-mode field (`resolve_agent_policy`)."""
+    adapted = private_mode_policy(policy, profile)
+    return _without_disabled_search(adapted, raw_caps) if profile.private else adapted
+
+
+def _shaping_window(profile: ChatProfile, configured: int | None, capped: int) -> int | None:
+    """The window the agent shapes the prompt for. A Private turn always gets its capped window, set or not, so an
+    unknown local model is never shaped for the model table's default; cloud keeps the stored value (None: the
+    table's)."""
+    if profile.private:
+        return capped
+    return configured
 
 
 async def get_model_config(config_service: ConfigurationService, model_key: str | None = None, model_name: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -717,8 +765,9 @@ def _attachment_extension(file_name: str, mime_type: str) -> str:
         return "docx"
     if mime_lower in SPREADSHEET_MIME_TYPES:
         return "xlsx"
-    if mime_lower in PRESENTATION_MIME_TYPES:
-        return "pptx"
+    for chat_type in file_types.chat_attachment_types():
+        if mime_lower in (mime.lower() for mime in chat_type.mimes):
+            return chat_type.extensions[0]
     if mime_lower == "text/csv":
         return "csv"
     if mime_lower == "text/tab-separated-values":
@@ -1074,7 +1123,7 @@ async def _upload_chat_attachments(
     stored: list[tuple[str, str]] = []
     late_writes: list[asyncio.Task[Any]] = []
     # Chosen up front so the marker written before the first store write already names every id the upload writes.
-    planned = [(str(uuid4()), str(uuid4())) for _ in payload.attachments]
+    planned = [(new_time_ordered_id(), new_time_ordered_id()) for _ in payload.attachments]
     marker: UploadMarker | None = None
     try:
         for item, (record_id, virtual_record_id) in zip(payload.attachments, planned, strict=True):
@@ -1083,7 +1132,7 @@ async def _upload_chat_attachments(
                     status_code=400,
                     detail=(
                         f"{item.fileName} can't be attached because that file type isn't supported. "
-                        "You can attach PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX), CSV, TSV, text, "
+                        "You can attach PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX, PPT), CSV, TSV, text, "
                         "Markdown, JPEG and PNG files."
                     ),
                 )
@@ -1116,11 +1165,16 @@ async def _upload_chat_attachments(
                     status_code=413,
                     detail="These attachments are too large to upload together. Attach fewer or smaller files.",
                 )
+            # Before the bytes are stored: a file that will never be read costs no write and no purge.
             if is_presentation:
-                # Before the bytes are stored: a deck that will never be read costs no write and no purge.
                 try:
                     presentations.preflight(file_binary, item.fileName, record_id=record_id)
                 except presentations.PresentationAttachmentError as e:
+                    raise HTTPException(status_code=e.status, detail=e.message) from e
+            elif is_docx:
+                try:
+                    documents.preflight(file_binary, item.fileName, record_id=record_id)
+                except documents.DocumentAttachmentError as e:
                     raise HTTPException(status_code=e.status, detail=e.message) from e
 
             if marker is None:
@@ -1192,12 +1246,13 @@ async def _upload_chat_attachments(
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "text"))
             elif is_docx:
                 try:
-                    block_containers = await _build_docx_blocks(file_binary, item.fileName, config_service)
-                    parsed_blocks_by_record[record_id] = block_containers
-                    parse_mode = "docling"
-                except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
-                    raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "docx"))
+                    block_containers = await documents.read_document(
+                        file_binary, item.fileName, deadline=upload_deadline, record_id=record_id,
+                    )
+                except documents.DocumentAttachmentError as e:
+                    raise HTTPException(status_code=e.status, detail=e.message) from e
+                parsed_blocks_by_record[record_id] = block_containers
+                parse_mode = "docling"
             elif is_spreadsheet:
                 try:
                     block_containers = await _build_excel_blocks(file_binary, item.fileName, config_service)
@@ -1830,36 +1885,65 @@ async def readable_for_reader(
     return readable
 
 
-def _of_org(row: Mapping[str, Any], org_id: str) -> bool:
-    """Whether a looked-up node is the reader's org's. A node stored with no org is taken as theirs."""
-    owner = row.get("orgId")
-    return owner in (None, "") or str(owner) == org_id
+def _stored_org(node: Mapping[str, Any]) -> Any:  # noqa: ANN401
+    """The organization a stored node names (its orgId field), not the caller's."""
+    return node.get("orgId")
 
 
 async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str], org_id: str) -> set[str]:
     """Of ``ids`` (asked, and not readable), those whose record is marked deleted, and those that name
-    no record, record group or app of the reader's org at all: gone. Said apart from the ones the reader may
-    not open, so an answer whose only missing source was deleted stays with its asker. Another org's node
-    reads as gone, as an id that names nothing does, so the answer never tells whether it exists. A lookup
-    that fails says none."""
-    if not ids:
+    no record, record group or app at all: gone. Said apart from the ones the reader may not open, so an
+    answer whose only missing source was deleted stays with its asker. A lookup that fails says none.
+
+    Only ``org_id``'s nodes are considered: an id that names a node of another organization is answered
+    as one that names nothing, whatever the store returns for it. A record or group stored without an
+    orgId (a group a sync creates from a record carries none) is the organization's whose app its
+    ``connectorId`` names; an app is the organization's by its orgAppRelation edge, unless its orgId names
+    another organization. With no organization, nothing is said apart."""
+    if not ids or not org_id:
         return set()
+
+    def split(rows: list[dict] | None) -> tuple[dict[str, dict], dict[str, dict]]:
+        """The rows of ``org_id``, and those with no orgId, by id."""
+        mine: dict[str, dict] = {}
+        orgless: dict[str, dict] = {}
+        for r in rows or []:
+            node_id = r.get("id")
+            if not node_id:
+                continue
+            owner = _stored_org(r)
+            if owner == org_id:
+                mine[str(node_id)] = r
+            elif not owner:
+                orgless[str(node_id)] = r
+        return mine, orgless
+
     try:
-        rows = await graph_provider.get_nodes_by_field_in(
-            CollectionNames.RECORDS.value, "id", ids, return_fields=["id", "isDeleted", "orgId"],
+        records, orgless_records = split(await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "id", ids, return_fields=["id", "orgId", "connectorId", "isDeleted"],
             raise_on_error=True,
-        )
-        found = {str(r.get("id")): r for r in rows or [] if r.get("id") and _of_org(r, org_id)}
-        deleted = {i for i, r in found.items() if r.get("isDeleted") is True}
-        rest = [i for i in ids if i not in found]
-        for collection in (CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value):
-            if not rest:
-                break
-            named = await graph_provider.get_nodes_by_field_in(
-                collection, "id", rest, return_fields=["id", "orgId"], raise_on_error=True,
+        ))
+        pending = [i for i in ids if i not in records]
+        groups: dict[str, dict] = {}
+        orgless_groups: dict[str, dict] = {}
+        if pending:
+            groups, orgless_groups = split(await graph_provider.get_nodes_by_field_in(
+                CollectionNames.RECORD_GROUPS.value, "id", pending, return_fields=["id", "orgId", "connectorId"],
+                raise_on_error=True,
+            ))
+        connectors = {str(r["connectorId"]) for r in (*orgless_records.values(), *orgless_groups.values()) if r.get("connectorId")}
+        candidates = [i for i in pending if i not in groups]
+        apps: set[str] = set()
+        if candidates or connectors:
+            # One org-scoped read answers both: the asked ids that are the caller's apps, and the orgless nodes' connectors.
+            rows = await graph_provider.get_org_apps(
+                org_id, active_only=False, app_ids=sorted(set(candidates) | connectors), raise_on_error=True,
             )
-            have = {str(r.get("id")) for r in named or [] if r.get("id") and _of_org(r, org_id)}
-            rest = [i for i in rest if i not in have]
+            apps = {str(a.get("_key") or a.get("id")) for a in rows or [] if _stored_org(a) in (None, "", org_id)}
+        records |= {i: r for i, r in orgless_records.items() if str(r.get("connectorId")) in apps}
+        groups |= {i: r for i, r in orgless_groups.items() if str(r.get("connectorId")) in apps}
+        deleted = {i for i, r in records.items() if r.get("isDeleted") is True}
+        rest = [i for i in ids if i not in records and i not in groups and i not in apps]
     except Exception:
         logger.warning("record access: could not tell deleted records apart; none is excused", exc_info=True)
         return set()
@@ -2649,12 +2733,16 @@ async def _stream_chat_via_agent_loop(
     # LLM init, system prompts, user/org enrichment, and the entity vector
     # store are independent of each other and all sit before the first
     # streamed byte, so they run as one wave instead of serial round trips.
-    llm_task = asyncio.ensure_future(
-        get_llm_for_chat(
+    async def _turn_model() -> tuple[ChatProfile, Any]:
+        # The AI mode first: it decides how the model is built, and a mode that cannot be decided sends nothing.
+        model_key = await _selected_model_key(config_service, query_info.modelKey, query_info.modelName)
+        profile = await chat_profile(config_service, org_id, model_key)
+        return profile, await get_llm_for_chat(
             config_service, query_info.modelKey, query_info.modelName, query_info.chatMode,
-            reasoning_effort=query_info.reasoningEffort,
+            reasoning_effort=profile.reasoning_effort(query_info.reasoningEffort),
         )
-    )
+
+    llm_task = asyncio.ensure_future(_turn_model())
     prompts_task = asyncio.ensure_future(load_system_prompts(config_service, logger_))
     user_doc_task = asyncio.ensure_future(_load_user_doc(graph_provider, user_id, org_id))
     org_doc_task = asyncio.ensure_future(_load_org_doc(graph_provider, org_id))
@@ -2671,7 +2759,7 @@ async def _stream_chat_via_agent_loop(
     ]
 
     try:
-        llm_bundle = await llm_task
+        turn_profile, llm_bundle = await llm_task
         if not llm_bundle or llm_bundle[0] is None:
             raise LLMNotConfiguredError(LLM_MISSING_FOR_CHAT)
         llm, model_config, ai_models_config = llm_bundle
@@ -2684,9 +2772,13 @@ async def _stream_chat_via_agent_loop(
         if error_code == "unknown":
             user_message = CHAT_MODEL_START_FAILED
         if protocol == "agui":
-            evt = frame(AGUIEventType.RUN_ERROR, **with_unopened_provenance(
-                {"message": user_message, "code": "llm_initialization_failed"},
-            ))
+            # A Private AI mode's refusal of the model keeps its own code (`AI_MODE_PLACEMENT_REFUSED`), as the
+            # agent route's stream does: the same request gets the same refusal.
+            refusal = getattr(exc, "code", None) if isinstance(exc, ModelNotAllowedError) else None
+            evt = frame(AGUIEventType.RUN_ERROR, **with_unopened_provenance({
+                "message": user_message,
+                "code": refusal if isinstance(refusal, str) and refusal else "llm_initialization_failed",
+            }))
             yield f"event: {evt['event']}\ndata: {json.dumps(evt['data'])}\n\n"
         else:
             yield create_sse_event("error", with_unopened_provenance({"error": user_message}))
@@ -2696,7 +2788,8 @@ async def _stream_chat_via_agent_loop(
 
     policy = resolve_chat_mode_policy(query_info.chatMode)
     is_multimodal_llm = bool(model_config.get("isMultimodal"))
-    context_length = model_config.get("contextLength") or DEFAULT_CONTEXT_LENGTH
+    context_length = turn_profile.window(model_config.get("contextLength") or DEFAULT_CONTEXT_LENGTH)
+    configured_window = _shaping_window(turn_profile, model_config.get("contextLength"), context_length)
 
     # When the request carries agentCapabilities and we're in agent mode,
     # build a capabilities-aware policy instead of the static AGENT_POLICY.
@@ -2710,6 +2803,7 @@ async def _stream_chat_via_agent_loop(
                 deep_search=bool(raw_caps.get("deepSearch", False)),
             )
             policy = resolve_agent_policy(caps)
+    policy = _turn_policy(policy, query_info.agentCapabilities, turn_profile)
 
     # strictScope rides along inside `filters` (not a separate top-level key)
     # so every downstream consumer that already forwards `filters` straight
@@ -2765,7 +2859,7 @@ async def _stream_chat_via_agent_loop(
         "userId": user_id,
         "orgId": org_id,
         "userEmail": user.get("email") or "",
-        "sendUserInfo": request.query_params.get("sendUserInfo", True),
+        "sendUserInfo": send_user_info_param(request),
         "isServiceAccount": bool(user.get("isServiceAccount")),
     }
 
@@ -2789,12 +2883,13 @@ async def _stream_chat_via_agent_loop(
         org_info=org_info,
         model_name=query_info.modelName, model_key=query_info.modelKey,
         is_multimodal_llm=is_multimodal_llm, context_length=context_length,
-        configured_context_window=model_config.get("contextLength"),
+        configured_context_window=configured_window,
         llm_provider=model_config.get("provider") or "",
         system_prompts_config=system_prompts_config, protocol=protocol,
         client_name=client_name,
         cancellation_registry=cancellation_registry,
         entity_vector_store=entity_vector_store,
+        chat_profile=turn_profile,
     )) as events:
         async for event in events:
             yield event

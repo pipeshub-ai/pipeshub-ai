@@ -85,11 +85,28 @@ if [ "$1" = postgres ]; then
       chown postgres:postgres "$repo" && chmod 0750 "$repo"
     fi
   fi
+  # effective_cache_size allocates nothing: it tells the planner how much data shared_buffers and the file cache hold, both charged to
+  # the container's memory limit. Default to 3/4 of that limit (PG_MEMORY_LIMIT in Compose); without a limit PostgreSQL keeps its 4GB.
+  ecs="${PG_EFFECTIVE_CACHE_SIZE:-}"
+  if [ -z "$ecs" ]; then
+    cg="${PG_CGROUP_DIR:-/sys/fs/cgroup}" pcg="${PG_PROC_CGROUP:-/proc/self/cgroup}"
+    # This container's own group: the mount root in a private cgroup namespace, the path /proc/self/cgroup names under the
+    # host's (the mount root is then the host's, with no limit). Docker puts the limit on that group itself.
+    v2="$(sed -n 's/^0:://p' "$pcg" 2>/dev/null | head -1)"
+    v1="$(awk -F: '$2 ~ /(^|,)memory(,|$)/ { print $3; exit }' "$pcg" 2>/dev/null || true)"
+    lim=""
+    for f in "$cg${v2%/}/memory.max" "$cg/memory${v1%/}/memory.limit_in_bytes" "$cg/memory.max" "$cg/memory/memory.limit_in_bytes"; do
+      if [ -r "$f" ]; then lim="$(cat "$f")"; break; fi
+    done
+    # "max" (cgroup v2) and cgroup v1's near-2^63 "no limit" both mean none
+    case "$lim" in ''|*[!0-9]*) ;; *) [ "${#lim}" -gt 15 ] || ecs="$((lim / 4096 * 3))kB" ;; esac
+  fi
   # pg_textsearch must be preloaded (pg-restore.sh starts a restored copy with the same list). shared_buffers is ~25% of PG_MEMORY_LIMIT.
   set -- postgres \
     -c shared_preload_libraries=pg_stat_statements,auto_explain,pg_textsearch \
     -c max_connections="${PG_MAX_CONNECTIONS:-200}" \
     -c shared_buffers="${PG_SHARED_BUFFERS:-1GB}" \
+    ${ecs:+-c effective_cache_size="$ecs"} \
     ${PG_AUTOVACUUM_WORK_MEM:+-c autovacuum_work_mem="$PG_AUTOVACUUM_WORK_MEM"} \
     ${PG_MAINTENANCE_WORK_MEM:+-c maintenance_work_mem="$PG_MAINTENANCE_WORK_MEM"} \
     "$@"

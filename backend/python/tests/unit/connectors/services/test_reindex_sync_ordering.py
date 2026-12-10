@@ -19,6 +19,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     ReindexSuperseded,
     unless_synced_since,
 )
+from app.connectors.core.sync.run_context import held_permission_skips
 from app.connectors.core.sync.sync_runner import _run_sync_alone
 from app.connectors.services.event_service import EventService
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -183,6 +184,23 @@ async def test_what_a_superseded_batch_left_unpublished_is_reindexed_as_stored()
         "drive", "c9", "o1", None, None, 0, None, ["FAILED"],
     )
     processor.reindex_existing_records.assert_awaited_once_with([left])
+
+
+async def test_each_batch_runs_in_a_permission_skip_scope_of_its_own() -> None:
+    graph = AsyncMock(get_document=AsyncMock(return_value=IDLE))
+    graph.get_records_by_status = AsyncMock(side_effect=[[_record(f"r{i}") for i in range(100)], [_record("r100")]])
+    scopes: list[set[str] | None] = []
+
+    async def reindex_records(records: list) -> None:
+        scopes.append(held_permission_skips())
+
+    service = SimpleNamespace(graph_provider=graph, logger=MagicMock())
+    await EventService._reindex_batches(
+        service, SimpleNamespace(reindex_records=reindex_records, data_entities_processor=_processor(unchanged=True)[0]),
+        "drive", "c6", "o1", None, None, 0, None, ["FAILED"],
+    )
+    assert len(scopes) == 2 and None not in scopes and scopes[0] is not scopes[1]
+    assert held_permission_skips() is None
 
 
 async def test_an_error_that_is_not_a_superseded_write_still_ends_the_reindex() -> None:

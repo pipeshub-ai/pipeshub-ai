@@ -19,15 +19,21 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from app.ai_mode.errors import AiModeNotUnderstoodError
 from app.config.constants.arangodb import ProgressStatus
 from app.core.org_context import for_org
-from app.exceptions.indexing_exceptions import ProcessingError
+from app.exceptions.indexing_exceptions import (
+    AISettingsUnavailableError,
+    ProcessingError,
+)
 from app.modules.pipeline.connector_gate import ConnectorBeingDeleted
 from app.modules.pipeline.coordinator import Coordinator
+from app.modules.pipeline.followers import FOLLOWER_STAGES, FollowerPublisher
 from app.modules.pipeline.models import (
     FOREIGN_REASON,
     MODEL_BUDGET,
     ForeignStatus,
+    HeadlineField,
     StageJob,
     StageOutcome,
     StageResult,
@@ -42,6 +48,7 @@ from app.modules.pipeline.pause_budget import (
 )
 from app.modules.pipeline.pause_judge import PauseJudge
 from app.modules.pipeline.pause_store import BackoffNotElapsed, PauseStoreUnavailable
+from app.modules.pipeline.policy import PipelinePolicy
 from app.modules.pipeline.registry import StageRegistry
 from app.modules.pipeline.stage import (
     Deadline,
@@ -65,6 +72,7 @@ from app.services.messaging.precision_flip import precision_flip_in
 from app.services.spend_guard.retry_policy import clamp_retry_after
 from app.utils.error_class import log_failure, quotes_content
 from app.utils.indexing_timing import note
+from app.utils.user_errors import ENRICHMENT_FAILED, GENERIC_FAILURE
 
 # Called once a stage's headline is final on the records it updated, e.g. to release the
 # records' QUEUED md5 copies, which wait for the enrichment to end. Raising makes the
@@ -78,6 +86,17 @@ _DID_NOTHING = {
     "foreign": "foreign_state",
 }
 
+
+def _failed_reason_for_users(headline: HeadlineField) -> str:
+    """What a record shows when a stage that owns ``headline`` fails.
+
+    The stage's own reason is an internal error (a validation error can quote the model's
+    output, and so the document); it stays in the stage state and the log. The record's
+    ``reason`` is read by users, so it says what the failure means for the file.
+    """
+    if headline is HeadlineField.EXTRACTION:
+        return ENRICHMENT_FAILED
+    return GENERIC_FAILURE
 
 class StagePaused(RequeueWithoutAttempt):
     """A dependency is paused (its breaker is open): requeue without counting an attempt.
@@ -168,8 +187,15 @@ class StageJobHandler:
         clock_ms: Callable[[], int] = _now_ms,
         on_headline_settled: HeadlineSettled | None = None,
         pause_judge: PauseJudge | None = None,
+        policy_for: Callable[[str], Awaitable[PipelinePolicy]] | None = None,
+        followers: FollowerPublisher | None = None,
     ) -> None:
         super().__init__()
+        # The org's policy now (its AI mode), read before each run: a job queued before the org went Private must not
+        # reach the model. None runs every stage, as before.
+        self._policy_for = policy_for
+        # Publishes the follower job when a classify or entities state becomes terminal (None: no hook).
+        self._followers = followers
         # The pause budget (``pause_budget``). None runs without one: a paused job then waits without bound.
         self._pause = pause_judge
         self._redrive_passes = 0
@@ -223,15 +249,20 @@ class StageJobHandler:
                 job.state_key,
                 expected=state.status,
                 new=ProgressStatus.FAILED,
-                patch=StageStatePatch(reason=why, finished_at_ms=self._clock_ms(), worker_id=None),
+                patch=StageStatePatch(
+                    reason=why, finished_at_ms=self._clock_ms(), worker_id=None, **self._terminal_marks(job.stage)
+                ),
                 # A newer run claimed since is not this message's to fail.
                 expected_attempt=state.attempt,
             )
+            if failed:
+                await self._publish_followers(job, state.attempt)
             if failed and self._registry.has(job.stage):
                 headline = self._registry.get(job.stage).headline
                 if headline is not None:
                     updated = await self._headlines.set_headline(
-                        job.record_ids, headline, ProgressStatus.FAILED, rev=job.rev, reason=why
+                        job.record_ids, headline, ProgressStatus.FAILED, rev=job.rev,
+                        reason=_failed_reason_for_users(headline),
                     )
                     await self._headline_settled(job, updated, ProgressStatus.FAILED)
         except Exception as e:
@@ -336,10 +367,12 @@ class StageJobHandler:
         budget: asyncio.Timeout | None = None
         try:
             if refusal is not None:
-                # The budget of this revision is spent: an automatic re-dispatch must not send anything.
+                # The budget of this revision is spent: an automatic re-dispatch must not send anything. A stage the
+                # org's AI mode turns off is skipped for that, as an unspent one is, not failed for its budget.
+                mode_refusal = await self._refused_by_ai_mode(job)
                 last = f" Last status: {state.reason}" if state.reason else ""
                 # A record that never ran here is refused for the content's sake (the budget is shared by identical content).
-                result = StageResult(
+                result = mode_refusal or StageResult(
                     outcome=StageOutcome.FAILED, reason=shared_refusal_reason() if state.attempt == 0 else f"{refusal[1]}{last}"
                 )
             else:
@@ -398,6 +431,9 @@ class StageJobHandler:
     ) -> StageResult:
         """The stage's run, or its ``resume_paused`` from the output its last pause kept for this fingerprint. A forced
         run starts over; a stage that cannot use the kept output (it returns None) runs from the start."""
+        refused = await self._refused_by_ai_mode(job)
+        if refused is not None:
+            return refused
         kept = prior.kept_for(fingerprint) if prior is not None and not job.force else None
         resume = getattr(stage, "resume_paused", None)
         if kept is not None and resume is not None:
@@ -406,6 +442,22 @@ class StageJobHandler:
                 note(stage_resumed=True)
                 return result
         return await stage.run(job, io)
+
+    async def _refused_by_ai_mode(self, job: StageJob) -> StageResult | None:
+        """The run's result when the org's AI mode stops it before any model call; None lets it run."""
+        if self._policy_for is None:
+            return None
+        try:
+            policy = await self._policy_for(job.org_id)
+        except AISettingsUnavailableError as exc:
+            # Nothing was sent: the job waits for the settings like for any dependency, without spending an attempt.
+            return StageResult(outcome=StageOutcome.PAUSED, reason=str(exc), sent=False, waited_for="AI settings")
+        except AiModeNotUnderstoodError as exc:
+            return StageResult(outcome=StageOutcome.FAILED, reason=str(exc))
+        if policy.off_by_ai_mode(job.stage):
+            note(ai_mode_skipped=job.stage)
+            return StageResult(outcome=StageOutcome.SKIPPED, reason=policy.skip_reason(job.stage), record_view=job.view)
+        return None
 
     async def _budget_before_run(
         self, job: StageJob, state: StageState
@@ -490,10 +542,13 @@ class StageJobHandler:
             job.state_key,
             expected=status,
             new=ProgressStatus.COMPLETED,
-            patch=StageStatePatch() if already else StageStatePatch(finished_at_ms=self._clock_ms(), reason=None),
+            patch=StageStatePatch(**self._terminal_marks(job.stage))
+            if already
+            else StageStatePatch(finished_at_ms=self._clock_ms(), reason=None, **self._terminal_marks(job.stage)),
             expected_attempt=state.attempt,
         ):
             raise StageRetry(f"stage job {job.job_id} changed state while completing")
+        await self._publish_followers(job, state.attempt)
         result = StageResult(
             outcome=StageOutcome.COMPLETED, fingerprint=fingerprint, reason="inputs unchanged", record_view=job.view
         )
@@ -525,7 +580,9 @@ class StageJobHandler:
             await self._finish(job, stage, result.model_copy(update={"record_view": result.record_view or job.view}))
         elif outcome is StageOutcome.STALE:
             # Terminal for this revision so the sweeper never revives it; nothing else is written.
-            _ = await self._settle(job, ProgressStatus.SKIPPED, attempt=attempt, reason=result.reason or SUPERSEDED)
+            _ = await self._settle(
+                job, ProgressStatus.SKIPPED, attempt=attempt, reason=result.reason or SUPERSEDED, superseded=True
+            )
         elif outcome is StageOutcome.RETRY:
             if not await self._settle(job, ProgressStatus.QUEUED, attempt=attempt, reason=result.reason):
                 return
@@ -588,7 +645,8 @@ class StageJobHandler:
         note(stage_outcome="failed")
         if stage.headline is not None:
             updated = await self._headlines.set_headline(
-                job.record_ids, stage.headline, ProgressStatus.FAILED, rev=job.rev, reason=reason
+                job.record_ids, stage.headline, ProgressStatus.FAILED, rev=job.rev,
+                reason=_failed_reason_for_users(stage.headline),
             )
             try:
                 await self._headline_settled(job, updated, ProgressStatus.FAILED)
@@ -723,6 +781,21 @@ class StageJobHandler:
             await self._headline_settled(job, updated, status)
         _ = await self._coordinator.on_stage_done(job, result)
 
+    @staticmethod
+    def _terminal_marks(stage: str) -> dict[str, Any]:
+        """What the terminal CAS also writes for a stage whose copies follow it: the follower obligation,
+        durable on the state row in the same statement, with its progress reset for the new outcome."""
+        if stage not in FOLLOWER_STAGES:
+            return {}
+        return {"followers_due": True, "followers_after_key": None, "published_at_ms": None}
+
+    async def _publish_followers(self, job: StageJob, attempt: int) -> None:
+        """Publish the one follower job of this terminal outcome. Never raises: ``followers_due`` stands on the
+        row, and the coordinator sweep republishes it."""
+        if self._followers is None or job.stage not in FOLLOWER_STAGES:
+            return
+        await self._followers.publish_terminal(job.org_id, job.virtual_record_id, job.rev, job.stage, attempt)
+
     async def _headline_settled(self, job: StageJob, record_ids: Sequence[str], status: ProgressStatus) -> None:
         if self._on_headline_settled is not None and record_ids:
             await self._on_headline_settled(job, record_ids, status)
@@ -736,6 +809,7 @@ class StageJobHandler:
         fingerprint: str | None = None,
         reason: str | None = None,
         output: str | None = None,
+        superseded: bool = False,
     ) -> bool:
         """Move this run's state (claimed as ``attempt``) out of IN_PROGRESS; whether it still owned it.
 
@@ -745,7 +819,8 @@ class StageJobHandler:
         terminal = status in _TERMINAL
         patch = (
             StageStatePatch(
-                fingerprint=fingerprint, output=output, reason=reason, finished_at_ms=self._clock_ms(), worker_id=None
+                fingerprint=fingerprint, output=output, reason=reason, finished_at_ms=self._clock_ms(), worker_id=None,
+                superseded=superseded, **self._terminal_marks(job.stage),
             )
             if terminal
             else StageStatePatch(reason=reason, worker_id=None)
@@ -753,6 +828,8 @@ class StageJobHandler:
         if await self._states.cas(
             job.state_key, expected=ProgressStatus.IN_PROGRESS, new=status, patch=patch, expected_attempt=attempt
         ):
+            if terminal:
+                await self._publish_followers(job, attempt)
             return True
         current = await self._states.get(job.state_key)
         if (
@@ -764,6 +841,8 @@ class StageJobHandler:
                 job.state_key, expected=current.status, new=status, patch=patch, expected_attempt=attempt
             )
         ):
+            if terminal:
+                await self._publish_followers(job, attempt)
             return True
         self._logger.debug(
             "Stage job %s (attempt %d) could not record %s; its state is now %s (attempt %s)",

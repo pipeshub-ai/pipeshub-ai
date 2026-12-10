@@ -20,8 +20,10 @@ from app.connectors.core.base.content_cache.git_spawn import (
     spawn_argv,
     ulimit_blocks,
 )
+from app.connectors.sources.github_teams.git_source import ListingError, ListingRepo
 from harness_core.repos.git_cli import GitFailure
 from harness_core.repos.git_cli import classify_failure as classify
+from tests.support.eventually import until
 from tests.support.setpriv import needs_setpriv
 
 
@@ -338,3 +340,108 @@ async def test_a_daemon_holding_the_pipes_does_not_hold_run_git_and_the_transpor
         assert processes[0]._transport.is_closing(), "run_git left the transport to its destructor"  # type: ignore[attr-defined]
     finally:
         _reap(await asyncio.wait_for(_daemon_pid(pidfile), 10))
+
+
+def _spawn_recorded(monkeypatch, *, reaped_first: bool) -> list[asyncio.subprocess.Process]:
+    """Records the processes ``run_git`` spawns. ``reaped_first``: the spawn returns only once the exit has been reaped, as
+    a loaded host does for a quick command, so the ordering does not depend on timing. On Python 3.12 ``process.wait()``
+    then returns at once, even while a daemon still holds the pipes."""
+    processes: list[asyncio.subprocess.Process] = []
+    original = asyncio.create_subprocess_exec
+
+    async def spawn(*args: object, **kwargs: object) -> asyncio.subprocess.Process:
+        process = await original(*args, **kwargs)
+        processes.append(process)
+        if reaped_first:
+            assert await until(lambda: process.returncode is not None)
+        return process
+
+    monkeypatch.setattr(git_spawn.asyncio, "create_subprocess_exec", spawn)
+    return processes
+
+
+@needs_setpriv
+@pytest.mark.parametrize("reaped_first", [True, False], ids=["reaped_first", "as_spawned"])
+async def test_a_clean_exit_whose_pipes_a_daemon_still_holds_is_bounded_and_not_reported_as_success(
+    tmp_path, monkeypatch, reaped_first: bool
+) -> None:
+    """The command exits 0, but a daemon outside its session keeps the pipes open, so what it printed is not known to be
+    complete. ``run_git`` returns after its grace instead of waiting for the daemon, and it reports a failed exit: an empty
+    stdout must never read as "no refs" or "no objects"."""
+    pidfile = tmp_path / "daemon.pid"
+    processes = _spawn_recorded(monkeypatch, reaped_first=reaped_first)
+    script = f"(setsid sh -c 'echo $$ > {pidfile}; exec sleep 60' &); echo partial; exit 0"
+    try:
+        # the daemon lives 60 s: a run_git that waits for its pipes is still running at 20 s
+        result = await asyncio.wait_for(
+            run_git(["-c", script], env={"PATH": "/usr/bin:/bin"}, git_bin="sh", tick_s=0.05, deadline_s=0.5), 20
+        )
+        assert result.returncode == git_spawn.PIPES_HELD_EXIT
+        assert not result.stalled and not result.stopped and result.stall == ""  # not a stall: nothing to learn a limit from
+        assert classify(result.stderr, result.returncode).kind == "other"
+        assert processes[0]._transport.is_closing(), "run_git left the transport to its destructor"  # type: ignore[attr-defined]
+    finally:
+        _reap(await asyncio.wait_for(_daemon_pid(pidfile), 10))
+
+
+@needs_setpriv
+@pytest.mark.parametrize("reaped_first", [True, False], ids=["reaped_first", "as_spawned"])
+async def test_a_clean_exit_whose_pipes_close_keeps_its_output_and_exit_code(monkeypatch, reaped_first: bool) -> None:
+    _spawn_recorded(monkeypatch, reaped_first=reaped_first)
+    result = await run_git(
+        ["-c", "printf out; printf err >&2; exit 3"], env={"PATH": "/usr/bin:/bin"}, git_bin="sh", tick_s=0.05, deadline_s=5
+    )
+    assert (result.returncode, result.stdout, result.stderr.strip()) == (3, b"out", "err")
+    ok = await run_git(["-c", "printf out"], env={"PATH": "/usr/bin:/bin"}, git_bin="sh", tick_s=0.05, deadline_s=5)
+    assert (ok.returncode, ok.stdout, ok.stalled, ok.stopped) == (0, b"out", False, False)
+
+
+@needs_setpriv
+async def test_a_listing_command_whose_pipes_a_daemon_holds_fails_the_listing(tmp_path) -> None:
+    """A caller that reads only the exit code (the listing's rev-parse, fsck and walk) fails the listing: it does not take
+    the run for a clean one with nothing to say."""
+    pidfile = tmp_path / "daemon.pid"
+    fake_git = tmp_path / "git"
+    fake_git.write_text(f"#!/bin/sh\n(/usr/bin/setsid /bin/sh -c 'echo $$ > {pidfile}; exec /bin/sleep 60' &)\nexit 0\n")
+    fake_git.chmod(0o700)
+    listing = ListingRepo(tmp_path / "cache", runner=None, git_bin=str(fake_git))  # type: ignore[arg-type]
+    try:
+        with pytest.raises(ListingError):
+            await asyncio.wait_for(listing._run_git(tmp_path / "work", "rev-parse", "--verify", "HEAD^{tree}"), 20)
+    finally:
+        _reap(await asyncio.wait_for(_daemon_pid(pidfile), 10))
+
+
+@needs_setpriv
+@pytest.mark.timeout(120)  # two rev-list attempts, each held for its default grace twice: about 20 s
+async def test_a_reachability_list_whose_pipes_a_daemon_holds_writes_and_deletes_no_pack(tmp_path) -> None:
+    """Compaction pipes ``rev-list``'s stdout into ``pack-objects``, then writes the new pack as a promisor and deletes every
+    other pack. A ``rev-list`` that exited 0 while a daemon still held its pipes gave an empty list that read as complete;
+    the copy's packs must stay as they were and the listing must fail."""
+    pids = tmp_path / "daemon.pids"
+    fake_git = tmp_path / "git"
+    fake_git.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        f"  *rev-list*) (/usr/bin/setsid /bin/sh -c 'echo $$ >> {pids}; exec /bin/sleep 60' &); exit 0 ;;\n"
+        "  *pack-objects*) /bin/cat > /dev/null; echo 0123456789abcdef0123456789abcdef01234567; exit 0 ;;\n"
+        "esac\n"
+        "exit 1\n"
+    )
+    fake_git.chmod(0o700)
+    work = tmp_path / "work"
+    pack_dir = work / "objects" / "pack"
+    pack_dir.mkdir(parents=True)
+    for name in ("a", "b", "c"):  # three packs of no objects: more than the copy warrants, so compaction runs
+        (pack_dir / f"pack-{name}.idx").write_bytes(b"\0" * 1072)
+        (pack_dir / f"pack-{name}.pack").write_bytes(b"PACK")
+    before = sorted(entry.name for entry in pack_dir.iterdir())
+    listing = ListingRepo(tmp_path / "cache", runner=None, git_bin=str(fake_git))  # type: ignore[arg-type]
+    try:
+        with pytest.raises(ListingError):
+            await asyncio.wait_for(listing._compact(work, "f" * 40, None), 90)
+        assert sorted(entry.name for entry in pack_dir.iterdir()) == before
+    finally:
+        assert await until(lambda: pids.is_file() and pids.read_text().strip() != "")
+        for pid in pids.read_text().split():
+            _reap(int(pid))

@@ -17,9 +17,12 @@ import {
   FullSyncButton,
 } from './primitives';
 import { InlineEditableName } from '../inline-editable-name';
+import { ConnectorLicenseBadge } from '@/app/components/license-notices/connector-license-badge';
 import { DeletionProgress } from './deletion-progress';
 import {
+  InstanceRemovingBadge,
   InstanceActionNeededBadge,
+  InstanceLimitedBadge,
   InstanceSyncOperationIndicator,
   InstanceSetupStatusRow,
 } from './instance-status-badges';
@@ -81,6 +84,19 @@ export function InstanceCard({
   const enabledByAvatar = updatedBy?.profilePicture;
 
   usePollInstanceWhileSyncing(instance._key, instance.status);
+
+  // Being removed: every action on the card is off (the server refuses them now), and says why.
+  const removing = instance.status === CONNECTOR_INSTANCE_STATUS.DELETING;
+  const removingReason = t('workspace.connectors.instanceCard.removing');
+  const removingReasonId = `instance-removing-${instance._key}`;
+  const withRemovingReason = (control: React.ReactNode) =>
+    removing ? (
+      <Tooltip content={removingReason}>
+        <span style={{ display: 'inline-flex', flexShrink: 0 }}>{control}</span>
+      </Tooltip>
+    ) : (
+      control
+    );
 
   const { status: effectiveStatus, oauthAuthIncompleteForSync: oauthAuthIncomplete } =
     deriveSyncStatusState(instance, undefined, config);
@@ -144,6 +160,7 @@ export function InstanceCard({
       size="1"
       checked={instance.isActive}
       disabled={syncSwitchDisabled}
+      aria-describedby={removing ? removingReasonId : undefined}
       aria-busy={syncToggleInFlight || undefined}
       aria-disabled={syncToggleInFlight || undefined}
       onCheckedChange={() => {
@@ -193,17 +210,30 @@ export function InstanceCard({
             truncate
             style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}
             locked={!canConfigureConnector}
+            disabledReason={removing ? removingReason : undefined}
           />
 
-          <InstanceActionNeededBadge instance={instance} onOpen={onChevronClick} />
+          {/* One limit badge: the licence notice's, which says why and what restores access, when it lists this connector. */}
+          <ConnectorLicenseBadge connectorId={instance._key} fallback={<InstanceLimitedBadge instance={instance} />} />
+          {removing ? (
+            <>
+              <span id={removingReasonId} hidden>
+                {removingReason}
+              </span>
+              <InstanceRemovingBadge />
+            </>
+          ) : (
+            <InstanceActionNeededBadge instance={instance} onOpen={onChevronClick} />
+          )}
 
-          {onRefresh ? (
+          {onRefresh ? withRemovingReason(
             <IconButton className="touch-hit"
               variant="outline"
               color="gray"
               size="1"
               aria-label={t('workspace.connectors.refreshInstance')}
-              disabled={isRefreshing}
+              aria-describedby={removing ? removingReasonId : undefined}
+              disabled={isRefreshing || removing}
               onClick={() => {
                 if (!isRefreshing) void onRefresh();
               }}
@@ -221,24 +251,28 @@ export function InstanceCard({
                   animation: isRefreshing ? 'spin 0.8s linear infinite' : undefined,
                 }}
               >
-                <MaterialIcon name="refresh" size={18} color="var(--gray-11)" />
+                <MaterialIcon name="refresh" size={18} color={removing ? 'var(--gray-a8)' : 'var(--gray-11)'} />
               </span>
             </IconButton>
           ) : null}
 
           {renderExtraActions?.(instance)}
 
-          <IconButton
-            className="touch-hit"
-            variant="outline"
-            color="gray"
-            size="1"
-            aria-label={t('workspace.skills.cta.manage')}
-            onClick={() => onChevronClick?.(instance)}
-            style={{ cursor: 'pointer', borderRadius: 'var(--radius-2)', width: 32, height: 32, flexShrink: 0 }}
-          >
-            <MaterialIcon name="chevron_right" size={18} color="var(--gray-11)" />
-          </IconButton>
+          {withRemovingReason(
+            <IconButton
+              className="touch-hit"
+              variant="outline"
+              color="gray"
+              size="1"
+              aria-label={t('workspace.skills.cta.manage')}
+              aria-describedby={removing ? removingReasonId : undefined}
+              disabled={removing}
+              onClick={() => onChevronClick?.(instance)}
+              style={{ cursor: removing ? 'default' : 'pointer', borderRadius: 'var(--radius-2)', width: 32, height: 32, flexShrink: 0 }}
+            >
+              <MaterialIcon name="chevron_right" size={18} color={removing ? 'var(--gray-a8)' : 'var(--gray-11)'} />
+            </IconButton>
+          )}
         </Flex>
 
         <div style={{ height: 1, backgroundColor: 'var(--gray-a3)' }} />
@@ -395,7 +429,7 @@ export function InstanceCard({
         )}
       </Flex>
 
-      {effectiveStatus === 'auth_incomplete' && (
+      {effectiveStatus === 'auth_incomplete' && !removing && (
         <Flex
           align="center"
           justify="between"

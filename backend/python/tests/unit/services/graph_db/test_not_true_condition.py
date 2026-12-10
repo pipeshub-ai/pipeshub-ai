@@ -55,5 +55,5 @@ async def test_postgres_passes_unless_the_stored_value_is_json_true() -> None:
     [write] = [s for s in h.stmts if "pipeshub:graph.update_node_fields_if */" in s.sql]
     assert "WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb" in write.sql
     # A null or absent field takes the first branch, which passes every operator that allows a missing value.
-    assert "THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null')" in write.sql
+    assert "THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')" in write.sql
     assert json.loads(write.args[4]) == [{"f": "isDeleted", "op": "not_true", "v": None}]

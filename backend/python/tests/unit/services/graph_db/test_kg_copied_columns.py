@@ -22,6 +22,7 @@ import sqlglot
 import yaml
 from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, build_scope
+from sqlglot.tokens import TokenType
 
 # sqlglot is a dev dependency: imported, not skipped, so the guard cannot go missing
 BACKEND = Path(__file__).resolve().parents[5]
@@ -453,6 +454,31 @@ def python_statements(path: Path) -> tuple[list[str], list[str]]:
     return texts, composed
 
 
+def _drop_plpgsql_into(stmt: str) -> str:
+    """A PL/pgSQL ``SELECT ... INTO [STRICT] v_a, v_b`` without its target variables: they are written, not read, and sqlglot reads INTO as one table. Found by sqlglot's
+    tokenizer, so an INTO inside a quoted identifier, a string or a subquery is left alone; a text the tokenizer refuses is left whole (its parse then names it)."""
+    try:
+        toks = sqlglot.tokenize(stmt, read="postgres")
+    except Exception:
+        return stmt
+    depth = 0
+    for i, tok in enumerate(toks):
+        depth += (tok.token_type == TokenType.L_PAREN) - (tok.token_type == TokenType.R_PAREN)
+        if depth or tok.token_type != TokenType.INTO:
+            continue
+        j = i + 1
+        if j + 1 < len(toks) and toks[j].text.upper() == "STRICT" and toks[j + 1].token_type == TokenType.VAR:
+            j += 1
+        if j >= len(toks) or toks[j].token_type != TokenType.VAR:
+            return stmt
+        while j + 2 < len(toks) and toks[j + 1].token_type == TokenType.COMMA and toks[j + 2].token_type == TokenType.VAR:
+            j += 2
+        if j + 1 < len(toks) and toks[j + 1].token_type not in (TokenType.FROM, TokenType.SEMICOLON):
+            return stmt
+        return stmt[:tok.start] + stmt[toks[j].end + 1:]
+    return stmt
+
+
 def _body_statements(body: str) -> list[str]:
     """The statements of a SQL file or a PL/pgSQL body that read or write rows (control lines, declarations and DDL dropped)."""
     body = re.sub(r"--[^\n]*", "", body)
@@ -461,7 +487,10 @@ def _body_statements(body: str) -> list[str]:
         # a statement starts a line of its chunk (after the control lines of PL/pgSQL, a CREATE FUNCTION's header, a RETURN QUERY)
         m = re.search(r"(?im)^[ \t]*(?:RETURN\s+QUERY\s+)?((?:SELECT|WITH|INSERT|UPDATE|DELETE)\b)", s)
         if m:
-            out.append(s[m.start(1):].strip())
+            stmt = s[m.start(1):].strip()
+            if m.group(1).upper() == "SELECT":     # PL/pgSQL's SELECT ... INTO v_a, v_b: the variables are written, not read, and sqlglot reads INTO as one table
+                stmt = _drop_plpgsql_into(stmt)
+            out.append(stmt)
     return out
 
 
@@ -498,7 +527,9 @@ def listing_statements() -> list[str]:
                 kgl.browse_once_sql("name", "ASC", "next", where, None, links, ("$6", "$7", "$8"), ("$9", "$10", "$11", "$12", "$13", "$14")),
                 kgl.browse_classes_sql(where, links), kgl.browse_undecided_probe_sql(where, "$6", links, "$7" if links else None)]
     q = kgl.Params([None, None, None])
-    out += [kgl.LINKED_CHILDREN, kgl.CHILD_CLASSES, kgl.children_of_sql(), kgl.children_of_sql(total=True), kgl.arrows_sql(kgl.class_admit("c", q, viewer), kgl.undecided_child(q, [1], 2))]
+    out += [kgl.LINKED_CHILDREN, kgl.CHILD_CLASSES, kgl.HELD_TWICE, kgl.children_of_sql(), kgl.children_of_sql(total=True), kgl.arrows_sql(kgl.class_admit("c", q, viewer), kgl.undecided_child(q, [1], 2)),
+            kgl.name_sample_sql("a b", kgl.Params([None, None, None])),
+            kgl.name_proof_sql("a b", kgl.Params([None, None, None]))]
     return out
 
 
@@ -554,10 +585,16 @@ def gone_statements() -> list[str]:
     return [g.PAGE_FREE, g.GONE_APPS]
 
 
+def kh_listing_statements() -> list[str]:
+    """The listing's read of a name search's classes: composed at import with the listing's read of rows by their keys (``kg.listing.keyed_rows``)."""
+    return [importlib.import_module("app.services.graph_db.postgres.kh_listing").SCOPE_CLASSES]
+
+
 READ = "python/app/services/graph_db/postgres/kg/read.py"
 GONE = "python/app/services/graph_db/postgres/kg/gone.py"
+KH_LISTING = "python/app/services/graph_db/postgres/kh_listing.py"
 RENDERED = {LISTING: listing_statements, HIERARCHY: hierarchy_statements, COUNTS: counts_statements, TRASH: trash_statements, KB_ROOT: kb_root_statements,
-            KB_FOLDER: kb_folder_statements, READ: read_statements, GONE: gone_statements}
+            KB_FOLDER: kb_folder_statements, READ: read_statements, GONE: gone_statements, KH_LISTING: kh_listing_statements}
 
 
 def sources() -> dict[str, tuple[list[str], list[str]]]:
@@ -709,6 +746,38 @@ def test_a_column_list_kept_apart_from_its_statement_is_read_in_it() -> None:
 def test_a_statement_that_does_not_parse_is_named_not_skipped() -> None:
     with pytest.raises(Unparsed):
         reads(["/* pipeshub:kg.broken */ SELECT r.rule FROM kg.records r WHERE ((("])
+
+
+@pytest.mark.parametrize("body, found", [
+    ("BEGIN\n  SELECT array_agg(k.sk), array_agg(k.rule) INTO v_sks, v_rules FROM kg.records k WHERE k.org_id = o;\nEND", {"rule"}),
+    ("BEGIN\n  SELECT array_agg(t.sk), array_agg(c.hdepth) INTO v_sks, v_depths FROM newtab t\n"
+     "    CROSS JOIN LATERAL (SELECT k.hdepth FROM kg.records k WHERE k.sk = t.sk LIMIT 1) c;\nEND", set()),
+    ("BEGIN\n  SELECT k.origin INTO STRICT v_origin FROM kg.records k WHERE k.sk = s;\nEND", {"origin"}),
+])
+def test_a_plpgsql_select_into_several_variables_is_read(body: str, found: set[str]) -> None:
+    """``SELECT ... INTO a, b`` and ``INTO STRICT a`` (PL/pgSQL) write variables: the columns they take are read as in any other statement."""
+    statements = _body_statements(body)
+    assert len(statements) == 1
+    assert reads(statements) == found
+
+
+def test_a_pl_pgsql_select_into_variables_is_read_without_its_targets() -> None:
+    body = ("BEGIN\n  SELECT array_agg(r.sk), array_agg(r.rule) INTO v_sks, v_rules FROM kg.records r WHERE r.org_id = p_org;\n"
+            "  SELECT r.origin INTO STRICT v_origin FROM kg.records r;\n  SELECT r.sk FROM kg.records r WHERE r.vrid = $1 INTO v_sk;\n"
+            "  INSERT INTO kg.records (org_id, sk) SELECT org_id, sk FROM newtab;\nEND")
+    stmts = _body_statements(body)
+    assert all(" INTO v" not in s for s in stmts[:3]) and stmts[3].startswith("INSERT INTO kg.records")
+    assert reads(stmts) == {"rule", "origin", "vrid"}
+
+
+def test_an_into_in_a_quoted_identifier_or_a_string_is_not_a_target() -> None:
+    """Only INTO tokens are targets: an alias spelled with INTO keeps its name (two aliases do not become one), and a string keeps its text."""
+    body = ('BEGIN\n  SELECT "INTO a, b FROM s".rule FROM graph.nodes AS "INTO a FROM s" JOIN kg.records AS "INTO a, b FROM s" ON true;\n'
+            "  SELECT r.sk INTO v_sk FROM kg.records r WHERE r.name = 'INTO a, b FROM x' AND r.model = $1;\nEND")
+    stmts = _body_statements(body)
+    assert stmts[0] == 'SELECT "INTO a, b FROM s".rule FROM graph.nodes AS "INTO a FROM s" JOIN kg.records AS "INTO a, b FROM s" ON true'
+    assert "INTO v_sk" not in stmts[1] and "'INTO a, b FROM x'" in stmts[1]
+    assert reads(stmts) == {"rule", "model"}
 
 
 def test_a_module_s_constants_fill_its_f_strings_and_a_computed_statement_is_named(tmp_path: Path) -> None:

@@ -631,3 +631,50 @@ def test_every_key_written_under_an_org_is_erased_with_it() -> None:
     covered = (*org_keyed_directories(), *_ORG_KEYS_REMOVED_ELSEWHERE)
     missed = {prefix: where for prefix, where in writes.items() if prefix not in covered}
     assert not missed, f"keys named by an org that the org erase leaves: {missed}"
+
+
+class _RecordIndexOnly:
+    """A vector store whose only data of the org is in the record index, which the collection registry does not list."""
+
+    def __init__(self, docs: dict[str, int], *, late: int = 0) -> None:
+        self.docs, self.late = docs, late
+
+    def record_index(self) -> _RecordIndexOnly:
+        return self
+
+    async def collection_exists(self, name: str) -> bool:
+        return False
+
+    async def delete_org(self, org_id: str) -> Any:  # noqa: ANN401
+        from app.services.vector_db.record_index import WriteOutcome
+
+        self.docs[org_id] = self.late  # ``late``: documents a writer still in flight added back
+        return WriteOutcome(completed=True, status="completed")
+
+    async def count_org(self, org_id: str) -> int:
+        return self.docs.get(org_id, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", [0, 2])
+async def test_an_erase_removes_the_record_index_documents_and_is_done_only_when_none_are_left(
+    tmp_path, monkeypatch, late: int,
+) -> None:
+    from app.services.vector_db import org_delete
+
+    monkeypatch.setattr(org_purge, "delete_org_vectors", org_delete.delete_org_vectors)
+    monkeypatch.setattr(org_purge, "count_org_vectors", org_delete.count_org_vectors)
+    graph = Graph(org={"_key": "o1", "isActive": False})
+    deps, _ = _deps(graph, tmp_path)
+    store = _RecordIndexOnly({"o1": 5, "o2": 4}, late=late)
+    deps.vector_db = store
+    deps.registry = MagicMock(list_managed_collections=AsyncMock(return_value=[]),
+                              resolve_write_collection=MagicMock(return_value="shared"))
+    deps.extension = MagicMock(erase_kv=AsyncMock(return_value=0), after_done=AsyncMock())
+    assert (await purge_org(deps, "o1", dry_run=True))["counts"]["vector"] == 5
+    result = await purge_org(deps, "o1", dry_run=False)
+    assert store.docs["o2"] == 4
+    if late:
+        assert (result["state"], result["reason"], result["vector"]) == ("busy", "residual", late)
+    else:
+        assert result["state"] == "done" and store.docs["o1"] == 0

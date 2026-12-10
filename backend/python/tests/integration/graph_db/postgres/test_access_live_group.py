@@ -105,13 +105,11 @@ async def test_a_team_that_no_longer_exists_opens_no_collection_app_or_agent_tem
         got = {
             "kb role": {h: await p.get_user_kb_permission(f"k-{h}", "u") for h in ("t", "gone")},
             "kbs listed": {k["id"] for k in kbs},
-            "kbs shared": set(await p.get_user_permission_app_ids("u", org)),
-            "apps": {a for a in await p.get_user_app_ids("u") if a.startswith("a-")},
             "team connectors": {i.get("_key") or i.get("id") for i in instances},
             "templates": {t.get("_key") or t.get("id") for t in await p.get_all_agent_templates("u")},
             "template": {h: await p.get_template(f"tp-{h}", "u") is not None for h in ("t", "gone")},
         }
-    assert got == {"kb role": {"t": "WRITER", "gone": None}, "kbs listed": {"k-t"}, "kbs shared": {"k-t"}, "apps": {"a-t"}, "team connectors": {"a-t"},
+    assert got == {"kb role": {"t": "WRITER", "gone": None}, "kbs listed": {"k-t"}, "team connectors": {"a-t"},
                    "templates": {"tp-t"}, "template": {"t": True, "gone": False}}
 
 

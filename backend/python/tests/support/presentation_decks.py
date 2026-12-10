@@ -232,3 +232,28 @@ def with_encrypted_entry(content: bytes) -> bytes:
 
 
 OLE2_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
+
+
+def ole2(*streams: str) -> bytes:
+    """A minimal OLE2 compound file whose directory lists *streams* (at most three, each empty)."""
+    assert len(streams) <= 3
+    free, end, fat_sector = 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD
+    header = bytearray(512)
+    header[:8] = OLE2_MAGIC
+    struct.pack_into("<HHHHH", header, 24, 0x3E, 3, 0xFFFE, 9, 6)
+    struct.pack_into("<IIIIIIIII", header, 44, 1, 1, 0, 4096, end, 0, end, 0, 0)
+    struct.pack_into("<108I", header, 80, *([free] * 108))
+    fat = struct.pack("<128I", fat_sector, end, *([free] * 126))
+
+    def entry(name: str, kind: int) -> bytes:
+        raw = bytearray(128)
+        encoded = (name + "\0").encode("utf-16-le")
+        raw[:len(encoded)] = encoded
+        struct.pack_into("<HBB", raw, 64, len(encoded), kind, 1)
+        struct.pack_into("<III", raw, 68, free, free, free)
+        struct.pack_into("<II", raw, 116, end, 0)
+        return bytes(raw)
+
+    directory = entry("Root Entry", 5) + b"".join(entry(name, 2) for name in streams)
+    directory += bytes(512 - len(directory))
+    return bytes(header) + fat + directory

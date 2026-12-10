@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
 import { enableMapSet } from 'immer';
+import { refusalMessage } from '@/lib/api/api-error';
 import { categorizeNode, mergeChildrenIntoTree } from './utils/tree-builder';
 import type { SidebarNodeChildrenPaginationMeta } from './utils/sidebar-child-pagination-meta';
 
@@ -1229,6 +1230,10 @@ export const useKnowledgeBaseStore = create<KnowledgeBaseStore>()(
             toast.update(toastId, {
               variant: 'warning',
               title: `Reindexed ${successCount} items, ${failCount} failed`,
+              // A refusal only an admin can lift says what to do next; no other failure has words for the reader here.
+              description: results
+                .map((r) => (r.status === 'rejected' ? refusalMessage(r.reason) : undefined))
+                .find((m) => m !== undefined),
             });
           }
 

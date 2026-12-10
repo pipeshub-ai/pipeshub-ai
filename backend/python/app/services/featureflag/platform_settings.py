@@ -33,7 +33,7 @@ PLATFORM_SETTINGS_KEY = "/services/platform/settings"
 PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.ENABLE_ACTIONS: True,
     CONFIG.ENABLE_SKILLS: True,
-    CONFIG.ENABLE_SOFT_DELETE: False,
+    CONFIG.ENABLE_SOFT_DELETE: True,
     CONFIG.ENABLE_USER_CONTEXT: True,
     CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS: False,
     CONFIG.ENABLE_AGENT_HARNESS: False,
@@ -251,13 +251,34 @@ async def is_skills_enabled(config_service: Optional["ConfigurationService"] = N
     return await _platform_flag(config_service, CONFIG.ENABLE_SKILLS)
 
 
-async def is_named_entity_extraction_enabled(config_service: ConfigurationService | None = None) -> bool:
+async def is_named_entity_extraction_enabled(
+    config_service: ConfigurationService | None = None, *, raise_on_error: bool = False
+) -> bool:
     """Gate for typed named-entity extraction and the tools that read it: on when
     the deployment sets ``HIGH_ACCURACY_MODE`` or the Labs flag is on. The flag is
-    read live and defaults to off; under ``HIGH_ACCURACY_MODE`` it is not read."""
+    read live and defaults to off; under ``HIGH_ACCURACY_MODE`` it is not read.
+    ``raise_on_error``: a settings read that fails raises (a duplicate copy is written with or without the entity marker by this answer,
+    and a copy written without it is never given mentions)."""
     if high_accuracy_mode():
         return True
-    return await _platform_flag(config_service, CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION)
+    return await _platform_flag(config_service, CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION, raise_on_error=raise_on_error)
+
+
+async def named_entities_owed(config_service: ConfigurationService | None) -> bool:
+    """Whether a duplicate copy written now owes named-entity mentions. A settings read that fails answers yes: a marker that was not
+    needed is settled SKIPPED, and a copy written without one never gets its mentions."""
+    try:
+        return await is_named_entity_extraction_enabled(config_service, raise_on_error=True)
+    except Exception as exc:
+        if not _owed_read_failures_logged:
+            _owed_read_failures_logged.add(type(exc).__name__)
+            logger.warning("named_entities_owed: the settings read failed (%s); copies are written owing their mentions", type(exc).__name__)
+        return True
+
+
+#: ``named_entities_owed`` logs the first failed read of the process only (its error class is kept here): an outage would otherwise log
+#: once per copy.
+_owed_read_failures_logged: set[str] = set()
 
 
 class KnowledgeGraphFlags(NamedTuple):
@@ -529,6 +550,16 @@ async def is_scheduled_runs_on(config_service: ConfigurationService | None) -> b
     if config_service is None:
         return False
     return await _platform_flag(config_service, CONFIG.ENABLE_SCHEDULED_RUNS, fail_closed=True)
+
+
+async def response_language(config_service: ConfigurationService | None = None) -> str | None:
+    """The language an admin chose in Labs for the default assistant's answers, or None when none is set.
+
+    Read on every run through the config cache (a save in Labs invalidates it), so an unreadable
+    store answers None: the assistant then follows its own prompt, as before the setting existed.
+    """
+    value = (await _artifact_blob(config_service)).get("responseLanguage")
+    return value.strip() or None if isinstance(value, str) else None
 
 
 async def is_kh_scope_listing_enabled(config_service: Optional["ConfigurationService"]) -> bool:

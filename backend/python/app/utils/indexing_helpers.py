@@ -146,6 +146,26 @@ def unique_column_keys(headers: Sequence[Any], width: Optional[int] = None, *, f
     return keys
 
 
+def deduplicate_headers(headers: Sequence[str]) -> list[str]:
+    """Header, Header_2, Header_3: a repeated header gets a numeric suffix, so a row keyed by its headers keeps every
+    column's value. Unique headers come back unchanged."""
+    # One name per column: a suffix that is itself a header ("Name", "Name", "Name_2") takes the next free one,
+    # or two columns share a key and the row loses one of them.
+    seen: dict[str, int] = {}
+    used: set[str] = set()
+    deduplicated = []
+    for header in headers:
+        count = seen.get(header, 0) + 1
+        unique_name = header if count == 1 else f"{header}_{count}"
+        while unique_name in used:
+            count += 1
+            unique_name = f"{header}_{count}"
+        seen[header] = count
+        used.add(unique_name)
+        deduplicated.append(unique_name)
+    return deduplicated
+
+
 def generate_simple_row_text(row_data: Dict[str, Any]) -> str:
     """
     Generate simple row text in "column: value" format without using LLM.

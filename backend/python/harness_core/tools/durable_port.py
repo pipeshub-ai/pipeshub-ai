@@ -239,6 +239,10 @@ class RegistryToolPort:
             effect = self._late(name)
             if effect is not None:
                 self._effects[name] = effect
+                # The constructor refuses a granted tool without a rule; a late one still runs (recorded as unknown),
+                # but the gap is logged when the tool is admitted, even where no result is ever stamped.
+                if self._provenance is not None:
+                    _ = self._provenance.warn_if_undeclared(name)
                 integrity = self._late_integrity(name) if self._late_integrity is not None else None
                 if integrity is not None and name not in self._integrity:
                     self._integrity[name] = integrity

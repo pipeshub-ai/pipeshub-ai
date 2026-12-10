@@ -1287,6 +1287,19 @@ describe('OAuthAppService', () => {
   })
 
   describe('verifyClientCredentials', () => {
+    it('refuses a missing secret as invalid_client before any lookup', async () => {
+      const findOne = sinon.stub(OAuthApp, 'findOne')
+      for (const secret of [undefined, '']) {
+        try {
+          await service.verifyClientCredentials('cid', secret as any)
+          expect.fail('should have thrown')
+        } catch (error) {
+          expect(error).to.be.instanceOf(InvalidClientError)
+        }
+      }
+      expect(findOne.called).to.be.false
+    })
+
     it('should return app when credentials match', async () => {
       const secret = 'test-secret'
       const mockApp = {
