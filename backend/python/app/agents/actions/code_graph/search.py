@@ -655,7 +655,7 @@ async def _in_repo(
     ) if ids else []
     records = _in_connector(rows, org_id, connector_id)
     if repo:
-        names = await repo_names(graph_provider, org_id, (r.get("recordGroupId") for r in records.values()))
+        names = await repo_names(graph_provider, org_id, {repo, *(r.get("recordGroupId") for r in records.values())})
         records = {k: r for k, r in records.items() if _repo_matches(repo, r.get("recordGroupId"), names)}
     return records
 
