@@ -203,11 +203,12 @@ describe('streamRegenerateForSlot with the turn\'s composer filters', () => {
     expect(request.filters).toEqual({ apps: [], kb: [], people });
   });
 
-  it("an agent regenerate of a question stored with no scope runs on the agent's own sources, not on none", async () => {
-    useChatStore.setState({ agentKnowledgeDefaults: { apps: ['conn-jira'], kb: ['kb-9'] } });
+  it("an agent regenerate of a question stored with no scope sends no filters, so the server runs the agent's own sources", async () => {
+    // Before the agent has loaded its defaults are empty: sending them would search nothing.
+    useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] } });
     useChatStore.getState().setFilters({ apps: [], kb: [] });
     const request = await regenerate('agent-1', null);
-    expect(request.filters).toEqual({ apps: ['conn-jira'], kb: ['kb-9'] });
+    expect(request).not.toHaveProperty('filters');
   });
 });
 
