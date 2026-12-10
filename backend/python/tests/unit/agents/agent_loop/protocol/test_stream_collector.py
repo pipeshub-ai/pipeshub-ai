@@ -388,6 +388,7 @@ class TestErrorResponse:
         [
             ("llm_initialization_failed", 424),
             ("llm_not_configured", 424),
+            ("AI_MODE_PLACEMENT_REFUSED", 424),
             ("toolset_config_missing", 424),
             ("mcp_server_config_missing", 424),
             # A rejected key or missing model is the admin's to fix, not a PipesHub fault.

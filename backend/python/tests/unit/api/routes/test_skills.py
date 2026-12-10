@@ -92,6 +92,20 @@ class TestPreviewToDict:
         assert out["sourceLabel"] == "npm:pdf-extractor@1.0.0"
         assert out["skippedBinaryResources"] == ["assets/logo.png"]
         assert out["resources"] == {"scripts/run.py": "print(1)"}
+        assert out["files"] == [{"path": "scripts/run.py", "size": 8, "binary": False}]
+        assert out["digest"] == preview.digest
+
+    def test_a_binary_file_is_listed_but_not_sent_back(self) -> None:
+        from app.api.routes.skills import _preview_to_dict
+        from app.services.skills.package_importer import ImportPreview
+
+        preview = ImportPreview(
+            name="deck", description="d", version="1.0.0", content="---\nname: deck\n---\nbody",
+            resources={"assets/template.pptx": b"PK\x03\x04", "notes.md": "n"},
+        )
+        out = _preview_to_dict(preview)
+        assert out["resources"] == {"notes.md": "n"}
+        assert {"path": "assets/template.pptx", "size": 4, "binary": True} in out["files"]
 
 
 class TestBuildContent:
@@ -465,3 +479,121 @@ class TestPatchSkillBodyConflict:
         assert exc.value.detail["currentUpdatedAt"] == 42
         manager.patch.assert_awaited_once()
         assert manager.patch.await_args.kwargs["expected_updated_at"] == 1
+
+
+class TestImportReviewReadsNoStoredFile:
+    """`_imported_bundle`: the review of a fresh import uses the files the import had in hand, when they are what
+    the store recorded, instead of downloading them again."""
+
+    _PPTX = b"PK\x03\x04" + bytes(range(256))
+
+    async def _created(self) -> tuple[object, dict[str, str | bytes]]:
+        from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+        from tests.unit.agents.adapter.test_skills_graph_store import (
+            _SKILL_MD,
+            FakeGraphProvider,
+        )
+
+        graph = FakeGraphProvider()
+        resources: dict[str, str | bytes] = {"scripts/run.py": "print('hi')", "assets/deck.pptx": self._PPTX}
+        await GraphSkillStore(graph, "org-1", "user-1").create_skill("deploy-service", _SKILL_MD, resources=resources)
+        return graph, resources
+
+    @pytest.mark.asyncio
+    async def test_files_in_hand_are_used(self, skill_blobs) -> None:
+        from app.agents.agent_loop.skills.bundle_source import GraphSkillSource
+        from app.api.routes.skills import _current_bundle, _imported_bundle
+        from harness_core.skills import SkillRef
+
+        graph, resources = await self._created()
+        stored_digest, stored_files = await _current_bundle(graph, "org-1", "deploy-service")
+        skill_blobs.documents.clear()  # any read of a stored file now fails
+
+        digest, files = await _imported_bundle(graph, "org-1", "deploy-service", resources)
+        assert digest is not None
+        assert digest == stored_digest == await GraphSkillSource(graph).content_digest(
+            "org-1", SkillRef("deploy-service", None),
+        )
+        assert files == stored_files
+        assert files["assets/deck.pptx"] == self._PPTX
+
+    @pytest.mark.asyncio
+    async def test_other_files_in_hand_read_the_stored_ones(self) -> None:
+        from app.api.routes.skills import _current_bundle, _imported_bundle
+
+        graph, resources = await self._created()
+        stored = await _current_bundle(graph, "org-1", "deploy-service")
+        assert await _imported_bundle(graph, "org-1", "deploy-service", {**resources, "scripts/run.py": "x"}) == stored
+
+
+class TestImportSave:
+    @pytest.mark.asyncio
+    async def test_a_save_without_the_preview_digest_is_refused(self) -> None:
+        from app.api.routes.skills import _save_preview
+
+        request = MagicMock()
+        request.query_params = {"name": "deck"}
+        preview = MagicMock(digest="sha256:" + "1" * 64)
+        persist = AsyncMock()
+        with patch("app.api.routes.skills._persist_import", persist), pytest.raises(HTTPException) as refused:
+            await _save_preview(request, preview)
+        assert refused.value.status_code == 400
+        persist.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_save_creates_the_skill_with_its_files_in_one_write(self) -> None:
+        from app.api.routes.skills import _persist_import
+
+        manager = AsyncMock()
+        manager.create = AsyncMock(return_value=_metadata())
+        files: dict[str, str | bytes] = {"assets/deck.pptx": b"\xff\x00", "notes.md": "n"}
+        review = AsyncMock(return_value=None)
+        with (
+            patch("app.api.routes.skills._build_manager", new=AsyncMock(return_value=(manager, _caller_ctx()))),
+            patch("app.api.routes.skills._import_review", review),
+        ):
+            response = await _persist_import(
+                MagicMock(), "---\nname: pdf-extractor\ndescription: d\n---\nbody", files, None, None, None, None,
+            )
+        assert response.status_code == 201
+        assert manager.create.await_args.args[4] == files
+        manager.write_resource.assert_not_awaited()
+        assert review.await_args.args[4] == files
+
+
+class TestCurrentBundleIsOneRead:
+    """`_current_bundle`: the digest a review records is the digest of the very bytes it checks."""
+
+    @pytest.mark.asyncio
+    async def test_digest_and_files_come_from_one_read(self) -> None:
+        from app.api.routes.skills import _current_bundle
+
+        files = {"SKILL.md": b"---\nname: x\n---\nbody"}
+        read = AsyncMock(return_value=("sha256:" + "a" * 64, files))
+        with (
+            patch("app.api.routes.skills.GraphSkillSource.content_with_digest", read),
+            patch("app.api.routes.skills.GraphSkillSource.content_digest", AsyncMock()) as second_read,
+            patch("app.api.routes.skills.GraphSkillSource.files", AsyncMock()) as files_read,
+        ):
+            assert await _current_bundle(MagicMock(), "org-1", "x") == ("sha256:" + "a" * 64, files)
+        read.assert_awaited_once()
+        second_read.assert_not_awaited()
+        files_read.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_digest_is_of_the_returned_files(self) -> None:
+        from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+        from app.api.routes.skills import _current_bundle
+        from harness_core.skills import skill_bundle_digest, validate_skill_files
+        from tests.unit.agents.adapter.test_skills_graph_store import (
+            _SKILL_MD,
+            FakeGraphProvider,
+        )
+
+        graph = FakeGraphProvider()
+        await GraphSkillStore(graph, "org-1", "user-1").create_skill(
+            "deploy-service", _SKILL_MD, resources={"assets/deck.pptx": b"PK\x03\x04\xff"},
+        )
+        digest, files = await _current_bundle(graph, "org-1", "deploy-service")
+        assert digest == skill_bundle_digest(validate_skill_files(files))
+        assert await _current_bundle(graph, "org-1", "missing") == (None, {})

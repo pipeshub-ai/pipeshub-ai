@@ -665,6 +665,22 @@ def test_a_downgrade_to_the_previous_revision_leaves_a_clean_catalog_and_upgrade
     assert epochs(cluster, name) == BUILT_HEADS
 
 
+def test_the_conversation_downgrade_keeps_an_extension_the_graph_indexes_still_use(db):
+    cluster, name = db
+    url = cluster.url(name, MIGRATE)
+    assert run_migrate(url).returncode == 0
+    # only the conversation module goes down: graph stays at its head, and its record indexes keep using btree_gin and pg_trgm
+    r = run_migrate(url, "downgrade", "conversation_0001", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT to_regclass('conversation.chat_sessions')").fetchone()[0] is None
+        assert c.execute("SELECT to_regclass('graph.nodes_record_name_trgm')").fetchone()[0] is not None
+        assert {x[0] for x in c.execute("SELECT extname FROM pg_extension WHERE extname IN ('btree_gin', 'pg_trgm')")} == {"btree_gin", "pg_trgm"}
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    assert epochs(cluster, name) == BUILT_HEADS
+
+
 def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_the_revisions_round_trip(db):
     cluster, name = db
     url = cluster.url(name, MIGRATE)

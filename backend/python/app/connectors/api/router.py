@@ -2,6 +2,7 @@ import asyncio
 import base64
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import logging
@@ -10,7 +11,9 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import AsyncGenerator, Mapping
+import weakref
+from collections import deque
+from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
@@ -33,6 +36,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from googleapiclient.errors import HttpError
 from googleapiclient.http import HttpRequest, MediaIoBaseDownload
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from app import edition_services
 from app.agents.actions.knowledge_graph.catalog import ConnectorCatalog
@@ -248,6 +252,7 @@ from app.modules.authz.chat_content_access import (
 )
 from app.modules.demo_data.access import refuse_hidden_demo_record
 from app.modules.indexing import refresh_intent
+from app.modules.ocr import viewing as ocr_viewing
 from app.modules.pipeline.models import RETRYABLE_STAGES
 from app.modules.pipeline.parse_now import ParseNow, optional_redis
 from app.modules.pipeline.state import stage_summaries
@@ -309,6 +314,7 @@ from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.filename_utils import upload_extension
 from app.utils.jwt import generate_jwt
 from app.utils.logger import create_logger
+from app.utils.logging_fields import log_once
 from app.utils.not_indexed import not_indexed_note
 from app.utils.oauth_config import (
     OAUTH_APP_OWNER_FIELD,
@@ -825,6 +831,7 @@ async def _resolve_record_content_response(
     if_none_match: str | None = None,
     range_header: str | None = None,
     if_range: str | None = None,
+    text_layer: bool = False,
 ) -> Response | StreamingResponse:
     """Shared dispatch: UPLOAD/ARTIFACT/ATTACHMENTS → blob storage;
     CONNECTOR → lazy-init connector + stream_record.
@@ -865,6 +872,24 @@ async def _resolve_record_content_response(
         is_admin=is_admin,
         logger=logger,
     )
+
+    if text_layer and convert_to is None and not _over_layer_cap(record):
+        named = await ocr_viewing.layer_name(
+            graph_provider, config_service, logger, org_id=org_id, record_id=record.id,
+        )
+        if named is not None and not ocr_viewing.LAYERED_OPENS.locked():
+            await ocr_viewing.LAYERED_OPENS.acquire()
+            try:
+                served = await _serve_text_layer(
+                    connector_obj, record, user_id, org_id, config_service, named, emit_validators=emit_validators,
+                )
+            except BaseException:
+                ocr_viewing.LAYERED_OPENS.release()
+                raise
+            # The response holds the layer, or the original it replays: the permit goes with it until it is sent.
+            return _released_when_sent(served, ocr_viewing.LAYERED_OPENS.release)
+        if named is not None and log_once("connectors.stream.layer_busy"):
+            logger.info("ocr.layer_busy record_id=%s max_concurrent=%d", record.id, ocr_viewing.MAX_LAYERED_OPENS)
 
     if not emit_validators:
         return await _serve_record_bytes(connector_obj, record, user_id, convert_to)
@@ -915,6 +940,167 @@ async def _resolve_record_content_response(
     if isinstance(response, Response):
         response.headers.update(_validator_headers(etag))
     return response
+
+
+def _over_layer_cap(record: object) -> bool:
+    """Whether the record says its original is over the layer cap: such an original is never compared with a layer
+    (it would be read whole to learn that), so it takes its own path, byte ranges included. Read only for a request
+    that asks for the layer."""
+    size = getattr(record, "size_in_bytes", None)
+    return isinstance(size, int) and size > ocr_viewing.max_layer_bytes()
+
+
+def _released_when_sent(
+    response: Response | StreamingResponse, release: Callable[[], None],
+) -> Response | StreamingResponse:
+    """``response``, with ``release`` called once when it has been sent: after its body and background task, when a
+    client that went away closes its body, or when it is dropped unsent."""
+    released = False
+
+    def once() -> None:
+        nonlocal released
+        if not released:
+            released = True
+            release()
+
+    background = response.background
+
+    async def after() -> None:
+        try:
+            if background is not None:
+                await background()
+        finally:
+            once()
+
+    response.background = BackgroundTask(after)
+    if isinstance(response, StreamingResponse):
+        body = response.body_iterator
+
+        async def held() -> AsyncGenerator[bytes | str, None]:
+            try:
+                async for chunk in body:
+                    yield chunk
+            finally:
+                try:
+                    close = getattr(body, "aclose", None)
+                    if callable(close):
+                        await close()
+                finally:
+                    once()
+
+        response.body_iterator = held()
+    weakref.finalize(response, once)
+    return response
+
+
+async def _serve_text_layer(
+    connector_obj: BaseConnector,
+    record: Record,
+    user_id: str,
+    org_id: str,
+    config_service: ConfigurationService,
+    named: tuple[str, str],
+    *,
+    emit_validators: bool,
+) -> Response | StreamingResponse:
+    """The layered copy the record names, when the source holds exactly the bytes it was made from; else the original.
+
+    The source is read first, as for any read of the original, so its refusals answer as they always do and nothing
+    of the layer is read before them. The layer is served only when those bytes hash to the revision it was made from
+    (``content_revision``, as indexing computes ``contentRev``): bytes the source changed since, or that it exports
+    differently each time, get the original.
+    """
+    from app.modules.transformers.blob_storage import BlobStorage
+
+    document_id, rev = named
+    served, original = await _revision_of(
+        await _serve_record_bytes(connector_obj, record, user_id, None), ocr_viewing.max_layer_bytes(),
+    )
+    layered = None
+    if served is None and log_once("connectors.stream.layer_original_over_cap"):
+        logger.info("ocr.layer_over_cap record_id=%s max_bytes=%d", record.id, ocr_viewing.max_layer_bytes())
+    if served is not None and served == rev:
+        layered = await ocr_viewing.read_layer(
+            BlobStorage(logger, config_service), logger, org_id=org_id, record_id=record.id, document_id=document_id,
+        )
+    if layered is None:
+        if emit_validators:
+            original.headers.update(_validator_headers(None))
+        return original
+    await _discard(original)
+    return Response(content=layered, media_type=MimeTypes.PDF.value, headers=_validator_headers(None))
+
+
+# A chunk at least this large is hashed in a worker thread (hashlib releases the GIL), so the loop never waits on it.
+_HASH_IN_THREAD_BYTES = 64 * 1024
+
+
+async def _revision_of(
+    response: Response | StreamingResponse, cap: int,
+) -> tuple[str | None, Response | StreamingResponse]:
+    """``(content_revision of the body, a response that still sends it)``; the revision is None for a body over ``cap``.
+
+    A body is hashed as it arrives and never joined. A streamed one is held chunk by chunk only until it is sent again:
+    the returned response lets go of each chunk once yielded, and past the cap it streams the rest untouched.
+    """
+    from app.modules.pipeline.fingerprint import content_revision
+
+    if not isinstance(response, StreamingResponse):
+        body = response.body
+        if len(body) > cap:
+            return None, response
+        return await asyncio.to_thread(content_revision, body), response
+    digest = hashlib.sha256()
+    held: deque[bytes] = deque()
+    size = 0
+    over = False
+    iterator = response.body_iterator
+    try:
+        async for chunk in iterator:
+            part = chunk.encode() if isinstance(chunk, str) else bytes(chunk)
+            held.append(part)
+            size += len(part)
+            if size > cap:
+                over = True
+                break
+            if len(part) >= _HASH_IN_THREAD_BYTES:
+                await asyncio.to_thread(digest.update, part)
+            else:
+                digest.update(part)
+    except BaseException:
+        # Not sent after all (a cancelled hash, a failed read): the source's stream and its cleanup end here.
+        await _discard(response)
+        raise
+
+    async def replay() -> AsyncGenerator[bytes, None]:
+        try:
+            while held:
+                yield held.popleft()
+            if over:
+                async for rest in iterator:
+                    yield rest
+        finally:
+            # A client that goes away closes this; the source's own stream (an open file, a connection) closes with it.
+            close = getattr(iterator, "aclose", None)
+            if callable(close):
+                await close()
+
+    # The same value as content_revision of the joined bytes.
+    revision = None if over else digest.hexdigest()[:16]
+    return revision, StreamingResponse(
+        replay(), status_code=response.status_code, headers=dict(response.headers),
+        media_type=response.media_type, background=response.background,
+    )
+
+
+async def _discard(response: object) -> None:
+    """Close a response that will not be sent: its body iterator and any background task it carries."""
+    close = getattr(getattr(response, "body_iterator", None), "aclose", None)
+    if callable(close):
+        await close()
+    background = getattr(response, "background", None)
+    if background is not None:
+        await background()
 
 
 async def _serve_bound(
@@ -2052,6 +2238,8 @@ async def stream_record(
     record_id: str,
     convertTo: str = Query(None, description="Convert file to this format"),
     version: int | None = Query(None, ge=0, description="Registry version to pin the artifact's content to (ARTIFACT records only)"),
+    *,
+    textLayer: bool = Query(False, description="For viewing: a scanned PDF with the text layer OCR added, when one is kept for its current revision"),
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
     config_service: ConfigurationService = Depends(Provide[ConnectorAppContainer.config_service])
 ) -> dict | StreamingResponse | None:
@@ -2128,6 +2316,8 @@ async def stream_record(
             if_none_match=request.headers.get("if-none-match"),
             range_header=request.headers.get("range"),
             if_range=request.headers.get("if-range"),
+            # Called without FastAPI the parameter is its `Query` default, which is truthy.
+            text_layer=textLayer is True,
         )
 
     except HTTPException as e:

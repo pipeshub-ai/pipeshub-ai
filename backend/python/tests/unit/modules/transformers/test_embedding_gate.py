@@ -1086,7 +1086,7 @@ class TestReconciliationEmbedIsPlanned:
         member = object()
         store._build_record_summary_document = lambda *_a: Document(page_content="record summary", metadata={})
 
-        async def queued(docs: Any, *_args: Any) -> None:
+        async def queued(docs: Any, *_args: Any, **_kwargs: Any) -> None:
             if docs[0].page_content == slow or (slow == "changed blocks" and docs[0].metadata.get("blockId")):
                 async with current_progress().gate_wait():
                     now[0] += 1.5
@@ -1094,7 +1094,7 @@ class TestReconciliationEmbedIsPlanned:
                     await asyncio.sleep(0)
                     await asyncio.sleep(0)
 
-        store._process_document_chunks = queued
+        store._write_and_verify = queued
         progress = RecordProgress(
             floor_seconds=5.0, ceiling_seconds=5.0, record_ceiling_seconds=1e9,
             history=StallHistory(), gate_pause_limit_seconds=1800.0,
@@ -1129,7 +1129,7 @@ class TestReconciliationStallTimerRunsOnlyWhileEmbedding:
         store._build_record_summary_document = lambda *_a: Document(page_content="record summary", metadata={})
         real_delete = store.delete_blocks_by_ids
 
-        async def embed(docs: Any, *_args: Any) -> None:
+        async def embed(docs: Any, *_args: Any, **_kwargs: Any) -> None:
             if docs[0].page_content != "record summary":
                 await asyncio.sleep(stalled)
 
@@ -1137,7 +1137,7 @@ class TestReconciliationStallTimerRunsOnlyWhileEmbedding:
             await asyncio.sleep(between)
             return await real_delete(*args, **kwargs)
 
-        store._process_document_chunks = embed
+        store._write_and_verify = embed
         store.delete_blocks_by_ids = slow_delete
         progress = RecordProgress(
             floor_seconds=floor, ceiling_seconds=floor, record_ceiling_seconds=1e9, history=StallHistory(),

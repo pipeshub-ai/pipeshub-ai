@@ -17,6 +17,7 @@ export const SWR_NS = {
   connectorConfigs: 'connectors/configs',
   webSearchConfig: 'web-search/config',
   licenseNotice: 'license/notice',
+  licenseStatus: 'license/status',
   mcpPopular: 'mcp-servers/popular',
 } as const;
 

@@ -3,7 +3,9 @@ they decide. After each write the sets ``class_sets`` gives from the kept index 
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+from unittest.mock import AsyncMock
 
 import asyncpg
 import pytest
@@ -446,3 +448,38 @@ async def test_a_page_that_waits_for_a_warm_up_keeps_the_index_the_warm_up_had_n
     with statements(monkeypatch) as seen:
         assert await _first_page(p, org, "u1") == got
     assert seen["kg.listing_classes"] == 0, dict(seen)
+
+
+async def test_a_process_warmed_before_serving_reads_no_class_or_literal_on_its_first_navigations(pg_db, monkeypatch) -> None:
+    """A fresh process (nothing kept) that ran ``kh_warm_before_serving`` before taking requests: its first navigations of the connector, for four viewers at once and at
+    depths 1 to 3, read no class and no literal, and list what the live walk lists. Without the warm-up the first of them read the connector's classes on its own path
+    (at 10M records about 1 s each, in each fresh process)."""
+    from app.agents.actions.knowledge_graph.navigator import GraphNavigator
+    from app.containers.connector import kh_warm_before_serving
+
+    p, org = prov(pg_db), new_org()
+    await _seed_viewers(p, pg_db, org)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": u, "orgId": org, "email": f"{u}@example.com", "userId": f"m{u}", "isActive": True} for u in VIEWERS], "users")
+    monkeypatch.setattr(p, "get_all_orgs", AsyncMock(return_value=[{"_key": org}]))
+
+    async def navigations() -> list[list[str]]:
+        async def one(u: str, depth: int) -> list[str]:
+            with ctx(org):
+                return sorted(r.id for r in (await GraphNavigator(p, f"m{u}", u, org).navigate(node_id="app1", depth=depth, page=1)).rows)
+        return list(await asyncio.gather(*(one(u, d) for d in (1, 2, 3) for u in VIEWERS)))
+
+    with monkeypatch.context() as m:
+        m.setenv("PG_KG_READ", "0")
+        live = await navigations()
+    assert any(live)
+    for warm in (False, True):
+        monkeypatch.setattr(kg_read, "CLASSES_KEPT", kg_read._classes_kept())
+        monkeypatch.setattr(kg_read, "LITERALS_KEPT", kg_read._Literals())
+        if warm:
+            await kh_warm_before_serving(p, logging.getLogger("test"))
+        with statements(monkeypatch) as seen:
+            assert await navigations() == live
+        assert seen["kg.listing_classes"] == (0 if warm else 1), (warm, dict(seen))
+        if warm:
+            assert seen["kg.read_literals"] == 0, dict(seen)
