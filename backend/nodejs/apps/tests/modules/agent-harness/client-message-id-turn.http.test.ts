@@ -59,6 +59,20 @@ describe('agent-harness: a client message id on a chat turn', () => {
     expect(runs.map((run) => run.runId), 'one run for both sends').to.deep.equal([handle.runId]);
   });
 
+  it("a Slack resend (same message id, the message's own time, a new run id) replays the turn; a new time would be a changed question", async () => {
+    http = await startChatTurnHarness({ conversation, publicSurface: 'web' });
+    const slack = { ...ask, clientMessageId: 'slack:C1:1792183630.868055' };
+    const send = (runId: string, currentTime: string) =>
+      http!.post('/conversations/stream', 'session', { ...slack, runId, currentTime });
+    const sentAt = new Date(1792183630868).toISOString();
+    const first = sseFrames(await (await send('0b7c2a1e-4d5f-4a6b-9c8d-7e6f5a4b3c2d', sentAt)).text());
+    const again = sseFrames(await (await send('9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f', sentAt)).text());
+    expect(again[0]?.data['value'], 'the resend streams the first run').to.deep.equal(first[0]?.data['value']);
+    expect(logged(http.lines, 'admission.accepted').map((line) => line['replayed'])).to.deep.equal([false, true]);
+    const clock = await send('1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d', new Date(1792183930868).toISOString());
+    expect(clock.status, 'a different time is a different question under the same key').to.not.equal(200);
+  });
+
   it('a message id that cannot name the turn keeps it on today\'s loop, which checks the resend', async () => {
     http = await startChatTurnHarness({ conversation, publicSurface: 'web' });
     const reply = await http.post('/conversations/stream', 'session', { ...ask, clientMessageId: 'has a space' });

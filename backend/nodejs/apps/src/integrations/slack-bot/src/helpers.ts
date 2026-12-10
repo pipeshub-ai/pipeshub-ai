@@ -868,6 +868,21 @@ export function slackClientMessageId(
   return `slack:${typedMessage.channel}:${typedMessage.ts}`;
 }
 
+/**
+ * When the person sent the message, from its Slack `ts` (seconds since the epoch), as the turn's `currentTime`. A
+ * resend of the same message (a Slack retry another replica takes) then carries the same time, so the server replays
+ * the turn its message id names instead of refusing it as a changed question. The clock only when `ts` can't be read.
+ */
+export function slackMessageTime(
+  typedMessage: Pick<SlackMessagePayload, 'ts'>,
+  now: () => Date = () => new Date(),
+): string {
+  const seconds = Number(typedMessage.ts);
+  return Number.isFinite(seconds) && seconds > 0
+    ? new Date(Math.round(seconds * 1000)).toISOString()
+    : now().toISOString();
+}
+
 export async function sendUserFacingSlackErrorMessage(
   typedClient: TypedSlackClient,
   typedMessage: SlackMessagePayload,

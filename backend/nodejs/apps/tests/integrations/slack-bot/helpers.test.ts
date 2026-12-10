@@ -52,6 +52,7 @@ import {
   truncateFromEnd,
   resolveThreadId,
   slackClientMessageId,
+  slackMessageTime,
   resolveSlackBotForEvent,
   splitByLengthPreferringNewlines,
   describeSlackFile,
@@ -1114,6 +1115,23 @@ describe('slack-bot/helpers', () => {
         const a = { channel: 'C1', ts: '1.000001', thread_ts: '1.000000' } as SlackMessagePayload;
         const b = { channel: 'C1', ts: '1.000002', thread_ts: '1.000000' } as SlackMessagePayload;
         expect(slackClientMessageId(a)).to.not.equal(slackClientMessageId(b));
+      });
+    });
+
+    describe('slackMessageTime', () => {
+      it('is the time the message was sent, the same on every resend of it, whatever the clock says', () => {
+        const msg = { channel: 'C1', ts: '1792183630.868055' } as SlackMessagePayload;
+        const first = slackMessageTime(msg, () => new Date('2026-12-10T07:00:00Z'));
+        const resend = slackMessageTime({ ...msg }, () => new Date('2026-12-10T07:05:00Z'));
+        expect(first).to.equal(new Date(1792183630868).toISOString());
+        expect(resend, 'another replica, minutes later').to.equal(first);
+      });
+
+      it('falls back to the clock only when the ts cannot be read', () => {
+        const clock = () => new Date('2026-12-10T07:00:00Z');
+        for (const ts of [undefined, '', 'abc', '0']) {
+          expect(slackMessageTime({ ts } as SlackMessagePayload, clock)).to.equal('2026-12-10T07:00:00.000Z');
+        }
       });
     });
 
