@@ -418,7 +418,7 @@ async def _parse_file(
           "error": null
         }
     """
-    service_token_org(claims, org_id)
+    token_org = service_token_org(claims, org_id)
     registry = _get_registry(request)
 
     # Resolve provider enum if supplied
@@ -448,7 +448,8 @@ async def _parse_file(
     if not extension and "." in record_name:
         extension = record_name.rsplit(".", 1)[-1]
 
-    config: dict = {"extension": extension}
+    # The org from the verified token: the OCR parser decides by its AI mode.
+    config: dict = {"extension": extension, "org_id": token_org}
     if skip_table_enrichment:
         config["skip_table_enrichment"] = True
     if file_path:

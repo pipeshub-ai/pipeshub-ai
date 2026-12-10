@@ -23,11 +23,15 @@ import { RECORD_TYPES } from '@/lib/utils/record-type-labels';
 import { useKnowledgeBaseStore } from './store';
 
 // URL param keys
+/** The URL parameter that carries the Author filter. */
+export const PARAM_AUTHOR_IDS = 'authorIds';
+
 const PARAM = {
   RECORD_TYPES: 'recordTypes',
   INDEXING_STATUS: 'indexingStatus',
   SIZE_RANGES: 'sizeRanges',
   CONNECTOR_IDS: 'connectorIds',
+  AUTHOR_IDS: PARAM_AUTHOR_IDS,
   ORIGINS: 'origins',
   CREATED_AFTER: 'createdAfter',
   CREATED_BEFORE: 'createdBefore',
@@ -94,18 +98,39 @@ function joinArray(arr: string[] | undefined): string | undefined {
 /** Max IDs per query (aligned with API guidance). Single ID max length for sanity. */
 const MAX_FILTER_IDS = 100;
 const MAX_FILTER_ID_LEN = 128;
+/** The listing refuses more than 20 author ids. */
+export const MAX_AUTHOR_IDS = 20;
+
+/** The listing's author id format; it refuses the whole request (400) for any other id. */
+const AUTHOR_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
+
+function distinctAuthorIds(value: string | null): string[] {
+  if (!value) return [];
+  return [...new Set(value.split(',').map((s) => s.trim()).filter((s) => AUTHOR_ID_PATTERN.test(s)))];
+}
+
+/** Author ids from the URL: well-formed ones only (a malformed one would fail the listing), distinct, at most 20. */
+export function parseAuthorIds(value: string | null): string[] | undefined {
+  const ids = distinctAuthorIds(value).slice(0, MAX_AUTHOR_IDS);
+  return ids.length > 0 ? ids : undefined;
+}
+
+/** True when the URL names more distinct, well-formed author ids than the filter keeps. */
+export function authorIdsOverCap(value: string | null): boolean {
+  return distinctAuthorIds(value).length > MAX_AUTHOR_IDS;
+}
 
 /**
  * Parse comma-separated opaque IDs (connector / collection keys).
  * No strict format — server validates; we trim, cap count/length, drop empties.
  */
-function parseCommaSeparatedIds(value: string | null): string[] | undefined {
+function parseCommaSeparatedIds(value: string | null, max = MAX_FILTER_IDS): string[] | undefined {
   if (!value) return undefined;
-  const items = value
+  const items = [...new Set(value
     .split(',')
     .map((s) => s.trim())
-    .filter((s) => s.length > 0 && s.length <= MAX_FILTER_ID_LEN)
-    .slice(0, MAX_FILTER_IDS);
+    .filter((s) => s.length > 0 && s.length <= MAX_FILTER_ID_LEN))]
+    .slice(0, max);
   return items.length > 0 ? items : undefined;
 }
 
@@ -122,6 +147,9 @@ function serializeCommonFilterParams(
 
   const is = joinArray(filter.indexingStatus);
   if (is) params[PARAM.INDEXING_STATUS] = is;
+
+  const au = joinArray(filter.authorIds);
+  if (au) params[PARAM.AUTHOR_IDS] = au;
 
   if (filter.sizeRange) params[PARAM.SIZE_RANGES] = filter.sizeRange;
 
@@ -199,6 +227,7 @@ export function serializeAllRecordsParams(
 function parseCommonFilter(searchParams: URLSearchParams): {
   recordTypes?: RecordType[];
   indexingStatus?: IndexingStatus[];
+  authorIds?: string[];
   sizeRange?: SizeRange;
   createdAfter?: string;
   createdBefore?: string;
@@ -214,6 +243,9 @@ function parseCommonFilter(searchParams: URLSearchParams): {
 
   const indexingStatus = parseCommaSeparated<IndexingStatus>(searchParams.get(PARAM.INDEXING_STATUS), VALID_INDEXING_STATUS);
   if (indexingStatus) result.indexingStatus = indexingStatus;
+
+  const authorIds = parseAuthorIds(searchParams.get(PARAM.AUTHOR_IDS));
+  if (authorIds) result.authorIds = authorIds;
 
   const sizeRanges = parseCommaSeparated<SizeRange>(searchParams.get(PARAM.SIZE_RANGES), VALID_SIZE_RANGES);
   if (sizeRanges && sizeRanges.length > 0) result.sizeRange = sizeRanges[0];

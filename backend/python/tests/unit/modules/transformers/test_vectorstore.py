@@ -268,6 +268,22 @@ class TestRecreateRecordsCollection:
 # index_record_summary
 # ===================================================================
 
+def _store_everything_written(vs) -> None:
+    """The writer is the real ``_write_and_verify``: only the chunk writer and the store's answer to "which points exist" are stubbed,
+    so a summary document dropped on the way to the writer fails the test."""
+    vs._process_document_chunks = AsyncMock()
+    vs._existing_ids = AsyncMock(side_effect=lambda _collection, ids: set(ids))
+    vs._still_present = AsyncMock(return_value=True)
+    vs._precision_guard = MagicMock(return_value=MagicMock(capture=AsyncMock(return_value=MagicMock())))
+    vs._ensure_collection = AsyncMock(return_value="coll")
+
+
+def _assert_one_summary_written(vs, summary: str) -> None:
+    vs._process_document_chunks.assert_awaited_once()
+    (documents, *_), _ = vs._process_document_chunks.await_args
+    assert [d.page_content for d in documents] == [summary]
+
+
 class TestIndexRecordSummary:
     """Tests for VectorStore.index_record_summary."""
 
@@ -281,14 +297,14 @@ class TestIndexRecordSummary:
 
         vs.get_embedding_model_instance = AsyncMock(return_value=False)
         vs.delete_blocks_by_ids = AsyncMock()
-        vs._write_and_verify = AsyncMock(return_value=set())
+        _store_everything_written(vs)
 
         metadata = SemanticMetadata(summary="A short document summary.")
         await vs.index_record_summary("rec-1", "vrid-1", "org-1", metadata)
 
         vs.get_embedding_model_instance.assert_awaited_once()
         vs.delete_blocks_by_ids.assert_awaited_once()
-        vs._write_and_verify.assert_awaited_once()
+        _assert_one_summary_written(vs, "A short document summary.")
 
     @pytest.mark.asyncio
     async def test_skips_init_when_embeddings_already_set(self):
@@ -298,13 +314,13 @@ class TestIndexRecordSummary:
         vs.dense_embeddings = MagicMock()
         vs.get_embedding_model_instance = AsyncMock(return_value=False)
         vs.delete_blocks_by_ids = AsyncMock()
-        vs._write_and_verify = AsyncMock(return_value=set())
+        _store_everything_written(vs)
 
         metadata = SemanticMetadata(summary="Already embedded path.")
         await vs.index_record_summary("rec-1", "vrid-1", "org-1", metadata)
 
         vs.get_embedding_model_instance.assert_not_awaited()
-        vs._write_and_verify.assert_awaited_once()
+        _assert_one_summary_written(vs, "Already embedded path.")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("summary", ["\u200b", "\u2060\ufeff \u200d", " \u200b\n"])
@@ -321,18 +337,57 @@ class TestIndexRecordSummary:
         vs.delete_blocks_by_ids.assert_not_awaited()
         vs._write_and_verify.assert_not_awaited()
 
+    @staticmethod
+    def _lagging_store(vs, *, polls: list[set[str]]):
+        """The store reports each poll's missing ids in turn (the last one for every later poll), as a replica that catches up or a lost write."""
+        _store_everything_written(vs)
+        vs._poll_until_stored = AsyncMock(side_effect=polls + [polls[-1]] * 5)
+        vs.dense_embeddings = MagicMock()
+        vs.delete_blocks_by_ids = AsyncMock()
+
     @pytest.mark.asyncio
-    async def test_a_summary_point_the_write_reports_missing_is_an_error_not_an_indexed_record(self) -> None:
+    async def test_a_summary_point_missing_once_is_sent_again_and_the_record_is_indexed(self) -> None:
+        from app.models.blocks import SemanticMetadata
+
+        vs = _make_vectorstore()
+        self._lagging_store(vs, polls=[{"point-1"}, set()])
+
+        await vs.index_record_summary("rec-1", "vrid-1", "org-1", SemanticMetadata(summary="A real summary."))
+
+        assert vs._process_document_chunks.await_count == 2
+        first, second = (c.args[0] for c in vs._process_document_chunks.await_args_list)
+        assert [d.page_content for d in first] == [d.page_content for d in second] == ["A real summary."]
+        vs.delete_blocks_by_ids.assert_awaited_once()  # the old point went once: the re-send is a write, not a second replace
+
+    @pytest.mark.asyncio
+    async def test_a_summary_point_still_missing_after_the_re_send_is_an_error_not_an_indexed_record(self) -> None:
         from app.exceptions.indexing_exceptions import IndexingError
         from app.models.blocks import SemanticMetadata
 
         vs = _make_vectorstore()
-        vs.dense_embeddings = MagicMock()
-        vs.delete_blocks_by_ids = AsyncMock()
-        vs._write_and_verify = AsyncMock(return_value={"point-1"})
+        self._lagging_store(vs, polls=[{"point-1"}])
 
         with pytest.raises(IndexingError):
             await vs.index_record_summary("rec-1", "vrid-1", "org-1", SemanticMetadata(summary="A real summary."))
+
+        assert vs._process_document_chunks.await_count == 2  # one send and one re-send, not a loop
+
+    @pytest.mark.asyncio
+    async def test_the_error_is_raised_after_the_membership_resync_and_the_leak_check(self) -> None:
+        """What changed in the membership while the summary was embedded is applied, and a leak is looked for, even when the point is missing."""
+        from app.exceptions.indexing_exceptions import IndexingError
+        from app.models.blocks import SemanticMetadata
+
+        vs = _make_vectorstore()
+        self._lagging_store(vs, polls=[{"point-1"}])
+        vs._resync_membership_after_write = AsyncMock()
+        vs._check_for_leaks = AsyncMock()
+
+        with pytest.raises(IndexingError):
+            await vs.index_record_summary("rec-1", "vrid-1", "org-1", SemanticMetadata(summary="A real summary."))
+
+        vs._resync_membership_after_write.assert_awaited_once()
+        vs._check_for_leaks.assert_awaited_once()
 
 
 # ===================================================================

@@ -250,6 +250,22 @@ async def test_a_kept_classification_goes_back_without_a_model_call() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_summary_point_that_is_not_stored_on_restore_fails_the_delivery_and_never_reads_as_no_kept_output() -> None:
+    """The restore puts the summary point back first. When that fails the error reaches the consumer, which retries the delivery: the kept
+    classification is still there, so the retry restores again. A False would run the stage, which calls the model again."""
+    from app.exceptions.indexing_exceptions import IndexingError
+
+    io = _IO()
+    io.has_metadata = False
+    io.save_error = IndexingError("Summary point of record r1 was not stored")
+    kept = SemanticMetadata(summary="s", categories=["Security"]).model_dump_json()
+
+    with pytest.raises(IndexingError):
+        await ClassifyStage().restore_output(_job(), io, kept)
+    assert io.classified == 0
+
+
+@pytest.mark.asyncio
 async def test_a_resolution_lookup_outage_is_retried() -> None:
     from app.exceptions.indexing_exceptions import EntityLookupUnavailableError
 

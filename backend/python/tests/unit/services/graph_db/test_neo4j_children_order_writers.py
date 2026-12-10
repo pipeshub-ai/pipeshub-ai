@@ -228,6 +228,8 @@ _BOUND = re.compile(r"\((\w+):(?:Record|RecordGroup|\{[^}]*\})[^)]*\)|\[(\w+):(?
 # Public methods the scan flags whose result carries no whole document of those, and why.
 NO_DOCUMENT_HANDED_OUT = {
     "update_node": "returns whether a node was written",
+    "find_named_nodes": "returns named fields (id, names, email) of users and people; the subquery's node never leaves the statement",
+    "find_nodes_by_emails": "returns named fields (id, names, email) of users and people; the subquery's node never leaves the statement",
     "batch_update_nodes": "returns whether every node was written",
     "split_link_edges": "a migration: returns counts",
     "migrate_legacy_kb_to_app": "a migration: returns counts",

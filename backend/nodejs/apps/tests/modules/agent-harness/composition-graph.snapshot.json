@@ -1633,6 +1633,24 @@
    },
    "engineImages": "null",
    "groupAccess": "null",
+   "inputs": {
+    "class": "RunInputSeal",
+    "cipher": {
+     "class": "EnvelopeCipher",
+     "keys": {
+      "class": "OrgDataKeys",
+      "cache": "Map",
+      "kek": "fake:keyEncryptionKey",
+      "loading": "Map",
+      "logger": "Object",
+      "newKey": "function",
+      "newKid": "function",
+      "now": "function",
+      "options": "Object",
+      "store": "MongoDataKeyStore"
+     }
+    }
+   },
    "journals": {
     "class": "JournalService",
     "cipher": {
@@ -10220,6 +10238,24 @@
     "outage": "null"
    },
    "groupAccess": "null",
+   "inputs": {
+    "class": "RunInputSeal",
+    "cipher": {
+     "class": "EnvelopeCipher",
+     "keys": {
+      "class": "OrgDataKeys",
+      "cache": "Map",
+      "kek": "fake:keyEncryptionKey",
+      "loading": "Map",
+      "logger": "fake:logger",
+      "newKey": "function",
+      "newKid": "function",
+      "now": "function",
+      "options": "Object",
+      "store": "MongoDataKeyStore"
+     }
+    }
+   },
    "journals": {
     "class": "JournalService",
     "cipher": {
@@ -14094,6 +14130,11 @@
    "deps": {
     "class": "Object",
     "bus": "fake:activity.bus",
+    "citations": {
+     "class": "SharedCitationService",
+     "logger": "fake:logger",
+     "records": "fake:recordAccess"
+    },
     "content": {
      "class": "RunContentService",
      "blobs": "fake:payloads",

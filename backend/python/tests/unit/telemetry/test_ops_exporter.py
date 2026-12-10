@@ -41,9 +41,12 @@ PINNED = {
     "pipeshub_downstream_events_total": ("counter", ("service", "dependency", "kind"), False),
     "pipeshub_worker_last_progress_timestamp_seconds": ("gauge", ("service",), False),
     "pipeshub_draining": ("gauge", ("service",), False),
+    "pipeshub_membership_seq_bump_failed_total": ("counter", (), False),
+    "pipeshub_membership_refused_mark_total": ("counter", ("result",), False),
     "pipeshub_embed_rate_limit_used_ratio": ("gauge", ("service",), False),
     "pipeshub_embed_rate_bound": ("gauge", ("service", "by"), False),
     "pipeshub_embed_rate_supply_bound_total": ("counter", ("service",), False),
+    "pipeshub_records_by_indexing_status": ("gauge", ("status",), False),
     "pipeshub_load_outbox_overflow_total": ("counter", ("edge",), False),
     "pipeshub_shutdown_grace_exceeded_total": ("counter", (), False),
     "pipeshub_parse_units_total": ("counter", ("class", "outcome"), False),
@@ -510,8 +513,11 @@ def test_the_restart_of_every_process_with_a_kept_run_dir_does_not_double_count(
 # also raise MAX_SERIES in the exporter, which the docs and the Helm values promise.
 # 294 without pgvector: 271 + the six embedding rate series + the record limit (2), its reason (2 pools x 7 operator reasons) and the lead seconds.
 # pgvector as a downstream dependency (resource_governor/explain.py) adds one dependency value times the four downstream event kinds.
-FULL_PRODUCT_PER_SERVICE = 294 + 4 * ("pgvector" in DOWNSTREAM_NAMES)
-MAX_SERIES_PROMISED = 300
+# The membership token counters add 2 (the refused bumps, the failed refused-mark writes).
+# 13: pipeshub_records_by_indexing_status, one series per indexing status (ProgressStatus) plus unknown; it took the product past 300,
+# so the promise went to 320.
+FULL_PRODUCT_PER_SERVICE = 294 + 2 + 13 + 4 * ("pgvector" in DOWNSTREAM_NAMES)
+MAX_SERIES_PROMISED = 320
 
 
 def _population(*, services: int = 1, fleet: bool = True) -> dict[str, int]:
@@ -566,6 +572,8 @@ def test_what_is_cut_first_when_a_container_runs_more_services_than_the_budget_h
     assert len(samples) == ox.MAX_SERIES
     assert "pipeshub_governor_pool_limit" in text and "pipeshub_cgroup_oom_kills_total" in text  # the head is kept
     assert "pipeshub_load_state" not in text  # the fleet tail goes first
+    statuses = [s for s in samples if s.startswith("pipeshub_records_by_indexing_status{")]
+    assert len(statuses) == len(ox.RECORD_STATUSES)  # above the parse and fleet families: every status survives the cut
     warned = [r.message for r in caplog.records if "were cut" in r.message]
     # The warning names the first eight families cut; with the record series the cut reaches the parse families before the list ends.
     assert len(warned) == 1 and ("pipeshub_load_state" in warned[0] or "pipeshub_parse_" in warned[0])

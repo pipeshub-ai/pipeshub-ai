@@ -80,6 +80,18 @@ class TestParsingEdges:
 
 
 class TestAdmission:
+    def test_a_whole_record_call_fits_the_offered_compact_schema(self) -> None:
+        # The schema the compact profile really offers: mode="full" and start_block are part of it.
+        from app.agents.agent_loop.compact_prompt import _DESCRIPTIONS
+        from app.agents.chat_modes.private_mode import FETCH_TOOL
+
+        description, properties, required = _DESCRIPTIONS[FETCH_TOOL]
+        offered = ToolSchema(name=FETCH_TOOL, description=description,
+                             input_schema={"type": "object", "properties": properties, "required": required})
+        text = '{"name": "%s", "arguments": {"record_ids": ["rec-1"], "mode": "full"}}' % FETCH_TOOL
+        call, refused = admit(text, [offered], QUESTION, _shown)
+        assert refused is None and call is not None and call.arguments["mode"] == "full"
+
     def test_an_id_with_spaces_around_it_is_the_shown_one(self) -> None:
         text = '{"name": "knowledgegraph__fetch_record", "arguments": {"record_ids": [" rec-1 "]}}'
         call, refused = admit(text, TOOLS, QUESTION, _shown)

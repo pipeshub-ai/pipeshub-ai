@@ -321,6 +321,37 @@
     ]
    ],
    [
+    "values",
+    "rec-chat",
+    [
+     {
+      "blockIds": [
+       "chat-b0"
+      ],
+      "blockIndexes": [
+       0
+      ],
+      "extractedNames": [
+       "100%"
+      ],
+      "extractorVersion": "ner-2",
+      "extractors": [
+       "value"
+      ],
+      "id": "68202f15-251a-5fef-a89e-8bb5279f34ed",
+      "kind": "percentage",
+      "maxEvidence": 0.8,
+      "mentionCount": 1,
+      "name": "100%",
+      "normKey": "pct:1",
+      "numericValue": 1.0,
+      "orgId": "org-golden",
+      "recordId": "rec-chat",
+      "schemaVersion": 1
+     }
+    ]
+   ],
+   [
     "edges",
     "mentionsEntity",
     [
@@ -411,37 +442,6 @@
       "orgId": "org-golden",
       "to_collection": "namedEntities",
       "to_id": "d113b714-9c55-571c-a0a8-f9a164146aa7"
-     }
-    ]
-   ],
-   [
-    "values",
-    "rec-chat",
-    [
-     {
-      "blockIds": [
-       "chat-b0"
-      ],
-      "blockIndexes": [
-       0
-      ],
-      "extractedNames": [
-       "100%"
-      ],
-      "extractorVersion": "ner-2",
-      "extractors": [
-       "value"
-      ],
-      "id": "68202f15-251a-5fef-a89e-8bb5279f34ed",
-      "kind": "percentage",
-      "maxEvidence": 0.8,
-      "mentionCount": 1,
-      "name": "100%",
-      "normKey": "pct:1",
-      "numericValue": 1.0,
-      "orgId": "org-golden",
-      "recordId": "rec-chat",
-      "schemaVersion": 1
      }
     ]
    ]
@@ -1317,147 +1317,6 @@
     ]
    ],
    [
-    "edges",
-    "mentionsEntity",
-    [
-     {
-      "blockIds": [
-       "contract-b0"
-      ],
-      "blockIndexes": [
-       0
-      ],
-      "extractedNames": [
-       "São Paulo"
-      ],
-      "extractorVersion": "ner-2",
-      "extractors": [
-       "single_call"
-      ],
-      "from_collection": "records",
-      "from_id": "rec-contract",
-      "maxEvidence": 1.0,
-      "mentionCount": 1,
-      "orgId": "org-golden",
-      "to_collection": "namedEntities",
-      "to_id": "22a760c6-38e1-5fb4-a776-d9cfa8e5c004"
-     },
-     {
-      "blockIds": [
-       "contract-b2"
-      ],
-      "blockIndexes": [
-       2
-      ],
-      "extractedNames": [
-       "CFO"
-      ],
-      "extractorVersion": "ner-2",
-      "extractors": [
-       "single_call"
-      ],
-      "from_collection": "records",
-      "from_id": "rec-contract",
-      "maxEvidence": 1.0,
-      "mentionCount": 1,
-      "orgId": "org-golden",
-      "to_collection": "namedEntities",
-      "to_id": "45a4e9d6-4396-5b5e-b468-40e285194770"
-     },
-     {
-      "blockIds": [
-       "contract-b0"
-      ],
-      "blockIndexes": [
-       0
-      ],
-      "extractedNames": [
-       "Zoë Café Ltd."
-      ],
-      "extractorVersion": "ner-2",
-      "extractors": [
-       "single_call"
-      ],
-      "from_collection": "records",
-      "from_id": "rec-contract",
-      "maxEvidence": 1.0,
-      "mentionCount": 1,
-      "orgId": "org-golden",
-      "to_collection": "namedEntities",
-      "to_id": "6f4395f1-daa9-5125-b2d3-f0705cad5a72"
-     },
-     {
-      "blockIds": [
-       "contract-b0"
-      ],
-      "blockIndexes": [
-       0
-      ],
-      "extractedNames": [
-       "Müller & Söhne GmbH"
-      ],
-      "extractorVersion": "ner-2",
-      "extractors": [
-       "single_call"
-      ],
-      "from_collection": "records",
-      "from_id": "rec-contract",
-      "maxEvidence": 1.0,
-      "mentionCount": 1,
-      "orgId": "org-golden",
-      "to_collection": "namedEntities",
-      "to_id": "8f281589-f48b-5586-a4ca-c4c2e13de3a8"
-     },
-     {
-      "blockIds": [
-       "contract-b0"
-      ],
-      "blockIndexes": [
-       0
-      ],
-      "extractedNames": [
-       "Brazil"
-      ],
-      "extractorVersion": "ner-2",
-      "extractors": [
-       "single_call"
-      ],
-      "from_collection": "records",
-      "from_id": "rec-contract",
-      "maxEvidence": 1.0,
-      "mentionCount": 1,
-      "orgId": "org-golden",
-      "to_collection": "namedEntities",
-      "to_id": "c21748bf-ad45-53f4-82aa-1a1986fcacb6"
-     },
-     {
-      "blockIds": [
-       "contract-b2",
-       "contract-b3"
-      ],
-      "blockIndexes": [
-       2,
-       3
-      ],
-      "extractedNames": [
-       "jane o'neil",
-       "Jane O'Neil"
-      ],
-      "extractorVersion": "ner-2",
-      "extractors": [
-       "single_call"
-      ],
-      "from_collection": "records",
-      "from_id": "rec-contract",
-      "maxEvidence": 1.0,
-      "mentionCount": 2,
-      "orgId": "org-golden",
-      "to_collection": "namedEntities",
-      "to_id": "node-jane"
-     }
-    ]
-   ],
-   [
     "values",
     "rec-contract",
     [
@@ -1795,6 +1654,147 @@
       "schemaVersion": 1,
       "siValue": 295.3722222222222,
       "unit": "f"
+     }
+    ]
+   ],
+   [
+    "edges",
+    "mentionsEntity",
+    [
+     {
+      "blockIds": [
+       "contract-b0"
+      ],
+      "blockIndexes": [
+       0
+      ],
+      "extractedNames": [
+       "São Paulo"
+      ],
+      "extractorVersion": "ner-2",
+      "extractors": [
+       "single_call"
+      ],
+      "from_collection": "records",
+      "from_id": "rec-contract",
+      "maxEvidence": 1.0,
+      "mentionCount": 1,
+      "orgId": "org-golden",
+      "to_collection": "namedEntities",
+      "to_id": "22a760c6-38e1-5fb4-a776-d9cfa8e5c004"
+     },
+     {
+      "blockIds": [
+       "contract-b2"
+      ],
+      "blockIndexes": [
+       2
+      ],
+      "extractedNames": [
+       "CFO"
+      ],
+      "extractorVersion": "ner-2",
+      "extractors": [
+       "single_call"
+      ],
+      "from_collection": "records",
+      "from_id": "rec-contract",
+      "maxEvidence": 1.0,
+      "mentionCount": 1,
+      "orgId": "org-golden",
+      "to_collection": "namedEntities",
+      "to_id": "45a4e9d6-4396-5b5e-b468-40e285194770"
+     },
+     {
+      "blockIds": [
+       "contract-b0"
+      ],
+      "blockIndexes": [
+       0
+      ],
+      "extractedNames": [
+       "Zoë Café Ltd."
+      ],
+      "extractorVersion": "ner-2",
+      "extractors": [
+       "single_call"
+      ],
+      "from_collection": "records",
+      "from_id": "rec-contract",
+      "maxEvidence": 1.0,
+      "mentionCount": 1,
+      "orgId": "org-golden",
+      "to_collection": "namedEntities",
+      "to_id": "6f4395f1-daa9-5125-b2d3-f0705cad5a72"
+     },
+     {
+      "blockIds": [
+       "contract-b0"
+      ],
+      "blockIndexes": [
+       0
+      ],
+      "extractedNames": [
+       "Müller & Söhne GmbH"
+      ],
+      "extractorVersion": "ner-2",
+      "extractors": [
+       "single_call"
+      ],
+      "from_collection": "records",
+      "from_id": "rec-contract",
+      "maxEvidence": 1.0,
+      "mentionCount": 1,
+      "orgId": "org-golden",
+      "to_collection": "namedEntities",
+      "to_id": "8f281589-f48b-5586-a4ca-c4c2e13de3a8"
+     },
+     {
+      "blockIds": [
+       "contract-b0"
+      ],
+      "blockIndexes": [
+       0
+      ],
+      "extractedNames": [
+       "Brazil"
+      ],
+      "extractorVersion": "ner-2",
+      "extractors": [
+       "single_call"
+      ],
+      "from_collection": "records",
+      "from_id": "rec-contract",
+      "maxEvidence": 1.0,
+      "mentionCount": 1,
+      "orgId": "org-golden",
+      "to_collection": "namedEntities",
+      "to_id": "c21748bf-ad45-53f4-82aa-1a1986fcacb6"
+     },
+     {
+      "blockIds": [
+       "contract-b2",
+       "contract-b3"
+      ],
+      "blockIndexes": [
+       2,
+       3
+      ],
+      "extractedNames": [
+       "jane o'neil",
+       "Jane O'Neil"
+      ],
+      "extractorVersion": "ner-2",
+      "extractors": [
+       "single_call"
+      ],
+      "from_collection": "records",
+      "from_id": "rec-contract",
+      "maxEvidence": 1.0,
+      "mentionCount": 2,
+      "orgId": "org-golden",
+      "to_collection": "namedEntities",
+      "to_id": "node-jane"
      }
     ]
    ]
@@ -2575,144 +2575,6 @@
     ]
    ],
    [
-    "edges",
-    "mentionsEntity",
-    [
-     {
-      "blockIds": [
-       "incident-b4"
-      ],
-      "blockIndexes": [
-       4
-      ],
-      "extractedNames": [
-       "https://docs.acmepay.example/runbooks/rollback?id=7"
-      ],
-      "extractorVersion": "ner-2",
-      "extractors": [
-       "pattern"
-      ],
-      "from_collection": "records",
-      "from_id": "rec-incident",
-      "maxEvidence": 0.9,
-      "mentionCount": 1,
-      "orgId": "org-golden",
-      "to_collection": "namedEntities",
-      "to_id": "0b31bdfa-2022-5bb0-8ba5-8ee7b1b32a7b"
-     },
-     {
-      "blockIds": [
-       "incident-b0"
-      ],
-      "blockIndexes": [
-       0
-      ],
-      "extractedNames": [
-       "ticket"
-      ],
-      "extractorVersion": "ner-2",
-      "extractors": [
-       "single_call"
-      ],
-      "from_collection": "records",
-      "from_id": "rec-incident",
-      "maxEvidence": 1.0,
-      "mentionCount": 1,
-      "orgId": "org-golden",
-      "to_collection": "namedEntities",
-      "to_id": "2f083255-41aa-50d0-bdb8-eac6e873a20d"
-     },
-     {
-      "blockIds": [
-       "incident-b1"
-      ],
-      "blockIndexes": [
-       1
-      ],
-      "extractedNames": [
-       "maria.gonzalez@acmepay.example"
-      ],
-      "extractorVersion": "ner-2",
-      "extractors": [
-       "pattern"
-      ],
-      "from_collection": "records",
-      "from_id": "rec-incident",
-      "maxEvidence": 0.95,
-      "mentionCount": 1,
-      "orgId": "org-golden",
-      "to_collection": "namedEntities",
-      "to_id": "db29b21e-e207-57c4-a2ee-8788586de1d5"
-     },
-     {
-      "blockIds": [
-       "incident-b2"
-      ],
-      "blockIndexes": [
-       2
-      ],
-      "extractedNames": [
-       "Sam Patel"
-      ],
-      "extractorVersion": "ner-2",
-      "extractors": [
-       "single_call"
-      ],
-      "from_collection": "records",
-      "from_id": "rec-incident",
-      "maxEvidence": 0.7,
-      "mentionCount": 1,
-      "orgId": "org-golden",
-      "to_collection": "namedEntities",
-      "to_id": "ed17a6bd-db7c-5a31-8ebf-253c76b75b1f"
-     },
-     {
-      "blockIds": [
-       "incident-b0"
-      ],
-      "blockIndexes": [
-       0
-      ],
-      "extractedNames": [
-       "Acme Payments Inc."
-      ],
-      "extractorVersion": "ner-2",
-      "extractors": [
-       "single_call"
-      ],
-      "from_collection": "records",
-      "from_id": "rec-incident",
-      "maxEvidence": 1.0,
-      "mentionCount": 1,
-      "orgId": "org-golden",
-      "to_collection": "namedEntities",
-      "to_id": "node-acme-2"
-     },
-     {
-      "blockIds": [
-       "incident-b0"
-      ],
-      "blockIndexes": [
-       0
-      ],
-      "extractedNames": [
-       "Maria Gonzalez"
-      ],
-      "extractorVersion": "ner-2",
-      "extractors": [
-       "single_call"
-      ],
-      "from_collection": "records",
-      "from_id": "rec-incident",
-      "maxEvidence": 0.7,
-      "mentionCount": 1,
-      "orgId": "org-golden",
-      "to_collection": "namedEntities",
-      "to_id": "node-maria"
-     }
-    ]
-   ],
-   [
     "values",
     "rec-incident",
     [
@@ -2968,6 +2830,144 @@
       "orgId": "org-golden",
       "recordId": "rec-incident",
       "schemaVersion": 1
+     }
+    ]
+   ],
+   [
+    "edges",
+    "mentionsEntity",
+    [
+     {
+      "blockIds": [
+       "incident-b4"
+      ],
+      "blockIndexes": [
+       4
+      ],
+      "extractedNames": [
+       "https://docs.acmepay.example/runbooks/rollback?id=7"
+      ],
+      "extractorVersion": "ner-2",
+      "extractors": [
+       "pattern"
+      ],
+      "from_collection": "records",
+      "from_id": "rec-incident",
+      "maxEvidence": 0.9,
+      "mentionCount": 1,
+      "orgId": "org-golden",
+      "to_collection": "namedEntities",
+      "to_id": "0b31bdfa-2022-5bb0-8ba5-8ee7b1b32a7b"
+     },
+     {
+      "blockIds": [
+       "incident-b0"
+      ],
+      "blockIndexes": [
+       0
+      ],
+      "extractedNames": [
+       "ticket"
+      ],
+      "extractorVersion": "ner-2",
+      "extractors": [
+       "single_call"
+      ],
+      "from_collection": "records",
+      "from_id": "rec-incident",
+      "maxEvidence": 1.0,
+      "mentionCount": 1,
+      "orgId": "org-golden",
+      "to_collection": "namedEntities",
+      "to_id": "2f083255-41aa-50d0-bdb8-eac6e873a20d"
+     },
+     {
+      "blockIds": [
+       "incident-b1"
+      ],
+      "blockIndexes": [
+       1
+      ],
+      "extractedNames": [
+       "maria.gonzalez@acmepay.example"
+      ],
+      "extractorVersion": "ner-2",
+      "extractors": [
+       "pattern"
+      ],
+      "from_collection": "records",
+      "from_id": "rec-incident",
+      "maxEvidence": 0.95,
+      "mentionCount": 1,
+      "orgId": "org-golden",
+      "to_collection": "namedEntities",
+      "to_id": "db29b21e-e207-57c4-a2ee-8788586de1d5"
+     },
+     {
+      "blockIds": [
+       "incident-b2"
+      ],
+      "blockIndexes": [
+       2
+      ],
+      "extractedNames": [
+       "Sam Patel"
+      ],
+      "extractorVersion": "ner-2",
+      "extractors": [
+       "single_call"
+      ],
+      "from_collection": "records",
+      "from_id": "rec-incident",
+      "maxEvidence": 0.7,
+      "mentionCount": 1,
+      "orgId": "org-golden",
+      "to_collection": "namedEntities",
+      "to_id": "ed17a6bd-db7c-5a31-8ebf-253c76b75b1f"
+     },
+     {
+      "blockIds": [
+       "incident-b0"
+      ],
+      "blockIndexes": [
+       0
+      ],
+      "extractedNames": [
+       "Acme Payments Inc."
+      ],
+      "extractorVersion": "ner-2",
+      "extractors": [
+       "single_call"
+      ],
+      "from_collection": "records",
+      "from_id": "rec-incident",
+      "maxEvidence": 1.0,
+      "mentionCount": 1,
+      "orgId": "org-golden",
+      "to_collection": "namedEntities",
+      "to_id": "node-acme-2"
+     },
+     {
+      "blockIds": [
+       "incident-b0"
+      ],
+      "blockIndexes": [
+       0
+      ],
+      "extractedNames": [
+       "Maria Gonzalez"
+      ],
+      "extractorVersion": "ner-2",
+      "extractors": [
+       "single_call"
+      ],
+      "from_collection": "records",
+      "from_id": "rec-incident",
+      "maxEvidence": 0.7,
+      "mentionCount": 1,
+      "orgId": "org-golden",
+      "to_collection": "namedEntities",
+      "to_id": "node-maria"
      }
     ]
    ]

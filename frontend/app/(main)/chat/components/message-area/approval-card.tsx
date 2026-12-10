@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useRef, useState } from 'react';
-import { Badge, Box, Button, Card, Checkbox, Flex, Link, Text } from '@radix-ui/themes';
+import { Badge, Box, Button, Checkbox, Flex, Link, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { maskedReason, previewPayload, safeText, sourceHref } from '../../approval-preview';
@@ -11,18 +11,20 @@ import { MemoryForgetSummary } from './memory-forget-summary';
 import { DisplaySafetyNote, MarkedText } from './display-safety';
 import {
   allowConversationText,
+  cannotBeUndone,
   childAttribution,
   cloneDetails,
   EXTERNAL_POLICY_RULE,
   interactionAction,
-  interactionTitle,
   interactionWhy,
   isClone,
   isForgetMemory,
   isSiteUpload,
+  goesTo,
   scheduleToolOf,
   type ScheduleTool,
   SITE_UPLOAD_RULE,
+  titleWithoutDestination,
 } from '../../interaction-wording';
 import { useInteractionFocus } from '../../hooks/use-interaction-focus';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -40,6 +42,7 @@ import { ApprovalEditForm, EditedReceipt, SecretInEditNotice } from './approval-
 import { editedDestination, editFields } from '../../approval-edits';
 import { ApprovalAskNote, approvalAskRules } from '@/config';
 import { mayApproveCard } from '../../approval-authority';
+import { useMinutesLeft } from './use-minutes-left';
 
 export interface ApprovalCardProps {
   approval: PendingApproval;
@@ -194,6 +197,17 @@ export function PausedLine() {
 /** The active card's frame: a warm outline, so the one call to action reads at a glance. */
 export const activeCardStyle = (active: boolean): React.CSSProperties =>
   active ? { boxShadow: '0 0 0 2px var(--amber-7)', backgroundColor: 'var(--color-panel-solid)' } : { backgroundColor: 'var(--olive-2)' };
+
+/**
+ * The approval card's frame, the legacy tool-approval card's (`ToolApprovalCard`): while it waits, an amber border and
+ * wash drawn inside its own box (never a ring outside it, which the timeline's column clips); once decided, a plain one.
+ */
+export const approvalFrameStyle = (open: boolean): React.CSSProperties => ({
+  border: `1px solid ${open ? 'var(--amber-a6)' : 'var(--gray-a5)'}`,
+  borderRadius: 'var(--radius-4)',
+  backgroundColor: open ? 'var(--amber-a2)' : 'var(--color-panel-solid)',
+  padding: 'var(--space-3) var(--space-4) var(--space-4)',
+});
 
 /** The heading the active card focuses: a soft accent ring, not the browser's black box. */
 export const HEADING_FOCUS: React.CSSProperties = { outlineOffset: 2, outlineColor: 'var(--accent-8)', borderRadius: 4 };
@@ -371,7 +385,14 @@ export function ApprovalCard({
   // ADR-SCH-03 D5: a schedule change is titled with what it does to which schedule ("Pause Standup summary").
   const changeWords = useScheduleChangeWords(change, approval.editedArgs ?? approval.args, current);
   // AP-06: an approved edit that changed where the call sends names the new place, as it ran.
-  const title = changeWords?.title ?? interactionTitle(t, editedDestination(approval));
+  const sent = editedDestination(approval);
+  // The legacy card's header: what the call does, then "Goes to …" on its own line, so the title leaves it out.
+  const destination = goesTo(sent);
+  const title = changeWords?.title ?? titleWithoutDestination(t, sent);
+  // The legacy card's "Can't be undone" (a delete), and its countdown when the ask has a deadline.
+  const undoable = cannotBeUndone(approval);
+  const expiresAt = approval.expiresAt ? Date.parse(approval.expiresAt) : NaN;
+  const minutesLeft = useMinutesLeft(expiresAt);
   const why = interactionWhy(t, approval);
   const open = (approval.status === 'pending' || approval.status === 'sending') && onDecide !== undefined;
   const sending = approval.status === 'sending';
@@ -463,15 +484,28 @@ export function ApprovalCard({
   const shownTexts = useMemo(
     () => [
       title,
+      // "Goes to" shows where the call sends (an approved edit's new place, which the title no longer carries).
+      destination ?? '',
       safeText(approval.reason?.destination ?? ''),
       ...(reason?.sources ?? []).map((source) => source.title ?? ''),
       ...(argsHidden ? [] : previewPayload(approval.args, Number.MAX_SAFE_INTEGER).map((field) => `${field.label} ${field.full}`)),
     ],
-    [title, approval.reason?.destination, reason, argsHidden, approval.args],
+    [title, destination, approval.reason?.destination, reason, argsHidden, approval.args],
   );
 
+  // "Needs your approval" is said to someone who can decide; the countdown, when the ask has a deadline.
+  const decides = open && (canApprove || canDeny);
+  // A deadline that has passed says so, never "under a minute"; the server's own expiry then settles the card.
+  const expires = Number.isNaN(expiresAt)
+    ? null
+    : minutesLeft === 0
+      ? t('approvalCard.expired')
+      : minutesLeft <= 1
+      ? t('chat.toolApproval.expiresSoon')
+      : t('chat.toolApproval.expiresIn', { count: minutesLeft });
+
   return (
-    <Card
+    <Box
       role="region"
       aria-labelledby={headingId}
       aria-describedby={[why ? whyId : null, isActive ? hintId : null].filter(Boolean).join(' ') || undefined}
@@ -479,29 +513,67 @@ export function ApprovalCard({
       data-status={approval.status}
       data-interaction-active={isActive ? 'true' : undefined}
       onKeyDown={onKeyDown}
-      style={{ marginTop: 'var(--space-2)', ...activeCardStyle(isActive) }}
+      style={{ marginTop: 'var(--space-2)', ...approvalFrameStyle(open) }}
     >
       <Flex direction="column" gap="3">
         {approval.childRunId ? <ChildAttribution approval={approval} /> : null}
-        <Flex align="center" gap="2">
-          <MaterialIcon name={reason ? 'shield' : 'front_hand'} size={18} color="var(--accent-11)" />
-          <Text
-            as="div"
-            id={headingId}
-            ref={headingRef}
-            tabIndex={-1}
-            size="2"
-            weight="bold"
-            data-testid="interaction-heading"
-            style={HEADING_FOCUS}
+        {/* The legacy card's header: an icon tile, what the call does, its marks, then who it waits for. */}
+        <Flex gap="3" align="start" data-testid="approval-header">
+          <Flex
+            align="center"
+            justify="center"
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 'var(--radius-3)',
+              backgroundColor: open ? 'var(--amber-a4)' : 'var(--gray-a3)',
+              flexShrink: 0,
+            }}
           >
-            <MarkedText text={title} />
-          </Text>
-          {outcome ? (
-            <Badge color={outcome.color} variant="soft">
-              {outcome.label}
-            </Badge>
-          ) : null}
+            <MaterialIcon name="pending_actions" size={18} color={open ? 'var(--amber-11)' : 'var(--gray-11)'} />
+          </Flex>
+          <Box style={{ flex: 1, minWidth: 0 }}>
+            <Flex align="center" gap="2" wrap="wrap">
+              <Text
+                as="div"
+                id={headingId}
+                ref={headingRef}
+                tabIndex={-1}
+                size="3"
+                weight="medium"
+                data-testid="interaction-heading"
+                style={{ ...HEADING_FOCUS, color: 'var(--text-primary)', overflowWrap: 'anywhere' }}
+              >
+                <MarkedText text={title} />
+              </Text>
+              {undoable ? (
+                <Badge size="1" variant="soft" color="red" data-testid="approval-cant-undo">
+                  {t('chat.toolApproval.cantBeUndone')}
+                </Badge>
+              ) : null}
+              {outcome ? (
+                <Badge color={outcome.color} variant="soft">
+                  {outcome.label}
+                </Badge>
+              ) : null}
+            </Flex>
+            {decides ? (
+              <Text as="p" size="1" data-testid="approval-needs-you" style={{ margin: 0, color: 'var(--text-secondary)' }}>
+                {t('chat.toolApproval.needsApproval')}
+                {expires ? ` · ${expires}` : null}
+              </Text>
+            ) : null}
+            {destination ? (
+              <Flex mt="1" gap="2" align="baseline" wrap="wrap" data-testid="approval-goes-to">
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+                  {t('chat.toolApproval.restricted.goesTo')}
+                </Text>
+                <Text size="1" weight="medium" style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
+                  <MarkedText text={destination} />
+                </Text>
+              </Flex>
+            ) : null}
+          </Box>
         </Flex>
         {paused && open ? <PausedLine /> : null}
         {why ? (
@@ -562,14 +634,6 @@ export function ApprovalCard({
             {t('approvalCard.noAuthority')}
           </Text>
         ) : null}
-        {open && offerRule && (canApprove || canDeny) && !isEditing ? (
-          <Text as="label" size="2" style={{ color: 'var(--gray-11)', cursor: 'pointer', minHeight: 44, display: 'flex', alignItems: 'center' }}>
-            <Flex gap="2" align="center">
-              <Checkbox checked={remember} disabled={sending} onCheckedChange={(value) => setRemember(value === true)} />
-              {t('chat.toolApproval.dontAskAgain')}
-            </Flex>
-          </Text>
-        ) : null}
         {open && canDeny && denying ? (
           <DenyReasonForm
             disabled={sending}
@@ -590,61 +654,78 @@ export function ApprovalCard({
           </Text>
         ) : null}
         {open && (canApprove || canDeny) && !denying && !isEditing ? (
-          <Flex gap="2" justify="end" wrap="wrap" direction={isMobile ? 'column-reverse' : 'row'}>
-            {canDeny ? (
-              <Button
-                variant="soft"
-                color="gray"
-                disabled={sending}
-                onClick={() => setDenying(true)}
-                aria-label={t('approvalCard.flow.denyLabel', { tool })}
-                style={TARGET}
-              >
-                {t('approvalCard.flow.deny')}
-              </Button>
-            ) : null}
-            {offerEdit && canApprove ? (
-              <Button
-                variant="soft"
-                disabled={sending}
-                onClick={() => setEditing(true)}
-                aria-label={t('approvalCard.edit.editLabel', { tool })}
-                data-testid="approval-edit"
-                style={TARGET}
-              >
-                {t('approvalCard.edit.edit')}
-              </Button>
-            ) : null}
-            {offerConversation ? (
-              <Button
-                variant="soft"
-                disabled={sending}
-                onClick={() => onDecide?.('approved', 'conversation')}
-                aria-label={
-                  clone
-                    ? t('approvalCard.clone.allowConversation')
-                    : t('approvalCard.flow.buttonName', { action: conversationText, subject: tool })
-                }
-                style={TARGET}
-              >
-                {conversationText}
-              </Button>
-            ) : null}
-            {canApprove ? (
-              <Button
-                disabled={sending}
-                onClick={() => decide('approved')}
-                // The name starts with the words on the button, so a voice user can say what they see (F5, WCAG 2.5.3).
-                aria-label={t('approvalCard.flow.buttonName', { action: allowText, subject: siteUpload ? scopeDestination : tool })}
-                style={TARGET}
-              >
-                {sending ? t('approvalCard.sending') : allowText}
-              </Button>
+          // The legacy card's action row: Allow first (red for a delete), then the other choices, then Deny, and
+          // "Don't ask again" beside them. A small button on a pointer, a 44 px target on a touch screen.
+          <Flex align="center" gap="4" wrap="wrap" direction={isMobile ? 'column' : 'row'} data-testid="approval-actions">
+            <Flex gap="2" wrap="wrap" direction={isMobile ? 'column' : 'row'} style={isMobile ? { alignSelf: 'stretch' } : undefined}>
+              {canApprove ? (
+                <Button
+                  size="2"
+                  className="touch-size"
+                  color={undoable ? 'red' : undefined}
+                  disabled={sending}
+                  onClick={() => decide('approved')}
+                  // The name starts with the words on the button, so a voice user can say what they see (F5, WCAG 2.5.3).
+                  aria-label={t('approvalCard.flow.buttonName', { action: allowText, subject: siteUpload ? scopeDestination : tool })}
+                >
+                  {sending ? t('approvalCard.sending') : allowText}
+                </Button>
+              ) : null}
+              {offerConversation ? (
+                <Button
+                  size="2"
+                  className="touch-size"
+                  variant="soft"
+                  disabled={sending}
+                  onClick={() => onDecide?.('approved', 'conversation')}
+                  aria-label={
+                    clone
+                      ? t('approvalCard.clone.allowConversation')
+                      : t('approvalCard.flow.buttonName', { action: conversationText, subject: tool })
+                  }
+                >
+                  {conversationText}
+                </Button>
+              ) : null}
+              {offerEdit && canApprove ? (
+                <Button
+                  size="2"
+                  className="touch-size"
+                  variant="soft"
+                  disabled={sending}
+                  onClick={() => setEditing(true)}
+                  aria-label={t('approvalCard.edit.editLabel', { tool })}
+                  data-testid="approval-edit"
+                >
+                  {t('approvalCard.edit.edit')}
+                </Button>
+              ) : null}
+              {canDeny ? (
+                <Button
+                  size="2"
+                  className="touch-size"
+                  variant="soft"
+                  color="gray"
+                  disabled={sending}
+                  onClick={() => setDenying(true)}
+                  aria-label={t('approvalCard.flow.denyLabel', { tool })}
+                >
+                  {t('approvalCard.flow.deny')}
+                </Button>
+              ) : null}
+            </Flex>
+            {offerRule ? (
+              <Text as="label" size="1" className="touch-size" style={{ color: 'var(--text-secondary)', cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
+                <Flex gap="2" align="center">
+                  <Checkbox size="1" checked={remember} disabled={sending} onCheckedChange={(value) => setRemember(value === true)} />
+                  {t('chat.toolApproval.dontAskAgain')}
+                </Flex>
+              </Text>
             ) : null}
           </Flex>
         ) : null}
         {open && offerConversation && !denying && !isEditing && scopeDestination ? (
-          <Text size="1" color="gray" align="right" data-testid="approval-conversation-scope">
+          <Text size="1" color="gray" data-testid="approval-conversation-scope">
             {t('approvalCard.flow.conversationScope', { destination: scopeDestination })}
           </Text>
         ) : null}
@@ -657,6 +738,6 @@ export function ApprovalCard({
           {sending ? t('approvalCard.sending') : (outcome?.label ?? '')}
         </Text>
       </Flex>
-    </Card>
+    </Box>
   );
 }

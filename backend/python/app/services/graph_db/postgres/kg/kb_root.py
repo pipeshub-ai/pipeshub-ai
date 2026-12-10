@@ -56,7 +56,7 @@ FOLDERS = f"""/* pipeshub:kg.kb_root_folders */ WITH fo AS MATERIALIZED (
     SELECT (SELECT count(*) FROM fo) AS total, p.doc, cnt.subs, cnt.recs, p.rn FROM (SELECT 1) one
     LEFT JOIN LATERAL (SELECT x.id, x.doc, row_number() OVER (ORDER BY x.doc->>'recordName' COLLATE "C", x.id) AS rn FROM fo x
                        ORDER BY x.doc->>'recordName' COLLATE "C", x.id OFFSET $5 LIMIT $6) p ON true
-    LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE c.doc->>'mimeType' = ANY($3::text[])) AS subs,
+    LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE coalesce((c.doc->>'isDeleted')::boolean, false) = false AND c.doc->>'mimeType' = ANY($3::text[])) AS subs,
                               count(*) FILTER (WHERE coalesce((c.doc->>'isDeleted')::boolean, false) = false AND NOT (c.doc->>'mimeType' = ANY($3::text[]))) AS recs
                        FROM {_edges('nodeRelations', 'from_id', 'p.id', 'e.from_coll, e.to_coll, e.to_id, e.doc')} ce CROSS JOIN LATERAL {_node(RECORDS, 'ce.to_id')} c
                        WHERE ce.doc->>'relationshipType' = 'PARENT_CHILD' AND ce.from_coll = 'records' AND ce.to_coll = 'records') cnt ON true ORDER BY p.rn"""

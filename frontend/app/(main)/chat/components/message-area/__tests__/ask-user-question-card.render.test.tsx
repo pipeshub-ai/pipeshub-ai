@@ -2,12 +2,13 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, screen } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
+import { Theme } from '@radix-ui/themes';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import type { AskUserQuestionPayload } from '../../../types';
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 
-import { AskUserQuestionCard } from '../ask-user-question-card';
+import { AskUserQuestionCard, questionCardStyle } from '../ask-user-question-card';
 
 const project = {
   uuid: 'q-project',
@@ -233,5 +234,34 @@ describe('AskUserQuestionCard', () => {
     fireEvent.click(screen.getByText('Enter a project key'));
 
     expect(screen.getByRole('textbox').getAttribute('maxlength')).toBe('1000');
+  });
+
+  it('gives every button in the action row the same size (44 px only on touch screens), centred on one line', () => {
+    renderInTheme(<AskUserQuestionCard payload={payload()} initialAnswers={{}} status="pending" active onSubmit={vi.fn()} />);
+
+    const names = ['Back', 'Skip all', 'Skip', 'Next'];
+    for (const name of names) {
+      const button = screen.getByRole('button', { name });
+      expect(button.classList.contains('touch-size'), name).toBe(true);
+      expect(button.style.minHeight, name).toBe('');
+    }
+    const actions = screen.getByTestId('ask-card-actions');
+    expect(actions.className).toContain('rt-r-ai-center');
+    expect(Array.from(actions.querySelectorAll('button')).map((b) => b.textContent)).toEqual(['Skip all', 'Skip', 'Next']);
+  });
+
+  it('has one neutral outline, drawn inside its box: no amber ring, active or not', () => {
+    const { rerender } = renderInTheme(<AskUserQuestionCard payload={payload()} initialAnswers={{}} status="pending" active />);
+    const card = screen.getByTestId('question-card');
+    // A ring is drawn outside the box, where the timeline's column clipped its right edge; the card is not amber.
+    expect(card.style.boxShadow).toBe('');
+    expect(card.getAttribute('style') ?? '').not.toMatch(/amber/);
+    expect(card.style.backgroundColor).toBe(questionCardStyle(true).backgroundColor);
+    expect(card.style.borderStyle).toBe('');
+    expect(card.style.borderRadius).toBe('');
+
+    rerender(<Theme><AskUserQuestionCard payload={payload()} initialAnswers={{}} status="pending" /></Theme>);
+    expect(card.style.boxShadow).toBe('');
+    expect(card.style.backgroundColor).toBe(questionCardStyle(false).backgroundColor);
   });
 });

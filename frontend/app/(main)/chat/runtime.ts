@@ -41,6 +41,14 @@ import {
 import { hasAnyFilter } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
+  composerFiltersOffered,
+  composerKeyFor,
+  toApiFilters,
+  toAppliedFilters,
+  turnComposerScope,
+  useComposerFiltersStore,
+} from './stores/composer-filters-store';
+import {
   buildCitationMapsFromApi,
 } from './components/message-area/response-tabs/citations';
 import { getClientTimezone, getClientCurrentTime } from './utils/client-time';
@@ -54,6 +62,7 @@ import {
 } from './components/message-area/ask-user-question-card';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
 import { answerErrorText, isCutOffAnswer } from './harness-errors';
+import { withErrorDetail } from './error-detail';
 import type { ChatStreamErrorInfo } from './stream-error';
 import { toSentCommand } from './commands';
 import { isToolApprovalResumeQuery } from './tool-approval';
@@ -339,6 +348,20 @@ export function buildStreamChatRequestForSlot(
       ? { apps: [], kb: [] }
       : buildAssistantApiFilters(assistantFilters);
 
+  // "Answer only from": this conversation's people go with every question until removed, and only
+  // where the composer shows them (not in web search, not for an agent with no knowledge to search).
+  const composerShown =
+    !isWebSearch &&
+    composerFiltersOffered({
+      isAgent,
+      agentKnowledgeDefaults: knowledgeDefaults,
+      queryMode: currentState.settings.queryMode,
+    });
+  const composer = composerShown ? useComposerFiltersStore.getState().get(composerKeyFor(slotId)) : null;
+  const composerApi = composer ? toApiFilters(composer) : null;
+  const composerApplied = composer ? toAppliedFilters(composer) : {};
+  const hasComposerFilters = Object.keys(composerApplied).length > 0;
+
   const metaCache = currentState.collectionMetaCache;
   // Which nodes the question names with @: they scope this question, and show as chips in it when it is read back.
   const rawMentionIds = options?.mentionIds ?? outgoingMessage?.metadata?.custom?.mentionIds;
@@ -353,7 +376,7 @@ export function buildStreamChatRequestForSlot(
   // Try again sends a failed question with the scope it was sent with (`retryTurnMessage`), whatever is selected now.
   const resent = outgoingMessage?.metadata?.custom?.resendFilters as AppliedFilters | undefined;
   const idsOf = (nodes: AppliedFilterNode[] | undefined) => (nodes ?? []).map((node) => node.id);
-  const resolvedFilters: ChatKnowledgeFilters = resent
+  const placeFilters: ChatKnowledgeFilters = resent
     ? {
         apps: idsOf(resent.apps),
         kb: idsOf(resent.kb),
@@ -364,6 +387,8 @@ export function buildStreamChatRequestForSlot(
     : mentionIds.size > 0
       ? withMentionedIds(unnarrowed ? { apps: [], kb: [] } : chatFilters, [...mentionIds], (id) => metaCache[id]?.nodeType)
       : chatFilters;
+  const turnFilters = resent ? (turnComposerScope(resent)?.filters ?? {}) : (composerApi?.filters ?? {});
+  const resolvedFilters: ChatKnowledgeFilters = { ...placeFilters, ...turnFilters };
   const buildAppliedFilterNodes = (ids: string[]): AppliedFilterNode[] =>
     ids
       .filter((id) => id.trim().length > 0)
@@ -381,7 +406,7 @@ export function buildStreamChatRequestForSlot(
       });
 
   const hasFilters = hasAnyFilter(resolvedFilters);
-  const appliedFilters: AppliedFilters | undefined = resent ?? (hasFilters
+  const placeApplied: AppliedFilters | undefined = hasFilters
     ? {
         apps: buildAppliedFilterNodes(resolvedFilters.apps),
         kb: buildAppliedFilterNodes(resolvedFilters.kb),
@@ -395,9 +420,12 @@ export function buildStreamChatRequestForSlot(
           ? { recordsExact: buildAppliedFilterNodes(resolvedFilters.recordsExact) }
           : {}),
       }
-    : isAgent
+    : isAgent || hasComposerFilters
       ? { apps: [], kb: [] }
-      : undefined);
+      : undefined;
+  // A resent question carries the people it was first sent with; otherwise the composer's go with it.
+  const appliedFilters: AppliedFilters | undefined =
+    resent ?? (placeApplied ? { ...placeApplied, ...composerApplied } : undefined);
 
   const sendFields = outgoingMessage
     ? chatExtension.send.requestFields(currentSlot, outgoingMessage, { isAgent })
@@ -882,7 +910,8 @@ export function loadHistoricalMessages(
       const failedText =
         isCutOffAnswer(code) && msg.content?.trim()
           ? msg.content
-          : failureWords ?? (msg.content || 'An error occurred. Please try again.');
+          : // With the provider's reason a saved error answer kept, as the live answer showed it.
+            withErrorDetail(failureWords ?? (msg.content || 'An error occurred. Please try again.'), msg.errorDetail);
       if (isFailedCardResumeError(messages, i)) {
         // That answer produced no reply to merge; a later one comes after its own answer row. To a reader the card is
         // on none of the rows of, nothing of it is kept to answer again: the failure is what its turn came to.
@@ -1154,6 +1183,8 @@ export function loadHistoricalMessages(
           ?? (forOpenCard ? lastUnansweredAnswers : {})
         );
         const answers = { ...prevAnswers, ...parsed };
+        // Answered, with none of what was picked in the words this reader gets (withheld from them): still answered.
+        const picksWithheld = taken && Boolean(payload) && Object.keys(answers).length === 0;
         Object.assign(last, {
           // The text an earlier run saved on the row is not the reply the server is still writing.
           ...(resumesOnServer ? { content: [{ type: 'text' as const, text: '' }] } : {}),
@@ -1172,6 +1203,7 @@ export function loadHistoricalMessages(
               ...(taken && Object.keys(answers).length
                 ? { persistedAskUserQuestionAnswers: answers }
                 : {}),
+              ...(picksWithheld ? { persistedAskUserQuestionAnswerWithheld: true } : {}),
               ...(resumesOnServer ? { resumesOnServer: true } : {}),
             },
           },

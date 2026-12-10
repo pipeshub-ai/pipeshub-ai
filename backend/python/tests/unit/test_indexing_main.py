@@ -3196,11 +3196,11 @@ def _orphan_graph(mappings, records_by_vrid, trashed_by_vrid=None):
 
     graph.get_documents_paginated = AsyncMock(side_effect=_paged)
 
-    # The keyset read of the mapping walks: rows after the cursor key, in the order given (the rows' own order stands for key order).
+    # The keyset read of the mapping walks: rows after the cursor key, in the providers' order, which compares `_key` as a string
+    # (vr1 < vr10 < vr2), as the stores' `_key > @after SORT _key` does.
     async def _mappings_page(org_id, after_key, limit) -> list[dict]:
-        keys = [row["_key"] for row in state["rows"]]
-        start = keys.index(after_key) + 1 if after_key in keys else 0
-        return state["rows"][start : start + limit]
+        rows = sorted(state["rows"], key=lambda row: row["_key"])
+        return [row for row in rows if after_key is None or row["_key"] > after_key][:limit]
 
     graph.get_virtual_record_mappings_page = AsyncMock(side_effect=_mappings_page)
 
@@ -3385,9 +3385,10 @@ class TestSweepOrphanedVirtualRecordMappings:
         )
 
         scanned = m.ORPHAN_SCAN_MAX_PAGES_PER_TICK * 5
-        assert _scanned_vrids(graph) == [f"vr{i}" for i in range(scanned)]
+        in_key_order = sorted(r["_key"] for r in rows)       # the stores compare `_key` as a string: vr1, vr10, ..., vr2
+        assert _scanned_vrids(graph) == in_key_order[:scanned]
         assert graph.get_virtual_record_ids_in_use.await_count == m.ORPHAN_SCAN_MAX_PAGES_PER_TICK
-        assert m._orphan_sweep_cursor == {"org-1": f"vr{scanned - 1}"}      # the key the walk stopped after, not a count
+        assert m._orphan_sweep_cursor == {"org-1": in_key_order[scanned - 1]}      # the key the walk stopped after, not a count
 
         graph.get_virtual_record_ids_in_use.reset_mock()
         await m._sweep_orphaned_virtual_record_mappings(
@@ -3395,7 +3396,7 @@ class TestSweepOrphanedVirtualRecordMappings:
             org_id="org-1",
         )
 
-        assert _scanned_vrids(graph)[0] == f"vr{scanned}"
+        assert _scanned_vrids(graph)[0] == in_key_order[scanned]
 
     @pytest.mark.asyncio
     async def test_a_page_is_checked_in_one_read_per_visibility(self) -> None:
@@ -3420,12 +3421,12 @@ class TestSweepOrphanedVirtualRecordMappings:
 
         assert graph.get_virtual_record_ids_in_use.await_count == 2
         live_call, trash_call = graph.get_virtual_record_ids_in_use.await_args_list
-        assert live_call.args[0] == [f"vr{i}" for i in range(50)]
-        assert trash_call.args[0] == [f"vr{i}" for i in range(1, 50, 2)]
+        assert live_call.args[0] == sorted(r["_key"] for r in rows)        # in the stores' string order of `_key`
+        assert trash_call.args[0] == sorted(f"vr{i}" for i in range(1, 50, 2))
         assert trash_call.kwargs["visibility"] is RecordVisibility.DELETED
         assert swept == 24
         cleaned = [c.args[0] for c in pipeline.rewrite_or_delete_vector_membership.await_args_list]
-        assert cleaned == [f"vr{i}" for i in range(3, 50, 2)]
+        assert cleaned == sorted(f"vr{i}" for i in range(3, 50, 2))
 
     @pytest.mark.asyncio
     async def test_a_failed_read_cleans_up_nothing(self) -> None:
