@@ -401,6 +401,30 @@ describe('SS3 continue privately on a MongoDB replica set', function () {
     });
   });
 
+  it("a member's turn in a chat today's loop answered (no senderId: authorUserId, requestedBy) is never the owner's in the owner's fork", async () => {
+    const world = forkWorld(mongoForkBackend());
+    const id = (): string => new Types.ObjectId().toString();
+    const [orgId, alice, bob] = [id(), id(), id()];
+    // As today's loop stores a group chat's turns: the question names its asker as authorUserId, the answer as
+    // requestedBy, and neither carries senderId.
+    const sessionId = await world.backend.seed({
+      orgId,
+      ownerId: alice,
+      shares: [[bob, 'write']],
+      title: 'Group chat',
+      messages: [
+        { messageType: 'user_query', senderId: null, content: 'ALICE question' },
+        { messageType: 'bot_response', senderId: null, content: 'ALICE answer' },
+        { messageType: 'user_query', senderId: null, content: 'BOB question', extra: { authorUserId: oid(bob) } },
+        { messageType: 'bot_response', senderId: null, content: 'BOB-ONLY answer from a record Alice cannot read', extra: { requestedBy: oid(bob) } },
+      ],
+    });
+    const outcome = await forkAs(world, { orgId, sessionId, alice, bob } as never, alice);
+    const copied = JSON.stringify(await world.backend.messages(outcome.sessionId));
+    expect(copied).to.include('ALICE answer');
+    expect(copied, "Bob's answer is a stub in Alice's fork, as for a turn with Bob's senderId").to.not.include('BOB-ONLY');
+  });
+
   it('a citation whose document is gone is not copied (nothing to copy)', async () => {
     const world = forkWorld(mongoForkBackend());
     const s = await aliceAndBob(world);
