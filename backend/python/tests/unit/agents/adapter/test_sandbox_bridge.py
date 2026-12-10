@@ -221,7 +221,7 @@ class TestBuildCodingSandboxManager:
         monkeypatch.setattr(sandbox_bridge, "_HEALTH_TIMEOUT_S", 0.01)
 
         async def hang(self) -> None:
-            await asyncio.sleep(10)
+            await asyncio.Event().wait()
 
         monkeypatch.setattr(DockerCodingSandboxFactory, "health_check", hang)
         with pytest.raises(SandboxUnavailableError, match="health check took over"):

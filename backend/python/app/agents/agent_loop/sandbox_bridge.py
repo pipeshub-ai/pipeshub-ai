@@ -275,7 +275,9 @@ async def _backend_health(factory: SandboxBackendFactory) -> BackendHealth:
     except TimeoutError:
         health = BackendHealth(available=False, reason=f"health check took over {_HEALTH_TIMEOUT_S:g}s")
     if not health.available:
-        logger.warning("Coding sandbox backend %r unavailable: %s", factory.backend_name, health.reason)
+        logger.warning(
+            "coding_sandbox.unavailable", extra={"backend": factory.backend_name, "reason": health.reason},
+        )
     _health_cache[factory.backend_name] = (time.monotonic(), health)
     return health
 

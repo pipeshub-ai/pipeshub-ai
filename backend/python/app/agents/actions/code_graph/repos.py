@@ -30,7 +30,7 @@ from app.modules.code_graph.synced_commit import LAST_SYNCED_COMMIT
 from .ops import RecordAccess, _unwrap, repo_names
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -249,24 +249,32 @@ def ambiguous_repo_message(repo: str, names: list[str]) -> str:
 
 async def matching_code_repos(
     graph_provider: "IGraphDBProvider", org_id: str, user_id: str, repo: str,
+    keep: "Callable[[list[CodeRepo]], Awaitable[list[CodeRepo]]] | None" = None,
 ) -> list[CodeRepo]:
     """The readable repos *repo* names: ``owner/name``, ``name`` or ``<connector>:owner/name``.
 
     An exact name wins over suffix matches; a blank name matches nothing. With no match, a name
     that folds (``django/django`` -> ``django__django``) to exactly one readable repo is that repo.
+    ``keep`` (a connected app's knowledge limit) drops repos before either choice, so a repo
+    it drops neither wins nor makes a folded name ambiguous.
     """
     if not (repo or "").strip():
         return []
+
+    async def readable(repos: list[CodeRepo]) -> list[CodeRepo]:
+        found = await _keep_readable(graph_provider, org_id, user_id, repos)
+        return await keep(found) if keep and found else found
+
     # Only the repos the name picks pay for an access check.
     candidates = await _candidates(graph_provider, org_id, user_id)
     named = [r for r in candidates if _matches(r, repo)]
-    matches = await _keep_readable(graph_provider, org_id, user_id, named)
+    matches = await readable(named)
     exact = [r for r in matches if r.name.casefold() == repo.strip().strip("/").casefold()]
     if exact or matches:
         return exact or matches
     # A folded name is a guess, so it answers only when it picks exactly one readable repo.
     folded = [r for r in candidates if _folds_to(r, repo)]
-    folded = await _keep_readable(graph_provider, org_id, user_id, folded)
+    folded = await readable(folded)
     return folded if len(folded) == 1 else []
 
 

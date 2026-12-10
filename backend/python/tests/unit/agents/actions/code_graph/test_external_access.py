@@ -501,6 +501,16 @@ async def test_the_route_suggests_only_readable_repos_inside_the_limit(monkeypat
     assert "acme__admin" not in hidden.json()["error"]
 
 
+async def test_a_folded_twin_outside_the_limit_does_not_make_the_name_ambiguous(monkeypatch, blobs) -> None:
+    graph = _named(Repos(mirror=True), **{"acme/shop": "acme__shop"})
+    next(g for g in graph.groups if g["_key"] == "m-shop")["groupName"] = "acme-shop"
+    body = {"repo": "acme/shop", "file_path": MAIN}
+    assert _client(graph).post("/api/v1/code-graph/read", json=body).status_code == 404
+    _limit_admits(monkeypatch, "g-shop-code")
+    res = _client(graph, user=LIMITED).post("/api/v1/code-graph/read", json=body)
+    assert res.status_code == 200, res.text
+
+
 async def test_a_limit_too_large_to_check_is_a_422_not_an_outage(monkeypatch) -> None:
     async def too_large(*_: object) -> set[str]:
         raise SelectionTooLargeError
