@@ -7,7 +7,7 @@ import logging
 import math
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import groupby
 from typing import TYPE_CHECKING, Any, Optional
@@ -2007,6 +2007,18 @@ async def accessible_node_ids_for_enrichment(
         return set()
 
 
+AdmitIds = Callable[[set[str]], Awaitable[set[str] | None]]
+"""Of the ids, those the turn's people scope admits; None when the turn has no scope (all of them)."""
+
+
+async def _not_admitted(admit_ids: AdmitIds, ids: set[str]) -> set[str]:
+    """The ``ids`` the scope leaves out. Raises when the scope cannot answer."""
+    if not ids:
+        return set()
+    kept = await admit_ids(set(ids))
+    return set() if kept is None else ids - set(kept)
+
+
 async def enrich_records_with_graph_context(
     virtual_record_id_to_result: dict[str, dict[str, Any]],
     graph_provider: IGraphDBProvider | None = None,
@@ -2019,6 +2031,7 @@ async def enrich_records_with_graph_context(
     *,
     user_id: str,
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """
     Unified graph context enrichment for search results. Performs both:
@@ -2031,6 +2044,8 @@ async def enrich_records_with_graph_context(
     ``connection_sources`` is a connected app's limit: a record reached from a
     hit that lies outside it (a parent, child, attachment or link) is not
     named, so the app learns nothing about what its limit leaves out.
+    ``admit_ids`` is the turn's people scope: a record reached from a hit that it
+    does not admit is not named either; folders stay. If it cannot answer, nothing is added.
     All graph/blob calls are batched and deduplicated across both paths.
     """
     if not graph_provider or flattened_results is None:
@@ -2095,6 +2110,12 @@ async def enrich_records_with_graph_context(
         except Exception as exc:
             logger.warning("Graph context enrichment skipped: limit check unavailable: %s", exc)
             return
+    if admit_ids is not None:
+        try:
+            readable_ids -= await _not_admitted(admit_ids, readable_ids - in_context_ids)
+        except Exception as exc:
+            logger.warning("Graph context enrichment skipped: people check unavailable: %s", exc)
+            return
 
     # Keep each hit's first MAX_RELATED_RECORDS_PER_HIT readable relations (parents
     # come first), and full metadata for the first MAX_FULL_METADATA_RELATED_PER_HIT.
@@ -2128,13 +2149,15 @@ async def enrich_records_with_graph_context(
         in_context_ids, frontend_url, blob_store, org_id,
         full_metadata_ids=full_metadata_ids,
     )
-    if connection_sources is not None:
+    if connection_sources is not None or admit_ids is not None:
         # Each related record's own header names its parent and links too.
         shown = [
             {"id": rid, "context_metadata": text, "connector_id": (doc_index.get(rid) or {}).get("connectorId")}
             for rid, text in context_map.items()
         ]
-        await keep_record_text_inside_connection(shown, graph_provider, user_id, org_id, connection_sources)
+        await keep_record_text_inside_connection(
+            shown, graph_provider, user_id, org_id, connection_sources, admit_ids=admit_ids,
+        )
         context_map = {rec["id"]: rec["context_metadata"] for rec in shown}
 
     # Step 6: Distribute results
@@ -2238,6 +2261,7 @@ async def enrich_records_with_address_links(
     *,
     user_id: str,
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """Attach to each hit the records that name it, and that it names, by web
     address or issue key: a Slack thread that pasted a pull request's link, the
@@ -2247,7 +2271,7 @@ async def enrich_records_with_address_links(
     rollout gate of ``enrich_records_with_graph_context`` does not apply. Only
     records ``user_id`` may read are shown; if that check cannot run, nothing
     is added. ``connection_sources`` is a connected app's limit: a record
-    outside it is not shown either. Sets ``record["address_links"]`` to
+    outside it is not shown either, nor one the turn's people scope (``admit_ids``) does not admit. Sets ``record["address_links"]`` to
     ``{"mentioned_in": [...], "links_to": [...]}``, each item
     ``{"record_id", "record_name", "connector_name", "record_type"}`` and,
     for a ticket, pull request or project, ``"status"``: "the pull request
@@ -2301,6 +2325,8 @@ async def enrich_records_with_address_links(
             from app.modules.retrieval.selection_scope import outside_connection
 
             readable -= await outside_connection(graph_provider, user_id, org_id, readable, connection_sources)
+        if admit_ids is not None:
+            readable -= await _not_admitted(admit_ids, readable)
         # Names only for what can be shown: at most the cap per direction per hit.
         shown: list[str] = list(dict.fromkeys(
             rid
@@ -2360,6 +2386,7 @@ async def enrich_read_records_with_address_links(
     *,
     user_id: str | None,
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """``enrich_records_with_address_links`` for records read by id (a fetch,
     the record-content API), which do not pass through the search pipeline:
@@ -2372,6 +2399,7 @@ async def enrich_read_records_with_address_links(
         org_id or "",
         user_id=user_id or "",
         connection_sources=connection_sources,
+        admit_ids=admit_ids,
     )
 
 
@@ -2386,6 +2414,7 @@ async def describe_search_records(
     *,
     user_id: str,
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """Add to each record document the search API returns where it stands
     and what it links to, so an API caller sees what the assistant sees.
@@ -2412,6 +2441,7 @@ async def describe_search_records(
     holders = {rid: {"id": rid} for rid in docs}
     await enrich_records_with_address_links(
         holders, graph_provider, org_id, user_id=user_id, connection_sources=connection_sources,
+        admit_ids=admit_ids,
     )
     for rid, holder in holders.items():
         links = holder.get("address_links") or {}
@@ -2586,12 +2616,33 @@ def _text_inside(text: str, inside: set[str], *, keep_parent: bool) -> str:
     return "\n".join(lines)
 
 
+async def _keep_named_records_admitted(
+    records: Iterable[dict[str, Any] | None], admit_ids: AdmitIds,
+) -> None:
+    """Drop the lines that name a record the people scope does not admit. When
+    the scope cannot answer, every such line goes."""
+    held = [rec for rec in records if isinstance(rec, dict) and isinstance(rec.get("context_metadata"), str)]
+    named = {i for rec in held for i in _named_record_ids(rec["context_metadata"])}
+    try:
+        inside = named - await _not_admitted(admit_ids, named)
+    except Exception as exc:
+        logger.warning("Record text people check skipped: %s", exc)
+        inside = set()
+    for rec in held:
+        rec["context_metadata"] = "\n".join(
+            line for line in rec["context_metadata"].split("\n")
+            if _named_record_ids(line) <= inside
+        )
+
+
 async def keep_record_text_inside_connection(
     records: Iterable[dict[str, Any] | None],
     graph_provider: IGraphDBProvider | None,
     user_id: str,
     org_id: str,
     connection_sources: Mapping[str, Iterable[str]] | None,
+    *,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """Leave out of each record's rendered text (``context_metadata``) what a
     connected app's limit does not cover: the source system's parent id (its
@@ -2602,8 +2653,13 @@ async def keep_record_text_inside_connection(
     A record whose whole app the limit covers is left as it is. Otherwise its
     parent is judged by its own node, and left out when there is none to judge;
     when the check cannot run, every name goes. Nothing is asked of the graph
-    without a limit."""
+    without a limit.
+
+    Under a people scope (``admit_ids``) a record's text also leaves out each
+    record it names that the scope does not admit, with or without a limit."""
     if connection_sources is None:
+        if admit_ids is not None:
+            await _keep_named_records_admitted(records, admit_ids)
         return
     whole_apps = set(connection_sources.get("apps") or ())
     recs = [rec for rec in records if isinstance(rec, dict)]
@@ -2647,6 +2703,8 @@ async def keep_record_text_inside_connection(
             from app.modules.retrieval.selection_scope import outside_connection
 
             inside = ids - await outside_connection(graph_provider, user_id, org_id, ids, connection_sources)
+            if admit_ids is not None:
+                inside -= await _not_admitted(admit_ids, inside)
     except Exception as exc:
         # Lose the names, never show them unchecked.
         logger.warning("Record text limit check skipped: %s", exc)
@@ -2661,6 +2719,10 @@ async def keep_record_text_inside_connection(
         text = rec.get("context_metadata")
         if isinstance(text, str):
             rec["context_metadata"] = _text_inside(text, inside, keep_parent=keep_parent)
+    if admit_ids is not None:
+        # The limit leaves a whole-app record as it is; the people scope still applies to it.
+        judged = {id(rec) for rec in named}
+        await _keep_named_records_admitted([rec for rec in recs if id(rec) not in judged], admit_ids)
 
 
 _SUMMARY_JOIN = ", "
@@ -2672,19 +2734,23 @@ async def keep_row_summaries_inside_connection(
     user_id: str,
     org_id: str,
     connection_sources: Mapping[str, Iterable[str]] | None,
+    *,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """``keep_record_text_inside_connection`` for navigation rows: each row's
     ``context_summary`` is its record's ``* `` lines joined by ``", "``, and
     names what those lines name (a link's ``Linked Record ID``, a deal's
     orgs and products)."""
-    if connection_sources is None:
+    if connection_sources is None and admit_ids is None:
         return
     held = [row for row in rows if getattr(row, "context_summary", None)]
     records = [
         {"id": row.id, "context_metadata": "\n".join(f"* {part}" for part in row.context_summary.split(_SUMMARY_JOIN))}
         for row in held
     ]
-    await keep_record_text_inside_connection(records, graph_provider, user_id, org_id, connection_sources)
+    await keep_record_text_inside_connection(
+        records, graph_provider, user_id, org_id, connection_sources, admit_ids=admit_ids,
+    )
     for row, record in zip(held, records, strict=True):
         parts = [line[2:] for line in record["context_metadata"].split("\n") if line.startswith("* ")]
         row.context_summary = _SUMMARY_JOIN.join(parts) or None
@@ -2806,16 +2872,20 @@ async def keep_context_blocks_inside_connection(
     user_id: str,
     org_id: str,
     connection_sources: Mapping[str, Iterable[str]] | None,
+    *,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """``keep_record_text_inside_connection`` for rendered blocks held on
     objects (a navigation view, a lookup match): each ``(record id, holder)``
     with a ``holder.context_block``. The holder carries no app, so its record's
     parent is always judged by its own node."""
-    if connection_sources is None:
+    if connection_sources is None and admit_ids is None:
         return
     pairs = [(node_id, holder) for node_id, holder in holders if node_id and getattr(holder, "context_block", None)]
     records = [{"id": node_id, "context_metadata": holder.context_block} for node_id, holder in pairs]
-    await keep_record_text_inside_connection(records, graph_provider, user_id, org_id, connection_sources)
+    await keep_record_text_inside_connection(
+        records, graph_provider, user_id, org_id, connection_sources, admit_ids=admit_ids,
+    )
     for record, (_, holder) in zip(records, pairs, strict=True):
         holder.context_block = record["context_metadata"]
 
@@ -2828,6 +2898,7 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
     flattened_results: list[dict[str, Any]] | None = None,
     user_id: str = "",
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """
     For each SQL_TABLE record in virtual_record_id_to_result that has child_record_ids
@@ -2924,6 +2995,12 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
         except Exception as exc:
             # The related tables are extra context: name none, and the turn goes on.
             logger.warning("FK enrichment: limit check unavailable, naming no related table: %s", exc)
+            allowed = set()
+    if admit_ids is not None and allowed:
+        try:
+            allowed -= await _not_admitted(admit_ids, allowed)
+        except Exception as exc:
+            logger.warning("FK enrichment: people check unavailable, naming no related table: %s", exc)
             allowed = set()
     for relations in record_id_to_fk_relations.values():
         for key in ("children", "parents"):

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.agents.chat_modes.prefetch import PrefetchResult, prefetch_retrieval
+from app.modules.retrieval.retrieval_service import SEARCH_TIMED_OUT_MESSAGE
 from app.utils.chat_helpers import ImageBudget
 
 LOGGER = logging.getLogger("test")
@@ -306,6 +307,8 @@ class TestSearchFailureNotice:
          "The search index took too long to respond, so no results are shown. Please try again in a minute."),
         ("error", 500, "Unexpected server error during search."),
         ("permission_check_unavailable", 503, "We couldn't check which documents you have access to just now."),
+        # A record filter that ran out of time found nothing yet, which is not "nothing matched".
+        ("search_timed_out", 503, SEARCH_TIMED_OUT_MESSAGE),
     ])
     async def test_a_failed_search_carries_its_reason(self, status, status_code, message) -> None:
         retrieval_service = AsyncMock()
@@ -439,6 +442,24 @@ class TestAConnectedAppsLimit:
             await prefetch_retrieval(**_make_kwargs(retrieval_service=retrieval_service, filters=filters))
 
         assert graph_enrich.await_args.kwargs["connection_sources"] == sources
+
+
+class TestThePeopleScope:
+    @pytest.mark.parametrize("with_scope", [True, False])
+    async def test_the_turns_people_scope_reaches_the_graph_context(self, with_scope) -> None:
+        async def admit(ids: list[str]) -> set[str]:
+            return set(ids)
+
+        scope = admit if with_scope else None
+        retrieval_service = AsyncMock()
+        retrieval_service.search_with_filters.return_value = {
+            "status_code": 200, "searchResults": [{"metadata": {"recordId": "r1"}}], "virtual_to_record_map": {},
+        }
+        graph_enrich = AsyncMock()
+        with _pipeline([{"virtual_record_id": "vr1", "recordId": "r1"}], graph=graph_enrich):
+            await prefetch_retrieval(**_make_kwargs(retrieval_service=retrieval_service, admit_ids=scope))
+
+        assert graph_enrich.await_args.kwargs["admit_ids"] is scope
 
 
 class TestAPrivateModesEvidenceIsNotCutAgain:

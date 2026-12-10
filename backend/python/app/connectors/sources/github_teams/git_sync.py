@@ -26,6 +26,7 @@ import contextlib
 import dataclasses
 import hashlib
 import ipaddress
+import itertools
 import logging
 import math
 import os
@@ -103,6 +104,7 @@ from app.connectors.core.base.content_cache.types import (
     StoredRow,
 )
 from app.connectors.sources.github_teams.constants import CODE_FILE_MAX_SIZE_BYTES
+from app.connectors.sources.github_teams.git_history import CommitHistory
 from app.connectors.sources.github_teams.git_source import (
     FetchStopped,
     GitFetchRunner,
@@ -301,6 +303,7 @@ class GitSync:
         self._ledger: RssLedger | None = None
         self._last_paths: dict[RepoKey, int] = {}
         self.stats = SyncStats()
+        self.history = CommitHistory(self)  # file dates for the commit-date backfill, from history.git
 
     # -- availability -------------------------------------------------------------------------------------------------
     async def enabled(self) -> bool:
@@ -584,6 +587,9 @@ class GitSync:
                     size, files = await asyncio.to_thread(_tree_stats, version)
                     need = Need(disk_bytes=size, inodes=files)
         self._own, self._need = own, need
+        # the commit-date histories are the first to go when space runs short: listings and content need it more
+        if key is not None and await self.history.yield_space(key, lambda: self._measure().disk_bytes):
+            self._own = await asyncio.to_thread(_tree_stats, self.cache_root)
 
     def _measure(self, *, sample: bool = False) -> Budget:
         """The budget of the moment (no tree walk: the footprint is refreshed between chunks by ``_refresh_own``).
@@ -1001,17 +1007,21 @@ class GitSync:
                 if step.kind is StepKind.OVERSIZE:
                     oversize_bytes += sum(step.sizes.values())
                 call_blobs.update(step.shas)
-                records = []
-                for held in index.held_paths(list(step.shas)):
-                    size = step.sizes.get(held.sha, held.size_est)  # a REST fallback keeps the size the walk measured
-                    records.append(
+                # A step can hold the whole repository: build and save its records a slice at a time, each behind the gate,
+                # so the heap holds one slice of Records, not one per file of the step.
+                for part in itertools.batched(index.held_paths(list(step.shas)), self.c.batch_size * 4):
+                    await self._gate(run, watchdog)
+                    records = [
                         r._build_code_file_record(
-                            repo, held.path.decode("utf-8"), held.sha, code_on, tests_on, size=size, commit_sha=head_sha
+                            repo, held.path.decode("utf-8"), held.sha, code_on, tests_on,
+                            size=step.sizes.get(held.sha, held.size_est),  # a REST fallback keeps the size the walk measured
+                            commit_sha=head_sha,
                         )
-                    )
-                if not await r._process_records(records):
-                    complete = False
-                self.stats.persisted += len(records)
+                        for held in part
+                    ]
+                    if not await r._process_records(records):
+                        complete = False
+                    self.stats.persisted += len(part)
         elapsed = max(time.monotonic() - started, 1e-3)
         self.rates.observe("sync_s", elapsed)
         if call_blobs:  # the distinct blobs of this call, not the records persisted over every call so far

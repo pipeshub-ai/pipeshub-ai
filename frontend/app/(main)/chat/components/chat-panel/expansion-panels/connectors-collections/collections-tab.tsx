@@ -7,6 +7,7 @@ import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useDeferredLoading } from '@/app/components/ui/use-deferred-loading';
 import { ChatApi, type KnowledgeBaseForChat, type ListCollectionsForChatResult } from '@/chat/api';
 import { useChatStore } from '@/chat/store';
+import { useKnowledgeHubViewer } from '@/app/(main)/knowledge-base/knowledge-hub-viewer';
 import { hasAnyFilter } from '@/chat/utils/tree-selection';
 import { useMainChatConnectorDefaultHint } from '@/chat/hooks/use-main-chat-connector-default-hint';
 import { groupByTime, getNonEmptyGroups } from '@/lib/utils/group-by-time';
@@ -153,6 +154,7 @@ export function CollectionsTab({
   const [rootsListMeta, setRootsListMeta] = useState<ChildListMeta | null>(null);
   const [loadingMoreApps, setLoadingMoreApps] = useState(false);
 
+  const viewer = useKnowledgeHubViewer();
   const setCollectionNamesCache = useChatStore((s) => s.setCollectionNamesCache);
   const setCollectionMetaCache = useChatStore((s) => s.setCollectionMetaCache);
   const { t } = useTranslation();
@@ -187,7 +189,7 @@ export function CollectionsTab({
         let pagesFetched = 0;
         while (hasMore && pagesFetched < MAX_ROOT_PAGES_RESTRICT_MODE) {
           pagesFetched += 1;
-          const res = await ChatApi.listCollectionsForChat({ cursor, limit: ROOT_APPS_PAGE_LIMIT, origins });
+          const res = await ChatApi.listCollectionsForChat({ cursor, limit: ROOT_APPS_PAGE_LIMIT, origins, ...(viewer ? { viewer } : {}) });
           if (isStale()) return;
           const batch = transformToCollectionItems(res.knowledgeBases);
           for (const c of batch) {
@@ -218,7 +220,7 @@ export function CollectionsTab({
         setCollectionNamesCache(nameMap);
         setCollectionMetaCache(metaMap);
       } else {
-        const res = await ChatApi.listCollectionsForChat({ limit: ROOT_APPS_PAGE_LIMIT, origins });
+        const res = await ChatApi.listCollectionsForChat({ limit: ROOT_APPS_PAGE_LIMIT, origins, ...(viewer ? { viewer } : {}) });
         if (isStale()) return;
         const items = transformToCollectionItems(res.knowledgeBases);
         setCollections(items);
@@ -239,7 +241,7 @@ export function CollectionsTab({
     } finally {
       if (!isStale()) setIsLoading(false);
     }
-  }, [restrictToKbIds, origins, setCollectionNamesCache, setCollectionMetaCache]);
+  }, [restrictToKbIds, origins, viewer, setCollectionNamesCache, setCollectionMetaCache]);
 
   const loadMoreApps = useCallback(async () => {
     if (!rootsListMeta?.hasMore || loadingMoreApps) return;
@@ -250,6 +252,7 @@ export function CollectionsTab({
         cursor: rootsListMeta.nextCursor,
         limit: ROOT_APPS_PAGE_LIMIT,
         origins,
+        ...(viewer ? { viewer } : {}),
       });
       if (gen !== fetchGenRef.current) return;
       const newItems = transformToCollectionItems(res.knowledgeBases);
@@ -282,7 +285,7 @@ export function CollectionsTab({
     } finally {
       if (gen === fetchGenRef.current) setLoadingMoreApps(false);
     }
-  }, [rootsListMeta, loadingMoreApps, origins, setCollectionNamesCache, setCollectionMetaCache]);
+  }, [rootsListMeta, loadingMoreApps, origins, viewer, setCollectionNamesCache, setCollectionMetaCache]);
 
   useEffect(() => {
     fetchCollections();

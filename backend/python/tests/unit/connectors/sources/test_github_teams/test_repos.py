@@ -27,6 +27,7 @@ from app.config.constants.arangodb import ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.github_teams.constants import CODE_FILE_MAX_SIZE_BYTES
+from app.connectors.sources.github_teams.models import GitHubLiterals
 from app.connectors.sources.github_teams.models import (
     blob_external_id as _blob_external_id,
 )
@@ -34,6 +35,7 @@ from app.connectors.sources.github_teams.models import (
     tree_external_id as _tree_external_id,
 )
 from app.connectors.sources.github_teams.repos import ReposSync
+from app.connectors.sources.github_teams.timestamps import BackfillRateLimitedError
 from app.connectors.sources.github_teams.timestamps import (
     aggregate_folder_timestamps as _aggregate_folder_timestamps,
 )
@@ -154,7 +156,7 @@ class TestTimestampBackfill:
         await sync.timestamps.backfill_repo(repo)
 
         sync.timestamps._fetch_commit_dates.assert_awaited_once_with(
-            repo.owner.login, repo.name, ["src/main.py"], repo.default_branch,
+            repo.owner.login, repo.name, ["src/main.py"], repo.default_branch, ANY,
         )
         [patches] = _patch_calls(c, "records")
         [patch] = patches
@@ -224,6 +226,44 @@ class TestTimestampBackfill:
         assert _patch_calls(c, "records") == []
         [repair_patches] = _patch_calls(c, "files")
         assert repair_patches == [{"id": "node-tree-src", "isFile": False}]
+
+    async def test_reads_only_the_fields_it_uses_and_patches_as_with_whole_nodes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A 100k-file repository read whole nodes three times per backfill; the reads now name the five fields the passes
+        use (a projection returns the key as ``_key``), and the patches are the same as from whole nodes."""
+        monkeypatch.setattr("app.connectors.sources.github_teams.timestamps.get_epoch_timestamp_in_ms", lambda: 1)
+        fields = ["_key", "externalRecordId", "sourceCreatedAtTimestamp", "sourceLastModifiedTimestamp", "isDeleted"]
+        nodes = [
+            {**_code_node(1, "src/main.py"), "recordType": "CODE_FILE"},
+            {**_code_node(1, "src/lib.py"), "recordType": "CODE_FILE", "sourceCreatedAtTimestamp": 50, "sourceLastModifiedTimestamp": 60},
+            {**_code_node(1, "src/old.py"), "recordType": "CODE_FILE", "isDeleted": True},
+            {**_folder_node(1, "src"), "recordType": "FILE"},
+        ]
+        for node in nodes:
+            node.update(_key=node["id"], recordName="large", connectorId="github-conn-1", externalGroupId="1-code-repository")
+
+        async def run(project: bool) -> tuple[list[tuple], list[object]]:
+            c = make_mock_connector()
+            c.runtime.refresh_token_if_needed = AsyncMock()
+            sync = ReposSync(c)
+            dates = {"src/main.py": (100, 200)}
+
+            async def read(*, collection: str, filters: dict, return_fields: list[str] | None = None) -> list[dict]:
+                rows = [n for n in nodes if all(n.get(k) == v for k, v in filters.items())]
+                if project and return_fields is not None:
+                    return [{f: n.get(f) for f in return_fields} for n in rows]  # the stores return None for an absent field
+                return [dict(n) for n in rows]
+
+            c.data_entities_processor.get_nodes_by_filters = AsyncMock(side_effect=read)
+            sync.timestamps._fetch_commit_dates = AsyncMock(return_value=(dates, None))
+            await sync.timestamps.backfill_repo(make_repo(repo_id=1))
+            calls = c.data_entities_processor.get_nodes_by_filters.await_args_list
+            patches = [call.args for call in c.data_entities_processor.batch_update_nodes.await_args_list]
+            return patches, [call.kwargs.get("return_fields") for call in calls]
+
+        whole, _ = await run(project=False)
+        projected, asked = await run(project=True)
+        assert asked == [fields, fields, fields]
+        assert projected == whole and whole
 
 
 def _graphql_response(target: dict) -> object:
@@ -508,6 +548,60 @@ class TestCommitDateFailures:
         assert [len(b) for b in graphql_batches] == [20, 10]
         assert len(rest_paths) <= 10
 
+    async def test_the_backfill_keeps_the_split_size_across_its_batches(self) -> None:
+        """The linux run: a 100-path query was too heavy for every batch, and each
+        backfill batch started again at 100, paying the failed 100 and 50 (three
+        ds_call attempts each) once per 100 files."""
+        def graphql(query: str) -> object:
+            if len(_graphql_paths(query)) > 25:
+                return failed_response("HTTP 502: <html>", status_code=502)
+            return _one_commit_each(query)
+
+        c, rest_paths, batches = self._connector(graphql)
+        c.runtime.refresh_token_if_needed = AsyncMock()
+        repo = make_repo(repo_id=1)
+        paths = [f"src/f{i}.py" for i in range(200)]
+        c.data_entities_processor.get_nodes_by_filters = AsyncMock(
+            return_value=[_code_node(1, p) for p in paths],
+        )
+        sync = ReposSync(c)
+        c.repos = sync
+
+        await sync.timestamps._backfill_file_timestamps(repo, f"{repo.id}-code-repository")
+
+        assert rest_paths == []
+        assert sum(len(p) for p in _patch_calls(c, "records")) == 200
+        assert [len(b) for b in batches] == [100, 50, *[25] * 8]
+
+    async def test_the_backfill_keeps_the_oldest_commit_split_size_across_its_batches(self) -> None:
+        """Pass 2 (each path's oldest commit) restarted at the whole batch too."""
+        def graphql(query: str) -> object:
+            paths = _graphql_paths(query)
+            if "after:" not in query:
+                return _graphql_response({
+                    f"p{i}": {"totalCount": 3, "nodes": [{"authoredDate": "2024-02-01T00:00:00Z"}], "pageInfo": {"endCursor": "abc 0"}}
+                    for i in range(len(paths))
+                })
+            if len(paths) > 25:
+                return failed_response("HTTP 502: <html>", status_code=502)
+            return _graphql_response({f"p{i}": {"nodes": [{"authoredDate": "2023-01-01T00:00:00Z"}]} for i in range(200)})
+
+        c, rest_paths, batches = self._connector(graphql)
+        c.runtime.refresh_token_if_needed = AsyncMock()
+        repo = make_repo(repo_id=1)
+        paths = [f"src/f{i}.py" for i in range(200)]
+        c.data_entities_processor.get_nodes_by_filters = AsyncMock(return_value=[_code_node(1, p) for p in paths])
+        sync = ReposSync(c)
+        c.repos = sync
+
+        await sync.timestamps._backfill_file_timestamps(repo, f"{repo.id}-code-repository")
+
+        assert rest_paths == []
+        patches = [p for call in _patch_calls(c, "records") for p in call]
+        assert len(patches) == 200 and all(p["sourceCreatedAtTimestamp"] == 1672531200000 for p in patches)
+        # per backfill batch: the newest-commit query, then the oldest-commit queries
+        assert [len(b) for b in batches] == [100, 100, 50, 25, 25, 25, 25, 100, 25, 25, 25, 25]
+
     async def test_a_rate_limited_backfill_pauses_until_the_next_sync(self) -> None:
         from app.connectors.sources.github_teams.timestamps import _GraphqlFailure
 
@@ -533,6 +627,136 @@ class TestCommitDateFailures:
         c.logger.error.assert_not_called()
         assert any("paused" in str(call.args[0]) for call in c.logger.info.call_args_list)
         assert sync.timestamps._task is None
+
+
+_SYNCED_SHA = "a" * 40
+
+
+class TestBackfillFromHistory:
+    """Past one GraphQL batch of undated files the backfill reads their dates from the repository's own history at the synced
+    commit (no API call); the API dates what that leaves. The linux backlog took ~83 h over GraphQL."""
+
+    @staticmethod
+    def _backfill(
+        paths: list[str], from_history: object, *, checkpoint: object = None, graphql=_one_commit_each,
+    ) -> tuple[object, ReposSync, list[list[str]]]:
+        c, rest_paths, batches = TestCommitDateFailures._connector(graphql)
+        c.runtime.refresh_token_if_needed = AsyncMock()
+        c.data_entities_processor.get_nodes_by_filters = AsyncMock(return_value=[_code_node(1, p) for p in paths])
+        sync = ReposSync(c)
+        c.repos = sync
+        sync._get_checkpoint = AsyncMock(
+            return_value={GitHubLiterals.LAST_COMMIT_SHA.value: _SYNCED_SHA} if checkpoint is None else checkpoint,
+        )
+        sync.git.history.commit_dates = AsyncMock(return_value=from_history)
+        sync.git.history.discard = AsyncMock()
+        sync.git.history.mark_walked = MagicMock()
+        return c, sync, batches
+
+    @staticmethod
+    async def _run(sync: ReposSync) -> None:
+        await sync.timestamps._backfill_file_timestamps(make_repo(repo_id=1), "1-code-repository")
+
+    async def test_a_large_backlog_is_dated_from_the_history_without_an_api_call(self) -> None:
+        paths = [f"src/f{i}.py" for i in range(150)]
+        c, sync, batches = self._backfill(paths, dict.fromkeys(paths, (1000, 2000)))
+
+        await self._run(sync)
+
+        assert batches == []
+        sync.git.history.commit_dates.assert_awaited_once_with(ANY, _SYNCED_SHA, paths)
+        patches = [p for call in _patch_calls(c, "records") for p in call]
+        assert len(patches) == 150
+        assert {(p["sourceCreatedAtTimestamp"], p["sourceLastModifiedTimestamp"]) for p in patches} == {(1000, 2000)}
+        sync.git.history.mark_walked.assert_called_once_with(ANY, _SYNCED_SHA)
+        sync.git.history.discard.assert_awaited_once()
+
+    async def test_a_failed_write_keeps_the_history_and_its_walk(self) -> None:
+        """A write that failed leaves files undated: the history stays and the next backfill walks it again."""
+        paths = [f"src/f{i}.py" for i in range(150)]
+        c, sync, _batches = self._backfill(paths, dict.fromkeys(paths, (1000, 2000)))
+        c.data_entities_processor.batch_update_nodes = AsyncMock(side_effect=[None, RuntimeError("store down")])
+
+        await self._run(sync)
+
+        sync.git.history.mark_walked.assert_not_called()
+        sync.git.history.discard.assert_not_awaited()
+
+    async def test_a_failed_api_write_keeps_the_history(self) -> None:
+        paths = [f"src/f{i}.py" for i in range(150)]
+        c, sync, _batches = self._backfill(paths, dict.fromkeys(paths[:140], (1000, 2000)))
+        c.data_entities_processor.batch_update_nodes = AsyncMock(side_effect=[None, None, RuntimeError("store down")])
+
+        await self._run(sync)
+
+        sync.git.history.mark_walked.assert_called_once()
+        sync.git.history.discard.assert_not_awaited()
+
+    async def test_only_the_paths_the_history_left_undated_go_to_the_api(self) -> None:
+        paths = [f"src/f{i}.py" for i in range(150)]
+        c, sync, batches = self._backfill(paths, dict.fromkeys(paths[:140], (1000, 2000)))
+
+        await self._run(sync)
+
+        assert batches == [paths[140:]]
+        assert sum(len(p) for p in _patch_calls(c, "records")) == 150
+
+    async def test_without_the_history_the_api_path_is_unchanged(self) -> None:
+        paths = [f"src/f{i}.py" for i in range(150)]
+        c, sync, batches = self._backfill(paths, None)
+
+        await self._run(sync)
+
+        assert batches == [paths[:100], paths[100:]]
+        assert sum(len(p) for p in _patch_calls(c, "records")) == 150
+
+    @pytest.mark.parametrize("checkpoint", [{}, {GitHubLiterals.LAST_COMMIT_SHA.value: None}])
+    async def test_without_a_synced_commit_the_history_is_not_asked(self, checkpoint: dict) -> None:
+        """A sync that ended with errors withholds its commit; a branch name may have moved past the stored records."""
+        paths = [f"src/f{i}.py" for i in range(150)]
+        _c, sync, batches = self._backfill(paths, {}, checkpoint=checkpoint)
+
+        await self._run(sync)
+
+        sync.git.history.commit_dates.assert_not_awaited()
+        assert sum(len(b) for b in batches) == 150
+
+    async def test_one_path_past_a_graphql_batch_goes_to_the_history(self) -> None:
+        paths = [f"src/f{i}.py" for i in range(101)]
+        _c, sync, batches = self._backfill(paths, dict.fromkeys(paths, (1000, 2000)))
+
+        await self._run(sync)
+
+        sync.git.history.commit_dates.assert_awaited_once()
+        assert batches == []
+
+    async def test_a_backlog_one_graphql_batch_holds_is_not_worth_a_history_fetch(self) -> None:
+        paths = [f"src/f{i}.py" for i in range(100)]
+        _c, sync, batches = self._backfill(paths, {})
+
+        await self._run(sync)
+
+        sync.git.history.commit_dates.assert_not_awaited()
+        assert batches == [paths]
+
+    async def test_the_history_stays_while_a_rate_limit_leaves_files_undated(self) -> None:
+        paths = [f"src/f{i}.py" for i in range(150)]
+        limited = failed_response("API rate limit exceeded", status_code=403)
+        _c, sync, _batches = self._backfill(paths, dict.fromkeys(paths[:20], (1000, 2000)), graphql=lambda _q: limited)
+
+        with pytest.raises(BackfillRateLimitedError):
+            await self._run(sync)
+
+        sync.git.history.discard.assert_not_awaited()
+
+    async def test_a_repository_with_nothing_undated_drops_its_history(self) -> None:
+        _c, sync, batches = self._backfill([], {})
+
+        await self._run(sync)
+
+        sync.git.history.discard.assert_awaited_once()
+        sync.git.history.commit_dates.assert_not_awaited()
+        assert batches == []
 
 
 class TestIncrementalTimestampStamping:

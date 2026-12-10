@@ -81,6 +81,33 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     expect(asBob.map((m) => m.content)).to.deep.equal([FOREIGN_TURN_STUB, FOREIGN_TURN_STUB]);
   });
 
+  describe('the people a turn was filtered to', () => {
+    const PEOPLE = [{ roles: ['author'], ids: ['person-1'], labels: ['Priya Shah'] }];
+    const asked = (senderId: string | null): ForkSourceMessage[] =>
+      ['user_query', 'bot_response'].map((type) => ({
+        ...message(type, senderId, 'text'),
+        fields: { appliedFilters: { people: PEOPLE, apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }] } },
+      }));
+
+    it('a forker who did not send a copied turn gets no people, keeps the place chips, and the label is nowhere in the copy', () => {
+      // The owner's turn passes its label check for bob (its answer is message 1).
+      const copy = forkTranscript(asked(null), BOB, OWNER, new Set(['1']));
+      expect(copy.map((m) => m.foreignTurn)).to.deep.equal([false, false]);
+      for (const m of copy) {
+        expect(m.fields.appliedFilters).to.not.have.property('people');
+        expect(m.fields.appliedFilters).to.deep.include({ apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }] });
+      }
+      expect(JSON.stringify(copy)).to.not.contain('Priya Shah').and.not.contain('person-1');
+    });
+
+    it('the sender forking keeps their people, with the sender named or implied as the owner', () => {
+      for (const [sender, forker] of [[null, OWNER], [BOB, BOB]] as const) {
+        const copy = forkTranscript(asked(sender), forker, OWNER);
+        for (const m of copy) expect(m.fields.appliedFilters).to.deep.include({ people: PEOPLE });
+      }
+    });
+  });
+
   const full = '::artifact[a.png](record:A){image/png|doc-A|A|IMAGE|3}';
   const noUrl = '::artifact[b.csv]{text/csv|doc-B|B|DATA|1}';
   const legacy = '::artifact[c.pdf](https://signed/url){application/pdf|doc-C|C}';

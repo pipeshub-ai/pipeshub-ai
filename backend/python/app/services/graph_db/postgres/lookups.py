@@ -598,7 +598,9 @@ class LookupsMixin(PgBase):
                   UNION SELECT e.to_id, up.d + 1 FROM up JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_id = up.id WHERE up.d < $4)
                 SELECT DISTINCT up.id FROM up LEFT JOIN graph.nodes g ON g.org_id = $1 AND g.coll = 'recordGroups' AND g.id = up.id
                   LEFT JOIN graph.nodes a ON a.org_id = $1 AND a.coll = 'apps' AND a.id = up.id
-                WHERE up.d = 0 OR (g.id IS NOT NULL AND g.doc->>'orgId' = $3) OR a.id IS NOT NULL""", org, list(record_ids), org_id, depth, transaction=transaction)
+                WHERE up.d = 0 OR (g.id IS NOT NULL AND g.doc->>'orgId' = $3) OR a.id IS NOT NULL
+                UNION SELECT r.doc->>'connectorId' FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[])
+                  AND r.doc->>'orgId' = $3 AND r.doc->>'connectorId' IS NOT NULL""", org, list(record_ids), org_id, depth, transaction=transaction)
             keys = [r["id"] for r in rows]
             keys += [k for k in record_ids if k not in set(keys)]
             det = await self._lrows("""/* pipeshub:graph.get_record_parent_adjacency_detail */ SELECT k.id,
@@ -606,6 +608,8 @@ class LookupsMixin(PgBase):
                   CASE WHEN rec.id IS NOT NULL THEN coalesce(rec.doc->>'recordName', rec.doc->>'name', rec.doc->>'title', rec.id)
                        WHEN rg.id IS NOT NULL THEN coalesce(rg.doc->>'groupName', rg.doc->>'name', rg.id)
                        ELSE coalesce(app.doc->>'name', app.doc->>'appName', app.id) END AS name,
+                  CASE WHEN rec.id IS NULL AND rg.id IS NOT NULL THEN rg.doc->>'groupType' END AS group_type,
+                  CASE WHEN rec.id IS NOT NULL THEN rec.doc->>'connectorId' END AS connector_id,
                   coalesce((SELECT jsonb_agg(DISTINCT jsonb_build_object('parent_id', e.from_id, 'parent_type', 'record', 'via', 'nodeRelations'))
                     FROM graph.edges e JOIN graph.nodes p ON p.org_id = $1 AND p.coll = 'records' AND p.id = e.from_id AND p.doc->>'orgId' = $3
                     WHERE rec.id IS NOT NULL AND e.org_id = $1 AND e.coll = 'nodeRelations' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT') AND e.to_coll = 'records' AND e.to_id = rec.id AND e.from_coll = 'records'), '[]'::jsonb) AS rr,
@@ -625,7 +629,9 @@ class LookupsMixin(PgBase):
         nodes: dict[str, Any] = {}
         parents: dict[str, Any] = {}
         for r in det:
-            nodes[r["id"]] = {"id": r["id"], "type": r["type"], "name": r["name"] or r["id"]}
+            nodes[r["id"]] = {"id": r["id"], "type": r["type"], "name": r["name"] or r["id"],
+                              **({"groupType": r["group_type"]} if r["group_type"] else {}),
+                              **({"connectorId": r["connector_id"]} if r["connector_id"] else {})}
             parents[r["id"]] = [*_doc_list(r["rr"]), *_doc_list(r["bt"])]
         return {"nodes": nodes, "parents": parents}
 

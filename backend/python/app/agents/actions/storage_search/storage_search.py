@@ -2409,9 +2409,14 @@ class StoragePatternMatch:
         """What limits this turn's rows (its selection and every server-set
         bound), as a key: two turns of one user under different limits must not
         share a permission answer."""
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            turn_people_clauses,
+        )
         from app.modules.retrieval.selection_scope import row_limit_key
 
-        return row_limit_key(self.state.get("filters") or {})
+        people = turn_people_clauses(self.state)
+        key = row_limit_key(self.state.get("filters") or {})
+        return (*key, ("people", (json_mod.dumps(people, sort_keys=True),))) if people is not None else key
 
     async def _fetch_accessible_vrids(self, vrids: list[str]) -> dict[str, str] | None:
         user_id = knowledge_user_id_of(self.state)
@@ -2461,6 +2466,7 @@ class StoragePatternMatch:
         """The scopes a cited record must lie in (empty when the turn has
         none), resolved as the pattern-match merge resolves them, or None when
         they cannot be: callers fail closed."""
+        from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_scope
         from app.modules.retrieval.selection_scope import (
             allowed_filters,
             limits_rows,
@@ -2469,12 +2475,18 @@ class StoragePatternMatch:
         )
 
         filters = self.state.get("filters") or {}
+        try:
+            # The turn's people bound which record may be cited, as one more scope.
+            people = await turn_people_scope(self.state)
+        except Exception:
+            return None
         if not (limits_rows(filters) or allowed_filters(filters)):
-            return []
+            return [people] if people is not None else []
         user_key = await resolve_user_key(graph_provider, user_id, org_id)
         if not user_key:
             return None
-        return (await resolve_request_scopes(graph_provider, user_key, org_id, filters))[1]
+        scopes = (await resolve_request_scopes(graph_provider, user_key, org_id, filters))[1]
+        return [*scopes, people] if people is not None else scopes
 
     async def _build_accessible_view(
         self, connector_dir: str, allowed_vrids: frozenset[str] | None = None,

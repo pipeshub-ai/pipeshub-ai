@@ -72,6 +72,7 @@ from app.agents.actions.knowledge_graph.ops.outside_dates import (
     shown_ids,
     wants_outside_dates,
 )
+from app.agents.actions.knowledge_graph.ops.people_args import with_people_clauses
 from app.agents.actions.knowledge_graph.ops.results import (
     _RECORD_NAME_RE,
     dedupe_append_final_results,
@@ -91,8 +92,10 @@ from app.agents.actions.knowledge_graph.ops.search import (
     unresolved_entity_ids,
 )
 from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
+from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 from app.agents.actions.util.tool_summaries import bullet_list
 from app.config.configuration_service import STORE_FAILURES
+from app.harness.knowledge.caller import caller_user_id_of
 from app.models.source_dates import (
     DATED_ONLY_TIME_RANGE_KEY,
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
@@ -106,6 +109,12 @@ from app.modules.agents.qna.chat_state import (
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.provenance import note_retrieved_by
 from app.modules.retrieval.source_diversity import plain_ranking
+from app.modules.retrieval.turn_filters import (
+    TURN_TIME_RANGE_STATE_KEY,
+    intersect_time_ranges,
+    token_user_id_of,
+    turn_record_filters,
+)
 from app.services.graph_db.dated_scope import shared_dated_scope
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.env_utils import enabled_unless_off
@@ -341,6 +350,7 @@ class _Scope:
 
 async def _resolve_scope(
     state: ChatState, source_ids: list[str] | None, entity_ids: list[str] | None,
+    people: list[dict] | None = None,
 ) -> _Scope | str:
     """The same scope knowledgegraph__search would search, or an error result.
 
@@ -366,6 +376,9 @@ async def _resolve_scope(
         controls[STRICT_SCOPE_FILTER_KEY] = True
     if agent_filters.get("entityFilters"):
         controls["entityFilters"] = agent_filters["entityFilters"]
+    # The turn's people and types narrow every period's search.
+    # The tool's own people (``ops/people_args``) hold with the turn's.
+    controls.update(turn_record_filters(with_people_clauses(agent_filters, people)))
 
     if unknown:
         notes.append(f"Note: entity_ids {unknown} can scope nothing in this turn and were ignored.")
@@ -593,6 +606,7 @@ async def execute_timeline_search(
     source_ids: list[str] | None = None,
     entity_ids: list[str] | None = None,
     note: str | None = None,
+    people: list[dict] | None = None,
 ) -> str | list[Part]:
     if not query or not query.strip():
         return _json("error", "No search query provided", error_code=INVALID_CALL)
@@ -612,6 +626,12 @@ async def execute_timeline_search(
         end_ms = min(end_ms, _now_ms())
     if start_ms is not None and end_ms is not None and start_ms > end_ms:
         return _json("error", "start must be on or before end — got an inverted range.", error_code=INVALID_CALL)
+    # The turn's dates hold the span too: its periods are planned inside them, and every search below keeps them.
+    turn_time_range = state.get(TURN_TIME_RANGE_STATE_KEY) or None
+    turn_bounds = intersect_time_ranges(turn_time_range, {after_key: start_ms, before_key: end_ms}) or {}
+    start_ms, end_ms = turn_bounds.get(after_key), turn_bounds.get(before_key)
+    if start_ms is not None and end_ms is not None and start_ms > end_ms:
+        return _json("success", "No results found: this span lies outside the dates this conversation is filtered to.")
 
     log = state.get("logger", logger)
     retrieval_service = state.get("retrieval_service")
@@ -620,7 +640,7 @@ async def execute_timeline_search(
 
     outside_task: asyncio.Task[Any] | None = None
     try:
-        scope = await _resolve_scope(state, source_ids, entity_ids)
+        scope = await _resolve_scope(state, source_ids, entity_ids, people)
         if isinstance(scope, str):
             return scope
 
@@ -632,8 +652,10 @@ async def execute_timeline_search(
                     user_id=knowledge_user_id_of(state),
                     limit=limit,
                     filter_groups=filter_groups,
-                    time_range=time_range,
+                    time_range=intersect_time_ranges(turn_time_range, time_range),
                     virtual_record_ids_from_tool=scope.virtual_record_ids,
+                    caller_user_id=caller_user_id_of(state.get("user_info")),
+                    people_self_user_id=token_user_id_of(state),
                     **({"code_vector_scope": code_scope} if (code_scope := state.get("code_vector_scope")) else {}),
                 )
             return search
@@ -722,6 +744,7 @@ async def automatic_timeline_search(
     modified_before: str | None = None,
     source_ids: list[str] | None = None,
     entity_ids: list[str] | None = None,
+    people: list[dict] | None = None,
 ) -> str | list[Part] | None:
     """knowledgegraph__search as this tool's search when its dates are bounds
     on one date over a span ``auto_timeline_field`` picks, or None for the
@@ -743,7 +766,7 @@ async def automatic_timeline_search(
     return await execute_timeline_search(
         state, query,
         start=bounds[after_arg], end=bounds[before_arg], date_field=date_field,
-        source_ids=source_ids, entity_ids=entity_ids,
+        source_ids=source_ids, entity_ids=entity_ids, people=people,
         note=(
             f"Note: {_AUTO_NOTE} For one ranked search instead, keep the dates to "
             f"{AUTO_TIMELINE_MIN_DAYS} days or less."
@@ -1086,15 +1109,17 @@ async def _build_contexts(state: ChatState, hits: list[_PeriodHits]) -> list[Any
 
     config_service = state.get("config_service")
     graph_provider = state.get("graph_provider")
+    org_id = state.get("org_id", "")
     builder = KnowledgeContextBuilder(
         blob_store=BlobStorage(
             logger=state.get("logger", logger), config_service=config_service, graph_provider=graph_provider,
         ),
         graph_provider=graph_provider,
-        org_id=state.get("org_id", ""),
+        org_id=org_id,
         user_id=knowledge_user_id_of(state),
         config_service=config_service,
         connection_sources=connection_sources_of(state.get("filters")),
+        admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
     )
     is_multimodal_llm = bool(state.get("is_multimodal_llm", False))
     return await asyncio.gather(*(

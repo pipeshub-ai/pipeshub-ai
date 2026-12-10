@@ -7,6 +7,8 @@ import type { NodeType } from '@/app/(main)/knowledge-base/types';
 import type { AppliedFilterNode, AppliedFilters as AppliedFiltersData } from '../types';
 import { useTranslation } from 'react-i18next';
 import { BELOW_APP_KEYS, selectedNodeKind, type SelectedNodeKind } from '../utils/tree-selection';
+import { composerFilterCount, fromAppliedFilters } from '../stores/composer-filters-store';
+import { SentComposerFilters } from './composer-filters/composer-filters-row';
 
 interface ResolvedFilterNode {
   id: string;
@@ -58,7 +60,10 @@ export function AppliedFilters({ appliedFilters, onOpenNode }: AppliedFiltersPro
     [appliedFilters, t]
   );
 
-  if (resolvedNodes.length === 0) return null;
+  const composer = useMemo(() => fromAppliedFilters(appliedFilters), [appliedFilters]);
+  const hasComposer = composerFilterCount(composer) > 0;
+
+  if (resolvedNodes.length === 0 && !hasComposer) return null;
 
   return (
     <Flex align="center" gap="2" wrap="wrap" style={{ marginTop: 'var(--space-2)' }}>
@@ -116,6 +121,7 @@ export function AppliedFilters({ appliedFilters, onOpenNode }: AppliedFiltersPro
         </Flex>
         );
       })}
+      {hasComposer && <SentComposerFilters filters={composer} />}
     </Flex>
   );
 }

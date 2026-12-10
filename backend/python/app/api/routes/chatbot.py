@@ -91,6 +91,7 @@ from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
 from app.modules.retrieval.filter_schema import validate_request_filters
+from app.modules.retrieval.result_provenance import read_provenance
 from app.modules.retrieval.retrieval_service import RetrievalService
 from app.modules.retrieval.selection_scope import (
     SelectionTooLargeError,
@@ -182,7 +183,7 @@ from app.utils.entity_vector_store import (  # noqa: F401 - warm_up is imported 
     load_entity_vector_store,
     warm_up_entity_vector_store,
 )
-from app.utils.error_class import mark_error
+from app.utils.error_class import log_failure, mark_error
 from app.utils.image_utils import downscale_to_limits
 from app.utils.llm import (
     LLM_MISSING_FOR_CHAT,
@@ -191,6 +192,7 @@ from app.utils.llm import (
     ModelNotAllowedError,
     build_chat_model,
 )
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_sse_event
 from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
 from app.utils.time_ordered_id import new_time_ordered_id
@@ -1795,6 +1797,9 @@ _RECORDS_PER_URL_LIMIT = 50
 # work a slow graph is still doing; this also ends the wait on one that stopped answering at all
 # (a paused server, a dead connection), so abandoned checks don't pile up behind the readers.
 RECORD_ACCESS_BUDGET_SECONDS = 5.0
+# The longest provenance may add to an answer when the caller sets no answer time: well inside the caller's own
+# read deadline, so display data never decides whether the answer arrives.
+PROVENANCE_DEFAULT_SECONDS = 0.5
 
 # One request carries every record id one read of a reader needs, up to this many: the reader and their grants are
 # resolved once, and the ids are checked a chunk at a time, a few chunks at once.
@@ -1816,6 +1821,12 @@ class KnowledgeLimitBody(BaseModel):
     records: list[str] = Field(default_factory=list, max_length=50)
 
 
+class ConnectionLimitBody(BaseModel):
+    apps: list[str] = Field(default_factory=list, max_length=500)
+    recordGroups: list[str] = Field(default_factory=list, max_length=500)
+    records: list[str] = Field(default_factory=list, max_length=500)
+
+
 class RecordAccessRequest(BaseModel):
     recordIds: list[str] = Field(default_factory=list, max_length=RECORD_ACCESS_MAX_IDS)
     # Addresses of records known only by link (a tool's reference data): readable
@@ -1824,6 +1835,14 @@ class RecordAccessRequest(BaseModel):
     # The reader's own request came with a token limited to these sources (a connected app or a personal access
     # token): what lies outside them is unreadable for this read, as for every other read by that token.
     knowledgeLimit: KnowledgeLimitBody | None = None
+    # "provenance": source dates, folder trail, Author and Last modified by of the readable records, for this viewer.
+    include: list[Literal["provenance"]] = Field(default_factory=list, max_length=1)
+    # The limit of the connected app the viewer reads through (Node's authenticated request). It only narrows the
+    # folder trails provenance shows; it never widens what is readable.
+    connectionLimit: ConnectionLimitBody | None = None
+    # With "provenance": answer within this many ms of receipt (the caller's deadline less a margin), without
+    # provenance when that is all the time allows. Without it provenance gets PROVENANCE_DEFAULT_SECONDS at most.
+    answerWithinMs: int | None = Field(default=None, ge=0, le=int(RECORD_ACCESS_BUDGET_SECONDS * 1000))
 
 
 class InactiveReaderError(Exception):
@@ -1951,6 +1970,49 @@ async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str], org_id
     return deleted | set(rest)
 
 
+async def _viewer_provenance(
+    graph_provider: IGraphDBProvider, record_ids: list[str], org_id: str, viewer_id: str,
+    connection_limit: ConnectionLimitBody | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Display data for records the viewer was just found to read; it fails open to none."""
+    if not record_ids:
+        return {}
+    try:
+        from app.edition_config import user_lookup_scope
+
+        # The viewer's user in this org: a person in two orgs has a user in each, with that org's grants.
+        viewer = await get_caller_user(graph_provider, viewer_id, raise_on_error=True, **user_lookup_scope(org_id))
+    except Exception as exc:
+        log_failure(logger, "provenance.read_failed", exc, include_error_text=False, record_count=len(record_ids))
+        return {}
+    viewer_key = (viewer or {}).get("_key") or (viewer or {}).get("id")
+    if not viewer_key:
+        return {}
+    return await read_provenance(
+        record_ids, graph_provider=graph_provider, org_id=org_id, viewer_user_key=viewer_key, logger=logger,
+        connection_limit=None if connection_limit is None else connection_limit.model_dump(),
+    )
+
+
+async def _provenance_within(
+    seconds: float, graph_provider: IGraphDBProvider, record_ids: list[str], org_id: str, viewer_id: str,
+    connection_limit: ConnectionLimitBody | None,
+) -> dict[str, dict[str, Any]]:
+    """``_viewer_provenance`` within ``seconds`` (what is left of the caller's answer time). Past it the answer goes out
+    without provenance: a slow display read must not hold the access answer until Node gives up and hides it."""
+    if not record_ids:
+        return {}
+    if seconds <= 0:
+        log_event(logger, "provenance.skipped_out_of_budget", record_count=len(record_ids))
+        return {}
+    try:
+        async with asyncio.timeout(seconds):
+            return await _viewer_provenance(graph_provider, record_ids, org_id, viewer_id, connection_limit)
+    except TimeoutError:
+        log_event(logger, "provenance.skipped_out_of_budget", record_count=len(record_ids))
+        return {}
+
+
 @router.post("/chat/records/access")
 @inject
 async def check_viewer_record_access(
@@ -1971,6 +2033,8 @@ async def check_viewer_record_access(
     ids = list(dict.fromkeys(r for r in payload.recordIds if r))
     urls = list(dict.fromkeys(u for u in payload.webUrls if u))
     by_url: dict[str, list[str]] = {}
+    received = asyncio.get_running_loop().time()
+    budget_ends = received + RECORD_ACCESS_BUDGET_SECONDS
     try:
         async with asyncio.timeout(RECORD_ACCESS_BUDGET_SECONDS):
             if urls:
@@ -2003,8 +2067,26 @@ async def check_viewer_record_access(
         raise HTTPException(status_code=403, detail="The reader's account is not active") from exc
     except (TimeoutError, PermissionVerificationUnavailableError, SelectionTooLargeError) as exc:
         raise HTTPException(status_code=503, detail="Access check unavailable") from exc
+    accessible = [r for r in ids if r in readable]
+    now = asyncio.get_running_loop().time()
+    provenance_ends = min(budget_ends, (
+        received + payload.answerWithinMs / 1000 if payload.answerWithinMs is not None
+        else now + PROVENANCE_DEFAULT_SECONDS
+    ))
+    provenance = (
+        {"provenance": await _provenance_within(
+            provenance_ends - now,
+            graph_provider, accessible, org_id, viewer_id,
+            # The token's own limit narrows the folder trails too when Node named no connected app.
+            payload.connectionLimit if payload.connectionLimit is not None else (
+                None if payload.knowledgeLimit is None else ConnectionLimitBody(**payload.knowledgeLimit.model_dump())
+            ),
+        )}
+        if "provenance" in payload.include else {}
+    )
     return {
-        "accessible": [r for r in ids if r in readable],
+        **provenance,
+        "accessible": accessible,
         # Current names, only of the asked nodes the viewer may open, so a shared chat names them as they are now.
         "names": {r: readable[r] for r in ids if r in readable},
         "accessibleUrls": [

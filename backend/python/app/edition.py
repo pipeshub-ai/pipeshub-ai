@@ -30,6 +30,10 @@ EXTRA_MIGRATION_LOCATIONS: list[str] = []
 # Filter key -> what it lists (``apps``, ``recordGroups`` or ``records``); the family is the keys of one build. None here.
 EXTRA_BOUND_FILTER_KEYS: dict[str, str] = {}
 
+# Service-token scopes the knowledge hub's two browse routes admit, for a build whose Node server lists the hub as
+# another identity on an administrator's behalf. None here: those routes refuse every service token.
+KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES: tuple[str, ...] = ()
+
 
 def structured_logging_provider() -> object:
     """Logging provider override, or ``None`` for the default text logging.

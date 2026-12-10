@@ -48,6 +48,7 @@ export async function heldEngineChild(
   const parent = await h.claim(run, 'worker-p', leaseMs);
   const { childRunId } = await new ChildRunService({
     runs: h.backend.executionStore,
+    inputs: h.backend.inputs,
     children,
     journals: new JournalService(h.backend.payloads, testCipher()),
     engineAuthority: childEngineAuthority(

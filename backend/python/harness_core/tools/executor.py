@@ -388,7 +388,7 @@ class ToolExecutor:
                 await on_denied(reason)
             ended.outcome, ended.reason = "skipped", "denied"
             ended.deny_reason = pre_ctx.decision_code
-            return CoreToolResult(tool_call_id=call.id, name=call.name, content=reason, is_error=True)
+            return CoreToolResult(tool_call_id=call.id, name=call.name, content=reason, is_error=True, denied=True)
 
         from harness_core.models.transports.opik_tracing import (
             maybe_start_tool_span,

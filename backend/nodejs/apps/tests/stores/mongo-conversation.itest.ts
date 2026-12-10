@@ -61,6 +61,13 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     editionPolicies: true,
     aclVersions: true,
     newId: () => new mongoose.Types.ObjectId().toHexString(),
+    storeRawAppliedFilters: async (sessionId, appliedFilters) => {
+      const { matchedCount } = await ChatSessionMessage.collection.updateMany(
+        { sessionId: new mongoose.Types.ObjectId(sessionId) },
+        { $set: { appliedFilters } },
+      );
+      expect(matchedCount).to.be.greaterThan(0);
+    },
   });
 
   it('a quiet close of share asks moves neither the chat\'s rev nor the row\'s change stamp; a plain one moves both', async () => {

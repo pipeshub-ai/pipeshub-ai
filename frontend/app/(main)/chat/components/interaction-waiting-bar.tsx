@@ -104,17 +104,18 @@ export function InteractionWaitingBar() {
       </div>
       {key !== null && !visible ? (
         <Flex justify="center" style={{ marginBottom: 'var(--space-2)' }}>
+          {/* A small chip; on a touch screen it grows to a 44 px target (`touch-size`). */}
           <Button
-            size="2"
+            size="1"
             color="amber"
             variant="solid"
             radius="full"
+            className="touch-size"
             onClick={goToFirst}
             data-testid="interaction-pill"
-            style={{ minHeight: 44 }}
           >
             {t('interaction.pill', { count })}
-            <MaterialIcon name={above ? 'arrow_upward' : 'arrow_downward'} size={16} />
+            <MaterialIcon name={above ? 'arrow_upward' : 'arrow_downward'} size={14} />
           </Button>
         </Flex>
       ) : null}
