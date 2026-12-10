@@ -125,6 +125,54 @@ describe('owner records', () => {
     ).to.deep.equal([false, false, false, false]);
   });
 
+  it('withholds a call run beside the one that recorded an unreadable record, whose result came first', () => {
+    const run = new RunReads();
+    run.add(
+      [
+        {
+          type: 'x.pipeshub.tool.result_presented',
+          runId: RUN,
+          seq: 1,
+          data: { callId: 'c-earlier' },
+        },
+        {
+          type: 'x.pipeshub.tool.call_presented',
+          runId: RUN,
+          seq: 2,
+          data: { callId: 'c-a' },
+        },
+        {
+          type: 'x.pipeshub.tool.call_presented',
+          runId: RUN,
+          seq: 3,
+          data: { callId: 'c-b' },
+        },
+        // Both read rec-gone; c-b finished first and its delta took the record, c-a's result is journaled first.
+        {
+          type: 'x.pipeshub.tool.result_presented',
+          runId: RUN,
+          seq: 4,
+          data: { callId: 'c-a' },
+        },
+        {
+          type: 'x.pipeshub.tool.result_presented',
+          runId: RUN,
+          seq: 5,
+          data: { callId: 'c-b' },
+        },
+        { ...recorded('c-b', { toolRecords: [record('rec-gone')] }), seq: 6 },
+      ],
+      RUN,
+    );
+    const lost = new OwnerRecords(access([]), run);
+    expect(lost.withheld('c-a')).to.equal(true);
+    expect(lost.withheld('c-b')).to.equal(true);
+    expect(
+      lost.withheld('c-earlier'),
+      'done before either was presented',
+    ).to.equal(false);
+  });
+
   it("a finished conversation keeps the owner's live citations, hides the rest, and drops withheld calls' results", () => {
     const live = {
       metadata: {

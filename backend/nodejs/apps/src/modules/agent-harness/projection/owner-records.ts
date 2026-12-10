@@ -6,9 +6,10 @@
  * items stay theirs, as on a conversation read.
  *
  * What each call read is what it added to the run's citation state (`x.pipeshub.citations.recorded`, by `callId`). The
- * journal records a record once: a later call that reads it again adds nothing (its state is unchanged). So once a
- * record the owner cannot read entered the run, every call whose result came after it is withheld too, whatever it
- * added; a call whose result came before it is judged by what it added alone.
+ * journal records a record once: another call that reads it too adds nothing (its state is unchanged), and calls run
+ * side by side record in the order they finish. So a record the owner cannot read counts from when the call that
+ * recorded it was presented (its pre-run steps' from when they recorded it): every call whose result came after that
+ * is withheld too, whatever it added. A call whose result came before it is judged by what it added alone.
  */
 import {
   CitationAccess,
@@ -34,6 +35,7 @@ type Json = Record<string, unknown>;
 type RunEvent = { type: string; runId?: string; seq?: number; data?: unknown };
 
 const RESULT_EVENT = 'x.pipeshub.tool.result_presented';
+const PRESENTED_EVENT = 'x.pipeshub.tool.call_presented';
 
 const isObject = (value: unknown): value is Json =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -88,9 +90,10 @@ export function ownerSources(citations: readonly unknown[]): CheckedSource[] {
 /** What a run's calls read and when their results came, from its journal, added to as it is read. */
 export class RunReads {
   private readonly byCall = new Map<string, unknown[]>();
-  /** Every item the run recorded, a call's or its pre-run steps', with the seq it was recorded at. */
-  private readonly recorded: Array<{ item: unknown; seq: number }> = [];
+  /** Every item the run recorded, a call's or its pre-run steps', from when its reader may have read it. */
+  private readonly recorded: Array<{ item: unknown; since: number }> = [];
   private readonly resultAt = new Map<string, number>();
+  private readonly presentedAt = new Map<string, number>();
 
   /** Adds what `events` of `runId` show; the citations they added. */
   add(events: readonly RunEvent[], runId: string): unknown[] {
@@ -103,11 +106,19 @@ export class RunReads {
         this.resultAt.set(callId, seq);
         continue;
       }
+      if (event.type === PRESENTED_EVENT && typeof callId === 'string') {
+        if (!this.presentedAt.has(callId)) this.presentedAt.set(callId, seq);
+        continue;
+      }
       if (event.type !== CITATIONS_EVENT) continue;
       const items = itemsOf(event.data);
+      const since =
+        typeof callId === 'string'
+          ? Math.min(seq, this.presentedAt.get(callId) ?? seq)
+          : seq;
       if (typeof callId === 'string')
         this.byCall.set(callId, [...(this.byCall.get(callId) ?? []), ...items]);
-      for (const item of items) this.recorded.push({ item, seq });
+      for (const item of items) this.recorded.push({ item, since });
       added.push(...items);
     }
     return added;
@@ -122,11 +133,11 @@ export class RunReads {
     return this.resultAt.get(callId);
   }
 
-  /** The seq the first item `hidden` holds was recorded at; Infinity when none. */
+  /** From when the first item `hidden` holds may have been read; Infinity when none. */
   firstHidden(hidden: (item: unknown) => boolean): number {
     let first = Number.POSITIVE_INFINITY;
-    for (const { item, seq } of this.recorded)
-      if (seq < first && hidden(item)) first = seq;
+    for (const { item, since } of this.recorded)
+      if (since < first && hidden(item)) first = since;
     return first;
   }
 }
