@@ -6554,6 +6554,7 @@
         "revokeSuccessTitle": "Token widerrufen",
         "revokeErrorTitle": "Token konnte nicht widerrufen werden",
         "mintErrorTitle": "Token konnte nicht erstellt werden",
+        "closeWhileMinting": "Das Token wird erstellt. Sie können dies schließen, sobald es angezeigt wird.",
         "loadErrorTitle": "Tokens konnten nicht geladen werden",
         "copyNowTitle": "Kopieren Sie dieses Token jetzt",
         "copyNowBody": "Es wird nur dieses eine Mal angezeigt. Gespeichert wird ausschließlich sein Hash, daher kann es später nicht erneut abgerufen werden.",

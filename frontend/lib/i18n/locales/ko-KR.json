@@ -6536,6 +6536,7 @@
         "revokeSuccessTitle": "토큰을 취소했습니다",
         "revokeErrorTitle": "토큰을 취소하지 못했습니다",
         "mintErrorTitle": "토큰을 만들지 못했습니다",
+        "closeWhileMinting": "토큰을 만드는 중입니다. 토큰이 표시되면 닫을 수 있습니다.",
         "loadErrorTitle": "토큰을 불러오지 못했습니다",
         "copyNowTitle": "지금 이 토큰을 복사하세요",
         "copyNowBody": "이번 한 번만 표시됩니다. 해시만 저장되므로 다시 확인할 수 없습니다.",

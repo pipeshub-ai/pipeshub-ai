@@ -36545,8 +36545,8 @@ paths:
             Enable it before pointing an application at it.`).
 
             The update adds `client_credentials`, does not send `knowledgeLimit`, and the stored limit
-            cannot be read: a list that is not a list of ids, or no id in any list (a missing list
-            alone reads as empty) (`HTTP_BAD_REQUEST`, `This application's knowledge limit could not
+            cannot be read: a list that is not a list of ids, or no id in any list (a missing or
+            null list alone reads as empty) (`HTTP_BAD_REQUEST`, `This application's knowledge limit could not
             be read. Remove the limit in the same save that allows client_credentials.`). Any other
             update to such an app is saved. One that sends `knowledgeLimit: null` removes the stored
             limit and revokes every token the app issued. A new non-empty limit replaces it the same

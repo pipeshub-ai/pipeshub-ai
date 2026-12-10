@@ -6567,6 +6567,7 @@
         "revokeSuccessTitle": "Token revoked",
         "revokeErrorTitle": "The token could not be revoked",
         "mintErrorTitle": "The token could not be created",
+        "closeWhileMinting": "The token is being created. You can close this once it is shown.",
         "loadErrorTitle": "The tokens could not be loaded",
         "copyNowTitle": "Copy this token now",
         "copyNowBody": "This is the only time the token is shown. PipesHub stores only a hash of it, so it cannot be retrieved later.",

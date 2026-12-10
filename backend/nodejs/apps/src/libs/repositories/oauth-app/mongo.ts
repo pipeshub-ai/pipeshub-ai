@@ -167,13 +167,30 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
     if (opts && 'overKnowledgeLimit' in opts) {
       Object.assign(over, storedKnowledgeLimitFilter(opts.overKnowledgeLimit));
     }
-    if (opts?.overClientCredentials !== undefined) {
-      over.allowedGrantTypes = opts.overClientCredentials
+    const exactGrants = opts?.overAllowedGrantTypes;
+    const hasGrant = opts?.overClientCredentials;
+    if (exactGrants !== undefined && hasGrant !== undefined) {
+      over.allowedGrantTypes = {
+        $eq: exactGrants,
+        ...(hasGrant
+          ? { $all: [OAuthGrantType.CLIENT_CREDENTIALS] }
+          : { $ne: OAuthGrantType.CLIENT_CREDENTIALS }),
+      };
+    } else if (exactGrants !== undefined) {
+      over.allowedGrantTypes = exactGrants;
+    } else if (hasGrant !== undefined) {
+      over.allowedGrantTypes = hasGrant
         ? OAuthGrantType.CLIENT_CREDENTIALS
         : { $ne: OAuthGrantType.CLIENT_CREDENTIALS };
     }
     if (opts?.overAllowedScopes !== undefined) {
       over.allowedScopes = opts.overAllowedScopes;
+    }
+    if (opts?.overTokenIdentityUserId !== undefined) {
+      over.tokenIdentityUserId =
+        opts.overTokenIdentityUserId === null
+          ? null
+          : oid(opts.overTokenIdentityUserId);
     }
     if (Object.keys(over).length > 0) {
       app.$where = over;

@@ -6536,6 +6536,7 @@
         "revokeSuccessTitle": "Token 已撤銷",
         "revokeErrorTitle": "無法撤銷 Token",
         "mintErrorTitle": "無法建立 Token",
+        "closeWhileMinting": "正在建立 Token，顯示後即可關閉。",
         "loadErrorTitle": "無法載入 Token",
         "copyNowTitle": "請立即複製此 Token",
         "copyNowBody": "這是唯一一次顯示。系統只儲存其雜湊值，因此無法再次取得。",

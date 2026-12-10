@@ -884,16 +884,32 @@ export class OAuthAppService {
             { overAllowedScopes: updated.allowedScopes, ignoreStale: true },
           );
         }
-        if (hasClientCredentials !== hadClientCredentials) {
+        const restoreGrants = async (): Promise<void> => {
+          if (hasClientCredentials === hadClientCredentials) return;
+          // Giving client_credentials back is gaining it again, so it waits
+          // for the binding and the limit it was judged with: an edit since
+          // may have unbound the app or set a limit that only an app without
+          // the grant may keep.
+          const regains = hadClientCredentials
+            ? {
+                overTokenIdentityUserId: app.tokenIdentityUserId ?? null,
+                overKnowledgeLimit: previousStoredLimit ?? null,
+              }
+            : {};
           await repo.updateOwned(
             orgId,
             userId,
             appId,
             { allowedGrantTypes: previousGrantTypes },
-            { overClientCredentials: hasClientCredentials, ignoreStale: true },
+            {
+              overAllowedGrantTypes: updated.allowedGrantTypes,
+              ...regains,
+              ignoreStale: true,
+            },
           );
-        }
-        if (data.knowledgeLimit !== undefined) {
+        };
+        const restoreLimit = async (): Promise<void> => {
+          if (data.knowledgeLimit === undefined) return;
           await repo.updateOwned(
             orgId,
             userId,
@@ -904,6 +920,16 @@ export class OAuthAppService {
               ignoreStale: true,
             },
           );
+        };
+        // Whichever order never leaves client_credentials beside a limit it
+        // was not judged with: the grant is removed before the old limit
+        // returns, and given back only after it has.
+        if (hadClientCredentials) {
+          await restoreLimit();
+          await restoreGrants();
+        } else {
+          await restoreGrants();
+          await restoreLimit();
         }
         throw error;
       }

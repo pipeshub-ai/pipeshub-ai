@@ -156,6 +156,10 @@ export interface UpdateOwnedOptions {
   overClientCredentials?: boolean;
   /** Save only while the stored scopes are exactly these, in this order; otherwise as with `overKnowledgeLimit`. */
   overAllowedScopes?: string[];
+  /** Save only while the stored grant types are exactly these, in this order; otherwise as with `overKnowledgeLimit`. */
+  overAllowedGrantTypes?: string[];
+  /** Save only while the app acts as this user (`null` for none); otherwise as with `overKnowledgeLimit`. */
+  overTokenIdentityUserId?: string | null;
   /** With any `over…` option: a stale save is skipped silently (a rollback must not overwrite a later edit). */
   ignoreStale?: boolean;
 }

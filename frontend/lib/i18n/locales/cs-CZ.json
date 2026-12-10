@@ -6717,6 +6717,7 @@
         "revokeSuccessTitle": "Token zneplatněn",
         "revokeErrorTitle": "Token se nepodařilo zneplatnit",
         "mintErrorTitle": "Token se nepodařilo vytvořit",
+        "closeWhileMinting": "Token se vytváří. Zavřít to půjde, až se zobrazí.",
         "loadErrorTitle": "Tokeny se nepodařilo načíst",
         "copyNowTitle": "Zkopírujte si tento token nyní",
         "copyNowBody": "Token se zobrazuje pouze tentokrát. PipesHub ukládá jen jeho hash, takže jej později nelze získat.",

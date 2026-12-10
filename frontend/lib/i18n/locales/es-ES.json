@@ -6629,6 +6629,7 @@
         "revokeSuccessTitle": "Token revocado",
         "revokeErrorTitle": "No se ha podido revocar el token",
         "mintErrorTitle": "No se ha podido crear el token",
+        "closeWhileMinting": "Se está creando el token. Podrá cerrar esto cuando se muestre.",
         "loadErrorTitle": "No se han podido cargar los tokens",
         "copyNowTitle": "Copie este token ahora",
         "copyNowBody": "Esta es la única vez que se muestra. Solo se almacena su hash, así que no se puede recuperar.",

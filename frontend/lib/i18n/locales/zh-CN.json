@@ -6536,6 +6536,7 @@
         "revokeSuccessTitle": "令牌已撤销",
         "revokeErrorTitle": "无法撤销令牌",
         "mintErrorTitle": "无法创建令牌",
+        "closeWhileMinting": "正在创建令牌，显示后即可关闭。",
         "loadErrorTitle": "无法加载令牌",
         "copyNowTitle": "请立即复制此令牌",
         "copyNowBody": "这是唯一一次显示。系统只存储它的哈希值，因此无法再次取回。",

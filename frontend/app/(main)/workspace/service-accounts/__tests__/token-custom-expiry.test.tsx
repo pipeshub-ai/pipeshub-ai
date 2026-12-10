@@ -190,6 +190,25 @@ describe('custom token expiry', () => {
   });
 });
 
+// The new token's value is shown once, in this panel.
+describe('closing while a token is created', () => {
+  it('cannot close the panel until the token is shown', async () => {
+    let finish: (value: { token: { accessToken: string } }) => void = () => {};
+    createToken.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    await openMintForm();
+    const closeButton = () =>
+      screen.getByRole('button', { name: en.common.close }) as HTMLButtonElement;
+    expect(closeButton().disabled).toBe(false);
+
+    fireEvent.click(mintButton());
+
+    await waitFor(() => expect(closeButton().disabled).toBe(true));
+    finish({ token: { accessToken: 'phsvc_test' } });
+    await waitFor(() => expect(closeButton().disabled).toBe(false));
+    expect(screen.getByText(tokens.copyNowTitle)).toBeTruthy();
+  });
+});
+
 describe('days left on a token', () => {
   const HOUR = 60 * 60 * 1000;
   const token = (name: string, msLeft: number) => ({

@@ -250,6 +250,44 @@ describe('OAuthAppService - knowledge limit on client_credentials apps', () => {
       expect(app.$where).to.equal(undefined)
     })
 
+    // Giving client_credentials back is gaining it again: only while the app
+    // keeps the grants this save left, its binding, and the limit it had.
+    it('gives client_credentials back after the old limit, and only over what it was judged with', async () => {
+      const app = storedApp([OAuthGrantType.AUTHORIZATION_CODE, OAuthGrantType.CLIENT_CREDENTIALS]) as ReturnType<
+        typeof storedApp
+      > & { $where?: Record<string, unknown> }
+      ;((service as any).oauthTokenService.revokeAllTokensForApp as sinon.SinonStub).rejects(new Error('down'))
+      const filters: Array<Record<string, unknown> | undefined> = []
+      app.save.callsFake(async () => {
+        filters.push(app.$where)
+        return app
+      })
+
+      const error = await update(app, {
+        allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE],
+        knowledgeLimit: limit,
+      })
+
+      expect((error as Error).message).to.equal('down')
+      expect(app.allowedGrantTypes).to.deep.equal([
+        OAuthGrantType.AUTHORIZATION_CODE,
+        OAuthGrantType.CLIENT_CREDENTIALS,
+      ])
+      expect(app.knowledgeLimit).to.equal(undefined)
+      expect(filters).to.have.length(3)
+      expect(filters[1]).to.deep.equal({
+        'knowledgeLimit.apps': limit.apps,
+        'knowledgeLimit.recordGroups': { $in: [null, []] },
+        'knowledgeLimit.records': { $in: [null, []] },
+      })
+      const { tokenIdentityUserId, ...grantFilter } = filters[2]!
+      expect(String(tokenIdentityUserId)).to.equal(serviceAccountId)
+      expect(grantFilter).to.deep.equal({
+        knowledgeLimit: null,
+        allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE],
+      })
+    })
+
     describe('with a stored limit that cannot be read', () => {
       const malformed = { apps: 'bad' } as unknown as typeof limit
       const empty = { apps: [], recordGroups: [], records: [] }

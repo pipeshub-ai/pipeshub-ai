@@ -309,6 +309,11 @@ export function ServiceAccountTokensPanel({
       title={account ? account.fullName : t('workspace.serviceAccounts.tokens.title')}
       icon={<MaterialIcon name="key" size={18} />}
       hideFooter
+      // A token's value is shown once, in this panel: closing it while the
+      // token is created would drop the value with no way to read it again.
+      closeBlockedReason={
+        isMinting ? t('workspace.serviceAccounts.tokens.closeWhileMinting') : undefined
+      }
     >
       <Flex direction="column" gap="4">
         {account && (

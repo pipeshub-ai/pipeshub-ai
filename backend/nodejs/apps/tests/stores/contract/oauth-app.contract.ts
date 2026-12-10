@@ -281,6 +281,55 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
     });
 
+    it('updateOwned over grant types that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      const other = [...app.allowedGrantTypes, OAuthGrantType.REFRESH_TOKEN];
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { name: 'Lost' }, { overAllowedGrantTypes: other });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { name: 'Skipped' },
+        { overAllowedGrantTypes: other, overClientCredentials: false, ignoreStale: true },
+      );
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal(app.name);
+      await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { name: 'Saved' },
+        { overAllowedGrantTypes: app.allowedGrantTypes, overClientCredentials: false },
+      );
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
+    });
+
+    it('updateOwned over a service account binding that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const svc = fx.newId();
+      const app = await repo.create({ ...mk(org, me), tokenIdentityUserId: svc });
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { name: 'Lost' }, { overTokenIdentityUserId: null });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      await repo.updateOwned(org, me, app._id, { name: 'Skipped' }, { overTokenIdentityUserId: fx.newId(), ignoreStale: true });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal(app.name);
+      await repo.updateOwned(org, me, app._id, { tokenIdentityUserId: undefined }, { overTokenIdentityUserId: svc });
+      await repo.updateOwned(org, me, app._id, { name: 'Saved' }, { overTokenIdentityUserId: null });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
+    });
+
     it('updateOwned clears a field given undefined, and the key is absent afterwards', async () => {
       const org = fx.newId();
       const me = fx.newId();
