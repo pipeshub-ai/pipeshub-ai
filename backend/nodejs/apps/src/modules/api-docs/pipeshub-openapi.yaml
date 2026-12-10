@@ -99346,7 +99346,6 @@ paths:
       security:
         - bearerAuth: []
         - oauth2: [code:read]
-        - oauth2: [kb:read]
       requestBody:
         required: true
         content:
@@ -99418,7 +99417,6 @@ paths:
       security:
         - bearerAuth: []
         - oauth2: [code:read]
-        - oauth2: [kb:read]
       requestBody:
         required: true
         content:
@@ -99727,7 +99725,6 @@ paths:
       security:
         - bearerAuth: []
         - oauth2: [code:read]
-        - oauth2: [kb:read]
       requestBody:
         required: true
         content:
