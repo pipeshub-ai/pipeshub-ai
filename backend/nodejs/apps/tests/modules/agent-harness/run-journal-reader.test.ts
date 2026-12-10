@@ -203,6 +203,34 @@ describe('RunJournalReader', () => {
     expect(JSON.stringify(await reader.read(ORG, 'run-1'))).to.not.include(CANARY);
   });
 
+  it('a payload a redaction replaced between the page read and its resolve: the page is read again, not failed', async () => {
+    const w = new World();
+    const reader = w.reader();
+    await w.append('run-1', [turnStarted(1), bulkyOutcome(INLINE_MAX * 4)]);
+    const readRun = w.store.readRun.bind(w.store);
+    let reads = 0;
+    w.store.readRun = async (...args) => {
+      const page = await readRun(...args);
+      reads += 1;
+      // The first page names a payload the redaction has since deleted; the store now names its replacement.
+      return reads === 1
+        ? page.map((e) => (e.payloadRef ? { ...e, payloadRef: { ...e.payloadRef, ref: 'memory:org-1:sha256:gone' } } : e))
+        : page;
+    };
+    const read = await reader.read(ORG, 'run-1');
+    expect(reads, 'the page, then the page again').to.equal(2);
+    expect(read).to.deep.equal(await w.whole('run-1'));
+
+    // A payload still missing after the rereads is reported as missing.
+    const lost = new World();
+    await lost.append('run-1', [bulkyOutcome(INLINE_MAX * 4)]);
+    lost.payloads.objects.clear();
+    expect(await rejection(lost.reader().read(ORG, 'run-1'))).to.be.instanceOf(JournalPayloadMissingError);
+    expect(
+      await rejection(lost.journals.readResolved(() => lost.store.readRun(ORG, 'run-1', 0, 10))),
+    ).to.be.instanceOf(JournalPayloadMissingError);
+  });
+
   it('a run whose rewritten events moved its last event\'s rev is read again, on any Node', async () => {
     const w = new World();
     const reader = w.reader();

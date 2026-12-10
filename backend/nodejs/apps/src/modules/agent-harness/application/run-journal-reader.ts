@@ -1,5 +1,8 @@
 import { bindOrgContext } from '../../../libs/context/orgContext';
-import { SessionErasedError } from '../domain/errors';
+import {
+  JournalPayloadMissingError,
+  SessionErasedError,
+} from '../domain/errors';
 import { StoreClock, systemStoreClock } from '../domain/execution';
 import { JournalEvent } from '../domain/journal';
 import { JournalStore } from '../ports/journal-store';
@@ -8,7 +11,7 @@ import {
   HarnessLogger,
   silentHarnessLogger,
 } from './harness-log';
-import { JournalService } from './journal-service';
+import { JournalService, PAYLOAD_REREADS } from './journal-service';
 
 export const RUN_JOURNAL_PAGE = 500;
 
@@ -272,6 +275,7 @@ export class RunJournalReader {
     let anchor = run.events[run.events.length - 1];
     let after = run.events[run.events.length - 2]?.seq ?? 0;
     let generation = run.generation;
+    let missingRereads = 0;
     for (;;) {
       let page: JournalEvent[];
       try {
@@ -318,7 +322,18 @@ export class RunJournalReader {
       }
       const last = page[page.length - 1];
       if (last !== undefined) {
-        const resolved = await this.journals.resolve(page);
+        let resolved: JournalEvent[];
+        try {
+          resolved = await this.journals.resolve(page);
+        } catch (error) {
+          // A redaction may have replaced the payload since the page was read: read the page again.
+          if (
+            !(error instanceof JournalPayloadMissingError) ||
+            ++missingRereads >= PAYLOAD_REREADS
+          )
+            throw error;
+          continue;
+        }
         if (run.generation !== generation) {
           anchor = undefined;
           after = 0;

@@ -136,26 +136,30 @@ export class JournalRecordRedaction<Tx> {
          */
         const rewrittenFrom = new Map<string, number>();
         const ended = new Set<string>();
-        const through = await this.eachEvent(orgId, streamId, async (event) => {
-          if (RUN_ENDED.has(event.type) && event.runId !== undefined)
-            ended.add(event.runId);
-          const naming = RECORD_NAMING_EVENTS.has(event.type);
-          const inScope = runs.has(event.runId ?? '');
-          if (!naming && !(inScope && TOOL_RESULT_EVENTS.has(event.type)))
-            return;
-          const rewritten = await this.rewrite(event, deleted, inScope);
-          if (rewritten) events += 1;
-          if (
-            event.runId !== undefined &&
-            !rewrittenFrom.has(event.runId) &&
-            (rewritten || inScope)
-          )
-            rewrittenFrom.set(event.runId, event.seq);
-        });
-        // Before the refs go: a call that stops here is redone, and moves the runs again.
-        for (const [runId, fromSeq] of rewrittenFrom) {
-          await this.deps.index.markRewritten(orgId, runId, fromSeq);
-          rewrittenRuns.add(runId);
+        let through: number;
+        try {
+          through = await this.eachEvent(orgId, streamId, async (event) => {
+            if (RUN_ENDED.has(event.type) && event.runId !== undefined)
+              ended.add(event.runId);
+            const naming = RECORD_NAMING_EVENTS.has(event.type);
+            const inScope = runs.has(event.runId ?? '');
+            if (!naming && !(inScope && TOOL_RESULT_EVENTS.has(event.type)))
+              return;
+            const rewritten = await this.rewrite(event, deleted, inScope);
+            if (rewritten) events += 1;
+            if (
+              event.runId !== undefined &&
+              !rewrittenFrom.has(event.runId) &&
+              (rewritten || inScope)
+            )
+              rewrittenFrom.set(event.runId, event.seq);
+          });
+        } finally {
+          // Before the refs go, and when the scan failed part way too: what committed is told to every reader.
+          for (const [runId, fromSeq] of rewrittenFrom) {
+            await this.deps.index.markRewritten(orgId, runId, fromSeq);
+            rewrittenRuns.add(runId);
+          }
         }
         // Only the refs found before the scan, of runs that have ended: a run still going may journal more of the
         // record's text (a tool result names no record), so its ref stays for the next call or the sweep.
