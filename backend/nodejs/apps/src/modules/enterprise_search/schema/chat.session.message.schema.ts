@@ -237,6 +237,8 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     // An error answer's code (`messageType: 'error'`): the web app words it in the reader's language (ERR-UX). A
     // refusal only an admin can lift is one of them: trying again cannot help.
     errorCode: { type: String },
+    // With errorCode: the provider's own reason (a rejected key, a used-up budget), shown beside the code's words.
+    errorDetail: { type: String },
     // With errorCode `mcp_tool_withdrawn` (WP-84): the labels of the servers that withdrew a tool, which the words name.
     errorServers: { type: [String], default: undefined },
     // With errorCode `operator_stopped` (ADR-OPS-01 D5): the control's scope and reason, never its note.

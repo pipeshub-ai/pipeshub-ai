@@ -75,6 +75,7 @@ import { EmptyState } from '@/app/components/ui/empty-state';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useGitHubStars } from '@/app/components/workspace-menu/hooks/use-github-stars';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SharedReadOnlyNote, sharerName } from './components/shared-read-only-note';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { toast } from '@/lib/store/toast-store';
 import { isGoneError, isProcessedError, isTransientError } from '@/lib/api/api-error';
@@ -84,6 +85,7 @@ import { useBrand } from '@/lib/branding';
 import { CHAT_MIN_WIDTH_PX, chatContentColumnStyle, clampSplitWidth } from './constants';
 import { useChatPageOptions } from './chat-page-options';
 import { useColumnOpensPerChat } from './components/answer-panel/answer-panel-store';
+import { usePanelStart } from './components/answer-panel/panel-preference';
 import { ContextButton } from './components/answer-panel/panel-toggle';
 import { useSplitWidth } from '@/chat/hooks/use-split-width';
 import { userDisplayName } from '@/lib/utils/formatters';
@@ -297,6 +299,7 @@ function ChatContent() {
     const slot = s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
     return Boolean(slot?.failedLoad && slot.isInitialized && !slot.hasLoaded && slot.messages.length === 0 && !slot.isStreaming);
   });
+  const activeSlotLoadBusy = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.failedLoad?.busy === true : false));
   const activeSlotIsStreaming = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.isStreaming ?? false : false
   );
@@ -320,8 +323,10 @@ function ChatContent() {
   );
   const conversationAccess = chatSlots.useChatAccess(activeSlotId);
   chatSlots.usePageEffects(activeSlotId);
-  // The column beside the chat starts shut in every chat, and again on coming back to one.
+  // The column beside the chat starts afresh in every chat, and again on coming back to one: shut, unless the
+  // reader's setting opens it or it opens once to introduce itself.
   useColumnOpensPerChat(activeSlotId);
+  usePanelStart(activeSlotId);
   const activeSlotConversationModelInfo = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.conversationModelInfo : undefined
   );
@@ -905,6 +910,7 @@ function ChatContent() {
           ...(typeof detail.conversation.access?.accessLevel === 'string'
             ? { accessLevel: detail.conversation.access.accessLevel }
             : {}),
+          sharedByName: sharerName(detail.conversation.sharedBy),
           sharedWith: detail.conversation.sharedWith ?? null,
           projectVisibility: detail.conversation.projectVisibility ?? null,
           forkedFrom: detail.conversation.forkedFrom ?? null,
@@ -945,7 +951,10 @@ function ChatContent() {
           // button off for an actual owner.
           useChatStore.getState().updateSlot(activeSlotId, {
             isInitialized: true,
-            failedLoad: !failureFields && isTransientError(error) ? { count: (failedBefore?.count ?? 0) + 1, at: Date.now() } : null,
+            failedLoad:
+              !failureFields && isTransientError(error)
+                ? { count: (failedBefore?.count ?? 0) + 1, at: Date.now(), ...(isProcessedError(error) && error.statusCode === 429 ? { busy: true } : {}) }
+                : null,
             ...failureFields,
           });
           // The API client already explains HTTP failures in its own toast.
@@ -1370,6 +1379,7 @@ function ChatContent() {
   // known, an existing chat that is still loading must not show the composer, or a recipient sees
   // it until the chat arrives. Otherwise (a new chat, or a chat whose ownership could not be read)
   // it stays visible.
+  const sharedByName = useChatStore((s) => (activeSlotId ? s.slots[activeSlotId]?.sharedByName ?? null : null));
   const showChatInput =
     conversationAccess.showComposer &&
     !(conversationAccess.isOwner === null && (showInitialLoading || showLoading));
@@ -1551,21 +1561,25 @@ function ChatContent() {
   const composerColumn = (
     <Box
       // Side gutter from the shared column class, as the message column's.
-      className="chat-column-gutter"
+      className="chat-column-gutter chat-composer-column"
       style={{
         ...chatContentColumnStyle(),
         paddingLeft: undefined,
         paddingRight: undefined,
         paddingTop: showChatInput ? 'var(--space-3)' : undefined,
         paddingBottom: 'var(--space-4)',
-        // MessageList's composer dock passes clicks through its gutters.
-        pointerEvents: 'auto',
+        // Its padding passes touches and clicks to the list under it, as the dock's gutters do; only what is in it
+        // takes them (globals.css), so on a phone the strip above the box scrolls the chat.
+        pointerEvents: 'none',
       }}
     >
       <chatSlots.ComposerBanners slotId={activeSlotId} hasMessages={activeSlotMsgCount > 0} />
       {/* Docked at the bottom on every view, a new chat included, so the composer
           does not move when the first message is sent. */}
       {showChatInput && <ChatInputWrapper />}
+      {conversationAccess.readOnlyNote && (
+        <SharedReadOnlyNote ownerName={sharedByName} onNewChat={() => useCommandStore.getState().dispatch('newChat')} />
+      )}
       {/* Phones show no links, so nothing under the composer appears or goes at Send. */}
       {!isMobile && !embedded && <ChatFooterLinks />}
     </Box>
@@ -1703,7 +1717,8 @@ function ChatContent() {
             <EmptyState
               icon={<MaterialIcon name="cloud_off" size={40} color="var(--slate-11)" />}
               title={t('chat.loadFailedTitle')}
-              description={t('chat.loadFailedDescription')}
+              // A 429 is a busy server, not a lost connection; it is tried again by itself either way.
+              description={activeSlotLoadBusy ? t('apiError.busy') : t('chat.loadFailedDescription')}
               action={
                 <LoadingButton
                   variant="soft"

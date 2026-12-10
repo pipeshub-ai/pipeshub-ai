@@ -765,8 +765,9 @@ def _aql_read_by_app(v: str) -> str:
     """Whether ``v`` is read by this App's rules (``@app_id``). A record or group of another connector that a
     group edge, a hierarchy edge or an app-level filing joins to this App is read by its own connector's
     rules (the batch check decides a node in its own App), so every listing arm ends in this test, once. A group that carries
-    access only (``accessOnly``) is never a row: what hangs under it is listed under its other parents."""
-    return f"({v}.connectorId == @app_id AND {v}.accessOnly != true)"
+    access only (``accessOnly``) is never a row: what hangs under it is listed under its other parents. Nor is a group the source deleted that is kept
+    only while trashed records belong to it (``isDeletedAtSource``)."""
+    return f"({v}.connectorId == @app_id AND {v}.accessOnly != true AND {v}.isDeletedAtSource != true)"
 
 
 def _aql_in_scope(c: str, p: str) -> str:
@@ -12807,7 +12808,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
 
             # First get the record info for the reference record. Only a live one
-            # promotes: a reference in the trash is losing its vectors.
+            # promotes: a reference in the trash is headed for the purge, which takes its vectors.
             record_query = f"""
             FOR record IN {CollectionNames.RECORDS.value}
                 FILTER record._key == @record_id
@@ -18041,7 +18042,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         FILTER edge._to == kb._id
                         COLLECT folder_from = edge._from
                         LET folder = DOCUMENT(folder_from)
-                        FILTER folder != null && folder.mimeType IN {_FOLDER_MIMES_AQL}
+                        FILTER folder != null && folder.mimeType IN {_FOLDER_MIMES_AQL} && folder.isDeleted != true
                         SORT folder._key
                         LIMIT @folders_fetch
                         RETURN {{
@@ -18389,7 +18390,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             FILTER relEdge._from == record._id
                             FILTER relEdge.relationshipType == "PARENT_CHILD"
                             LET child_record = DOCUMENT(relEdge._to)
-                            FILTER child_record != null
+                            FILTER child_record != null AND child_record.isDeleted != true
                             LET child_file = FIRST(
                                 FOR isEdge IN @@is_of_type
                                     FILTER isEdge._from == child_record._id
@@ -18647,7 +18648,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FILTER folder_file != null
             LET allSubfolders = (
                 FOR v, e, p IN 1..@level OUTBOUND folder_record._id @@node_relations
+                    PRUNE v.isDeleted == true
                     FILTER e.relationshipType == "PARENT_CHILD"
+                    FILTER v.isDeleted != true
                     LET subfolder_record = v
                     LET subfolder_file = FIRST(
                         FOR isEdge IN @@is_of_type
@@ -18664,7 +18667,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             FILTER relEdge._from == subfolder_record._id
                             FILTER relEdge.relationshipType == "PARENT_CHILD"
                             LET child_record = DOCUMENT(relEdge._to)
-                            FILTER child_record != null
+                            FILTER child_record != null AND child_record.isDeleted != true
                             LET child_file = FIRST(
                                 FOR isEdge IN @@is_of_type
                                     FILTER isEdge._from == child_record._id
@@ -18979,6 +18982,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         LET folder_record = DOCUMENT(edge._from)
                         FILTER folder_record != null
                         FILTER folder_record.mimeType IN @folder_mime_types
+                        FILTER folder_record.isDeleted != true
                         RETURN {
                             id: folder_record._key,
                             name: folder_record.recordName,
@@ -23033,7 +23037,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             (FOR t IN {records} FILTER t.virtualRecordId IN @kh_vrids AND t.orgId == @org_id RETURN t)
         )
         FOR t IN kh_targets
-            FILTER t.orgId == @org_id AND t.isDeleted != true
+            FILTER t.orgId == @org_id AND t.isDeleted != true AND t.isDeletedAtSource != true
                 AND (t.isPlaceholder != true OR t._key IN @kh_ids)
             LET kh_is_app = IS_SAME_COLLECTION("{apps}", t)
             LET kh_is_record = IS_SAME_COLLECTION("{records}", t)
@@ -24173,7 +24177,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             FILTER kh_pe.relationshipType IN {hierarchy}
                             FILTER IS_SAME_COLLECTION("{apps}", kh_p) OR IS_SAME_COLLECTION("{groups}", kh_p)
                                 OR IS_SAME_COLLECTION("{records}", kh_p)
-                            FILTER kh_p.accessOnly != true
+                            FILTER kh_p.accessOnly != true AND kh_p.isDeletedAtSource != true
                             RETURN kh_p._key
                     ),
                     ownGroups: (FOR kh_g IN {owns("kh_c")} RETURN {{id: kh_g._key, deleted: kh_g.isDeleted == true}})

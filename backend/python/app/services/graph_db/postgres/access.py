@@ -84,6 +84,7 @@ _TARGETS_SQL = """/* pipeshub:graph.access_targets */ SELECT t.coll, t.id, t.doc
     FROM graph.nodes t
     WHERE t.org_id = $1 AND t.doc->>'orgId' = $1 AND NOT coalesce((t.doc->>'isDeleted')::boolean, false)
       AND (NOT coalesce((t.doc->>'isPlaceholder')::boolean, false) OR t.id = ANY($2::text[]))
+      AND NOT coalesce((t.doc->>'isDeletedAtSource')::boolean, false)
       AND t.coll IN ('records', 'recordGroups', 'apps') AND t.id = ANY($2::text[])"""
 _HIER_TYPES = ["PARENT_CHILD", "ATTACHMENT"]
 _CHUNK = 10_000
@@ -109,7 +110,8 @@ SELECT n.c, n.i, x.cid, x.deleted, x.rule, x.model,
     CASE WHEN $5::text[] IS NOT NULL THEN (SELECT coalesce(json_agg(json_build_array(e.from_coll, e.from_id, e.to_coll, e.to_id, e.doc->>'type')), '[]')::text FROM graph.edges e
        WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_id = n.i AND e.from_id = ANY($5::text[]) AND e.from_coll = ANY($6::text[])
          AND e.to_coll IN ('records', 'recordGroups')) END AS grants
-FROM n LEFT JOIN LATERAL (SELECT t.doc->>'connectorId' AS cid, coalesce((t.doc->>'isDeleted')::boolean, false) AS deleted, coalesce(t.doc->>'accessRule', 'OPEN') AS rule,
+FROM n LEFT JOIN LATERAL (SELECT t.doc->>'connectorId' AS cid,
+    coalesce((t.doc->>'isDeleted')::boolean, false) OR coalesce((t.doc->>'isDeletedAtSource')::boolean, false) AS deleted, coalesce(t.doc->>'accessRule', 'OPEN') AS rule,
     t.doc->>'permissionModel' AS model FROM graph.nodes t WHERE t.org_id = $1 AND t.coll = n.c AND t.id = n.i OFFSET 0) x ON true"""
 
 
@@ -150,7 +152,8 @@ async def _prefetch(tx: Tx, org: str, starts: list[Node], holders: list[str] | N
 
 # connectorId, deletion and access rule of nodes, every collection in one statement: each node by its primary key (LATERAL ... OFFSET 0), read under kg.reader.seeks: on a leaf
 # whose statistics do not know the org, the planner otherwise scans the whole leaf once per node.
-NODE_INFO = """/* pipeshub:graph.access_node_info */ SELECT k.c AS coll, n.id, n.doc->>'connectorId' AS cid, coalesce((n.doc->>'isDeleted')::boolean, false) AS deleted,
+NODE_INFO = """/* pipeshub:graph.access_node_info */ SELECT k.c AS coll, n.id, n.doc->>'connectorId' AS cid,
+    coalesce((n.doc->>'isDeleted')::boolean, false) OR coalesce((n.doc->>'isDeletedAtSource')::boolean, false) AS deleted,
     coalesce(n.doc->>'accessRule', 'OPEN') AS rule, n.doc->>'permissionModel' AS model
     FROM unnest($2::text[], $3::text[]) AS k(c, i) CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = k.c AND n.id = k.i OFFSET 0) n"""
 
@@ -295,7 +298,7 @@ Node = tuple[str, str]
 # The hierarchy parents of nodes ``$2``, each with its node info as ``NODE_INFO`` reads it (the parent by its primary key; ``found`` false: not in the graph), so a walk
 # learns the nodes of its next level with the edges that lead there instead of in a statement of their own.
 PARENTS = """/* pipeshub:graph.access_parents */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, p.id IS NOT NULL AS found, p.doc->>'connectorId' AS cid,
-    coalesce((p.doc->>'isDeleted')::boolean, false) AS deleted, coalesce(p.doc->>'accessRule', 'OPEN') AS rule, p.doc->>'permissionModel' AS model
+    coalesce((p.doc->>'isDeleted')::boolean, false) OR coalesce((p.doc->>'isDeletedAtSource')::boolean, false) AS deleted, coalesce(p.doc->>'accessRule', 'OPEN') AS rule, p.doc->>'permissionModel' AS model
     FROM graph.edges e LEFT JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.from_coll AND n.id = e.from_id OFFSET 0) p ON true
     WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.to_id = ANY($2::text[]) AND e.doc->>'relationshipType' = ANY($3::text[])"""
 

@@ -85,10 +85,12 @@ describe('default chat slots', () => {
       isOwner: true,
       canShare: true,
       showComposer: true,
+      readOnlyNote: false,
       shareAgentChats: true,
     });
-    expect(renderHook(() => slots.useChatAccess(shared)).result.current).toMatchObject({ canShare: false, showComposer: false });
-    expect(renderHook(() => slots.useChatAccess(loading)).result.current).toMatchObject({ canShare: false, showComposer: true });
+    // Someone else's chat: the read-only note in the composer's place. Loading: no note (the page hides the composer).
+    expect(renderHook(() => slots.useChatAccess(shared)).result.current).toMatchObject({ canShare: false, showComposer: false, readOnlyNote: true });
+    expect(renderHook(() => slots.useChatAccess(loading)).result.current).toMatchObject({ canShare: false, showComposer: true, readOnlyNote: false });
   });
 
   it('someone a durable chat was shared with for editing gets the composer while the harness is on for the org', () => {
@@ -108,9 +110,10 @@ describe('default chat slots', () => {
     const composer = (slotId: string) => renderHook(() => slots.useChatAccess(slotId)).result.current;
     try {
       harness(true);
-      expect(composer(editing)).toEqual({ isOwner: false, canShare: false, showComposer: true, shareAgentChats: true });
+      expect(composer(editing)).toEqual({ isOwner: false, canShare: false, showComposer: true, readOnlyNote: false, shareAgentChats: true });
       // Today's loop serves only the owner, a read share stays read-only, and an agent's chat takes its owner's turns only.
       for (const slotId of [classic, reading, agentChat]) expect(composer(slotId).showComposer, slotId).toBe(false);
+      for (const slotId of [classic, reading, agentChat]) expect(composer(slotId).readOnlyNote, slotId).toBe(true);
       harness(false);
       expect(composer(editing).showComposer).toBe(false);
     } finally {

@@ -535,6 +535,40 @@ describe('Enterprise Search Utils', () => {
       } as any)
       expect(result.messageType).to.equal('error')
     })
+    it("keeps a failure answer's provider reason, trimmed and capped, so a reload shows it", () => {
+      const error = buildAIResponseMessage({
+        statusCode: 200,
+        data: {
+          answer: "The AI model's provider rejected its API key.",
+          answerMatchType: 'Error',
+          errorCode: 'auth_error',
+          errorDetail: '  Incorrect API key provided  ',
+        },
+      } as any)
+      expect(error).to.include({ messageType: 'error', errorDetail: 'Incorrect API key provided' })
+
+      const long = buildAIResponseMessage({
+        statusCode: 200,
+        data: { answer: 'x', answerMatchType: 'Error', errorCode: 'unknown', errorDetail: 'y'.repeat(2000) },
+      } as any)
+      expect(long.errorDetail).to.have.length(500)
+
+      for (const errorDetail of ['', '   ', 42, null]) {
+        const none = buildAIResponseMessage({
+          statusCode: 200,
+          data: { answer: 'x', answerMatchType: 'Error', errorCode: 'unknown', errorDetail },
+        } as any)
+        expect(none).to.not.have.property('errorDetail')
+      }
+
+      // Only a failure answer keeps one.
+      const plain = buildAIResponseMessage({
+        statusCode: 200,
+        data: { answer: 'Twenty-five days.', answerMatchType: 'Derived From Blocks', errorDetail: 'stray' },
+      } as any)
+      expect(plain).to.not.have.property('errorDetail')
+    })
+
 
     it('should handle empty citations', () => {
       const aiResponse = {
@@ -4247,7 +4281,7 @@ describe('chatSessions helpers', () => {
     expect(answers.authorUserId).to.deep.equal({ $in: [owner, null] })
   })
 
-  it('findSessionIdsMatchingContent matches an own answer only while the reader check still shows it to its asker', async () => {
+  it('findSessionIdsMatchingContent matches an own answer: no label hides an answer from its asker', async () => {
     const kept = new mongoose.Types.ObjectId()
     const lost = new mongoose.Types.ObjectId()
     const chats: any = {
@@ -4294,7 +4328,7 @@ describe('chatSessions helpers', () => {
     })
     try {
       const ids = await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: owner, parts: [OWN_PART] })
-      expect(ids.map(String)).to.deep.equal([String(kept)])
+      expect(ids.map(String)).to.deep.equal([String(kept), String(lost)])
     } finally {
       resetVisibility()
     }

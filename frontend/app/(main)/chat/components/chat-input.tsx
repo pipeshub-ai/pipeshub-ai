@@ -76,7 +76,7 @@ import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
 import { PromptLibraryDialog } from '@/chat/components/prompt-library/prompt-library-dialog';
 import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
 import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
-import { toast } from '@/lib/store/toast-store';
+import { isToastActive, toast } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { canSteerSlot, steerRunningTask, untilSlotIdle } from '@/chat/steering';
 import { slotWaitingCount } from '@/chat/interactions';
@@ -532,6 +532,23 @@ export function ChatInput({
   /** id of the `UploadedFile` currently shown in the text preview dialog (composer, pre-send). */
   const [textPreviewFileId, setTextPreviewFileId] = useState<string | null>(null);
   const { t, i18n } = useTranslation();
+  // Enter while a file uploads says why nothing was sent: one hint at a time, however often it is pressed, and again
+  // once that one has gone (closed, timed out or replaced). Once the uploads are done, a hint still up or waiting its
+  // turn behind another toast goes: it would only say something no longer true.
+  const uploading = uploadedFiles.some((f) => f.status === 'uploading');
+  const uploadHint = useRef<string | null>(null);
+  const waitForUploads = (): boolean => {
+    if (!uploading) return false;
+    if (uploadHint.current === null || !isToastActive(uploadHint.current)) {
+      uploadHint.current = toast.info(t('chat.waitingForUpload'));
+    }
+    return true;
+  };
+  useEffect(() => {
+    if (uploading || uploadHint.current === null) return;
+    toast.dismiss(uploadHint.current);
+    uploadHint.current = null;
+  }, [uploading]);
   // UXINT-5: while a card waits, the box says so; what is typed steers the run and the card stays.
   // A question ended its run: typing starts a new one and skips it (D6). An approval holds a running task: typing steers it.
   const waitingForYou = useChatStore((s) => {
@@ -837,6 +854,11 @@ export function ChatInput({
     attachmentCount: uploadedFiles.filter((f) => f.status !== 'error').length,
     files: { list: uploadedFiles, set: setUploadedFiles },
   });
+  // A chat a build always runs on the classic chat shows no "New agent harness" switch, as a project chat doesn't.
+  const menuCapabilities = useMemo(
+    () => (composerInput.classicOnly ? { ...plusMenuCapabilities, harness: undefined } : plusMenuCapabilities),
+    [composerInput.classicOnly, plusMenuCapabilities],
+  );
   // A text given back fills only an empty box: a draft restored in the same commit (`useComposerDraft`) stays.
   const fillEmptyComposer = useCallback((text: string) => setMessage((current) => current || text), []);
   useQueuedSendComposer(boxSlotId, message, fillEmptyComposer);
@@ -1055,7 +1077,12 @@ export function ChatInput({
     () => (draftConvId ? { ...(repoSessionAgent ? { agentId: repoSessionAgent } : {}), sessionId: draftConvId } : null),
     [draftConvId, repoSessionAgent],
   );
-  const repoMenuEnabled = variant !== 'widget' && (activeConversationHarness === 'durable' || firstTurnOnHarness) && !notOwner;
+  // Never in a chat a build always runs on the classic chat: the harness would not serve it.
+  const repoMenuEnabled =
+    variant !== 'widget' &&
+    (activeConversationHarness === 'durable' || firstTurnOnHarness) &&
+    !notOwner &&
+    !composerInput.classicOnly;
   const repoMenu = useRepositoryMenu({
     enabled: repoMenuEnabled,
     session: repoSession,
@@ -1160,10 +1187,14 @@ export function ChatInput({
   const activeCommandName = commandState.phase === 'args' ? commandState.command.name : null;
   const commandBlocked =
     commandState.phase === 'args' && commandState.preview !== null && !commandState.preview.ok;
+  // Cleared only when set, as the mentions above: a call on every keystroke queues a render per key even when it keeps
+  // the value, and fast typing then trips React's nested-update limit.
+  const commandMenuRef = useRef({ menuAnnouncement, showAllBuiltins });
+  commandMenuRef.current = { menuAnnouncement, showAllBuiltins };
   useEffect(() => {
     if (harnessOn && message.startsWith('/')) void useCommandCatalog.getState().load();
-    setMenuAnnouncement(null);
-    if (message === '') setShowAllBuiltins(false);
+    if (commandMenuRef.current.menuAnnouncement !== null) setMenuAnnouncement(null);
+    if (message === '' && commandMenuRef.current.showAllBuiltins) setShowAllBuiltins(false);
   }, [harnessOn, message]);
   useEffect(() => {
     if (activeCommandName) void useCommandCatalog.getState().loadBody(activeCommandName);
@@ -1768,7 +1799,7 @@ export function ChatInput({
     // Block submit while any chip is still uploading — every chip must be
     // either `uploaded` (forwarded as a ref) or removed by the user before
     // we hand off to the runtime.
-    if (uploadedFiles.some((f) => f.status === 'uploading')) return;
+    if (waitForUploads()) return;
 
     // ── Message action intercept ──────────────────────────────
     if (activeMessageAction) {
@@ -2006,7 +2037,7 @@ export function ChatInput({
   /** A message while a durable run streams joins that running task (T2), with its files (C-21). */
   const sendToRunningTask = (slotId: string) => {
     const text = message.trim();
-    if (uploadedFiles.some((f) => f.status === 'uploading')) return;
+    if (waitForUploads()) return;
     const files = uploadedFiles;
     const refs = files.filter((f) => f.status === 'uploaded' && f.ref).map((f) => f.ref!);
     if (!text && refs.length === 0) return;
@@ -3516,7 +3547,7 @@ export function ChatInput({
                 onAttachFiles={toggleUploadArea}
                 // Agent chats have no search toggle, so the + is the first control and takes the pull.
                 triggerStyle={{ ...touchTarget(touch), ...(isAgentChat ? { marginLeft: firstToolbarControlPull } : null) }}
-                {...plusMenuCapabilities}
+                {...menuCapabilities}
                 repository={repositoryMenuEntry}
                 gates={gatesMenuEntry}
               />
@@ -4161,7 +4192,7 @@ export function ChatInput({
       open={isMobilePlusMenuOpen}
       onOpenChange={setIsMobilePlusMenuOpen}
       onAttachFiles={toggleUploadArea}
-      {...plusMenuCapabilities}
+      {...menuCapabilities}
       repository={repositoryMenuEntry}
       gates={gatesMenuEntry}
     />

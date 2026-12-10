@@ -17,6 +17,7 @@ import {
   ConversationSource,
   ModelInfo,
   SharedWithEntry,
+  SharedByInfo,
   StreamChatRequest,
   AgentStrategyApiSegment,
   SSEConnectedEvent,
@@ -159,6 +160,8 @@ export interface StreamMessageCallbacks {
 
 /** The durable run a chat route took this turn to, from its first frame (LAT1); null on today's loop. */
 function durableHandle(event: SSEEvent, agentId: string | undefined): DurableAgentRunHandle | null {
+  // Every durable frame carries its journal id; today's loop writes none, even when a lease names its run (group chats).
+  if (!event.id) return null;
   const data = event.data as { type?: unknown; name?: unknown; value?: { conversationId?: unknown; runId?: unknown } };
   if ((data?.type ?? event.event) !== 'CUSTOM' || data?.name !== 'conversation_created') return null;
   const { conversationId, runId } = data.value ?? {};
@@ -1069,6 +1072,8 @@ export const ChatApi = {
         isOwner: boolean;
         accessLevel: string;
       };
+      /** For a chat shared with the caller: who shared it. */
+      sharedBy?: SharedByInfo;
       /** Durable sessions only: the run still in flight, or `null`. */
       activeRunId?: string | null;
       /** The project the conversation belongs to; its turns are project-scoped (UX3 PS-2). */
@@ -1097,6 +1102,7 @@ export const ChatApi = {
           isOwner: boolean;
           accessLevel: string;
         };
+        sharedBy?: SharedByInfo;
         activeRunId?: string | null;
         projectId?: string | null;
       };

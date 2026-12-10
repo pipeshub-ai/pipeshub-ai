@@ -6522,6 +6522,8 @@ class TestGetUserAndAppHelpers:
 from app.config.constants.arangodb import Connectors as _EP_Connectors, MimeTypes as _EP_MimeTypes, OriginTypes as _EP_OriginTypes
 from app.models.entities import MessageRecord as _MessageRecord
 
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
+
 
 def _make_message_record_ep(**overrides):
     base = dict(

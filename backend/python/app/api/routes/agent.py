@@ -136,8 +136,10 @@ from app.modules.agents.capability_summary import (
 from app.modules.agents.knowledge_scope import (
     NO_KB_SELECTED_FILTER,
     admit_caller_project_collections,
+    hide_gone_nodes,
     hide_limited_names,
     hide_names_the_viewer_cannot_open,
+    keep_gone_nodes,
     keep_hidden_titles,
     project_files_knowledge,
     resolve_agent_filters,
@@ -1619,7 +1621,7 @@ async def _create_from_body(
 
 
 def _write_hooks(
-    request: Request, services: dict[str, Any], body: dict[str, Any], user_key: str,
+    request: Request, services: dict[str, Any], body: dict[str, Any], user_key: str, *, keep_gone: bool = True,
 ) -> AgentWriteHooks:
     """What this API checks and adds around a save of ``body``: the MCP tools the build lets an agent attach, and
     the engine settings, role models, run gates, environment and owner team the body asks for."""
@@ -1631,6 +1633,10 @@ def _write_hooks(
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
     async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back. A rollback writes a stored
+        # version, which no editor filtered: it stands as it is.
+        if keep_gone:
+            await keep_gone_nodes(services["graph_provider"], incoming, stored_knowledge, current_org_id())
         # A source the limit refuses this editor came to them without its saved titles: keep the stored ones.
         await keep_hidden_titles(
             services["graph_provider"], incoming, stored_knowledge, _get_user_context(request)["userId"],
@@ -1819,6 +1825,7 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
             services["graph_provider"], [agent.get("knowledge") or []], user_context["userId"], org_key,
             is_admin=is_request_admin(request),
         )
+        await hide_gone_nodes(services["graph_provider"], [agent.get("knowledge") or []], org_key, services["logger"])
         agent["skills"] = await _skills_as_the_caller_may_see_them(
             agent.get("skills") or [], user_doc["_key"], services["graph_provider"],
         )
@@ -1944,6 +1951,11 @@ async def get_agent_version(request: Request, agent_id: str, version: int) -> JS
                 [s for s in wire["definition"]["skills"] if isinstance(s, dict)],
                 user_doc["_key"], graph,
             )
+        # Records in the trash are left out here as in the draft and the list; the stored version keeps them.
+        wire["definition"] = copy.deepcopy(wire["definition"])
+        await hide_gone_nodes(
+            services["graph_provider"], [wire["definition"].get("knowledge") or []], current_org_id(), services["logger"],
+        )
         await _hide_frozen_names(request, services["graph_provider"], wire["definition"], user_context["userId"])
         return JSONResponse(status_code=200, content={"version": wire})
     except HTTPException:
@@ -2037,7 +2049,7 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
         discarded = definition_digest(agent_definition(draft)) != latest.digest
         note = _version_note(await request.body())
         try:
-            await _write_draft(request, agent_id, await _draft_body(services, target.definition, draft))
+            await _write_draft(request, agent_id, await _draft_body(services, target.definition, draft), keep_gone=False)
         except HTTPException:
             raise
         except Exception as e:
@@ -2624,6 +2636,12 @@ async def get_agents(
             org_key,
             is_admin=is_request_admin(request),
         )
+        await hide_gone_nodes(
+            services["graph_provider"],
+            [agent.get("knowledge") or [] for agent in agents if isinstance(agent, dict)],
+            org_key,
+            services["logger"],
+        )
 
         creator_keys = {
             str(agent["createdBy"])
@@ -2688,7 +2706,7 @@ async def get_agents(
 
 
 async def _write_draft(
-    request: Request, agent_id: str, body: dict[str, Any],
+    request: Request, agent_id: str, body: dict[str, Any], *, keep_gone: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any], str, dict[str, Any]]:
     """Writes ``body`` over the agent (the draft) through the agent service: its document, then each of its
     toolsets, knowledge, MCP servers and skills that ``body`` names, each replaced whole. Publishes nothing.
@@ -2703,7 +2721,7 @@ async def _write_draft(
     )
     try:
         result = await _agent_service(
-            services, request, hooks=_write_hooks(request, services, body, actor.user_key),
+            services, request, hooks=_write_hooks(request, services, body, actor.user_key, keep_gone=keep_gone),
         ).update(actor, agent_id, patch)
     except Exception:
         # The agent's document may already be written when a later step (a toolset, knowledge, MCP

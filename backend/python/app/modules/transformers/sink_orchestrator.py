@@ -10,10 +10,8 @@ from app.config.constants.arangodb import (
     RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
     Connectors,
-    DeleteSource,
     ProgressStatus,
 )
-from app.connectors.services.vector_cleanup_events import build_soft_delete_events
 from app.connectors.sources.localKB.push.contract import parse_revision_id
 from app.core.org_context import org_of, spawn_in_request
 from app.exceptions.indexing_exceptions import IndexingError, RecordDeletedError
@@ -290,9 +288,6 @@ class SinkOrchestrator(Transformer):
         # record, and the stored record is what `fetch_record` serves.
         self.image_describer = ImageDescriber(logger, config_service)
         self.artifact_writer = ArtifactWriter(NodeArtifactStore(blob_storage, logger), logger)
-        # Publishes record events (``softDeleteRecords``) for vectors a run wrote for a record trashed meanwhile; set by the
-        # record event handler, which owns the producer. Without it such vectors wait for the purge's ``deleteRecord``.
-        self.trash_cleanup_publisher: Callable[[list[dict[str, Any]]], Awaitable[bool]] | None = None
         self.release_abandoned_virtual_record: Callable[[str, str], Awaitable[Any]] | None = None
 
     def bind_release_owner(self, release: "Callable[[str, str], Awaitable[Any]]") -> None:
@@ -422,9 +417,6 @@ class SinkOrchestrator(Transformer):
                 record_id, CollectionNames.RECORDS.value, raise_on_error=True
             )
         if record_doc is None or not is_live_record(record_doc):
-            if record_doc is not None and not skip_vector_store:
-                # A redelivery after the cleanup of an earlier attempt was not published.
-                await _landed(self._clean_up_trashed(record, record_doc))
             raise RecordDeletedError(record_id)
 
         if not skip_blob:
@@ -551,39 +543,6 @@ class SinkOrchestrator(Transformer):
         # Also reached when the record was already COMPLETED and nothing was re-indexed.
         with stage("graph.project"):
             await _landed(self._project_properties(ctx, record_doc))
-
-    async def _clean_up_trashed(self, record: Record, doc: dict[str, Any]) -> None:
-        """Have the vectors of a record trashed while it was indexed removed, as its trash does: the run's copy and the one the
-        record names now. Through the trash's own event, whose consumer keeps the points a live twin still holds and keeps the
-        mapping for a restore. Raises when the event is not accepted, so the run is retried and comes back here."""
-        vrids = [v for v in dict.fromkeys((record.virtual_record_id, doc.get("virtualRecordId"))) if v]
-        if not vrids:
-            return
-        if self.trash_cleanup_publisher is None:
-            self.logger.warning(
-                "Vectors of record %s, trashed while it was indexed, are left for the purge: no publisher", record.id,
-            )
-            return
-        events = build_soft_delete_events(
-            org_id=record.org_id or doc.get("orgId"),
-            connector_id=record.connector_id or doc.get("connectorId"),
-            virtual_record_ids=vrids,
-            batch_id=doc.get("deleteBatchId") or "",
-            delete_source=doc.get("deleteSource") or DeleteSource.SYSTEM.value,
-        )
-        try:
-            accepted = await self.trash_cleanup_publisher(events)
-        except Exception as exc:
-            raise IndexingError(
-                "The vector cleanup of a record trashed while it was indexed was not published; the run is retried",
-                record_id=record.id,
-            ) from exc
-        if not accepted:
-            raise IndexingError(
-                "The vector cleanup of a record trashed while it was indexed was refused; the run is retried",
-                record_id=record.id,
-            )
-        self.logger.info("Record %s was trashed while it was indexed; its vectors %s are being removed", record.id, vrids)
 
     async def _remove_identity_entities(self, ctx: TransformContext) -> None:
         """The record's own entity point, taken out again when the record turned out to be deleted while it was indexed."""
@@ -1264,16 +1223,13 @@ class SinkOrchestrator(Transformer):
             # A replacement copy: the record moves to it in this write, only while it still names the old one.
             updated = await self.swap.commit(ctx, swap, fields)
         else:
-            # Not on a trashed record: its trash removed the points it knew of, and these were written after.
+            # Not on a trashed record: its vectors stay for a restore, and the purge removes them.
             updated = await self.graph_provider.update_node_fields_if(
                 record.id, CollectionNames.RECORDS.value, fields, [Cond("isDeleted", NOT_TRUE)],
             )
         if landed is not None:
             landed.append(bool(updated))
         if not updated:
-            doc = await self.graph_provider.get_document(record.id, CollectionNames.RECORDS.value, raise_on_error=True)
-            if doc is not None and not is_live_record(doc):
-                await self._clean_up_trashed(record, doc)
             self.logger.warning(
                 "Record %s no longer exists or is in the trash; indexingStatus=COMPLETED not recorded",
                 record.id,

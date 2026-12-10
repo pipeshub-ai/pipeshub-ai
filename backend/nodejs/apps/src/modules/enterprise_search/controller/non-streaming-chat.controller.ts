@@ -65,6 +65,7 @@ import {
 } from '../services/conversation/turn/turn-lifecycle';
 import { TurnRun } from '../services/conversation/turn/turn-run';
 import { RUN_ID_HEADER } from '../utils/turn-stream';
+import { readSessionOf } from '../services/conversation/http/conversation-context';
 import { givesEarlierResults } from '../utils/earlier-turns';
 
 const logger = Logger.getInstance({ service: 'Non-streaming chat' });
@@ -302,6 +303,8 @@ const nonStreamingTurn =
           {
             freshIds: [freshId],
             identity: callerIdentityOf(req as AuthenticatedUserRequest),
+            // As its guard reads it: a thread's rows as its room's, whose people say since when each reads it.
+            session: readSessionOf(req),
           },
         );
         res.status(HTTP_STATUS.OK).json({

@@ -35,6 +35,7 @@ import { humanizeToolName, toolStatusLabel } from './utils/tool-display';
 import { engineName, isAcpEngine } from '@/app/(main)/workspace/ai-accounts/access-copy';
 import { i18n } from '@/lib/i18n';
 import { answerErrorText, isCutOffAnswer, memoryLimitOf, providerWaitText, sandboxWaitText } from './harness-errors';
+import { withErrorDetail } from './error-detail';
 import { runFailureWords } from './run-failure-words';
 import { toRunModel } from './utils/run-model';
 import { ChatStreamError } from './stream-error';
@@ -1162,17 +1163,19 @@ export function createAGUIEventHandler(
         // `AGUIFormatter.answer_final`) carries no progress status — it means
         // the answer is settled, so no further "working" indicator is due.
         if (snapshot?.final === true) {
-          // An error answer is shown in the reader's words for its code, never the answer's English (QA17-O2).
-          const notice =
-            snapshot.answerMatchType === 'Error' ? answerErrorText(snapshot.errorCode) : null;
+          // An error answer is shown in the reader's words for its code, never the answer's English (QA17-O2),
+          // followed by the provider's own reason when the answer carries one.
+          const isErrorAnswer = snapshot.answerMatchType === 'Error';
+          const notice = isErrorAnswer ? answerErrorText(snapshot.errorCode) : null;
           // A cut-off answer keeps what the model had shown, with the notice under it until the saved row replaces it.
           const partial = typeof snapshot.answer === 'string' ? snapshot.answer.trim() : '';
           const localized =
             notice !== null && isCutOffAnswer(snapshot.errorCode) && partial ? `${partial}\n\n${notice}` : notice;
-          if (localized !== null) {
-            textBuffer = localized;
+          const words = isErrorAnswer ? withErrorDetail(localized ?? textBuffer, snapshot.errorDetail) : null;
+          if (words !== null && (localized !== null || words !== textBuffer)) {
+            textBuffer = words;
             const kept = localized !== notice && Array.isArray(snapshot.citations) ? snapshot.citations : [];
-            callbacks.onChunk?.({ chunk: '', accumulated: localized, citations: kept as typeof state.citations });
+            callbacks.onChunk?.({ chunk: '', accumulated: words, citations: kept as typeof state.citations });
           }
           callbacks.onAnswerFinal?.();
           break;

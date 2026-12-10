@@ -34,7 +34,8 @@ import {
   webSurface,
 } from '../../agent-harness/transport/chat-turn-route';
 import { Container } from 'inversify';
-import { createSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
+import { createSessionRoles as createStoredSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
+import type { SessionRoleLookup } from '../../agent-harness/ports/session-roles';
 import { refuseNonOwnerTurns, storedAsker } from '../utils/turn-role-guard';
 import { forkConversation as forkConversationPrivately } from '../controller/session-fork.controller';
 import {
@@ -290,6 +291,10 @@ export function createConversationalRouter(container: Container): Router {
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);
   const extensions = conversationExtensions().routes;
+  // The participants' roles the role guards below read: the build's own, when its access is more than the
+  // conversation's direct shares (a team's role, say); otherwise the stored shares'.
+  const createSessionRoles = (): SessionRoleLookup =>
+    extensions.sessionRoles(container) ?? createStoredSessionRoles();
   // SEC-CR-07: a pasted secret never reaches validation, routing or storage; SEC-C-01: nor is an anonymous body scanned.
   const authMiddleware = scanAfterAuthentication(
     container.get<AuthMiddleware>('AuthMiddleware'),
@@ -1229,6 +1234,10 @@ export function createAgentConversationalRouter(container: Container): Router {
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);
   const extensions = conversationExtensions().routes;
+  // The participants' roles the role guards below read: the build's own, when its access is more than the
+  // conversation's direct shares (a team's role, say); otherwise the stored shares'.
+  const createSessionRoles = (): SessionRoleLookup =>
+    extensions.sessionRoles(container) ?? createStoredSessionRoles();
   // SEC-CR-07: a pasted secret never reaches validation, routing or storage; SEC-C-01: nor is an anonymous body scanned.
   const authMiddleware = scanAfterAuthentication(
     container.get<AuthMiddleware>('AuthMiddleware'),
