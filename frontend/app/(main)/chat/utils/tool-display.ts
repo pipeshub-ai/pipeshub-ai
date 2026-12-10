@@ -165,10 +165,18 @@ export function askedQuestionOf(part: MessagePart): AskUserQuestionPayload | nul
   }
   if (typeof args !== 'object' || args === null) return null;
   const raw = args as { user_intent?: unknown; userIntent?: unknown; questions?: unknown };
-  const questions = (Array.isArray(raw.questions) ? raw.questions : []).filter(
-    (q): q is AskUserQuestionItem => typeof q === 'object' && q !== null && typeof (q as { question?: unknown }).question === 'string',
-  );
-  if (questions.length === 0) return null;
+  const asked = Array.isArray(raw.questions) ? raw.questions : [];
+  // Only what the card can draw: a question in words, its options none or a list of words or option objects. Any
+  // other shape is unreadable, and the row stays shut rather than throw where the card reads it.
+  const readable = (q: unknown): q is AskUserQuestionItem => {
+    if (typeof q !== 'object' || q === null) return false;
+    const { question, options } = q as { question?: unknown; options?: unknown };
+    if (typeof question !== 'string') return false;
+    if (options === undefined) return true;
+    return Array.isArray(options) && options.every((opt) => typeof opt === 'string' || (typeof opt === 'object' && opt !== null && !Array.isArray(opt)));
+  };
+  if (asked.length === 0 || !asked.every(readable)) return null;
+  const questions = asked as AskUserQuestionItem[];
   const intent = typeof raw.user_intent === 'string' ? raw.user_intent : typeof raw.userIntent === 'string' ? raw.userIntent : '';
   return { name: 'ask_user_question', ...(intent.trim() ? { userIntent: intent } : {}), questions };
 }

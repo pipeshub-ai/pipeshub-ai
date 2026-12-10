@@ -12,6 +12,7 @@ import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import { useChatStore } from '@/chat/store';
 import { questionAnchor } from '@/chat/interactions';
+import { askedQuestionOf } from '@/chat/utils/tool-display';
 import type { MessagePart } from '@/chat/types';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -227,6 +228,22 @@ describe('a reply that asked three times (run 820691f5 on :4995)', () => {
     expect(screen.getAllByTestId('tool-failure')).toHaveLength(1);
     // The steps header counts the three asks the person could see.
     expect(document.body.textContent).toContain('Asked you a question (3)');
+  });
+});
+
+describe('an ask row whose arguments the card cannot draw', () => {
+  it('LF-12: options that are not a list of words or option objects keep the row shut, and nothing throws', () => {
+    for (const options of ['bad', [null], [['nested']], 7]) {
+      const bad = { ...realAsk, toolCallId: 'ask-bad', args: JSON.stringify({ questions: [{ question: 'Which?', options }] }) };
+      expect(askedQuestionOf(bad as unknown as MessagePart)).toBeNull();
+      renderRow({ persistedParts: parts(search, bad, { type: 'text', content: 'Done.', isFinal: true }) });
+      for (const row of screen.getAllByTestId('ask-row')) expect(within(row).queryByRole('button')).toBeNull();
+      expect(screen.queryByTestId('ask-row-question')).toBeNull();
+      cleanup();
+    }
+    // Words and option objects still read.
+    const good = { ...realAsk, args: JSON.stringify({ questions: [{ question: 'Which?', options: ['A', { label: 'B' }] }] }) };
+    expect(askedQuestionOf(good as unknown as MessagePart)?.questions[0]?.question).toBe('Which?');
   });
 });
 
