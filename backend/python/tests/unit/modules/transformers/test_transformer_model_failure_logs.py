@@ -42,7 +42,7 @@ def _store_for_retry(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.Monke
     caplog.set_level(logging.DEBUG)
     monkeypatch.setattr(vectorstore_module, "retry_delay_seconds", lambda _attempt: 0.0)
     store = SimpleNamespace(
-        embedding_provider="openAI", logger=logging.getLogger("test.vectorstore"),
+        embedding_provider="openAI", embedding_size=4, model_name=None, logger=logging.getLogger("test.vectorstore"),
         dense_embeddings=MagicMock(aembed_documents=AsyncMock(side_effect=list(outcomes))),
         _is_local_cpu_embedding=lambda: False,
     )

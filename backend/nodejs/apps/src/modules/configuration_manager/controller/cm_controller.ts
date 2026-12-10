@@ -21,7 +21,11 @@ import {
   GatewayTimeoutError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
-import { handleBackendError, safeCause } from '../../../libs/errors/backend-error';
+import {
+  REASON_CODE_PATTERN,
+  handleBackendError,
+  safeCause,
+} from '../../../libs/errors/backend-error';
 import { withCause } from '../../../libs/errors/base.error';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import {
@@ -186,6 +190,7 @@ import {
 } from '../../storage/utils/s3-credentials.util';
 import { modelDisplayName } from '../utils/model-display-name';
 import { unavailableBeforeCheck } from '../utils/health-check-relay';
+import { isRateLimitOnlyUpdate } from '../utils/ai-model-rate-limit';
 import { currentOrgContext } from '../../../libs/context/orgContext';
 import {
   assertLocalityDeclarable,
@@ -3589,6 +3594,8 @@ export const getAvailableModelsByType =
               modelFriendlyName: modelDisplayName(config, modelName),
             }),
             ...(defaultReasoningEffort && { defaultReasoningEffort }),
+            // A model the admin declared local: the chat says thinking is off by default and slower there.
+            ...(config.locality === 'local' && { locality: 'local' as const }),
           };
           markDefault = false; // Only mark first model as default
           flattenedModels.push(flattenedModel);
@@ -3756,6 +3763,7 @@ const checkEmbeddingModelTakeover = async (
           ...(nextActive.modelFriendlyName && {
             modelFriendlyName: nextActive.modelFriendlyName,
           }),
+          ...localityMark(nextActive.locality),
         },
       ]
     : [];
@@ -3816,6 +3824,10 @@ const takeoverRefusalMessage = (
 // The AI service answers a failed check as `{ message }`, `{ error: text | { message } }`, or
 // FastAPI's `{ detail: text | { message } }`, and a body of plain text in places. Each of them
 // carries the reason the admin needs; a shape not read here showed only the fallback.
+/** The locality mark for a health check payload: only `local` is sent, so an unmarked model reads as before. */
+const localityMark = (locality: unknown): { locality?: 'local' } =>
+  locality === 'local' ? { locality: 'local' } : {};
+
 const healthCheckFailureMessage = (data: unknown, fallback: string): string => {
   const textOf = (value: unknown): string | undefined => {
     const text =
@@ -3836,6 +3848,18 @@ const healthCheckFailureMessage = (data: unknown, fallback: string): string => {
     textOf(body.detail) ??
     fallback
   );
+};
+
+/**
+ * The health check's own machine code (`details.error_code`, e.g. `AI_MODE_MODEL_NOT_LOCAL`), as the
+ * `reasonCode` the error middleware relays elsewhere; nothing when the check sent none or not a code.
+ */
+const healthCheckReasonCode = (data: unknown): { reasonCode?: string } => {
+  const code = (data as { details?: { error_code?: unknown } } | null)?.details
+    ?.error_code;
+  return typeof code === 'string' && REASON_CODE_PATTERN.test(code)
+    ? { reasonCode: code }
+    : {};
 };
 
 export const addAIModelProvider =
@@ -3885,6 +3909,7 @@ export const addAIModelProvider =
         isDefault,
         isReasoning,
         contextLength,
+        ...localityMark(locality),
       };
       if (modelType === 'embedding') {
         // Only the model that will embed may reshape the vector store; any
@@ -3930,6 +3955,7 @@ export const addAIModelProvider =
           error: {
             status: 'error',
             message: reasonMessage,
+            ...healthCheckReasonCode(errData),
           },
         });
         return;
@@ -4188,6 +4214,10 @@ export const updateAIModelProvider =
         isReasoning,
         isDefault,
         contextLength,
+        // The mark the save keeps: the request's, else the stored one (Python still checks the address).
+        ...localityMark(
+          locality === undefined ? targetModel.locality : locality,
+        ),
       };
       const activeEmbeddingBefore =
         targetModelType === 'embedding'
@@ -4210,43 +4240,61 @@ export const updateAIModelProvider =
           activeEmbeddingAfter?.modelKey === modelKey;
       }
 
-      const aiCommandOptions: AICommandOptions = {
-        uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(targetModelType)}`,
-        method: HttpMethod.POST,
-        headers: req.headers as Record<string, string>,
-        body: healthCheckPayload,
-      };
-
-      // Don't use nested try/catch with next() inside
-      const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
-      const aiResponseData =
-        (await aiServiceCommand.execute()) as AIServiceResponse;
-
-      throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
-      if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
-        const errData: any = aiResponseData?.data ?? {};
-        const reasonMessage =
-          modelType === 'embedding' && isEmbeddingInUseRefusal(aiResponseData)
-            ? embeddingRefusalMessage(aiResponseData)
-            : healthCheckFailureMessage(
-                errData,
-                `Failed to do health check of ${modelType} configuration, check credentials again`,
-              );
-
-        // The reason is written for the admin filling in the dialog ("Incorrect
-        // API key provided"); the provider's text is never logged.
-        logger.warn('ai_model.health_check.failed', {
-          model_type: modelType,
-          provider,
-          status: aiResponseData?.statusCode,
+      // A save that changes only the model's rate limit changes nothing the probe
+      // would check, and the probe can be refused while the provider is limiting
+      // requests, which is when a lower limit is needed. A change of the default
+      // or of the active embedding model is not such a save.
+      const rateLimitOnly =
+        targetModelType === 'embedding' &&
+        activeEmbeddingBefore?.modelKey === activeEmbeddingAfter?.modelKey &&
+        isRateLimitOnlyUpdate(targetModel, {
+          configuration: mergedConfiguration as Record<string, unknown>,
+          isDefault: isDefault as boolean,
+          isMultimodal: isMultimodal as boolean,
+          isReasoning: isReasoning as boolean,
+          contextLength: contextLength as number | null | undefined,
         });
-        res.status(aiResponseData?.statusCode ?? 500).json({
-          error: {
-            status: 'error',
-            message: reasonMessage,
-          },
-        });
-        return;
+
+      if (!rateLimitOnly) {
+        const aiCommandOptions: AICommandOptions = {
+          uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(targetModelType)}`,
+          method: HttpMethod.POST,
+          headers: req.headers as Record<string, string>,
+          body: healthCheckPayload,
+        };
+
+        // Don't use nested try/catch with next() inside
+        const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
+        const aiResponseData =
+          (await aiServiceCommand.execute()) as AIServiceResponse;
+
+        throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
+        if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
+          const errData: any = aiResponseData?.data ?? {};
+          const reasonMessage =
+            modelType === 'embedding' && isEmbeddingInUseRefusal(aiResponseData)
+              ? embeddingRefusalMessage(aiResponseData)
+              : healthCheckFailureMessage(
+                  errData,
+                  `Failed to do health check of ${modelType} configuration, check credentials again`,
+                );
+
+          // The reason is written for the admin filling in the dialog ("Incorrect
+          // API key provided"); the provider's text is never logged.
+          logger.warn('ai_model.health_check.failed', {
+            model_type: modelType,
+            provider,
+            status: aiResponseData?.statusCode,
+          });
+          res.status(aiResponseData?.statusCode ?? 500).json({
+            error: {
+              status: 'error',
+              message: reasonMessage,
+              ...healthCheckReasonCode(errData),
+            },
+          });
+          return;
+        }
       }
 
       // Taking the default off the model that embeds hands embedding to
@@ -4280,14 +4328,29 @@ export const updateAIModelProvider =
       // Set inside the mutate callback, so assert boolean to stop narrowing to false.
       let forwardingCredentialsCleared = false as boolean;
       let movedDuringCheck = false as boolean;
+      let activeChangedDuringSave = false as boolean;
       let localityRemoved = false as boolean;
       try {
         saved = await aiModelsRepository(keyValueStoreService, save, req, [
           targetModelType,
         ]).mutate((latest) => {
           movedDuringCheck = false;
+          activeChangedDuringSave = false;
           const current = findModelEntry(latest, modelKey);
           if (!current || current.modelType !== targetModelType) {
+            throw new AiModelsWriteAborted();
+          }
+          // The probe was skipped because this save changes only the rate limit of the
+          // model that was (or was not) embedding when it was read. If another save
+          // changed which model embeds, or this model's default mark, in between, the
+          // request now does more than that and has not been checked: refuse it.
+          if (
+            rateLimitOnly &&
+            (activeEmbeddingModel(latest.embedding)?.modelKey !==
+              activeEmbeddingBefore?.modelKey ||
+              current.model.isDefault !== targetModel.isDefault)
+          ) {
+            activeChangedDuringSave = true;
             throw new AiModelsWriteAborted();
           }
           // A credential rotation can land during the health check; keep its keys.
@@ -4354,6 +4417,22 @@ export const updateAIModelProvider =
             status: 'error',
             message:
               'This model was moved to another endpoint while it was being checked. Reload it and enter the credentials again.',
+          });
+          return;
+        }
+        if (error instanceof AiModelsWriteAborted && activeChangedDuringSave) {
+          // Answered here in the documented {status, message} shape, so this branch does what the error
+          // middleware would: classify the access line (even if the response is cut off) and log the refusal.
+          markRequestError(res, 'conflict');
+          logger.warn('ai_model.rate_limit_save.conflict', {
+            model_type: targetModelType,
+            provider: targetModel.provider,
+            reason: 'active_embedding_changed',
+          });
+          res.status(409).json({
+            status: 'error',
+            message:
+              'The embedding model changed while this was being saved. Reload it and try again.',
           });
           return;
         }
@@ -4762,6 +4841,7 @@ export const updateDefaultAIModel =
               ...(targetModel.modelFriendlyName && {
                 modelFriendlyName: targetModel.modelFriendlyName,
               }),
+              ...localityMark(targetModel.locality),
             },
           });
           aiResponseData =

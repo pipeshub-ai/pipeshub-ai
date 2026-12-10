@@ -34,7 +34,6 @@ from app.services.vector_db.collections import CollectionType
 from app.utils.aimodels import (
     CredentialsRequiredError,
     ImageGenerationProvider,
-    LLMProvider,
     ModelSettingsError,
     STTProvider,
     TTSProvider,
@@ -87,8 +86,11 @@ async def _bind_health_check_identity(request: Request) -> AsyncIterator[None]:
     container = getattr(request.app, "container", None)
     config_service = container.config_service() if container is not None else None
     # Imported here: edition_services pulls in connector and graph code.
+    from app.ai_mode.runtime import remember_config_service
     from app.edition_services import bind_request_org_root
 
+    if config_service is not None:
+        remember_config_service(config_service)
     await bind_request_org_root(config_service)
     async with call_scope(
         principal_from_request_user(user if isinstance(user, dict) else None),
@@ -121,41 +123,16 @@ _WEB_SEARCH_HEALTH_TIMEOUTS_S = {
 }
 
 
-def _endpoint_is_local(endpoint: str) -> bool:
-    """True when *endpoint* is loopback, private, or a compose/k8s short name.
-
-    Parses the hostname so ``::1`` is not a substring match against addresses
-    like ``http://[fd00::1234]:8000``.
-    """
-    if not endpoint:
-        return False
-    raw = endpoint.strip()
-    parsed = urlparse(raw if "://" in raw else f"http://{raw}")
-    host = (parsed.hostname or "").strip().rstrip(".").lower()
-    if not host:
-        return False
-    if host in {"localhost", "host.docker.internal"} or host.endswith(".local"):
-        return True
-    # Compose / Kubernetes short names: ``vllm``, ``pipeshub-ai``.
-    if "." not in host and ":" not in host:
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return bool(ip.is_loopback or ip.is_private or ip.is_link_local)
-
-
 def _llm_health_check_needs_outbound(provider: str, configuration: dict[str, Any]) -> bool:
-    if provider in _LOCAL_LLM_PROVIDERS:
-        return False
-    if provider in (
-        LLMProvider.OPENAI_COMPATIBLE.value,
-        LLMProvider.LITELLM_PROXY.value,
-    ):
-        endpoint = configuration.get("endpoint") or configuration.get("baseUrl") or ""
-        return not _endpoint_is_local(str(endpoint))
-    return True
+    """Whether a failed connection is worth explaining by trying the public internet: never for a model whose
+    endpoint is on this machine or a private network (``locality.endpoint_is_local``, the one classifier)."""
+    from app.ai_mode.locality import endpoint_is_local
+    from app.ai_mode.provider_targets import target_address
+
+    address = target_address("llm", provider, configuration)
+    if address:
+        return not (isinstance(address, str) and endpoint_is_local(address))
+    return provider not in _LOCAL_LLM_PROVIDERS
 
 
 def _log_health_failure(logger: logging.Logger, exc: BaseException, msg: str, *args: object) -> None:
@@ -800,7 +777,7 @@ async def _endpoint_refusal(config: dict) -> JSONResponse | None:
     if not isinstance(configuration, dict):
         return None  # the health check that follows reports the malformed config
     try:
-        for field in ("endpoint", "baseUrl"):
+        for field in ("endpoint", "baseUrl", "endpoint_url"):
             await require_public_endpoint(configuration.get(field))
     except ValueError as e:
         return _config_error(str(e), config, configuration.get("model", ""))
@@ -823,10 +800,85 @@ def _endpoint_path_refusal(config: dict) -> JSONResponse | None:
 async def _settings_refusal(model_type: str, config: dict) -> JSONResponse | None:
     """A 400 for settings that need no provider call to reject, else None."""
     return (
-        _endpoint_path_refusal(config)
+        await _private_mode_refusal(model_type, config)
+        or _endpoint_path_refusal(config)
         or await _endpoint_refusal(config)
         or _missing_credential_refusal(model_type, config)
     )
+
+
+async def _private_mode_refusal(model_type: str, config: dict) -> JSONResponse | None:
+    """A 400 when the org runs a Private AI mode and the model is not local: its check would send a probe out."""
+    from app.ai_mode.funnel import require_local_in_private_mode
+    from app.ai_mode.runtime import process_config_service
+    from app.exceptions.indexing_exceptions import AISettingsUnavailableError
+    from app.utils.llm import (
+        LLMNotConfiguredError,
+        LLMUnavailableError,
+        ModelNotAllowedError,
+    )
+
+    config_service = process_config_service()
+    if config_service is None or not isinstance(config, dict):
+        return None
+    try:
+        await require_local_in_private_mode(
+            config_service, model_type, str(config.get("provider") or ""), config, what="model"
+        )
+    except ModelNotAllowedError as refused:
+        # The configuration-error shape: Node shows ``message``, and reads a 400 marked "not healthy" as an
+        # embedding change refused for the vectors already stored.
+        return JSONResponse(
+            status_code=400,
+            content={
+                "status": "error",
+                "message": _settings_wording(refused),
+                "error": _settings_wording(refused),
+                "code": "AI_MODE_MODEL_NOT_LOCAL",
+                # Where Node reads a check's machine code (`details.error_code`), relayed as `error.reasonCode`.
+                "details": {"error_code": "AI_MODE_MODEL_NOT_LOCAL"},
+                "timestamp": get_epoch_timestamp_in_ms(),
+            },
+        )
+    except (LLMUnavailableError, LLMNotConfiguredError, AISettingsUnavailableError):
+        # A string ``detail`` is how Node tells a 503 sent before any check ran (``unavailableBeforeCheck``) from a
+        # check's own answer, so the outage is relayed as one and never as a refused setting.
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": "This workspace's AI mode could not be read just now, so nothing was sent to the model. "
+                "Try again.",
+                "code": "AI_MODE_UNREADABLE",
+            },
+        )
+    return None
+
+
+def _settings_wording(refused: Exception) -> str:
+    """The refusal as the admin saving the model reads it: about this setting, never about a file or a chat."""
+    reason = getattr(refused, "reason", "")
+    if not reason:
+        return str(refused)
+    return (
+        f"This model can't be used here, because {reason}. If it runs on this network, mark it local; "
+        "otherwise choose a model that does."
+    )
+
+
+async def _probe_local_endpoint(config: dict, logger: Logger) -> None:
+    """After a healthy check of a local chat model: read what its server can serve (``app/ai_mode/probe.py``).
+    Best effort: the health check's answer does not depend on it."""
+    from app.ai_mode.probe import PROBE_TIMEOUT_S, probe_and_store
+    from app.ai_mode.runtime import process_config_service
+    from app.utils.error_class import log_failure
+
+    config_service = process_config_service()
+    if config_service is None:
+        return
+    try:
+        await asyncio.wait_for(probe_and_store(config_service, config), PROBE_TIMEOUT_S * 3)
+    except Exception as exc:
+        log_failure(logger, "ai_mode.endpoint_probe_failed", exc, include_error_text=False)
 
 
 def _missing_credential_refusal(model_type: str, config: dict) -> JSONResponse | None:
@@ -1051,6 +1103,7 @@ async def llm_health_check(request: Request, llm_configs: list[dict] = Body(...)
         response = await _settings_refusal("llm", llm_config) or await perform_llm_health_check(llm_config, logger)
         if response.status_code != 200:
             return response
+        await _probe_local_endpoint(llm_config, logger)
 
     return JSONResponse(
         status_code=200,
@@ -1277,7 +1330,7 @@ async def handle_model_change(
 
     if existing_vector_size != 0:
         try:
-            await recreate_collection(retrieval_service, embedding_size, logger)
+            await recreate_collection(retrieval_service, embedding_size, logger, embedding_model=new_model_name)
         except Exception as e:
             # Reporting success would let the caller save (or delete) the model.
             # The rebuild drops each collection before creating it, so the empty
@@ -1292,7 +1345,7 @@ async def handle_model_change(
                 "vector_store_rebuild_failed",
             ) from e
 
-async def recreate_collection(retrieval_service, embedding_size, logger) -> None:
+async def recreate_collection(retrieval_service, embedding_size, logger, *, embedding_model: str | None = None) -> None:
     """Rebuild every managed records collection for the new embedding dimension.
 
     Routed through CollectionRegistry so each rebuilt collection gets the same
@@ -1305,7 +1358,7 @@ async def recreate_collection(retrieval_service, embedding_size, logger) -> None
     """
     registry = retrieval_service.collection_registry
     try:
-        recreated = await registry.recreate_records_collections(embedding_size)
+        recreated = await registry.recreate_records_collections(embedding_size, embedding_model=embedding_model)
         if not recreated:
             # Nothing managed yet. There is no collection to rebuild, and
             # creating one here would have to invent a context — which under a
@@ -1952,7 +2005,10 @@ async def _probe_image_embedding(
     quietly missing from the index.
     """
     from app.services.embeddings.multimodal.config import MultimodalProviderConfig
-    from app.services.embeddings.multimodal.factory import MultimodalEmbeddingFactory
+    from app.services.embeddings.multimodal.factory import (
+        MultimodalEmbeddingFactory,
+        configured_base_url,
+    )
     from app.utils.aimodels import (
         AMBIENT_MULTIMODAL_PROVIDERS,
         _ambient_cloud_credentials_allowed,
@@ -1966,7 +2022,8 @@ async def _probe_image_embedding(
                 provider=provider,
                 model_name=model_name,
                 api_key=configuration.get("apiKey"),
-                base_url=configuration.get("endpoint") or configuration.get("baseUrl"),
+                base_url=configured_base_url(provider, configuration),
+                locality=embedding_config.get("locality"),
                 region_name=configuration.get("region"),
                 aws_access_key_id=configuration.get("awsAccessKeyId"),
                 aws_secret_access_key=configuration.get("awsAccessSecretKey"),
@@ -2211,7 +2268,9 @@ def _raise_for_probe_status(resp: httpx.Response, probe: str) -> None:
         )
 
 
-async def _probe_openai_listed_model(configuration: dict, model_name: str, provider: str | None = None) -> None:
+async def _probe_openai_listed_model(
+    configuration: dict, model_name: str, provider: str | None = None, *, model: tuple[str, dict] | None = None,
+) -> None:
     """Confirm ``model_name`` exists on an OpenAI-compatible ``/v1/models`` API.
 
     ``models.retrieve`` is the cheap check. Servers that don't implement it
@@ -2227,6 +2286,15 @@ async def _probe_openai_listed_model(configuration: dict, model_name: str, provi
     )
 
     kwargs = openai_async_client_kwargs(configuration)
+    if model is not None:
+        # The AI mode's guards for this model (``app/ai_mode/guard.py``): no probe to a non-local model, or through a
+        # proxy, in a Private mode.
+        from app.ai_mode.guard import guard_http_client
+        from app.services.model_identity.transport.instrument import model_http_client
+
+        model_type, entry = model
+        client = kwargs.setdefault("http_client", model_http_client("", None))
+        guard_http_client(client, model_type, str(provider or entry.get("provider") or ""), entry)
     # Keyless OpenAI-compatible servers (LocalAI, Kokoro, vLLM) have no key.
     # The image, TTS, and STT builders use this same placeholder. A configured
     # key wins. OPENAI_API_KEY from the environment is only sent to OpenAI
@@ -2298,7 +2366,7 @@ async def perform_image_generation_health_check(
                 ImageGenerationProvider.OPENAI.value,
                 ImageGenerationProvider.OPENAI_COMPATIBLE.value,
             ):
-                await _probe_openai_listed_model(configuration, model_name, provider)
+                await _probe_openai_listed_model(configuration, model_name, provider, model=("imageGeneration", model_config))
             elif provider == ImageGenerationProvider.GEMINI.value:
                 from google import genai
 
@@ -2388,7 +2456,7 @@ async def perform_tts_health_check(
                 TTSProvider.OPENAI.value,
                 TTSProvider.OPENAI_COMPATIBLE.value,
             ):
-                await _probe_openai_listed_model(configuration, model_name, provider)
+                await _probe_openai_listed_model(configuration, model_name, provider, model=("tts", model_config))
             elif provider == TTSProvider.GEMINI.value:
                 # The adapter only calls Gemini when it synthesizes, so check the key and model here.
                 from google import genai
@@ -2482,7 +2550,7 @@ async def perform_stt_health_check(
                 STTProvider.OPENAI.value,
                 STTProvider.OPENAI_COMPATIBLE.value,
             ):
-                await _probe_openai_listed_model(configuration, model_name, provider)
+                await _probe_openai_listed_model(configuration, model_name, provider, model=("stt", model_config))
             elif provider == STTProvider.WHISPER.value:
                 try:
                     import importlib.util
@@ -2635,7 +2703,10 @@ async def _check_embedding(request: Request, model_config: dict, logger: Logger)
 
 
 async def _check_llm(_request: Request, model_config: dict, logger: Logger) -> JSONResponse:
-    return await perform_llm_health_check(model_config, logger)
+    response = await perform_llm_health_check(model_config, logger)
+    if getattr(response, "status_code", None) == 200:
+        await _probe_local_endpoint(model_config, logger)
+    return response
 
 
 async def _check_image(_request: Request, model_config: dict, logger: Logger) -> JSONResponse:

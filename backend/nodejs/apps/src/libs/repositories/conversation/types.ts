@@ -162,6 +162,7 @@ export interface MessageDto {
   copied?: boolean;
   runId?: string;
   errorCode?: string;
+  errorDetail?: string;
   errorServers?: string[];
   errorStop?: IMessage['errorStop'];
   truncatedBy?: IMessage['truncatedBy'];

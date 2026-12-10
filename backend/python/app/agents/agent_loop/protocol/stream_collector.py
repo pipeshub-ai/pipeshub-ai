@@ -43,6 +43,8 @@ _ERROR_CODE_STATUS: dict[str, int] = {
     "auth_error": 424,
     "model_not_found": 424,
     "llm_not_configured": 424,
+    # A Private AI mode refused the model (`funnel.ModelNotLocalError`): an admin's fix, as a missing model is.
+    "AI_MODE_PLACEMENT_REFUSED": 424,
     "llm_initialization_failed": 424,
     "toolset_config_missing": 424,
     "mcp_server_config_missing": 424,
@@ -57,6 +59,16 @@ _ERROR_CODE_STATUS: dict[str, int] = {
     "model_access_denied": 403,
     "server_error": 502,
     "timeout": 504,
+    # A model call ran out of time before or while it answered (the `_cpu` forms name a GPU deployment as the fix).
+    "model_timeout": 504,
+    "model_timeout_cpu": 504,
+    "answer_cut_off": 504,
+    "answer_cut_off_cpu": 504,
+    # Every slot of the local model stayed busy past the call's time limit: retrying later can help.
+    "model_busy": 503,
+    "model_busy_cpu": 503,
+    # The connection to the model's server never opened.
+    "model_unreachable": 502,
     "client_disconnected": 499,
 }
 _DEFAULT_ERROR_STATUS = 500

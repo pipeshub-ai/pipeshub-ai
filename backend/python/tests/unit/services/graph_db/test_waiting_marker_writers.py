@@ -54,6 +54,7 @@ ARANGO_MARKING = {
     "update_node", "update_node_if_unchanged", "update_node_if_match", "batch_update_nodes", "batch_upsert_nodes", "update_node_fields_if_match",
     "update_node_fields_if", "update_nodes_fields_if_match", "update_nodes_if", "update_record_fields_for_ids", "restore_records", "_upsert_record_nodes",
     "_upsert_record_nodes_releasing_trash", "_upsert_record_base_docs", "_promote_queued_copies", "ensure_nodes", "create_node_if_absent",
+    "settle_owed_copy",
 }
 
 
@@ -91,6 +92,7 @@ STATUS_TEXT_WITHOUT_MARKING = {
     "backfill_indexed_copy_flags": "writes hasIndexedCopy from the status; the status itself is not written",
     "mark_waiting_records": "the backfill: it writes waitingMarker itself, with the queue time, for records still waiting",
     "update_queued_duplicates_status": "builds the rows and hands them to _promote_queued_copies, which marks",
+    "remove_orphan_owed_markers": "removes the owed markers of a copy that is not COMPLETED; the status is read as a fence and not written",
 }
 
 
@@ -139,6 +141,7 @@ def test_every_arango_writer_that_takes_a_collection_and_a_document_marks_or_del
         "ensure_taxonomy_hierarchy_edge": "edges", "increment_node_field": "counters on named non-status fields",
         "migrate_legacy_relation_edge": "edges", "move_taxonomy_edges": "edges", "update_edge": "edges",
         "update_sync_point_if": "sync points", "upsert_sync_point": "sync points",
+        "upsert_authenticated_as": "authenticatedAs edges; the collection names the account's node, which it updates with nothing",
     }
     unexplained = sorted(n for n in found if n not in delegating_or_unrelated and not any(k in found[n] for k in ("self.batch_upsert_nodes(", "self.update_node(", "self.batch_update_nodes(", "aql_parts(", "self.create_node_if_absent(", "self.update_node_fields_if_match(")))
     assert not unexplained, f"generic writers that can receive a record and neither mark nor delegate: {unexplained}"

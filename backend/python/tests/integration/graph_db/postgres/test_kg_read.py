@@ -31,6 +31,7 @@ from tests.permissions.runner import ConformanceRunner, targets
 from tests.permissions.scenario import load_all
 from tests.support import plan_gate
 
+from .pg_support import statements
 from .test_conformance import CHUNK, PgLayer, _describe
 
 if TYPE_CHECKING:
@@ -40,7 +41,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(1800)]
 
 
 def _hex(name: str) -> str:
-    return hashlib.sha1(name.encode()).hexdigest()[:24]
+    return hashlib.sha256(name.encode()).hexdigest()[:24]
 
 
 def _bound(org: str):  # noqa: ANN202
@@ -207,6 +208,20 @@ async def test_generated_worlds_answered_from_kg_equal_the_walk_and_the_oracle(l
             await layer.release(chunk)
 
 
+@pytest.mark.parametrize("kind", ["scenarios", *sorted(gen.GENERATORS)])
+async def test_linked_source_accounts_answered_from_kg_equal_the_walk_and_the_oracle(layer, pg_provider, decided, kind) -> None:
+    """The worlds that link a user to a source account, the account stored as a SourceAccount node: kg (its stamps take the account's grants as
+    literals) answers as the walk and the oracle do."""
+    layer.variant = "accounts"
+    worlds = ([s.final_world() for s in load_all() if s.final_world().links] if kind == "scenarios"
+              else [w for name, w in gen.linked_cover(proptest=25) if name.startswith(f"{kind}-")])
+    assert worlds
+    for start in range(0, len(worlds), CHUNK):
+        chunk = worlds[start:start + CHUNK]
+        await _gate(layer, pg_provider, chunk, f"acct-{kind}x{start}x", decided, need_kg=kind != "adversarial")
+        await layer.release(chunk)
+
+
 # ---- targeted cases -----------------------------------------------------------------------------------------------------------------------
 
 class Case:
@@ -371,6 +386,30 @@ async def test_a_literal_kg_cannot_vouch_for_never_admits_and_the_node_takes_the
     _replace(monkeypatch, "LITERALS", "(r.kind <> 3 OR coalesce(", "(true OR coalesce(")
     kg_read.LITERALS_KEPT.by_org.clear()
     assert c.x in (await _decide(pg_db, c.org, c.ids, c.access)).admit
+
+
+async def test_a_decision_reads_its_nodes_grants_with_its_literals_and_no_sort_setting_of_its_own(layer, pg_provider, pg_db) -> None:
+    """A viewer whose grants the check reads per node (the gate, ``access.Grants``), admitted to ``x`` by a class with a literal: the grants of the asked nodes are read in
+    the statement that reads the literals' (one, not one each), and the decision sets no sort setting of its own, as its unit's PROFILE has sorts off already. It
+    decides as before, and as the walk."""
+    c = await _case(layer, pg_provider, pg_db, literal_kind=3)
+    with _bound(c.org):
+        gate = await pg_provider._q(lambda tx: pg_provider._check_gate(tx, c.org, c.uid), None)
+    kg_read.LITERALS_KEPT.by_org.clear()
+    seen: Counter = Counter()
+    real = kg_read.access_sql.Grants.see
+
+    async def see(self, tx, org, ids) -> None:
+        seen["see"] += 1
+        await real(self, tx, org, ids)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(kg_read.access_sql.Grants, "see", see)
+        with statements(m) as sent:
+            d = await _decide(pg_db, c.org, c.ids, gate)
+    assert c.x in d.admit
+    assert seen["see"] == 1 and sent["graph.access_grants_of"] == 1, (seen, sent)
+    assert sent["kg.read_sorts_off"] == sent["kg.read_sorts_back"] == 0, sent
+    assert await _ask(pg_provider, c.org, c.uid, c.ids, gate, None) == await _ask(pg_provider, c.org, c.uid, c.ids, gate, "0")
 
 
 async def _epoch(db, org: str) -> int:

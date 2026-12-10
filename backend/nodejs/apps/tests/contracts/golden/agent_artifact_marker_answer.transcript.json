@@ -76,6 +76,7 @@
       "messageType": "bot_response",
       "content": "Here is the export you asked for.\n\n\n\n::artifact[q3-revenue.csv](record:art-q3){text/csv|doc-q3|art-q3|SPREADSHEET|2}",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "citations": [],
       "confidence": null,
       "followUpQuestions": [],

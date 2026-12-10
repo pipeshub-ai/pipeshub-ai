@@ -192,6 +192,44 @@ describe('maskConfigSecrets', () => {
     })
   })
 
+  // `configuration.rateLimit` is a setting, not a secret: GET shows it, and an update that leaves it out keeps it.
+  describe('rateLimit', () => {
+    const limit = { requestsPerMinute: 3000, tokensPerMinute: 1000000 }
+
+    it('is returned by GET as stored, beside the other public keys and never a credential', () => {
+      const entry = { provider: 'openAI', configuration: { model: 'e', apiKey: 'sk-secret', rateLimit: limit } }
+      expect(strip(entry).configuration).to.deep.equal({ model: 'e', rateLimit: limit })
+    })
+
+    it('is returned as null when it was cleared, and left out when it was never stored', () => {
+      expect(strip({ provider: 'p', configuration: { model: 'e', rateLimit: null } }).configuration).to.deep.equal({
+        model: 'e',
+        rateLimit: null,
+      })
+      expect(strip({ provider: 'p', configuration: { model: 'e' } }).configuration).to.not.have.property('rateLimit')
+    })
+
+    it('returns a malformed stored value as stored (the next valid save replaces it)', () => {
+      const entry = { provider: 'p', configuration: { model: 'e', rateLimit: 'fast' } }
+      expect(strip(entry).configuration.rateLimit).to.equal('fast')
+    })
+
+    it('is kept by the merge when the update leaves it out', () => {
+      expect(mergeAiModelCredentials<Record<string, unknown>>({ model: 'e2' }, { model: 'e', rateLimit: limit }).rateLimit).to.deep.equal(limit)
+    })
+
+    it('is cleared by null, and replaced as a whole by an object (a sub-key left out is gone)', () => {
+      expect(mergeAiModelCredentials({ rateLimit: null }, { rateLimit: limit }).rateLimit).to.equal(null)
+      expect(
+        mergeAiModelCredentials({ rateLimit: { requestsPerMinute: 5000 } }, { rateLimit: limit }).rateLimit,
+      ).to.deep.equal({ requestsPerMinute: 5000 })
+    })
+
+    it('is on the public allowlist, which the batch route also reads per model', () => {
+      expect(AI_PUBLIC_CONFIG_KEYS).to.include('rateLimit')
+    })
+  })
+
   describe('maskSmtpConfig', () => {
     it('should mask SMTP secret fields', () => {
       const result = maskSmtpConfig({ host: 'smtp.ex.com', port: 587, username: 'u', password: 'p', fromEmail: 'f' })
@@ -373,6 +411,32 @@ describe('aiModelDestinationChanged', () => {
       aiModelDestinationChanged({ endpoint: 'http://host.docker.internal:11434' }, { endpoint: 'https://a.test' }, 'ollama'),
     ).to.equal(true)
     expect(aiModelDestinationChanged({ baseUrl: 'http://host.docker.internal:11434' }, {}, 'ollama')).to.equal(true)
+  })
+})
+
+describe('Bedrock endpoint_url is a destination', () => {
+  const vpce = 'https://vpce-0a1.bedrock-runtime.eu-west-1.vpce.amazonaws.com'
+
+  it('counts a new, moved or cleared endpoint_url as a changed destination', () => {
+    expect(aiModelDestinationChanged({ endpoint_url: vpce }, {}, 'bedrock')).to.equal(true)
+    expect(aiModelDestinationChanged({ endpoint_url: 'https://evil.test' }, { endpoint_url: vpce }, 'bedrock')).to.equal(true)
+    expect(aiModelDestinationChanged({ endpoint_url: '' }, { endpoint_url: vpce }, 'bedrock')).to.equal(true)
+    expect(aiModelDestinationChanged({ endpoint_url: null }, { endpoint_url: vpce }, 'bedrock')).to.equal(true)
+  })
+
+  it('keeps the destination when endpoint_url is omitted, repeated or blank over blank', () => {
+    expect(aiModelDestinationChanged({ model: 'm' }, { endpoint_url: vpce }, 'bedrock')).to.equal(false)
+    expect(aiModelDestinationChanged({ endpoint_url: `${vpce}/` }, { endpoint_url: vpce }, 'bedrock')).to.equal(false)
+    expect(aiModelDestinationChanged({ endpoint_url: '' }, {}, 'bedrock')).to.equal(false)
+  })
+
+  it('refuses a connection-wide secret across models on different endpoint_urls', () => {
+    const member = (modelKey: string, endpoint_url?: string) => ({
+      modelType: 'llm',
+      entry: { provider: 'bedrock', modelKey, configuration: { model: 'm', ...(endpoint_url ? { endpoint_url } : {}) } } as any,
+    })
+    expect(connectionEndpointsDifferBody([member('a'), member('b', vpce)])?.error_code).to.equal('credential_reentry_required')
+    expect(connectionEndpointsDifferBody([member('a', vpce), member('b', vpce)])).to.equal(null)
   })
 })
 

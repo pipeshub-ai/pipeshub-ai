@@ -64,6 +64,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'copied',
     'runId',
     'errorCode',
+    'errorDetail',
     'errorServers',
     'truncatedBy',
     'budgetScope',

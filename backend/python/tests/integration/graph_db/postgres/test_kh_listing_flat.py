@@ -22,7 +22,7 @@ from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from tests.support import plan_gate
 
-from .pg_support import new_org, statements, window_classes
+from .pg_support import new_org, run_kg_analyze, statements, window_classes
 from .test_kg_derivation import ctx, edge
 from .test_kg_read import _admin, flip
 
@@ -609,11 +609,15 @@ def _nodes(plan: object) -> list[dict]:
     return found
 
 
+# after_first_load: the statistics are those the worker took when the connector's first load asked for them (kg.analyze_requests); the other organisations' rows came
+# later. Left to whatever statistics earlier tests or autovacuum had taken, an organisation they did not know was put at one row: every index that starts with the org then
+# cost the same, and btree heights broke the tie (records_app for the count, records_group for a scoped row, once records_list_class or records_pkey was a level taller).
 @pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
-@pytest.mark.parametrize("analyzed", [False, True], ids=["before_analyze", "after_analyze"])
-async def test_every_listing_statement_reads_the_connector_by_an_index_and_never_scans_the_organisation(pg_db, analyzed) -> None:
+@pytest.mark.parametrize("analyzed", [False, True], ids=["after_first_load", "after_analyze"])
+async def test_every_listing_statement_reads_the_connector_by_an_index_and_never_scans_the_organisation(pg_db, kg_statistics_held, analyzed) -> None:
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 400, promote=True)
+    run_kg_analyze()                                    # the promotion asked for the statistics
     for _ in range(3):      # rows of other connectors and organisations the plan must not walk
         await seed(p, pg_db, new_org(), 50, promote=False)
     import os
@@ -646,20 +650,20 @@ async def test_every_listing_statement_reads_the_connector_by_an_index_and_never
             await con.execute(f"SET enable_sort = {'off' if name == 'classes' else 'on'}")      # the connector's classes are read with sorts off (``class_sets``)
             plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args))
             seq = [n for n in _nodes(plan) if n.get("Node Type") == "Seq Scan" and n.get("Relation Name") in ("records", "links", "node_keys")]
-            assert not seq, f"{name} ({'after' if analyzed else 'before'} ANALYZE): sequential scan of {[n['Relation Name'] for n in seq]}"
+            assert not seq, f"{name} ({'after ANALYZE' if analyzed else 'after the first load'}): sequential scan of {[n['Relation Name'] for n in seq]}"
             if name == "classes":      # the connector's classes by its range, counted and read, never the organisation's
                 assert plan_gate.scans(plan, "scope_classes") and not plan_gate.unkeyed(plan, "scope_classes", r"app_sk = ", "scope_classes_app"), plan_gate.unkeyed(plan, "scope_classes", r"app_sk = ", "scope_classes_app")
             if name.startswith("count"):      # a range of records_list_class per class met without the row's grant, the viewer's grants by their keys: never a walk of the connector
                 reads = plan_gate.scans(plan, "records")
                 loose = [f"{n['Node Type']}: {plan_gate.bounds(n)}" for n in reads if not (plan_gate.keyed(n, r"app_sk = .*class_id = ", "records_list_class")
                                                                                           or plan_gate.keyed(n, r"\bid >= ", "records_id") or plan_gate.keyed(n, r"\bsk >= ", "records_pkey"))]
-                assert len(reads) >= 2 and not loose, f"{name} ({'after' if analyzed else 'before'} ANALYZE): {loose}"
+                assert len(reads) >= 2 and not loose, f"{name} ({'after ANALYZE' if analyzed else 'after the first load'}): {loose}"
                 # a class list as an index or bitmap condition is the plan that probed every class per row (a BitmapOr over the list): each class is its own range
                 listed = [n.get("Index Cond", "") + n.get("Recheck Cond", "") for n in _nodes(plan) if "class_id = ANY" in n.get("Index Cond", "") + n.get("Recheck Cond", "")]
-                assert not listed, f"{name} ({'after' if analyzed else 'before'} ANALYZE): {listed}"
+                assert not listed, f"{name} ({'after ANALYZE' if analyzed else 'after the first load'}): {listed}"
             if name.startswith("scoped"):      # each of the scope's rows by its key: never a range of the connector or the organisation with the keys as a filter
                 loose = plan_gate.unkeyed(plan, "records", r"org_id = .*\bsk = ", "records_pkey")
-                assert not loose, f"{name} ({'after' if analyzed else 'before'} ANALYZE): {loose}"
+                assert not loose, f"{name} ({'after ANALYZE' if analyzed else 'after the first load'}): {loose}"
     finally:
         await con.close()
 
@@ -1182,6 +1186,90 @@ async def test_a_search_for_a_rare_word_reads_its_matches_not_the_connector(pg_d
         plan = json.loads(await p._kq(lambda tx: tx.fetchval("EXPLAIN (FORMAT JSON) " + kgl.NAME_ROWS, org, [3], ["r0299"]), None))
     reads = [(n["Node Type"], n.get("Index Name"), n.get("Index Cond", "")) for n in _nodes(plan) if n.get("Relation Name") == "records"]
     assert reads and all(t == "Index Scan" and i == "records_id" and "coll = g.coll" in c and "id = g.id" in c for t, i, c in reads), reads
+
+
+async def _seed_groups(p, db, org: str, n: int) -> None:
+    """One connector of ``n`` record groups ``gNNN``, each holding one record ``Item NNN`` that inherits its permissions, every other group granted to ``u1``: a class per group, each naming its group as a literal."""
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Jira", "type": "JIRA", "orgId": org}], "apps")
+        await p.batch_upsert_nodes([{"_key": f"g{i:03d}", "groupName": f"G{i:03d}", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}
+                                    for i in range(n)], "recordGroups")
+        await p.batch_upsert_nodes([{"_key": f"r{i:03d}", "recordName": f"Item {i:03d}", "connectorId": "app1", "orgId": org, "recordType": "TICKET", "origin": "CONNECTOR"}
+                                    for i in range(n)], "records")
+        await p.batch_create_edges([edge(f"r{i:03d}", "records", f"g{i:03d}", "recordGroups") for i in range(n)], "belongsTo")
+        await p.batch_create_edges([edge(f"r{i:03d}", "records", f"g{i:03d}", "recordGroups") for i in range(n)], "inheritPermissions")
+        await p.batch_create_edges([edge(f"g{i:03d}", "recordGroups", f"r{i:03d}", "records", relationshipType="PARENT_CHILD") for i in range(n)], "nodeRelations")
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com"}], "users")
+        await p.batch_create_edges([edge("u1", "users", "app1", "apps")], "userAppRelation")
+        await p.batch_create_edges([edge("u1", "users", f"g{i:03d}", "recordGroups", type="USER", role="READER") for i in range(0, n, 2)], "permission")
+    await flip(db, org)
+
+
+async def test_a_name_search_decides_its_matches_by_their_classes_not_every_class_of_the_connector(pg_db, monkeypatch) -> None:
+    """40 record groups, a class each (its group a literal), the viewer granted every other group. A search matching one record judged every class of the connector,
+    reading all 40 literals (at 10M records, 43,000 literals: seconds a page at 16 at once, on every first page of a kg epoch). It reads its matches' classes and
+    their literals only; a search the name index could not narrow, each window's. Both list and count what the live walk lists."""
+    p, org = prov(pg_db), new_org()
+    await _seed_groups(p, pg_db, org, 40)
+    granted = [f"g{i:03d}" for i in range(0, 40, 2)]
+    asked: list[int] = []
+    real = kg_read.literals
+
+    async def spy(tx, o, lits, **kw) -> dict:
+        asked.extend(lits)
+        return await real(tx, o, lits, **kw)
+    monkeypatch.setattr(kg_read, "literals", spy)
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        every = await con.fetchval("SELECT count(DISTINCT x) FROM kg.scope_classes c, LATERAL regexp_matches(c.clauses::text, '[\\[ ](\\d+)', 'g') m(x) WHERE c.org_id = $1", org)
+    finally:
+        await con.close()
+    async def walked(self, *a, **kw) -> None:
+        return None
+
+    async def page_of(q: str) -> dict:
+        with ctx(org):
+            return await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=50, include_total=True, filters={"search_query": q},
+                                                                sort_field="updatedAt", sort_dir="DESC")      # the service's order: an unnarrowed search is a mark
+    for q, rows in (("item 004", ["r004"]), ("item 005", []), ("item 01", ["r010", "r012", "r014", "r016", "r018"])):
+        for narrowed in (True, False):      # by the name index's rows, and a search the index could not narrow (its windows, the search a mark)
+            asked.clear()
+            with monkeypatch.context() as m, statements(m) as seen:
+                if not narrowed:
+                    m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
+                page = await page_of(q)
+            assert sorted(r["id"] for r in page["rows"]) == rows and page["total"] == len(rows), (q, narrowed, page["rows"], page["total"])
+            assert seen["kg.listing_classes"] == 0 and seen["kg.listing_scope_classes"] == narrowed, (q, narrowed, seen)
+            assert len(set(asked)) <= 10 < every, (q, narrowed, sorted(set(asked)), every)
+        with monkeypatch.context() as m:      # the live walk decides every row: the same rows and total
+            m.setenv("PG_KG_READ", "0")
+            m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
+            old = await page_of(q)
+        assert sorted(r["id"] for r in old["rows"]) == rows and old["total"] == len(rows), (q, old["rows"])
+
+
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
+@pytest.mark.parametrize("analyzed", [False, True], ids=["after_first_load", "after_analyze"])
+async def test_the_classes_of_a_name_searchs_rows_are_read_by_each_rows_key(pg_db, kg_statistics_held, analyzed) -> None:
+    """The classes of a search's rows (``kh_listing.SCOPE_CLASSES``) are read one row at a time by its key, never by a range of the connector or the organisation."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 400)
+    run_kg_analyze()
+    for _ in range(3):
+        await seed(p, pg_db, new_org(), 50, promote=False)
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        if analyzed:
+            await con.execute("ANALYZE kg.records")
+        app_sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
+        keys = [r["sk"] for r in await con.fetch("SELECT sk FROM kg.records WHERE org_id = $1 AND coll = 3 ORDER BY sk LIMIT 5", org)]
+        await con.execute("SET enable_seqscan = off")
+        plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + kh_listing.SCOPE_CLASSES, org, keys, app_sk))
+        loose = plan_gate.unkeyed(plan, "records", r"org_id = .*\bsk = ", "records_pkey")
+        assert plan_gate.scans(plan, "records") and not loose, loose
+        assert len(await con.fetchval(kh_listing.SCOPE_CLASSES, org, keys, app_sk)) >= 1
+    finally:
+        await con.close()
 
 
 NAMED = {"n00": "Printer-Jam.pdf", "n01": "printer jam notes", "n02": "printer_jam_tray.2", "n03": "ΟΣ.Α report", "n04": "νομος.txt", "n05": "Νομοσ x",

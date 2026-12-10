@@ -1265,6 +1265,22 @@ Usage: include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")
 {{- end -}}
 
 {{/*
+The path the parsing pod's liveness probe asks. An explicit parsing.healthCheck.livenessProbe.path always wins. Otherwise
+the shallow /health/live, when the image can answer it (capability live-probes), and the deep /health when it cannot:
+a chart upgraded ahead of its image would otherwise probe a route the image lacks, get a 404 and restart the pod in a loop.
+*/}}
+{{- define "pipeshub-ai.parsingLivenessPath" -}}
+{{- $explicit := .Values.parsing.healthCheck.livenessProbe.path | default "" | toString | trim -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" -}}
+/health/live
+{{- else -}}
+/health
+{{- end -}}
+{{- end -}}
+
+{{/*
 The app's liveness probe path. An explicit healthCheck.livenessProbe.path wins. Otherwise the shallow
 /api/v1/health/live, but only for an image whose label lists live-probes (image.capabilities): an older image has no
 such route and would answer 404 until the pod restarts. The deep /api/v1/health also probes the connectors service
@@ -1523,6 +1539,15 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ include "pipeshub-ai.hardened" . | quote }}
             - name: PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS
               value: {{ .Values.config.agentMaxTurnOutputChars | quote }}
+            {{- /* Only when set: an explicit empty value would mask the same variable from extraEnvFrom. */}}
+            {{- if .Values.config.agentMaxTurns }}
+            - name: PIPESHUB_AGENT_MAX_TURNS
+              value: {{ .Values.config.agentMaxTurns | quote }}
+            {{- end }}
+            {{- if .Values.config.agentMaxTurnsDeepResearch }}
+            - name: PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH
+              value: {{ .Values.config.agentMaxTurnsDeepResearch | quote }}
+            {{- end }}
             - name: HIGH_ACCURACY_MODE
               value: {{ .Values.config.highAccuracyMode | quote }}
             - name: DISTRIBUTED_INDEXING_CONCURRENCY
@@ -1742,6 +1767,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.allowedOrigins | quote }}
             - name: PIPESHUB_BLOCK_PRIVATE_ADDRESSES
               value: {{ .Values.config.blockPrivateAddresses | default "" | quote }}
+            - name: PIPESHUB_WEB_FETCH_VIA_PROXY
+              value: {{ .Values.config.webFetchViaProxy | default "" | quote }}
             - name: PIPESHUB_PRIVATE_AI_MODES
               value: {{ .Values.config.privateAiModes | default false | quote }}
             - name: PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP
@@ -1972,6 +1999,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                   "VECTOR_SLOW_CALL_SECONDS" $vdb.slowCallSeconds
                   "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling
                   "QDRANT_WAL_CAPACITY_MB" $vdb.qdrantWalCapacityMb
+                  "QDRANT_MAX_SEGMENT_SIZE_KB" $vdb.qdrantMaxSegmentSizeKb
                   "QDRANT_DENSE_DATATYPE" $vdb.qdrantDenseDatatype }}
             {{- range $name, $value := $vectorEnv }}
             {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}

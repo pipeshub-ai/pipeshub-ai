@@ -4,7 +4,7 @@ The real sink orchestrator runs over the real entity store's batch method; only 
 meet an index of the other precision.
 """
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -17,6 +17,13 @@ from tests.unit.modules.transformers.test_entity_vectorstore_precision import (
 )
 
 _DOC = {"_key": "rec-dup-1", "orgId": "org-9", "connectorId": "conn-b", "recordGroupId": "rg-2", "recordName": "Q3 Plan.pdf"}
+
+
+@pytest.fixture(autouse=True)
+def _named_entity_flag_on() -> object:
+    """The attach reads the flag with ``raise_on_error``; the config service here is a mock whose settings cannot be read."""
+    with patch("app.services.featureflag.platform_settings._platform_flag", new_callable=AsyncMock, return_value=True):
+        yield
 
 
 def _orchestrator(upsert_error: Exception) -> SinkOrchestrator:
@@ -69,20 +76,22 @@ async def test_the_dedup_decision_hands_a_flip_back_instead_of_logging_it() -> N
 
 
 @pytest.mark.asyncio
-async def test_the_entities_stage_does_not_swallow_a_flip_while_copying_to_promoted_copies() -> None:
-    from tests.unit.modules.pipeline.test_classify_io_writes import (
-        _Blob,
-        _entities_io,
-        _job,
-    )
+async def test_the_follower_settle_does_not_swallow_a_flip_while_writing_a_copys_mentions() -> None:
+    from app.config.constants.arangodb import ProgressStatus
+    from app.modules.pipeline.followers import RevisionState, SettleResult
+    from tests.support.followers_world import REV, FakeIO, World
 
-    io = _entities_io(_Blob({}))
-    io._graph.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1", "rec-2"])
-    io._graph.copy_named_entity_mentions = AsyncMock()
-    io._document = AsyncMock(return_value={"orgId": "org-1"})
-    io._sink.sync_entities_for_duplicate = AsyncMock(side_effect=PrecisionFlip("the index holds fp32"))
-    with pytest.raises(PrecisionFlip):
-        await io._copy_to_promoted_copies(_job("entities"), "rec-1", {"rec-1"})
+    world = World(copies=1, stage="entities")
+    world.seed_state(ProgressStatus.COMPLETED, output='{"mentionSnapshot": {"mentions": []}}')
+    world.graph.rows["copy-000"]["entitiesOwed"] = True
+    row = dict(world.graph.rows["copy-000"])
+    state = world.states.states[f"{row['virtualRecordId']}:{REV}:entities"]
 
-    io._sink.sync_entities_for_duplicate = AsyncMock(side_effect=RuntimeError("boom"))
-    await io._copy_to_promoted_copies(_job("entities"), "rec-1", {"rec-1"})  # best effort, as before
+    with patch.object(FakeIO, "write_mentions", AsyncMock(side_effect=PrecisionFlip("the index holds fp32"))):
+        with pytest.raises(PrecisionFlip):
+            await world.enrichment.settle_or_defer(row, "entities", RevisionState(state, True))
+
+    with patch.object(FakeIO, "write_mentions", AsyncMock(side_effect=RuntimeError("boom"))):
+        # Any other failure is carried by the copy's own due time (design review), never a failed delivery.
+        result = await world.enrichment.settle_or_defer(row, "entities", RevisionState(state, True))
+    assert result is SettleResult.SKIPPED_NOOP

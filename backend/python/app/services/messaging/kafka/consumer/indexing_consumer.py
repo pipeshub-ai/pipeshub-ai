@@ -342,6 +342,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         self.stage_admission = stage_admission
         if priority_lane is not None and stage_admission is not None:
             raise ValueError("a consumer is a pipeline stage or the priority lane, not both")
+        # How long this consumer's records wait for the cluster lease, as the governor's record tick reads it; stopped in ``stop``.
+        self._unwatch_lease_wait = governor.watch_lease_wait(concurrency.HostLeaseWait(self)) if governor is not None else (lambda: None)
         # The consumer of the priority topic: reads past the backlog, on caps of its own.
         self.priority_lane = priority_lane
         # Shared by every indexing consumer in the process (see WorkerLoop); None runs a loop of
@@ -898,6 +900,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         """
         self.logger.info("Stopping Kafka consumer...")
         self.running = False
+        self._unwatch_lease_wait()
 
         # Cancel the consume loop task
         if self.consume_task:
@@ -3396,6 +3399,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         *,
         reason: str,
         attempts: int,
+        user_reason: str | None = None,
     ) -> None:
         """Give up on a message: tell the sink, then drop its tracking.
 
@@ -3410,6 +3414,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             parsed_message,
             reason=reason,
             attempts=attempts,
+            user_reason=user_reason,
         )
         if timing.current_timeline() is None:  # in a record's run, its index.end says it
             self.logger.warning(
@@ -3708,7 +3713,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             index_tier.value,
         )
 
-        async def give_up(reason: str, attempts: int) -> None:
+        async def give_up(reason: str, attempts: int, user_reason: str | None = None) -> None:
             nonlocal abandoned, settling
             settling = True
             # Our own record lease reads as a live holder, which keeps the
@@ -3717,6 +3722,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 await self._release_distributed_slot(record_pool, lease_owner)
             await self.__abandon_message(
                 message_id, stable_message_id, parsed_message, reason=reason, attempts=attempts,
+                user_reason=user_reason,
             )
             if await self.__settle_noted(message, in_flight):
                 timing.note(disposition="dead_letter")
@@ -3741,7 +3747,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 waiter_token, concurrency.acquire_index_slot(self, index_tier, **concurrency.class_kwargs(class_ctx))
             )
             indexing_held = True
-            timeline.mark(timing.ADMITTED)
+            timeline.admit(index_admission.permit)  # the record's identity at the gate, landed when it sends its first embedding batch
             if self._slot_share is not None:
                 self._slot_share.admitted(
                     (message.topic, message.partition, message.offset)
@@ -3884,6 +3890,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                                             event.data.size_bytes if event.data else None,
                                             timeout=wait.remaining(),
                                             kind=record_kind,
+                                            shape=concurrency.record_shape(parsed_message.payload, event.data, "download"),
                                             **concurrency.class_kwargs(class_ctx),
                                         )
                                 elif (
@@ -3921,6 +3928,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                                             self, parse_tier, size_bytes,
                                             timeout=wait.remaining(), downloaded=True,
                                             current=memory_admission, kind=record_kind,
+                                            shape=concurrency.record_shape(parsed_message.payload, event.data, "parse"),
                                             **concurrency.class_kwargs(class_ctx),
                                         )
                                         parsing_admission = await concurrency.in_phase(
@@ -4142,6 +4150,12 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     return False
             # Published again: a failed commit or a revoked partition says so on index.end, not "requeued".
             await self.__settle_noted(message, in_flight)
+            return False
+        except concurrency.RecordNeedsMoreMemory as e:
+            # No retry could fit it: the record ends with the reason (its size and the limit), not a bare error name.
+            timing.note(reason="needs_more_memory", exc=e)
+            outcome = "failed"
+            await give_up(str(e), 1, user_reason=e.refusal.reason())
             return False
         except Exception as e:
             timing.note(exc=e)  # index.end writes it once, after the decision below

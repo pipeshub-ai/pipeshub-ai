@@ -217,7 +217,7 @@ class ForkOf(BaseModel):
             alias='workspaceId',
             description="The parent's workspace the fork was taken from, and that its changes merge back into.",
             max_length=512,
-            pattern='^ws:\\S+$',
+            pattern='^ws:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
         ),
     ]
     revision: Annotated[
@@ -241,7 +241,7 @@ class Workspace(BaseModel):
             alias='workspaceId',
             description="The child's own workspace: a fork of its parent's, the only workspace it may write.",
             max_length=512,
-            pattern='^ws:\\S+:fork:\\S+$',
+            pattern='^ws:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+:fork:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
         ),
     ]
     fork_of: Annotated[ForkOf, Field(alias='forkOf')]
@@ -373,7 +373,7 @@ class Repository(BaseModel):
         Field(
             description="The repository's https URL, without credentials (https://github.com/owner/name).",
             max_length=2048,
-            pattern='^https://[^/@?#\\s]+/[^?#@\\s]+$',
+            pattern='^https://[^/@?#\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+/[^?#@\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
         ),
     ]
     base_ref: Annotated[
@@ -444,7 +444,7 @@ class EnvironmentCachePath(RootModel[StrictStr]):
         Field(
             max_length=256,
             min_length=2,
-            pattern='^/\\S+$',
+            pattern='^/[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
             title='EnvironmentCachePath',
         ),
     ]

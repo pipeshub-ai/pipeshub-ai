@@ -765,6 +765,8 @@ export interface ApprovalEffect {
 export interface SSEInteractionWaitingEvent {
   count: number;
   paused: boolean;
+  /** A sub-agent's wait, relayed on its parent's stream: it stands apart from the run's own and other children's. */
+  childRunId?: string;
 }
 
 /** `answered` (UX3): the person says an action whose outcome was unknown did happen. */
@@ -1779,6 +1781,8 @@ export interface ConversationMessage {
    * asker only.
    */
   errorCode?: string;
+  /** With errorCode: the provider's own reason, shown after the code's words (a rejected key, a used-up budget). */
+  errorDetail?: string;
   /** With errorCode `mcp_tool_withdrawn`: the labels of the servers the words name (WP-84). */
   errorServers?: string[];
   /** An answer a limit cut short (BUDGETEND): the spending limit, the turn limit or the working time. */
@@ -2059,6 +2063,8 @@ export interface AvailableLlmModel {
   modelFriendlyName: string;
   /** The model's own effort, used when the request sets no reasoningEffort and the agent has no default. Absent when nothing valid is stored; a legacy `none` is shown as Low. */
   defaultReasoningEffort?: ReasoningEffort;
+  /** `local`: a self-hosted model. It thinks only when an effort is chosen; with none, thinking is off. */
+  locality?: 'local';
 }
 
 /**
@@ -2225,6 +2231,9 @@ export interface ChatSlot {
 
   /** What the run says waits on a person (UXINT-5): the count a shared viewer sees, and whether it is paused. */
   interactionWaiting?: SSEInteractionWaitingEvent | null;
+
+  /** Each source's last wait (`childRunId`, or `self` for the run's own); `interactionWaiting` is their sum. */
+  interactionWaits?: Record<string, SSEInteractionWaitingEvent>;
 
   /** Messages sent to the running task that it has not read yet, shown until it does (UXINT-5). */
   queuedSteers?: QueuedSteer[];

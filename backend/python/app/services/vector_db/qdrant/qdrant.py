@@ -5,7 +5,6 @@ Supports: sparse + dense named vectors, RRF prefetch/fusion.
 """
 
 import asyncio
-import contextlib
 import logging
 import os
 import threading
@@ -119,7 +118,11 @@ from app.services.vector_db.models import (
 from app.services.vector_db.qdrant import layout_tuning
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.errors import classify_qdrant_search_error
-from app.services.vector_db.qdrant.memory_sizing import assess_memory, parse_memory_size
+from app.services.vector_db.qdrant.memory_sizing import (
+    assess_memory,
+    named_dense_vectors,
+    parse_memory_size,
+)
 from app.services.vector_db.qdrant.utils import (
     MAX_HNSW_EF_CONSTRUCT,
     MAX_TIE_READ,
@@ -131,6 +134,8 @@ from app.services.vector_db.wire_executor import vector_wire_executor
 from app.utils.env_config import env_choice
 from app.utils.error_class import log_failure
 from app.utils.logger import create_logger
+from app.utils.logging_fields import log_event
+from app.utils.threaded import settle_through_cancellation
 
 if TYPE_CHECKING:
     from app.services.vector_db.qdrant.record_index import QdrantRecordIndex
@@ -155,10 +160,39 @@ MAX_WAL_CAPACITY_MB = 1024
 # float16 (default) or float32 for the dense originals of collections created after it is set: Qdrant fixes a
 # vector's datatype at creation and cannot change it. float32 sends no datatype, the request as before.
 QDRANT_DENSE_DATATYPE_ENV = "QDRANT_DENSE_DATATYPE"
+# The largest segment the optimizer may build, in KB of vector data; 0 leaves it to Qdrant, which picks about 256 MB per
+# CPU. A merge reads every vector of the segments it joins, at random, while it builds the new graph. Under a 4 GiB
+# limit about 1.6 GiB is left for the page cache, so merges into 0.6-0.85 GiB segments evicted what they were about to
+# read: 15-23 GiB read back from disk per test run, against 0.1 GiB at 300000 (about 50k points at 3072-dim float16),
+# with the same search results (docs/deployment/qdrant-search-tuning.md). Reconcile moves older collections to it.
+QDRANT_MAX_SEGMENT_SIZE_KB_ENV = "QDRANT_MAX_SEGMENT_SIZE_KB"
+DEFAULT_MAX_SEGMENT_SIZE_KB = 300_000
+MAX_MAX_SEGMENT_SIZE_KB = 64 * 1024 * 1024
 _MEMORY_REPORT_CONCURRENCY = 8
 _QUANTIZATION_CACHE_SECONDS = 300.0
 _REPLICATION_CACHE_SECONDS = 60.0
 _REPLICATION_READ_ATTEMPTS = 3
+
+
+def _stored_dense_vectors(telemetry: Mapping, infos: Mapping[str, Mapping]) -> dict[str, dict[str, int]]:
+    """Per collection, the vectors each dense vector name holds on this node's local shards (``num_vectors_by_name``)."""
+    out: dict[str, dict[str, int]] = {}
+    for collection in ((telemetry.get("collections") or {}).get("collections") or []):
+        name = collection.get("id") if isinstance(collection, Mapping) else None
+        if name not in infos:
+            continue
+        params = (infos[name].get("config") or {}).get("params") or {}
+        counts: dict[str, int] = {}
+        for vector_name, _ in named_dense_vectors(params):
+            total = sum(
+                int((((shard or {}).get("local") or {}).get("num_vectors_by_name") or {}).get(vector_name) or 0)
+                for shard in collection.get("shards") or []
+            )
+            if total:
+                counts[vector_name] = total
+        if counts:
+            out[name] = counts
+    return out
 
 
 def _is_not_found_error(exc: Exception) -> bool:
@@ -234,6 +268,11 @@ def _with_store_default(config: CollectionConfig, version: Optional[tuple[int, i
         turbo_bits=BALANCED_QUANTIZATION.turbo_bits,
         tiers=replace(config.tiers, quantized=BALANCED_QUANTIZATION.memory, hnsw=BALANCED_HNSW_MEMORY),
     )
+
+
+def _max_segment_size_kb() -> int | None:
+    """The operator's segment cap in KB, or None to leave it to Qdrant."""
+    return int(env_number(QDRANT_MAX_SEGMENT_SIZE_KB_ENV, DEFAULT_MAX_SEGMENT_SIZE_KB, 0, MAX_MAX_SEGMENT_SIZE_KB, int)) or None
 
 
 def _wal_capacity_mb(config: CollectionConfig) -> int:
@@ -585,15 +624,16 @@ def _pending_storage_patches(
 ) -> List[StoragePatch]:
     """List the storage-layout changes still needed, in the order they must run.
 
-    Ordering is deliberate: bounding optimizer concurrency comes first so every
-    later rebuild costs one segment of transient disk rather than many, and
+    Ordering is deliberate: bounding optimizer concurrency and segment size comes
+    first so every later rebuild costs one small segment of transient disk and
+    page cache rather than many large ones, and
     releasing the RAM-pinned quantized copy comes next so the heavier vector
     rewrite has headroom to work in.
 
     The whole desired state is compared with the whole current one, but only
     what ``config`` chose is enforced: see ``_quantization_patch`` and
-    ``_tier_change``. Payload index tiers are not reconciled: they apply to the
-    indexes of collections created after they are set.
+    ``_tier_change``. Payload index tiers and placement are not reconciled:
+    they apply to the indexes of collections created after they are set.
     """
     collection_config = getattr(info, "config", None)
     params = getattr(collection_config, "params", None)
@@ -606,6 +646,15 @@ def _pending_storage_patches(
             StoragePatch(
                 "optimizers.max_optimization_threads",
                 {"optimizers_config": OptimizersConfigDiff(max_optimization_threads=1)},
+            )
+        )
+    segment_cap = _max_segment_size_kb()
+    if segment_cap is not None and getattr(optimizer_config, "max_segment_size", None) != segment_cap:
+        # Takes effect for the merges that follow; existing larger segments are not split, they stop growing.
+        pending.append(
+            StoragePatch(
+                "optimizers.max_segment_size",
+                {"optimizers_config": OptimizersConfigDiff(max_segment_size=segment_cap)},
             )
         )
 
@@ -673,7 +722,9 @@ def payload_index_params(field_schema: dict) -> object:
     kind = field_schema.get("type")
     if kind == "keyword":
         if tier is None:
-            return KeywordIndexParams(type=KeywordIndexType.KEYWORD)
+            # ``on_disk`` without a tier: memory-mapped, as the indexes of a new collection are created (see
+            # CollectionRegistry). Absent, the index is created where Qdrant puts it by default (in memory).
+            return KeywordIndexParams(type=KeywordIndexType.KEYWORD, on_disk=True if field_schema.get("on_disk") else None)
         return KeywordIndexParams(
             type=KeywordIndexType.KEYWORD, on_disk=_on_disk(tier, legacy=False), memory=_memory(tier)  # type: ignore[arg-type]
         )
@@ -736,6 +787,7 @@ class QdrantService(IVectorDBService):
         self._version: Optional[tuple[int, int, int]] = None
         self._version_expires_at = 0.0
         self._dense_quantization_cache: dict[str, tuple[float, DenseQuantization]] = {}
+        self._reconcile_deferred_logged: set[str] = set()
 
     @property
     def client(self) -> Optional[AsyncQdrantClient]:
@@ -995,10 +1047,16 @@ class QdrantService(IVectorDBService):
         infos = dict(zip(names, await asyncio.gather(*(_info(n) for n in names))))
 
         host_ram_bytes = None
+        cores = None
+        stored: dict[str, int] = {}
         try:
-            telemetry = await self._rest_get("/telemetry", params={"details_level": 1})
-            ram_kib = ((telemetry.get("app") or {}).get("system") or {}).get("ram_size")
+            # Level 3 adds each collection's shard counts: vectors stored per name, deleted-not-vacuumed included.
+            telemetry = await self._rest_get("/telemetry", params={"details_level": 3})
+            system = (telemetry.get("app") or {}).get("system") or {}
+            ram_kib = system.get("ram_size")
             host_ram_bytes = int(ram_kib) * 1024 if ram_kib else None
+            cores = int(system["cores"]) if system.get("cores") else None
+            stored = _stored_dense_vectors(telemetry, infos)
         except Exception as e:
             logger.debug("Qdrant telemetry unavailable for the memory report: %s", e)
 
@@ -1024,6 +1082,8 @@ class QdrantService(IVectorDBService):
             host_ram_bytes=host_ram_bytes,
             nodes=nodes,
             reported_is_container_limit=version is not None and version >= _CONTAINER_AWARE_RAM_SIZE,
+            cores=cores,
+            stored_vectors=stored,
         )
 
     # ------------------------------------------------------------------
@@ -1076,8 +1136,11 @@ class QdrantService(IVectorDBService):
             else None
         )
         # One optimization job per shard at a time: unlimited jobs on a big first load saturate the disk and stall
-        # every write. Reconcile moves older collections to the same value (_pending_storage_patches).
-        optimizers_config = OptimizersConfigDiff(default_segment_number=8, max_optimization_threads=1)
+        # every write. Segments capped so a merge's reads fit the page cache (QDRANT_MAX_SEGMENT_SIZE_KB). Reconcile
+        # moves older collections to the same values (_pending_storage_patches).
+        optimizers_config = OptimizersConfigDiff(
+            default_segment_number=8, max_optimization_threads=1, max_segment_size=_max_segment_size_kb()
+        )
 
         hnsw_kwargs: dict = {
             "on_disk": _on_disk(tiers.hnsw, legacy=config.on_disk_hnsw),
@@ -1133,15 +1196,21 @@ class QdrantService(IVectorDBService):
 
         await self._require_server_for(config, collection_name)
         info = await self.client.get_collection(collection_name)  # type: ignore
-        if not _optimizers_idle(info):
-            logger.debug(
-                f"Deferring storage-layout reconcile for '{collection_name}' — "
-                "a rebuild is still in progress"
-            )
-            return None
-
         pending = _pending_storage_patches(info, config)
         if not pending:
+            self._reconcile_deferred_logged.discard(collection_name)
+            return None
+
+        if not _optimizers_idle(info):
+            # Once per collection per process: under steady indexing this defers on every call.
+            if collection_name not in self._reconcile_deferred_logged:
+                self._reconcile_deferred_logged.add(collection_name)
+                log_event(
+                    logger,
+                    "vector_db.storage_reconcile.deferred",
+                    collection=collection_name,
+                    pending=",".join(p.field for p in pending),
+                )
             return None
 
         pending_patch = pending[0]
@@ -1149,10 +1218,12 @@ class QdrantService(IVectorDBService):
             collection_name=collection_name, **pending_patch.kwargs
         )
         self._forget_dense_quantization(collection_name)
-        logger.debug(
-            f"Storage-layout reconcile on '{collection_name}': set {pending_patch.field}. "
-            f"Qdrant rewrites segments in the background; {len(pending) - 1} "
-            "change(s) still pending."
+        log_event(
+            logger,
+            "vector_db.storage_reconcile.applied",
+            collection=collection_name,
+            field=pending_patch.field,
+            remaining=len(pending) - 1,
         )
         return pending_patch.field
 
@@ -1264,7 +1335,13 @@ class QdrantService(IVectorDBService):
         if self._grpc_wire():
             # packed float32; sparse varint index <= 5 B + float 4 B; a Struct string costs <= 1.2x its JSON; a number up to 8 B
             # more than its JSON, covered by per_point for up to 16 numeric scalars (the builders put no numeric array in a payload)
-            return WireCosts(per_point=192, dense_per_dim=4, sparse_per_nnz=9, payload_factor=1.25, per_key=0, text_escaped=False, per_flush=0)
+            # Built protos (``prepare_points``) hold more than their wire bytes: measured with a resident-size probe on a 500-point flush,
+            # 3.3 / 6.6 / 8.6 / 14.3 / 25.3 KB per point at 128 / 384 / 768 / 1,536 / 3,072 dims for a ~500 B payload; the bound
+            # 2 KiB + 8 B per dim + 3 x (payload + text) is above all five.
+            return WireCosts(
+                per_point=192, dense_per_dim=4, sparse_per_nnz=9, payload_factor=1.25, per_key=0, text_escaped=False, per_flush=0,
+                built_per_point=2048, built_per_dim=8.0, built_payload_factor=3.0,
+            )
         # a float's repr is <= 24 characters + ","; sparse index <= 10 digits + value <= 24 + two separators
         return WireCosts(per_point=96, dense_per_dim=25, sparse_per_nnz=36, payload_factor=1.0, per_key=0, text_escaped=True, per_flush=0)
 
@@ -1277,14 +1354,9 @@ class QdrantService(IVectorDBService):
         source = list(points)
         loop = asyncio.get_running_loop()
         job = loop.run_in_executor(vector_wire_executor(), QdrantUtils.vector_points_to_grpc, source)
-        try:
-            built = await asyncio.shield(job)
-        except asyncio.CancelledError:
-            # The thread cannot be stopped and keeps building: wait for it, so the wire bytes the caller holds over this
-            # call stay held until the memory is gone, then let the cancellation through.
-            with contextlib.suppress(BaseException):
-                await asyncio.shield(job)
-            raise
+        # The thread cannot be stopped and keeps building: on a cancellation it is waited for, so the wire bytes the caller holds
+        # over this call stay held until the memory is gone.
+        built = await settle_through_cancellation(job)
         return PreparedGrpcPoints(built, source)
 
     async def _dense_quantization(self, collection_name: str) -> Optional[DenseQuantization]:

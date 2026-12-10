@@ -64,7 +64,10 @@ from app.services.resource_governor.kinds import (
     classify_kind,
     permit_excess_bytes,
 )
-from app.services.resource_governor.memory_budget import kind_reservation_cost
+from app.services.resource_governor.memory_budget import (
+    kind_reservation_cost,
+    shaped_cost,
+)
 from app.services.resource_governor.memory_domain import (
     reset_permit_covers,
     set_permit_covers,
@@ -72,9 +75,15 @@ from app.services.resource_governor.memory_domain import (
 from app.services.resource_governor.models import ParseTier, Pool
 from app.services.resource_governor.policy import SERVICE_POOL
 from app.services.resource_governor.probe import memory_domain_id
+from app.services.resource_governor.shape_estimate import (  # noqa: F401 - RecordNeedsMoreMemory is read by the consumers as concurrency.RecordNeedsMoreMemory
+    RecordNeedsMoreMemory,
+    RecordShape,
+)
+from app.services.resource_governor.signals import LeaseWaitMeter, LeaseWaitReading
 from app.utils.error_class import log_failure
 from app.utils.loop_bridge import run_on_loop
 from app.utils.request_context import reset_admitted_in, set_admitted_in
+from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -98,6 +107,7 @@ if TYPE_CHECKING:
     from app.services.messaging.config import StreamMessage
     from app.services.messaging.lease import LeaseHandle, LeaseRenewer
     from app.services.resource_governor import ResourceGovernor
+    from app.services.resource_governor.gate import Permit
     from app.services.resource_governor.shared_slots import SlotHold
 
 logger = logging.getLogger(__name__)
@@ -251,7 +261,7 @@ class AdmissionBacklog:
     the record that is waiting.
     """
 
-    __slots__ = ("_lock", "_totals", "_lease_waiting", "observer", "_observer_reported")
+    __slots__ = ("_lock", "_totals", "_lease_waiting", "observer", "_observer_reported", "lease_meter")
 
     def __init__(self, observer: Any = None) -> None:  # noqa: ANN401 - any object with entered/left
         self._lock = threading.Lock()
@@ -259,6 +269,8 @@ class AdmissionBacklog:
         self._lease_waiting: dict[str, int] = {}
         self.observer = observer
         self._observer_reported = False
+        # Read-only: how long records wait at the lease phase (the age of the oldest one included). Nothing here decides anything.
+        self.lease_meter = LeaseWaitMeter()
 
     def _observed(self, call: str, tier: ParseTier, phase: str, message: Any) -> None:  # noqa: ANN401
         try:
@@ -305,6 +317,7 @@ class AdmissionBacklog:
         with self._lock:
             self._totals = [0] * _SUM
             self._lease_waiting.clear()
+        self.lease_meter = LeaseWaitMeter()
 
 
 @types.coroutine
@@ -328,11 +341,16 @@ def _counted(
     try:
         yielded = next(steps)
     except StopIteration as done:
+        if token is None and phase == PHASE_LEASE:
+            backlog.lease_meter.immediate(pool)  # type: ignore[union-attr]
         return done.value
+    lease_token: int | None = None
     if token is not None:
         token.enter_gate()
     else:
         backlog.add(tier, phase, pool, message)  # type: ignore[union-attr]
+        if phase == PHASE_LEASE:
+            lease_token = backlog.lease_meter.entered(pool)  # type: ignore[union-attr]
     try:
         while True:
             try:
@@ -348,7 +366,30 @@ def _counted(
         return done.value
     finally:
         if token is None:
+            if lease_token is not None:
+                backlog.lease_meter.left(lease_token)  # type: ignore[union-attr]
             backlog.remove(tier, phase, pool, message)  # type: ignore[union-attr]
+
+
+class HostLeaseWait:
+    """``SignalSource`` over one consumer's lease waits: reads the host's meter when asked, so a meter the host replaces is still the one read.
+
+    ``snapshot()`` is ``None`` while the host measures nothing (a missing signal, never a wait of zero)."""
+
+    def __init__(self, host: object) -> None:
+        self._host = host
+
+    def snapshot(self) -> LeaseWaitReading | None:
+        meter = lease_meter_of(self._host)
+        return None if meter is None else meter.snapshot()
+
+
+def lease_meter_of(host: object) -> LeaseWaitMeter | None:
+    """The meter of how long this host's records wait for a cluster lease, wherever the host keeps it: on its admission backlog, or (a
+    broker with none) on the host itself. None when the host measures nothing: a missing signal, never a wait of zero."""
+    backlog = getattr(host, "admission_backlog", None)
+    meter = backlog.lease_meter if isinstance(backlog, AdmissionBacklog) else getattr(host, "lease_meter", None)
+    return meter if isinstance(meter, LeaseWaitMeter) else None
 
 
 def in_phase(
@@ -1563,6 +1604,15 @@ class Admission:
     tier: ParseTier | None = None
     cost: int = 1
     released: bool = False
+    # The gate's permit, for an index admission: the record's identity from admission to landing (``Permit.land``).
+    permit: Permit | None = None
+
+
+@dataclass
+class MemoryAdmission(Admission):
+    """A record's memory reservation; *exclusive* when the budget admits nothing beside it (``MemoryBudget``)."""
+
+    exclusive: bool = False
 
 
 def _priority_kwargs(host: ConcurrencyHost) -> dict[str, bool]:
@@ -1599,12 +1649,12 @@ async def acquire_index_slot(
         # No timeout is passed here, so False is unreachable today — the point
         # is that adding one can't silently corrupt the gate's accounting.
         try:
-            granted = await gate.acquire(**_priority_kwargs(host))
+            permit = await gate.acquire(**_priority_kwargs(host))
         except BaseException:
             if ordered is not None:
                 ordered.release()
             raise
-        if not granted:
+        if permit is None:
             if ordered is not None:
                 ordered.release()
             raise RuntimeError(
@@ -1614,7 +1664,8 @@ async def acquire_index_slot(
         if ordered is not None:
             admission = Admission(
                 tier=resolved_tier,
-                _release=lambda: (gate.release(held_seconds=time.monotonic() - admitted_at), ordered.release()),
+                _release=lambda: (gate.release(held_seconds=time.monotonic() - admitted_at, permit=permit), ordered.release()),
+                permit=permit,
             )
             # Not a dataclass field: the class gate's permit, so the index permit can move to its class in place.
             admission.ordered = ordered  # type: ignore[attr-defined]
@@ -1624,7 +1675,8 @@ async def acquire_index_slot(
         # few very large records would drag up (policy._track_hold_time).
         return Admission(
             tier=resolved_tier,
-            _release=lambda: gate.release(held_seconds=time.monotonic() - admitted_at),
+            _release=lambda: gate.release(held_seconds=time.monotonic() - admitted_at, permit=permit),
+            permit=permit,
         )
 
     legacy_semaphore = host.indexing_semaphore
@@ -1758,6 +1810,7 @@ class ParseAdmissionTimeout(RequeueWithoutAttempt):
         super().__init__(f"no {pool} parse slot within {waited:.0f}s")
         self.pool = pool
         self.waited = waited
+        self.queued_reason = WAITING_FOR_PARSING_CAPACITY
 
 
 class BigAdmissionTimeout(ParseAdmissionTimeout):
@@ -1911,6 +1964,7 @@ async def reserve_record_memory(
     current: "Admission | None" = None,
     kind: ParseKind | None = None,
     ctx: "wiring.ClassContext | None" = None,
+    shape: "RecordShape | None" = None,
 ) -> "Admission | None":
     """Reserve what a record too big for the governor's count limits is
     expected to hold, until it finishes; ``None`` when it needs no reservation
@@ -1924,6 +1978,11 @@ async def reserve_record_memory(
     reserved (a document's ``sizeInBytes`` can be stale). With *timeout*,
     raises ``MemoryAdmissionTimeout`` instead of waiting on.
 
+    With *shape* (a spooled record: ``shape_estimate``) the reservation also follows the measured relation of the
+    reader's parse memory to the file's size and density: a size-only figure before the download, the shaped one
+    after it (reserved before the first is given back), and ``RecordNeedsMoreMemory`` for a file no installation of
+    this size can parse. Without it nothing changes.
+
     With *kind*, the reservation is the larger of the file estimate and the part of the kind's
     parent working set that the parse permit's base does not cover, so the permit takes no
     memory of its own and nothing waits for memory while it holds one.
@@ -1933,26 +1992,131 @@ async def reserve_record_memory(
         return current
     level = tier if isinstance(tier, CostClass) else None
     tier = wiring.as_tier(tier)
-    cost = kind_reservation_cost(
-        tier if tier is not None else ParseTier.HEAVY, size_bytes, kind, governor.heavy_working_set
-    )
-    if current is not None and not current.released and current.cost >= cost:
+    resolved_tier = tier if tier is not None else ParseTier.HEAVY
+    cost = kind_reservation_cost(resolved_tier, size_bytes, kind, governor.heavy_working_set)
+    estimate = None
+    exclusive = False
+    if shape is not None:
+        working_set = governor.heavy_working_set
+        cost, estimate, exclusive = shaped_cost(
+            resolved_tier, size_bytes, cost, shape,
+            workers_charged=working_set is not None and working_set.source == "measured",
+            budget_limit=governor.memory_budget.limit,
+            refusal_memory=_refusal_memory(governor),
+        )
+    budget = governor.memory_budget
+    info = _reservation_info(shape, size_bytes, estimate, exclusive) if shape is not None else None
+    held_bytes = (size_bytes or 0) if downloaded else 0
+    if shape is not None and current is not None and not current.released:
+        return await _resize_reservation(budget, current, cost, info, timeout, exclusive=exclusive, held=held_bytes)
+    if shape is None and current is not None and not current.released and current.cost >= cost:
         return current
     release_admission(current)
     if not cost:
         return None
-    budget = governor.memory_budget
     if ctx is not None:
         level = wiring.class_of(ctx, size_bytes)
-    held_bytes = (size_bytes or 0) if downloaded else 0
+    # Passed only when set: an unshaped reservation makes exactly the call it always made.
+    only_alone = {"exclusive": True} if exclusive else {}
     if wiring.classes_enabled():
         # A small record's reservation (<= 1 GiB) is served ahead of the big ones queued for memory.
-        reserved = await budget.reserve(cost, timeout, held=held_bytes, ahead=wiring.memory_goes_ahead(level, cost))
+        reserved = await budget.reserve(
+            cost, timeout, held=held_bytes, ahead=wiring.memory_goes_ahead(level, cost), **only_alone
+        )
     else:
-        reserved = await budget.reserve(cost, timeout, held=held_bytes)
+        reserved = await budget.reserve(cost, timeout, held=held_bytes, **only_alone)
     if not reserved:
         raise MemoryAdmissionTimeout("record_memory", timeout or 0.0)
-    return Admission(tier=tier, cost=cost, _release=lambda: budget.release(cost))
+    admission = MemoryAdmission(tier=tier, cost=cost, _release=lambda: None)
+    _bind_reservation(budget, admission, cost, info, exclusive=exclusive)
+    return admission
+
+
+def _refusal_memory(governor: "ResourceGovernor") -> "tuple[int, int] | None":
+    probe = getattr(governor, "refusal_memory", None)
+    result = probe() if callable(probe) else None
+    return result if isinstance(result, tuple) else None
+
+
+def _reservation_info(
+    shape: "RecordShape | None", size_bytes: int | None, estimate: Any, exclusive: bool = False  # noqa: ANN401, FBT001, FBT002
+) -> dict[str, Any]:
+    """What ``/health`` shows of one reservation: scalars only, nothing that names the record."""
+    if estimate is None:
+        return {
+            "reader": shape.reader if shape is not None else None, "basis": "unshaped", "sizeBytes": size_bytes,
+            "estimateBytes": None, "exclusive": exclusive,
+        }
+    return {
+        "reader": estimate.reader, "basis": estimate.basis, "sizeBytes": size_bytes,
+        "estimateBytes": estimate.tree_bytes, "exclusive": exclusive,
+    }
+
+
+def _bind_reservation(
+    budget: Any, admission: "Admission", cost: int, info: dict[str, Any] | None, *, exclusive: bool = False  # noqa: ANN401
+) -> None:
+    """Make *admission* hold exactly *cost* of *budget* (alone, when *exclusive*), shown in the budget's stats until
+    released."""
+    token = id(admission)
+    if info is not None:
+        budget.track(token, {**info, "reservedBytes": cost})
+
+    def _release() -> None:
+        if info is not None:
+            budget.untrack(token)
+        if exclusive:
+            budget.release(cost, exclusive=True)
+        else:
+            budget.release(cost)
+
+    admission.cost = cost
+    if isinstance(admission, MemoryAdmission):
+        admission.exclusive = exclusive
+    admission._release = _release
+
+
+async def _resize_reservation(
+    budget: Any, current: "Admission", cost: int, info: dict[str, Any] | None, timeout: float | None,  # noqa: ANN401
+    *, exclusive: bool = False, held: int = 0,
+) -> "Admission | None":
+    """Change a held reservation to *cost* (and to *exclusive* or not) with no moment in which it holds nothing: the
+    difference is reserved before anything is given back, and a smaller figure only gives back the difference (the
+    download's size-only figure becomes the shaped one). When the difference does not fit now, the whole reservation
+    is given back and the full figure is queued for (never held while waiting), with *held*, the downloaded content,
+    counted against the budget meanwhile, as a first reservation at the parse counts it."""
+    old, was_exclusive = current.cost, isinstance(current, MemoryAdmission) and current.exclusive
+    if cost == old and exclusive == was_exclusive:
+        _bind_reservation_info(budget, current, info)
+        return current
+    if cost == 0:
+        release_admission(current)
+        return None
+    if cost > old or (exclusive and not was_exclusive):
+        if budget.try_reserve(max(0, cost - old), exclusive=exclusive, own=old, own_exclusive=was_exclusive):
+            # One atomic step: the old figure is part of the new one, so it is never given back first.
+            budget.untrack(id(current))
+            if cost < old:
+                budget.release(old - cost)
+            _bind_reservation(budget, current, cost, info, exclusive=exclusive)
+            return current
+        # Not now: holding the old figure while waiting for the rest could deadlock two records that each wait for the
+        # other's share. Give everything back and queue for the full figure through the ordinary path; nothing parses
+        # until it is held. A text reader's body was read into memory before START_PARSING, so it counts as held.
+        release_admission(current)
+        if not await budget.reserve(cost, timeout, held=held, exclusive=exclusive):
+            raise MemoryAdmissionTimeout("record_memory", timeout or 0.0)
+        admission = MemoryAdmission(tier=current.tier, cost=cost, _release=lambda: None)
+        _bind_reservation(budget, admission, cost, info, exclusive=exclusive)
+        return admission
+    budget.untrack(id(current))
+    budget.release(old - cost, exclusive=was_exclusive and not exclusive)
+    _bind_reservation(budget, current, cost, info, exclusive=exclusive)
+    return current
+
+
+def _bind_reservation_info(budget: Any, admission: "Admission", info: dict[str, Any]) -> None:  # noqa: ANN401
+    budget.track(id(admission), {**info, "reservedBytes": admission.cost})
 
 
 async def acquire_download_slot(
@@ -2308,6 +2472,19 @@ def first_admission_kwargs(error: BaseException) -> dict[str, int]:
     hand-back, so their requeue is unchanged."""
     at = getattr(error, "parse_enqueued_at_ms", None) if isinstance(error, BigAdmissionTimeout) else None
     return {"parse_enqueued_at_ms": at} if at else {}
+
+
+def record_shape(payload: "dict[str, Any] | None", data: Any, stage: str) -> RecordShape:  # noqa: ANN401 - PipelineEventData
+    """What a reservation is shaped by: the reader the event names (the handler's own dispatch), else the one the
+    record's labels select; and, after the download, whether the body is a spool file and its scanned density."""
+    reader = getattr(data, "reader", None)
+    if reader is None:
+        body = payload or {}
+        reader = file_types.parse_format(body.get("mimeType"), body.get("extension"))
+    return RecordShape(
+        reader, stage, bool(getattr(data, "spooled", False)), getattr(data, "density", None),
+        getattr(data, "scan_reason", None),
+    )
 
 
 def record_parse_kind(payload: "dict[str, Any] | None") -> ParseKind:

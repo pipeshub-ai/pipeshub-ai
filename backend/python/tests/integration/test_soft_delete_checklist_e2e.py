@@ -7,16 +7,14 @@ listings use:
 - Every connector's own delete call puts the record in the trash as a CONNECTOR
   delete, with its node, type doc and edges kept, and asks indexing to remove
   only its vectors.
-- A user's delete through the record DELETE route hides the file from its
-  owner and from a user the collection was shared with, in search, chat
-  citations, opening the record, All Records, the folder listing and the
-  counts. A restore brings all of it back under the same id and queues the
-  file for indexing. A second delete and a purge after the retention remove it
-  for good.
+- A user's delete through the record DELETE route is permanent: the file is
+  gone for its owner and for a user the collection was shared with, in search,
+  chat citations, opening the record, All Records, the folder listing and the
+  counts, with its node, edges, vectors and upload; nothing waits for a purge.
 - A connector delete of a file shared with another user hides it from both,
   and the next sync that sees the file again brings it back for both.
-- A purge ends exactly where the record DELETE route's hard delete ends: the
-  same graph footprint and the same cleanup events.
+- A purge ends exactly where the record DELETE route's delete ends: the same
+  graph footprint and the same cleanup events.
 - A whole folder of files goes to the trash as one batch and is purged page by
   page (``SOFT_DELETE_SCALE_RECORDS`` sets the size; the design's GitLab Linux
   kernel case is about 90,000).
@@ -35,7 +33,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import math
 import os
 import time
 import uuid
@@ -66,11 +63,10 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.registry.folder_scope import remove_records_not_listed
 from app.connectors.services.trash_purge import Outcome, TrashPurger
-from app.connectors.sources.localKB.handlers import kb_service as kb_service_module
-from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
+from app.core.org_context import for_org
 from app.models.entities import (
     CodeFileRecord,
     FileRecord,
@@ -90,10 +86,10 @@ from app.services.record_content.authorizer import TieredRecordAuthorizer
 from app.services.record_content.models import RecordNotFoundError
 from app.utils.chat_helpers import enrich_virtual_record_id_to_result_with_fk_children
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from tests.integration.kb_org import bound_to_org
 from tests.integration.test_record_visibility_e2e import _ids_anywhere
 from tests.integration.test_soft_delete_e2e import _connect_arango, _connect_neo4j
 from tests.integration.test_trash_purge_e2e import _KV, DAY_MS, _Broker, _Lease
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -135,7 +131,6 @@ class _User:
 class _World:
     graph: IGraphDBProvider
     processor: DataSourceEntitiesProcessor
-    service: KnowledgeBaseService
     broker: _Broker
     kafka: _Kafka
     kv: _KV
@@ -155,8 +150,7 @@ class _World:
     async def stored(self, name: str) -> dict | None:
         return await self.graph.get_document(self.ids[name], RECORDS)
 
-    async def delete_through_the_route(self, name: str, *, soft: bool, monkeypatch: pytest.MonkeyPatch) -> dict:
-        monkeypatch.setattr(router_module, "is_soft_delete_enabled", AsyncMock(return_value=soft))
+    async def delete_through_the_route(self, name: str) -> dict:
         container = SimpleNamespace(logger=lambda: logger, config_service=lambda: MagicMock())
         request = SimpleNamespace(
             state=SimpleNamespace(user={"userId": self.owner.user_id, "orgId": self.org_id}),
@@ -384,22 +378,17 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
                 await graph.client.execute_query(statement)
             await graph.client.execute_query("CALL db.awaitIndexes(300)")
         flag = AsyncMock(return_value=True)
-        for module in (processor_module, kb_service_module):
-            monkeypatch.setattr(module, "is_soft_delete_enabled", flag)
+        monkeypatch.setattr(processor_module, "is_soft_delete_enabled", flag)
         monkeypatch.setattr(processor_module, "notify_kb_records_changed", AsyncMock())
         monkeypatch.setattr(router_module, "notify_kb_records_changed", AsyncMock())
         suffix = uuid.uuid4().hex[:10]
         broker = _Broker()
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.messaging_producer = broker
         # No blob store here; renames still go through the production rename path.
         monkeypatch.setattr(processor, "_get_storage_cleanup", lambda: None)
-        service = KnowledgeBaseService(
-            logger, graph, AsyncMock(), processor_for_kb=AsyncMock(return_value=processor),
-            config_service=MagicMock(),
-        )
         w = _World(
-            graph=graph, processor=processor, service=service, broker=broker, kafka=_Kafka(),
+            graph=graph, processor=processor, broker=broker, kafka=_Kafka(),
             kv=_KV({"featureFlags": {"ENABLE_SOFT_DELETE": True}, "softDeletePurge": {"pageSize": 500}}),
             org_id=f"org-chk-{suffix}",
             owner=_User(user_id=f"user-chk-{suffix}", key=f"ukey-chk-{suffix}"),
@@ -407,7 +396,6 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             kb_id=f"kb-chk-{suffix}", drive_id=f"drive-chk-{suffix}",
         )
         processor.org_id = w.org_id
-        bound_to_org(service, w.org_id)
         monkeypatch.setattr(TrashPurger, "_org_ids", AsyncMock(return_value=[w.org_id]))
         cleanup.push_async_callback(_remove, graph, w)
         await _seed(w)
@@ -599,10 +587,8 @@ async def _assert_the_connector_delete_trashes(world: _World, case: _ConnectorDe
         # A listing scan removes each missing object on its own, so each is its own batch.
         assert len({(await world.stored(n))["deleteBatchId"] for n in gone}) == 1, "one delete is one batch"
 
-    assert world.broker.of_type(EventTypes.DELETE_RECORD.value) == [], "nothing but the vectors goes now"
-    vectors = {v for e in world.broker.of_type(EventTypes.SOFT_DELETE_RECORDS.value)
-               for v in e["payload"]["virtualRecordIds"]}
-    assert vectors == {world.vrid(n) for n in gone}
+    assert world.broker.of_type(EventTypes.DELETE_RECORD.value) == [], "nothing goes before the purge"
+    assert world.broker.of_type(EventTypes.SOFT_DELETE_RECORDS.value) == [], "the vectors stay too"
 
     live = {r.get("_key") or r.get("id") for r in await world.graph.get_records_by_record_ids(
         [world.ids[n] for n in ("item", "attachment", "parent")], world.org_id)}
@@ -620,62 +606,25 @@ async def _assert_the_connector_delete_trashes(world: _World, case: _ConnectorDe
 # ---------------------------------------------------------------------------
 
 
-async def test_a_users_delete_hides_the_file_from_everyone_until_it_is_restored_then_the_purge_removes_it(
-    world: _World, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_users_delete_is_permanent_and_hides_the_file_from_everyone(world: _World) -> None:
     owner_gates = await world.sees(world.owner, "policy")
     sharee_gates = await world.sees(world.sharee, "policy")
     assert _everywhere(owner_gates) == set(owner_gates), owner_gates
     assert _everywhere(sharee_gates) >= {"search", "permission check", "open", "citation", "chat hydrate"}, sharee_gates
-    assert await world.in_collection("policy") == {"folder browse": True}
     total_before = await world.collection_total()
 
-    response = await world.delete_through_the_route("policy", soft=True, monkeypatch=monkeypatch)
+    response = await world.delete_through_the_route("policy")
 
-    assert response["softDeleted"] is True, response
-    (event,) = world.kafka.of_type(EventTypes.SOFT_DELETE_RECORDS.value)
-    assert event["payload"]["virtualRecordIds"] == [world.vrid("policy")]
-    assert world.kafka.of_type(EventTypes.DELETE_RECORD.value) == []
-    assert world.kafka.of_type(EventTypes.DELETE_STORED_DOCUMENTS.value) == [], "the upload stays for a restore"
+    assert response["success"] is True and "softDeleted" not in response, response
+    assert await world.footprint("policy") == {"record": False, "typeDoc": False, "edges": 0}
+    assert [e["payload"]["recordId"] for e in world.kafka.of_type(EventTypes.DELETE_RECORD.value)] == [world.ids["policy"]]
+    assert [e["payload"]["documentIds"] for e in world.kafka.of_type(EventTypes.DELETE_STORED_DOCUMENTS.value)] == [
+        [world.docs["policy"]]]
     assert _everywhere(await world.sees(world.owner, "policy")) == set()
     assert _everywhere(await world.sees(world.sharee, "policy")) == set()
     assert await world.in_collection("policy") == {"folder browse": False}
     assert await world.collection_total() == total_before - 1
     assert _everywhere(await world.sees(world.owner, "handbook")) == set(owner_gates), "the file beside it stays"
-    with pytest.raises(RecordNotFoundError):
-        # Opening an old citation gives "This item was deleted".
-        await TieredRecordAuthorizer(world.graph).authorize(
-            Actor(org_id=world.org_id, user_id=world.sharee.user_id), await world.graph.get_record_by_id(world.ids["policy"])
-        )
-
-    restored = await world.service.restore_record(world.ids["policy"], world.owner.user_id, world.org_id)
-
-    assert restored["success"] is True, restored
-    assert [r["recordId"] for r in restored["restoredRecords"]] == [world.ids["policy"]], "same id"
-    # Search matches it again once indexing has put its vectors back; the rest is immediate.
-    assert await world.sees(world.owner, "policy") == {**owner_gates, "search": False}
-    assert await world.sees(world.sharee, "policy") == {**sharee_gates, "search": False}
-    await world.graph.update_node(world.ids["policy"], RECORDS, {"indexingStatus": ProgressStatus.COMPLETED.value})
-    assert await world.sees(world.owner, "policy") == owner_gates
-    assert await world.sees(world.sharee, "policy") == sharee_gates
-    assert await world.in_collection("policy") == {"folder browse": True}
-    assert await world.collection_total() == total_before
-    reindexed = [e["payload"]["recordId"] for e in world.broker.of_type(EventTypes.REINDEX_RECORD.value)]
-    assert reindexed == [world.ids["policy"]], "its vectors went with the delete, so it is indexed again"
-    assert (await world.stored("policy"))["virtualRecordId"] == world.vrid("policy"), "old citations resolve"
-
-    await world.delete_through_the_route("policy", soft=True, monkeypatch=monkeypatch)
-    assert await world.purge(13) == Outcome.FINISHED
-    assert (await world.stored("policy"))["isDeleted"] is True, "nothing goes before the retention"
-    assert await world.purge(15) == Outcome.FINISHED
-
-    assert await world.footprint("policy") == {"record": False, "typeDoc": False, "edges": 0}
-    assert _everywhere(await world.sees(world.owner, "policy")) == set()
-    assert [e["payload"]["recordId"] for e in world.broker.of_type(EventTypes.DELETE_RECORD.value)] == [
-        world.ids["policy"]]
-    assert world.broker.stored_documents() == {world.kb_id: [world.docs["policy"]]}
-    after = await world.service.restore_record(world.ids["policy"], world.owner.user_id, world.org_id)
-    assert (after["success"], after["code"]) == (False, 404), "after the purge there is nothing to restore"
 
 
 async def test_a_file_deleted_at_the_source_is_hidden_from_everyone_it_was_shared_with_until_it_comes_back(
@@ -718,9 +667,9 @@ def _without_ids(payload: dict, w: _World, name: str) -> dict:
     return {k: swap.get(v, v) for k, v in payload.items()}
 
 
-async def test_a_purge_ends_where_the_routes_hard_delete_ends(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The same upload twice, side by side: one hard-deleted by the record DELETE
-    route with the trash off, one sent to the trash by the same route and purged."""
+async def test_a_purge_ends_where_the_routes_hard_delete_ends(world: _World) -> None:
+    """The same upload twice, side by side: one deleted by the record DELETE route,
+    one sent to the trash by the delete path connectors use and purged."""
     await _add_uploads(world, ["hard_copy", "soft_copy"])
     await world.graph.batch_create_edges(
         [_edge(world.owner.key, USERS, world.ids[n], RECORDS, role="OWNER", type="USER")
@@ -730,11 +679,14 @@ async def test_a_purge_ends_where_the_routes_hard_delete_ends(world: _World, mon
     before = {n: await world.footprint(n) for n in ("hard_copy", "soft_copy")}
     assert before["hard_copy"] == before["soft_copy"] and before["hard_copy"]["edges"] >= 4, before
 
-    hard = await world.delete_through_the_route("hard_copy", soft=False, monkeypatch=monkeypatch)
+    hard = await world.delete_through_the_route("hard_copy")
     assert hard["success"] is True and "softDeleted" not in hard, hard
     hard_events = list(world.kafka.events)
     world.kafka.events.clear()
-    await world.delete_through_the_route("soft_copy", soft=True, monkeypatch=monkeypatch)
+    trashed = await world.processor.on_records_deleted_cascade(
+        [world.ids["soft_copy"]], world.kb_id, delete_source=DeleteSource.USER, deleted_by_user_id=world.owner.key,
+    )
+    assert trashed["softDeleted"] is True, trashed
     assert await world.purge(15) == Outcome.FINISHED
 
     assert await world.footprint("hard_copy") == await world.footprint("soft_copy") == {
@@ -774,9 +726,7 @@ async def test_a_large_folder_goes_to_the_trash_as_one_batch_and_is_purged_page_
 
     assert result["success"] is True, {k: v for k, v in result.items() if k != "deleted_records"}
     assert len(result["deleted_records"]) == SCALE_RECORDS + 3, "the folder, its two files and every bulk file"
-    events = world.broker.of_type(EventTypes.SOFT_DELETE_RECORDS.value)
-    assert len(events) == math.ceil((SCALE_RECORDS + 2) / 5000)
-    assert sum(len(e["payload"]["virtualRecordIds"]) for e in events) == SCALE_RECORDS + 2
+    assert world.broker.of_type(EventTypes.SOFT_DELETE_RECORDS.value) == []
     sample = [await world.stored(n) for n in (names[0], names[-1], "docs")]
     assert len({d["deleteBatchId"] for d in sample}) == 1 and all(d["isDeleted"] for d in sample)
 
@@ -873,3 +823,44 @@ async def test_chat_does_not_pull_in_a_trashed_table_through_a_foreign_key(world
 
     assert results.get(world.vrid("customers")) is None, "the trashed table's content reached the chat context"
     assert world.ids["customers"] not in {r.get("record_id") for r in flattened}
+
+
+# ---------------------------------------------------------------------------
+# "A folder in the trash is not listed, counted or named"
+# ---------------------------------------------------------------------------
+
+
+async def test_a_trashed_subfolder_is_not_listed_counted_or_named_with_its_collection(world: _World) -> None:
+    """docs holds a live subfolder and a trashed one: neither the folder's listing, the root's counts of docs, the collection's folders nor the
+    collection list shows or counts the trashed one."""
+    w, g = world, world.graph
+    for name in ("live_sub", "trashed_sub"):
+        w.ids[name] = f"{name}-{uuid.uuid4().hex[:12]}"
+        await g.batch_upsert_records([_upload(w, name, folder=True)])
+        await g.batch_create_edges([_edge(w.ids[name], RECORDS, w.kb_id, APPS, entityType="KB")], collection=CollectionNames.BELONGS_TO.value)
+        await g.batch_create_edges([_edge(w.ids["docs"], RECORDS, w.ids[name], RECORDS, relationshipType="PARENT_CHILD")],
+                                   collection=CollectionNames.NODE_RELATIONS.value)
+    # a live folder below the trashed one: a listing two levels deep must not reach it through the trashed folder
+    w.ids["below"] = f"below-{uuid.uuid4().hex[:12]}"
+    await g.batch_upsert_records([_upload(w, "below", folder=True)])
+    await g.batch_create_edges([_edge(w.ids["trashed_sub"], RECORDS, w.ids["below"], RECORDS, relationshipType="PARENT_CHILD")],
+                               collection=CollectionNames.NODE_RELATIONS.value)
+    await g.batch_update_nodes([{"id": w.ids["trashed_sub"], "isDeleted": True}], RECORDS)
+    live, trashed = w.ids["live_sub"], w.ids["trashed_sub"]
+
+    inside = await g.get_folder_children(w.kb_id, w.ids["docs"], 0, 50, level=2)
+    assert [f["id"] for f in inside["folders"]] == [live]
+    assert inside["counts"]["totalItems"] == 3 and inside["totalCount"] == 3                  # live_sub, policy, handbook
+
+    root = await g.get_kb_children(w.kb_id, 0, 50)
+    docs = next(f for f in root["folders"] if f["id"] == w.ids["docs"])
+    assert docs["counts"] == {"subfolders": 1, "records": 2, "totalItems": 3}
+
+    with for_org(w.org_id, job="it"):
+        kb = await g.get_knowledge_base(w.kb_id, w.owner.key)
+    named = {f["id"] for f in kb["folders"]}
+    assert live in named and trashed not in named
+
+    kbs, _, _ = await g.list_user_knowledge_bases(w.owner.key, w.org_id, 0, 50)
+    listed = {f["id"] for k in kbs if k["id"] == w.kb_id for f in k["folders"]}
+    assert live in listed and trashed not in listed

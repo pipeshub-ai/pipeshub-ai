@@ -1278,7 +1278,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ...state.slots,
           [slotId]: {
             ...existing,
-            ...(runChanged ? { pendingApprovals: [], interactionWaiting: null, queuedSteers: [] } : {}),
+            ...(runChanged ? { pendingApprovals: [], interactionWaiting: null, interactionWaits: {}, queuedSteers: [] } : {}),
             ...patch,
           },
         },
@@ -2369,6 +2369,15 @@ export function isModelReasoningCapable(
   return Boolean(
     models.find((m) => m.modelKey === model.modelKey && m.modelName === model.modelName)
       ?.isReasoning,
+  );
+}
+
+/** Whether `model` is a self-hosted (`locality: 'local'`) model in `ctxKey`'s list: it thinks only when an effort is chosen. */
+export function isModelLocal(ctxKey: string, model: import('./types').ModelOverride | null): boolean {
+  if (!model) return false;
+  const models = useChatStore.getState().settings.availableModels[ctxKey]?.models ?? [];
+  return (
+    models.find((m) => m.modelKey === model.modelKey && m.modelName === model.modelName)?.locality === 'local'
   );
 }
 

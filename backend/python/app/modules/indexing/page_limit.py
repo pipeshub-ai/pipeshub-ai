@@ -26,6 +26,7 @@ from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     is_searchable_record,
 )
+from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
 from app.telemetry.backend import METRICS_BACKEND
 from app.utils.user_errors import (
     MAX_INDEXED_PDF_PAGES,
@@ -332,7 +333,8 @@ async def apply_refuse(doc: LongDocument, refuse: Refuse) -> None:
         HAS_INDEXED_COPY: False,
     }
     # The record's revision becomes a tombstone, so the count of the bytes it held goes with it (the reason names the pages).
-    extra["pageCount"] = None
+    # (with it go the revision-bound fields: the page count and any owed-enrichment markers, in this same write)
+    extra.update(dict.fromkeys(REVISION_BOUND_FIELDS))
     if doc.snapshot.get("indexingNote") == PDF_PAGE_LIMIT_NOTE:
         extra["indexingNote"] = None
     await host.processor._mark_record(

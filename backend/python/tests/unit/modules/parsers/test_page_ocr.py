@@ -64,7 +64,8 @@ def pdf() -> bytes:
 
 
 def test_detector_picks_only_the_outlined_page(pdf: bytes) -> None:
-    assert textless_pages(pdf, 25) == ([2], 1)
+    scan = textless_pages(pdf, 25)
+    assert (scan.selected, scan.over_cap, scan.uninspectable, scan.counted) == ([2], [], [], True)
 
 
 def test_detector_ignores_text_blank_and_ruled_pages() -> None:
@@ -77,14 +78,16 @@ def test_detector_ignores_text_blank_and_ruled_pages() -> None:
     c.showPage()  # blank
     _text_page(c)
     c.save()
-    assert textless_pages(buf.getvalue(), 25) == ([], 0)
+    scan = textless_pages(buf.getvalue(), 25)
+    assert (scan.selected, scan.over_cap) == ([], [])
 
 
 def test_cap_keeps_the_pages_with_most_drawn_content_in_page_order() -> None:
     pdf = make_pdf(["outlined", "text", "outlined", "outlined"])
-    numbers, found = textless_pages(pdf, 2)
-    assert found == 3
-    assert numbers == sorted(numbers) and len(numbers) == 2
+    scan = textless_pages(pdf, 2)
+    assert len(scan.selected) + len(scan.over_cap) == 3
+    assert scan.selected == sorted(scan.selected) and len(scan.selected) == 2
+    assert not set(scan.selected) & set(scan.over_cap)
 
 
 def test_extract_pages_keeps_requested_pages_in_order(pdf: bytes) -> None:
@@ -113,6 +116,12 @@ async def _parse(pdf: bytes) -> tuple[PDFPlumberOpenCVProcessor, list]:
     return proc, await proc.parse_document("x.pdf", pdf)
 
 
+async def _read(pdf: bytes, config: object | None = None) -> tuple:
+    """The page-OCR parse of *pdf*: the processor and what ``parse_document_with_page_ocr`` returned."""
+    proc = PDFPlumberOpenCVProcessor(logger=logging.getLogger("t"), config=config or MagicMock())
+    return proc, await proc.parse_document_with_page_ocr("x.pdf", pdf)
+
+
 async def _texts(proc: PDFPlumberOpenCVProcessor, parsed, page: int) -> list[str]:
     container = await proc.create_blocks(parsed, skip_llm_enrichment=True)
     return [b.data for b in container.blocks if b.citation_metadata and b.citation_metadata.page_number == page]
@@ -125,9 +134,9 @@ async def test_outlined_page_is_indexed_through_ocr(pdf: bytes) -> None:
     assert not any("32,903,605" in t for t in await _texts(proc, parsed, 2))
     handler = _stub_handler()
     with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)):
-        replaced = await page_ocr.ocr_textless_pages(pdf, parsed, MagicMock(), logging.getLogger("t"))
-    assert replaced == [2]
-    assert any("32,903,605" in str(t) for t in await _texts(proc, parsed, 2))
+        read = await proc.parse_document_with_page_ocr("x.pdf", pdf)
+    assert (read.ocr_pages, read.unread_pages, read.detection_failed) == ([2], [], False)
+    assert any("32,903,605" in str(t) for t in await _texts(proc, read.pages, 2))
     handler.process_document.assert_awaited_once()
 
 
@@ -136,8 +145,8 @@ async def test_text_pages_are_untouched_and_blocks_identical(pdf: bytes) -> None
     proc, parsed = await _parse(pdf)
     before = await proc.create_blocks(parsed, skip_llm_enrichment=True)
     with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=_stub_handler())):
-        await page_ocr.ocr_textless_pages(pdf, parsed, MagicMock(), logging.getLogger("t"))
-    after = await proc.create_blocks(parsed, skip_llm_enrichment=True)
+        read = await proc.parse_document_with_page_ocr("x.pdf", pdf)
+    after = await proc.create_blocks(read.pages, skip_llm_enrichment=True)
 
     def page_of(b: object) -> int:
         return b.citation_metadata.page_number
@@ -154,22 +163,23 @@ async def test_text_pages_are_untouched_and_blocks_identical(pdf: bytes) -> None
 @pytest.mark.asyncio
 async def test_text_only_document_makes_no_ocr_call() -> None:
     pdf = make_pdf(["text", "text"])
-    _, parsed = await _parse(pdf)
     factory = AsyncMock(return_value=_stub_handler())
     with patch.object(page_ocr, "_vlm_ocr_handler", factory):
-        assert await page_ocr.ocr_textless_pages(pdf, parsed, MagicMock(), logging.getLogger("t")) == []
+        _, read = await _read(pdf)
+    assert (read.ocr_pages, read.unread_pages, read.detection_failed) == ([], [], False)
     factory.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_cap_is_respected_and_logged(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     pdf = make_pdf(["outlined"] * 4 + ["text"])
-    _, parsed = await _parse(pdf)
     monkeypatch.setenv(page_ocr.PAGE_OCR_MAX_PAGES_ENV, "2")
     handler = _stub_handler()
     with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)), caplog.at_level(logging.INFO):
-        replaced = await page_ocr.ocr_textless_pages(pdf, parsed, MagicMock(), logging.getLogger("t"))
-    assert len(replaced) == 2
+        _, read = await _read(pdf)
+    assert len(read.ocr_pages) == 2
+    # The two pages the cap left out are named, so the record can say which pages were not read.
+    assert len(read.unread_pages) == 2 and not set(read.unread_pages) & set(read.ocr_pages)
     import pypdfium2
 
     sent = handler.process_document.await_args.args[0]
@@ -180,10 +190,20 @@ async def test_cap_is_respected_and_logged(monkeypatch: pytest.MonkeyPatch, capl
 @pytest.mark.asyncio
 async def test_cap_zero_turns_the_step_off(monkeypatch: pytest.MonkeyPatch, pdf: bytes) -> None:
     monkeypatch.setenv(page_ocr.PAGE_OCR_MAX_PAGES_ENV, "0")
-    _, parsed = await _parse(pdf)
     factory = AsyncMock()
-    with patch.object(page_ocr, "_vlm_ocr_handler", factory):
-        assert await page_ocr.ocr_textless_pages(pdf, parsed, MagicMock(), logging.getLogger("t")) == []
+    from app.modules.parsers import parse_pool
+
+    real_submit = parse_pool.submit
+    labels: list[object] = []
+
+    async def submit(*args: object, **kwargs: object) -> object:
+        labels.append(kwargs.get("label"))
+        return await real_submit(*args, **kwargs)
+
+    with patch.object(page_ocr, "_vlm_ocr_handler", factory), patch.object(page_ocr.parse_pool, "submit", side_effect=submit):
+        _, read = await _read(pdf)
+    assert "page-ocr-detect" not in labels
+    assert (read.ocr_pages, read.unread_pages) == ([], [])
     factory.assert_not_awaited()
 
 
@@ -194,19 +214,20 @@ async def test_no_provider_changes_nothing_and_logs_once(pdf: bytes, caplog: pyt
     config = MagicMock()
     config.get_config = AsyncMock(return_value={"ocr": [], "llm": []})
     with caplog.at_level(logging.INFO):
-        assert await page_ocr.ocr_textless_pages(pdf, parsed, config, logging.getLogger("t")) == []
-    after = await proc.create_blocks(parsed, skip_llm_enrichment=True)
+        _, read = await _read(pdf, config)
+    assert (read.ocr_pages, read.unread_pages) == ([], [2])
+    after = await proc.create_blocks(read.pages, skip_llm_enrichment=True)
     assert [b.data for b in before.blocks] == [b.data for b in after.blocks]
     assert sum("no VLM OCR provider" in r.getMessage() for r in caplog.records) == 1
 
 
 @pytest.mark.asyncio
 async def test_ocr_failure_keeps_the_pages(pdf: bytes) -> None:
-    _, parsed = await _parse(pdf)
     handler = MagicMock()
     handler.process_document = AsyncMock(side_effect=RuntimeError("model down"))
     with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)):
-        assert await page_ocr.ocr_textless_pages(pdf, parsed, MagicMock(), logging.getLogger("t")) == []
+        _, read = await _read(pdf)
+    assert (read.ocr_pages, read.unread_pages) == ([], [2])
 
 
 @pytest.mark.asyncio
@@ -256,8 +277,9 @@ async def test_pictures_on_an_ocr_page_stay_and_text_is_replaced() -> None:
     images_before = [b for b in before.blocks if b.type == BlockType.IMAGE and b.citation_metadata.page_number == 2]
     assert images_before, "the fixture must hold a picture on page 2"
     with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=_stub_handler())):
-        assert await page_ocr.ocr_textless_pages(pdf, parsed, MagicMock(), logging.getLogger("t")) == [2]
-    after = await proc.create_blocks(parsed, skip_llm_enrichment=True)
+        read = await proc.parse_document_with_page_ocr("x.pdf", pdf)
+    assert read.ocr_pages == [2]
+    after = await proc.create_blocks(read.pages, skip_llm_enrichment=True)
     page2 = [b for b in after.blocks if b.citation_metadata.page_number == 2]
     assert len([b for b in page2 if b.type == BlockType.IMAGE]) == len(images_before)
     assert any("32,903,605" in str(b.data) for b in page2 if b.type != BlockType.IMAGE)
@@ -314,8 +336,10 @@ def test_cap_keeps_the_highest_scoring_pages() -> None:
         _draw_outlined_text(c, 72, 600, glyphs)
         c.showPage()
     c.save()
-    assert textless_pages(buf.getvalue(), 1) == ([2], 3)
-    assert textless_pages(buf.getvalue(), 2) == ([2, 3], 3)
+    one = textless_pages(buf.getvalue(), 1)
+    assert (one.selected, one.over_cap) == ([2], [1, 3])
+    two = textless_pages(buf.getvalue(), 2)
+    assert (two.selected, two.over_cap) == ([2, 3], [1])
 
 
 def test_a_text_page_with_a_full_page_picture_is_not_selected() -> None:
@@ -329,7 +353,8 @@ def test_a_text_page_with_a_full_page_picture_is_not_selected() -> None:
         c.drawString(72, 760 - i * 16, TEXT_LINE)
     c.showPage()
     c.save()
-    assert textless_pages(buf.getvalue(), 25) == ([], 0)
+    scan = textless_pages(buf.getvalue(), 25)
+    assert (scan.selected, scan.over_cap) == ([], [])
 
 
 def test_a_mostly_image_page_with_a_short_caption_is_selected() -> None:
@@ -342,7 +367,8 @@ def test_a_mostly_image_page_with_a_short_caption_is_selected() -> None:
     c.drawString(72, 40, "Fig 1")
     c.showPage()
     c.save()
-    assert textless_pages(buf.getvalue(), 25) == ([1], 1)
+    scan = textless_pages(buf.getvalue(), 25)
+    assert (scan.selected, scan.over_cap) == ([1], [])
 
 
 def test_overlapping_images_count_their_shared_area_once() -> None:
@@ -404,27 +430,26 @@ def test_parsed_page_numbers_in_the_margin_still_drop() -> None:
 async def test_unreadable_ai_settings_are_raised_for_a_retry(pdf: bytes) -> None:
     from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 
-    _, parsed = await _parse(pdf)
     config = MagicMock()
     config.get_config = AsyncMock(side_effect=ConnectionError("store down"))
     with pytest.raises(AISettingsUnavailableError):
-        await page_ocr.ocr_textless_pages(pdf, parsed, config, logging.getLogger("t"))
+        await _read(pdf, config)
     handler = MagicMock()
     handler.process_document = AsyncMock(side_effect=AISettingsUnavailableError("store down"))
     with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)), \
          pytest.raises(AISettingsUnavailableError):
-        await page_ocr.ocr_textless_pages(pdf, parsed, MagicMock(), logging.getLogger("t"))
+        await _read(pdf)
 
 
 @pytest.mark.asyncio
 async def test_no_multimodal_model_keeps_the_pages(pdf: bytes) -> None:
     from app.exceptions.indexing_exceptions import MultimodalModelNotConfiguredError
 
-    _, parsed = await _parse(pdf)
     handler = MagicMock()
     handler.process_document = AsyncMock(side_effect=MultimodalModelNotConfiguredError("none"))
     with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)):
-        assert await page_ocr.ocr_textless_pages(pdf, parsed, MagicMock(), logging.getLogger("t")) == []
+        _, read = await _read(pdf)
+    assert (read.ocr_pages, read.unread_pages) == ([], [2])
 
 
 def _with_mediabox(content: bytes, x0: float, y0: float, x1: float, y1: float) -> bytes:
@@ -468,7 +493,7 @@ def test_a_full_page_picture_covers_the_page_whatever_the_mediabox_origin(origin
     content = _picture_page(origin, (300.0, 500.0), rotate)
     with pdfplumber.open(io.BytesIO(content)) as doc:
         assert pi.image_share(pi.drawn_content(doc.pages[0])) == pytest.approx(1.0, abs=0.002)
-    assert textless_pages(content, 25) == ([1], 1)
+    assert textless_pages(content, 25).selected == [1]
 
 
 def test_drawn_content_counts_what_pdfplumber_would_build(pdf: bytes) -> None:
@@ -494,8 +519,8 @@ def test_page_selection_builds_no_layout_objects(pdf: bytes, monkeypatch: pytest
 
     for name in ("objects", "curves", "rects", "lines", "images", "layout"):
         monkeypatch.setattr(Page, name, property(refuse))
-    assert textless_pages(pdf, 25) == ([2], 1)
-    assert textless_pages(_chart_pdf(), 25) == ([2], 1)
+    assert textless_pages(pdf, 25).selected == [2]
+    assert textless_pages(_chart_pdf(), 25).selected == [2]
 
 
 def _admission_timeout() -> Exception:
@@ -505,28 +530,24 @@ def _admission_timeout() -> Exception:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("call", [1, 2], ids=["detect", "extract"])
+@pytest.mark.parametrize("label", ["page-ocr-detect", "page-ocr-extract"], ids=["detect", "extract"])
 @pytest.mark.parametrize("make_error", ["abandoned", "admission"])
-async def test_a_parse_that_was_not_admitted_is_raised_for_a_requeue(pdf: bytes, call: int, make_error: str) -> None:
+async def test_a_parse_that_was_not_admitted_is_raised_for_a_requeue(pdf: bytes, label: str, make_error: str) -> None:
     """Both parse calls run before parsing is reported complete: a page left empty would be indexed for good."""
     from app.modules.parsers import parse_pool
 
     error = parse_pool.ParseAbandonedError("gone") if make_error == "abandoned" else _admission_timeout()
-    _, parsed = await _parse(pdf)
     real_submit = parse_pool.submit
-    calls = 0
 
     async def submit(*args: object, **kwargs: object) -> object:
-        nonlocal calls
-        calls += 1
-        if calls == call:
+        if kwargs.get("label") == label:
             raise error
         return await real_submit(*args, **kwargs)
 
     with patch.object(page_ocr.parse_pool, "submit", side_effect=submit), \
          patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=_stub_handler())), \
          pytest.raises(type(error)):
-        await page_ocr.ocr_textless_pages(pdf, parsed, MagicMock(), logging.getLogger("t"))
+        await _read(pdf)
 
 
 @pytest.mark.asyncio
@@ -555,3 +576,66 @@ async def test_an_admission_timeout_leaves_the_processor_unwrapped(pdf: bytes, l
             pass
     assert type(raised.value) is ParseAdmissionTimeout
     assert labels[-1] == label
+
+
+LOCAL_VISION = {
+    "provider": "openAICompatible", "isMultimodal": True, "isDefault": True, "locality": "local",
+    "configuration": {"model": "gemma", "endpoint": "http://10.0.0.5:8080/v1"},
+}
+
+
+@pytest.mark.parametrize(("mode", "sent"), [("cpu", False), ("gpu_small", False), ("cloud", True), (None, True)])
+async def test_private_modes_never_send_textless_pages_to_a_vision_model(
+    pdf: bytes, mode: str | None, sent: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In a Private mode the OCR route read these pages with its own provider before this step ran; this step
+    sends nothing, even to a local multimodal model."""
+    from app.core.org_context import for_org
+    from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig, use_gate
+
+    config = FakeAiConfig(mode)
+    config.document = {**(config.document or {}), "llm": [LOCAL_VISION], "ocr": []}
+    use_gate(config)
+    handler = _stub_handler()
+    built = MagicMock(return_value=handler)
+    with patch.object(page_ocr, "OCRHandler", built), for_org("org-1", job="test"), caplog.at_level(logging.INFO):
+        _, parsed = await _read(pdf, config)
+    replaced = parsed.ocr_pages
+    assert (built.call_count, handler.process_document.await_count) == ((1, 1) if sent else (0, 0))
+    assert replaced == ([2] if sent else [])
+    # Not read is said, never dropped: a parse that did not go through the OCR route keeps the page named.
+    assert parsed.unread_pages == ([] if sent else [2])
+    if not sent:
+        assert any(r.getMessage() == "page_ocr.skipped" and getattr(r, "reason", "") == "ai_mode" for r in caplog.records)
+
+
+async def test_an_undecidable_mode_sends_nothing(pdf: bytes) -> None:
+    from app.ai_mode.errors import AiModeNotUnderstoodError
+    from app.core.org_context import for_org
+    from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig, use_gate
+
+    config = FakeAiConfig("a-mode-from-the-future")
+    config.document = {**(config.document or {}), "llm": [LOCAL_VISION], "ocr": []}
+    use_gate(config)
+    built = MagicMock(return_value=_stub_handler())
+    with patch.object(page_ocr, "OCRHandler", built), for_org("org-1", job="test"), \
+            pytest.raises(AiModeNotUnderstoodError):
+        await _read(pdf, config)  # the admin's to fix, never a partial parse
+    built.assert_not_called()
+
+
+async def test_a_private_parse_after_the_ocr_route_names_no_page_unread(pdf: bytes) -> None:
+    """Indexing ran the generic OCR route on the file first: it decided every page, so a short page it layered is not
+    named unread again here."""
+    from app.core.org_context import for_org
+    from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig, use_gate
+
+    config = FakeAiConfig("cpu")
+    config.document = {**(config.document or {}), "llm": [LOCAL_VISION], "ocr": []}
+    use_gate(config)
+    proc = PDFPlumberOpenCVProcessor(logger=logging.getLogger("t"), config=config)
+    with for_org("org-1", job="test"):
+        parsed = await proc.parse_document_with_page_ocr("x.pdf", pdf, private_ocr_done=True)
+
+    assert (parsed.ocr_pages, parsed.unread_pages) == ([], [])
+

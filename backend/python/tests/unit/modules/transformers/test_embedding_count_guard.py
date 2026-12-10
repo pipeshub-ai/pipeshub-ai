@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import numpy as np
 import openai
 import pytest
 from langchain_core.documents import Document
@@ -28,6 +29,7 @@ from app.services.messaging.error_classifier import (
 )
 from app.services.spend_guard.retry_policy import RetryBudget
 from tests.support.vectorstore_world import make_vectorstore
+from tests.support.write_batch import write_batch
 
 pytestmark = pytest.mark.usefixtures("bound_org")
 
@@ -81,12 +83,18 @@ def _gateway_of(vs: Any) -> Any:  # noqa: ANN401
         yield
 
 
+def _f32(vector: Any) -> list[float]:  # noqa: ANN401
+    """The values the store gets: the writer sends float32 rows where the provider's lists were."""
+    return np.asarray(vector, dtype=np.float32).tolist()
+
+
 def _docs(*texts: str) -> list[Document]:
     return [Document(page_content=t, metadata=_meta(i)) for i, t in enumerate(texts)]
 
 
 def _points(vs: Any) -> list[Any]:  # noqa: ANN401
-    return vs.vector_db_service.upsert_points.await_args.kwargs["points"]
+    """Every point written, in order, over all of the writer's flushes."""
+    return [p for call in vs.vector_db_service.upsert_points.await_args_list for p in call.kwargs["points"]]
 
 
 async def test_a_dropped_vector_is_recovered_text_by_text() -> None:
@@ -94,10 +102,10 @@ async def test_a_dropped_vector_is_recovered_text_by_text() -> None:
     vs = _store(provider)
     docs = _docs("t0", "t11", "t222", "t3333", "t44444")
     with _gateway_of(vs):
-        await vs._embed_and_upsert_documents(docs, "r1", "records")
+        await write_batch(vs, docs, "r1", "records")
     points = _points(vs)
     assert len(points) == 5
-    assert [p.dense_vector for p in points] == [_vector(d.page_content) for d in docs]
+    assert [_f32(p.dense_vector) for p in points] == [_f32(v) for v in [_vector(d.page_content) for d in docs]]
 
 
 async def test_the_text_the_provider_cannot_embed_is_named() -> None:
@@ -106,9 +114,9 @@ async def test_the_text_the_provider_cannot_embed_is_named() -> None:
     vs = _store(provider)
     docs = _docs("a", "bb", "", "dddd", "eeeee")
     with _gateway_of(vs):
-        await vs._embed_and_upsert_documents(docs, "r1", "records")
+        await write_batch(vs, docs, "r1", "records")
     points = _points(vs)
-    assert [p.dense_vector for p in points] == [_vector(t) for t in ("a", "bb", "dddd", "eeeee")]
+    assert [_f32(p.dense_vector) for p in points] == [_f32(v) for v in [_vector(t) for t in ("a", "bb", "dddd", "eeeee")]]
     assert all("" not in call for call in provider.calls)
     assert len(provider.calls) == 1  # nothing was left over to recover
 
@@ -116,24 +124,24 @@ async def test_the_text_the_provider_cannot_embed_is_named() -> None:
     provider = Provider()
     vs = _store(provider)
     with _gateway_of(vs):
-        await vs._embed_and_upsert_documents(_docs("a", "  \n", "c"), "r1", "records")
+        await write_batch(vs, _docs("a", "  \n", "c"), "r1", "records")
     assert len(_points(vs)) == 2
 
     # (ii) a text that answers nothing when sent alone is named by position, never by content
     provider = Provider(refuses=("secret-chunk",))
     vs = _store(provider)
     with _gateway_of(vs), pytest.raises(EmbeddingError) as raised:
-        await vs._embed_and_upsert_documents(_docs("a", "secret-chunk", "c"), "r1", "records")
+        await write_batch(vs, _docs("a", "secret-chunk", "c"), "r1", "records")
     assert "text 1 of 3" in str(raised.value) and "secret-chunk" not in str(raised.value)
     vs.vector_db_service.upsert_points.assert_not_awaited()
 
-    # (iii) a sparse count that is off is our own bug: raised, with no re-embedding
+    # (iii) a sparse count that is off is our own bug: raised before any paid dense request (sparse vectors come first)
     provider = Provider()
     vs = _store(provider)
     vs._compute_sparse_embeddings = AsyncMock(return_value=[None])
     with _gateway_of(vs), pytest.raises(EmbeddingError):
-        await vs._embed_and_upsert_documents(_docs("a", "b"), "r1", "records")
-    assert len(provider.calls) == 1
+        await write_batch(vs, _docs("a", "b"), "r1", "records")
+    assert provider.calls == []
     vs.vector_db_service.upsert_points.assert_not_awaited()
 
 
@@ -203,14 +211,14 @@ async def test_a_count_mismatch_costs_at_most_one_request_per_text() -> None:
     provider = Provider(skip=(7,))
     vs = _store(provider)
     with _gateway_of(vs):
-        await vs._embed_and_upsert_documents(_docs(*texts), "r1", "records")
+        await write_batch(vs, _docs(*texts), "r1", "records")
     assert len(provider.calls) <= 1 + 50
-    assert [p.dense_vector for p in _points(vs)] == [_vector(t) for t in texts]
+    assert [_f32(p.dense_vector) for p in _points(vs)] == [_f32(_vector(t)) for t in texts]
 
     provider = Provider()
     vs = _store(provider)
     with _gateway_of(vs):
-        await vs._embed_and_upsert_documents(_docs(*texts), "r1", "records")
+        await write_batch(vs, _docs(*texts), "r1", "records")
     assert len(provider.calls) == 1
 
 
@@ -314,7 +322,7 @@ async def test_a_short_retry_after_in_recovery_is_still_handed_back() -> None:
     budget = vs._gateway._retry_budget
     tokens_before = budget.tokens
     with _gateway_of(vs), pytest.raises(EmbeddingRateLimited) as raised:
-        await vs._embed_and_upsert_documents(_docs("a", "bb", "ccc"), "r1", "records")
+        await write_batch(vs, _docs("a", "bb", "ccc"), "r1", "records")
     assert raised.value.retry_after == 1.0
     assert budget.tokens == tokens_before  # no retry-budget token is spent for a retry that is not made
 
@@ -329,7 +337,7 @@ async def test_recovery_errors_hide_the_provider_text_from_logs() -> None:
 
     vs = _store(Echo(skip=(1,)))
     with _gateway_of(vs), pytest.raises(EmbeddingError) as raised:
-        await vs._embed_and_upsert_documents(_docs("a", "bb", "ccc"), "r1", "records")
+        await write_batch(vs, _docs("a", "bb", "ccc"), "r1", "records")
     assert getattr(raised.value, "log_hide_text", False) is True
 
     class Throttled(Provider):
@@ -340,7 +348,7 @@ async def test_recovery_errors_hide_the_provider_text_from_logs() -> None:
 
     vs = _store(Throttled(skip=(1,)))
     with _gateway_of(vs), pytest.raises(EmbeddingRateLimited) as raised:
-        await vs._embed_and_upsert_documents(_docs("a", "bb", "ccc"), "r1", "records")
+        await write_batch(vs, _docs("a", "bb", "ccc"), "r1", "records")
     assert getattr(raised.value, "log_hide_text", False) is True
 
 
@@ -362,7 +370,7 @@ async def test_recovery_uses_the_embedder_the_batch_used() -> None:
     ref.append(vs)
     new_model = Provider()
     with _gateway_of(vs):
-        await vs._embed_and_upsert_documents(_docs("a", "bb", "ccc"), "r1", "records")
+        await write_batch(vs, _docs("a", "bb", "ccc"), "r1", "records")
     assert [len(c) for c in old.calls] == [3, 1, 1, 1]  # the batch, then its three singles, all on the old model
     assert new_model.calls == []
 
@@ -402,7 +410,7 @@ async def test_recovery_keeps_the_batch_settings_when_the_store_is_reconfigured(
         return await real(texts, **kwargs)
 
     with _gateway_of(vs), patch.object(vs, "_embed_once", spy), pytest.raises(EmbeddingRateLimited):
-        await vs._embed_and_upsert_documents(_docs("a", "bb", "ccc"), "r1", "records")
+        await write_batch(vs, _docs("a", "bb", "ccc"), "r1", "records")
     recovery_call = seen[-1]
     assert recovery_call["gateway"] is vs._gateway
     assert recovery_call["service_name"] == "openAI"
