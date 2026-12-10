@@ -835,7 +835,7 @@ def restore_items(
             fields["externalRecordId"] = external_id
             reclaims.append({"id": item["id"], "ext": external_id})
         if record_incarnation_write():
-            # every restore from the trash starts a new incarnation: the vectors went at the trash, so a run that
+            # every restore from the trash starts a new incarnation: a run that
             # began before it serves a deleted incarnation. Written in the restore's own statement, never through an upsert.
             fields["incarnationId"] = new_incarnation_id()
         items.append({"id": item["id"], "set": fields})
