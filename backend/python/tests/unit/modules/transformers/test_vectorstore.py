@@ -323,8 +323,8 @@ class TestIndexRecordSummary:
 
     @pytest.mark.asyncio
     async def test_a_summary_point_the_write_reports_missing_is_an_error_not_an_indexed_record(self):
-        from app.models.blocks import SemanticMetadata
         from app.exceptions.indexing_exceptions import IndexingError
+        from app.models.blocks import SemanticMetadata
 
         vs = _make_vectorstore()
         vs.dense_embeddings = MagicMock()
