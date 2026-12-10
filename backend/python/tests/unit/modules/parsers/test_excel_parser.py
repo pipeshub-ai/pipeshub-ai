@@ -760,6 +760,25 @@ class TestFindTables:
             assert tables[0]["headers"] == ["Name", "Age"]
 
     @pytest.mark.asyncio
+    async def test_repeated_headers_keep_every_value_with_the_model(self) -> None:
+        """Two columns called Name: each row keeps both values, as the plain path names them (Name, Name_2)."""
+        from unittest.mock import AsyncMock, patch
+
+        from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
+
+        ep = _make_excel_parser()
+        sheet = self._make_mock_sheet([["Name", "Name", "Total"], ["a", "b", 1], ["c", "d", 2]])
+        detection = ExcelHeaderDetection(has_headers=True, num_header_rows=1, confidence="high", reasoning="row 1")
+
+        with patch.object(ep, "detect_excel_headers_with_llm", new_callable=AsyncMock, return_value=detection):
+            [table] = await ep.find_tables(sheet, AsyncMock())
+
+        assert table["headers"] == ["Name", "Name_2", "Total"]
+        assert [{c["header"]: c["value"] for c in row} for row in table["data"]] == [
+            {"Name": "a", "Name_2": "b", "Total": 1}, {"Name": "c", "Name_2": "d", "Total": 2},
+        ]
+
+    @pytest.mark.asyncio
     async def test_empty_sheet_no_tables(self):
         """Empty sheet produces no tables."""
         from unittest.mock import AsyncMock
@@ -2833,11 +2852,9 @@ class TestProcessSheetFormulaCells:
         formula_cell.fill = MagicMock(start_color=None)
         formula_cell.alignment = MagicMock(horizontal=None, vertical=None)
 
-        def iter_rows(min_row=1, max_row=None):
-            if min_row == 1 and max_row == 1:
-                yield [header_cell]
-            else:
-                yield [formula_cell]
+        def iter_rows():
+            yield [header_cell]
+            yield [formula_cell]
 
         sheet.iter_rows = iter_rows
 

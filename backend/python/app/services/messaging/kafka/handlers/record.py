@@ -153,7 +153,11 @@ from app.services.messaging.config import (
     Topic,
     messaging_env,
 )
-from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+from app.services.messaging.consumer_concurrency import (
+    NOT_ADMITTED,
+    RequeueWithoutAttempt,
+    admission_wait_in,
+)
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
@@ -226,6 +230,7 @@ from app.utils.user_errors import (
     FIELDS_ONLY_NOTHING_TO_INDEX,
     FOLDER_NOTHING_TO_INDEX,
     RETRIES_EXHAUSTED,
+    SERVER_TOO_BUSY,
     SOURCE_FILE_TOO_LARGE,
     STORED_CONTENT_DAMAGED,
     STORED_CONTENT_MISSING,
@@ -625,7 +630,8 @@ class RecordEventHandler(BaseEventService):
         gave one (a refusal that names the file's size and the memory limit),
         else the generic retries-exhausted text: ``reason`` is only logged.
         """
-        stored_reason = user_reason or RETRIES_EXHAUSTED
+        # Given up after waiting for a parse slot every time: the server was busy, the file is not at fault.
+        stored_reason = user_reason or (SERVER_TOO_BUSY if NOT_ADMITTED in reason else RETRIES_EXHAUSTED)
         if message is None:
             self.logger.log(
                 # In a delivery's run (PostgreSQL decodes inside it) its index.end already says unparseable.
@@ -3628,6 +3634,14 @@ class RecordEventHandler(BaseEventService):
                 last_exception = flip
                 self.logger.debug(f"Record {record_id} handed back: {flip}")
                 raise flip from ie
+            queued = admission_wait_in(ie)
+            if queued is not None:
+                # A parse slot that did not come free, wrapped by a reader as a failure: queue time, not a bad file.
+                error_occurred = True
+                handed_back = True
+                error_msg = str(queued)
+                last_exception = queued
+                raise queued from ie
             error_occurred = True
             error_msg = str(ie)
             last_exception = ie
@@ -3684,6 +3698,14 @@ class RecordEventHandler(BaseEventService):
                 last_exception = flip
                 self.logger.debug(f"Record {record_id} handed back: {flip}")
                 raise flip from e
+            queued = admission_wait_in(e)
+            if queued is not None and queued is not e:
+                # A parse slot that did not come free, wrapped by a reader as a failure: queue time, not a bad file.
+                error_occurred = True
+                handed_back = True
+                error_msg = str(queued)
+                last_exception = queued
+                raise queued from e
             error_occurred = True
             error_msg = str(e)
             last_exception = e
