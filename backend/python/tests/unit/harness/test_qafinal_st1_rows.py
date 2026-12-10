@@ -12,25 +12,31 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[5]
 E2E = REPO / "integration-tests" / "harness" / "e2e"
-sys.path.insert(0, str(E2E))
-sys.path.insert(0, str(REPO / "scripts"))
 
-import checks  # noqa: E402
-import driver  # noqa: E402
-import matrix  # noqa: E402
-import observe  # noqa: E402
-import plan  # noqa: E402
-import routing_table  # noqa: E402
-from lane import StackError  # noqa: E402
+from e2e_isolation import e2e_on_path, e2e_scripts
 
-import scripts  # noqa: E402
+with e2e_on_path(E2E, REPO / "scripts"):
+    import checks
+    import driver
+    import matrix
+    import observe
+    import plan
+    import routing_table
+    from lane import StackError
+
+scripts = e2e_scripts(E2E)
+
+
+@pytest.fixture(autouse=True)
+def _runner_on_path():
+    with e2e_on_path(E2E, REPO / "scripts"):
+        yield
 
 NODE_SRC = REPO / "backend" / "nodejs" / "apps" / "src" / "modules" / "agent-harness"
 ROWS = matrix.all_rows()

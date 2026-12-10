@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -12,16 +11,25 @@ from types import SimpleNamespace
 import pytest
 
 E2E = Path(__file__).resolve().parents[5] / "integration-tests" / "harness" / "e2e"
-sys.path.insert(0, str(E2E))
 
-import checks  # noqa: E402
-import matrix  # noqa: E402
-import observe  # noqa: E402
-import plan  # noqa: E402
-import results  # noqa: E402
-import rotation  # noqa: E402
+from e2e_isolation import e2e_on_path, e2e_scripts
 
-import scripts  # noqa: E402
+with e2e_on_path(E2E):
+    import checks
+    import matrix
+    import observe
+    import plan
+    import results
+    import rotation
+
+scripts = e2e_scripts(E2E)
+
+
+@pytest.fixture(autouse=True)
+def _runner_on_path():
+    """The tests import more of the runner as they go (``driver``, ``fixtures``, ``lane``), by bare name."""
+    with e2e_on_path(E2E):
+        yield
 
 FACTORS = json.loads((matrix.DATA / "e2e-factors.json").read_text())["factors"]
 ROWS = matrix.all_rows()
