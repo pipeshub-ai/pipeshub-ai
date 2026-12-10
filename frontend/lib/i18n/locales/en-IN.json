@@ -4063,10 +4063,10 @@
         "dismiss": "Dismiss",
         "failed": "Your choice could not be saved. Try again.",
         "changes": {
-          "asks": "Once the agent has read company information in a chat, it asks the person for approval before it posts in Slack, sends an email or creates an issue.",
+          "asks": "Once the agent has read your organization's data in a chat, it asks the person for approval before it posts in Slack, sends an email or creates an issue.",
           "steering": "A message sent while the agent works joins the running task, and Stop keeps the answer written so far.",
           "screens": "New settings pages: Approvals and Memories, and for admins Unknown effects.",
-          "legacy": "Plan-and-execute, Universal Agent Mode and project chats work as they do today. They can't ask for approval, so once the agent has read company information there, it won't post, email or create issues, and it tells the person why."
+          "legacy": "Plan-and-execute, Universal Agent Mode and project chats work as they do today. They can't ask for approval, so once the agent has read your organization's data there, it won't post, email or create issues, and it tells the person why."
         }
       },
       "conflict": {
