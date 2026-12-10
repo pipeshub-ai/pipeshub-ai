@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from app.utils.diff_blocks import repair_diff_blocks
+from app.utils.diff_blocks import ends_inside_open_fence, repair_diff_blocks
 
 
 def _block(diff: str, lang: str = "diff") -> str:
@@ -180,6 +180,14 @@ class TestTextAfterTheLastHunk:
         assert _applies(tmp_path, {"s.sql": "select 1;\n--\n"}, _patch(out))
 
     @needs_git
+    def test_a_counted_dash_dash_deletion_right_before_a_trailer_stays_in_its_hunk(self, tmp_path) -> None:
+        # Both counts take in the "---" (old 2: "select 1;" and "--"), so it is a deletion, not the trailer's rule.
+        diff = "--- a/s.sql\n+++ b/s.sql\n@@ -1,2 +1 @@\n-select 1;\n+SELECT 1;\n---\n"
+        out = repair_diff_blocks(_block(diff + "Confidence: high\n"))
+        assert _patch(out) == diff
+        assert _applies(tmp_path, {"s.sql": "select 1;\n--\n"}, _patch(out))
+
+    @needs_git
     def test_a_lone_rule_after_a_header_over_counted_by_two_is_not_counted(self, tmp_path) -> None:
         diff = "--- a/f\n+++ b/f\n@@ -1,5 +1,4 @@\n a\n-b\n+B\n c\n---\n"
         out = repair_diff_blocks(_block(diff))
@@ -201,6 +209,13 @@ class TestTextAfterTheLastHunk:
         out = repair_diff_blocks(text)
         assert out == text.replace(f"{second}---\nConfidence: high\n", second)
         assert _applies(tmp_path, {**CONF_FILE, "e.txt": "a\n"}, CONF + second)
+
+    @pytest.mark.parametrize(
+        ("text", "inside"),
+        [("```diff\n" + CONF, True), ("```diff\n" + CONF + "```\n\nConfidence: high", False), ("no fence", False)],
+    )
+    def test_ends_inside_open_fence(self, text: str, inside: bool) -> None:
+        assert ends_inside_open_fence(text) is inside
 
     def test_an_unclosed_fence_keeps_its_trailer(self) -> None:
         text = "The fix:\n\n```diff\n" + CONF + "---\nConfidence: high\n"

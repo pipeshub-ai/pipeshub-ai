@@ -35,14 +35,12 @@ def repair_diff_blocks(text: str) -> str:
     out: list[str] = []
     i = 0
     while i < len(lines):
-        opener = _OPEN.match(lines[i])
-        if not opener or (opener.group(2)[0] == "`" and "`" in opener.group(3)):
+        fence = _fence_at(lines, i)
+        if fence is None:
             out.append(lines[i])
             i += 1
             continue
-        indent, marker, info = opener.groups()
-        closer = re.compile(r"^ {0,3}" + re.escape(marker[0]) + "{" + str(len(marker)) + r",}[ \t]*$")
-        end = next((k for k in range(i + 1, len(lines)) if closer.match(lines[k])), None)
+        (indent, marker, info), end = fence
         if end is None:  # still streaming: the block, and everything after it, is left as it is
             out += lines[i:]
             break
@@ -53,6 +51,32 @@ def repair_diff_blocks(text: str) -> str:
         out += [lines[i], *body, lines[end]]
         i = end + 1
     return "\n".join(out)
+
+
+def ends_inside_open_fence(text: str) -> bool:
+    """``text`` ends inside a fenced block that has no closing fence: its last lines are that block's text."""
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        fence = _fence_at(lines, i)
+        if fence is None:
+            i += 1
+        elif fence[1] is None:
+            return True
+        else:
+            i = fence[1] + 1
+    return False
+
+
+def _fence_at(lines: list[str], i: int) -> tuple[tuple[str, str, str], int | None] | None:
+    """The fence opened at ``lines[i]`` (indent, marker, info) and the index of its closing line (``None``: unclosed);
+    ``None`` when ``lines[i]`` opens no fence."""
+    opener = _OPEN.match(lines[i])
+    if not opener or (opener.group(2)[0] == "`" and "`" in opener.group(3)):
+        return None
+    marker = opener.group(2)
+    closer = re.compile(r"^ {0,3}" + re.escape(marker[0]) + "{" + str(len(marker)) + r",}[ \t]*$")
+    return opener.groups(), next((k for k in range(i + 1, len(lines)) if closer.match(lines[k])), None)
 
 
 def _repair_diff(diff: str) -> str:
@@ -73,10 +97,11 @@ def _repair_diff(diff: str) -> str:
             i += 1
         after: list[str] = []
         # Not hunk lines: blank separators, and a "---" rule the answer's confidence trailer starts, which a model
-        # sometimes writes inside the fence. "---" is also the deletion of a line "--": it is the rule when text follows
-        # it, else only when the header does not count it; and at most one goes, so a deletion above a rule stays.
+        # sometimes writes inside the fence. "---" is also the deletion of a line "--": it is the rule only when the
+        # header does not count it (old count off, or with text after it either count off); and at most one goes, so
+        # a deletion above a rule stays.
         text_follows = i < len(lines) and not _is_body_line(lines[i]) and not lines[i].startswith(("@@ ", "diff --git "))
-        while body and (body[-1] == "" or (body[-1] == "---" and "---" not in after and (text_follows or _counts(body)[0] != declared_old))):
+        while body and (body[-1] == "" or (body[-1] == "---" and "---" not in after and _is_extra_rule(body, declared_old, declared_new, text_follows=text_follows))):
             after.insert(0, body.pop())
         if not body:
             continue  # a header with nothing under it is not a hunk; patch reports the diff malformed
@@ -88,6 +113,11 @@ def _repair_diff(diff: str) -> str:
     if last is not None and _is_confidence_trailer("\n".join(line for line, _ in out[last + 1 :])):
         del out[last + 1 :]  # only a trailer after the last hunk, which git apply would read as part of the patch
     return "\n".join(_drop_empty_files(out))
+
+
+def _is_extra_rule(body: list[str], declared_old: int, declared_new: int, *, text_follows: bool) -> bool:
+    old, new = _counts(body)
+    return old != declared_old or (text_follows and new != declared_new)
 
 
 def _counts(body: list[str]) -> tuple[int, int]:

@@ -18,7 +18,7 @@ from app.harness.engines.repository_citations import (
 )
 from app.utils.citations import normalize_citations_and_chunks
 from app.utils.confidence_trailer import parse_confidence_from_answer
-from app.utils.diff_blocks import repair_diff_blocks
+from app.utils.diff_blocks import ends_inside_open_fence, repair_diff_blocks
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -62,7 +62,9 @@ class EngineAnswer:
         from app.agents.agent_loop.hooks.citations import CitationCollector
 
         # As the loop's answer (respond.py): the trailer is not the answer's text, and a diff applies.
-        output, _ = parse_confidence_from_answer(output)
+        # Not from inside an unclosed fence: there a " Confidence: high" line is a diff's context line, not the trailer.
+        if not ends_inside_open_fence(output):
+            output, _ = parse_confidence_from_answer(output)
         output = cite_repository_links(repair_diff_blocks(output), self._context, self._repositories)
         collector = CitationCollector(self._context)
         ref_to_url = _ref_to_url(collector)

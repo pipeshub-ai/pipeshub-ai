@@ -72,6 +72,13 @@ async def test_an_engine_confidence_trailer_is_not_part_of_the_answer_text() -> 
     assert "Confidence" not in text and text.endswith("```"), text
 
 
+async def test_a_context_confidence_line_in_an_unclosed_diff_fence_is_kept() -> None:
+    context, read = await _searched()
+    diff = "```diff\n--- a/c.yml\n+++ b/c.yml\n@@ -1,2 +1,2 @@\n-name: x\n+name: y\n Confidence: high"
+    text, _ = EngineAnswer(context, lambda: read)(diff)
+    assert text.endswith("+name: y\n Confidence: high"), text
+
+
 async def test_a_confidence_line_with_more_text_after_it_is_prose_and_kept() -> None:
     context, read = await _searched()
     text, _ = EngineAnswer(context, lambda: read)("It cannot be done here. Confidence: high. Note: none.")
