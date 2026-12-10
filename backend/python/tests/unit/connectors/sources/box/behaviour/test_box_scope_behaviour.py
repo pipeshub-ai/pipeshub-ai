@@ -731,6 +731,20 @@ class TestIncludeByFolderPendingOwner:
         assert SCOPE_HELD_ITEM not in item_codes(connector)
         assert (await connector._read_browsed_owners())[PROJ] == EVE
 
+    async def test_trashed_while_it_waits_it_is_told_as_not_found_on_the_next_run(self, box_api, db, checkpoints) -> None:
+        """Proj waits for eve, kept as its owner, and she trashes it. The next incremental run reads it as her and Box
+        says it is in the trash, a settled answer: it is told as not found, no longer as waiting for her."""
+        connector = await eve_picked(box_api, db, checkpoints, browsed=True)
+        box_api.trash(PROJ)
+        connector.notify = AsyncMock()
+
+        await connector.run_sync()
+
+        [notice] = folder_notices(connector)
+        assert "entry 1 of the folder filter were not found" in notice
+        assert checkpoints.kv[FOLDERS_TOLD] == {"told": [PROJ], "left_out": [], "pending": []}
+        assert db.deleted_records == []
+
     async def test_found_by_the_walk_after_it_was_held_the_note_says_no_action_is_needed(
         self, box_api, db, checkpoints,
     ) -> None:

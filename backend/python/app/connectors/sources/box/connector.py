@@ -773,6 +773,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._chosen_pending_owners: dict[str, str] = {}
         # Whether one of them was held while the active PipesHub users could not be read: what was told then stands.
         self._chosen_pending_unknown = False
+        # The chosen folders a read this run found in the trash: a settled answer, which no earlier note outlasts.
+        self._chosen_trashed: set[str] = set()
         # The browsed owners as this run read them (``BROWSED_OWNERS_KEY``); None until read.
         self._browsed_owners: dict[str, str] | None = None
         # One read-merge-write of the browsed owners at a time in this process.
@@ -3051,6 +3053,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._chosen_owner_hints_read = {}
         self._chosen_owner_logins = {}
         self._chosen_pending_owners, self._chosen_pending_unknown, self._browsed_owners = {}, False, None
+        self._chosen_trashed = set()
         folders = scope.folders
         await self._forget_unfound_of_another_filter(scope.key())
         if folders.exclude or folders.is_everything:
@@ -3293,9 +3296,12 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             response = await self.data_source.for_user(owner).folders_get_folder_by_id(folder_id, fields=ITEM_FIELDS)
             if not response.success:
                 self.logger.info("box.scope.chosen_folder_unread", extra={"item_id": folder_id})
+                if response.status == 404 and response.code == 'trashed':
+                    self._chosen_trashed.add(folder_id)
                 continue
             entry = self._to_dict(response.data)
             if entry.get('item_status') == 'trashed':
+                self._chosen_trashed.add(folder_id)
                 return None
             actual = str((entry.get('owned_by') or {}).get('id') or '')
             if actual != owner:
@@ -3757,7 +3763,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         signed in to PipesHub yet (``pending``; None when that is unknown this run), found or held for that owner: each
         told once, as a soft note, never as not found, while it stays so. ``looked``: this run looked for the folders
         not found among the users no walk reads (a full sync). A run that did not keeps a folder told as waiting for
-        its owner, and still not found, as waiting: its owner may not have been kept, and only that look finds them."""
+        its owner, and still not found, as waiting: its owner may not have been kept, and only that look finds them.
+        One a read this run found in the trash is not found, whatever was told before (``_chosen_trashed``)."""
         path = self._folders_told_path()
         try:
             state = await self.config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
@@ -3772,7 +3779,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         # When the active PipesHub users could not be read, what was told of the folders waiting for an owner stands.
         waiting: list[str] = told_pending if pending is None else sorted(pending)
         if not looked:
-            still = set(told_pending) & set(now)
+            still = set(told_pending) & set(now) - self._chosen_trashed
             now = [f for f in now if f not in still]
             waiting = sorted(set(waiting) | still)
         if told == now and told_left_out == left_out and told_pending == waiting:
