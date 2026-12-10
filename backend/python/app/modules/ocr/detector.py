@@ -33,6 +33,7 @@ from app.modules.parsers.pdf.pdf_inspection import (
     image_share,
     textless_page_score,
 )
+from app.modules.parsers.pdf.pdfium_lock import PDFIUM_LOCK
 
 PageKind = Literal["text", "blank", "no_text", "outlined", "broken_invisible", "broken_visible"]
 NEEDS_OCR: Final[frozenset[str]] = frozenset({"no_text", "outlined", "broken_invisible", "broken_visible"})
@@ -176,18 +177,19 @@ def classify_pages(pdf: bytes | str, page_numbers: list[int] | None = None) -> l
     ``no_text``: OCR is the only way left to read it. Module level: it runs in a parse worker."""
     import pypdfium2
 
-    document = pypdfium2.PdfDocument(pdf)
-    try:
-        total = len(document)
-        wanted = page_numbers if page_numbers is not None else list(range(1, total + 1))
-        verdicts = []
-        for number in wanted:
-            if not 1 <= number <= total:
-                continue
-            try:
-                verdicts.append(_read_page(document, number - 1))
-            except Exception:
-                verdicts.append(PageVerdict(number, "no_text", "unreadable_page"))
-        return verdicts
-    finally:
-        document.close()
+    with PDFIUM_LOCK:
+        document = pypdfium2.PdfDocument(pdf)
+        try:
+            total = len(document)
+            wanted = page_numbers if page_numbers is not None else list(range(1, total + 1))
+            verdicts = []
+            for number in wanted:
+                if not 1 <= number <= total:
+                    continue
+                try:
+                    verdicts.append(_read_page(document, number - 1))
+                except Exception:
+                    verdicts.append(PageVerdict(number, "no_text", "unreadable_page"))
+            return verdicts
+        finally:
+            document.close()
