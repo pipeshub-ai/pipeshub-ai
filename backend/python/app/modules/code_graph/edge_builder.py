@@ -2366,10 +2366,24 @@ class _Builder:
             record = self.index.record_by_file.get(file_path)
             self._top_level_memo[key] = next(
                 (candidate for candidate in self.index.blocks_by_record.get(record, ())
-                 if (row := self.index.rows.get(candidate)) and row.name == name and not row.parent_block_id
+                 if (row := self.index.rows.get(candidate)) and row.name == name and self._at_module_scope(row)
                  and candidate not in self.index.shadowed),
                 None)
         return self._top_level_memo[key]
+
+    def _at_module_scope(self, row: BlockRow) -> bool:
+        """Whether *row* is defined at module scope: every block it hangs off is a statement (a module-level
+        `if`/`try` branch), never a function or class."""
+        seen: set[str] = set()
+        while row.parent_block_id:
+            if row.parent_block_id in seen:
+                return False
+            seen.add(row.parent_block_id)
+            parent = self.index.rows.get(row.parent_block_id)
+            if parent is None or parent.kind != "statements":
+                return False
+            row = parent
+        return True
 
     def _defined_or_reexported(self, file_path: str, name: str) -> str | None:
         if file_path.endswith(".go"):

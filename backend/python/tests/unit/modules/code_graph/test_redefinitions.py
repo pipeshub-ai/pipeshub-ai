@@ -151,3 +151,14 @@ def test_definitions_in_if_branches_stay_distinct_from_the_module_level_one() ->
     src = b"if X:\n    def f():\n        return 1\nelse:\n    def f():\n        return 2\n\n\ndef f():\n    return 3\n"
     names = _names(src, "python")
     assert "return 3" in names["function:f"] and {"function:f#2", "function:f#3"} <= names.keys()
+
+
+BRANCH_LIB = b'class K:\n    def f(self):\n        pass\n\n\ndef g():\n    if X:\n        def f():\n            pass\n\n\ndef f():\n    return 0\n\n\nif X:\n    def f():\n        return 1\nelse:\n    def f():\n        return 2\n'
+
+
+@pytest.mark.asyncio
+async def test_a_module_attribute_reaches_a_definition_in_a_module_level_branch(graph, index_file) -> None:
+    await index_file("recB", "app/lib.py", BRANCH_LIB, "python")
+    await index_file("recU", "app/user.py", b"import app.lib as m\n\n\ndef use():\n    return m.f()\n", "python")
+    await _build(graph)
+    assert _targets(graph, CALLS, "app/user.py") == {"app/lib.py::function:f"}
