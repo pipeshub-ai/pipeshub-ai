@@ -44684,11 +44684,11 @@ paths:
     post:
       tags:
         - Organizations
-      summary: Get or renew the free development key
+      summary: Get the free development key
       description: |
         For the address verified in the last hour (`POST /license/email/verify`), asks the billing service for a
-        development key (10 users, a year, not for production use) and installs it as `POST /license` installs a
-        pasted key. Asked again from the same address, the key is renewed for a year from then.
+        development key (10 users, six months, not for production use) and installs it as `POST /license` installs a
+        pasted key. It is one-time: one per address and per installation, never renewed.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: getLicenseDevelopmentKey

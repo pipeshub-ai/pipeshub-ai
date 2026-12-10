@@ -284,11 +284,14 @@ describe('License page: the development key', () => {
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Development key installed' }));
   });
 
-  it('is still offered with a development key in force, to renew it, but not with a purchased key in force', async () => {
-    api.getStatus.mockResolvedValue(view({ status: 'active', license: license({ type: 'development' }) }));
-    renderPage();
-    expect(await screen.findByRole('button', { name: 'Get a free development key' })).toBeTruthy();
-    cleanup();
+  it('is not offered once a development key is installed, in force or ended, nor with a purchased key in force', async () => {
+    for (const status of ['active', 'expired'] as const) {
+      api.getStatus.mockResolvedValue(view({ status, license: license({ type: 'development' }) }));
+      renderPage();
+      await screen.findAllByText('Buy Business');
+      expect(screen.queryByRole('button', { name: 'Get a free development key' })).toBeNull();
+      cleanup();
+    }
     api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
     api.getStatus.mockResolvedValue(view({ status: 'active', license: license({ type: 'pro' }) }));
     renderPage();
@@ -307,7 +310,7 @@ describe('License page: the development key', () => {
     await screen.findByLabelText('6-digit code');
     type('6-digit code', '654321');
     click('Verify and install');
-    expect((await screen.findByRole('alert')).textContent).toMatch(/A development key already belongs/);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/already had a development key/);
   });
 });
 
