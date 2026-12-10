@@ -447,11 +447,12 @@ jobs:
           PIPESHUB_REQUIRE_OCR_TOOLS: '1'
         run: |
           pytest -p no:cacheprovider tests/unit/modules/ocr/real_tools --timeout=600 --junitxml=junit-ocr.xml
-          python3 ../../scripts/assert_no_skips.py junit-ocr.xml --min-tests 57 \
+          python3 ../../scripts/assert_no_skips.py junit-ocr.xml --min-tests 64 \
             --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_real_tools=12' \
             --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_scripts_real=32' \
             --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_engines_real=12' \
-            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_view_real_tools=1'
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_view_real_tools=1' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_images_real=7'
 
       # upload-artifact skips dotfiles unless told otherwise, and every coverage
       # data file is one. Not named python-coverage-report-*: weekly-coverage.yml
