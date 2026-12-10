@@ -7,6 +7,8 @@ broker over its HTTP API with the worker credential.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import uuid
 from typing import Literal
@@ -23,6 +25,18 @@ from app.agent_loop_lib.sandbox.coding.registry import (
 )
 
 __all__ = ["BrokerCodingSandboxFactory"]
+
+logger = logging.getLogger(__name__)
+
+# Bounds the wait for the client open plus the health GET, so startup and the run_code gate never wait on the client's
+# 120 s request timeout; below sandbox_bridge's 3 s wait_for so this answer, with its reason, wins on the gate path.
+_HEALTH_TIMEOUT_S = 2.5
+
+
+def _retrieve(task: asyncio.Task[object]) -> None:
+    # An open that fails after the probe gave up is logged by the next probe; this only marks it retrieved.
+    if not task.cancelled():
+        task.exception()
 
 
 class BrokerFactoryConfig(DockerFactoryConfig):
@@ -41,9 +55,31 @@ class BrokerCodingSandboxFactory(SandboxBackendFactory):
             return False
 
     async def health_check(self) -> BackendHealth:
-        # Opening the client reads configuration and calls the broker; that
-        # happens on first use, so a health sweep stays local and cheap.
-        return BackendHealth(available=True, reason="broker client opens on first use")
+        # One network call to the broker, bounded here; the run_code gate caches the answer (sandbox_bridge).
+        from app.core.org_context import spawn_detached
+        from app.harness.sandbox.client import process_broker_client
+        from app.utils.error_class import chain_has, log_failure
+        from harness_core.sandbox.errors import BrokerUnavailable
+        from harness_core.sandbox.types import RuntimeMode
+
+        cfg: BrokerFactoryConfig = self._config  # type: ignore[assignment]
+        try:
+            async with asyncio.timeout(_HEALTH_TIMEOUT_S):
+                # Shielded: a slow first open keeps going after this probe gives up, so a later probe finds the client
+                # open instead of cancelling every open (and leaking a half-opened primary).
+                opening = spawn_detached(process_broker_client.get(), name="sandbox-broker-open")
+                opening.add_done_callback(_retrieve)
+                health = await (await asyncio.shield(opening)).health()
+        except Exception as exc:
+            # A broker that cannot answer is an outage (WARNING, no stack); classify_error would call BrokerUnavailable internal.
+            cls = "unavailable" if chain_has(exc, BrokerUnavailable) else None
+            log_failure(logger, "coding_sandbox.broker_health_failed", exc, error_class=cls, include_error_text=False)
+            return BackendHealth(available=False, reason="sandbox broker unreachable")
+        if not health.ok:
+            return BackendHealth(available=False, reason="sandbox broker not ready")
+        if RuntimeMode(cfg.runtime_mode) not in health.modes:
+            return BackendHealth(available=False, reason=f"sandbox broker does not offer {cfg.runtime_mode}")
+        return BackendHealth(available=True)
 
     def create(self, ctx: SandboxContext) -> CodingSandboxBackend:
         from app.agent_loop_lib.sandbox.coding.broker import BrokerCodingSandbox

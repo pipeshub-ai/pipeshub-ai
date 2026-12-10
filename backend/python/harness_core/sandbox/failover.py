@@ -149,24 +149,33 @@ class FailoverSandboxBroker:
         return reaped
 
     async def health(self) -> BrokerHealth:
-        """Healthy when any provider is; the modes and the active count of every provider that answers."""
-        answers: list[BrokerHealth] = []
-        for provider in self._providers:
-            try:
-                answers.append(await provider.broker.health())
-            except BrokerUnavailable as exc:
-                _LOG.warning("sandbox.health_unavailable", provider=provider.name, errorType=type(exc).__name__)
+        """Healthy when any provider is ok. Providers are asked together, and the answer comes once one is ok (or all
+        have answered), so a hung provider cannot use up the caller's deadline; the modes are the ok providers'."""
+        tasks = {asyncio.ensure_future(provider.broker.health()): provider for provider in self._providers}
+        pending, answers = set(tasks), list[BrokerHealth]()
+        try:
+            while pending and not any(a.ok for a in answers):
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    try:
+                        answers.append(task.result())
+                    except Exception as exc:  # any failure (an outage, a body this worker cannot read) is that provider down
+                        _LOG.warning("sandbox.health_unavailable", provider=tasks[task].name, errorType=type(exc).__name__)
+        finally:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
         if not answers:
             raise BrokerUnavailable("no sandbox provider answered")
         modes: frozenset[RuntimeMode] = frozenset()
         for answer in answers:
-            modes |= answer.modes
+            if answer.ok:
+                modes |= answer.modes
         return BrokerHealth(
             ok=any(a.ok for a in answers),
             modes=modes,
             active=sum(a.active for a in answers),
             detail=answers[0].detail,
         )
-
 
 __all__ = ["CREATE_BACKOFF_S", "FailoverSandboxBroker", "SandboxProvider"]
