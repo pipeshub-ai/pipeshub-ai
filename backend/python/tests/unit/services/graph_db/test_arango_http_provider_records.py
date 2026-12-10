@@ -11,7 +11,10 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import MissingOrgContext
 from app.exceptions.graph_db_exceptions import GraphQueryError
-from app.services.graph_db.arango.arango_http_provider import ADDED_EDGE_COLLECTIONS, ArangoHTTPProvider
+from app.services.graph_db.arango.arango_http_provider import (
+    ADDED_EDGE_COLLECTIONS,
+    ArangoHTTPProvider,
+)
 from app.services.graph_db.interface.graph_db_provider import FolderChangedDuringDelete
 from tests.support.log_capture import failure_line
 
