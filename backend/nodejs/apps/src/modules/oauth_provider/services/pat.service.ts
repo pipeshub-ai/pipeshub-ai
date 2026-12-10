@@ -24,7 +24,7 @@ import { PAT_TOKEN_PREFIX, PAT_APP_CLIENT_ID_PREFIX } from '../constants/constan
 import { getUserRepository } from '../../../libs/repositories/user'
 import { knowledgeLimitSize } from '../types/knowledge_limit';
 import {
-  DefaultMcpScopes,
+  removedStockMcpScopes,
   getAllowedScopeNamesForRole,
 } from '../config/scopes.config';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
@@ -77,6 +77,8 @@ export class PatService {
     return this.configService.getMcpScopes()
   }
 
+  private warnedScopesVersion = false;
+
   /**
    * The scopes a PAT may carry: what an OAuth app registered in Developer
    * settings may carry for the same role (`AdminOnlyScopes` for admins only),
@@ -86,7 +88,19 @@ export class PatService {
    */
   async getAllowedScopes(isAdmin: boolean): Promise<string[]> {
     const mcpScopes = new Set(await this.configService.getMcpScopes());
-    const removed = new Set(DefaultMcpScopes.filter((s) => !mcpScopes.has(s)));
+    const removed = removedStockMcpScopes(
+      mcpScopes,
+      await this.configService.getMcpScopesVersion(),
+      (raw) => {
+        if (!this.warnedScopesVersion) {
+          this.warnedScopesVersion = true;
+          this.logger.warn(
+            'MCP_SCOPES_VERSION is not a shipped version; every stock scope missing from MCP_SCOPES is treated as removed',
+            { version: raw },
+          );
+        }
+      },
+    );
     return getAllowedScopeNamesForRole(isAdmin).filter((s) => !removed.has(s));
   }
 
