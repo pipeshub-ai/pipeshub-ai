@@ -717,6 +717,12 @@ export interface SSEApprovalRequestedEvent {
   /** When it was asked (ISO): the steps' header says since when it waits (WP-97). */
   requestedAt?: string;
   /**
+   * When the ask stops waiting (ISO), the harness interaction's optional `expiresAt`: the card counts down to it, as
+   * the legacy card does. The projection sends none yet (a run waits for the deployment's person-wait window, then
+   * pauses), so a card without it shows no countdown.
+   */
+  expiresAt?: string;
+  /**
    * `schedule_update` / `schedule_delete` (ADR-SCH-03 D5): the schedule's current values as the worker read them
    * before asking, `{id, name, ask, when, notify, status, revision}`; unchecked until `scheduleChangeOf`.
    */
