@@ -2765,8 +2765,9 @@ class _ClaimedRun:
                 continue
             raw = calls.get(inv.call_id) or ToolCall(id=inv.call_id, name=inv.name)
             call = self.tool_lists.unwrap(raw)
-            if raw.name == CALL_TOOL and call.name != CALL_TOOL and isinstance(raw.arguments.get("name"), str):
-                self._called_as[inv.invocation_id] = str(raw.arguments["name"])
+            if raw.name == CALL_TOOL and call.name != CALL_TOOL:
+                # The name the model meant: through a call_tool wrapped in another, the inner one's.
+                self._called_as[inv.invocation_id] = call.name
             if call.name in renamed:
                 call = call.model_copy(update={"name": renamed[call.name]})
             if message.truncated and inv.state == "pending":
@@ -3600,13 +3601,15 @@ class _ClaimedRun:
                 )
                 calls[inv.turn] = {c.id: c for c in (message.tool_calls if message else None) or []}
             call = calls[inv.turn].get(inv.call_id) or ToolCall(id=inv.call_id, name=inv.name)
-            if not delegation.delegates(call):
+            # As the plan reads it: a delegation called through call_tool (once or wrapped twice) is the named tool's.
+            delegated = self.tool_lists.unwrap(call)
+            if not delegation.delegates(delegated):
                 # HANDOFF-CTX: what the run already gathered, so a child is not sent to fetch it again.
                 if inv.turn < turn and inv.state == "completed" and inv.result_ref is not None:
                     outcome, _ = decode_result(await self.renderer.blob(inv.result_ref))
                     gathered.append(Gathered(call, inv.turn, inv.status, outcome))
                 continue
-            item = await self._delegated_item(inv, call)
+            item = await self._delegated_item(inv, delegated)
             (batch if inv.turn == turn else earlier).append(item)
         return DelegationView(tuple(batch), tuple(earlier), dict(self.run.slots), tuple(gathered))
 

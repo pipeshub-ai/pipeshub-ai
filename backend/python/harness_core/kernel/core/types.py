@@ -95,6 +95,9 @@ class ToolResult(BaseModel):
     # handled failure. Never dumped, never in a schema.
     cause: SkipJsonSchema[BaseException | None] = Field(default=None, exclude=True, repr=False)
     end_fields: SkipJsonSchema[dict[str, Any]] = Field(default_factory=dict, exclude=True, repr=False)
+    # A PreToolUse hook refused the call, so nothing ran: ``content`` is the hook's reason for the model. A step
+    # shows it as blocked with that reason, never as a failure (legacy's ``TOOL_BLOCKED``). Never dumped.
+    denied: SkipJsonSchema[bool] = Field(default=False, exclude=True, repr=False)
 
 
 class Confidence(str, Enum):

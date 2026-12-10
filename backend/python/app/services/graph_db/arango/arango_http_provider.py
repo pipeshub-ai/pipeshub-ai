@@ -2007,11 +2007,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         # ==================== ENTITY INDEX SOURCES ====================
         # The entity index rebuild pages each source by scope, then key; without
         # _key trailing the scope every page re-sorts the whole scope. Records'
-        # (connectorId, _key) is created below.
+        # (connectorId, _key) is created below. In the background: a source added
+        # later (namedEntities) arrives on a collection that already holds data.
         for spec in ENTITY_INDEX_SOURCES.values():
             if spec.collection != CollectionNames.RECORDS.value:
                 await self.http_client.ensure_persistent_index(
-                    spec.collection, [spec.scope_field, "_key"],
+                    spec.collection, [spec.scope_field, "_key"], in_background=True,
                 )
 
         # ==================== RECORD INDEXES (Highest Priority) ====================
