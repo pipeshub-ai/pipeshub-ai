@@ -7,7 +7,7 @@ probe, or a repository git cannot list is served by REST, and a sync never fails
 At index time a file is read from the cache by its blob id. A file the cache does not hold (a chunk of blobs the sync could
 not fetch and left to REST, or an evicted one) is fetched from git by its id first; reads that miss at the same time share
 one fetch, which starts once no other miss has joined it for 25 ms (at most 150 ms). Each such fetch adds one pack to the cache until the next full sync of the
-repository evicts it. The cache repository has no refs: never consolidate its packs with a plain `git repack -a -d` (it
+repository evicts it; the next fetch counts that pack against `PIPESHUB_CONNECTOR_CACHE_MAX_BYTES`, and a fetch heartbeats its staging folder's owner file while it runs, so a replica sharing the volume does not sweep it. The cache repository has no refs: never consolidate its packs with a plain `git repack -a -d` (it
 deletes every object); use `--keep-unreachable`. Only when that fetch fails, is refused, or takes longer than 60 s does the read use REST. After a fetch fails or
 stalls at the host, reads of that repository use REST at once for 60 s, doubling with each further failure up to 30 minutes, and a
 fetch that succeeds ends the wait. These fetches are not counted in the measurements that choose between git and REST for

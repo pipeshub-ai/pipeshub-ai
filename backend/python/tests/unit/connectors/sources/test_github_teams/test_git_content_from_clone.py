@@ -31,6 +31,7 @@ from app.connectors.sources.github_teams.constants import CODE_FILE_MAX_SIZE_BYT
 from harness_core.repos.git_cli import GitFailure
 from tests.support.eventually import done_without_waiting, until
 from tests.support.git_sync_rig import SyncRig, blobs_of, make_rig
+from tests.support.log_capture import logged_line
 from tests.support.setpriv import needs_setpriv
 
 if TYPE_CHECKING:
@@ -269,9 +270,126 @@ async def test_a_sync_running_on_the_repository_keeps_its_run(rig: SyncRig) -> N
         record = blobs_of(rig.proc, 1)["src/a.c"]
         assert await git.fetch_blobs(rig.source.repo(), {record.file_hash: [record.file_path]}) is True
         assert git._runs.get(key) is run, "a read's fetch must not take over or end the sync's run"
-        assert run.owners, "the fetch's git group is the running sync's to stop"
+        assert not run.owners, "the read's git group is its own (the run can end before the read's fetch does)"
     finally:
         git._finish(run)
+
+
+async def test_a_read_fetch_beats_its_owner_file_until_it_ends(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A replica on another host sharing the cache volume calls a staging dir's owner dead once its heartbeat stands still
+    for four ticks, and its sweep then removes the dir under the fetch. A read's fetch, which no sync run beats, beats its
+    own owner file for as long as it runs."""
+    from app.connectors.core.base.content_cache import layout
+    from app.connectors.core.base.content_cache import owner as owner_mod
+
+    repos = await _sync_with_content_fetch_failing(rig)
+    git = repos.git
+    monkeypatch.setattr(git_sync, "WATCH_TICK_S", 0.02)
+    record = blobs_of(rig.proc, 1)["src/a.c"]
+    owners: list[Path] = []
+    hook = git.content._on_spawn
+
+    def on_spawn(directory: Path, pid: int) -> None:
+        if hook is not None:
+            hook(directory, pid)
+        owners.append(layout.owner_file(directory))
+
+    def beats() -> int:
+        held = owner_mod.read_owner(owners[0]) if owners else None
+        return held.heartbeat if held is not None else 0
+
+    git.content._on_spawn = on_spawn
+    rig.host.delay_s = 1.0  # the fetch runs for many ticks
+    read = asyncio.ensure_future(git.fetch_blobs(rig.source.repo(), {record.file_hash: [record.file_path]}))
+    assert await until(lambda: beats() >= 3), "the read fetch's owner file is never beaten"
+    assert not git._runs, "precondition: no sync run beats it"
+    rig.host.delay_s = 0.0
+    assert await read is True
+    assert not owners[0].parent.exists(), "the heartbeat did not make the ended fetch's dir again"
+
+
+async def test_a_read_fetch_counts_its_packs_against_the_cache_cap(rig: SyncRig) -> None:
+    """One drain measures the cache once and may fetch many batches: each batch's budget must see the packs the batches
+    before it added, or the drain admits past ``cap_bytes``."""
+    from app.connectors.core.base.content_cache import layout
+
+    repos = await _sync_with_content_fetch_failing(rig)
+    git = repos.git
+    key = git.key_of(1)
+    packs = layout.content_dir(git.cache_root, key) / "objects" / "pack"
+    git._own = await git._footprint()
+    git.cap_bytes = git._own[0] + 64 * 2**20  # the cap, not free disk, sets the budget
+    before_budget, before_files = git._measure().disk_bytes, git._own[1]
+    before = {p.name for p in packs.iterdir()}
+    record = blobs_of(rig.proc, 1)["src/b.c"]
+    assert await git._read_fetch(key, {record.file_hash: [record.file_path]}) is True
+    new = [p for p in packs.iterdir() if p.name not in before]
+    added = sum(p.stat().st_size for p in new if p.suffix == ".pack")
+    assert added > 0
+    assert git._measure().disk_bytes == before_budget - added
+    assert git._own[1] - before_files == len(new) >= 3, [p.name for p in new]  # .pack, .idx, members (and .rev)
+
+
+async def test_a_sync_runs_stop_also_stops_a_read_fetch_of_its_repository(rig: SyncRig) -> None:
+    """The run's watchdog sees a delete as DELETING before any mark is written: a read fetch of the same repository stops
+    with it and admits nothing."""
+    from app.connectors.core.base.content_cache.types import StopReason
+
+    repos = await _sync_with_content_fetch_failing(rig)
+    git = repos.git
+    key = git.key_of(1)
+    record = blobs_of(rig.proc, 1)["src/a.c"]
+    run, _watchdog = git._start(key)
+    try:
+        run.verdict = StopReason.DELETING
+        assert not git.tombstones.exists(key.org_id, key.connector_id), "precondition: no delete mark"
+        assert await git._read_fetch(key, {record.file_hash: [record.file_path]}) is False
+        assert await git.read_blob(1, record.file_hash) is None, "nothing was admitted into content.git"
+    finally:
+        git._finish(run)
+
+
+async def test_a_read_fetch_stops_beating_a_folder_before_it_is_removed(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A beat that wrote owner.json while ``_fetch_once`` removed the folder left it naming this live process, so this
+    host's sweep kept it for good. ``release`` waits for a beat in flight; after it no beat touches the folder."""
+    import threading
+
+    from app.connectors.core.base.content_cache import layout
+    from app.connectors.core.base.content_cache import owner as owner_mod
+
+    git = rig.repos()[0].git
+    staging = layout.staging_dir(git.cache_root, git.key_of(1), "b" * 32)
+    staging.mkdir(parents=True)
+    owner = layout.owner_file(staging)
+    reading = git_sync._ReadOwners()
+    reading.owners[owner] = git_sync.lifecycle.record_group(staging, os.getpid(), tick_s=0.01)
+    real_beat = owner_mod.beat
+    in_beat, finish = threading.Event(), threading.Event()
+    calls: list[Path] = []
+
+    def held_beat(path: Path, held: owner_mod.OwnerFile) -> owner_mod.OwnerFile:
+        calls.append(path)
+        in_beat.set()
+        finish.wait(10)
+        return real_beat(path, held)
+
+    monkeypatch.setattr(owner_mod, "beat", held_beat)
+    monkeypatch.setattr(git_sync, "WATCH_TICK_S", 0.01)
+    beating = asyncio.ensure_future(reading.beat_forever())
+    try:
+        assert await until(in_beat.is_set)
+        with pytest.raises(AssertionError, match="it waited"):
+            done_without_waiting(reading.release(staging))  # a beat is in flight: the release waits for it
+        finish.set()
+        await reading.release(staging)
+        assert not reading.owners, "a released folder is never beaten again"
+        shutil.rmtree(staging)  # what ``_fetch_once`` does once the release returns
+        assert not staging.exists(), "no owner.json was written back into it"
+        assert calls == [owner]
+    finally:
+        finish.set()
+        beating.cancel()
+        await asyncio.gather(beating, return_exceptions=True)
 
 
 async def test_a_read_is_served_from_git_while_a_full_sync_runs(rig: SyncRig) -> None:
@@ -495,6 +613,7 @@ async def test_the_back_off_doubles_up_to_its_cap(rig: SyncRig) -> None:
         (GitFailure("auth"), True, "failure=auth "),
         (GitFailure("stalled", "first_byte"), True, "failure=stalled:first_byte "),
         (GitFailure("http_status", "500"), True, "failure=http_status:500 "),
+        (GitFailure("transport"), True, "failure=transport "),
         (GitFailure("admission", "busy"), False, "failure=admission:busy "),
         (GitFailure("stopped"), False, "failure=stopped "),
         (GitFailure("not_our_ref"), False, "failure=not_our_ref "),
@@ -511,7 +630,7 @@ async def test_only_a_host_failure_backs_reads_off(
     with caplog.at_level(logging.INFO, logger=git_sync.logger.name):
         assert await git._read_fetch(key, {"a" * 40: ["src/a.c"]}) is False
     assert (key in git._read_backoff) is backs_off
-    assert any(shown in r.getMessage() for r in caplog.records), [r.getMessage() for r in caplog.records]
+    logged_line(caplog.records, logging.INFO, "github.git_sync.read_fetch", shown)
 
 
 async def test_a_full_sync_that_lists_the_repository_ends_the_back_off(rig: SyncRig) -> None:

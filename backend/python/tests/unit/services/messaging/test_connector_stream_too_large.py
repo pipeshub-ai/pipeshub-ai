@@ -12,6 +12,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.services.messaging.error_classifier import (
+    MessageErrorClassifier,
+    MessageErrorType,
+)
 from app.services.messaging.kafka.handlers.record import RecordEventHandler
 from app.utils.api_call import ApiCallError
 from app.utils.user_errors import SOURCE_FILE_TOO_LARGE
@@ -50,6 +54,72 @@ async def test_a_429_from_the_connector_stream_still_goes_to_the_rate_limit_defe
     defer.assert_awaited_once()
     assert defer.await_args.args[0] is limited
     assert record["indexingStatus"] != "AUTO_INDEX_OFF"
+
+
+async def _twin_stream_fails_with(
+    error: Exception, twin_index: str, twin_extraction: str, *, final: bool, lose_refusal: bool = False,
+) -> tuple[dict, Exception | None]:
+    """One delivery of a record (``r1``) that has a QUEUED copy, through the connector stream (no signed URL).
+    ``lose_refusal``: the graph does not store the refusal's write (AUTO_INDEX_OFF, or a resumed enrichment's end)."""
+    from tests.unit.services.messaging.test_record_handler import (
+        TestReleasingQueuedCopies,
+        _collect_events,
+        _make_handler,
+    )
+
+    handler = _make_handler()
+    rows, _state = TestReleasingQueuedCopies._graph(handler, twin_extraction, connector={"isActive": True})
+    rows["r1"]["indexingStatus"] = twin_index
+    if lose_refusal:
+        gp = handler.event_processor.graph_provider
+        update = gp.update_node.side_effect
+
+        async def lose_the_refusal(doc_id, collection, fields):  # noqa: ANN202
+            refusal = fields.get("indexingStatus") == "AUTO_INDEX_OFF" or fields.get("reason") == _REASON
+            return False if refusal else await update(doc_id, collection, fields)
+
+        gp.update_node = AsyncMock(side_effect=lose_the_refusal)
+    endpoints = {"connectors": {"endpoint": "http://connector.invalid"}}
+    handler.config_service.get_config = AsyncMock(side_effect=lambda key, *_a, **_k: endpoints if "endpoints" in key else None)
+    raised: Exception | None = None
+    with patch("app.services.messaging.kafka.handlers.record.make_api_call", new_callable=AsyncMock, side_effect=error), \
+         patch("app.services.messaging.kafka.handlers.record.generate_jwt", new_callable=AsyncMock, return_value="t"):
+        try:
+            await _collect_events(handler, "newRecord", {**TestReleasingQueuedCopies._PAYLOAD, "is_final_failure": final})
+        except Exception as exc:
+            raised = exc
+    return rows, raised
+
+
+async def test_a_413_during_a_resumed_enrichment_keeps_the_record_searchable_and_releases_its_copies() -> None:
+    """Indexed, enrichment cut short: the resumed delivery meets the 413. The index stays COMPLETED (its vectors are intact),
+    the enrichment ends, and the copies parked behind it are released, as a resumed enrichment that ends any other way."""
+    rows, raised = await _twin_stream_fails_with(
+        ApiCallError("status 413", status_code=413, source_reason=_REASON), "COMPLETED", "IN_PROGRESS", final=False,
+    )
+    assert raised is None
+    assert rows["r1"]["indexingStatus"] == "COMPLETED", "still searchable"
+    assert rows["r1"]["extractionStatus"] == "NOT_STARTED"
+    assert rows["r1"]["reason"] == _REASON
+    assert rows["copy"]["indexingStatus"] == "COMPLETED", "the copies parked behind it are released"
+
+
+@pytest.mark.parametrize(("twin_index", "twin_extraction"), [("QUEUED", "NOT_STARTED"), ("COMPLETED", "IN_PROGRESS")])
+async def test_a_413_whose_status_write_is_lost_fails_the_attempt_for_a_retry(twin_index: str, twin_extraction: str) -> None:
+    """The graph lost the write (the provider's non-raising read answered None), for a first indexing or a resumed
+    enrichment: the delivery is retried, never reported as done with the record still waiting and no reason on it."""
+    from app.exceptions.indexing_exceptions import IndexingError
+
+    rows, raised = await _twin_stream_fails_with(
+        ApiCallError("status 413", status_code=413, source_reason=_REASON), twin_index, twin_extraction, final=False,
+        lose_refusal=True,
+    )
+    assert isinstance(raised, IndexingError), raised
+    # retried: not read as the 413's terminal 4xx
+    assert MessageErrorClassifier.classify_by_exception(raised) == MessageErrorType.TRANSIENT
+    assert rows["r1"]["indexingStatus"] == ("COMPLETED" if twin_index == "COMPLETED" else "QUEUED")
+    assert rows["r1"].get("reason") != _REASON
+    assert rows["copy"]["indexingStatus"] == "QUEUED", "nothing released: the redelivery does it"
 
 
 @pytest.mark.parametrize(("status", "store_only"), [("AUTO_INDEX_OFF", True), ("QUEUED", False)])

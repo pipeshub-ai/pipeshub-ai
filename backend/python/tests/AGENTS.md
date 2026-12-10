@@ -29,7 +29,7 @@ flowchart LR
 | `support/ai_mode_world.py`, `support/fake_llama.py` | A configuration service with a settable AI mode, and a fake llama.cpp (per-slot prompt cache) behind `httpx.MockTransport` |
 | `support/sys_modules_guard.py` | Fails a test or a module import that leaves `sys.modules` changed |
 | `support/fresh_module.py` | `fresh_copy(module)`: a private copy of a module, in place of `importlib.reload` |
-| `support/log_capture.py` | `assert_not_logged`, `assert_text_free`, `failure_line`, `assert_not_logged_mock` |
+| `support/log_capture.py` | `assert_not_logged`, `assert_text_free`, `failure_line`, `logged_line`, `assert_not_logged_mock` |
 | `support/graph_read_errors.py` | Graph errors whose text carries a host, a query and content, and their `SENTINELS` |
 | `support/eventually.py` | `until(predicate)` and `done_without_waiting(coro)`: wait without a fixed sleep |
 | `support/page_ocr_model.py`, `support/page_ocr_fixtures.py` | A configured multimodal model whose answer per page a test chooses (`ai_config`, `fake_vlm`), and the PDFs with pages without a text layer that the page OCR tests and the cost job use |
@@ -50,7 +50,7 @@ flowchart LR
 
 **Only absent packages are mocked at import.** `_ensure_module` in `conftest.py` mocks a name in `_OPTIONAL_PACKAGES` only when it does not import. A name added to `_MOCK_PACKAGE_NAMES` directly (as `docling_parse` is) is a mock even when installed, which replaces its real behaviour for the whole suite; stubbing a package in a test trips the guard.
 
-**Check logs with `tests/support/log_capture.py`, not hand-rolled string checks.** `failure_line(records, event, error_class, level, *values, handler=...)` checks a `log_failure` line is the only one, at the right class and level, with no error text or `exc_info`; with `handler` it also checks the failure was logged once. `assert_text_free` and `assert_not_logged` search the message, fields and stack, ignore case, and fail when nothing was logged. Use `assert_not_logged_mock` for a `Mock` logger, and `graph_read_errors.SENTINELS` as the values for a graph read failure. Rules: [docs/logging.md, "Failures"](../../../docs/logging.md#failures) and ["Personal data"](../../../docs/logging.md#personal-data).
+**Check logs with `tests/support/log_capture.py`, not hand-rolled string checks.** `failure_line(records, event, error_class, level, *values, handler=...)` checks a `log_failure` line is the only one, at the right class and level, with no error text or `exc_info`; with `handler` it also checks the failure was logged once. `assert_text_free` and `assert_not_logged` search the message, fields and stack, ignore case, and fail when nothing was logged. `logged_line(records, level, *values)` returns the one line at `level` that holds every value. Use `assert_not_logged_mock` for a `Mock` logger, and `graph_read_errors.SENTINELS` as the values for a graph read failure. Rules: [docs/logging.md, "Failures"](../../../docs/logging.md#failures) and ["Personal data"](../../../docs/logging.md#personal-data).
 
 **Reset process-wide state you add.** A new module-level singleton, memo or budget that one test can change needs a reset, as the autouse fixtures in `conftest.py` do for theirs, or later tests on the same worker inherit it.
 

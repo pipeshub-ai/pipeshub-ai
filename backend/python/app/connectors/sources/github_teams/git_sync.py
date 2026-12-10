@@ -35,6 +35,7 @@ import tempfile
 import time
 import uuid
 from collections import deque
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -43,7 +44,11 @@ from urllib.parse import urlsplit
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.content_cache import layout, learned, lifecycle
 from app.connectors.core.base.content_cache import owner as owner_mod
-from app.connectors.core.base.content_cache.content_fetch import ContentCache, GitRemote
+from app.connectors.core.base.content_cache.content_fetch import (
+    PACK_FILES,
+    ContentCache,
+    GitRemote,
+)
 from app.connectors.core.base.content_cache.git_spawn import is_sha
 from app.connectors.core.base.content_cache.owner import HeartbeatWatcher
 from app.connectors.core.base.content_cache.probe import probe_git_mode
@@ -181,7 +186,10 @@ READ_BACKOFF_MAX_S: Final = 1800.0
 READ_LINGER_S: Final = 0.025
 READ_LINGER_MAX_S: Final = 0.15
 # Failures of the host (or of our access to it) that a read fetch backs off from; anything else is local or per-blob.
-_HOST_FAILURES: Final = frozenset({"stalled", "auth", "http_status", "tls", "not_found", "redirect"})
+_HOST_FAILURES: Final = frozenset({"stalled", "auth", "http_status", "tls", "not_found", "redirect", "transport"})
+# The read fetch running in this context (set by ``_read_fetch``): its git groups are its own to beat for as long as it
+# runs, not a sync run's (no run may be under way, or one may end before the read's fetch does).
+_READ_OWNERS: ContextVar[_ReadOwners | None] = ContextVar("github_git_read_owners", default=None)
 # How long a measurement of the cache's footprint serves read fetches before the tree is walked again.
 _FOOTPRINT_FRESH_S: Final = 5.0
 
@@ -260,15 +268,40 @@ class _ReadBatch:
     joined_at: float  # loop time of the last miss that joined
 
 
-class _Tombstoned:
-    """The stop channel of a read's fetch, which no sync run owns: the connector's delete mark."""
+class _ReadStop:
+    """The stop channel of a read's fetch: the connector's delete mark, or the stop of a sync run of the same repository
+    (its watchdog sees a delete as DELETING before any mark is written)."""
 
-    def __init__(self, tombstones: Tombstones, key: RepoKey) -> None:
+    def __init__(self, tombstones: Tombstones, key: RepoKey, runs: Mapping[RepoKey, _Run]) -> None:
         self._tombstones = tombstones
         self._key = key
+        self._runs = runs
 
     def reason(self) -> StopReason | None:
-        return StopReason.TOMBSTONE if self._tombstones.exists(self._key.org_id, self._key.connector_id) else None
+        if self._tombstones.exists(self._key.org_id, self._key.connector_id):
+            return StopReason.TOMBSTONE
+        run = self._runs.get(self._key)
+        return run.reason() if run is not None else None
+
+
+class _ReadOwners:
+    """The owner files of one read fetch's git groups, beaten until each folder is about to be removed. A beat that landed
+    while its folder was being removed (owner.json unlinked, then written again) would leave the folder naming this live
+    process, which no sweep on this host removes: ``release`` waits for a beat in flight, then drops the folder."""
+
+    def __init__(self) -> None:
+        self.owners: dict[Path, owner_mod.OwnerFile] = {}
+        self._lock = asyncio.Lock()
+
+    async def beat_forever(self) -> None:
+        while True:
+            await asyncio.sleep(WATCH_TICK_S)
+            async with self._lock:
+                await _beat_owners(self.owners)
+
+    async def release(self, directory: Path) -> None:
+        async with self._lock:
+            self.owners.pop(layout.owner_file(directory), None)
 
 
 @dataclass(slots=True)
@@ -436,19 +469,28 @@ class GitSync:
 
             self._content = ContentCache(
                 self.cache_root, remote_for, git_bin=self.git_bin, ca_file=self.ca_file, ledger=self.ledger, rss=_LiveRss(self),
-                on_spawn=self._spawn_hook, observer=self._observe, liveness=self._chunk_limits, on_stall=self._learn_chunk_stall, on_retry_end=lambda _plan: self._end_retry("chunk"), server_timeout_s=self._read_timeout,
+                on_spawn=self._spawn_hook, on_end=self._end_hook, observer=self._observe, liveness=self._chunk_limits, on_stall=self._learn_chunk_stall, on_retry_end=lambda _plan: self._end_retry("chunk"), server_timeout_s=self._read_timeout,
             )
         return self._content
 
     def _spawn_hook(self, directory: Path, pid: int) -> None:
-        """Records the git group in the owner file of the directory it works in, for the run that owns that repository."""
-        owners = [run for key, run in self._runs.items() if layout.repo_dir(self.cache_root, key) in directory.parents]
-        for run in owners:
-            run.on_spawn(directory, pid)
-        if not owners:
-            # a read's fetch: no run owns it, but the sweep must see its staging dir in use (it would remove a deleted
-            # connector's dir under it, and the fetch would put the blobs back)
-            lifecycle.record_group(directory, pid, tick_s=WATCH_TICK_S)
+        """Records the git group in the owner file of the directory it works in, for the read fetch that started it, else
+        for the run that owns that repository."""
+        reading = _READ_OWNERS.get()
+        if reading is not None:
+            # a read's fetch: the sweep must see its staging dir in use, here (it would remove a deleted connector's dir
+            # under it, and the fetch would put the blobs back) and from another host sharing the volume (by its heartbeat)
+            reading.owners[layout.owner_file(directory)] = lifecycle.record_group(directory, pid, tick_s=WATCH_TICK_S)
+            return
+        for key, run in self._runs.items():
+            if layout.repo_dir(self.cache_root, key) in directory.parents:
+                run.on_spawn(directory, pid)
+
+    async def _end_hook(self, directory: Path) -> None:
+        """A fetch is about to remove ``directory``: a read's fetch stops beating its owner file first."""
+        reading = _READ_OWNERS.get()
+        if reading is not None:
+            await reading.release(directory)
 
     # -- what the fetches teach the cost model ------------------------------------------------------------------------
     async def _ensure_learned(self) -> None:
@@ -699,13 +741,7 @@ class GitSync:
         async def watch() -> None:
             while True:
                 reason = await watchdog.tick()
-                for path, held in list(run.owners.items()):
-                    try:
-                        run.owners[path] = await asyncio.to_thread(owner_mod.beat, path, held)
-                    except FileNotFoundError:
-                        run.owners.pop(path, None)  # its fetch ended and removed the dir
-                    except OSError:
-                        continue
+                await _beat_owners(run.owners)
                 if reason is not None:
                     run.verdict = reason
                     run.kill_groups()
@@ -1484,18 +1520,28 @@ class GitSync:
 
     async def _read_fetch(self, key: RepoKey, members: dict[str, list[str]]) -> bool:
         shas = tuple(sorted(members))
+        reading = _ReadOwners()
+        token = _READ_OWNERS.set(reading)
+        beating = spawn_detached(reading.beat_forever(), name="github-git-read-heartbeat")
         try:
             budget = self._measure()
             if budget.disk_bytes <= 0:
                 return False
             plan = ChunkPlan(-1, shas, 0, fsize_bytes=budget.disk_bytes, unknown=len(shas), floor=PLATFORM_MAX_BLOB)
             result = await self.content.fetch_chunk(
-                key, plan, stop=_Tombstoned(self.tombstones, key), budget=budget, members=members,
+                key, plan, stop=_ReadStop(self.tombstones, key, self._runs), budget=budget, members=members,
                 limits=(READ_FETCH_S, READ_FETCH_S), observe=False,
             )
         except Exception as exc:  # local (a disk or repository error): the host is not to blame, so no back-off
             log_failure(logger, "github.git_sync.read_fetch_failed", exc, level=logging.WARNING, include_error_text=False)
             return False
+        finally:
+            beating.cancel()
+            _READ_OWNERS.reset(token)
+        # the next batch of this drain sizes its budget from ``_own``, which is measured once per drain
+        packs = layout.content_dir(self.cache_root, key) / "objects" / "pack"
+        files = sum((packs / f"{base}{suffix}").exists() for base in result.packs for suffix in PACK_FILES)
+        self._own = (self._own[0] + result.bytes_received, self._own[1] + files)
         failure = result.failure
         shown = "none" if failure is None else f"{failure.kind}:{failure.detail}" if failure.detail else failure.kind
         logger.info("github.git_sync.read_fetch failure=%s blobs=%d", shown, len(shas))
@@ -1509,6 +1555,17 @@ class GitSync:
         failures = self._read_backoff.get(key, (0.0, 0))[1] + 1
         wait = min(READ_FETCH_S * 2 ** min(failures - 1, 16), READ_BACKOFF_MAX_S)
         self._read_backoff[key] = (time.monotonic() + wait, failures)
+
+
+async def _beat_owners(owners: dict[Path, owner_mod.OwnerFile]) -> None:
+    """One heartbeat of each owner file; one whose dir is gone is dropped (its fetch ended and removed it)."""
+    for path, held in list(owners.items()):
+        try:
+            owners[path] = await asyncio.to_thread(owner_mod.beat, path, held)
+        except FileNotFoundError:
+            owners.pop(path, None)
+        except OSError:
+            continue
 
 
 def _tree_stats(path: Path) -> tuple[int, int]:

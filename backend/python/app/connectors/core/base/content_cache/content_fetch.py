@@ -60,6 +60,7 @@ if TYPE_CHECKING:
 
 _PACK_PARTS: Final = (".pack", ".rev", ".idx")  # a pack is visible to git only through its .idx: moved last
 MEMBERS_SUFFIX: Final = ".members"
+PACK_FILES: Final = (*_PACK_PARTS, MEMBERS_SUFFIX)  # the files one admitted pack can add to content.git
 # A refused want list: the host's limit on the request body.
 _REFUSED_WANTS: Final = frozenset({"400", "413"})
 
@@ -128,6 +129,7 @@ class ContentCache:
         git_bin: str = "git",
         ca_file: str | None = None,
         on_spawn: Callable[[Path, int], None] | None = None,
+        on_end: Callable[[Path], Awaitable[None]] | None = None,
         ledger: RssLedger | None = None,
         rss: RssPricer | None = None,
         threads: int | None = None,
@@ -143,6 +145,7 @@ class ContentCache:
         self._git = git_bin
         self._ca = ca_file
         self._on_spawn = on_spawn
+        self._on_end = on_end
         self._ledger = ledger
         self._rss = rss or BootstrapRss()
         self._observer = observer
@@ -315,7 +318,11 @@ class ContentCache:
             admitted.run = run
             return admitted
         finally:
-            await asyncio.to_thread(shutil.rmtree, staging, True)
+            try:
+                if self._on_end is not None:
+                    await self._on_end(staging)  # whoever beats the folder's owner file stops before it is removed
+            finally:
+                await asyncio.to_thread(shutil.rmtree, staging, True)
 
     def _spawned(self, staging: Path, pid: int, ticket: str | None) -> None:
         """A git command of this fetch started: its group is what the memory ledger counts as the commitment taken."""

@@ -3469,6 +3469,7 @@ class RecordEventHandler(BaseEventService):
                     endpoints = await self.config_service.get_config(config_node_constants.ENDPOINTS.value)
                     connector_url = endpoints.get("connectors").get("endpoint", DefaultEndpoints.CONNECTOR_ENDPOINT.value)
 
+                    too_large: str | None = None
                     try:
                         with stage("download"):
                             response = await make_api_call(
@@ -3493,28 +3494,39 @@ class RecordEventHandler(BaseEventService):
                             # ends as it would have then (content indexing off, with the connector's reason), not failed.
                             # Here, not in its own clause: every other error must still reach the rate-limit deferral.
                             too_large = fetch_exc.source_reason or SOURCE_FILE_TOO_LARGE
-                            await self.__update_document_status(
-                                record_id=record_id,
-                                indexing_status=ProgressStatus.AUTO_INDEX_OFF.value,
-                                extraction_status=record.get("extractionStatus") or ProgressStatus.NOT_STARTED.value,
-                                reason=too_large,
-                            )
-                            if parse_now:
-                                # AUTO_INDEX_OFF says nothing to the marker: the waiting reader is told this file's content
-                                # cannot be had, as for a type that cannot be read (a permanent outcome, not a retry)
-                                await self._mark_parse_now(
-                                    record_id, record, ParseNowStatus.FILE_TYPE_NOT_SUPPORTED, reason=too_large,
-                                )
-                            note(outcome="skipped", reason="too_large")
-                            yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
-                            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
-                            return
                         # A reader is waiting: a deferral of hours is the ordinary retry's job to refuse.
-                        if resuming_enrichment or parse_now or not await self._defer_rate_limited_record(
+                        elif resuming_enrichment or parse_now or not await self._defer_rate_limited_record(
                             fetch_exc, record_id=record_id, record=record, source=source_name
                         ):
                             raise
                         response = None
+                    if too_large is not None:
+                        # Out of the except: a write that fails here raises with no 413 as its context, which the
+                        # classifier would read as terminal; a lost write is retried.
+                        if resuming_enrichment:
+                            # Indexed already: only the enrichment ends, so the record stays searchable and the
+                            # finally block releases its queued copies (it releases none from AUTO_INDEX_OFF).
+                            await self._end_enrichment_without_running(record_id, too_large)
+                        elif await self.__update_document_status(
+                            record_id=record_id,
+                            indexing_status=ProgressStatus.AUTO_INDEX_OFF.value,
+                            extraction_status=record.get("extractionStatus") or ProgressStatus.NOT_STARTED.value,
+                            reason=too_large,
+                        ) is None:
+                            # Not stored: completing the delivery would leave the record waiting with no reason.
+                            raise IndexingError(
+                                f"Could not store the size refusal of record {record_id}", details={"record_id": record_id},
+                            )
+                        if parse_now:
+                            # AUTO_INDEX_OFF says nothing to the marker: the waiting reader is told this file's content
+                            # cannot be had, as for a type that cannot be read (a permanent outcome, not a retry)
+                            await self._mark_parse_now(
+                                record_id, record, ParseNowStatus.FILE_TYPE_NOT_SUPPORTED, reason=too_large,
+                            )
+                        note(outcome="skipped", reason="too_large")
+                        yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                        yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                        return
                     if response is not None and isinstance(response.get("data"), SpoolHandle):
                         # Owned before the next await, so the finally releases it whatever happens from here.
                         spool_handle = response["data"]
