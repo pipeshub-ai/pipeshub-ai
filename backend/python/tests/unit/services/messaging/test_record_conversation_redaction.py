@@ -134,8 +134,10 @@ class Kv:
         return [k for k in self.kv if k.startswith(directory)]
 
 
-def _graph(*held: str, fails: bool = False) -> AsyncMock:
+def _graph(*held: str, fails: bool = False, connector: dict | None = None) -> AsyncMock:
     graph = AsyncMock()
+    # The deleted connector's app row: gone by default, as after a delete that finished.
+    graph.get_document.return_value = connector
     if fails:
         graph.get_existing_keys.side_effect = ConnectionError("graph down")
     else:
@@ -166,6 +168,28 @@ async def test_after_the_cascade_the_gone_records_are_redacted_and_the_intent_go
 
     assert [c[1]["recordIds"] for c in node.calls] == [["gone"]]
     assert kv.kv == {}
+
+
+@pytest.mark.parametrize(("connector", "kept"), [({"_key": "c1", "status": "DELETING"}, True), ({"_key": "c1"}, False), (None, False)])
+async def test_records_a_stopped_cascade_left_stay_in_the_intent_while_the_connector_is_being_deleted(
+    node_call: list[dict], connector: dict | None, kept: bool,
+) -> None:
+    """A cascade that stopped part way can leave records a later listing no longer finds (their type edge went): they
+    stay until the connector is gone or its delete was reverted."""
+    kv, node = Kv(), Node()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["gone", "left"])
+
+    async def redact(c: Any, o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        return await mod.redact_record_text(c, o, ids, node)
+
+    with patch.object(intents, "redact_record_text", new=redact):
+        await intents.settle_after_delete(kv, _graph("left", connector=connector), MagicMock(), keys)
+
+    assert [c[1]["recordIds"] for c in node.calls] == [["gone"]]
+    if kept:
+        assert kv.kv[keys[0]]["recordIds"] == ["left"] and kv.kv[keys[0]]["armed"] is True
+    else:
+        assert kv.kv == {}
 
 
 async def test_a_settle_that_fails_leaves_the_intent_armed_for_the_janitor_and_never_raises(node_call: list[dict]) -> None:

@@ -3,10 +3,11 @@
 A connector or knowledge base delete removes its records with one graph cascade and names none of them afterwards, so
 the ids are listed before it (``connector_record_ids``) and recorded here first: a delete whose ids cannot be
 recorded does not start. Once the cascade returned, whatever its outcome, the intent is armed and settled at once:
-the ids the graph no longer holds are redacted through Node (``redact_record_text``), and the intent goes. Ids the
-graph still holds (a delete that stopped part way or was reverted) are dropped with it: the delete that removes them
-lists them again. An intent that could not be settled stays and the ``conversationRecordRedaction`` janitor task
-settles it, an unarmed one once it is a day old (its delete died before it returned).
+the ids the graph no longer holds are redacted through Node (``redact_record_text``). Ids the graph still holds stay
+in the intent while the connector is still being deleted (a cascade that stopped part way can leave records a later
+listing no longer finds), and go once the connector is gone or its delete was reverted. An intent not settled stays
+and the ``conversationRecordRedaction`` janitor task settles it, an unarmed one once it is a day old (its delete died
+before it returned).
 
 Under the janitor's own key-value directory, which the connectors service writes on every store.
 """
@@ -17,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from app.config.configuration_service import delete_config_confirmed
+from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org
 from app.modules.indexing.conversation_redaction import (
     gone_record_ids,
@@ -37,6 +39,8 @@ DIRECTORY = "/services/janitor/conversationRecordRedaction/pending/"
 CHUNK = 5000
 # An entry never armed is settled once this old: its delete died before the cascade returned.
 STALE_MS = 24 * 3600 * 1000
+# A connector or knowledge base whose delete has not finished.
+_DELETING = "DELETING"
 
 
 class RedactionIntentError(RuntimeError):
@@ -64,15 +68,29 @@ async def settle_entry(
     config_service: ConfigurationService, graph: IGraphDBProvider, key: str, entry: dict[str, Any],
     transport: NodeTransport | None = None,
 ) -> None:
-    """Redact the entry's ids the graph no longer holds, then remove it. Raises when the graph, Node or the store could
-    not answer; the entry then stays for a retry (every step is idempotent)."""
+    """Redact the entry's ids the graph no longer holds. While its connector is still being deleted, the ids the graph
+    still holds stay in the entry: a cascade that stopped part way can leave records a later listing no longer finds.
+    Once the connector is gone or its delete was reverted, nothing is left to wait for, and the entry goes. Raises when
+    the graph, Node or the store could not answer; the entry then stays for a retry (every step is idempotent)."""
     org_id = entry.get("orgId")
     ids = entry.get("recordIds")
+    held: list[str] = []
     if isinstance(org_id, str) and org_id and isinstance(ids, list):
         with for_org(org_id, job="conversation_redaction"):
             gone = await gone_record_ids(graph, ids)
             if gone:
                 await redact_record_text(config_service, org_id, gone, transport)
+            held = [i for i in dict.fromkeys(ids) if isinstance(i, str) and i and i not in set(gone)]
+            if held:
+                app = await graph.get_document(
+                    str(entry.get("connectorId") or ""), CollectionNames.APPS.value, raise_on_error=True,
+                )
+                if app is None or app.get("status") != _DELETING:
+                    held = []
+    if held:
+        if not await config_service.set_config(key, {**entry, "recordIds": held}):
+            raise RedactionIntentError("a redaction intent's remaining records were not kept")
+        return
     if not await delete_config_confirmed(config_service, key):
         raise RedactionIntentError("a settled redaction intent was not removed")
 
