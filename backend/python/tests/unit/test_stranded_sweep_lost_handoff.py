@@ -22,6 +22,7 @@ from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.indexing_main import _republish_stranded_records
 from app.services.graph_db.interface.graph_db_provider import WaitingRecordPage
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -401,6 +402,9 @@ class FakeConfig:
         return True
 
 
+bridge_cas_class(FakeConfig)
+
+
 async def test_the_config_store_keeps_the_place_and_loses_only_the_place_when_it_fails(caplog: pytest.LogCaptureFixture) -> None:
     config = FakeConfig()
     store = indexing_main.ConfigWalkStore(config, logging.getLogger("walk-store-test"))
@@ -505,9 +509,10 @@ class RecordingConfig(FakeConfig):
         self.get_kwargs.append(kw)
         return await super().get_config(key, default, use_cache, **kw)
 
-    async def set_config(self, key, value, **kw) -> bool:
+    async def update_config(self, key, mutate, **kw) -> bool:
         self.set_kwargs.append(kw)
-        return await super().set_config(key, value)
+        self.values[key] = mutate(self.values.get(key))
+        return True
 
 
 async def test_the_walks_place_does_not_enter_the_config_cache() -> None:

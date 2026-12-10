@@ -24,6 +24,7 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     matches_visibility,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from app.connectors.core.base.connector.connector_service import BaseConnector
@@ -448,6 +449,9 @@ class FakeConfigService:
 
     async def delete_config(self, path: str) -> bool:
         return self.saved.pop(path, None) is not None
+
+
+bridge_cas_class(FakeConfigService)
 
 
 async def run_full_sync(connector: Any, db: "FakeRecordsDb") -> AsyncMock:  # noqa: ANN401

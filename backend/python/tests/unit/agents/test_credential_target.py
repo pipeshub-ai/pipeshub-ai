@@ -149,7 +149,7 @@ class TestMcp:
         record = await _resolve(store)
         assert (
             record["isAuthenticated"] is True
-            and record["credentials"]["apiToken"] == "t"
+            and record["credentials"]["apiToken"] == "tok-1"
         )
 
     async def test_a_failed_purge_saves_nothing_and_the_credential_still_works(
@@ -203,7 +203,7 @@ class TestMcp:
                 PATH: dict(INSTANCE),
                 CRED: {
                     "isAuthenticated": True,
-                    "credentials": {"apiToken": "t"},
+                    "credentials": {"apiToken": "tok-1"},
                     "updatedAt": 5,
                 },
             }
@@ -223,7 +223,7 @@ class TestMcp:
                 },
                 CRED: {
                     "isAuthenticated": True,
-                    "credentials": {"apiToken": "t"},
+                    "credentials": {"apiToken": "tok-1"},
                     "updatedAt": 5,
                     "connectedAt": 5,
                 },
@@ -284,7 +284,7 @@ class TestMcp:
 def _auth_body() -> Any:  # noqa: ANN401
     from app.api.routes.mcp_servers import AuthenticateRequest
 
-    return AuthenticateRequest(api_token="t")
+    return AuthenticateRequest(api_token="tok-1")
 
 
 class TestRefresh:
