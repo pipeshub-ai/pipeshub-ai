@@ -8433,11 +8433,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/jiradatacenter@c.b69c15bdcd72",
+      "ref": "toolset:pipeshub/jiradatacenter@c.2f13835ace0c",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "jiradatacenter",
-      "version": "c.b69c15bdcd72",
+      "version": "c.2f13835ace0c",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -8935,7 +8935,7 @@
                 {
                   "name": "jql",
                   "type": "string",
-                  "description": "JQL query string with time filter",
+                  "description": "JQL query string",
                   "required": true
                 },
                 {
@@ -8949,7 +8949,7 @@
             "effect": "read",
             "sink": null,
             "provider": "connector",
-            "digest": "sha256:53673654f4285c9aa0ee49ee1d44480d3698d1262ee48a87867ebdda571897b2"
+            "digest": "sha256:5cbec40b431fe55d1f70ba3e0e11024a391364695f5b5622443d4ebb30041036"
           },
           {
             "name": "add_comment",
@@ -9056,7 +9056,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:0a586aabc3ca0084d37e26a6054b0988cf3da811f089de8d1dfa3a65c2426708",
+      "descriptorSetDigest": "sha256:28e5f658616fc05b67847d40ce3021c817709393a24328059e14bfee9f75c914",
       "deprecated": false,
       "createdAt": 0
     },
