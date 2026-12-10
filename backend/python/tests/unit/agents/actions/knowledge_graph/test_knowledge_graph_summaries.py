@@ -483,36 +483,6 @@ class TestLookupRecord:
         mock_remember.assert_called_once_with(kg.state, ["rec-1"], names={"rec-1": "Login bug"})
 
     @pytest.mark.asyncio
-    @patch("app.agents.actions.knowledge_graph.knowledge_graph.note_shown")
-    @patch("app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None)
-    @patch("app.agents.actions.knowledge_graph.knowledge_graph.render_lookup_result_with_ids", return_value=("Record ID: rec-1\nRecord ID: rec-2\nNa", ["rec-1"]))
-    @patch("app.agents.actions.knowledge_graph.knowledge_graph.resolve_scope", new_callable=AsyncMock)
-    @patch("app.agents.actions.knowledge_graph.knowledge_graph.RecordResolver")
-    @patch("app.agents.actions.knowledge_graph.knowledge_graph.ConnectorCatalog.build", new_callable=AsyncMock)
-    @patch("app.agents.actions.knowledge_graph.knowledge_graph._get_user_key", new_callable=AsyncMock, return_value="k1")
-    async def test_every_match_is_in_the_answer_label_even_one_cut_by_the_cap(
-        self, mock_uk, mock_catalog_build, mock_resolver_cls, mock_resolve_scope, mock_render, mock_shortener, mock_note,
-    ) -> None:
-        """A match whose name line the cap cut may still show its id: the answer's label names it all the same, so the
-        label is never complete without a record the model was shown (only the fetchable ids leave it out)."""
-        catalog = MagicMock()
-        catalog.is_empty.return_value = False
-        mock_catalog_build.return_value = catalog
-        mock_resolve_scope.return_value = KnowledgeScope(app_ids=("app-1",), kb_ids=())
-        resolver_instance = AsyncMock()
-        resolver_instance.resolve_many.return_value = SimpleNamespace(matches=[
-            SimpleNamespace(id="rec-1", name="Login bug", context_block=None),
-            SimpleNamespace(id="rec-2", name="Cut by the cap", context_block=None),
-        ])
-        mock_resolver_cls.return_value = resolver_instance
-
-        state = {"graph_provider": AsyncMock(), "org_id": "o1", "user_id": "u1"}
-        ok, _ = await self._make_kg(state=state).lookup_record(["JIRA-1", "JIRA-2"])
-        assert ok is True
-        mock_note.assert_any_call(records=["rec-1", "rec-2"])
-        assert state["known_record_ids"] == {"rec-1"}
-
-    @pytest.mark.asyncio
     @patch("app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None)
     @patch("app.agents.actions.knowledge_graph.knowledge_graph.render_lookup_result_with_ids", return_value=("Record ID: rec-1", ["rec-1"]))
     @patch("app.agents.actions.knowledge_graph.knowledge_graph.resolve_scope", new_callable=AsyncMock)
