@@ -15,6 +15,8 @@ export interface EngineHandlers {
   onHoverEdge: (id: string | null, point?: { x: number; y: number }) => void;
   /** A link was clicked: the details panel is about it. */
   onSelectEdge: (id: string) => void;
+  /** The right button on a node: the page opens its menu at `point` (the container's pixels). */
+  onContextMenu?: (id: NodeId, point: { x: number; y: number }) => void;
   /** A group's "more" row was clicked, by group key. */
   onShowMore: (group: string) => void;
   /** One frame while the view is moving: `at` is a monotonic ms time, `ms` the frame's duration. */

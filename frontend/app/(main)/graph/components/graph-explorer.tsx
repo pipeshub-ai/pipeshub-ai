@@ -21,6 +21,7 @@ import { chooseTier, FrameMeter, qualityFor, type Capabilities } from '../engine
 import type { GraphEngine } from '../engine/types';
 import { enabledFamilies, FAMILY_HUE, familyOf, groupTitleKey, kindWord, linkWord, onlyFamily, toggleFamily, type Family, type Side } from '../model/families';
 import { groupsOf } from '../model/graph-model';
+import { groupKey } from '../model/group-placement';
 import { displayLabels } from '../model/labels';
 import { emptyStateKey, noticesFor, type NoticeAction } from '../status';
 import { useGraphStore } from '../store';
@@ -31,6 +32,7 @@ import { DetailPanel } from './detail-panel';
 import { FamilyChips } from './family-chips';
 import { FollowCard, useMoreText } from './follow-card';
 import { Notices } from './notices';
+import { NodeMenu, type NodeMenuItem } from './node-menu';
 import { CodeStart } from './code-start';
 import { KnowledgeStart } from './knowledge-start';
 import { SearchBox } from './search-box';
@@ -81,6 +83,9 @@ export function GraphExplorer() {
   const [hover, setHover] = useState<{ id: NodeId; x: number; y: number } | null>(null);
   const [hoverEdge, setHoverEdge] = useState<{ id: string; x: number; y: number } | null>(null);
   const [waiting, setWaiting] = useState(false);
+  /** The right-click menu: the node it is about and where the pointer was in the picture. */
+  const [menu, setMenu] = useState<{ id: NodeId; x: number; y: number } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
   /** Bumped when a followed Back or Forward has finished, so the address is looked at again once `following` is clear. */
   const [followed, setFollowed] = useState(0);
   const [announcement, setAnnouncement] = useState('');
@@ -286,6 +291,11 @@ export function GraphExplorer() {
           controller.acknowledgeSelection();
         },
         onShowMore: (key) => void controller.showMore(key),
+        onContextMenu: (id, point) => {
+          setHover(null);
+          setHoverEdge(null);
+          setMenu({ id, x: point.x, y: point.y });
+        },
         onHoverEdge: (id, point) => {
           const box = canvasBox.current;
           setHoverEdge(
@@ -351,6 +361,10 @@ export function GraphExplorer() {
   useEffect(() => {
     engine.current?.setFocus(store.node);
   }, [store.node]);
+  // A menu for a node that has left the picture (a re-check took it, a collapse, a new view) goes with it.
+  useEffect(() => {
+    if (menu && !model.nodes[menu.id]) setMenu(null);
+  }, [model, menu]);
 
   // Access is re-checked on a timer, on focus and when the tab returns. When it could not be checked for
   // long enough the picture is cleared; when a check works again the view comes back.
@@ -573,6 +587,41 @@ export function GraphExplorer() {
   };
 
   const tools = !tableOnly && hasNodes;
+  // What the right-click menu offers for its node, in the order of how often it is wanted.
+  const menuNode = menu ? model.nodes[menu.id] : undefined;
+  const menuItems: NodeMenuItem[] = [];
+  if (menu && menuNode) {
+    const choose = (run: () => void) => () => {
+      setMenu(null);
+      run();
+    };
+    const collapses = controller.canCollapse(menu.id);
+    menuItems.push({
+      key: 'toggle',
+      icon: collapses ? 'unfold_less' : 'unfold_more',
+      label: collapses ? t('graph.ui.collapse', { defaultValue: 'Collapse' }) : t('graph.ui.expand'),
+      onClick: choose(() => void controller.toggle(menu.id)),
+    });
+    for (const g of groupsOf(model, menu.id).filter((group) => group.more)) {
+      const title = store.graphSource === 'knowledge' ? t(`graph.knowledge.group.${g.side}`) : t(groupTitleKey(g.family, g.side));
+      menuItems.push({
+        key: `more:${g.side}:${g.family}`,
+        icon: 'playlist_add',
+        label: `${t('graph.ui.loadMore', { defaultValue: 'Load more' })}: ${title} (${moreText(g)})`,
+        onClick: choose(() => void controller.showMore(groupKey(g.anchor, g.side, g.family))),
+      });
+    }
+    if (menu.id !== model.centre) menuItems.push({ key: 'open', icon: 'center_focus_strong', label: t('graph.ui.open'), onClick: choose(() => open(menu.id)) });
+    menuItems.push({
+      key: 'zoom',
+      icon: 'zoom_in',
+      label: t('graph.ui.zoomTo', { defaultValue: 'Zoom to node' }),
+      onClick: choose(() => engine.current?.reveal(menu.id)),
+    });
+    if (store.graphSource === 'code' && !store.pathFrom) {
+      menuItems.push({ key: 'path', icon: 'route', label: t('graph.path.start'), onClick: choose(() => store.setPathFrom(menu.id, names[menu.id])) });
+    }
+  }
   const edgeCount = Object.keys(model.edges).length;
   const detailsLabel = t(detailsOpen ? 'graph.ui.hideDetails' : 'graph.ui.showDetails', { defaultValue: detailsOpen ? 'Hide details' : 'Show details' });
   const helpLines = [
@@ -688,6 +737,8 @@ export function GraphExplorer() {
                 ref={host}
                 style={{ position: 'absolute', inset: 0, backgroundImage: 'radial-gradient(var(--gray-a4) 1px, transparent 1px)', backgroundSize: '22px 22px' }}
                 aria-hidden="true"
+                // The right button opens the node's menu (or nothing on the background); never the browser's.
+                onContextMenu={(e) => e.preventDefault()}
               />
             </>
           )}
@@ -757,6 +808,7 @@ export function GraphExplorer() {
                   </Text>
                   <Tooltip content={<Flex direction="column" gap="1">
                     <Text size="1"><Kbd>2×click</Kbd> {t('dataExplorer.canvas.keys.toggle')}</Text>
+                    <Text size="1"><Kbd>{t('graph.ui.rightClick', { defaultValue: 'Right click' })}</Kbd> {t('graph.ui.nodeMenu', { defaultValue: 'node menu' })}</Text>
                     <Text size="1"><Kbd>Enter</Kbd> {t('dataExplorer.canvas.keys.expand')}</Text>
                     <Text size="1"><Kbd>F</Kbd> {t('dataExplorer.canvas.keys.fit')}</Text>
                     <Text size="1"><Kbd>Ctrl F</Kbd> {t('dataExplorer.canvas.keys.find')}</Text>
@@ -773,7 +825,10 @@ export function GraphExplorer() {
           ) : null}
 
           {/* Tied to the node: both follow it through a drag, the zoom and a layout settling. */}
-          {hovered && hover && !tableOnly ? (
+          {menu && menuItems.length > 0 && !tableOnly ? (
+            <NodeMenu x={menu.x} y={menu.y} label={names[menu.id] ?? menu.id} items={menuItems} onClose={closeMenu} />
+          ) : null}
+          {hovered && hover && !menu && !tableOnly ? (
             <FollowCard id={hovered.id} getEngine={getEngine} from={{ x: hover.x, y: hover.y }} role="tooltip">
               <Flex direction="column" gap="1">
                 <Flex align="center" gap="2">

@@ -147,7 +147,10 @@ export function createSigmaEngine(appearance: 'light' | 'dark', options?: { labe
         onSelectEdge: (id) => {
           handlers?.onSelectEdge(id);
         },
-        onContextMenu: (id) => handlers?.onSelect(id),
+        onContextMenu: (id, x, y) => {
+          handlers?.onSelect(id);
+          handlers?.onContextMenu?.(id, { x, y });
+        },
         onHover: (id, x, y) => handlers?.onHover(id, id ? { x, y } : undefined),
         onHoverEdge: (id, x, y) => handlers?.onHoverEdge(id, id ? { x, y } : undefined),
       });
