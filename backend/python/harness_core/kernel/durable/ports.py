@@ -60,6 +60,9 @@ class ModelCall:
     # Set by a host whose tool list is fixed for the session (R4, ``harness_core.kernel.session_tools``): the
     # session's list under this key replaces ``tools``, and the first request of the session journals it.
     tool_list_key: str | None = None
+    # Tools the host offers beside its catalog that a session list cut to the request's limit never drops (R4):
+    # the catalog's tools go first. ``RUN_TOOLS`` (``harness_core.kernel.durable.tool_lists``) are always kept.
+    kept_tools: frozenset[str] = frozenset()
     # The answer-only turn after max_turns asks for no tool calls while the tools are still sent (main #4379):
     # providers reject tool-call history without the definitions it refers to.
     tool_choice: ToolChoice | None = None
