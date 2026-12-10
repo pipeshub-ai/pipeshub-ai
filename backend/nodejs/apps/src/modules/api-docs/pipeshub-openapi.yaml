@@ -41686,7 +41686,7 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [id, _key, _id, userId, email, name, isActive]
+                      required: [id, _key, _id, userId, name, isActive]
                       properties:
                         id:
                           type: string
@@ -41704,6 +41704,7 @@ paths:
                           description: The MongoDB user id
                         email:
                           type: string
+                          description: Omitted when the `HIDE_EMAIL` environment variable is `true`
                         name:
                           type: string
                           description: Full name; empty for an invited user who has not set one

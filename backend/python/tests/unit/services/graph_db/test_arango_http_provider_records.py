@@ -1290,7 +1290,7 @@ class TestGetDocumentsPaginated:
 
 class TestGetAppCreatorUser:
     async def test_success(self, connected_provider):
-        app_doc = {"_key": "conn1", "createdBy": "mongo-u1"}
+        app_doc = {"_key": "conn1", "createdBy": "mongo-u1", "orgId": "org1"}
         user_doc = _arango_user()
         connected_provider.http_client.get_document.return_value = app_doc
         connected_provider.http_client.execute_aql.return_value = [user_doc]

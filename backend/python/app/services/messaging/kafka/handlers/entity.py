@@ -554,9 +554,10 @@ class EntityEventService(BaseEventService):
             finally:
                 await notify_principals_changed(org_id)  # as process_event does for a userAdded
             if written:
-                self.logger.info("Wrote the graph user of %s ahead of its userAdded event", user_id)
+                self.logger.info("Wrote the graph user ahead of its userAdded event", extra={"target_user_id": user_id})
             else:
-                self.logger.info("Wrote no graph user for %s ahead of its userAdded event: it exists, or was left to the event", user_id)
+                self.logger.info("Wrote no graph user ahead of its userAdded event: it exists, or was left to the event",
+                                 extra={"target_user_id": user_id})
             return written
         except Exception as e:
             error_class.log_failure(self.logger, "entity_event.step_failed", e, step="ensure_user")

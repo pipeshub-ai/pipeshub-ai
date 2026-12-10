@@ -649,7 +649,9 @@ EDGE_COLLECTIONS = [
     (CollectionNames.SOLD_IN.value, sold_in_schema),
     (CollectionNames.MEMBER_OF.value, member_of_schema),
 ]
-EDGE_COLLECTIONS.extend(added_edge_schemas(name for name, _ in EDGE_COLLECTIONS).items())
+# Edge collections this build adds (``app.edition.extra_edge_schemas``): ``ensure_schema`` creates them as edge collections.
+ADDED_EDGE_COLLECTIONS = added_edge_schemas(name for name, _ in EDGE_COLLECTIONS)
+EDGE_COLLECTIONS.extend(ADDED_EDGE_COLLECTIONS.items())
 
 
 _HIERARCHY_AQL = '["PARENT_CHILD", "ATTACHMENT"]'
@@ -1823,8 +1825,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             reported = {
                 CollectionNames.APPS.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
             }
-            edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS}
-            for name in [*(col.value for col in CollectionNames), *extra_node_collections()]:
+            edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS} | set(ADDED_EDGE_COLLECTIONS)
+            for name in dict.fromkeys([*(col.value for col in CollectionNames), *extra_node_collections(), *ADDED_EDGE_COLLECTIONS]):
                 is_edge = name in edge_collection_names
                 col_schema = schema_by_collection.get(name)
                 if not await self.http_client.has_collection(name):
@@ -12170,6 +12172,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                     op="get_documents_paginated", collection=collection)
             return []
 
+    async def _linked_app_org(self, connector_id: str, transaction: str | None = None) -> str | None:
+        """The organisation of app ``connector_id`` as ``aql_app_org`` reads it: its ``orgId``, else the one organisation
+        linked to it. None when it has neither."""
+        rows = await self.http_client.execute_aql(
+            f"FOR app IN {CollectionNames.APPS.value} FILTER app._key == @key LIMIT 1 RETURN {aql_app_org('app')}",
+            bind_vars={"key": connector_id}, txn_id=transaction,
+        )
+        org = rows[0] if rows else None
+        return org if isinstance(org, str) and org else None
+
     async def get_app_creator_user(
         self,
         connector_id: str,
@@ -12186,9 +12198,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             created_by=app_doc.get("createdBy")
             if not created_by:
                 return None
-            user_doc = await self.get_user_by_user_id(
-                user_id=created_by, org_id=app_doc.get("orgId")
-            )
+            # An app the orgId backfill has not reached stores none: its organisation is the one linked to it
+            # (``aql_app_org``). An app of no single organisation has no creator here.
+            org_id = app_doc.get("orgId") or await self._linked_app_org(connector_id, transaction)
+            if not org_id:
+                return None
+            user_doc = await self.get_user_by_user_id(user_id=created_by, org_id=org_id)
             if not user_doc:
                 return None
             # NOTE: This class of type can be removed once get_user_by_user_id returns User object

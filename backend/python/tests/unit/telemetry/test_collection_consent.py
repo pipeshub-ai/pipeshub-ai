@@ -203,8 +203,11 @@ class TestMiddleware:
         async def send(_message: object) -> None:
             return None
 
+        async def respond(_scope: object, _receive: object, snd) -> None:
+            await snd({"type": "http.response.start", "status": 200})
+
         with patch("app.telemetry.middleware.HTTP_REQUESTS") as counter, patch("app.telemetry.middleware.HTTP_REQUEST_DURATION"):
-            inner.side_effect = lambda s, r, snd: snd({"type": "http.response.start", "status": 200})
+            inner.side_effect = respond
             await app(scope, receive, send)
         return counter
 
@@ -212,6 +215,7 @@ class TestMiddleware:
         set_collection_consent(False)
         counter = await self._call()
         counter.inc.assert_called_once()
+        assert counter.inc.call_args.args[3] == "200"  # the response the app started, not the 500 of one that never started
 
     async def test_a_request_is_not_counted_while_the_switch_is_off(self, needs_consent) -> None:
         set_collection_consent(False)

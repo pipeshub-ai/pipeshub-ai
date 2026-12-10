@@ -141,7 +141,7 @@ _SCOPED_LOOKUP_CALLERS = frozenset(
         ('services/graph_db/postgres/permissions.py', 'check_record_access_with_details'),
         ('services/graph_db/postgres/permissions.py', 'get_accessible_connector_types'),
         ('services/graph_db/postgres/permissions.py', 'get_accessible_containers'),
-        ('services/graph_db/postgres/permissions.py', 'get_accessible_virtual_record_ids'),
+        ('services/graph_db/postgres/permissions.py', '_accessible_records'),
         ('services/graph_db/postgres/trash.py', 'reindex_record_group_records'),
         ('services/graph_db/postgres/trash.py', 'reindex_single_record'),
         ('services/messaging/kafka/handlers/entity.py', '_after_user_deactivated'),
@@ -176,17 +176,33 @@ def _names_an_org(node: ast.AST) -> bool:
     return False
 
 
-def _is_empty_dict(fn: ast.AST, value: ast.expr) -> bool:
-    """``{}``, or a name every assignment to which, in the function, is ``{}``."""
+# Builds the keyword arguments that bind a lookup to an organisation (``{"org_id": org_id}``, or nothing without one).
+_SCOPE_BUILDERS = {"user_lookup_scope"}
+
+
+def _supplies_org(fn: ast.AST, value: ast.expr) -> bool:
+    """A ``**`` spread that can pass ``org_id``: a dict with that key, a conditional with such a branch, a scope builder's
+    result, or a name the function assigns such a value to, fills with ``name.update(org_id=...)`` or
+    ``name["org_id"] = ...``. ``**{}`` or ``**{"raise_on_error": True}`` passes no organisation."""
     if isinstance(value, ast.Dict):
-        return not value.keys
+        return any(isinstance(k, ast.Constant) and k.value == "org_id" for k in value.keys)
+    if isinstance(value, ast.IfExp):
+        return _supplies_org(fn, value.body) or _supplies_org(fn, value.orelse)
+    if isinstance(value, ast.Call):
+        return (getattr(value.func, "id", None) or getattr(value.func, "attr", None)) in _SCOPE_BUILDERS
     if isinstance(value, ast.Name):
-        assigned = [
-            n.value
-            for n in ast.walk(fn)
-            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == value.id for t in n.targets)
-        ]
-        return bool(assigned) and all(isinstance(v, ast.Dict) and not v.keys for v in assigned)
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Assign):
+                for t in n.targets:
+                    if isinstance(t, ast.Name) and t.id == value.id and _supplies_org(fn, n.value):
+                        return True
+                    if (isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name) and t.value.id == value.id
+                            and isinstance(t.slice, ast.Constant) and t.slice.value == "org_id"):
+                        return True
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "update"
+                    and isinstance(n.func.value, ast.Name) and n.func.value.id == value.id
+                    and any(k.arg == "org_id" for k in n.keywords)):
+                return True
     return False
 
 
@@ -196,7 +212,7 @@ def _scopes_the_lookup(fn: ast.AST, call: ast.Call) -> bool:
             # ``org_id=None`` is the unscoped lookup, spelled out.
             if not (isinstance(keyword.value, ast.Constant) and keyword.value.value is None):
                 return True
-        elif keyword.arg is None and not _is_empty_dict(fn, keyword.value):
+        elif keyword.arg is None and _supplies_org(fn, keyword.value):
             return True  # ``**scope``: the optional spread of a caller that keeps its old call shape
     return False
 
@@ -307,6 +323,8 @@ class TestEveryCallerWithTheOrgPassesIt:
             "async def f(p, user_id, org_id):\n    return await p.get_user_by_user_id(user_id, org_id=None)\n",
             "async def f(p, user_id, org_id):\n    return await p.get_user_by_user_id(user_id, **{})\n",
             "async def f(p, user_id, org_id):\n    scope = {}\n    return await p.get_user_by_user_id(user_id, **scope)\n",
+            "async def f(p, user_id, org_id):\n    return await p.get_user_by_user_id(user_id, **{'raise_on_error': True})\n",
+            "async def f(p, user_id, org_id):\n    read = {'raise_on_error': True} if org_id else {}\n    return await p.get_user_by_user_id(user_id, **read)\n",
             "async def f(self):\n    return await self.data_entities_processor.get_user_by_user_id(self.uid)\n",
             "async def f(self, uid):\n    return await self.get_user_by_user_id(uid) if current_org_id() else None\n",
             "async def f(self, tx):\n    return await tx.get_user_by_user_id(self.created_by)\n",
@@ -322,6 +340,8 @@ class TestEveryCallerWithTheOrgPassesIt:
             "org-none",
             "empty-spread",
             "empty-spread-name",
+            "non-org-spread",
+            "non-org-spread-name",
             "entities-processor",
             "bound-org",
             "connector-creator",
@@ -338,9 +358,11 @@ class TestEveryCallerWithTheOrgPassesIt:
         [
             "async def f(p, user_id, org_id):\n    return await p.get_user_by_user_id(user_id, org_id=org_id)\n",
             "async def f(p, user_id, org_id):\n    scope = {} if org_id is None else {'org_id': org_id}\n    return await get_caller_user(p, user_id, **scope)\n",
+            "async def f(p, user_id, org_id):\n    return await get_caller_user(p, user_id, **user_lookup_scope(org_id))\n",
+            "async def f(p, user_id, org_id):\n    read = {}\n    read.update(org_id=org_id)\n    return await p.get_user_by_user_id(user_id, **read)\n",
             "async def f(p, user_id):\n    return await p.get_user_by_user_id(user_id)\n",
         ],
-        ids=["org-keyword", "optional-spread", "no-org-in-scope"],
+        ids=["org-keyword", "optional-spread", "scope-builder", "updated-spread", "no-org-in-scope"],
     )
     def test_the_scan_accepts_a_scoped_lookup_and_one_with_no_org(self, tmp_path, monkeypatch, source) -> None:
         (tmp_path / "m.py").write_text(source)
@@ -608,6 +630,35 @@ class TestStoresReadTheUserInTheOrgTheyServe:
             creator = await provider.get_app_creator_user("conn-1")
         assert (creator is not None) is found
         assert users.asked == [app_org]
+
+    @pytest.mark.parametrize("store", ["arango", "neo4j"])
+    @pytest.mark.parametrize("stored", ["", None])
+    @pytest.mark.parametrize(("linked", "asked"), [(ORG_B, [ORG_B]), (ORG_A, [ORG_A]), (None, [])])
+    async def test_an_unstamped_apps_creator_is_read_in_its_linked_org(self, store, stored, linked, asked) -> None:
+        """An app the orgId backfill has not reached is of the one organisation linked to it; with none (no link, or
+        several) its creator is not read at all."""
+        provider = _provider(store)
+        provider.get_document = AsyncMock(return_value={"_key": "conn-1", "createdBy": USER_ID, "orgId": stored})
+        if store == "arango":
+            provider.http_client = MagicMock(execute_aql=AsyncMock(return_value=[linked]))
+            read = provider.http_client.execute_aql
+        else:
+            provider.client = MagicMock(execute_query=AsyncMock(return_value=[{"org": linked}]))
+            read = provider.client.execute_query
+        provider.get_user_by_user_id = users = _UsersByOrg(ORG_B)
+        creator = await provider.get_app_creator_user("conn-1")
+        assert (creator is not None) is (linked == ORG_B)
+        assert users.asked == asked
+        assert ("orgAppRelation" if store == "arango" else "ORG_APP_RELATION") in read.await_args.args[0]
+
+    async def test_an_unstamped_apps_creator_is_read_in_the_bound_org_on_postgres(self) -> None:
+        provider = _provider("postgres")
+        provider.get_document = AsyncMock(return_value={"_key": "conn-1", "createdBy": USER_ID, "orgId": ""})
+        provider.get_user_by_user_id = users = _UsersByOrg(ORG_B)
+        with _bound(ORG_B):
+            creator = await provider.get_app_creator_user("conn-1")
+        assert creator is not None
+        assert users.asked == [None]   # the bound org (``_mine``), never the empty one
 
     @pytest.mark.parametrize(("bound_org", "unknown_user"), [(ORG_B, False), (ORG_A, True)])
     async def test_a_knowledge_base_writer_is_read_in_the_bound_org(self, bound_org, unknown_user) -> None:

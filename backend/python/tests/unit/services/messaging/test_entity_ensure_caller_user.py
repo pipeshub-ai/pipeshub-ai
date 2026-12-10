@@ -21,6 +21,7 @@ from app.services.messaging.kafka.handlers.entity import (
     EntityEventService,
     _login_user_key,
 )
+from tests.support.log_capture import assert_not_logged_mock
 
 ORG, USER = "org-1", "user-1"
 LIVE_USER = {"_id": USER, "orgId": ORG, "email": "Admin@Example.com", "fullName": "Admin", "isDeleted": False}
@@ -72,9 +73,10 @@ class TestEnsureCallerUser:
         _handlers(svc)[1].return_value = written
         with _node():
             assert await svc.ensure_user(ORG, USER) is written
-        messages = [call.args[0] for call in svc.logger.info.call_args_list]
-        assert any(m.startswith(said) for m in messages), messages
-        assert not any(m.startswith("Wrote the graph user") for m in messages) or written
+        said_it = [c for c in svc.logger.info.call_args_list if c.args[0].startswith(said)]
+        assert said_it and said_it[0].kwargs["extra"] == {"target_user_id": USER}, svc.logger.info.call_args_list
+        if not written:
+            assert_not_logged_mock(svc.logger, "Wrote the graph user")
 
     async def test_an_org_already_in_the_graph_is_not_rewritten(self) -> None:
         graph = AsyncMock()

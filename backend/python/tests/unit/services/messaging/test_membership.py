@@ -129,6 +129,7 @@ class TestChecks:
         with pytest.raises(RuntimeError, match="g2"):
             await m.kafka_untagged(lambda: admin, ["g1", "g2"])
         admin.close.assert_awaited_once()
+        assert [c.args[0] for c in admin.describe_consumer_groups.await_args_list] == [["g1"], ["g2"]]
 
     @pytest.mark.asyncio
     async def test_kafka_a_describe_call_that_raises_for_a_later_group_fails_the_check(self) -> None:
