@@ -2844,10 +2844,12 @@ EOF
     || check "a new install with the 26B model under the default limit is refused" "$out" "below the 16384 MB gemma-4-26B_q4_0-it.gguf holds"
   [[ ! -f "$work/.env" ]] || ! grep -q '^APP_MEMORY_LIMIT=' "$work/.env" && pass "and saves no app memory limit" \
     || fail "and saves no app memory limit: $(grep '^APP_MEMORY_LIMIT=' "$work/.env")"
+  # The accepted run reads this machine's memory (a CI runner may have 16 GB): a limit any test host has.
   rm -f "$work/.env"
-  out="$(cd "$work" && LOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf LOCAL_LLM_MEMORY_LIMIT=16G bash ./install.sh --ai-mode cpu \
-    --yes --print-env-only 2>&1)" && pass "with a 16G limit it installs" || fail "with a 16G limit it installs: $(tail -3 <<<"$out")"
-  check "and sizes the app around the 16G model limit" "$out" "and 16384M for the local model"
+  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=8G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    && pass "a new install with a limit that holds the model installs" \
+    || fail "a new install with a limit that holds the model installs: $(tail -3 <<<"$out")"
+  check "and sizes the app around the model's 8G limit" "$out" "and 8192M for the local model"
   # 0 is no limit to Compose: accepted, with a warning that the model may then be swapped out.
   fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=0 bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && pass "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted"
