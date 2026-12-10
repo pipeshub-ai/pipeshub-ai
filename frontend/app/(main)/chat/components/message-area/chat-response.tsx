@@ -1017,7 +1017,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   const agentDisplayName = useChatStore((s) => s.agentContextDisplayName);
   const agentVersion = useRunAgentVersion(messageRun, !isStreaming);
   const viewActivity = messageRun && !unanswered ? (
-    <Flex as="span" display="inline-flex" align="center" gap="2" wrap="wrap">
+    <Flex as="span" display="inline-flex" align="center" gap="2" wrap="nowrap">
       <RunVersionLabel agentName={agentDisplayName} version={agentVersion} />
       <ViewActivityButton run={messageRun} isMobile={isMobile} onClosePreview={clearPreview} />
     </Flex>

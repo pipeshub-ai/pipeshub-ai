@@ -1941,11 +1941,13 @@ export function CollapsibleActivitySection({
 
   return (
     <Box ref={rootRef} data-testid="chat-activity-card" style={{ marginBottom: 'var(--space-3)' }}>
+      {/* One row: the summary gives way (an ellipsis) before "View activity" or the waiting count leaves its line. */}
       <Flex
         align="center"
         gap="2"
-        wrap="wrap"
-        style={{ marginBottom: collapsed ? 0 : 'var(--space-2)', transition: 'margin-bottom 200ms ease-out' }}
+        wrap="nowrap"
+        data-testid="activity-summary-row"
+        style={{ marginBottom: collapsed ? 0 : 'var(--space-2)', transition: 'margin-bottom 200ms ease-out', minWidth: 0 }}
       >
         <Flex
           align="center"
@@ -1956,14 +1958,20 @@ export function CollapsibleActivitySection({
           aria-expanded={!collapsed}
           onClick={handleToggle}
           onKeyDown={(e) => handleToggleKeyDown(e, handleToggle)}
-          style={{ cursor: 'pointer', userSelect: 'none', width: 'fit-content' }}
+          style={{ cursor: 'pointer', userSelect: 'none', width: 'fit-content', minWidth: 0, flexShrink: 1 }}
         >
           <MaterialIcon
             name={collapsed ? 'expand_more' : 'expand_less'}
             size={ICON_SIZES.PRIMARY}
             color="var(--slate-11)"
           />
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text
+            size="1"
+            truncate
+            data-testid="activity-summary-text"
+            title={paused ? undefined : summary}
+            style={{ color: 'var(--slate-11)', minWidth: 0 }}
+          >
             {paused ? t('interaction.paused') : summary}
           </Text>
         </Flex>
@@ -1972,7 +1980,14 @@ export function CollapsibleActivitySection({
             size="1"
             weight="medium"
             data-testid="interaction-waiting-count"
-            style={{ color: 'var(--amber-11)', backgroundColor: 'var(--amber-a3)', borderRadius: 999, padding: '1px 8px' }}
+            style={{
+              color: 'var(--amber-11)',
+              backgroundColor: 'var(--amber-a3)',
+              borderRadius: 999,
+              padding: '1px 8px',
+              flexShrink: 0,
+              whiteSpace: 'nowrap',
+            }}
           >
             {waitingLine ??
               (since !== undefined
@@ -1980,7 +1995,11 @@ export function CollapsibleActivitySection({
                 : t('interaction.waitingCount', { count: waiting }))}
           </Text>
         ) : null}
-        {trailing}
+        {trailing ? (
+          <Flex align="center" flexShrink="0" data-testid="activity-summary-trailing">
+            {trailing}
+          </Flex>
+        ) : null}
       </Flex>
       {/* 0fr/1fr grid animates to the content's intrinsic height — no fixed
           maxHeight cap that would clip long transcripts. `.trail-body` takes the
