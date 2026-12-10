@@ -91,6 +91,10 @@ const SELECTORS: ReadonlyArray<[string, (s: Selection) => Filter<Document>]> = [
     'agentJournalPayloads',
     (s) => ({ orgId: s.orgId, 'owner.sessionId': s.sessionId }),
   ],
+  [
+    'agentJournalRecordRefs',
+    (s) => ({ orgId: s.orgId, sessionId: s.sessionId }),
+  ],
   ...(
     [
       'agentWorkspaceManifests',

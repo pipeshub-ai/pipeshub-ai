@@ -2017,6 +2017,7 @@ export const citedRecordsSchema = z.object({
       // A page can end on a web citation, whose record id is its address: the cursor takes any stored id.
       after: z.string().min(1).max(8192).nullable().optional(),
       limit: z.number().int().min(1).max(CITED_RECORDS_MAX).optional(),
+      source: z.enum(['citations', 'journal', 'journalIndex']).optional(),
     })
     .strict(),
 });

@@ -1,11 +1,14 @@
 """``conversationRecordRedaction``: conversations keep no text of a record the graph no longer holds.
 
-A record delete removes its text from the org's conversations as it happens (``deleteRecord``, and the
-``redactConversationRecords`` events of a connector or knowledge base delete). This sweep is the backstop for what that
-missed: records deleted before it existed, events lost between a graph delete and their publish, a connector listing
-that failed, and a fork that copied a citation while its record's redaction ran. Per org, Node lists a page of the
-records its unredacted citations name (``/conversations/internal/records/cited``); the ones the graph does not hold are
-redacted through the same route a delete uses (``app.modules.indexing.conversation_redaction``).
+A record delete removes its text from the org's conversations and agent journal as it happens (``deleteRecord``, and
+the ``redactConversationRecords`` events of a connector or knowledge base delete). This sweep is the backstop for what
+that missed: records deleted before it existed, events lost between a graph delete and their publish, a connector
+listing that failed, a fork that copied a citation while its record's redaction ran, and a run that wrote a record's
+text into its journal after the record's redaction. Per org, Node lists a page of the records it still holds text of
+(``/conversations/internal/records/cited``), in three phases: those its unredacted citations name, those the journal
+streams begun before the journal's record index name (Node indexes a batch of those streams per call), and those the
+record index names. The ones the graph does not hold are redacted through the same route a delete uses
+(``app.modules.indexing.conversation_redaction``).
 
 It fails closed: a graph read or a Node call that fails stops the batch with nothing redacted and the cursor where it
 was. An org whose graph holds no record at all is skipped, not redacted: that is a graph not filled yet (a store being
@@ -35,7 +38,8 @@ NAME = "conversationRecordRedaction"
 CITED_PATH = "/api/v1/conversations/internal/records/cited"
 # Citations Node reads for one page; it answers the distinct record ids among them.
 PAGE = 1000
-_PHASES = ("citations",)
+# The `source` of each page Node lists, in the order they are walked.
+_PHASES = ("citations", "journalIndex", "journal")
 _RECORDS = CollectionNames.RECORDS.value
 
 
@@ -72,10 +76,10 @@ class ConversationRecordRedactionTask:
             try:
                 answer: Any = await post_to_node(
                     ctx.raw_config_service, org, TokenScopes.CONVERSATION_PURGE, CITED_PATH,
-                    {"after": after, "limit": self._page}, self._transport,
+                    {"after": after, "limit": self._page, "source": phase}, self._transport,
                 )
             except Exception as exc:
-                raise SweepFailedError("Node could not list the cited records") from exc
+                raise SweepFailedError("Node could not list the records it holds text of") from exc
             record_ids = answer.get("recordIds") if isinstance(answer, dict) else None
             nxt = answer.get("next") if isinstance(answer, dict) else None
             if not isinstance(record_ids, list) or not (nxt is None or isinstance(nxt, str)):

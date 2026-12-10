@@ -14,6 +14,8 @@ interface StreamCounterDocument {
   streamId: string;
   lastSeq: number;
   ts: Date;
+  /** Every event of the stream is in the journal's record index: true from a stream's first append, false or absent on a stream begun before the index. */
+  refsIndexed?: boolean;
 }
 
 export interface JournalPayloadDocument {
@@ -32,6 +34,7 @@ export interface JournalPayloadDocument {
 export const PAYLOAD_OWNER_INDEX = 'org_owner_session';
 export const PAYLOAD_GC_INDEX = 'unreferenced_created';
 export const SESSION_EVENTS_BY_SESSION_INDEX = 'org_session_stream_seq';
+export const STREAMS_BY_REFS_INDEXED_INDEX = 'org_refs_indexed';
 
 const payloadRefSchema = new Schema<PayloadRef>(
   {
@@ -91,10 +94,16 @@ const streamCounterSchema = new Schema<StreamCounterDocument>(
     streamId: { type: String, required: true },
     lastSeq: { type: Number, required: true },
     ts: { type: Date, required: true },
+    refsIndexed: { type: Boolean },
   },
   { collection: 'sessionStreamCounters', versionKey: false, autoIndex: false },
 );
 streamCounterSchema.index({ orgId: 1, streamId: 1 }, { unique: true });
+// The record index's backfill reads the streams begun before it (`unindexedStreams`).
+streamCounterSchema.index(
+  { orgId: 1, refsIndexed: 1 },
+  { name: STREAMS_BY_REFS_INDEXED_INDEX },
+);
 
 const journalPayloadSchema = new Schema<JournalPayloadDocument>(
   {

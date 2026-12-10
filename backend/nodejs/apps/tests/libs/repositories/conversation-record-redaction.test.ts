@@ -85,6 +85,8 @@ describe('conversation record redaction', () => {
     const address = `https://example.test/${'a'.repeat(300)}`;
     expect(citedRecordsSchema.safeParse({ body: { after: address, limit: 10 } }).success).to.equal(true);
     expect(citedRecordsSchema.safeParse({ body: { after: '' } }).success).to.equal(false);
+    expect(citedRecordsSchema.safeParse({ body: { source: 'journalIndex' } }).success).to.equal(true);
+    expect(citedRecordsSchema.safeParse({ body: { source: 'graph' } }).success).to.equal(false);
   });
 
   describe('the internal routes', () => {
@@ -101,22 +103,69 @@ describe('conversation record redaction', () => {
       setSemanticSearchRepository({ dropRecords: drop } as never);
       const res = response();
       const next = sinon.stub();
-      await redactRecordsInternal({ tokenPayload: { orgId: 'o1' }, body: { recordIds: ['r1'] } } as any, res, next);
+      await redactRecordsInternal()({ tokenPayload: { orgId: 'o1' }, body: { recordIds: ['r1'] } } as any, res, next);
       expect(next.called).to.equal(false);
       expect(redact.calledOnceWithExactly('o1', ['r1'])).to.equal(true);
       expect(drop.calledOnceWithExactly('o1', ['r1'])).to.equal(true);
       // Saved searches before the citations: an unredacted citation is how the sweep finds a failed call's searches.
       expect(drop.calledBefore(redact)).to.equal(true);
-      expect(res.json.calledWith({ citations: 2, messages: 3, searches: 1 })).to.equal(true);
+      expect(res.json.calledWith({ citations: 2, messages: 3, searches: 1, journalEvents: 0 })).to.equal(true);
+    });
+
+    it('redact the journal first, so a journal that fails leaves the citations the sweep finds it by', async () => {
+      const redact = sinon.stub().resolves({ citations: 2, messages: 3 });
+      setConversationRepository({ redactRecordText: redact } as never);
+      setSemanticSearchRepository({ dropRecords: sinon.stub().resolves(0) } as never);
+      const journal = { redact: sinon.stub().resolves({ events: 4 }), recordIds: sinon.stub(), indexOlderStreams: sinon.stub() };
+      const res = response();
+      await redactRecordsInternal(journal)({ tokenPayload: { orgId: 'o1' }, body: { recordIds: ['r1'] } } as any, res, sinon.stub());
+      expect(journal.redact.calledOnceWithExactly('o1', ['r1'])).to.equal(true);
+      expect(journal.redact.calledBefore(redact)).to.equal(true);
+      expect(res.json.calledWith({ citations: 2, messages: 3, searches: 0, journalEvents: 4 })).to.equal(true);
+
+      const failed = sinon.stub();
+      journal.redact.rejects(new Error('journal down'));
+      await redactRecordsInternal(journal)({ tokenPayload: { orgId: 'o1' }, body: { recordIds: ['r1'] } } as any, response(), failed);
+      expect((failed.firstCall.args[0] as Error).message).to.equal('journal down');
+      expect(redact.calledOnce).to.equal(true);
+    });
+
+    it("list the records the token's org's journal names, and index its older streams a batch at a time", async () => {
+      const journal = {
+        redact: sinon.stub(),
+        recordIds: sinon.stub().resolves({ recordIds: ['r2'], next: 'r2' }),
+        indexOlderStreams: sinon.stub(),
+      };
+      journal.indexOlderStreams.onFirstCall().resolves({ recordIds: ['r3'], more: true });
+      journal.indexOlderStreams.onSecondCall().resolves({ recordIds: [], more: false });
+      const res = response();
+      await citedRecordsInternal(journal)({ tokenPayload: { orgId: 'o1' }, body: { source: 'journal', after: 'r1', limit: 10 } } as any, res, sinon.stub());
+      expect(journal.recordIds.calledOnceWithExactly('o1', 'r1', 10)).to.equal(true);
+      expect(res.json.calledWith({ recordIds: ['r2'], next: 'r2' })).to.equal(true);
+      const indexed = response();
+      await citedRecordsInternal(journal)({ tokenPayload: { orgId: 'o1' }, body: { source: 'journalIndex', limit: 1000 } } as any, indexed, sinon.stub());
+      expect(journal.indexOlderStreams.firstCall.args).to.deep.equal(['o1', 50]);
+      expect(indexed.json.calledWith({ recordIds: ['r3'], next: 'more' })).to.equal(true);
+      const done = response();
+      await citedRecordsInternal(journal)({ tokenPayload: { orgId: 'o1' }, body: { source: 'journalIndex', after: 'more' } } as any, done, sinon.stub());
+      expect(done.json.calledWith({ recordIds: [], next: null })).to.equal(true);
+    });
+
+    it('answer an empty journal page where no harness is composed', async () => {
+      for (const source of ['journal', 'journalIndex']) {
+        const res = response();
+        await citedRecordsInternal()({ tokenPayload: { orgId: 'o1' }, body: { source } } as any, res, sinon.stub());
+        expect(res.json.calledWith({ recordIds: [], next: null })).to.equal(true);
+      }
     });
 
     it("list a page of the token's org's cited records, from the start by default", async () => {
       const list = sinon.stub().resolves({ recordIds: ['r1'], next: null });
       setConversationRepository({ listCitedRecordIds: list } as never);
       const res = response();
-      await citedRecordsInternal({ tokenPayload: { orgId: 'o1' }, body: {} } as any, res, sinon.stub());
+      await citedRecordsInternal()({ tokenPayload: { orgId: 'o1' }, body: {} } as any, res, sinon.stub());
       expect(list.calledOnceWithExactly('o1', null, 5000)).to.equal(true);
-      await citedRecordsInternal({ tokenPayload: { orgId: 'o1' }, body: { after: 'r1', limit: 10 } } as any, response(), sinon.stub());
+      await citedRecordsInternal()({ tokenPayload: { orgId: 'o1' }, body: { after: 'r1', limit: 10, source: 'citations' } } as any, response(), sinon.stub());
       expect(list.secondCall.args).to.deep.equal(['o1', 'r1', 10]);
       expect(res.json.calledWith({ recordIds: ['r1'], next: null })).to.equal(true);
     });
@@ -125,7 +174,7 @@ describe('conversation record redaction', () => {
       const redact = sinon.stub().rejects(new Error('store down'));
       const list = sinon.stub().rejects(new Error('store down'));
       setConversationRepository({ redactRecordText: redact, listCitedRecordIds: list } as never);
-      for (const handler of [redactRecordsInternal, citedRecordsInternal]) {
+      for (const handler of [redactRecordsInternal(), citedRecordsInternal()]) {
         const refused = sinon.stub();
         await handler({ tokenPayload: {}, body: { recordIds: ['r1'] } } as any, response(), refused);
         expect(refused.calledOnce).to.equal(true);

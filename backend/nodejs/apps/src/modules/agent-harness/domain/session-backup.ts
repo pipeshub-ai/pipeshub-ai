@@ -37,6 +37,7 @@ export const SESSION_BACKUP_COVERAGE: Readonly<
   sessionEvents: { copy: 'session' },
   agentSessionForks: { copy: 'session' },
   agentJournalPayloads: { copy: 'session' },
+  agentJournalRecordRefs: { copy: 'session' },
   agentWorkspaceManifests: { copy: 'session' },
   agentWorkspaceHeads: { copy: 'session' },
   agentWorkspaceWriters: { copy: 'session' },

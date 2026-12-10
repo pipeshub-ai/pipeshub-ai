@@ -1,10 +1,13 @@
 /* eslint-disable @typescript-eslint/require-await -- This deterministic adapter implements the asynchronous store port without I/O. */
 import { StoreClock, systemStoreClock } from '../domain/execution';
+import type { SealedContent } from '../domain/data-protection';
 import {
   JournalAppendResult,
   JournalEvent,
+  PayloadRef,
   PreparedJournalAppend,
 } from '../domain/journal';
+import type { StoredEventContent } from '../ports/journal-record-index';
 import { JournalStore } from '../ports/journal-store';
 import {
   PayloadOwner,
@@ -69,6 +72,35 @@ export class InMemoryJournalStore implements JournalStore<unknown> {
       lastSeq: firstSeq + appended.length - 1,
       ts,
     };
+  }
+
+  /** The stored event's content replaced where it is still `was` (`JournalRecordIndex.rewrite`). */
+  replaceContent(
+    orgId: string,
+    event: { streamId: string; seq: number },
+    was: StoredEventContent,
+    next: { sealed: SealedContent } | { payloadRef: PayloadRef },
+  ): boolean {
+    const stored = this.streams
+      .get(streamKey(orgId, event.streamId))
+      ?.find((candidate) => candidate.seq === event.seq);
+    if (stored === undefined || stored.erased === true) return false;
+    if (was.ct !== undefined && stored.sealed?.ct !== was.ct) return false;
+    if (
+      was.payloadHash !== undefined &&
+      stored.payloadRef?.hash !== was.payloadHash
+    )
+      return false;
+    Object.assign(stored, structuredClone(next));
+    return true;
+  }
+
+  /** Every stream of the org, in the order first appended. */
+  streamsOf(orgId: string): string[] {
+    return [...this.streams.keys()]
+      .map((key) => JSON.parse(key) as [string, string])
+      .filter(([org]) => org === orgId)
+      .map(([, streamId]) => streamId);
   }
 
   async lastSeq(
@@ -154,6 +186,16 @@ export class InMemoryPayloadStore
       if (ref.startsWith(`memory:${orgId}:`) && this.objects.has(ref)) {
         this.referenced.add(ref);
       }
+    }
+  }
+
+  /** Deletes objects of the org by ref; another org's are left alone. */
+  delete(orgId: string, refs: readonly string[]): void {
+    for (const ref of refs) {
+      if (!ref.startsWith(`memory:${orgId}:`)) continue;
+      this.objects.delete(ref);
+      this.owners.delete(ref);
+      this.referenced.delete(ref);
     }
   }
 

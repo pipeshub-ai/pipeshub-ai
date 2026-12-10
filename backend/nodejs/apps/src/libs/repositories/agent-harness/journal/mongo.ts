@@ -57,6 +57,13 @@ export class MongoJournalStore implements JournalStore<Tx> {
                   streamId: { $literal: batch.streamId },
                   lastSeq: { $add: [{ $ifNull: ['$lastSeq', 0] }, count] },
                   ts: { $toDate: { $toLong: this.time.expr() } },
+                  // A new stream is indexed from its first event; one begun before the record index waits for its backfill.
+                  refsIndexed: {
+                    $ifNull: [
+                      '$refsIndexed',
+                      { $eq: [{ $ifNull: ['$lastSeq', 0] }, 0] },
+                    ],
+                  },
                 },
               },
             ],

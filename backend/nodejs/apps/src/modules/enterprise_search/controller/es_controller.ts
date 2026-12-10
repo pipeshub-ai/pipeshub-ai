@@ -192,6 +192,10 @@ import {
 } from '../../agent-harness/transport/scheduled-turn-mark';
 import { shapedForViewer } from '../../agent-harness/domain/token-redaction';
 import type { StoreSession } from '../../../libs/repositories/agent-harness/durable-transaction';
+import {
+  INDEX_STREAMS_MAX,
+  type JournalRecordRedaction,
+} from '../../agent-harness/application/journal-record-redaction';
 import type { Tx } from '../../../libs/repositories/uow';
 import {
   harnessSessionView,
@@ -6429,52 +6433,92 @@ export const conversationsExistInternal = async (
   }
 };
 
-/** A record delete: the records' text leaves the conversations of the token's org; what changed. */
-export const redactRecordsInternal = async (
-  req: AuthenticatedServiceRequest,
-  res: Response,
-  next: NextFunction,
-): Promise<void> => {
-  try {
-    const orgId = req.tokenPayload?.orgId as string | undefined;
-    if (!orgId) throw new BadRequestError('Organization ID is required');
-    const { recordIds } = req.body as { recordIds: string[] };
-    // Saved searches first: the citations are redacted last, as an unredacted one is how the sweep finds what a
-    // failed call left, saved searches included.
-    const searchesChanged = await searches().dropRecords(orgId, recordIds);
-    const changed = await convRepo().redactRecordText(orgId, recordIds);
-    res.status(HTTP_STATUS.OK).json({ ...changed, searches: searchesChanged });
-  } catch (error) {
-    next(error);
-  }
-};
+/** The journal side of a record delete (`JournalRecordRedaction`); absent where no harness is composed. */
+export type JournalRecords = Pick<
+  JournalRecordRedaction<unknown>,
+  'redact' | 'recordIds' | 'indexOlderStreams'
+>;
 
-/** The deleted-record sweep: a page of the records the unredacted citations of the token's org name. */
-export const citedRecordsInternal = async (
-  req: AuthenticatedServiceRequest,
-  res: Response,
-  next: NextFunction,
-): Promise<void> => {
-  try {
-    const orgId = req.tokenPayload?.orgId as string | undefined;
-    if (!orgId) throw new BadRequestError('Organization ID is required');
-    const { after, limit } = req.body as {
-      after?: string | null;
-      limit?: number;
-    };
-    res
-      .status(HTTP_STATUS.OK)
-      .json(
-        await convRepo().listCitedRecordIds(
-          orgId,
-          after ?? null,
-          limit ?? CITED_RECORDS_MAX,
-        ),
-      );
-  } catch (error) {
-    next(error);
-  }
-};
+/**
+ * A record delete: the records' text leaves the journal and the conversations of the token's org; what changed.
+ */
+export const redactRecordsInternal =
+  (journal?: JournalRecords) =>
+  async (
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const orgId = req.tokenPayload?.orgId as string | undefined;
+      if (!orgId) throw new BadRequestError('Organization ID is required');
+      const { recordIds } = req.body as { recordIds: string[] };
+      // The journal and the saved searches first: the citations are redacted last, as an unredacted one is how the
+      // sweep finds what a failed call left (the journal's own index rows go last within its step too).
+      const journalChanged = journal
+        ? await journal.redact(orgId, recordIds)
+        : { events: 0 };
+      const searchesChanged = await searches().dropRecords(orgId, recordIds);
+      const changed = await convRepo().redactRecordText(orgId, recordIds);
+      res.status(HTTP_STATUS.OK).json({
+        ...changed,
+        searches: searchesChanged,
+        journalEvents: journalChanged.events,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+/**
+ * The deleted-record sweep: a page of the records the token's org still holds text of. `citations` (the default):
+ * those its unredacted citations name. `journal`: those its journal's record index names. `journalIndex`: indexes
+ * the org's journal streams begun before the index and answers the records they name; `next` is non-null while such
+ * streams remain (`after` is not read).
+ */
+export const citedRecordsInternal =
+  (journal?: JournalRecords) =>
+  async (
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const orgId = req.tokenPayload?.orgId as string | undefined;
+      if (!orgId) throw new BadRequestError('Organization ID is required');
+      const { after, limit, source } = req.body as {
+        after?: string | null;
+        limit?: number;
+        source?: 'citations' | 'journal' | 'journalIndex';
+      };
+      const max = limit ?? CITED_RECORDS_MAX;
+      let page: { recordIds: string[]; next: string | null };
+      if (source === 'journal') {
+        page = journal
+          ? await journal.recordIds(orgId, after ?? null, max)
+          : { recordIds: [], next: null };
+      } else if (source === 'journalIndex') {
+        const indexed = journal
+          ? await journal.indexOlderStreams(
+              orgId,
+              Math.min(max, INDEX_STREAMS_MAX),
+            )
+          : { recordIds: [], more: false };
+        page = {
+          recordIds: indexed.recordIds,
+          next: indexed.more ? JOURNAL_INDEX_MORE : null,
+        };
+      } else {
+        page = await convRepo().listCitedRecordIds(orgId, after ?? null, max);
+      }
+      res.status(HTTP_STATUS.OK).json(page);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+/** `next` of a `journalIndex` page while older journal streams remain: any non-null value asks again. */
+export const JOURNAL_INDEX_MORE = 'more';
 
 export const streamAgentConversation = (
   appConfig: AppConfig,

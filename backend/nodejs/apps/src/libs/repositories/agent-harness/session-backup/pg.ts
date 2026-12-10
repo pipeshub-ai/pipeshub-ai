@@ -95,6 +95,11 @@ const TABLES: ReadonlyArray<{
     mongo: 'agentJournalPayloads',
     select: (s) => ({ where: 'owner_session_id = $2', values: [s.sessionId] }),
   },
+  {
+    table: 'harness.journal_record_refs',
+    mongo: 'agentJournalRecordRefs',
+    select: bySession,
+  },
   ...(
     [
       'harness.workspace_manifests',

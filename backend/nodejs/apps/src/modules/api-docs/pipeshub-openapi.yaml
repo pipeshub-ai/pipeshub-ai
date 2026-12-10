@@ -64841,13 +64841,15 @@ paths:
     post:
       tags:
         - Internal Conversations
-      summary: Remove deleted records' text from stored conversations (service-to-service)
+      summary: Remove deleted records' text from stored conversations and the agent journal (service-to-service)
       description: |
         For each record id, in the org named by the scoped token: every citation of the record keeps its id,
         `chunkIndex`, `recordId` and position and loses its text (`content` empty, `metadata.recordDeleted`
         true), and the answers that cite or read the record lose the results of their tool calls. An answer's
         own text is not changed. Idempotent. The indexing and connectors services call it after a record
-        delete. Saved searches that list the record lose its entry in `records`.
+        delete. Saved searches that list the record lose its entry in `records`. The agent journal's events
+        that hold the record's text are rewritten without it, and the tool results of the runs that read it
+        are replaced by a placeholder that says the result is no longer available.
         Not callable with a user's bearer token.
       operationId: internalRedactConversationRecords
       security:
@@ -64872,7 +64874,7 @@ paths:
                     maxLength: 128
       responses:
         '200':
-          description: How many citations, messages and saved searches this call changed.
+          description: How many citations, messages, saved searches and journal events this call changed.
           content:
             application/json:
               schema:
@@ -64881,6 +64883,7 @@ paths:
                   - citations
                   - messages
                   - searches
+                  - journalEvents
                 properties:
                   citations:
                     type: integer
@@ -64889,6 +64892,9 @@ paths:
                     type: integer
                     minimum: 0
                   searches:
+                    type: integer
+                    minimum: 0
+                  journalEvents:
                     type: integer
                     minimum: 0
         '400':
@@ -64900,11 +64906,16 @@ paths:
     post:
       tags:
         - Internal Conversations
-      summary: A page of the records unredacted citations name (service-to-service)
+      summary: A page of the records the org still holds text of (service-to-service)
       description: |
-        The record ids that citations not yet redacted name in the org named by the scoped token, in order after
-        `after`, read from at most `limit` citations. Web pages and live items are left out. `next` is where
-        the following page starts, null at the end. The connectors service's deleted-record sweep calls it.
+        A page of record ids the org named by the scoped token still holds text of, by `source`:
+        `citations` (the default), those citations not yet redacted name, in order after `after`, read from at
+        most `limit` citations; `journal`, those the agent journal's record index names, in order after
+        `after`, read from at most `limit` index rows; `journalIndex`, indexes up to 50 (and at most `limit`)
+        of the org's journal streams begun before the record index and answers the record ids they hold text
+        of, with a non-null `next` while such streams remain (`after` is not read). Web pages and live items
+        are left out. `next` is where the following page starts, null at the end. The connectors service's
+        deleted-record sweep calls it.
         Not callable with a user's bearer token.
       operationId: internalCitedConversationRecords
       security:
@@ -64926,6 +64937,12 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 5000
+                source:
+                  type: string
+                  enum:
+                    - citations
+                    - journal
+                    - journalIndex
       responses:
         '200':
           description: The page of record ids.

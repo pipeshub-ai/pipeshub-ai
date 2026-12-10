@@ -37,7 +37,7 @@ const IDENTITY_EPOCH = 6;
 const OAUTH_EPOCH = 6;
 const INTEGRATIONS_EPOCH = 3;
 /** The harness branch (`backend/db/versions/harness`): every harness and control-plane store's tables. */
-const HARNESS_EPOCH = 11;
+const HARNESS_EPOCH = 14;
 const IDENTITY_REPOSITORIES = [
   'identity',
   'credential',

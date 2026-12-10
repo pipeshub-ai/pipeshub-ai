@@ -28,6 +28,7 @@ import {
   sessionParticipants,
   sharedArtifacts,
   sharedCitations,
+  journalRecords,
 } from '../../agent-harness/composition';
 import {
   slackSurface,
@@ -450,20 +451,20 @@ export function createConversationalRouter(container: Container): Router {
     conversationsExistInternal,
   );
 
-  // A record delete in the connectors or indexing service: the records' text leaves the org's conversations.
+  // A record delete in the connectors or indexing service: the records' text leaves the org's journal and conversations.
   router.post(
     '/internal/records/redact',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
     ValidationMiddleware.validate(redactRecordsSchema),
-    redactRecordsInternal,
+    redactRecordsInternal(journalRecords(container)),
   );
 
-  // The connectors service's deleted-record sweep: which records the org's unredacted citations name.
+  // The connectors service's deleted-record sweep: which records the org's unredacted citations or its journal name.
   router.post(
     '/internal/records/cited',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
     ValidationMiddleware.validate(citedRecordsSchema),
-    citedRecordsInternal,
+    citedRecordsInternal(journalRecords(container)),
   );
 
   router.post(
