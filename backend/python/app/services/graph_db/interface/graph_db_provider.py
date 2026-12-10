@@ -83,7 +83,7 @@ class WaitingRecordPage(list):
     another org than the connector's walk (a record whose ``orgId`` is not that of its connector's owner: a data inconsistency the sweep reports and does not
     send). A store whose read cannot see another org's rows reports 0."""
 
-    def __init__(self, rows: Any = (), *, rows_read: int | None = None, last_key: str | None = None, foreign_org_rows: int = 0, last_clock: float | None = None, unmarked: list[str] | None = None) -> None:
+    def __init__(self, rows: Any = (), *, rows_read: int | None = None, last_key: str | None = None, foreign_org_rows: int = 0, last_clock: float | None = None, unmarked: list[str] | None = None) -> None:  # noqa: ANN401
         super().__init__(rows)
         self.rows_read = len(self) if rows_read is None else rows_read
         self.last_key = last_key if last_key is not None else (self[-1].get("_key") if self else None)
