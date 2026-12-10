@@ -742,7 +742,9 @@
     "docs": "文档",
     "enterprise": {
       "label": "企业版提供",
+      "labelBusiness": "Business 和企业版提供",
       "tooltip": "PipesHub 企业版包含此功能",
+      "tooltipBusiness": "Business 方案和 PipesHub 企业版包含此功能",
       "short": "EE"
     },
     "errorBoundary": {
@@ -4267,9 +4269,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML 单点登录和 OpenID Connect",
-        "description": "让成员通过 Okta、OneLogin 或其他 SAML 2.0 或 OpenID Connect 身份提供商登录。"
+      "lockedSaml": {
+        "title": "SAML 单点登录",
+        "description": "让成员通过 Okta、OneLogin 或其他 SAML 2.0 身份提供商登录。"
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect 登录",
+        "description": "让成员通过任意 OpenID Connect 身份提供商登录。"
       }
     },
     "connectors": {

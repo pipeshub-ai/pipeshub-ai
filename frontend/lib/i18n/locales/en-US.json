@@ -745,7 +745,9 @@
     "docs": "Docs",
     "enterprise": {
       "label": "Available in Enterprise",
+      "labelBusiness": "Available in Business and Enterprise",
       "tooltip": "Included in PipesHub Enterprise Edition",
+      "tooltipBusiness": "Included in Business and in PipesHub Enterprise Edition",
       "short": "EE"
     },
     "errorBoundary": {
@@ -4304,9 +4306,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML single sign-on and OpenID Connect",
-        "description": "Sign people in through Okta, OneLogin or any other SAML 2.0 or OpenID Connect identity provider."
+      "lockedSaml": {
+        "title": "SAML single sign-on",
+        "description": "Sign people in through Okta, OneLogin or any other SAML 2.0 identity provider."
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect sign-in",
+        "description": "Sign people in through any OpenID Connect identity provider."
       }
     },
     "connectors": {

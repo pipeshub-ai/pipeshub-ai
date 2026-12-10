@@ -769,7 +769,9 @@
     "docs": "Dokumentace",
     "enterprise": {
       "label": "K dispozici v Enterprise",
+      "labelBusiness": "K dispozici v Business a Enterprise",
       "tooltip": "Součástí edice PipesHub Enterprise",
+      "tooltipBusiness": "Součástí plánu Business i edice PipesHub Enterprise",
       "short": "EE"
     },
     "errorBoundary": {
@@ -4430,9 +4432,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "Jednotné přihlášení SAML a OpenID Connect",
-        "description": "Přihlašujte uživatele přes Okta, OneLogin nebo jiného poskytovatele identity SAML 2.0 či OpenID Connect."
+      "lockedSaml": {
+        "title": "Jednotné přihlášení SAML",
+        "description": "Přihlašujte uživatele přes Okta, OneLogin nebo jiného poskytovatele identity SAML 2.0."
+      },
+      "lockedOidc": {
+        "title": "Přihlášení přes OpenID Connect",
+        "description": "Přihlašujte uživatele přes libovolného poskytovatele identity OpenID Connect."
       }
     },
     "connectors": {

@@ -742,7 +742,9 @@
     "docs": "문서",
     "enterprise": {
       "label": "Enterprise에서 제공",
+      "labelBusiness": "Business 및 Enterprise에서 제공",
       "tooltip": "PipesHub Enterprise Edition에 포함",
+      "tooltipBusiness": "Business 플랜과 PipesHub Enterprise Edition에 포함",
       "short": "EE"
     },
     "errorBoundary": {
@@ -4267,9 +4269,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML 싱글 사인온 및 OpenID Connect",
-        "description": "Okta, OneLogin 또는 기타 SAML 2.0·OpenID Connect ID 공급자로 로그인하도록 합니다."
+      "lockedSaml": {
+        "title": "SAML 싱글 사인온",
+        "description": "Okta, OneLogin 또는 기타 SAML 2.0 ID 공급자로 로그인하도록 합니다."
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect 로그인",
+        "description": "모든 OpenID Connect ID 공급자로 로그인하도록 합니다."
       }
     },
     "connectors": {

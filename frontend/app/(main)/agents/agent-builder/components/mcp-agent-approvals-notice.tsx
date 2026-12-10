@@ -15,7 +15,7 @@ export function McpAgentApprovalsNotice() {
       <Text size="1" style={{ color: 'var(--agent-flow-text-muted)' }}>
         {t('agentBuilder.mcpAgentApprovals')}
       </Text>
-      <EnterpriseBadge tooltip={t('agentBuilder.mcpAgentApprovalsEnterprise')} />
+      <EnterpriseBadge availableIn="enterprise" tooltip={t('agentBuilder.mcpAgentApprovalsEnterprise')} />
     </Flex>
   );
 }

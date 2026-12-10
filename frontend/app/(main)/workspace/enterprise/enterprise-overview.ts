@@ -1,3 +1,4 @@
+import type { AvailableIn } from '@/app/components/ui/enterprise-badge';
 import { ENTERPRISE_FEATURES, type EnterpriseFeature } from './enterprise-feature-pages';
 
 export interface EnterpriseOverviewItem {
@@ -73,6 +74,13 @@ export const ENTERPRISE_OVERVIEW_GROUPS: EnterpriseOverviewGroup[] = [
 ];
 
 export const ENTERPRISE_OVERVIEW_ITEMS = ENTERPRISE_OVERVIEW_GROUPS.flatMap((group) => group.items);
+
+/** Which plans have a feature in this table, for its lock: Business too when `inPro`. */
+export function planOf(key: string): AvailableIn {
+  const item = ENTERPRISE_OVERVIEW_ITEMS.find((i) => i.key === key);
+  if (!item) throw new Error(`No plans-table entry named ${key}`);
+  return item.inPro ? 'business' : 'enterprise';
+}
 
 /** What Business adds to Community, on its plan card. */
 export const PRO_PLAN_ITEMS = ENTERPRISE_OVERVIEW_ITEMS.filter((item) => item.inPro);

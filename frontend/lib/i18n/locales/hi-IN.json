@@ -728,7 +728,9 @@
     "docs": "दस्तावेज़",
     "enterprise": {
       "label": "एंटरप्राइज़ में उपलब्ध",
+      "labelBusiness": "Business और एंटरप्राइज़ में उपलब्ध",
       "tooltip": "PipesHub एंटरप्राइज़ संस्करण में शामिल",
+      "tooltipBusiness": "Business प्लान और PipesHub एंटरप्राइज़ संस्करण में शामिल",
       "short": "EE"
     },
     "errorBoundary": {
@@ -4180,9 +4182,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML सिंगल साइन-ऑन और OpenID Connect",
-        "description": "Okta, OneLogin या किसी अन्य SAML 2.0 या OpenID Connect पहचान प्रदाता से लोगों को साइन इन कराएँ।"
+      "lockedSaml": {
+        "title": "SAML सिंगल साइन-ऑन",
+        "description": "Okta, OneLogin या किसी अन्य SAML 2.0 पहचान प्रदाता से लोगों को साइन इन कराएँ।"
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect साइन-इन",
+        "description": "किसी भी OpenID Connect पहचान प्रदाता से लोगों को साइन इन कराएँ।"
       }
     },
     "connectors": {
