@@ -20,3 +20,19 @@ async def test_a_mock_with_a_mode_reads_as_that_mode_and_keeps_its_other_answers
     config = resolver_ready(config, ai_mode="cpu")
     assert (await chat_profile(config, "org-1")).compact
     assert await config.get_config("/services/webSearch") == {"other": "/services/webSearch"}
+
+
+async def test_a_bare_mock_configuration_still_fails_loudly_in_the_resolver() -> None:
+    """The helper is the tests' answer, not the product's: a configuration whose change feed answers with a mock is a
+    misconfiguration, and the resolver raises instead of reading around it."""
+    from unittest.mock import MagicMock
+
+    import pytest
+
+    from app.ai_mode.resolver import AiModeResolver
+
+    config = MagicMock()
+    config.get_config = AsyncMock(return_value={})
+    config.publish_change_heartbeat = AsyncMock()
+    with pytest.raises(TypeError):
+        await AiModeResolver(config).resolve("org-1")
