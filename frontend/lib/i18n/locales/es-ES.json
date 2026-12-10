@@ -6963,6 +6963,7 @@
           "not_found": "No se encontró esa solicitud de código. Envía un código nuevo.",
           "already_licensed": "Esta instalación o este correo ya tiene una licencia de pago.",
           "development_used": "Este correo o esta instalación ya ha tenido una clave de desarrollo. Las claves de desarrollo son únicas y no se renuevan.",
+          "paid_install": "Esta instalación ha tenido una suscripción de pago, así que cuenta como instalación de producción y no puede obtener una clave de desarrollo. Compra Business para seguir usándolo, u obtén una clave de desarrollo en una instalación de pruebas aparte.",
           "email_not_verified": "Vuelve a confirmar tu correo. La confirmación dura una hora.",
           "seats_in_use": "Ya hay más personas con plaza. Elige un número mayor o quita personas primero.",
           "payment_failed": "La tarjeta fue rechazada, así que no cambió nada. Actualízala en Gestionar suscripción.",

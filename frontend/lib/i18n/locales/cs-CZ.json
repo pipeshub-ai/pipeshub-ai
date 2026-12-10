@@ -7157,6 +7157,7 @@
           "not_found": "Tento požadavek na kód nebyl nalezen. Pošlete si nový kód.",
           "already_licensed": "Tato instalace nebo e-mail už má placenou licenci.",
           "development_used": "Tento e-mail nebo tato instalace už vývojový klíč měly. Vývojové klíče jsou jednorázové a neprodlužují se.",
+          "paid_install": "Tato instalace měla placené předplatné, proto se počítá jako produkční a vývojový klíč pro ni získat nelze. Pokud chcete Business dál používat, kupte si ho, nebo si vývojový klíč vyžádejte na samostatné testovací instalaci.",
           "email_not_verified": "Ověřte svůj e-mail znovu. Ověření platí hodinu.",
           "seats_in_use": "Místo už má více lidí. Zvolte vyšší číslo, nebo nejprve odeberte lidi.",
           "payment_failed": "Karta byla zamítnuta, takže se nic nezměnilo. Aktualizujte ji ve Správě předplatného.",
