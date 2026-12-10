@@ -129,8 +129,23 @@ async def search_code_impl(
     limit = max(1, min(int(limit or DEFAULT_SEARCH_LIMIT), max_limit))
     access = RecordAccess(graph_provider, org_id, user_id)
     if mode == "identifier":
-        return await _by_identifier(graph_provider, org_id, connector_id, pattern, path, repo,
-                                    limit, include_tests=include_tests, access=access)
+        out = await _by_identifier(graph_provider, org_id, connector_id, pattern, path, repo,
+                                   limit, include_tests=include_tests, access=access)
+        if out["matches"] or blob_store is None or len(pattern) > _MAX_PATTERN:
+            return out
+        # Models send grep lines (`foo(x)`, `self.foo = 1`) as names; their text matches beat an empty answer.
+        matcher = re.compile(re.escape(pattern))
+        if path:
+            text = await _by_text(graph_provider, blob_store, org_id, connector_id, matcher, "text", path,
+                                  repo, limit, include_tests=include_tests, access=access)
+        else:
+            text = await _by_index(graph_provider, retrieval_service, blob_store, org_id, user_id, connector_id,
+                                   matcher, "text", repo, limit, include_tests=include_tests, access=access)
+        if not text.get("matches"):
+            return out
+        text["note"] = " ".join(filter(None, (
+            "No definition has that name; these are text matches for the pattern.", text.get("note"))))
+        return text
     if mode == "external":
         return await _by_external(graph_provider, org_id, connector_id, pattern, (name or "").strip() or None,
                                   path, repo, limit, include_tests=include_tests, access=access)
@@ -159,7 +174,7 @@ async def _by_identifier(
     repo: str | None, limit: int, *, include_tests: bool, access: RecordAccess,
 ) -> dict[str, Any]:
     """Every definition named ``name`` (case-insensitive), exactly, from the index."""
-    bare = name.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+    bare = _identifier_name(name)
     folded = {"orgId": org_id, "connectorId": connector_id, "nameFolded": bare.lower()}
     # The name as typed is read on its own first: the case-insensitive read stops at _IDENTIFIER_ROWS, and
     # ``Disposable`` must not be lost past hundreds of ``disposable`` fields. Same index, one more filter.
@@ -198,6 +213,18 @@ async def _by_identifier(
         out["hint"] = ("No definition has that name. For text inside bodies (a string, a "
                        "call site), use mode='text'.")
     return out
+
+
+_GREP_KEYWORD = re.compile(r"^(?:async\s+def|def|class)\s+")
+# Up to the call's ``(``; C++ ``operator()`` keeps its own parentheses, being stored under that name.
+_UP_TO_CALL = re.compile(r"(?:operator\(\)|[^(])*")
+
+
+def _identifier_name(pattern: str) -> str:
+    """The name in a grep-style pattern: ``def foo(x):``, ``class Foo:``, ``self.foo(``, ``mod:Foo``, ``a.b.foo``."""
+    name = _UP_TO_CALL.match(_GREP_KEYWORD.sub("", pattern)).group().strip().rstrip(":").strip()
+    # The last dotted part, so ``self.`` / ``cls.`` and module prefixes go too.
+    return name.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
 
 
 async def _in_scope(
