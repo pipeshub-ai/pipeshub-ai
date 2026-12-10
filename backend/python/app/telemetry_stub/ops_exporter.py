@@ -1,3 +1,4 @@
+import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -14,5 +15,7 @@ def publish_counters_at_exit(service: str, metrics: Callable[[], dict[str, list[
     return False
 
 
-def set_record_status_counts(counts: Mapping[str, int] | None) -> None:
+def set_record_status_counts(
+    counts: Mapping[str, int] | None, *, fresh_until: float = float("inf"), clock: Callable[[], float] = time.monotonic,
+) -> None:
     return None

@@ -335,21 +335,25 @@ def membership_metrics() -> dict[str, list[list[Any]]]:
     return {name: rows for name, rows in metrics_snapshot().items() if name in SERIES}
 
 
-_record_status: dict[str, int] | None = None
+_record_status: tuple[dict[str, int], float, Callable[[], float]] | None = None
 
 
-def set_record_status_counts(counts: Mapping[str, int] | None) -> None:
-    """The counts ``pipeshub_records_by_indexing_status`` serves from this process; ``None`` drops the series."""
+def set_record_status_counts(
+    counts: Mapping[str, int] | None, *, fresh_until: float = float("inf"), clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """The counts ``pipeshub_records_by_indexing_status`` serves from this process until ``clock()`` passes ``fresh_until``
+    (whether or not a newer count is still running); ``None`` drops the series."""
     global _record_status  # noqa: PLW0603 - one set of counts per process, read by the exporter thread
-    _record_status = None if counts is None else dict(counts)  # replaced whole, never changed in place: the exporter thread reads it
+    # replaced whole, never changed in place: the exporter thread reads it
+    _record_status = None if counts is None else (dict(counts), fresh_until, clock)
 
 
 def record_status_metrics() -> dict[str, list[list[Any]]]:
-    """The record status series of this process; absent unless it refreshes them."""
-    counts = _record_status
-    if counts is None:
+    """The record status series of this process; absent unless it refreshes them, and once its counts are past their deadline."""
+    held = _record_status
+    if held is None or held[2]() > held[1]:
         return {}
-    return {"pipeshub_records_by_indexing_status": [[[status], float(n)] for status, n in counts.items()]}
+    return {"pipeshub_records_by_indexing_status": [[[status], float(n)] for status, n in held[0].items()]}
 
 
 def derive_metrics(service: str, signal: Mapping[str, Any]) -> dict[str, list[list[Any]]]:

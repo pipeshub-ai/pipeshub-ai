@@ -4,9 +4,10 @@ Started only when the exporter is on, and only the reporting worker counts (``sh
 lifespan, and one count per worker would multiply the reads and mix counts of different ages under the exporter's ``max``.
 Refreshes run one after another; the next starts ``max(MIN_INTERVAL_S, DUTY x the last one's duration)`` later, so the count
 takes at most 1% of the store's time however large the graph grows. The store is asked to stop a count past ``TIMEOUT_S`` and
-the loop stops waiting for it then. A failed count drops the series when the next count would start after the last success
-is ``STALE_INTERVALS`` times the interval in force at that success old: a count that old is never served as the current one,
-and ``absent()`` alerts on the gap (a last-success timestamp series would need its own alert rule to mean anything).
+the loop stops waiting for it then. A success is served until it is ``STALE_INTERVALS`` times the interval in force at that
+success old, checked when the exporter reads it, so a count still running past that deadline does not keep it served; a failed
+count drops it at once when the next count would start after that deadline. A count that old is never served as the current
+one, and ``absent()`` alerts on the gap (a last-success timestamp series would need its own alert rule to mean anything).
 """
 from __future__ import annotations
 
@@ -76,7 +77,8 @@ async def refresh_record_status(
                 now = clock()
                 interval = max(MIN_INTERVAL_S, DUTY * (now - started))
                 fresh_until = now + STALE_INTERVALS * interval
-                set_record_status_counts(counts)
+                # The deadline also holds while a later count is still running: the exporter stops serving at it.
+                set_record_status_counts(counts, fresh_until=fresh_until, clock=clock)
                 log_event(logger, "indexing.status_counts", duration_ms=round((now - started) * 1000),
                           **{status.lower(): n for status, n in counts.items()})
         _ = await sleep(interval)

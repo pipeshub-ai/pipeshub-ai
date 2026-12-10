@@ -20,8 +20,6 @@ from app.core.org_context import MissingOrgContext, for_org, system
 from app.modules.indexing import record_status_metrics
 from app.telemetry import ops_exporter
 
-from .test_legacy_migrations import orgs as orgs
-
 if TYPE_CHECKING:
     from collections.abc import Coroutine
 

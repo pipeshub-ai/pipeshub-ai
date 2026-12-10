@@ -32,8 +32,9 @@ def _no_series() -> Iterator[None]:
 
 
 class _Graph:
-    """Answers each count with the next of ``answers``: a dict, an exception to raise, or ``(answer, seconds it takes)``; a bare
-    answer takes ``took`` seconds. ``now`` is the loop's clock, which the fake sleep moves too."""
+    """Answers each count with the next of ``answers``: a dict, an exception to raise, a function called mid-count that returns the
+    dict, or ``(answer, seconds it takes)``; a bare answer takes ``took`` seconds. ``now`` is the loop's clock, which the fake sleep
+    moves too."""
 
     def __init__(self, *answers: object, took: float = 0.5) -> None:
         self.answers = list(answers)
@@ -53,7 +54,7 @@ class _Graph:
         self.now += took
         if isinstance(answer, BaseException):
             raise answer
-        return answer
+        return answer() if callable(answer) else answer
 
 
 async def _run(graph: _Graph, rounds: int, *, should_run=lambda: True, seen=None) -> list[float]:
@@ -138,6 +139,24 @@ async def test_the_interval_in_force_at_the_success_sets_how_long_its_count_is_k
     # 565.5 s (next would start at 625.5 s: dropped).
     await _run(_Graph(({"COMPLETED": 7}, 2.0), *[RuntimeError("down") for _ in range(8)]), 9, seen=seen)
     assert seen == [7.0] * 7 + [None, None]
+
+
+async def test_a_count_still_running_past_the_deadline_of_the_last_success_does_not_keep_it_served() -> None:
+    during: list[float | None] = []
+
+    def slow_count() -> dict[str, int]:
+        graph.now = 310.0                                  # the count started at 282.5 and runs past 301
+        during.append(_served().get("COMPLETED"))
+        graph.now = 342.5
+        return {"COMPLETED": 9}
+
+    # a 1 s success: interval 100 s, fresh until 301 s; fast misses end at 101.5, 162 and 222.5 s, each with its next count by
+    # 282.5 s (kept); the count from 282.5 s runs 60 s.
+    seen: list[float | None] = []
+    graph = _Graph(({"COMPLETED": 7}, 1.0), *[RuntimeError("down") for _ in range(3)], (slow_count, 0.0))
+    await _run(graph, 5, seen=seen)
+    assert during == [None]                                # absent from 301 s although no count has failed since
+    assert seen == [7.0, 7.0, 7.0, 7.0, 9.0]               # the next success serves again
 
 
 async def test_a_count_that_does_not_answer_is_abandoned_as_a_miss(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

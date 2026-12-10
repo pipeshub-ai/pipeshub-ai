@@ -44,6 +44,16 @@ def test_dropped_counts_serve_no_series(tmp_path: Path) -> None:
     assert SERIES not in _scrape(tmp_path)
 
 
+def test_counts_are_served_until_their_deadline_and_not_after_whoever_reads_them() -> None:
+    now = [100.0]
+    ox.set_record_status_counts({"COMPLETED": 5}, fresh_until=300.0, clock=lambda: now[0])
+    assert ox.record_status_metrics()[SERIES] == [[["COMPLETED"], 5.0]]
+    now[0] = 300.0
+    assert ox.record_status_metrics()                      # served up to the deadline itself
+    now[0] = 300.5
+    assert ox.record_status_metrics() == {}                # past it, absent with no new call from the loop
+
+
 def test_a_cut_over_the_series_budget_takes_the_parse_and_fleet_families_before_this_one() -> None:
     names = list(ox.SERIES)
     later = [n for n in names if n.startswith("pipeshub_parse_") or ox.SERIES[n].fleet]
