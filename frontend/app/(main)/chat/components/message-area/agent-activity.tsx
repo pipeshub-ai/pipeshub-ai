@@ -1931,6 +1931,11 @@ export function CollapsibleActivitySection({
     [parts, t, plan, liveMs, files, isStreaming, cost],
   );
   const summary = waitingSummary ?? counted;
+  const waitingWords =
+    waitingLine ??
+    (since !== undefined
+      ? t('interaction.waitingCountSince', { count: waiting, time: since })
+      : t('interaction.waitingCount', { count: waiting }));
 
   const handleToggle = useCallback(() => {
     setTouched(true);
@@ -1976,23 +1981,24 @@ export function CollapsibleActivitySection({
           </Text>
         </Flex>
         {waiting > 0 ? (
+          // A long line ("Waiting for you to reconnect GitHub") gives way with an ellipsis, its words in a tooltip,
+          // so "View activity" stays inside the row at 375 px.
           <Text
             size="1"
             weight="medium"
+            truncate
             data-testid="interaction-waiting-count"
+            title={waitingWords}
             style={{
               color: 'var(--amber-11)',
               backgroundColor: 'var(--amber-a3)',
               borderRadius: 999,
               padding: '1px 8px',
-              flexShrink: 0,
-              whiteSpace: 'nowrap',
+              minWidth: 0,
+              flexShrink: 1,
             }}
           >
-            {waitingLine ??
-              (since !== undefined
-                ? t('interaction.waitingCountSince', { count: waiting, time: since })
-                : t('interaction.waitingCount', { count: waiting }))}
+            {waitingWords}
           </Text>
         ) : null}
         {trailing ? (

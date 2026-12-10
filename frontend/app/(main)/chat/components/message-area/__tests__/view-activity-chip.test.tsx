@@ -84,4 +84,29 @@ describe('View activity on the steps header', () => {
     expect(text.getAttribute('title')).toBe(text.textContent);
     expect(text.textContent).toContain('Jira');
   });
+
+  it('VA-4: a long waiting line gives way with an ellipsis, its words in a tooltip, and View activity keeps its place', () => {
+    const line = 'Waiting for you to reconnect GitHub so the agent can open the pull request it prepared';
+    render(
+      <Theme accentColor="jade">
+        <CollapsibleActivitySection
+          parts={parts}
+          waiting={1}
+          waitingLine={line}
+          trailing={<ViewActivityButton run={RUN as never} isMobile={false} />}
+        >
+          <div>steps</div>
+        </CollapsibleActivitySection>
+      </Theme>,
+    );
+    const badge = screen.getByTestId('interaction-waiting-count');
+    expect(badge.className).toContain('rt-truncate');
+    expect(badge.getAttribute('title')).toBe(line);
+    expect(badge.textContent).toBe(line);
+    expect(badge.style.minWidth).toMatch(/^0(px)?$/);
+    expect(badge.style.flexShrink).toBe('1');
+    const row = screen.getByTestId('activity-summary-row');
+    expect(badge.parentElement).toBe(row);
+    expect(screen.getByTestId('activity-summary-trailing').className).toContain('rt-r-fs-0');
+  });
 });
