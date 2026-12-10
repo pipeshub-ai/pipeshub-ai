@@ -10899,8 +10899,12 @@ async def _create_or_update_oauth_config(
     # Get OAuth configs for this connector type
     oauth_config_path = _get_oauth_config_path(connector_type)
     # Uncached: the whole list is written back, and people now save their own apps into it. A failed
-    # read raises: read as empty, the write would drop every other app.
-    oauth_configs = await config_service.get_config(oauth_config_path, default=[], use_cache=False, raise_on_error=True)
+    # read raises: read as empty, the write would drop every other app. A copy: the uncached read still
+    # leaves the list it returns in the store's cache, and an update refused below (a stored http
+    # destination) must not change what later cached reads return.
+    oauth_configs = copy.deepcopy(
+        await config_service.get_config(oauth_config_path, default=[], use_cache=False, raise_on_error=True)
+    )
 
     if not isinstance(oauth_configs, list):
         oauth_configs = []

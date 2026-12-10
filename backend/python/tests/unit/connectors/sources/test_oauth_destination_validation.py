@@ -322,6 +322,20 @@ async def test_a_toolset_app_update_that_keeps_a_stored_http_destination_is_refu
 
 
 @pytest.mark.asyncio
+async def test_a_refused_toolset_app_update_leaves_the_list_it_read_as_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The list read may be the store's cached one: a refused update changes nothing of it."""
+    apps = _Apps([_stored_app(instanceUrl="http://jira.corp.example")])
+    read = copy.deepcopy(apps.apps)
+
+    with pytest.raises(toolsets.InvalidAuthConfigError):
+        await _update_toolset_app(apps, monkeypatch)
+
+    assert apps.apps == read
+
+
+@pytest.mark.asyncio
 async def test_a_toolset_app_update_that_keeps_a_stored_https_destination_is_saved(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -354,6 +368,25 @@ async def test_a_connector_app_update_that_keeps_a_stored_bad_destination_is_ref
 
     assert refused.value.status_code == HttpStatusCode.BAD_REQUEST.value
     assert apps.written is None
+
+
+class _CachedApps(_Apps):
+    """A store whose read answers the list it keeps in its cache, as ``get_config(use_cache=False)`` does."""
+
+    async def get_config(self, _key: str, default: Any = None, **_kwargs: Any) -> Any:  # noqa: ANN401
+        return self.apps
+
+
+@pytest.mark.asyncio
+async def test_a_refused_connector_app_update_leaves_the_cached_list_as_it_was() -> None:
+    """A refused update changes nothing of the list later cached reads return."""
+    apps = _CachedApps([_stored_app(instanceUrl="http://jira.corp.example")])
+    read = copy.deepcopy(apps.apps)
+
+    with pytest.raises(HTTPException):
+        await _update_connector_app(apps)
+
+    assert apps.apps == read
 
 
 @pytest.mark.asyncio

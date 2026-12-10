@@ -989,7 +989,11 @@ async def _create_or_update_toolset_oauth_config(
         raise InvalidAuthConfigError(str(e)) from e
 
     try:
-        oauth_configs = await _get_oauth_configs_for_type(toolset_type, config_service, raise_on_error=True)
+        # A copy: the uncached read still leaves the list it returns in the store's cache, and an update
+        # refused below (a stored http destination) must not change what later cached reads return.
+        oauth_configs = copy.deepcopy(
+            await _get_oauth_configs_for_type(toolset_type, config_service, raise_on_error=True)
+        )
 
         if oauth_config_id:
             # Try to update existing
