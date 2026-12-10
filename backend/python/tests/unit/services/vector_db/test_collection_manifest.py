@@ -32,7 +32,7 @@ class FakeKV:
         self.down = False
 
     def as_config_service(self):
-        async def get_config(key, default=None, raise_on_error=False, use_cache=True):
+        async def get_config(key, default=None, raise_on_error=False, use_cache=True, **_):
             self.reads += 1
             if self.down:
                 # What ConfigurationService.get_config does with a store
@@ -311,6 +311,34 @@ class TestAfterTheWholeRead:
         await CollectionManifestStore(svc, MagicMock()).record(_entry("c"))
         assert kv.names() == {"bad", "c"}
         assert (await _store(kv).get("bad", fresh=True)) == _entry("bad")
+
+
+class TestOneStoreReadByOthersMeanwhile:
+    @pytest.mark.asyncio
+    async def test_a_fresh_read_on_the_same_store_does_not_change_how_a_record_writes(self) -> None:
+        """record() reads 'shared' as absent and waits on a repair; meanwhile another process creates it as entities
+        and a reader of the same store reads it fresh. The record must still create, fail, and be refused."""
+        kv = FakeKV()
+        kv.data[MANIFEST_ENTRY_PREFIX + "bad"] = {"unexpected_field": True}
+        other = _store(kv)
+        svc = kv.as_config_service()
+        real = svc.get_config.side_effect
+        store = CollectionManifestStore(svc, MagicMock())
+        state = {"reads": 0}
+
+        async def get_config(key, default=None, raise_on_error=False, use_cache=True, **_):  # noqa: ANN202
+            value = await real(key, default, raise_on_error, use_cache)
+            if key == MANIFEST_ENTRY_PREFIX + "bad":
+                state["reads"] += 1
+                if state["reads"] == 2:  # the repair's second look at it: the record is past its type check
+                    await other.record(_entry("shared", ctype="entities"))
+                    await store.get("shared", fresh=True)
+            return value
+
+        svc.get_config = AsyncMock(side_effect=get_config)
+        with pytest.raises(ManifestConflictError):
+            await store.record(_entry("shared", ctype="records"))
+        assert (await _store(kv).get("shared", fresh=True)).collection_type == "entities"
 
 
 class TestRepairOfMalformedContent:

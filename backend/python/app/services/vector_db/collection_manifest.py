@@ -60,6 +60,17 @@ class ManifestConflictError(Exception):
 
 
 @dataclass(frozen=True)
+class _Seen:
+    """What one read found besides the entries: the collections' own keys (raw), the names the whole-map value holds,
+    whether that value was unusable, and each malformed entry's own value (None when only the whole-map value holds it)."""
+
+    own_raw: dict[str, object]
+    legacy_names: set[str]
+    legacy_unusable: bool
+    malformed: dict[str, object]
+
+
+@dataclass(frozen=True)
 class ManagedCollection:
     """One entry of the persisted collection manifest."""
 
@@ -122,6 +133,8 @@ class CollectionManifestStore:
             for _ in range(_CREATE_ATTEMPTS):
                 # A read that failed raises: acting on it would take a stored entry for an absent one.
                 entries = await self._read(fresh=True, raise_if_unreadable=True)
+                # Taken before any await: a concurrent fresh read on this store replaces the shared copy.
+                seen = self._seen()
                 existing = entries.get(entry.name)
                 if existing == entry:
                     return
@@ -131,9 +144,9 @@ class CollectionManifestStore:
                         f"'{existing.collection_type}' and cannot also be "
                         f"'{entry.collection_type}'."
                     )
-                await self._repair()
+                await self._repair(seen)
                 key = MANIFEST_ENTRY_PREFIX + entry.name
-                if self._own_raw.get(entry.name) is None:
+                if seen.own_raw.get(entry.name) is None:
                     # No key of its own at the read: only one process creates it, and one that loses reads again,
                     # so the type it finds there is checked above before anything is written.
                     if await self._config_service.create_config_if_absent(key, asdict(entry)):
@@ -152,11 +165,12 @@ class CollectionManifestStore:
         async with self._lock:
             # A read that failed raises rather than report a forget that did not happen.
             entries = await self._read(fresh=True, raise_if_unreadable=True)
+            seen = self._seen()
             if name not in entries:
                 return
-            await self._repair()
+            await self._repair(seen)
             key = MANIFEST_ENTRY_PREFIX + name
-            if name in self._legacy_names:
+            if name in seen.legacy_names:
                 await self._put(key, dict(_FORGOTTEN))  # the whole-map value still names it, and is never rewritten
             else:
                 await delete_config_or_raise(self._config_service, key)
@@ -172,25 +186,27 @@ class CollectionManifestStore:
                 "the configuration store rejected the write. It will be retried."
             )
 
-    async def _repair(self) -> None:
+    def _seen(self) -> "_Seen":
+        return _Seen(dict(self._own_raw), set(self._legacy_names), self._legacy_unusable, dict(self._malformed))
+
+    async def _repair(self, seen: "_Seen") -> None:
         """Drop what the last read could not use, as rewriting the whole map used to: a strict reader (a delete) raises
         on it for as long as it is there. A name the whole-map value holds gets a tombstone, so dropping its own key
         cannot uncover the old entry. Each value is read again first and left alone when it changed since the read:
         another process repaired or wrote it, and the next read judges it."""
         read = self._config_service.get_config
-        if self._legacy_unusable and not isinstance(
+        if seen.legacy_unusable and not isinstance(
             await read(MANIFEST_CONFIG_KEY, use_cache=False, raise_on_error=True), dict | type(None)
         ):
             await delete_config_or_raise(self._config_service, MANIFEST_CONFIG_KEY)
-        for name, observed in self._malformed.items():
+        for name, observed in seen.malformed.items():
             key = MANIFEST_ENTRY_PREFIX + name
             if await read(key, use_cache=False, raise_on_error=True) != observed:
                 continue
-            if name in self._legacy_names:
+            if name in seen.legacy_names:
                 await self._put(key, dict(_FORGOTTEN))
             else:
                 await delete_config_or_raise(self._config_service, key)
-        self._legacy_unusable, self._malformed = False, {}
 
     def _remember(self, name: str, entry: ManagedCollection | None) -> None:
         if self._cache is None:
