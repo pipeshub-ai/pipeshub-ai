@@ -967,6 +967,7 @@
     "record": "記錄"
   },
   "chat": {
+    "waitingForUpload": "正在等待上傳完成…",
     "promptLibrary": {
       "title": "提示詞庫",
       "newTitle": "新增提示詞",
@@ -1098,6 +1099,8 @@
     "recents": "最近的對話",
     "sharedChats": "共享的對話",
     "sharedBy": "由 {{name}} 分享",
+    "sharedReadOnly": "此對話已與您分享。您可以閱讀，但無法回覆。",
+    "sharedReadOnlyBy": "{{name}} 與您分享了此對話。您可以閱讀，但無法回覆。",
     "noSharedChats": "沒有共享的對話",
     "yourChats": "您的對話",
     "noChatsFound": "找不到任何對話",
@@ -6185,6 +6188,13 @@
         "offForEveryone": "管理員已為所有人關閉。",
         "everyoneLabel": "向所有人提供示範",
         "everyoneDescription": "關閉後，示範資料會從所有人的回覆、搜尋與記錄中隱藏，範例帳戶也無法登入。不會刪除任何資料。"
+      },
+      "chatPanel": {
+        "description": "在每個聊天旁開啟顯示每個回答的來源、引用和產出的面板。你仍可在任何聊天中開啟或關閉它。",
+        "failed": "無法儲存此設定，請再試一次。",
+        "label": "預設顯示脈絡面板",
+        "loadFailed": "無法載入此設定。",
+        "title": "聊天"
       }
     },
     "services": {
@@ -7148,8 +7158,8 @@
     "svcAcctAckKnowledge": "我了解適用哪些知識來源、搜尋會以我（儲存此代理的人）的權限執行，且我組織中的使用者可能會看到取自我可在這些來源存取的內容的答案。",
     "svcAcctAckToolsets": "我了解工具組使用為此代理儲存的憑證（元件面板的鑰匙圖示），且使用此代理的人不會以自己的個人登入執行工具組。",
     "svcAcctAckOrg": "我了解此代理可供我組織中的所有人使用。",
-    "svcAcctCheckboxHintConvert": "勾選全部三個核取方塊即可轉換。",
-    "svcAcctCheckboxHintCreate": "勾選全部三個核取方塊即可建立。",
+    "svcAcctCheckboxHintConvert": "勾選所有核取方塊即可轉換。",
+    "svcAcctCheckboxHintCreate": "勾選所有核取方塊即可建立。",
     "toolsetCredentialsTitle": "代理工具組憑證",
     "toolsetCredentialsBadge": "服務代理",
     "toolsetCredentialsDesc": "僅為此代理儲存。所有人執行時都會使用這些憑證。",
@@ -10074,6 +10084,7 @@
       "decided": "您已決定",
       "answered": "您的回答：{{answer}}",
       "skipped": "已跳過（您發送了新消息）",
+      "answeredWithheld": "已回答",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "你已拒絕，理由：「{{reason}}」",
       "approvedWithChanges": "已依你的變更核准"

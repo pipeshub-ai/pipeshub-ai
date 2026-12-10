@@ -967,6 +967,7 @@
     "record": "레코드"
   },
   "chat": {
+    "waitingForUpload": "업로드가 끝나기를 기다리는 중…",
     "promptLibrary": {
       "title": "프롬프트 라이브러리",
       "newTitle": "새 프롬프트",
@@ -1098,6 +1099,8 @@
     "recents": "최근 항목",
     "sharedChats": "공유된 채팅",
     "sharedBy": "{{name}}님이 공유함",
+    "sharedReadOnly": "공유받은 채팅입니다. 읽을 수는 있지만 답장할 수는 없습니다.",
+    "sharedReadOnlyBy": "{{name}}님이 이 채팅을 공유했습니다. 읽을 수는 있지만 답장할 수는 없습니다.",
     "noSharedChats": "공유된 채팅이 없습니다",
     "yourChats": "내 채팅",
     "noChatsFound": "채팅을 찾을 수 없습니다",
@@ -6185,6 +6188,13 @@
         "offForEveryone": "관리자가 모든 사용자에 대해 껐습니다.",
         "everyoneLabel": "모두에게 데모 제공",
         "everyoneDescription": "끄면 모든 사용자의 답변, 검색, 레코드에서 데모가 숨겨지고 샘플 계정은 로그인할 수 없습니다. 삭제되는 것은 없습니다."
+      },
+      "chatPanel": {
+        "description": "모든 채팅 옆에 각 답변의 출처, 인용 및 결과물을 보여 주는 패널을 엽니다. 어느 채팅에서든 계속 직접 열거나 닫을 수 있습니다.",
+        "failed": "이 설정을 저장하지 못했습니다. 다시 시도하세요.",
+        "label": "기본적으로 컨텍스트 패널 표시",
+        "loadFailed": "이 설정을 불러오지 못했습니다.",
+        "title": "채팅"
       }
     },
     "services": {
@@ -7148,8 +7158,8 @@
     "svcAcctAckKnowledge": "어떤 지식이 적용되는지, 검색에 이 에이전트를 저장한 사람인 본인의 권한이 사용된다는 점, 그리고 조직의 사용자가 해당 소스에서 본인이 접근할 수 있는 콘텐츠를 기반으로 한 답변을 볼 수 있다는 점을 이해합니다.",
     "svcAcctAckToolsets": "툴셋이 이 에이전트에 저장된 자격 증명(팔레트의 열쇠 아이콘)을 사용하며, 에이전트를 사용하는 사람들이 자신의 개인 로그인으로 툴셋을 실행하지 않는다는 점을 이해합니다.",
     "svcAcctAckOrg": "이 에이전트를 조직의 모든 구성원이 사용할 수 있다는 점을 이해합니다.",
-    "svcAcctCheckboxHintConvert": "전환하려면 세 개의 체크박스를 모두 선택하세요.",
-    "svcAcctCheckboxHintCreate": "생성하려면 세 개의 체크박스를 모두 선택하세요.",
+    "svcAcctCheckboxHintConvert": "전환하려면 모든 체크박스를 선택하세요.",
+    "svcAcctCheckboxHintCreate": "생성하려면 모든 체크박스를 선택하세요.",
     "toolsetCredentialsTitle": "에이전트 툴셋 자격 증명",
     "toolsetCredentialsBadge": "서비스 에이전트",
     "toolsetCredentialsDesc": "이 에이전트에만 저장됩니다. 모든 사용자의 실행에 이 자격 증명이 사용됩니다.",
@@ -10074,6 +10084,7 @@
       "decided": "내가 결정함",
       "answered": "내 답변: {{answer}}",
       "skipped": "건너뜀 (새 메시지를 보냄)",
+      "answeredWithheld": "답변됨",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "내가 거부함, 사유: “{{reason}}”",
       "approvedWithChanges": "변경 사항으로 승인됨"

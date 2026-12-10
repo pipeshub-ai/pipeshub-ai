@@ -257,8 +257,9 @@ describe('regenerating with an edited question', () => {
     // The resumed run's stream builds its errors from the generic table; its "trouble" line says no more than the
     // chat one, so an edit refused there is also reported as not saved.
     it('a durable run whose resumed stream is refused with no words says the edit was not saved', async () => {
+      // A durable frame carries its journal id (`id:`); today's loop writes none.
       const opened = sseResponse([
-        frame('CUSTOM', { name: 'conversation_created', value: { conversationId: 'conv-1', runId: 'run-1' } }),
+        `id: 1-1\n${frame('CUSTOM', { name: 'conversation_created', value: { conversationId: 'conv-1', runId: 'run-1' } })}`,
       ]);
       expect(await editToasts(opened, jsonResponse(400, {}))).toEqual([deDE.chat.editNotSaved]);
       expect(String(fetchMock.mock.calls[1][0])).toContain('/runs/run-1/stream');
