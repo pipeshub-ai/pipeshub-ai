@@ -15,7 +15,7 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.services.vector_cleanup_events import build_soft_delete_events
 from app.connectors.sources.localKB.push.contract import parse_revision_id
-from app.core.org_context import spawn_in_request
+from app.core.org_context import org_of, spawn_in_request
 from app.exceptions.indexing_exceptions import IndexingError, RecordDeletedError
 from app.models.blocks import (
     BlockGroupChildren,
@@ -38,6 +38,7 @@ from app.modules.indexing.parse_now_marker import (
 )
 from app.modules.indexing.replay_set import note_record_completed
 from app.modules.pipeline import parser_identity
+from app.modules.pipeline.ai_mode import IMAGE_DESCRIPTION, indexing_allows
 from app.modules.record_metadata.builtin import ticket_metadata
 from app.modules.record_metadata.projection import (
     DOWNLOADED_REV,
@@ -894,7 +895,7 @@ class SinkOrchestrator(Transformer):
         if not self.entity_vector_store:
             return True
         record_key = record_doc.get("_key") or record_doc.get("id")
-        org_id = record_doc.get("orgId")
+        org_id = org_of(record_doc)
         if not record_key or not org_id:
             return True
         connector_id = record_doc.get("connectorId")
@@ -941,28 +942,18 @@ class SinkOrchestrator(Transformer):
                     )
                 )
 
-            from app.modules.named_entities.domain.kinds import spec_for
+            from app.modules.named_entities.domain.kinds import gets_vector_point
 
             for row in await self.graph_provider.get_named_entities_for_record(str(record_key)) or []:
                 kind = row.get("kind")
-                spec = spec_for(kind) if kind else None
                 entity_id = row.get("_key") or row.get("id")
-                if not entity_id or spec is None or not spec.embeddable or spec.is_pii:
+                if not entity_id or not kind or not gets_vector_point(kind, row.get("mergedInto")):
                     continue
                 if row.get("orgId") and row.get("orgId") != org_id:
                     continue
-                entities.append(
-                    EntityRecord(
-                        entity_id=str(entity_id),
-                        entity_type=EntityType.NAMED_ENTITY,
-                        name=str(row.get("name") or entity_id),
-                        org_id=org_id,
-                        kind=str(kind),
-                        connector_ids=connector_ids,
-                        record_group_ids=record_group_ids,
-                        type_category=EntityTypeCategory.PREDEFINED,
-                    )
-                )
+                entities.append(EntityRecord.for_named_entity(
+                    str(entity_id), str(row.get("name") or entity_id), org_id, str(kind), connector_id, record_group_id,
+                ))
 
             # A record and its group are written like on the index path:
             # their membership is replaced, never unioned.
@@ -1037,12 +1028,16 @@ class SinkOrchestrator(Transformer):
         images = [b for b in containers.blocks if b.type == BlockType.IMAGE]
         if not images:
             return
+        # The image limits hold whether or not the images are described: a mode with no image descriptions stores
+        # them too.
         dropped = await asyncio.to_thread(_fit_images, images)
         if dropped:
             self.logger.info(
                 "Record %s: image budget of %d MB reached; %d image(s) kept as text only",
                 record.id, INDEX_RECORD_IMAGE_BYTES // (1024 * 1024), dropped,
             )
+        if not await self._descriptions_allowed(record):
+            return
 
         inherited: dict[str, str] = {}
         if len(images) >= self._INHERIT_DESCRIPTIONS_THRESHOLD and record.virtual_record_id:
@@ -1053,6 +1048,12 @@ class SinkOrchestrator(Transformer):
             inherited=inherited,
             budget_s=ctx.settings.get(IMAGE_DESCRIPTION_BUDGET_S),
         )
+
+    async def _descriptions_allowed(self, record: Record) -> bool:
+        """Whether the org's AI mode lets indexing describe images. A mode that cannot be read raises, as at every
+        other gate: an outage is retried, never stored as a record indexed without its descriptions, and no vision
+        call is made on a guess."""
+        return await indexing_allows(IMAGE_DESCRIPTION, record.org_id)
 
     async def _previous_descriptions(self, record: Record) -> dict[str, str]:
         """The stored previous version's image descriptions, by image content.
@@ -1489,6 +1490,7 @@ class SinkOrchestrator(Transformer):
 
     async def persist_named_entities(
         self, ctx: TransformContext, extraction, *, retry_due: int | None = None, retry_attempts: int = 0,
+        snapshot_out: dict | None = None,
     ) -> str:
         """Never raises, and never fails the document's own indexing. A failed
         write is recorded as a durable retry: the recovery pass writes the record's
@@ -1509,6 +1511,7 @@ class SinkOrchestrator(Transformer):
                 entity_vector_store=self.entity_vector_store,
                 enabled=enabled,
                 retry_due=retry_due,
+                snapshot_out=snapshot_out,
             )
         except Exception as exc:
             self.logger.warning(

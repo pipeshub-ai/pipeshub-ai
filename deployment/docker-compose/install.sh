@@ -558,7 +558,7 @@ agent_harness_requested() { # -> true|false
 # to it). An image without the label predates the sandbox broker: this installer then sets it up as the upstream
 # installer did (SANDBOX_MODE=docker, no broker), so a release image that is not published yet breaks nothing.
 APP_IMAGE_CAPABILITIES_LABEL="ai.pipeshub.capabilities"
-APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode"
+APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes"
 
 # -> the label's list; "none" when the image has no label; "unknown" when neither the local copy nor the registry can
 # be read (an image not pulled yet with no registry access, or no buildx): this release's own list is assumed then.

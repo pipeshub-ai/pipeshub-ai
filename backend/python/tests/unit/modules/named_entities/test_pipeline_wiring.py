@@ -417,16 +417,18 @@ async def test_a_lookup_that_cannot_run_is_queued_and_the_retry_links_the_surviv
         assert await sink.persist_named_entities(ctx, _extraction(), retry_due=100, retry_attempts=1) == "written"
     (_org_id, _record_id, resolved), kwargs = write.await_args
     assert [(item.graph_key, item.merged_into) for item in resolved] == [("survivor", "survivor")]
-    assert kwargs == {"retry_due": 100}
+    assert kwargs == {"retry_due": 100, "connector_id": None, "record_group_id": None}
 
 
-async def test_duplicate_sync_projects_named_entities_but_not_pii_or_foreign_rows():
+async def test_duplicate_sync_projects_named_entities_but_not_pii_merged_or_foreign_rows() -> None:
     graph = MagicMock(
         get_taxonomy_entities_for_record=AsyncMock(return_value=[]),
         get_named_entities_for_record=AsyncMock(return_value=[
             {"id": "n1", "kind": "organization", "name": "Acme", "orgId": "org-1"},
             {"id": "n2", "kind": "email", "name": "a@b.co", "orgId": "org-1"},
             {"id": "n3", "kind": "organization", "name": "Other", "orgId": "org-2"},
+            # Merged into n1: a point here would bring back the alias the merge retired.
+            {"id": "n4", "kind": "organization", "name": "Old Acme", "orgId": "org-1", "mergedInto": "n1"},
         ]),
         get_record_group_by_id=AsyncMock(return_value=None),
     )

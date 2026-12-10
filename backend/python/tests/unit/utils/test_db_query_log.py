@@ -201,6 +201,31 @@ class TestSlow:
         assert fields["threshold_ms"] == 500 and fields["duration_ms"] == 500 and "error_class" not in fields
         assert fields["caller"] == "test_db_query_log.provider_method" and record.lineno == PROVIDER_LINE
 
+    def test_a_slow_call_says_how_long_the_server_itself_took(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
+        """900 ms of which the server spent 2 was a wait for a pooled connection or the event loop, not a heavy statement."""
+        logger, records = capture
+        monkeypatch.setenv("DB_SLOW_QUERY_MS", "500")
+
+        async def behaviour() -> str:
+            # in another task, as bounded_read runs the client: its context is a copy, the holder is shared
+            async def report_in_child() -> None:
+                dql.note_server_ms(2)
+
+            await asyncio.create_task(report_in_child())
+            dql.note_server_ms(1)
+            return "rows"
+        _clock(monkeypatch, 0.0, 0.9, 0.9)
+        asyncio.run(provider_method(fake.FakeClient(logger, behaviour)))
+        (record,) = records
+        assert log_record_fields(record)["server_ms"] == 3 and log_record_fields(record)["duration_ms"] == 900
+
+    def test_a_call_that_reported_no_server_time_has_no_server_ms(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
+        logger, records = capture
+        monkeypatch.setenv("DB_SLOW_QUERY_MS", "500")
+        _clock(monkeypatch, 0.0, 0.9, 0.9)
+        asyncio.run(provider_method(fake.FakeClient(logger, _behaviour())))
+        assert "server_ms" not in log_record_fields(records[0])
+
     def test_off(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
         logger, records = capture
         monkeypatch.setenv("DB_SLOW_QUERY_MS", "0")

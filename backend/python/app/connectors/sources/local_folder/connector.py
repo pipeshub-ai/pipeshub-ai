@@ -36,6 +36,7 @@ from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.record_pages import iter_record_pages
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
@@ -125,6 +126,10 @@ def _patterns(raw: Any) -> list[str]:  # noqa: ANN401
 def external_id(rel: str) -> str:
     """Immutable id of a file or directory: its root-relative path, NFC-normalised (macOS gives NFD)."""
     return unicodedata.normalize("NFC", rel)
+
+
+class HeadUnreadable(OSError):
+    """The start of a file a rule needed to read could not be read: the file is neither kept nor left out, and the sync decides it again later."""
 
 
 def _mime(name: str, ext: str | None) -> str:
@@ -530,7 +535,21 @@ class FolderConnector(BaseConnector):
                 await flush()
         await flush()
         for e, sha in self._in_index_order(pending):
-            rec = await asyncio.to_thread(self._file_record, e, sha, manual_only)  # it may read the file (is it generated?): not on the shared loop
+            try:
+                rec = await asyncio.to_thread(self._file_record, e, sha, manual_only)  # it may read the file (is it generated?): not on the shared loop
+            except HeadUnreadable as exc:
+                # Not decided, so not recorded as decided: the stored state stays as it was (a record it had is kept, a new file has none)
+                # and the file is classified again at the next sync, whether or not it changed.
+                failed += 1
+                unreadable.add(e.rel)
+                self.logger.warning("Folder: cannot classify %s: %s", e.rel, exc)
+                old = prev.get(e.rel)
+                if old:
+                    manifest[e.rel] = old
+                else:
+                    manifest.pop(e.rel, None)
+                    live.discard(e.rel)
+                continue
             if rec is None:
                 manifest[e.rel] = (e.mtime_ns, e.size, "")
                 live.discard(e.rel)
@@ -572,8 +591,11 @@ class FolderConnector(BaseConnector):
         # so gitignored files wait for a sync that could list them.
         still_held = {external_id(x) for x in (*undeleted, *unpruned)}
         reportable = gitignored if stored is not None else {}
+        # Likewise a file left out by any rule: unless the previous sync already knew it as left out (a row with no hash, so it has no record), its
+        # old record cannot be ruled out without the stored listing, so it is reported by the first sync that can list.
+        unlisted = set() if stored is not None else {r for r in getattr(self, "_excluded", {}) if not (r in prev and not prev[r][2])}
         await self._sync_finished({r: manifest[r][1] for r in live if r in manifest},
-                                  {r for r in (*manifest, *reportable) if external_id(r) not in still_held})
+                                  {r for r in (*manifest, *reportable) if external_id(r) not in still_held and r not in unlisted})
         await self.record_sync_point.update_sync_point(self._sync_key(), {
             # A JSON string: the Neo4j store refuses a list of lists as a property.
             "files": json.dumps([[r, *v] for r, v in manifest.items()]),
@@ -660,21 +682,17 @@ class FolderConnector(BaseConnector):
 
         With *kinds*, also each record's (type, mime)."""
         ids: dict[str, str] = {}
-        offset = 0
-        statuses = [s.value for s in ProgressStatus]
         try:
-            while True:
-                page = await self.data_entities_processor.get_records_by_status(
-                    self.connector_id, statuses, limit=PRUNE_PAGE, offset=offset,
-                    visibility=RecordVisibility.ALL,
-                )
-                if not page:
-                    return ids
+            # No status filter: every record of the connector, trash included. A listing of all eight
+            # statuses is the same set but not a sargable predicate.
+            async for page in iter_record_pages(
+                self.data_entities_processor.get_records_by_status, self.connector_id, None, page_size=PRUNE_PAGE, visibility=RecordVisibility.ALL,
+            ):
                 for r in page:
                     ids[r.external_record_id] = r.id
                     if kinds is not None:
                         kinds[r.external_record_id] = (getattr(r.record_type, "value", r.record_type), getattr(r, "mime_type", None))
-                offset += len(page)
+            return ids
         except asyncio.CancelledError:
             raise
         except Exception:

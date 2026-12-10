@@ -55,6 +55,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/parsing.py', 'dict', "'memory'"): 1,
     ('api/routes/parsing.py', 'dict', 'DOCLING_UNAVAILABLE_REASON'): 1,
     ('api/routes/parsing.py', 'dict', "'parse_pool'"): 1,  # the 429's error detail; the indexing side shows the capacity wait
+    ('api/routes/search.py', 'dict', "'ai_mode_unavailable'"): 1,  # a log field: the rewrite skipped for an unreadable mode
     ('api/routes/toolsets.py', 'keyword', "'auth_failed'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'missing_parameters'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'provider_error'"): 1,
@@ -127,6 +128,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/named_entities/strategies/agentic.py', 'dict', 'None'): 1,
     ('modules/named_entities/strategies/agentic.py', 'subscript', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agentic.py', 'subscript', "'no_progress'"): 1,
+    ('modules/ocr/selection.py', 'dict', 'status.reason'): 1,  # a log field: why the optional backend is not ready
+    ('modules/ocr/text_layer.py', 'attribute', 'reason'): 1,  # TextLayerError's cause (timed_out, failed), never a record's
     ('modules/parsers/excel/excel_parser.py', 'dict', 'detail'): 1,
     ('modules/parsers/excel/workbook_model.py', 'attribute', 'reason'): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "'gutter window too narrow'"): 1,
@@ -145,9 +148,18 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "'too few valid words'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "f'raster failed: {e!r}'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', 'hard_reject_reason'): 1,
+    ('modules/parsers/pdf/page_ocr.py', 'dict', "'ai_mode'"): 1,  # a log field: page OCR skipped for the AI mode
     ('modules/parsers/pdf/page_ocr.py', 'dict', "'model_returned_no_text'"): 1,  # a log line's field, never a record's
     ('modules/parsers/pptx/chat_presentation.py', 'attribute', 'reason'): 1,
-    ('modules/pipeline/coordinator.py', 'keyword', 'reason'): 2,
+    ('modules/pipeline/coordinator.py', 'keyword', 'reason'): 3,
+    # the owed duplicate copies' enrichment outcome (a copy is COMPLETED, indexed: the reason says why its enrichment is skipped, failed or
+    # given up, never a wait, so the UI hides it while the record is queued or in progress)
+    ('modules/pipeline/followers.py', 'dict', 'None'): 1,
+    ('modules/pipeline/followers.py', 'dict', "document.get('reason')"): 1,
+    ('modules/pipeline/followers.py', 'subscript', 'ENRICHMENT_FAILED'): 1,
+    ('modules/pipeline/followers.py', 'subscript', 'None'): 1,
+    ('modules/pipeline/followers.py', 'subscript', 'reason'): 1,
+    ('modules/pipeline/ingress.py', 'dict', 'ai_mode_reason(skipped)'): 1,  # on the embed stage once done: never a wait
     ('modules/pipeline/models.py', 'keyword', 'None'): 1,
     ('modules/pipeline/models.py', 'keyword', 'reason'): 4,
     ('modules/pipeline/models.py', 'keyword', "reason or f'Waiting for {MODEL_BUDGET}: the model gateway refused the call for budget'"): 1,
@@ -367,6 +379,9 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/principal_lifecycle/org_purge.py', 'dict', "'orgActive'"): 1,
     ('services/principal_lifecycle/org_purge.py', 'dict', "'residual'"): 1,
     ('services/resource_governor/explain.py', 'dict', 'reason.value'): 1,
+    ('services/resource_governor/controller.py', 'dict', "reasons.get(pool, 'static' if tick is None or not tick.active else 'start')"): 1,  # the capacity stats' reason for a pool's limit; never a record's
+    ('services/resource_governor/explain.py', 'dict', 'brake_reason(reason).value if isinstance(reason, str) else None'): 1,  # the same explanation, for the index pools
+    ('services/resource_governor/explain.py', 'dict', "widest['reason']"): 1,  # the same explanation, for the widest wait
     ('services/sandbox_alerts/event.py', 'dict', 'reason'): 1,
     ('sources/external/databricks/databricks.py', 'subscript', 'reason'): 1,
     ('sources/external/lumos/lumos.py', 'subscript', 'reason'): 1,

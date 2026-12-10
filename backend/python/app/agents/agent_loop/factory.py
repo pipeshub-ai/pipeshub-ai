@@ -86,6 +86,10 @@ from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.artifact_store import build_artifact_store
 from app.agents.agent_loop.cancellation_transport import with_cancellation
+from app.agents.agent_loop.compact_prompt import (
+    CompactPromptBuilder,
+    grant_profile_tools,
+)
 from app.agents.agent_loop.direct_transport import build_direct_transport
 from app.agents.agent_loop.domain_agents import (
     plan_domain_agents,
@@ -182,6 +186,13 @@ from app.agents.agent_loop.output_cap_transport import (
     with_output_cap,
 )
 from app.agents.agent_loop.period_summary import period_summary_hint
+from app.agents.agent_loop.private_turn import (
+    MESSAGE_BUDGET_STATE_KEY,
+    private_stream_text,
+    seed_private_history,
+    shown_record_ids,
+    turn_profile,
+)
 from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
 from app.agents.agent_loop.prompt_cache import cache_strategy_for
 from app.agents.agent_loop.protocol.agui_emitter import AGUIEventEmitter
@@ -218,6 +229,7 @@ from app.agents.agent_loop.skills_wiring import (
     skills_enabled,
 )
 from app.agents.agent_loop.sse_emitter import SSEEventEmitter
+from app.agents.agent_loop.text_tool_calls import with_text_tool_calls
 from app.agents.agent_loop.tool_approvals import (
     WAITING_PREFIX,
     approval_gate,
@@ -282,6 +294,7 @@ if TYPE_CHECKING:
     from app.agent_loop_lib.transport.base import LLMTransport
     from app.agents.actions.internal_tools.intrim_tools import AskUserQuestionItemInput
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.chat_modes.private_mode import ChatProfile
 
 logger = logging.getLogger(__name__)
 
@@ -434,7 +447,7 @@ def _chat_context_profile(
         clearing_kept_tools=_CODE_TRAVERSAL_TOOLS,
         summarizer=(
             make_llm_summarizer(transport_registry, "langchain", model_name)
-            if transport_registry is not None else None
+            if transport_registry is not None and turn_profile(context).side_call("compaction") else None
         ),
         image_injectors=(shape_image_injection(context),),
         # Measures what L4-L9 take off the request and tells the person (QAFIX4).
@@ -511,6 +524,13 @@ def session_tool_grant(tool_names: list[str], context: "AgentContext", registry:
     return [*names, _FETCH_FULL_RECORD_TOOL_NAME]
 
 
+def _turn_window(profile: "ChatProfile", configured: int | None, model_window: int | None) -> int | None:
+    if not profile.private:
+        return configured
+    window = configured or model_window
+    return profile.window(window) if window else configured
+
+
 class PipesHubAgentFactory:
     """Creates an agent-loop `Agent` (+ its `AgentRuntime`) from PipesHub's
     per-request context. One instance is stateless and reusable across
@@ -567,9 +587,19 @@ class PipesHubAgentFactory:
         ).max_images_per_request
 
         output_cap = max_turn_output_chars()
-        configured_window = context.configured_context_window
         cache_settings = PromptCacheSettings.from_env()
         cache_scope = CacheScope(context.org_id, context.conversation_id)
+
+        chat_profile = turn_profile(context)
+        # A Private turn is shaped for its profile's window whatever the caller passed (a saved agent passes the
+        # model's stored context length, uncapped).
+        configured_window = _turn_window(chat_profile, context.configured_context_window, context.context_length)
+
+        def _private(transport: "LLMTransport") -> "LLMTransport":
+            # Only the fixed-tool profiles (cpu, gpu_small) take a call written as text; gpu_large's standard profile
+            # runs as before.
+            fixed_tools = chat_profile.private and chat_profile.tools is not None
+            return with_text_tool_calls(transport, lambda: shown_record_ids(context)) if fixed_tools else transport
 
         def _langchain_transport() -> LangChainTransport:
             return LangChainTransport(
@@ -596,7 +626,7 @@ class PipesHubAgentFactory:
         transport_registry.register(
             "langchain",
             with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
-                lambda: with_output_cap(_langchain_transport(), output_cap, context_window=configured_window),
+                lambda: _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)),
                 opik_active=opik_active,
                 project_name=opik_project_name,
             ), usage_sink), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
@@ -633,11 +663,11 @@ class PipesHubAgentFactory:
                 # them here instead. `with_cancellation` is a no-op when
                 # `context.cancellation_token` is `None` (no `runId`
                 # registered for this request).
-                return with_cancellation(
+                return _private(with_cancellation(
                     with_output_cap(with_image_cap(direct, image_cap), output_cap, context_window=configured_window),
                     context.cancellation_token,
-                )
-            return with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)
+                ))
+            return _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window))
 
         transport_registry.register(
             DIRECT_TRANSPORT,
@@ -1107,6 +1137,21 @@ class PipesHubAgentFactory:
         from app import edition_services
 
         tool_names = edition_services.extend_tool_grant(tool_names, context, tool_registry)
+        if chat_profile.tools is not None:
+            # The fixed profiles' tools are the knowledge tools: with internal search off they grant none, whatever
+            # else registered a fetch (an attachment's session grant).
+            profile_tools = chat_profile.tools if context.has_knowledge else ()
+            tool_names = grant_profile_tools(tool_registry, profile_tools, compact_schemas=chat_profile.compact)
+            tool_disclosure, pinned_toolsets = "eager", []
+            if not tool_names:
+                # None of the profile's tools is on this request (internal search off): no tools at all. The kernel
+                # reads an empty grant as "every registered tool", so what was loaded is withdrawn.
+                for name in tool_registry.names():
+                    tool_registry.withdraw(name)
+        if chat_profile.compact:
+            prompt_builder = CompactPromptBuilder(
+                context.custom_instructions, context.project_instructions, context.response_language,
+            )
 
         spec = AgentSpec(
             name="pipeshub-agent",
@@ -1114,7 +1159,12 @@ class PipesHubAgentFactory:
             tool_names=tool_names,
             tool_disclosure=tool_disclosure,
             pinned_toolsets=pinned_toolsets,
-            model=ModelSpec(provider=_transport_provider(), model=model_name, context_window=configured_window),
+            model=ModelSpec(
+                provider=_transport_provider(), model=model_name, context_window=configured_window,
+                # A Private mode's window is its prompt cap plus its answer (`ChatProfile.window`): keep exactly the
+                # answer's share, so the messages get the prompt cap less the system prompt and tools.
+                reserved_output_tokens=chat_profile.budget.max_output_tokens if chat_profile.private else None,
+            ),
             loop=loop,
             max_turns=_max_turns(context.deep_research),
         )
@@ -1146,11 +1196,19 @@ class PipesHubAgentFactory:
 
         _mark("f:runtime+compose")
         message_budget = _message_budget_tokens(spec, runtime, goal)
+        if chat_profile.private:
+            context.tool_state[MESSAGE_BUDGET_STATE_KEY] = message_budget
         if not clarifying_questions:
             await _attach_current_files(goal, context, runtime, message_budget)
             _mark("f:current_attachments")
 
-        if context.previous_conversations:
+        # The fixed-tool profiles replay questions and answers only; gpu_large's standard profile keeps the replay of
+        # prior tool calls and results.
+        if context.previous_conversations and chat_profile.private and chat_profile.tools is not None:
+            await seed_private_history(agent, context, chat_profile)
+            _mark("f:seed_history")
+            hold_history(context, agent)
+        elif context.previous_conversations:
             await self._seed_conversation_history(
                 agent, context.previous_conversations, context, message_budget_tokens=message_budget,
             )
@@ -1191,7 +1249,10 @@ class PipesHubAgentFactory:
         if context.event_sink is None:
             return None
         if context.protocol == "agui":
-            emitter = AGUIEventEmitter(context.event_sink, thread_id=context.conversation_id or "")
+            emitter = AGUIEventEmitter(
+                context.event_sink, thread_id=context.conversation_id or "",
+                text_filter=lambda text, final: private_stream_text(context, text, final=final),
+            )
             collector = TranscriptCollector(ref_to_url=context.citation_ref_to_url)
             context.transcript_collector = collector
             return CompositeEmitter([emitter, collector])
@@ -1378,6 +1439,7 @@ def _message_budget_tokens(spec: AgentSpec, runtime: AgentRuntime, goal: Any) ->
     prompt_tokens = count_text_tokens(build_system_prompt(spec, runtime, goal)) + count_schema_tokens(schemas)
     return ContextBudget.for_model(
         spec.model.model, context_window=spec.model.context_window, reserved_prompt_tokens=prompt_tokens,
+        reserved_output_tokens=spec.model.reserved_output_tokens,
     ).effective_max_tokens
 
 

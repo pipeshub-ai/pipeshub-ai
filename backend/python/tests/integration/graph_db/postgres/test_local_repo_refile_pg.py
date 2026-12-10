@@ -123,7 +123,7 @@ async def test_a_file_is_refiled_only_when_its_reader_changes_on_a_real_store(pg
 
         async def stored() -> dict:
             out = {}
-            for r in await processor.get_records_by_status(cid, None, limit=500, offset=0):
+            for r in await processor.get_records_by_status(cid, None, limit=500):
                 out[r.record_name] = (getattr(r.record_type, "value", r.record_type), r.mime_type)
             return out
 
