@@ -30,7 +30,8 @@ export function extraBaseline(dirs: string[]): string[] {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) visit(full);
-      else if (entry.name === path.basename(BASELINE)) for (const f of JSON.parse(fs.readFileSync(full, 'utf8')) as string[]) out.add(f);
+      // The committed baseline is never its own extra record, even when its directory is listed.
+      else if (entry.name === path.basename(BASELINE) && path.resolve(full) !== BASELINE) for (const f of JSON.parse(fs.readFileSync(full, 'utf8')) as string[]) out.add(f);
     }
   };
   for (const dir of dirs) visit(dir);
@@ -106,8 +107,13 @@ describe('repository seam ratchet: Mongo driver helpers outside the repositories
       'New use of the Mongo driver helpers outside libs/repositories. Call a repository method instead.',
     ).to.deep.equal([]);
     expect(
-      base.filter((f) => !now.includes(f)),
+      base.filter((f) => !now.includes(f) && !extra.includes(f)),
       'Use of the Mongo driver helpers shrank. Lock it in: SEAM_RATCHET_UPDATE=1 (see the header of this file)',
+    ).to.deep.equal([]);
+    expect(
+      extra.filter((f) => !now.includes(f)),
+      'Use of the Mongo driver helpers shrank in a file recorded under SEAM_BASELINE_DIRS. Remove it from that ' +
+        'directory\'s mongo-driver-helpers-baseline.json (SEAM_RATCHET_UPDATE writes only the committed baseline)',
     ).to.deep.equal([]);
   });
 
@@ -133,6 +139,8 @@ describe('repository seam ratchet: Mongo driver helpers outside the repositories
       expect(extraBaseline([dir])).to.deep.equal(['x/a.ts', 'x/b.ts']);
       expect(extraBaseline([path.join(dir, 'missing')])).to.deep.equal([]);
       expect(extraBaseline([])).to.deep.equal([]);
+      // Listing the committed baseline's own directory adds nothing.
+      expect(extraBaseline([path.dirname(BASELINE)])).to.deep.equal([]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
