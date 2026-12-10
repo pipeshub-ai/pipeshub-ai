@@ -1685,7 +1685,7 @@ class TestDeleteRecordForgetsItsReplaySet:
         redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
         await replay_set.record_delivery(redis, "r1", event_id="e1", delivery_id=None, flags="", completed_at_ms=1)
         handler = _make_handler()
-        handler._redis_client = AsyncMock(return_value=redis)
+        handler._advisory_redis = AsyncMock(return_value=redis)
         handler.event_processor.processor.indexing_pipeline.bulk_delete_embeddings = AsyncMock()
         row = {"_key": "r1", "orgId": "org-1", "isDeleted": False} if live else None
         handler.event_processor.graph_provider.get_document = AsyncMock(return_value=row)
@@ -2222,7 +2222,7 @@ class TestAlreadyIndexed:
         })
         gp.update_queued_duplicates_status = AsyncMock(return_value=0)
         handler.event_processor.processor.indexing_pipeline = AsyncMock()
-        handler._redis_client = AsyncMock(return_value=redis)
+        handler._advisory_redis = AsyncMock(return_value=redis)
         return handler
 
     @staticmethod
