@@ -323,11 +323,16 @@ export class ChatSessionsMigration {
 
       // A chat that cites a deleted record is copied without its tool results, as the record's redaction left the rest
       // of the org's rows: it may have run on the legacy chat after this read it.
-      const redacted = await citesDeletedRecord(messages);
+      const redacted = await citesDeletedRecord(
+        messages as Array<{
+          citations?: Array<{ citationId?: Types.ObjectId }>;
+        }>,
+      );
       const messageOps = messages.map((message, index) => {
         const { _id, ...rest } = message;
-        const parts = redacted ? partsWithoutToolResults(rest.parts) : null;
-        if (parts !== null) rest.parts = parts;
+        const copied = rest as { parts?: unknown };
+        const parts = redacted ? partsWithoutToolResults(copied.parts) : null;
+        if (parts !== null) copied.parts = parts;
         return {
           updateOne: {
             filter: { _id },
