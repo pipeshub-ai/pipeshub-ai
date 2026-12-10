@@ -136,9 +136,6 @@ async def run_worker(
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(services.config_service(), logger, "agent_harness_worker")
-    # Before any run is claimed: what a run's model spend is recorded and checked as beyond its ledger account.
-    usage = run_usage()
-    await usage.start(services.config_service())
     # Decided before the journal client exists: its advertisement says whether this worker runs engines.
     engine_plan = await plan_engines(run_services) if assembler is None else None
     # Before the advertisement too: whether this worker carries a person's own sign-in needs its relay (SIGNGAP).
@@ -264,30 +261,37 @@ async def run_worker(
         from app.harness.repositories import publish_cache_status
 
         await publish_cache_status(services.config_service())
-    claimer.start()
-    # C20.20: the org references' background work an edition supplies, beside the runs; none here.
-    fills = references_job(engine_plan, journal, worker_id, clock) if engine_plan is not None else None
-    if fills is not None:
-        fills.start()
-    log_capabilities(log, capabilities)
-    log.info(
-        "worker.started",
-        slots=slots,
-        leaseMs=lease_ms,
-        livebus="redis" if live is not None else "none",
-    )
-    # The worker serves by polling from here; hints only wake it, and joining a Kafka group takes seconds.
-    hints = spawn_detached(consumer.start(DispatchHints(claimer).handle))
-    stop = spawn_in_request(stopped.wait())
-    _ = await asyncio.wait({hints, stop}, return_when=asyncio.FIRST_COMPLETED)
-    if hints.done() and (failure := hints.exception()) is not None:
-        log.warning("worker.hints_unavailable", reason="broker_down_polling_only", errorType=type(failure).__name__)
-    elif not hints.done():
-        _ = hints.cancel()
+    # Right before the first claim: what a run's model spend is recorded and checked as beyond its ledger account. From
+    # here every exit, a startup step that fails included, reaches the ``finally`` below, which stops it.
+    usage = run_usage()
+    await usage.start(services.config_service())
+    fills = None
+    stop = None
     try:
+        claimer.start()
+        # C20.20: the org references' background work this build supplies, beside the runs; none here.
+        fills = references_job(engine_plan, journal, worker_id, clock) if engine_plan is not None else None
+        if fills is not None:
+            fills.start()
+        log_capabilities(log, capabilities)
+        log.info(
+            "worker.started",
+            slots=slots,
+            leaseMs=lease_ms,
+            livebus="redis" if live is not None else "none",
+        )
+        # The worker serves by polling from here; hints only wake it, and joining a Kafka group takes seconds.
+        hints = spawn_detached(consumer.start(DispatchHints(claimer).handle))
+        stop = spawn_in_request(stopped.wait())
+        _ = await asyncio.wait({hints, stop}, return_when=asyncio.FIRST_COMPLETED)
+        if hints.done() and (failure := hints.exception()) is not None:
+            log.warning("worker.hints_unavailable", reason="broker_down_polling_only", errorType=type(failure).__name__)
+        elif not hints.done():
+            _ = hints.cancel()
         await stopped.wait()
     finally:
-        _ = stop.cancel()
+        if stop is not None:
+            _ = stop.cancel()
         if fills is not None:
             await fills.stop()
         await claimer.stop()

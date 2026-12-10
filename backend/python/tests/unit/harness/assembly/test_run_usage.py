@@ -112,3 +112,19 @@ async def test_an_attempt_that_fails_to_build_ends_its_usage(recorder: _Recorder
         _ = await _build(w.Services(agent=w.agent_doc(toolsets=[])), tool_ids=[JIRA_SEARCH])
     assert len(recorder.begun) == 1
     assert recorder.scope.ended == 1
+
+
+class _FailingGate:
+    async def prepare(self, *_: object) -> object:
+        raise ConnectionError("the outside policy service cannot be reached")
+
+
+async def test_an_attempt_that_fails_after_its_tools_load_ends_its_usage_once(
+    recorder: _Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A runtime ``build`` does not return is one the driver never closes: the build itself ends the scope."""
+    monkeypatch.setattr("app.harness.assembly.assembler.external_policy_gate", lambda: _FailingGate())
+    with pytest.raises(ConnectionError):
+        _ = await _build(w.Services(), tool_ids=[JIRA_SEARCH])
+    assert len(recorder.begun) == 1
+    assert recorder.scope.ended == 1
