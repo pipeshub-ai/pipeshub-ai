@@ -148,13 +148,14 @@ class FailoverSandboxBroker:
             raise last
         return reaped
 
-    async def health(self) -> BrokerHealth:
-        """Healthy when any provider is ok. Providers are asked together, and the answer comes once one is ok (or all
-        have answered), so a hung provider cannot use up the caller's deadline; the modes are the ok providers'."""
+    async def health(self, *, required_mode: RuntimeMode | None = None) -> BrokerHealth:
+        """Healthy when any provider is ok. Providers are asked together, and the answer comes once an ok provider
+        offers ``required_mode`` (any ok one when it is ``None``) or all have answered, so a hung provider cannot use
+        up the caller's deadline; the modes are the ok providers'."""
         tasks = {asyncio.ensure_future(provider.broker.health()): provider for provider in self._providers}
         pending, answers = set(tasks), list[BrokerHealth]()
         try:
-            while pending and not any(a.ok for a in answers):
+            while pending and not any(a.ok and (required_mode is None or required_mode in a.modes) for a in answers):
                 done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
                     try:

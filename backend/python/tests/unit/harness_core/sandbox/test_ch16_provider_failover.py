@@ -4,6 +4,7 @@ deployment configured serves the run; a refusal is never retried; each sandbox g
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 import pytest
@@ -14,7 +15,7 @@ from harness_core.sandbox.failover import (
     FailoverSandboxBroker,
     SandboxProvider,
 )
-from harness_core.sandbox.types import BrokerHealth, LeaseRef
+from harness_core.sandbox.types import BrokerHealth, LeaseRef, RuntimeMode
 from harness_core.testing.clock import ManualClock
 from harness_core.testing.sandbox import (
     FakeContractEnv,
@@ -126,6 +127,22 @@ async def test_ch16_a_retried_create_is_one_sandbox_and_health_reports_the_provi
     primary.healthy = False
     health = await broker.health()
     assert health.ok and health.modes == fallback.modes()
+
+
+class _Late(FakeSandboxBroker):
+    """A provider whose health answers a few loop turns after the others'."""
+
+    async def health(self) -> BrokerHealth:
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return await super().health()
+
+
+async def test_ch16_health_for_a_mode_waits_past_an_ok_provider_without_it(clock: ManualClock) -> None:
+    """A docker-only provider answering ok first does not end a gvisor probe: the later gvisor provider is heard."""
+    broker = _failover(FakeSandboxBroker(clock=clock), _Late(clock=clock, modes=frozenset({RuntimeMode.GVISOR})), slept=[])
+    assert RuntimeMode.GVISOR in (await broker.health(required_mode=RuntimeMode.GVISOR)).modes
+    assert RuntimeMode.GVISOR not in (await broker.health()).modes  # no mode asked: the first ok answer is enough
 
 
 class TestFailoverSandboxBroker(SandboxBrokerContract):

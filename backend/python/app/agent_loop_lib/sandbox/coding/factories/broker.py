@@ -32,11 +32,28 @@ logger = logging.getLogger(__name__)
 # 120 s request timeout; below sandbox_bridge's 3 s wait_for so this answer, with its reason, wins on the gate path.
 _HEALTH_TIMEOUT_S = 2.5
 
+# The client open in flight, shared by every probe while it runs, so probes during a slow open do not queue more opens.
+_opening: asyncio.Task[object] | None = None
 
-def _retrieve(task: asyncio.Task[object]) -> None:
+
+def _open_done(task: asyncio.Task[object]) -> None:
+    global _opening
+    if _opening is task:
+        _opening = None  # a failed open is retried by the next probe; a successful one is cached by the client
     # An open that fails after the probe gave up is logged by the next probe; this only marks it retrieved.
     if not task.cancelled():
         task.exception()
+
+
+def _shared_open() -> asyncio.Task[object]:
+    global _opening
+    from app.core.org_context import spawn_detached
+    from app.harness.sandbox.client import process_broker_client
+
+    if _opening is None:
+        _opening = spawn_detached(process_broker_client.get(), name="sandbox-broker-open")
+        _opening.add_done_callback(_open_done)
+    return _opening
 
 
 class BrokerFactoryConfig(DockerFactoryConfig):
@@ -56,20 +73,21 @@ class BrokerCodingSandboxFactory(SandboxBackendFactory):
 
     async def health_check(self) -> BackendHealth:
         # One network call to the broker, bounded here; the run_code gate caches the answer (sandbox_bridge).
-        from app.core.org_context import spawn_detached
-        from app.harness.sandbox.client import process_broker_client
         from app.utils.error_class import chain_has, log_failure
         from harness_core.sandbox.errors import BrokerUnavailable
+        from harness_core.sandbox.failover import FailoverSandboxBroker
         from harness_core.sandbox.types import RuntimeMode
 
         cfg: BrokerFactoryConfig = self._config  # type: ignore[assignment]
+        mode = RuntimeMode(cfg.runtime_mode)
         try:
             async with asyncio.timeout(_HEALTH_TIMEOUT_S):
                 # Shielded: a slow first open keeps going after this probe gives up, so a later probe finds the client
                 # open instead of cancelling every open (and leaking a half-opened primary).
-                opening = spawn_detached(process_broker_client.get(), name="sandbox-broker-open")
-                opening.add_done_callback(_retrieve)
-                health = await (await asyncio.shield(opening)).health()
+                client = await asyncio.shield(_shared_open())
+                broker = getattr(client, "broker", client)  # the provider wraps the failover broker
+                # Failover waits for a provider that offers this mode, not only the first ok one.
+                health = await (broker.health(required_mode=mode) if isinstance(broker, FailoverSandboxBroker) else client.health())
         except Exception as exc:
             # A broker that cannot answer is an outage (WARNING, no stack); classify_error would call BrokerUnavailable internal.
             cls = "unavailable" if chain_has(exc, BrokerUnavailable) else None
@@ -77,7 +95,7 @@ class BrokerCodingSandboxFactory(SandboxBackendFactory):
             return BackendHealth(available=False, reason="sandbox broker unreachable")
         if not health.ok:
             return BackendHealth(available=False, reason="sandbox broker not ready")
-        if RuntimeMode(cfg.runtime_mode) not in health.modes:
+        if mode not in health.modes:
             return BackendHealth(available=False, reason=f"sandbox broker does not offer {cfg.runtime_mode}")
         return BackendHealth(available=True)
 

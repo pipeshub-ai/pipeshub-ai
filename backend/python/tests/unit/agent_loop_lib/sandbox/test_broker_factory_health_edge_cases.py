@@ -164,6 +164,33 @@ class TestFailoverHealth:
         _use(monkeypatch, _failover(_Broker(_ok(RuntimeMode.GVISOR, ok=False)), _Broker(_ok(RuntimeMode.DOCKER_HARDENED))))
         assert not (await _factory("gvisor").health_check()).available
 
+    @pytest.mark.asyncio
+    async def test_a_docker_only_primary_answering_first_does_not_hide_a_gvisor_fallback(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """gvisor runtime: the docker-only primary answers ok first; the probe waits for the gvisor fallback."""
+        primary = _Broker(_ok(RuntimeMode.DOCKER_HARDENED))
+        fallback = _Broker("hang")
+
+        async def fallback_health() -> BrokerHealth:
+            await primary.entered.wait()
+            for _ in range(5):  # let failover see the primary's answer before this one
+                await asyncio.sleep(0)
+            return _ok(RuntimeMode.GVISOR)
+
+        fallback.health = fallback_health  # type: ignore[method-assign]
+        _use(monkeypatch, _failover(primary, fallback))
+        assert (await _factory("gvisor").health_check()).available
+
+    @pytest.mark.asyncio
+    async def test_a_hung_provider_without_the_mode_does_not_hold_the_probe(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """docker runtime: a hung fallback that offers only gvisor is not waited for once the primary offers docker."""
+        monkeypatch.setattr(broker_factory, "_HEALTH_TIMEOUT_S", 0.05)
+        fallback = _Broker("hang")
+        _use(monkeypatch, _failover(_Broker(_ok(RuntimeMode.DOCKER_HARDENED)), fallback))
+        assert (await _factory().health_check()).available
+        assert fallback.cancelled == 1
+
 
 class TestProbeTimeoutsAndCancellation:
     """Failed and hung opens, timeouts and cancellation: no stray tasks, and the next probe recovers."""
@@ -291,12 +318,14 @@ class TestProbeTimeoutsAndCancellation:
         assert not seen
 
     @pytest.mark.asyncio
-    async def test_a_hung_open_leaves_one_waiter_per_probe_that_drains_after(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """While an open hangs, each probe leaves one more shielded get() waiting on the client lock; all drain after."""
+    async def test_probes_during_a_hung_open_share_it_and_it_drains_after(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """While an open hangs, every probe waits on the one shared open (no get() piles up on the lock); it drains after."""
         monkeypatch.setattr(broker_factory, "_HEALTH_TIMEOUT_S", 0.01)
         gate = asyncio.Event()
+        opens: list[int] = []
 
         async def opener(_cfg: object) -> object:
+            opens.append(1)
             await gate.wait()
             return _Broker(_ok(RuntimeMode.DOCKER_HARDENED))
 
@@ -306,11 +335,12 @@ class TestProbeTimeoutsAndCancellation:
         before = asyncio.all_tasks()
         for _ in range(5):
             await _factory().health_check()
-        assert len(asyncio.all_tasks() - before) == 5
+        assert len(asyncio.all_tasks() - before) == 1
         gate.set()
         for _ in range(20):
             await asyncio.sleep(0)
         assert asyncio.all_tasks() == before
+        assert len(opens) == 1 and broker_factory._opening is None
 
 
 class TestFailureLogs:
