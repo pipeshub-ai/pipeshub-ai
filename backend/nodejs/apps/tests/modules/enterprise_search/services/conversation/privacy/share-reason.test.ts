@@ -186,6 +186,24 @@ describe('why a share is refused', () => {
     expect(await why([before], before)).to.deep.equal({ ok: false, code: 'SHARE_UNLABELLED' })
   })
 
+  it("asked only of others' answers, one the previous release wrote with no asker on it is its chat owner's", async () => {
+    const before = answer('From the previous release.', DANA)
+    delete before.provenance
+    delete before.requestedBy
+    delete before.labelVer
+    const danas = answer('Built on it.', DANA, { parents: [given(before)] })
+    const bobs = answer('Built on it too.', BOB, { parents: [given(before)] })
+    const othersOnly = async (row: Row) => {
+      resetVisibility()
+      const w = world([before, danas, bobs])
+      return whyNotWidenable(row, String(row.labelVer), { session: room, deps: w.deps, othersOnly: true })
+    }
+    // The room's owner built on her own old answer: no share of someone else's is behind it.
+    expect(await othersOnly(danas)).to.deep.equal(NOT_CHECKED)
+    // Bob built on it: it is someone else's, the owner's, named as hers.
+    expect(await othersOnly(bobs)).to.deep.equal({ ok: false, code: 'SHARE_BUILT_ON_SHARED', by: DANA })
+  })
+
   describe("built on a person's message, which never carries a label", () => {
     describe('one of the room the share lands in, there now and answering no card: every member reads it, so it stops nothing', () => {
       it("the room's answer that replied to a note, and its agent thread's answers built on that one (chat A)", async () => {
