@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import List
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from helper.run_folder import require_run_folder
@@ -26,14 +27,21 @@ class S3StorageHelper:
         access_key: str,
         secret_key: str,
         region_name: str | None = None,
+        endpoint_url: str | None = None,
     ) -> None:
+        """AWS by default; ``endpoint_url`` points at an S3-compatible server (the
+        S3 simulator), path-style, since it has no <bucket>.<host> names."""
         region = region_name or os.getenv("S3_REGION") or "us-east-1"
         self._region = region
+        extra: dict = {}
+        if endpoint_url:
+            extra = {"endpoint_url": endpoint_url, "config": Config(s3={"addressing_style": "path"})}
         self._client = boto3.client(
             "s3",
             aws_access_key_id=access_key,
             aws_secret_access_key=secret_key,
             region_name=region,
+            **extra,
         )
 
     def list_objects(self, bucket: str, prefix: str = "") -> List[str]:

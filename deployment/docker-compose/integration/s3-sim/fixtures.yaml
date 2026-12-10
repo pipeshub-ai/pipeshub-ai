@@ -1,0 +1,36 @@
+# connectors-simulator s3 fixtures for PipesHub's s3 and cloudflare_r2 integration suites.
+# Mounted read-only into the s3-sim service by docker-compose.integration.s3-sim.yml (and r2-sim.yml) and named by
+# CONNSIM_S3_FIXTURES. Fake, fixed test values; nothing here is a credential.
+accounts:
+  # The s3 suite's own AWS account (moto's default account id), so its ListBuckets holds only these buckets.
+  - id: "123456789012"
+    principals:
+      - name: pipeshub-it
+        access_key: AKIAPIPESHUBIT000001
+        secret: pipeshubItSecret0000000000000000000000000
+        policy: {Version: "2012-10-17", Statement: [{Effect: Allow, Action: ["s3:*", "sts:AssumeRole"], Resource: "*"}]}
+    roles:
+      - name: pipeshub-it-s3-reader
+        trust: ["arn:aws:iam::123456789012:user/pipeshub-it"]
+        external_id: pipeshub-it-s3-external-id
+    buckets:
+      - {name: pipeshub-integration-tests}
+      - {name: pipeshub-integration-tests-2}
+      - {name: pipeshub-it-corpus, region: eu-west-1}
+      # Listed by ListBuckets, refused on ListObjectsV2 / GetObject (TC-CONN-001, TC-SHARED-*).
+      - name: pipeshub-it-denied
+        policy:
+          Version: "2012-10-17"
+          Statement:
+            - Effect: Deny
+              Principal: {AWS: "arn:aws:iam::123456789012:user/pipeshub-it"}
+              Action: ["s3:ListBucket", "s3:GetObject"]
+              Resource: ["arn:aws:s3:::pipeshub-it-denied", "arn:aws:s3:::pipeshub-it-denied/*"]
+        objects:
+          - {key: restricted/readme.txt, body: "The suite's key is refused here.\n"}
+  # The seed's R2 account (CONNSIM_SEED=42: a4ba2024313b269dadf44478fda4de2b); built-in token admin-read-write.
+  - id: r2
+    buckets:
+      - {name: pipeshub-r2-test}
+      - {name: pipeshub-r2-test-2}
+      - {name: pipeshub-r2-test-eu, jurisdiction: eu}

@@ -108,6 +108,10 @@ from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.azure.azure_files import AzureFilesClient, AzureFilesResponse
 from app.sources.client.azure.connection_string import account_key_problem
+from app.sources.client.http.address_guard import (
+    AddressNotAllowedError,
+    check_url_allowed,
+)
 from app.sources.external.azure.azure_files import (
     CREDENTIALS_REJECTED,
     AzureFilesDataSource,
@@ -116,7 +120,7 @@ from app.sources.external.azure.azure_files import (
 )
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
-from app.utils.url_fetcher import FetchError, validate_public_http_url
+from app.utils.url_fetcher import private_addresses_blocked
 
 # Default connector endpoint for signed URL generation
 DEFAULT_CONNECTOR_ENDPOINT = "http://localhost:8000"
@@ -143,16 +147,25 @@ _PERMISSION_CODES = frozenset({
 
 
 async def _endpoint_problem(url: str) -> str | None:
-    """Why the file endpoint must not be used, or None."""
+    """Why the file endpoint must not be used, or None.
+
+    The endpoint comes from the connector's credentials, so it follows the rule the Azure Blob,
+    MinIO and R2 clients (and this connector's own client) apply to theirs: loopback, link-local
+    and cloud metadata addresses never; private addresses only while
+    PIPESHUB_BLOCK_PRIVATE_ADDRESSES is off. A self-hosted deployment can then reach an Azure
+    Files endpoint on its own network (a private endpoint, a simulator); with blocking on, only
+    public addresses pass, as before.
+    """
     if not url:
         # The SDK builds the default *.file.core.windows.net endpoint from the account name.
         return None
     if urlparse(url).scheme != "https":
+        # The SharedKey signature and a SAS token travel with every request.
         return f"The file endpoint must use https: {url}"
     try:
         # Resolves the host: off the event loop.
-        await asyncio.to_thread(validate_public_http_url, url)
-    except FetchError as e:
+        await asyncio.to_thread(check_url_allowed, url, allow_private=not private_addresses_blocked())
+    except AddressNotAllowedError as e:
         return f"The file endpoint is not a public address: {e}"
     return None
 

@@ -1,0 +1,46 @@
+# S3 simulator for the s3 suite (integration-tests/connectors/s3). An override, used after the stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.s3-sim.yml up -d
+#
+# The simulator is pipeshub-ai/connectors-simulator's s3 source (S3 and STS on one port, IAM policies and SigV4
+# checked). It starts with no generated buckets: s3-sim/fixtures.yaml declares the suite's account, key, role and
+# buckets, and integration-tests/connectors/s3_sim_seed.py, which the suite's fixtures run before the first test,
+# uploads the lifecycle corpus (idempotent).
+# The test process reaches it on the published port; the values it needs are in
+# integration-tests/connectors/s3_sim.env.
+#
+# The S3 connector calls AWS's host names unless S3_CONNECTOR_ENDPOINT_URL is set, so this file sets it on
+# pipeshub-ai: every S3 and STS call of every S3 connector in this stack goes to the simulator, path-style, by service
+# name. No suite that needs the real AWS S3 can run on a stack started with this file. MinIO and Cloudflare R2 build
+# their own clients and are not affected.
+services:
+  s3-sim:
+    image: ${S3_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["s3"]
+    environment:
+      CONNSIM_SOURCES: s3
+      # The R2 account id derives from the seed; the same as docker-compose.integration.r2-sim.yml.
+      CONNSIM_SEED: "42"
+      CONNSIM_PRESET: small
+      # Uploads and sessions live in one process.
+      CONNSIM_WORKERS: "1"
+      # No generated buckets or objects: the accounts hold only what the fixture file declares (the suites'
+      # keys, role and buckets; integration-tests/unit/test_s3_sim_env.py keeps it in step with the env files).
+      CONNSIM_S3_BUCKETS: "0"
+      CONNSIM_S3_OBJECTS: "0"
+      CONNSIM_S3_FIXTURES: /fixtures/s3.yaml
+    volumes:
+      - ./s3-sim/fixtures.yaml:/fixtures/s3.yaml:ro
+    # 8114 on the host: 8089-8098, 8101-8103, 8106-8110, 8112 and 8118 are the stack's other services' and
+    # simulators', 8113 the GCS simulator's.
+    ports:
+      - "127.0.0.1:8114:80"
+    mem_limit: 512m
+
+  pipeshub-ai:
+    environment:
+      - S3_CONNECTOR_ENDPOINT_URL=http://s3-sim:80
+    depends_on:
+      s3-sim:
+        condition: service_healthy
