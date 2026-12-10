@@ -57,6 +57,38 @@ async def test_f3_the_finished_answer_event_carries_the_citations() -> None:
     assert unresolved["citations"] == []
 
 
+DIFF = "```diff\n--- a/f.py\n+++ b/f.py\n@@ -1,3 +1 @@\n-a\n+b\n"
+
+
+async def test_an_engine_diff_is_recounted_and_the_trailer_inside_its_fence_dropped() -> None:
+    context, read = await _searched()
+    text, _ = EngineAnswer(context, lambda: read)(f"The fix:\n\n{DIFF}---\n**Confidence:** High\n```")
+    assert text.endswith("@@ -1,1 +1,1 @@\n-a\n+b\n```"), text
+
+
+async def test_an_engine_confidence_trailer_is_not_part_of_the_answer_text() -> None:
+    context, read = await _searched()
+    text, _ = EngineAnswer(context, lambda: read)(f"The fix:\n\n{DIFF}```\n\n---\nConfidence: high")
+    assert "Confidence" not in text and text.endswith("```"), text
+
+
+async def test_a_confidence_line_with_more_text_after_it_is_prose_and_kept() -> None:
+    context, read = await _searched()
+    text, _ = EngineAnswer(context, lambda: read)("It cannot be done here. Confidence: high. Note: none.")
+    assert text.endswith("Confidence: high. Note: none."), text
+
+
+async def test_the_finished_answer_event_drops_the_trailer_and_carries_no_engine_confidence() -> None:
+    """ADR-RUN-03 D3: confidence comes from grounding, never the engine's self-report, so the event has none."""
+    context, read = await _searched()
+    stamp = ProgressStamp("run-1", "trn_1", iter(range(100)).__next__)
+    events = PipesHubEngineRunPresenter(answer=EngineAnswer(context, lambda: read)).finished(
+        stamp, success=True, reason=None, output="Done.\n\n---\nConfidence: Very High"
+    )
+    (answer,) = [e.data for e in events if e.type == ANSWER]
+    assert answer["answer"] == "Done." and "confidence" not in answer
+
+
 def test_chat_tl_r2_a_file_the_run_published_is_linked_to_its_artifact_not_its_sandbox_path() -> None:
     from harness_core.artifacts.types import ArtifactCard
 
@@ -80,7 +112,7 @@ def test_chat_tl_r2_a_file_the_run_published_is_linked_to_its_artifact_not_its_s
 def test_finishing_an_engine_answer_never_imports_the_legacy_streaming_module() -> None:
     """Batch 74: ``finished`` imported ``app.utils.streaming`` (langchain and every provider SDK, ~4s) on the worker's
     event loop at the end of an engine run; under load that starved the lease renewal and the run was lost
-    (``lease expired (self-fence)``). The link sanitizer lives in a module that imports only ``re``."""
+    (``lease expired (self-fence)``). The link sanitizer and the confidence-trailer parser live in modules that import only ``re``."""
     import subprocess
     import sys
 
@@ -90,6 +122,11 @@ def test_finishing_an_engine_answer_never_imports_the_legacy_streaming_module() 
         "from harness_core.engines.durable.ports import ProgressStamp\n"
         "stamp = ProgressStamp('run-1', 'trn_1', iter(range(10)).__next__)\n"
         "PipesHubEngineRunPresenter().finished(stamp, success=True, reason=None, output='see out/a.md')\n"
+        "from types import SimpleNamespace\n"
+        "from app.harness.engines.answer import EngineAnswer\n"
+        "answer = EngineAnswer(SimpleNamespace(tool_state={}), list)\n"
+        "diff = '```diff\\n--- a/f\\n+++ b/f\\n@@ -1,3 +1 @@\\n-a\\n+b\\n---\\nConfidence: high\\n```\\n\\nConfidence: high'\n"
+        "PipesHubEngineRunPresenter(answer=answer).finished(stamp, success=True, reason=None, output=diff)\n"
         "assert 'app.utils.streaming' not in sys.modules, 'the legacy streaming module was imported'\n"
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False)

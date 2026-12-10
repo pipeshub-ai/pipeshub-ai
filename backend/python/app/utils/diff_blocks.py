@@ -6,12 +6,15 @@ are typed before the body and are often off by one or two, and then ``git apply`
 drops hunks with no body, inside closed fenced ``diff``/``patch`` blocks only. No line of code is changed: a body line
 keeps its text, and only an empty line inside a hunk gets the single space a blank context line needs. A hunk ends at
 the first line that cannot be part of one (prose, or the answer's ``---``/``Confidence:`` trailer written inside the
-fence), so such text is never counted into it.
+fence), so such text is never counted into it. A trailer that is all that follows a diff's last hunk inside the fence is
+dropped: copied with the patch, it corrupts it. Prose, and anything after the closing fence, is never dropped.
 """
 
 from __future__ import annotations
 
 import re
+
+from app.utils.confidence_trailer import parse_confidence_from_answer
 
 # A fence opener (up to three spaces, then three or more backticks or tildes, then the info string). A block closes at a
 # line of the same marker at least as long, then only spaces or tabs; a diff block is a backtick block at column 0
@@ -70,9 +73,10 @@ def _repair_diff(diff: str) -> str:
             i += 1
         after: list[str] = []
         # Not hunk lines: blank separators, and a "---" rule the answer's confidence trailer starts, which a model
-        # sometimes writes inside the fence. Text after it marks a trailer; at the end of the block the header decides,
-        # since "---" is also the deletion of a line "--".
-        while body and (body[-1] == "" or (body[-1] == "---" and _is_trailer_rule(body, text_follows=i < len(lines), declared_old=declared_old))):
+        # sometimes writes inside the fence. "---" is also the deletion of a line "--": it is the rule when text follows
+        # it, else only when the header does not count it; and at most one goes, so a deletion above a rule stays.
+        text_follows = i < len(lines) and not _is_body_line(lines[i]) and not lines[i].startswith(("@@ ", "diff --git "))
+        while body and (body[-1] == "" or (body[-1] == "---" and "---" not in after and (text_follows or _counts(body)[0] != declared_old))):
             after.insert(0, body.pop())
         if not body:
             continue  # a header with nothing under it is not a hunk; patch reports the diff malformed
@@ -80,6 +84,9 @@ def _repair_diff(diff: str) -> str:
         old, new = _counts(body)
         out.append((_header(m, old, new), False))
         out += [(b, True) for b in body] + [(a, False) for a in after]
+    last = max((k for k, (_, in_hunk) in enumerate(out) if in_hunk), default=None)
+    if last is not None and _is_confidence_trailer("\n".join(line for line, _ in out[last + 1 :])):
+        del out[last + 1 :]  # only a trailer after the last hunk, which git apply would read as part of the patch
     return "\n".join(_drop_empty_files(out))
 
 
@@ -87,11 +94,10 @@ def _counts(body: list[str]) -> tuple[int, int]:
     return sum(1 for b in body if b[:1] in (" ", "-")), sum(1 for b in body if b[:1] in (" ", "+"))
 
 
-def _is_trailer_rule(body: list[str], *, text_follows: bool, declared_old: int) -> bool:
-    """Whether the ``---`` ending ``body`` is a trailer rule, not a removed line ``--``."""
-    if text_follows:
-        return True
-    return _counts(body)[0] != declared_old  # the header counts it as a removed line: keep it
+def _is_confidence_trailer(text: str) -> bool:
+    """``text`` is the answer's confidence trailer and nothing else (the loop's own parser decides what one is)."""
+    rest, level = parse_confidence_from_answer(text)
+    return level is not None and not rest.strip()
 
 
 def _is_body_line(line: str) -> bool:

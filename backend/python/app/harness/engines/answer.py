@@ -17,6 +17,8 @@ from app.harness.engines.repository_citations import (
     cite_repository_links,
 )
 from app.utils.citations import normalize_citations_and_chunks
+from app.utils.confidence_trailer import parse_confidence_from_answer
+from app.utils.diff_blocks import repair_diff_blocks
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -42,7 +44,9 @@ def cited_by_ref(output: str, context: Any, read: Callable[[], Sequence[str]]) -
 class EngineAnswer:
     """``(text, citations)`` for an engine's final text, over the run's ``AgentContext`` citation state and the texts
     this attempt's calls returned (``read``). ``repositories``: the repositories the session fetched publicly, from its
-    ``ProvenanceLedger``: links into them at the fetched commit are cited as their files (ADR-RUN-01 D3)."""
+    ``ProvenanceLedger``: links into them at the fetched commit are cited as their files (ADR-RUN-01 D3). A
+    ``Confidence:`` trailer the engine ended with is taken off the text as the loop's finalizer does; its level is not
+    the answer's confidence, which comes from grounding (ADR-RUN-03 D3)."""
 
     def __init__(
         self,
@@ -57,7 +61,9 @@ class EngineAnswer:
     def __call__(self, output: str) -> tuple[str, list[dict[str, Any]]]:
         from app.agents.agent_loop.hooks.citations import CitationCollector
 
-        output = cite_repository_links(output, self._context, self._repositories)
+        # As the loop's answer (respond.py): the trailer is not the answer's text, and a diff applies.
+        output, _ = parse_confidence_from_answer(output)
+        output = cite_repository_links(repair_diff_blocks(output), self._context, self._repositories)
         collector = CitationCollector(self._context)
         ref_to_url = _ref_to_url(collector)
         text, citations = normalize_citations_and_chunks(
