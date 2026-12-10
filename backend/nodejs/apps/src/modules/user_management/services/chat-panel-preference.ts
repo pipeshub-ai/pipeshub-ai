@@ -37,7 +37,8 @@ export async function readChatPanelPreference(
 
 /**
  * Stored only when on, so a person who never chose reads the default (off). The intro is never unseen. A key is
- * written only when it changes: a store that keeps a key encrypted refuses to overwrite it.
+ * written only when it changes, and only if still absent: a store that keeps a key encrypted refuses to overwrite it,
+ * and a request that loses the race to another tab finds it already on.
  */
 export async function writeChatPanelPreference(
   kv: KeyValueStoreService,
@@ -47,10 +48,10 @@ export async function writeChatPanelPreference(
 ): Promise<ChatPanelPreference> {
   const now = await readChatPanelPreference(kv, orgId, userId);
   if (change.openByDefault === true && !now.openByDefault)
-    await kv.set(keyOf(orgId, userId, 'openByDefault'), ON);
+    await kv.compareAndSet<string>(keyOf(orgId, userId, 'openByDefault'), null, ON);
   if (change.openByDefault === false && now.openByDefault)
     await kv.delete(keyOf(orgId, userId, 'openByDefault'));
   if (change.introSeen === true && !now.introSeen)
-    await kv.set(keyOf(orgId, userId, 'introSeen'), ON);
+    await kv.compareAndSet<string>(keyOf(orgId, userId, 'introSeen'), null, ON);
   return readChatPanelPreference(kv, orgId, userId);
 }
