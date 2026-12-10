@@ -153,8 +153,8 @@ def tesseract_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, 
                     try:
                         width_pt, height_pt = page.get_size()
                         scale = render_scale(width_pt, height_pt, limits.max_ocr_mpixels, image_dpi(page))
-                        image = page.render(scale=scale, grayscale=True)
-                        pil = image.to_pil()
+                        # One expression: the bitmap is freed (a pdfium call) here, under the lock.
+                        pil = page.render(scale=scale, grayscale=True).to_pil()
                     finally:
                         page.close()
                 png = os.path.join(workdir, f"{number}.png")
@@ -164,7 +164,7 @@ def tesseract_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, 
                     failed.append(number)
                     continue
                 pending.append((number, pool.submit(_read_page, png, number, pil.size, limits)))
-                del pil, image
+                del pil
         except BaseException:
             # The call raises: the pool does not wait on the way out for pages still queued.
             for _, queued in pending:

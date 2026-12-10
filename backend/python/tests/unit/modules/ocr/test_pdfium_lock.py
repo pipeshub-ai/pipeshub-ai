@@ -21,6 +21,7 @@ from app.modules.ocr.preflight import preflight
 from app.modules.ocr.render import page_images
 from app.modules.parsers.pdf import pdf_rasterizer
 from app.modules.parsers.pdf.page_count import count_pages
+from app.modules.parsers.pdf.pdf_inspection import extract_pages, text_layer_char_counts
 from app.modules.parsers.pdf.pdfium_lock import PDFIUM_LOCK
 from tests.unit.modules.ocr.samples import (
     SCAN_LINES,
@@ -43,6 +44,8 @@ _ENTRY_POINTS = (
     (AutoCloseable, "close"),
     (pdfium_c, "FPDFPage_GetAnnotCount"),
     (pdfium_c, "FPDFText_HasUnicodeMapError"),
+    # A bitmap is freed by its finalizer, not through close().
+    (pdfium_c, "FPDFBitmap_Destroy"),
 )
 
 
@@ -80,6 +83,8 @@ JOBS: dict[str, Callable[[], object]] = {
     "page_images": lambda: list(page_images(_two_page_scan(), [1, 2], OcrLimits(), 60.0)),
     "tesseract_pages": lambda: tesseract.tesseract_pages(_two_page_scan(), [1, 2], OcrLimits(), 60.0),
     "count_pages": lambda: count_pages(_two_page_scan()),
+    "text_layer_char_counts": lambda: text_layer_char_counts(mixed_pdf()),
+    "extract_pages": lambda: extract_pages(_two_page_scan(), [2, 1]),
 }
 
 
