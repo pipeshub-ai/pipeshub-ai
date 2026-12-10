@@ -260,7 +260,8 @@ export default function LicensePage() {
 
           {neverHadKey && <TrialFlow onInstalled={installed} />}
 
-          {view && !(inForce && purchased) && <BuyFlow />}
+          {/* Hidden while a bought key runs; shown again in its grace, when nothing renewed it (a cancelled subscription ended). */}
+          {view && !(inForce && purchased && view.status !== 'grace') && <BuyFlow />}
 
           {view && !(inForce && purchased) && <DevelopmentFlow onInstalled={installed} />}
 

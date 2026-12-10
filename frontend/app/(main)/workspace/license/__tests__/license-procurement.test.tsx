@@ -403,6 +403,17 @@ describe('License page: buying', () => {
     expect((screen.getByLabelText('Number of users') as HTMLInputElement).value).toBe('10');
   });
 
+  it('is hidden while a bought key runs, and back in its grace, when the subscription ended', async () => {
+    api.getStatus.mockResolvedValue(view({ status: 'active', license: license({ type: 'pro' }) }));
+    renderPage();
+    await screen.findByText('Subscription');
+    expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
+    cleanup();
+    api.getStatus.mockResolvedValue(view({ status: 'grace', license: license({ type: 'pro' }) }));
+    renderPage();
+    expect(await screen.findByRole('button', { name: 'Buy' })).toBeTruthy();
+  });
+
   it('words a refused purchase plainly', async () => {
     api.startEmailCheck.mockResolvedValue({ requestId: 'req_3', expiresAt: iso(0) });
     api.verifyEmail.mockResolvedValue(undefined);
