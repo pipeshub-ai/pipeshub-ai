@@ -2230,7 +2230,7 @@
       "sources_one": "已读取 {{count}} 个来源。",
       "sources_other": "已读取 {{count}} 个来源。",
       "nothingGathered": "它在收集到任何内容之前就停止了。",
-      "answeredAbove": "答案在上方；只剩文件尚未写好。点击“继续”即可写好它。",
+      "answeredAbove": "答案在上方；文件未写好。如需该文件，请再次提出请求。",
       "kept": "收集到的内容已保存在此对话的文件中。",
       "lost": "收集到的内容无法保存，因此重试会从头开始。",
       "writtenByEngine": "{{name}} 包含任务停止时已写的内容；最后一部分可能缺失。",

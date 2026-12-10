@@ -70,10 +70,10 @@ describe('WP89-F: the run’s outcome, worded by the chat', () => {
     expect(screen.getByTestId('outcome-action').textContent).toContain('Try again');
   });
 
-  it('KEEP-ANSWER: the run’s answer stands, so the note says only the file is left and offers Continue', () => {
+  it('KEEP-ANSWER: the run’s answer stands, so the note says the file was not written and offers Continue', () => {
     render(<Theme><OutcomeNotice outcome={runOutcomeOf(undefined, finalPart(ANSWERED))!} actionable /></Theme>);
     expect(lines()).toContain("report.md isn't written yet.");
-    expect(lines()).toContain('The answer is above; only the file is left.');
+    expect(lines()).toContain("The answer is above; the file wasn't written. Ask for the file again to get it.");
     expect(lines()).not.toContain('It stopped before it gathered anything.');
     expect(screen.getByTestId('outcome-action').dataset.action).toBe('continue');
     expect(screen.getByTestId('outcome-action').textContent).toContain('Continue');

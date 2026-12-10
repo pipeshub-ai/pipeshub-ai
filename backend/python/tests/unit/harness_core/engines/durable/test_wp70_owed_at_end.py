@@ -193,7 +193,7 @@ async def test_wp70_done_an_expired_approval_on_a_continue_settles_the_file_its_
 
 async def test_keep_answer_without_a_wrap_up_the_engines_whole_answer_is_kept_with_the_note() -> None:
     """KEEP-ANSWER (ADR-RUN-03 D6): the engine ended with a whole answer in chat and never wrote report.md, and no
-    wrap-up answered. The answer is delivered, followed by a note that only the file is left and a "continue"."""
+    wrap-up answered. The answer is delivered, followed by a note that the file is not written and can be asked for again."""
     world = _world(None)
     reply = "Onyx ships connectors for Slack, Jira and Drive. " * 40
     script = _script().replace("say done", f"say {reply}")
@@ -201,13 +201,13 @@ async def test_keep_answer_without_a_wrap_up_the_engines_whole_answer_is_kept_wi
     assert (await world.attempt(RUN)).status == "completed"
     answer = await world.plain_answer(RUN)
     assert answer.startswith("Onyx ships connectors for Slack")
-    assert answer.endswith('**The answer is above; report.md isn\'t written yet.** Send "continue" to write it.')
+    assert answer.endswith("**The answer is above; report.md isn't written yet.** Ask for the file again to get it.")
     assert "try the task again" not in answer and "gathered nothing" not in answer
     lifecycle, version, _ = await _report(world)
     assert (lifecycle, version) == ("draft", 1), "the engine's chat answer is not passed off as the file"
 
 
-def test_keep_answer_an_empty_ledger_with_a_kept_answer_says_only_the_file_is_left_and_offers_continue() -> None:
+def test_keep_answer_an_empty_ledger_with_a_kept_answer_says_the_file_is_not_written() -> None:
     from harness_core.engines.outcome.ledger import OutcomeLedger
     from harness_core.engines.outcome.outcome import outcome_wire, settle
     from harness_core.engines.outcome.presenter import PRESENTER
@@ -215,7 +215,7 @@ def test_keep_answer_an_empty_ledger_with_a_kept_answer_says_only_the_file_is_le
     outcome = settle(OutcomeLedger(), file=None, owed="report.md", answered=True)
     framed = PRESENTER.frame(outcome, body="The answer.")
     assert framed.prose == "The answer."
-    assert framed.closing == '**The answer is above; report.md isn\'t written yet.** Send "continue" to write it.'
+    assert framed.closing == "**The answer is above; report.md isn't written yet.** Ask for the file again to get it."
     wire = outcome_wire(outcome)
     assert wire["action"] == "continue" and wire["delivered"]["answered"] is True  # type: ignore[index]
     # Without an answer, the same empty ledger still says nothing was gathered and offers a retry (WP70-DONE).

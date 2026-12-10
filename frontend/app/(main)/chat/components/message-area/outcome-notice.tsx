@@ -31,7 +31,7 @@ function outcomeLines(
   if (file === undefined && outcome.missing !== undefined) {
     // The file the person asked for does not exist: what stopped it, what it gathered, whether that was kept.
     title = t('chat.outcome.unwritten', { name: outcome.missing });
-    // The run's own answer stands above (ADR-RUN-03 D6): only the file is left, so nothing "stopped before" it.
+    // The run's own answer stands above (ADR-RUN-03 D6): only the file is missing, so nothing "stopped before" it.
     if (outcome.answered) return { title, lines: [t('chat.outcome.answeredAbove')] };
     lines.push(stopped ?? t('chat.outcome.endedWithout'));
     if (outcome.sources > 0) {

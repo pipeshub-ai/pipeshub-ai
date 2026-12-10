@@ -2220,7 +2220,7 @@
       "sources_one": "Es wurde {{count}} Quelle gelesen.",
       "sources_other": "Es wurden {{count}} Quellen gelesen.",
       "nothingGathered": "Sie wurde beendet, bevor etwas gesammelt war.",
-      "answeredAbove": "Die Antwort steht oben; nur die Datei fehlt noch. Fortsetzen schreibt sie.",
+      "answeredAbove": "Die Antwort steht oben; die Datei wurde nicht geschrieben. Fordere die Datei erneut an, um sie zu erhalten.",
       "kept": "Was gesammelt wurde, ist in den Dateien dieser Unterhaltung gespeichert.",
       "lost": "Was gesammelt wurde, konnte nicht gespeichert werden; ein neuer Versuch beginnt von vorn.",
       "writtenByEngine": "{{name}} enthält, was die Aufgabe bis zum Abbruch geschrieben hatte; der letzte Teil kann fehlen.",

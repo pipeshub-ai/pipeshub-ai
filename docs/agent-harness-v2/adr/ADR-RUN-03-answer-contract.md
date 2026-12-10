@@ -321,8 +321,9 @@ told its child had not answered. Now, without a wrap-up answer, the engine's las
 is at least 1.5 KB (`_ENGINE_ANSWER_MIN_BYTES` in the kernel; the value is the placeholder-file bound,
 `PLACEHOLDER_MAX_BYTES`, reused as the line between an answer and a remark such as "done" or "waiting"), and the child's
 result says it answered. The settled outcome carries `delivered.answered: true`, which makes its action "continue",
-and the note under the answer is its own: "**The answer is above; report.md isn't written yet.** Send "continue" to
-write it." The web chat words the same flag in the reader's language (`chat.outcome.answeredAbove`, all ten locales)
+and the note under the answer is its own: "**The answer is above; report.md isn't written yet.** Ask for the file again
+to get it." It does not promise that "continue" writes the file: with nothing gathered no handoff is saved, so a
+continuation's "continue" names no file and would not owe it. The web chat words the same flag in the reader's language (`chat.outcome.answeredAbove`, all ten locales)
 under the "report.md isn't written yet." title, with a "Continue" button, never "It stopped before it gathered
 anything". A shorter last text is still not an answer, so WP70-DONE's "isn't written yet" answer and WP70-RELAY stand
 for it. The file is not written from the chat answer: it was not written for the file, and the banner's "written from
