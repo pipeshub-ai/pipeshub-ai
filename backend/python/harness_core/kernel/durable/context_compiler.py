@@ -95,7 +95,12 @@ async def journal_context(renderer: TranscriptRenderer, session: SessionState, r
     items = await renderer.render_items(session, run_id)
     # In a conversation others read (``answers_only``) an earlier run's summary was made from its tool results, which
     # this run is never given: only a compaction this run journaled itself, from what its model saw, is used.
-    since = _run_start(session, run_id or renderer.run_id) if renderer.answers_only else None
+    # A run whose host pinned its earlier turns is given those alone: no summary an earlier run wrote either.
+    since = (
+        _run_start(session, run_id or renderer.run_id)
+        if renderer.answers_only or renderer.pinned is not None
+        else None
+    )
     compactions = tuple(
         [
             Compaction(

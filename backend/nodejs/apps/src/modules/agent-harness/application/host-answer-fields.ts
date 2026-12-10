@@ -1,0 +1,58 @@
+import type { HarnessRun } from '../domain/execution';
+import type { TurnLabel } from '../domain/turn-labels';
+
+/** What a host's maker is given for one row a pinned turn's run writes. */
+export interface HostAnswerInput {
+  run: HarnessRun;
+  /** The turn's label; absent on a failure, or when nothing recorded one. */
+  label: TurnLabel | undefined;
+  /** The row as the harness built it. */
+  row: Readonly<Record<string, unknown>>;
+}
+
+/** Fields a host adds to the answer of a turn whose earlier turns it pinned, made from the run, its label and the host's basis. */
+export type HostAnswerFieldsMaker = (
+  input: HostAnswerInput,
+) => Record<string, unknown>;
+
+let maker: HostAnswerFieldsMaker | undefined;
+
+/** Sets the build's maker once, at startup; undefined clears it. */
+export function setHostAnswerFields(
+  next: HostAnswerFieldsMaker | undefined,
+): HostAnswerFieldsMaker | undefined {
+  const previous = maker;
+  maker = next;
+  return previous;
+}
+
+/**
+ * The fields stored on a row a run writes for its turn (its answer, the failure in its place, a question card) when
+ * the run's host pinned its earlier turns (`HarnessRun.turnRows`): the host's own, the question it answers, and what
+ * the build's maker adds to an answer or a failure. Nothing for any other run. A maker that throws adds nothing, so
+ * the row is stored as the harness built it, never without its run's other fields.
+ */
+export function hostRowFields(
+  run: HarnessRun,
+  row: Readonly<Record<string, unknown>>,
+  label?: TurnLabel,
+): Record<string, unknown> {
+  if (run.turnRows === undefined) return {};
+  let made: Record<string, unknown> = {};
+  if (
+    maker !== undefined &&
+    (row['messageType'] === 'bot_response' || row['messageType'] === 'error')
+  ) {
+    try {
+      made = maker({ run, label, row });
+    } catch {
+      made = {};
+    }
+  }
+  return {
+    ...(run.turnRows.answer ?? {}),
+    inReplyTo: run.userMessageKey,
+    runId: run.runId,
+    ...made,
+  };
+}

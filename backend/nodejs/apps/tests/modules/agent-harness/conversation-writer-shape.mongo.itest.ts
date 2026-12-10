@@ -27,6 +27,7 @@ import {
   HarnessConversationWriter,
   runFailureFields,
 } from '../../../src/libs/repositories/agent-harness/conversation-writer/mongo';
+import { setHostAnswerFields } from '../../../src/modules/agent-harness/application/host-answer-fields';
 import { HarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/mongo';
 import {
   appendMessages,
@@ -388,5 +389,95 @@ describe('PERFE2: the lean conversation writer stores what the legacy writer sto
       client.off('commandStarted', count);
     }
     expect(commands).to.deep.equal(['find chatSessions', 'bulkWrite', 'commitTransaction']);
+  });
+
+  describe("a run whose host pinned its earlier turns: the host's fields on its rows", () => {
+    const HOST = new Types.ObjectId().toString();
+    const QUESTION = new Types.ObjectId().toString();
+    let built: ReturnType<typeof setHostAnswerFields>;
+    beforeEach(() => {
+      built = setHostAnswerFields(undefined);
+    });
+    afterEach(() => setHostAnswerFields(built));
+
+    const hosted = (sessionId: string): HarnessRun =>
+      ({
+        ...runOf(sessionId),
+        userMessageKey: QUESTION,
+        turnRows: { answer: { requestedBy: HOST }, basis: { kept: 'with the run' } },
+      }) as HarnessRun;
+    const rowsOf = (sessionId: string) =>
+      ChatSessionMessage.find({ sessionId }).sort({ seq: 1 }).lean() as unknown as Promise<Array<Record<string, unknown>>>;
+    const hostFieldsOf = (row: Record<string, unknown> | undefined) => ({
+      requestedBy: String(row?.['requestedBy']),
+      inReplyTo: String(row?.['inReplyTo']),
+      runId: row?.['runId'],
+    });
+
+    it('the answer, each question card before it, and the failure in its place carry them', async () => {
+      // A field the maker adds that the schema keeps.
+      const answered = new Types.ObjectId().toString();
+      setHostAnswerFields(() => ({ authorUserId: answered }));
+      const sessionId = await newSession();
+      runs = 0;
+      const run = hosted(sessionId);
+      await inMongoTransaction((tx) =>
+        lean.saveRunTranscript(run, { ...answer('Ten.'), questions: [{ toolData: { questions: [{ question: 'Which country?' }] } }] } as RunTranscript, tx),
+      );
+      const failing = hosted(sessionId);
+      await inMongoTransaction((tx) =>
+        lean.saveRunTranscript(failing, { kind: 'failure', code: 'quarantined', message: 'It kept failing.' }, tx),
+      );
+      const [card, reply, failure] = await rowsOf(sessionId);
+      expect(card?.['messageType']).to.equal('tool_call');
+      expect(hostFieldsOf(card)).to.deep.equal({ requestedBy: HOST, inReplyTo: QUESTION, runId: run.runId });
+      expect(card, "the maker's fields go on an answer only").to.not.have.property('authorUserId');
+      expect(reply?.['messageType']).to.equal('bot_response');
+      expect(reply?.['content']).to.equal('Ten.');
+      expect(hostFieldsOf(reply)).to.deep.equal({ requestedBy: HOST, inReplyTo: QUESTION, runId: run.runId });
+      expect(String(reply?.['authorUserId'])).to.equal(answered);
+      expect(failure?.['messageType']).to.equal('error');
+      expect(failure?.['errorCode']).to.equal('quarantined');
+      expect(hostFieldsOf(failure)).to.deep.equal({ requestedBy: HOST, inReplyTo: QUESTION, runId: failing.runId });
+      expect(String(failure?.['authorUserId'])).to.equal(answered);
+    });
+
+    it('a run without them writes its rows as before', async () => {
+      const maker = () => ({ authorUserId: new Types.ObjectId().toString() });
+      setHostAnswerFields(maker);
+      const sessionId = await newSession();
+      runs = 0;
+      await inMongoTransaction((tx) =>
+        lean.saveRunTranscript(runOf(sessionId), { ...answer('Ten.'), questions: [{ toolData: { q: 1 } }] } as RunTranscript, tx),
+      );
+      await inMongoTransaction((tx) =>
+        lean.saveRunTranscript(runOf(sessionId), { kind: 'failure', code: 'quarantined', message: 'It kept failing.' }, tx),
+      );
+      const rows = await rowsOf(sessionId);
+      expect(rows.map((row) => row['messageType'])).to.deep.equal(['tool_call', 'bot_response', 'error']);
+      for (const row of rows) {
+        expect(row).to.not.have.any.keys('requestedBy', 'inReplyTo', 'authorUserId');
+      }
+    });
+
+    it("a question keeps the host's fields, under the harness's own", async () => {
+      const sessionId = await newSession();
+      const id = await inMongoTransaction((tx) =>
+        lean.appendUserTurn(
+          { orgId: ORG, sessionId },
+          {
+            query: 'What is PTO?',
+            chatMode: 'quick',
+            attachments: [],
+            hostFields: { authorUserId: HOST, messageType: 'bot_response', content: 'not the question' },
+          },
+          tx,
+        ),
+      );
+      const row = (await ChatSessionMessage.findById(id).lean()) as unknown as Record<string, unknown>;
+      expect(row['messageType']).to.equal('user_query');
+      expect(row['content']).to.equal('What is PTO?');
+      expect(String(row['authorUserId'])).to.equal(HOST);
+    });
   });
 });

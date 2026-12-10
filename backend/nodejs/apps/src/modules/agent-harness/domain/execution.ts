@@ -160,6 +160,11 @@ export interface HarnessRun {
    */
   earlierResults?: true;
   /**
+   * A run whose host pinned its earlier turns: the fields the host stores on the answer it writes (or the failure in
+   * its place), and what the host's own answer fields are made from. Absent otherwise.
+   */
+  turnRows?: Pick<TurnRowFields, 'answer' | 'basis'>;
+  /**
    * Who the run acts as, who started it and on whose authority (OWD-2),
    * from verified auth at admission; a child carries its parent's. Absent on
    * runs admitted before it was recorded.
@@ -1666,4 +1671,17 @@ export function sweptJournalEvents(
     return [...closing, nodeRunEvent('run.cancelled', {})];
   }
   return [];
+}
+
+/**
+ * Fields a host stores on the rows of a turn whose earlier turns it pinned, as its own routes store them, so every
+ * reader of the conversation reads the turn's rows as those routes' rows.
+ */
+export interface TurnRowFields {
+  /** On the question. */
+  question?: Record<string, unknown>;
+  /** On the answer, or the failure in its place. */
+  answer?: Record<string, unknown>;
+  /** What the host's own answer fields are made from (`hostAnswerFields`), kept with the run; never on a row. */
+  basis?: Record<string, unknown>;
 }

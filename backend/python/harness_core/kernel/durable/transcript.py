@@ -36,7 +36,7 @@ from harness_core.kernel.durable.audience import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from harness_core.contracts.generated.common import ContentRef
     from harness_core.journal.ports import ContentStorePort
@@ -135,6 +135,7 @@ class TranscriptRenderer:
         run_id: str | None = None,
         *,
         answers_only: bool = False,
+        pinned: Sequence[Mapping[str, object]] | None = None,
     ) -> None:
         self._content = content
         self._model = model
@@ -146,6 +147,13 @@ class TranscriptRenderer:
         # its final answer's text (``_answered``), never its tool calls or results; ``journal_context`` drops the
         # compactions earlier runs wrote, whose summaries were made from those results.
         self.answers_only = answers_only
+        # The host pinned the earlier turns this run's model is given (``x.pipeshub.history`` ``pinned``): exactly
+        # those, then the run's own entries, and nothing else of the session's journal (no imported history, no other
+        # run, no compaction an earlier run wrote: ``journal_context``). ``None``: the journal as it is.
+        self.pinned: tuple[dict[str, object], ...] | None = (
+            tuple(dict(turn) for turn in pinned) if pinned is not None else None
+        )
+        self._pinned_messages: list[Message] | None = None
         self._cache: dict[str, bytes] = {}
         # One rendering per transcript and attempt, as legacy seeds a request once.
         self._imported: dict[str, list[Message]] = {}
@@ -219,10 +227,20 @@ class TranscriptRenderer:
             messages.extend(item.messages)
         return messages, input_index
 
+    async def pinned_history(self) -> list[Message]:
+        """The host's pinned earlier turns as the model is given them, rendered once per transcript and attempt."""
+        if self.pinned is None:
+            return []
+        if self._pinned_messages is None:
+            self._pinned_messages = await self._history.messages(canonical_json(list(self.pinned)))
+        return [m.model_copy(deep=True) for m in self._pinned_messages]
+
     async def render_items(self, session: SessionState, run_id: str | None) -> list[HistoryItem]:
         """The transcript as history items (P4): an entry with its tool results, an imported
         history, or one item per foreign run (SS2's stub, or a passed turn carrying the
         provenance the context compiler quotes it with)."""
+        if self.pinned is not None:
+            return await self._pinned_items(session, run_id or self._run_id)
         items: list[HistoryItem] = []
         stubbed_run: str | None = None
         passed = _PassedTurn()
@@ -272,6 +290,25 @@ class TranscriptRenderer:
             items.append(await self._passed(passed))
         if earlier.run_id is not None:
             items.append(await self._answered(earlier))
+        return items
+
+    async def _pinned_items(self, session: SessionState, own: str | None) -> list[HistoryItem]:
+        """A run whose host pinned its earlier turns: those turns as one item before everything the journal holds,
+        then this run's own entries as they were; no imported history and no other run's entry is read."""
+        items: list[HistoryItem] = []
+        pinned = await self.pinned_history()
+        if pinned:
+            items.append(HistoryItem(first_seq=0, last_seq=0, messages=tuple(pinned)))
+        for entry in session.entries:
+            if own is None or entry.run_id != own or entry.role == "imported":
+                continue
+            if entry.role == "user":
+                user = await self._user(entry, own)
+                if user is not None:
+                    items.append(user)
+                continue
+            if entry.response is not None:
+                items.append(await self._response(entry, entry.response))
         return items
 
     async def _user(self, entry: SessionEntry, run_id: str | None) -> HistoryItem | None:

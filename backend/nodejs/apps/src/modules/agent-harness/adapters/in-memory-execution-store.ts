@@ -162,6 +162,7 @@ import {
   notLastAnswer,
   rootRunDocument,
   rootRunRequirements,
+  withPinnedHistory,
   durableSessionTitle,
 } from '../domain/admission';
 import { AgentRunDefinition } from '../domain/agent-definition';
@@ -445,6 +446,7 @@ export class InMemoryExecutionStore
       if (
         command.nextRunId !== undefined ||
         command.regenerate !== undefined ||
+        command.pinnedHistory !== undefined ||
         command.input.sandboxCommand !== undefined
       ) {
         throw new HarnessConflictError(
@@ -482,7 +484,14 @@ export class InMemoryExecutionStore
         ? this.compactRequests.get(sessionScope)
         : undefined;
     const input = withCompact(
-      { ...copy(command.input), previousConversations: [] },
+      {
+        ...copy(command.input),
+        // The earlier turns the host pinned, as the Mongo and PostgreSQL stores give them; otherwise none here.
+        previousConversations:
+          command.pinnedHistory !== undefined
+            ? structuredClone([...command.pinnedHistory])
+            : [],
+      },
       command.harnessMajor,
       waiting,
     );
@@ -514,16 +523,36 @@ export class InMemoryExecutionStore
       command.visibleRuns ?? [],
     );
     if (audience !== null) run.sessionRole = audience.sessionRole;
-    const memory = memoryPin(command.memory, audience !== null);
+    if (
+      command.pinnedHistory !== undefined &&
+      (command.turnRows?.answer !== undefined ||
+        command.turnRows?.basis !== undefined)
+    ) {
+      run.turnRows = structuredClone({
+        ...(command.turnRows.answer !== undefined
+          ? { answer: command.turnRows.answer }
+          : {}),
+        ...(command.turnRows.basis !== undefined
+          ? { basis: command.turnRows.basis }
+          : {}),
+      });
+    }
+    const memory = memoryPin(
+      command.memory,
+      audience !== null || command.pinnedHistory !== undefined,
+    );
     if (memory !== null) {
       this.memories.set(scope(command.orgId, command.runId), memory);
     }
-    const requires = rootRunRequirements(
-      run,
-      command,
-      this.journalFeatures.get(sessionScope) ?? [],
-      audience,
-      memory,
+    const requires = withPinnedHistory(
+      rootRunRequirements(
+        run,
+        command,
+        this.journalFeatures.get(sessionScope) ?? [],
+        audience,
+        memory,
+      ),
+      command.pinnedHistory !== undefined,
     );
     if (requires !== undefined) run.requires = requires;
     if (command.sessionId === null) {

@@ -1,3 +1,4 @@
+import { pinsHistory } from '../domain/admission';
 import { workerInput } from '../domain/worker-input';
 import { runTreeOf, skippedConnectsIn } from '../domain/answered-run';
 import { CONVERSATION_GRANTS_OFF_MESSAGE } from '../domain/run-policy-fields';
@@ -1701,7 +1702,9 @@ export class ExecutionService {
    * The turn's label (P2.5a): the own work the worker pinned on its answer,
    * joined with its children's labels (read from their journals) and the
    * stored labels of the runs its model saw in full. Anything missing joins
-   * as unknown.
+   * as unknown. A run whose host pinned its earlier turns saw none of the
+   * session's runs: its label is its own work and its children's, and the
+   * host labels what it pinned (`hostRowFields`).
    */
   private async turnLabel(
     run: HarnessRun,
@@ -1711,7 +1714,7 @@ export class ExecutionService {
       return joinLabels([
         ownWorkLabel(events, run.runId),
         ...(await this.childLabels(run.orgId, events, run.runId, 0)),
-        ...(await this.store.historyLabels(run)),
+        ...(pinsHistory(run) ? [] : await this.store.historyLabels(run)),
       ]);
     } catch (error) {
       // A label that cannot be joined is unknown; the run's ending never waits on it.

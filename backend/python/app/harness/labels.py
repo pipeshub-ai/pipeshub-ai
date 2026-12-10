@@ -337,20 +337,31 @@ def derived_output(tool_id: str) -> bool:
 
 
 def own_work_label(
-    events: Iterable[JournalEvent], run_id: str, *, tool_names: Mapping[str, str] | None = None
+    events: Iterable[JournalEvent],
+    run_id: str,
+    *,
+    tool_names: Mapping[str, str] | None = None,
+    history_pinned: bool = False,
 ) -> TurnLabel:
     """The run's own work: what its tool results and pre-run steps journaled (not the history it saw:
     Node joins that), read from the run's ``ProvenanceLedger`` (ADR-RUN-01 D3). ``tool_names``: tool id -> name for
-    calls the loop's fold does not name (an engine's), which the replay of older outcomes needs."""
-    return own_work(events, run_id, tool_names=tool_names)[0]
+    calls the loop's fold does not name (an engine's), which the replay of older outcomes needs. ``history_pinned``:
+    the run's model was given its host's earlier turns instead of the session's journal (``pinned_history``), so
+    history imported into the journal at its admission never reached it and does not count; the host labels what it
+    pinned."""
+    return own_work(events, run_id, tool_names=tool_names, history_pinned=history_pinned)[0]
 
 
 def own_work(
-    events: Iterable[JournalEvent], run_id: str, *, tool_names: Mapping[str, str] | None = None
+    events: Iterable[JournalEvent],
+    run_id: str,
+    *,
+    tool_names: Mapping[str, str] | None = None,
+    history_pinned: bool = False,
 ) -> tuple[TurnLabel, Integrity]:
     """``own_work_label`` and the run's integrity: ``external`` once any result an outsider could write reached it
     (the ``untrusted_content_read`` taint), which Node's memory settlement reads (SEC-B-05, ADR-MEM-01)."""
-    ledger = ProvenanceLedger(PipeshubReplay(tool_names))
+    ledger = ProvenanceLedger(PipeshubReplay(tool_names, imports_shown=not history_pinned))
     ledger.apply([e for e in events if e.run_id == run_id])
     integrity: Integrity = "external" if ledger.untrusted(run_id) else "first_party"
     return turn_label(ledger.run_provenance(run_id)), integrity
@@ -440,8 +451,11 @@ class PipeshubReplay:
       ``TAG_OUTPUT_DERIVED`` carry what their citation delta names; anything else is unknown.
     """
 
-    def __init__(self, tool_names: Mapping[str, str] | None = None) -> None:
+    def __init__(self, tool_names: Mapping[str, str] | None = None, *, imports_shown: bool = True) -> None:
+        """``imports_shown``: False for a run whose model was given its host's earlier turns (``pinned_history``),
+        which never saw what was imported into the session's journal."""
         self._tool_names = dict(tool_names or {})
+        self._imports_shown = imports_shown
 
     def facts(self, events: Sequence[JournalEvent], run_id: str, recorded: frozenset[str]) -> list[ProvenanceFact]:
         try:
@@ -482,7 +496,7 @@ class PipeshubReplay:
                         fact(ResultProvenance("public", "external", (fetched,)), "repository")
                 case _:
                     pass
-        for digest in imports:
+        for digest in imports if self._imports_shown else ():
             fact(label_provenance(history.get(digest)), "history")
         for event in events:
             if event.type != "tool.outcome":

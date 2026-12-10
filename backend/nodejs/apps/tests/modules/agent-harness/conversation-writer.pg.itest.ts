@@ -25,6 +25,7 @@ import { PgHarnessChatSessionRepository } from '../../../src/libs/repositories/a
 import { PgHarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/pg';
 import { PgHarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/pg';
 import { runFailureFields } from '../../../src/libs/repositories/agent-harness/conversation-writer/mongo';
+import { setHostAnswerFields } from '../../../src/modules/agent-harness/application/host-answer-fields';
 import {
   appendMessages,
   buildUserQueryMessage,
@@ -1207,6 +1208,111 @@ for (const bin of pgBins()) {
           await conversations.listMessages(sessionId, { orgId: org })
         ).map((r) => r.dto.content);
         expect(left).to.deep.equal(['first', 'One.']);
+      });
+
+      describe("a run whose host pinned its earlier turns: the host's fields on its rows", () => {
+        let built: ReturnType<typeof setHostAnswerFields>;
+        beforeEach(() => {
+          built = setHostAnswerFields(undefined);
+        });
+        afterEach(() => setHostAnswerFields(built));
+
+        const hosted = (org: string, sessionId: string, owner: string, host: string, question: string): HarnessRun =>
+          ({
+            ...runOf(org, sessionId, owner),
+            userMessageKey: question,
+            turnRows: { answer: { requestedBy: host }, basis: { kept: 'with the run' } },
+          }) as HarnessRun;
+        const rowsOf = async (org: string, sessionId: string) =>
+          (await conversations.listMessages(sessionId, { orgId: org })).map(
+            (r) => r.dto as unknown as Record<string, unknown>,
+          );
+        const hostFieldsOf = (row: Record<string, unknown> | undefined) => ({
+          requestedBy: row?.['requestedBy'],
+          inReplyTo: row?.['inReplyTo'],
+          runId: row?.['runId'],
+        });
+
+        it('the answer, each question card before it, and the failure in its place carry them', async () => {
+          const org = hexOrg();
+          const owner = hexOrg();
+          const host = hexOrg();
+          const answered = hexOrg();
+          setHostAnswerFields(() => ({ authorUserId: answered }));
+          const sessionId = await newSession(org, owner);
+          const question = await transactAs(
+            (tx) =>
+              lean.appendUserTurn(
+                { orgId: org, sessionId },
+                {
+                  query: 'What is PTO?',
+                  chatMode: 'quick',
+                  attachments: [],
+                  hostFields: { authorUserId: host, messageType: 'bot_response', content: 'not the question' },
+                },
+                tx,
+              ),
+            org,
+          );
+          runs = 0;
+          const run = hosted(org, sessionId, owner, host, question);
+          await transactAs(
+            (tx) =>
+              lean.saveRunTranscript(
+                run,
+                { ...answer('Ten.'), questions: [{ toolData: { questions: [{ question: 'Which country?' }] } }] } as RunTranscript,
+                tx,
+              ),
+            org,
+          );
+          const failing = hosted(org, sessionId, owner, host, question);
+          await transactAs(
+            (tx) => lean.saveRunTranscript(failing, { kind: 'failure', code: 'quarantined', message: 'It kept failing.' }, tx),
+            org,
+          );
+          const [asked, card, reply, failure] = await rowsOf(org, sessionId);
+          expect(asked).to.include({ messageType: 'user_query', content: 'What is PTO?', authorUserId: host });
+          expect(card?.['messageType']).to.equal('tool_call');
+          expect(hostFieldsOf(card)).to.deep.equal({ requestedBy: host, inReplyTo: question, runId: run.runId });
+          expect(card?.['authorUserId'] ?? null, "the maker's fields go on an answer only").to.equal(null);
+          expect(reply).to.include({ messageType: 'bot_response', content: 'Ten.', authorUserId: answered });
+          expect(hostFieldsOf(reply)).to.deep.equal({ requestedBy: host, inReplyTo: question, runId: run.runId });
+          expect(failure).to.include({ messageType: 'error', errorCode: 'quarantined', authorUserId: answered });
+          expect(hostFieldsOf(failure)).to.deep.equal({ requestedBy: host, inReplyTo: question, runId: failing.runId });
+        });
+
+        it('a run without them writes its rows as before', async () => {
+          const org = hexOrg();
+          const owner = hexOrg();
+          setHostAnswerFields(() => ({ authorUserId: hexOrg() }));
+          const sessionId = await newSession(org, owner);
+          runs = 0;
+          await transactAs(
+            (tx) =>
+              lean.saveRunTranscript(
+                runOf(org, sessionId, owner),
+                { ...answer('Ten.'), questions: [{ toolData: { q: 1 } }] } as RunTranscript,
+                tx,
+              ),
+            org,
+          );
+          await transactAs(
+            (tx) =>
+              lean.saveRunTranscript(
+                runOf(org, sessionId, owner),
+                { kind: 'failure', code: 'quarantined', message: 'It kept failing.' },
+                tx,
+              ),
+            org,
+          );
+          const rows = await rowsOf(org, sessionId);
+          expect(rows.map((row) => row['messageType'])).to.deep.equal(['tool_call', 'bot_response', 'error']);
+          for (const row of rows) {
+            for (const key of ['requestedBy', 'inReplyTo', 'authorUserId']) {
+              expect(row[key] ?? null, key).to.equal(null);
+            }
+          }
+        });
       });
     },
   );

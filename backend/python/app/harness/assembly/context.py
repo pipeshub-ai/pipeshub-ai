@@ -227,6 +227,9 @@ class RunContext(_Frozen):
     # A chat others read when the run was admitted (``x.pipeshub.history``): earlier turns reach the model as their
     # questions and answers' text, never their tool calls, results or reference data.
     history_answers_only: bool = False
+    # The host pinned the earlier turns the run's model is given (``x.pipeshub.history`` ``pinned``): exactly
+    # ``previous_conversations`` as Node shaped them, and nothing else of the session's journal.
+    history_pinned: bool = False
     memory: MemoryPinRef | None = None
     # The claim's attempt (sandboxes are labelled with it so the sweeper reaps what a dead attempt left).
     attempt_id: str | None = None
@@ -408,13 +411,18 @@ class RunContext(_Frozen):
             ),
             deep_research=bool(snapshot is not None and (snapshot.agent_capabilities or {}).get("deepSearch")),
             admitted_at=run.created_at if run is not None else None,
-            previous_conversations=_visible_history(
-                snapshot.previous_conversations if snapshot is not None else (),
-                ext.audience,
-                spec.principal_ref,
-                answers_only=ext.history is not None,
+            previous_conversations=(
+                tuple(snapshot.previous_conversations if snapshot is not None else ())
+                if _pins_history(ext)
+                else _visible_history(
+                    snapshot.previous_conversations if snapshot is not None else (),
+                    ext.audience,
+                    spec.principal_ref,
+                    answers_only=ext.history is not None,
+                )
             ),
-            history_answers_only=ext.history is not None,
+            history_answers_only=ext.history is not None and not _pins_history(ext),
+            history_pinned=_pins_history(ext),
             caller_email=snapshot.caller.email if snapshot is not None and snapshot.caller else None,
             caller_display_name=(
                 snapshot.caller.display_name if snapshot is not None and snapshot.caller else None
@@ -459,6 +467,12 @@ class RunContext(_Frozen):
                 else None
             ),
         )
+
+
+def _pins_history(ext: PipeshubRunSpecExtension) -> bool:
+    """The host pinned the run's earlier turns (``x.pipeshub.history`` ``pinned``): the run gives its model exactly
+    those, as Node shaped them, and nothing else of the session's journal."""
+    return ext.history is not None and ext.history.earlier_turns == "pinned"
 
 
 def _visible_history(

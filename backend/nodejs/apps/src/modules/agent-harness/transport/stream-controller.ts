@@ -1,3 +1,4 @@
+import { maySharedWatch } from './shared-run-watch';
 import { NextFunction, Request, Response } from 'express';
 import {
   NotFoundError,
@@ -63,6 +64,19 @@ export class RunStreamController {
           ? new NotFoundError('Agent run not found')
           : error,
       );
+      return;
+    }
+    if (
+      access.access.audience !== 'owner' &&
+      !(await maySharedWatch({
+        orgId: access.run.orgId,
+        sessionId: access.run.sessionId,
+        runId: access.run.runId,
+        viewerId: viewerScope(req, this.kind).actorId,
+        actorId: access.run.actorId,
+      }))
+    ) {
+      next(new NotFoundError('Agent run not found'));
       return;
     }
     const lastEventId =

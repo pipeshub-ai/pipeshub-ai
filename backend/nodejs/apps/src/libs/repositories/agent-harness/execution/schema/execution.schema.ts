@@ -205,6 +205,8 @@ const runSchema = new Schema<RunDocument>(
     conversationGrants: { type: Boolean, required: false },
     // Its model was given what earlier turns' tools returned: its answer is marked so.
     earlierResults: { type: Boolean, required: false },
+    // A turn whose host pinned its earlier turns: the host's fields for its answer (`HarnessRun.turnRows`).
+    turnRows: { type: Schema.Types.Mixed, default: undefined },
     sessionRole: {
       type: String,
       enum: ['owner', 'collaborator'],

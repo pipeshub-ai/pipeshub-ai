@@ -853,6 +853,8 @@ class PipesHubRuntimeAssembler:
             audience=run.history_audience,
             # A chat others read: earlier turns as their questions and answers' text only (``x.pipeshub.history``).
             answers_only_history=run.history_answers_only,
+            # The host pinned the earlier turns (``x.pipeshub.history`` ``pinned``): those alone, then the run's own.
+            pinned_history=run.previous_conversations if run.history_pinned else None,
             delegation=None
             if command
             else with_code_task(
@@ -1451,6 +1453,7 @@ def _shape(
         report_confidence=run.chat is None,
         max_turns=claim.spec.budgets.max_turns,
         model=run.model.model_name,
+        history_pinned=run.history_pinned,
     )
     lazy = lazy_servers(tools.sources)
     disclosure = Disclosure(

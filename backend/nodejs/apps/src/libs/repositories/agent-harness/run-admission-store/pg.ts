@@ -24,6 +24,7 @@ import {
   rootRunDocument,
   rootRunRequirements,
   withAnswersOnlyHistory,
+  withPinnedHistory,
   sessionJournalFeatures,
   durableSessionOrigin,
   durableSessionTitle,
@@ -407,10 +408,12 @@ export class PgRunAdmissionStore
       const active = await this.activeRun(k, command.orgId, sessionId, true);
       if (active !== null) {
         const activeRun = toRun(active);
-        // A `/run` is one at a time per chat (SLASH3): never steered into a reply, never queued behind one.
+        // A `/run` is one at a time per chat (SLASH3): never steered into a reply, never queued behind one. Nor is a turn
+        // whose host pinned its earlier turns: a steer or a queued next run would not carry them.
         if (
           command.nextRunId !== undefined ||
           command.regenerate !== undefined ||
+          command.pinnedHistory !== undefined ||
           command.input.sandboxCommand !== undefined
         ) {
           throw new HarnessConflictError(
@@ -499,7 +502,7 @@ export class PgRunAdmissionStore
         binding as SessionBinding,
         sessionCounter?.actors ?? [],
       );
-      if (audience !== null) {
+      if (audience !== null && command.pinnedHistory === undefined) {
         previousConversations = projectHistoryTurns(
           previousConversations,
           principalRefFor(command.actorId),
@@ -507,8 +510,18 @@ export class PgRunAdmissionStore
         );
       }
       // In a chat others read, the earlier answers' text only; the worker gives the journal's turns the same way.
-      if ((binding as SessionBinding).readByOthers) {
+      if (
+        (binding as SessionBinding).readByOthers &&
+        command.pinnedHistory === undefined
+      ) {
         previousConversations = answersOnlyTurns(previousConversations);
+      }
+      // The host chose the earlier turns this run's model is given: exactly those, as it shaped them. The session's
+      // history is still read above, so its journal imports what it holds as for any run.
+      if (command.pinnedHistory !== undefined) {
+        previousConversations = withoutSandboxCommands(
+          structuredClone([...command.pinnedHistory]),
+        );
       }
       // A v1 run has no journal to import into (v1 is failed on claim).
       if (command.harnessMajor === 2) {
@@ -538,6 +551,16 @@ export class PgRunAdmissionStore
       {
         ...turn,
         ...(role === 'collaborator' ? { senderId: command.actorId } : {}),
+        ...(command.pinnedHistory !== undefined &&
+        command.turnRows?.question !== undefined
+          ? {
+              // The run that answers it, as the classic loop names it on a question: who asks while it runs is read from it.
+              hostFields: {
+                ...command.turnRows.question,
+                runId: command.runId,
+              },
+            }
+          : {}),
       },
       tx,
       accounted,
@@ -557,9 +580,24 @@ export class PgRunAdmissionStore
       }),
       activeSessionKey: activeSessionKey(command.orgId, sessionId),
       ...(audience !== null ? { sessionRole: audience.sessionRole } : {}),
-      // Given what earlier turns' tools returned (a chat nobody else reads): its answer is marked so.
+      // Given what earlier turns' tools returned (a chat nobody else reads, or turns its host pinned so): its answer is marked so.
+      // A turn whose host pinned it stores the host's fields on its answer too.
       ...(givesEarlierResults(previousConversations)
         ? { earlierResults: true as const }
+        : {}),
+      ...(command.pinnedHistory !== undefined &&
+      (command.turnRows?.answer !== undefined ||
+        command.turnRows?.basis !== undefined)
+        ? {
+            turnRows: {
+              ...(command.turnRows.answer !== undefined
+                ? { answer: structuredClone(command.turnRows.answer) }
+                : {}),
+              ...(command.turnRows.basis !== undefined
+                ? { basis: structuredClone(command.turnRows.basis) }
+                : {}),
+            },
+          }
         : {}),
     };
     const history = await this.historyContent.store(
@@ -573,17 +611,22 @@ export class PgRunAdmissionStore
     // A chat others read is shared for memory as for its history: the actor's personal memories stay out.
     const memory = memoryPin(
       command.memory,
-      audience !== null || binding?.readByOthers === true,
+      audience !== null ||
+        binding?.readByOthers === true ||
+        command.pinnedHistory !== undefined,
     );
-    const requires = withAnswersOnlyHistory(
-      rootRunRequirements(
-        run,
-        command,
-        sessionCounter?.journalFeatures ?? [],
-        audience,
-        memory,
+    const requires = withPinnedHistory(
+      withAnswersOnlyHistory(
+        rootRunRequirements(
+          run,
+          command,
+          sessionCounter?.journalFeatures ?? [],
+          audience,
+          memory,
+        ),
+        binding?.readByOthers === true,
       ),
-      binding?.readByOthers === true,
+      command.pinnedHistory !== undefined,
     );
     if (requires !== undefined) run.requires = requires;
     if (command.resolved !== undefined) {

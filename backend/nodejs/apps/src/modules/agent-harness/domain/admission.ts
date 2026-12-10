@@ -1,3 +1,4 @@
+import type { TurnRowFields } from './execution';
 import type { ScheduleSessionOrigin } from './schedules';
 import type { AdmissionQuotaCaps } from './admission-quotas';
 import { runPolicyFields } from './run-policy-fields';
@@ -18,6 +19,7 @@ import { SESSION_ROLES_FEATURE, type RunAudience } from './session-audience';
 import {
   admissionRequirements,
   ANSWERS_ONLY_HISTORY_FEATURE,
+  PINNED_HISTORY_FEATURE,
   MODEL_FALLBACK_FEATURE,
   pinsSystemAssistant,
 } from './worker-compat';
@@ -117,6 +119,18 @@ export interface AdmitRunCommand {
     /** A stored `/review`'s fresh expansion, made by the route (LC2FIX): asked in place of what its message keeps. */
     query?: string;
   };
+  /**
+   * The earlier turns the host chose for this run's model (`previousConversations` entries), in place of the ones
+   * the session's history would give: the run carries exactly these, requires `pinned_history`, and its worker gives
+   * the model nothing else of the session's journal. Such a turn is never steered into an active run or queued
+   * behind one (`RUN_ACTIVE`). Kept off the idempotency hash, as a resend replays the turn it named.
+   */
+  pinnedHistory?: ReadonlyArray<Record<string, unknown>>;
+  /**
+   * With `pinnedHistory`: the fields the host stores on the turn's question and answer rows, and what its own answer
+   * fields are made from. The question's are written with it; the rest are kept with the run (`HarnessRun.turnRows`).
+   */
+  turnRows?: TurnRowFields;
   /**
    * The caller may read every attachment and record the input names (C-21):
    * checked by the admission service before a steering message is queued.
@@ -518,3 +532,28 @@ export function withAnswersOnlyHistory(
     features: [...requires.features, ANSWERS_ONLY_HISTORY_FEATURE].sort(),
   };
 }
+
+/**
+ * `requires` of a run whose host pinned its earlier turns (`AdmitRunCommand.pinnedHistory`): the worker gives its model
+ * exactly those and the run's own turn (`pinned_history`), never the session's journal; the earlier answers' text only
+ * (`answers_only_history`) is then not asked for, the host having shaped the turns itself. Decided per run.
+ */
+export function withPinnedHistory(
+  requires: HarnessRun['requires'],
+  pinned: boolean,
+): HarnessRun['requires'] {
+  if (requires === undefined || !pinned) return requires;
+  return {
+    ...requires,
+    features: [
+      ...requires.features.filter(
+        (feature) => feature !== ANSWERS_ONLY_HISTORY_FEATURE,
+      ),
+      PINNED_HISTORY_FEATURE,
+    ].sort(),
+  };
+}
+
+/** Whether the run's host pinned its earlier turns (`pinned_history`): its model saw those and its own turn only. */
+export const pinsHistory = (run: Pick<HarnessRun, 'requires'>): boolean =>
+  (run.requires?.features ?? []).includes(PINNED_HISTORY_FEATURE);

@@ -126,6 +126,38 @@ def test_vc6_an_import_counts_by_the_label_node_derived(events: object, records:
     assert (own.complete and {s.record_id for s in own.sources}) == (records if records is not None else False)
 
 
+@pytest.mark.parametrize(
+    "label",
+    [{"complete": False, "sources": []}, {"complete": True, "sources": [{"kind": "attachment", "recordId": "att-1"}]}, None],
+)
+def test_a_run_whose_host_pinned_its_history_counts_no_import(label: dict[str, object] | None) -> None:
+    """A pinned run's model is given its host's earlier turns, never the journal's: what Node imported at its admission
+    (old-loop answers, labelled or not) never reached it, and its host labels what it pinned."""
+    stream = [
+        event("run.admitted", "r", principalRef="p", runKind="interactive"),
+        imported("r"),
+        *([labelled("r", label)] if label is not None else []),
+    ]
+    assert own_work_label(stream, "r", history_pinned=True) == PUBLIC
+    # The same run unpinned: the import counts, as before.
+    assert own_work_label(stream, "r") != PUBLIC
+
+
+def test_a_pinned_run_still_counts_its_own_work() -> None:
+    stream = [
+        event("run.admitted", "r", principalRef="p", runKind="interactive"),
+        imported("r"),
+        event(
+            "x.pipeshub.citations.recorded",
+            "r",
+            writer="worker",
+            records={"x": {"recordId": "rec-2", "connector": "CONFLUENCE", "recordName": "Plan"}},
+        ),
+    ]
+    own = own_work_label(stream, "r", history_pinned=True)
+    assert own.complete and {source.record_id for source in own.sources} == {"rec-2"}
+
+
 def test_vc6_a_finished_run_that_imported_counts_by_its_answer() -> None:
     """A later run reads the importing run by the label its answer recorded, which includes the import."""
     stream = [
