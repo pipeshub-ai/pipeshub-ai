@@ -703,6 +703,23 @@ describe('Rate Limit Middleware', () => {
       expect(statuses(await run(1, [forged('ada'), forged('bob')]))).to.deep.equal([200, 429])
     })
 
+    it('counts an OAuth access token per address, even one signed with the session secret', async () => {
+      // With HS256 the OAuth provider signs its access tokens with the session secret, and they name a userId too.
+      const oauth = (user: string) => ({
+        path: '/api/v1/conversations',
+        headers: {
+          Authorization: `Bearer ${jwt.sign(
+            { userId: user, orgId: 'org-1', tokenType: 'oauth', client_id: 'client-1', iss: 'https://pipeshub.test' },
+            JWT_SECRET,
+            { expiresIn: '5m' },
+          )}`,
+        },
+      })
+      const session = (user: string) => ({ path: '/api/v1/conversations', headers: { Authorization: tokenOf(user) } })
+      // Not ada's bucket: the second OAuth call shares the address's, and ada's session still has its own.
+      expect(statuses(await run(1, [oauth('ada'), oauth('bob'), session('ada')]))).to.deep.equal([200, 429, 200])
+    })
+
     it('keeps sign-in routes per address, whatever token a request carries', async () => {
       const signIn = (user: string) => ({ path: '/api/v1/userAccount/authenticate', method: 'POST', headers: { Authorization: tokenOf(user) } })
       expect(statuses(await run(1, [signIn('ada'), signIn('bob')]))).to.deep.equal([200, 429])

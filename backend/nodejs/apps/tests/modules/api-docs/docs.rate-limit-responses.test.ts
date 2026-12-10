@@ -184,6 +184,22 @@ describe('The rate-limit wording matches what the app-wide limiter does', () => 
     expect(rateLimited).to.include('sign-in, password and OAuth token routes the introduction lists are always counted per address')
   })
 
+  it('only the five OAuth RFC routes answer the flat OAuth body; the device consent routes share the count, not the body', () => {
+    const oauthRateLimited = String(spec.components.responses.OAuthRateLimited.description).replace(/\s+/g, ' ')
+    const rfc = ['token', 'revoke', 'introspect', 'register', 'device_authorization']
+    const refOf = (path: string) => spec.paths[path].post.responses['429'].$ref
+    for (const route of rfc) {
+      expect(refOf(`/oauth2/${route}`)).to.equal('#/components/responses/OAuthRateLimited')
+    }
+    for (const route of ['device/verify', 'device/consent']) {
+      expect(refOf(`/oauth2/${route}`)).to.equal('#/components/responses/RateLimited')
+    }
+    const flat = rateLimits.slice(rateLimits.indexOf('except on the OAuth provider'))
+    expect(flat.slice(0, flat.indexOf('describes'))).to.include('`/api/v1/oauth2/device_authorization`')
+    expect(rateLimits).to.include('`/device/verify` and `/device/consent` share their count but answer the JSON body')
+    expect(oauthRateLimited).to.include('`/device/verify` and `/device/consent` count here too but answer `RateLimited`')
+  })
+
   it('a page load is refused by the bucket it is counted in, not only its address', () => {
     expect(rateLimits).to.include('the bucket it is counted in')
     expect(rateLimits).not.to.include('while its address is over the limit')

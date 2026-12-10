@@ -112,7 +112,11 @@ const API_PATH = /^\/(?:api|\.well-known|mcp)(?:\/|$)/i;
 const SIGN_IN_PATH =
   /^\/api\/v1\/(?:userAccount|auth|oauth2|orgAuthConfig|saml)(?:\/|$)/i;
 
-/** The user of a request whose bearer token is a session token this app signed and that has not expired. */
+/**
+ * The user of a request whose bearer token is a session token this app signed and that has not expired. Not an OAuth
+ * access token (`tokenType: 'oauth'`): with HS256 the OAuth provider signs those with the session secret too, and one
+ * names a `userId`, but an OAuth client is counted per address, never in its user's session bucket.
+ */
 function signedInUserId(
   req: Request,
   key: KeyObject | null,
@@ -128,10 +132,13 @@ function signedInUserId(
       key,
       { algorithms },
     );
-    const userId: unknown =
-      typeof claims === 'object'
-        ? (claims as { userId?: unknown }).userId
-        : undefined;
+    if (
+      typeof claims !== 'object' ||
+      (claims as { tokenType?: unknown }).tokenType === 'oauth'
+    ) {
+      return undefined;
+    }
+    const userId: unknown = (claims as { userId?: unknown }).userId;
     return typeof userId === 'string' && userId !== '' ? userId : undefined;
   } catch {
     return undefined;
