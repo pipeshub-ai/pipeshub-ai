@@ -70,7 +70,7 @@ _SEARCH_RESERVE = DEADLINE_RESERVE_SECONDS + MIN_DEADLINE_BUDGET_SECONDS
 
 
 async def test_the_request_deadline_cuts_the_window_short() -> None:
-    """The window stops early enough that the vector search after the embed still has its reserve."""
+    """The window stops early enough that the vector search after the embed, and the attempt before it, still fit."""
     fn = _Flaky(10**6, _error(429))
     now = [1000.0]
     slept: list[float] = []
@@ -91,8 +91,36 @@ async def test_the_request_deadline_cuts_the_window_short() -> None:
             attempt, max_retries=3, operation="aembed_query", service_name="retrieval", throttle_window_s=20.0,
         )
 
-    assert slept == [2.0, 1.0]
-    assert left_at_last_attempt == [pytest.approx(_SEARCH_RESERVE)]
+    assert slept == [2.0]
+    # The last attempt still has a second of its own before the search's reserve.
+    assert left_at_last_attempt == [pytest.approx(_SEARCH_RESERVE + 1.0)]
+
+
+async def test_a_retry_that_succeeds_leaves_the_vector_search_its_reserve() -> None:
+    """25 s left, three quick 429s, then a success: the waits keep time for that last attempt, so the vector search
+    after it still starts (before, the third wait ran to the reserve and a 0.125 s success left the search short)."""
+    fn = _Flaky(3, _error(429))
+    now = [1000.0]
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    async def attempt() -> list[float]:
+        now[0] += 0.125  # each provider round trip
+        return await fn()
+
+    with patch.object(request_deadline.time, "monotonic", lambda: now[0]), \
+            patch.object(embedding_retry.asyncio, "sleep", sleep), deadline_after(25.0):
+        result = await await_with_retry(
+            attempt, max_retries=3, operation="aembed_query", service_name="retrieval", throttle_window_s=20.0,
+        )
+        left_for_search = request_deadline.seconds_left()
+
+    assert result == [0.1] and fn.calls == 4
+    assert slept == [2.0, 4.0, pytest.approx(6.625)]
+    assert left_for_search >= _SEARCH_RESERVE
 
 
 async def test_a_deadline_inside_the_search_reserve_retries_no_throttle() -> None:

@@ -41,6 +41,10 @@ _RETRIABLE_HTTP_STATUS_CODES = frozenset({429, 502, 503, 504})
 # stall the pipeline behind it.
 _MAX_RETRY_DELAY_SECONDS = 30.0
 
+# Least time kept for the next attempt after a throttle wait, when the one that failed was quicker: a query's embedding
+# comes back in well under a second, and a success can take longer than the 429 it follows.
+_MIN_NEXT_ATTEMPT_SECONDS = 1.0
+
 # What a provider says when the account has no credit left. OpenAI answers it with the same 429 as a rate limit
 # (code ``insufficient_quota``), Anthropic with a 400 whose message is "Your credit balance is too low ...". No wait
 # fixes it, so it is never retried. Deliberately narrow: Gemini words an ordinary per-minute limit as "You exceeded
@@ -235,8 +239,8 @@ async def await_with_retry(
     throttle_window_s: float | None = None,
 ) -> T:
     """``fn`` with up to ``max_retries`` attempts. With ``throttle_window_s``, a provider throttle (429) is instead
-    retried until that many seconds have been slept on throttles, and never into the time the request's deadline keeps
-    for the vector search after it: a search's one query vector waits out a quota that a bulk indexing run is draining,
+    retried until that many seconds have been slept on throttles, and never so late that the next attempt runs into the
+    time the request's deadline keeps for the vector search after it: a search's one query vector waits out a quota that a bulk indexing run is draining,
     rather than failing after a few seconds. Other failures keep their own ``max_retries`` budget."""
     total_attempts = max(1, max_retries)
     attempt = 0
@@ -244,6 +248,7 @@ async def await_with_retry(
     throttle_slept = 0.0
     while True:
         attempt += 1
+        started = time.monotonic()
         try:
             return await fn()
         except Exception as exc:
@@ -259,8 +264,12 @@ async def await_with_retry(
                 # so the quota it frees goes to this query's next attempt.
                 left = throttle_window_s - throttle_slept
                 if (deadline_left := seconds_left()) is not None:
-                    # Leave the vector search the time it needs after this embed (as search_retry fits its budget).
-                    left = min(left, deadline_left - DEADLINE_RESERVE_SECONDS - MIN_DEADLINE_BUDGET_SECONDS)
+                    # Fit the wait and the next attempt before the time the vector search needs after this embed (as
+                    # search_retry fits its budget), so a retry that succeeds still leaves the search room to run.
+                    next_attempt = max(time.monotonic() - started, _MIN_NEXT_ATTEMPT_SECONDS)
+                    left = min(
+                        left, deadline_left - DEADLINE_RESERVE_SECONDS - MIN_DEADLINE_BUDGET_SECONDS - next_attempt
+                    )
                 if left <= 0:
                     raise
                 delay = min(retry_delay_seconds(attempt), left)

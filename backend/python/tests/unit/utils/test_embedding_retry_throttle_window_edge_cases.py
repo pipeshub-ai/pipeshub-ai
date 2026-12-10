@@ -92,11 +92,12 @@ async def test_total_sleep_never_exceeds_the_window() -> None:
 
 
 async def test_a_deadline_shorter_than_the_window_caps_the_sleep() -> None:
-    """With 5 s of a request deadline past the search's reserve and a 20 s window, sleep stops at those 5 s."""
+    """With 5 s of a request deadline past the search's reserve and a 20 s window, sleep stops 1 s short of those 5 s:
+    the time kept for the next attempt."""
     deadline = 5.0 + DEADLINE_RESERVE_SECONDS + MIN_DEADLINE_BUDGET_SECONDS
     result, slept = await _run(_Seq([_openai(429)] * 1000), 20.0, deadline=deadline)
     assert isinstance(result, openai.RateLimitError)
-    assert sum(slept) == pytest.approx(5.0)
+    assert sum(slept) == pytest.approx(4.0)
 
 
 async def test_a_deadline_already_passed_does_not_sleep() -> None:
