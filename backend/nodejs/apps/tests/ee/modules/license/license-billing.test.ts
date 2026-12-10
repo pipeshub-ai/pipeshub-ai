@@ -512,6 +512,52 @@ describe('licence: trial, development key, purchase and renewal through the bill
     });
   });
 
+  describe('plans', () => {
+    it('passes on the prices and the launch offer, and refuses an answer of the wrong shape', async () => {
+      const prices = {
+        plans: [
+          { id: 'enterprise_monthly', unitAmount: 2500, currency: 'usd' },
+          { id: 'enterprise_annual', unitAmount: 24000, currency: 'usd' },
+        ],
+        launchOffer: { percentOff: 30, endsAt: '2027-03-31T23:59:59.000Z' },
+      };
+      replies['GET /v1/plans'] = {
+        status: 200,
+        body: { ...prices, extra: 'dropped' },
+      };
+      const answer = await getRoute('plans');
+      expect(answer.status).to.equal(200);
+      expect(answer.json).to.deep.equal(prices);
+
+      replies['GET /v1/plans'] = {
+        status: 200,
+        body: {
+          plans: [{ id: 'enterprise_annual', unitAmount: '240' }],
+          launchOffer: null,
+        },
+      };
+      expect((await getRoute('plans')).status).to.equal(502);
+
+      replies['GET /v1/plans'] = {
+        status: 200,
+        body: {
+          ...prices,
+          launchOffer: { percentOff: 30, endsAt: 'not-a-date' },
+        },
+      };
+      expect((await getRoute('plans')).status).to.equal(502);
+
+      // Date.parse would accept both: one rolls over to March 2, the other has no timezone.
+      for (const endsAt of ['2027-02-30T00:00:00Z', '2027-06-30T23:59:59']) {
+        replies['GET /v1/plans'] = {
+          status: 200,
+          body: { ...prices, launchOffer: { percentOff: 30, endsAt } },
+        };
+        expect((await getRoute('plans')).status).to.equal(502);
+      }
+    });
+  });
+
   describe('checkout', () => {
     const started = (
       url = `${billingUrl}/v1/checkouts/${CHECKOUT}/redirect`,

@@ -26,12 +26,18 @@ import pytest
 
 import app.services.messaging.kafka.consumer.indexing_consumer as kafka_mod
 import app.services.messaging.redis_streams.indexing_consumer as redis_mod
+from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.services.docling.client import DoclingClient, DoclingParseError
 from app.services.messaging.config import (
     IndexingEvent,
     PipelineEvent,
     PipelineEventData,
     RedisStreamsConfig,
+)
+from app.services.messaging.consumer_concurrency import (
+    NOT_ADMITTED,
+    ParseAdmissionTimeout,
+    admission_wait_in,
 )
 from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.services.messaging.postgres.queue import Delivery
@@ -47,6 +53,7 @@ ATTEMPT_S = 5.0  # one delivery's own time before it fails (download, inspection
 BROKERS = ["kafka", "redis", "postgres"]
 
 REFUSED, DROPPED, UP, VERDICT = "refused", "dropped", "up", "verdict"
+NO_SLOT = "no_slot"  # a parse slot that never came free, wrapped by a reader and unwrapped at the handler boundary
 
 
 class Clock:
@@ -93,6 +100,16 @@ class Scenario:
         state = self.docling.for_delivery(len(self.deliveries))
         self.deliveries.append(self.clock.now - START)
         self.clock.now += ATTEMPT_S
+        if state == NO_SLOT:
+            try:
+                try:
+                    raise ParseAdmissionTimeout("parsing", 120.0)
+                except ParseAdmissionTimeout as inner:
+                    raise DocumentProcessingError("Failed to process document") from inner
+            except DocumentProcessingError as wrapped:
+                queued = admission_wait_in(wrapped)  # what RecordEventHandler re-raises (kafka/handlers/record.py)
+                assert queued is not None
+                raise queued from wrapped
         if state == VERDICT:
             raise DoclingParseError("Docling failed with status 422", status_code=422, reason="parse_failed")
         if state != UP:
@@ -205,7 +222,7 @@ async def _drive_postgres(script: list[str]) -> dict[str, Any]:
         reason = consumer.queue.dead.await_args.args[2] if consumer.queue.dead.await_count else None
     finally:
         worker.stop()
-    if reason is not None and not reason.startswith("Docling stayed unavailable"):
+    if reason is not None and "handed back" not in reason:
         counted += 1  # the failure that ended it was counted too
     return _outcome(scenario, reason, clock, counted)
 
@@ -290,3 +307,16 @@ async def test_a_hand_back_is_logged_at_info(kind: str, monkeypatch: pytest.Monk
 
     ends = [r for r in caplog.records if r.getMessage().startswith("index.end")]
     assert [r.levelno for r in ends] == [logging.INFO] * 4
+
+
+@pytest.mark.parametrize("kind", BROKERS)
+async def test_a_record_that_never_gets_a_parse_slot_is_given_up_as_a_busy_server(
+    kind: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every broker bounds it at its backstop with the not-admitted reason, which the record handler shows as a busy
+    server (with a reindex hint), not as a file that kept failing."""
+    out = await _drive(kind, [NO_SLOT], monkeypatch)
+
+    assert out["failed"] and NOT_ADMITTED in out["reason"], out
+    assert out["attempts_counted"] == 0
+    assert len(out["deliveries_at_s"]) == (201 if kind == "postgres" else 10)

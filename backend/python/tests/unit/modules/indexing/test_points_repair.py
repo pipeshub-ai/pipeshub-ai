@@ -235,6 +235,9 @@ async def test_a_collection_listing_that_fails_fails_the_pass(sweep: Sweep) -> N
     ("mid-swap", {"pendingVirtualRecordId": "v-new"}),
     ("in the trash", {"isDeleted": True}),
     ("no indexed copy", {"hasIndexedCopy": False}),
+    ("a repo's translation catalog, given no points", {
+        "connectorName": "LOCAL REPOSITORY", "recordType": "FILE", "recordName": "django.po",
+        "externalRecordId": "django/conf/locale/de/LC_MESSAGES/django.po"}),
 ])
 async def test_skips_recent_placeholder_pending_and_deleting_connector(sweep: Sweep, label: str, over: dict[str, Any]) -> None:
     sweep.graph.records["r1"] = record("r1", "v1", **over)

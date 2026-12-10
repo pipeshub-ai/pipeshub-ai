@@ -1756,11 +1756,15 @@ class RequeueWithoutAttempt(Exception):
         self.log_level = log_level
 
 
+# The give-up reason of a message that was never admitted (a wait for capacity each time).
+NOT_ADMITTED = "without being admitted"
+
+
 def backstop_give_up_reason(error: RequeueWithoutAttempt, cycles: int, backstop: int) -> str:
     """The reason a message is given up on when its hand-backs reach the delivery backstop."""
     if error.give_up_label:
         return f"{error.give_up_label}: handed back {cycles} times (backstop {backstop})"
-    return f"handed back {cycles} times without being admitted (backstop {backstop})"
+    return f"handed back {cycles} times {NOT_ADMITTED} (backstop {backstop})"
 
 
 class ProgressRequeue(RequeueWithoutAttempt):
@@ -1806,11 +1810,37 @@ class ParseAdmissionTimeout(RequeueWithoutAttempt):
     dead-lettered for having queued behind long parses.
     """
 
+    # Read by ``user_errors`` (which cannot import this module): a wait for capacity is not a fact about the file.
+    waits_for_capacity = True
+
     def __init__(self, pool: str, waited: float) -> None:
         super().__init__(f"no {pool} parse slot within {waited:.0f}s")
         self.pool = pool
         self.waited = waited
         self.queued_reason = WAITING_FOR_PARSING_CAPACITY
+
+
+def admission_wait_in(exc: BaseException | None) -> ParseAdmissionTimeout | None:
+    """The first wait for capacity in *exc*'s ``__cause__`` chain, or None: a ``ParseAdmissionTimeout``, or the
+    member budget's own ``AdmissionTimeout`` (as a ``ParseAdmissionTimeout``).
+
+    A reader that wraps every failure (``DocumentProcessingError(...) from e``, a PDF the inspection could not open)
+    hides it, and the record would then fail as a bad file. One walk at the handler boundary finds it again, so the
+    record goes back in line instead, as any admission wait does. Only explicit causes are followed: an error raised
+    while a wait was being handled (its ``__context__``) is its own verdict, such as a fallback that found the file
+    damaged."""
+    from app.capacity.member_budget import AdmissionTimeout
+
+    seen: set[int] = set()
+    current = exc
+    while current is not None and id(current) not in seen and len(seen) < 20:
+        if isinstance(current, ParseAdmissionTimeout):
+            return current
+        if isinstance(current, AdmissionTimeout):
+            return ParseAdmissionTimeout("parsing", 0.0)
+        seen.add(id(current))
+        current = current.__cause__
+    return None
 
 
 class BigAdmissionTimeout(ParseAdmissionTimeout):

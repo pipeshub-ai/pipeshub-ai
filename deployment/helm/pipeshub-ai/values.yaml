@@ -312,8 +312,11 @@ spreadAcrossNodes: false
 # Pod Disruption Budget for High Availability
 podDisruptionBudget:
   enabled: true
-  minAvailable: 1
-  # maxUnavailable: 1  # Alternative: allow max 1 pod to be unavailable
+  # One pod may be unavailable at a time. This also holds at replicaCount: 1 (a node drain then
+  # restarts the pod). Set minAvailable (a number or N%) instead to keep that many pods up; the chart
+  # refuses a budget that would allow no disruption at the lowest replica count.
+  maxUnavailable: 1
+  minAvailable: null
 
 # Network isolation (ADR-OPS-04, SEC-D-09). With `hardened` (or enabled: true): a
 # default-deny policy, then one allow per component pair. The app reaches its stores on their client
