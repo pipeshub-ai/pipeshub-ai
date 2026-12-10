@@ -14,74 +14,6 @@
       "retryClassificationError": "重试分类失败",
       "retryEntitiesStart": "实体提取重试已加入队列",
       "retryEntitiesError": "重试实体提取失败"
-    },
-    "trash": {
-      "menuLabel": "最近删除",
-      "title": "最近删除",
-      "back": "返回集合",
-      "retentionNote": "已删除的项目会在此保留至少 {{days}} 天。之后，定期清理会将其永久删除，届时将无法恢复。",
-      "columns": {
-        "name": "名称",
-        "type": "类型",
-        "location": "位置",
-        "deletedAt": "删除时间",
-        "deletedBy": "删除者",
-        "removedAfter": "永久删除"
-      },
-      "typeFolder": "文件夹",
-      "typeFile": "文件",
-      "folderWithItems_one": "包含 {{count}} 个项目的文件夹",
-      "folderWithItems_other": "包含 {{count}} 个项目的文件夹",
-      "fileWithAttachments_one": "包含 {{count}} 个附件的文件",
-      "fileWithAttachments_other": "包含 {{count}} 个附件的文件",
-      "topLevel": "顶层",
-      "unknownUser": "未知",
-      "untitled": "未命名",
-      "removedAfterDate": "{{date}} 之后",
-      "removedAfterDays": "{{days}} 天后",
-      "parentInTrash": "文件夹“{{folder}}”也已删除。请先恢复它。",
-      "restore": "恢复",
-      "restoreSelected_one": "恢复 {{count}} 个项目",
-      "restoreSelected_other": "恢复 {{count}} 个项目",
-      "selected_one": "已选择 {{count}} 个",
-      "selected_other": "已选择 {{count}} 个",
-      "clearSelection": "清除选择",
-      "selectAll": "选择本页全部",
-      "selectItem": "选择 {{name}}",
-      "restoring": "正在恢复…",
-      "emptyTitle": "最近没有删除任何内容",
-      "empty": "从此集合中删除的文件和文件夹会显示在这里，方便你恢复。",
-      "loadFailed": "无法加载最近删除的项目。请检查网络连接，然后重试。",
-      "noPermission": "你没有恢复此项目的权限。请向集合所有者申请编辑权限。",
-      "gone": "此项目已不在回收站中，可能已被恢复或永久删除。请刷新列表。",
-      "changed": "此项目在恢复过程中发生了变化。请刷新列表后重试。",
-      "restoreFailed": "无法恢复此项目。请稍后重试。",
-      "failureLine": "“{{name}}”：{{reason}}",
-      "moreFailures_one": "……还有 {{count}} 个",
-      "moreFailures_other": "……还有 {{count}} 个",
-      "restoreFailedTitle": "无法恢复“{{name}}”",
-      "noneRestored_one": "{{count}} 个项目均无法恢复",
-      "noneRestored_other": "{{count}} 个项目均无法恢复",
-      "reindexPending": "已恢复，但部分文件无法加入索引队列，暂时还搜索不到。PipesHub 会在大约一小时内自动重新将其加入队列。如需更快，请打开每个文件的菜单并选择“{{action}}”。",
-      "searchableAfterIndexing": "恢复的项目已回到原来的位置，索引完成后会重新出现在搜索结果中。",
-      "renamed": "“{{from}}”已恢复为“{{to}}”，因为该位置已有同名项目。",
-      "partiallyRestored": "已恢复 {{restored}}/{{total}} 个项目",
-      "restoredOne": "已恢复“{{name}}”",
-      "restoredMany_one": "已恢复 {{count}} 个项目",
-      "restoredMany_other": "已恢复 {{count}} 个项目",
-      "showing": "第 {{from}}–{{to}} 项，共 {{total}} 项",
-      "showingAtLeast": "第 {{from}}–{{to}} 项，共 {{total, number}}+ 项",
-      "previous": "上一页",
-      "next": "下一页",
-      "nameAndMore_one": "{{name}} 及另外 {{count}} 项",
-      "nameAndMore_other": "{{name}} 及另外 {{count}} 项",
-      "deletedTogether_one": "一起删除的 {{count}} 个项目",
-      "deletedTogether_other": "一起删除的 {{count}} 个项目",
-      "withOthers": "连同 {{names}}",
-      "withOthersAndMore_one": "连同 {{names}} 及另外 {{count}} 项",
-      "withOthersAndMore_other": "连同 {{names}} 及另外 {{count}} 项",
-      "restoredOneAndMore_one": "已恢复“{{name}}”及另外 {{count}} 项",
-      "restoredOneAndMore_other": "已恢复“{{name}}”及另外 {{count}} 项"
     }
   },
   "resetPassword": {
@@ -269,6 +201,7 @@
       "modelBusyCpu": "本地 AI 模型正忙于回答其他问题，未能及时处理这个问题。请一分钟后重试。如果经常出现，请向你的管理员咨询 GPU 部署。",
       "modelUnreachable": "PipesHub 无法连接到 AI 模型。请一分钟后重试；如果问题持续出现，请让你的管理员检查模型服务器是否在运行。"
     },
+    "errorDetail": "提供商返回：{{detail}}",
     "providerWait": "正在等待 AI 模型（繁忙或请求过多），{{seconds}} 秒后重试…",
     "providerWaitNow": "正在等待 AI 模型（繁忙或请求过多），正在重试…",
     "sandboxWait": "正在等待空闲的沙箱…",
@@ -1034,6 +967,7 @@
     "record": "记录"
   },
   "chat": {
+    "waitingForUpload": "正在等待上传完成…",
     "promptLibrary": {
       "title": "提示词库",
       "newTitle": "新建提示词",
@@ -1165,6 +1099,8 @@
     "recents": "最近",
     "sharedChats": "共享的聊天",
     "sharedBy": "由 {{name}} 共享",
+    "sharedReadOnly": "此聊天已与您共享。您可以阅读，但不能回复。",
+    "sharedReadOnlyBy": "{{name}} 与您共享了此聊天。您可以阅读，但不能回复。",
     "noSharedChats": "没有共享的聊天",
     "yourChats": "您的聊天",
     "noChatsFound": "未找到聊天",
@@ -4223,10 +4159,10 @@
         "dismiss": "忽略",
         "failed": "无法保存您的选择。请重试。",
         "changes": {
-          "asks": "在将公司内容发送到组织外部（Slack 帖子、电子邮件、新工单）之前，代理会先征求用户同意。",
+          "asks": "代理在聊天中读取贵组织的数据后，任何内容离开贵组织之前（例如 Slack 帖子、电子邮件或新工单），都会先请用户批准。",
           "steering": "代理工作期间发送的消息会加入正在运行的任务，“停止”会保留已写出的回答。",
           "screens": "新的设置页面：审批、记忆，以及面向管理员的“未知结果”。",
-          "legacy": "“计划并执行”、通用代理模式和项目聊天照旧运行；在这些模式中，代理读取公司内容后不会将其发送到外部，并会说明这一点。"
+          "legacy": "“计划并执行”、通用代理模式和项目聊天仍使用经典聊天。这些聊天无法请求批准，因此代理在其中读取贵组织的数据后，不会向组织外发送任何内容，并会向用户说明原因。"
         }
       },
       "conflict": {
@@ -6251,6 +6187,13 @@
         "offForEveryone": "管理员已为所有人关闭。",
         "everyoneLabel": "向所有人提供演示",
         "everyoneDescription": "关闭后，演示数据会从所有人的回答、搜索和记录中隐藏，示例账号也无法登录。不会删除任何数据。"
+      },
+      "chatPanel": {
+        "description": "在每个聊天旁打开显示每个回答的来源、引用和产出的面板。你仍可在任何聊天中打开或关闭它。",
+        "failed": "无法保存此设置，请重试。",
+        "label": "默认显示上下文面板",
+        "loadFailed": "无法加载此设置。",
+        "title": "聊天"
       }
     },
     "services": {
@@ -6903,7 +6846,7 @@
         "planMonthly": "按月",
         "continue": "继续",
         "devTitle": "免费 Business 开发密钥",
-        "devDescription": "用于开发和测试：最多 10 位用户，有效期一年，不可用于生产环境。我们会发送验证码到您的邮箱以确认地址。用同一地址再次获取即可续期一年。",
+        "devDescription": "用于开发和测试：最多 10 位用户，有效期六个月，不可用于生产环境。我们会发送验证码到您的邮箱以确认地址。此密钥仅发放一次，不可续期：到期后如需继续使用 Business，请购买许可证。",
         "getDevKey": "获取免费开发密钥",
         "devInstalled": "开发密钥已安装",
         "processing": "您的银行付款正在处理中。到账后我们会通过邮件发送密钥；届时请选择“再次检查”。",
@@ -6934,7 +6877,7 @@
           "code_expired": "此验证码已过期。请重新发送。",
           "not_found": "找不到该验证码请求。请重新发送验证码。",
           "already_licensed": "此安装或此邮箱已有付费许可证。",
-          "development_used": "此邮箱已在另一安装上拥有开发密钥，或此安装已有其他邮箱的开发密钥。",
+          "development_used": "此邮箱或此安装已获取过开发密钥。开发密钥仅发放一次，不可续期。",
           "email_not_verified": "请重新验证邮箱。验证有效期为一小时。",
           "seats_in_use": "已占用席位的人数超过该数量。请选择更大的数字，或先移除部分人员。",
           "payment_failed": "银行卡被拒，因此没有任何更改。请在“管理订阅”中更新银行卡。",
@@ -7214,8 +7157,8 @@
     "svcAcctAckKnowledge": "我了解适用哪些知识、搜索将使用我（保存此智能体的人）的权限，并且我组织中的用户可能会看到从我可访问的这些来源内容中得出的答案。",
     "svcAcctAckToolsets": "我了解工具集使用为此智能体存储的凭据（面板中的钥匙图标），并且使用此智能体的人不会以他们个人的登录信息运行工具集。",
     "svcAcctAckOrg": "我了解此智能体对我组织中的所有人可用。",
-    "svcAcctCheckboxHintConvert": "勾选全部三个复选框以进行转换。",
-    "svcAcctCheckboxHintCreate": "勾选全部三个复选框以进行创建。",
+    "svcAcctCheckboxHintConvert": "勾选所有复选框以进行转换。",
+    "svcAcctCheckboxHintCreate": "勾选所有复选框以进行创建。",
     "toolsetCredentialsTitle": "智能体工具集凭据",
     "toolsetCredentialsBadge": "服务智能体",
     "toolsetCredentialsDesc": "仅为此智能体存储。所有人的运行都将使用这些凭据。",
@@ -7926,7 +7869,7 @@
       "titleTo": "{{action}}到 {{destination}}？",
       "titleIn": "在 {{app}} 中{{action}}？",
       "titleAction": "{{action}}？",
-      "whyPrivate": "在此对话中，代理之前读取了私有内容，而此操作会把内容发送到您的组织之外。在您决定之前不会发送任何内容。",
+      "whyPrivate": "在此对话中，代理之前读取了贵组织的数据，而此操作会把内容发送到您的组织之外。在您决定之前不会发送任何内容。",
       "whyUnknown": "在此对话中，代理之前使用了来自已连接应用或工具、无法核实来源的内容，而此操作会把内容发送到您的组织之外。在您决定之前不会发送任何内容。",
       "willSend": "将发送的内容",
       "nothingToSend": "没有内容，只有操作本身。",
@@ -10106,8 +10049,8 @@
     "why": {
       "flowReadUnknown_one": "这会把文字发送到 {{destination}}。之前的步骤带入了无法核实的内容，因此在任何内容离开您的组织之前先询问您。",
       "flowReadUnknown_other": "这些会把文字发送到 {{destination}}。之前的步骤带入了无法核实的内容，因此在任何内容离开您的组织之前先询问您。",
-      "flowReadPrivate_one": "这会把文字发送到 {{destination}}。此对话中代理之前读取了私密内容，因此在任何内容离开您的组织之前先询问您。",
-      "flowReadPrivate_other": "这些会把文字发送到 {{destination}}。此对话中代理之前读取了私密内容，因此在任何内容离开您的组织之前先询问您。",
+      "flowReadPrivate_one": "这会把文字发送到 {{destination}}。此对话中代理之前读取了贵组织的数据，因此在任何内容离开您的组织之前先询问您。",
+      "flowReadPrivate_other": "这些会把文字发送到 {{destination}}。此对话中代理之前读取了贵组织的数据，因此在任何内容离开您的组织之前先询问您。",
       "siteUpload": "此对话读取过私密数据，因此发往 {{destination}} 的请求需要等待您的批准：链接或上传可能带走它读到的内容。在此期间，软件包安装照常进行。"
     },
     "paused": "已暂停，等待您决定",
@@ -10140,6 +10083,7 @@
       "decided": "您已决定",
       "answered": "您的回答：{{answer}}",
       "skipped": "已跳过（您发送了新消息）",
+      "answeredWithheld": "已回答",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "你已拒绝，理由：“{{reason}}”",
       "approvedWithChanges": "已按你的更改批准"

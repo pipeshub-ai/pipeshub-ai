@@ -519,6 +519,38 @@ class TestReadingOrder:
         assert result.index("beta hit") < result.index("alpha hit")
         assert "most relevant record first" in result
 
+    @staticmethod
+    def _repo_state(code_type: str) -> dict[str, Any]:
+        state = _state()
+        state["retrieval_service"].search_with_filters.return_value["virtual_to_record_map"] = {
+            "a": {"_key": "rec-a", "connectorId": "repo", "recordType": "FILE"},
+            "b": {"_key": "rec-b", "connectorId": "repo", "recordType": code_type},
+        }
+        return state
+
+    @pytest.mark.asyncio
+    async def test_a_repositorys_code_reads_ahead_of_its_better_scored_docs(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv(RELEVANCE_ORDERED_CONTEXT_ENV_VAR, raising=False)
+        monkeypatch.delenv("HIGH_ACCURACY_MODE", raising=False)
+        records = {"a": _record("a"), "b": _record("b")}
+        units = [_unit("a", 0, "changelog hit", 0.9), _unit("b", 0, "code hit", 0.2)]
+
+        result = await _search(self._repo_state("CODE_FILE"), records, units)
+
+        assert result.index("code hit") < result.index("changelog hit")
+
+    @pytest.mark.asyncio
+    async def test_a_source_without_code_files_keeps_its_order(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(RELEVANCE_ORDERED_CONTEXT_ENV_VAR, "true")
+        records = {"a": _record("a"), "b": _record("b")}
+        units = [_unit("a", 0, "changelog hit", 0.9), _unit("b", 0, "code hit", 0.2)]
+
+        result = await _search(self._repo_state("FILE"), records, units)
+
+        assert result.index("changelog hit") < result.index("code hit")
+
     @pytest.mark.asyncio
     async def test_identical_searches_render_byte_identical_results(self) -> None:
         records, units = _five_records()

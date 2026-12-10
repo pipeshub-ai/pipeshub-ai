@@ -184,6 +184,7 @@
       "modelBusyCpu": "The local AI model is busy answering other questions and couldn't take this one in time. Try again in a minute. If this happens often, ask your admin about a GPU deployment.",
       "modelUnreachable": "PipesHub couldn't connect to the AI model. Try again in a minute; if it keeps happening, ask your admin to check that the model's server is running."
     },
+    "errorDetail": "The provider said: {{detail}}",
     "providerWait": "Waiting for the AI model (busy or too many requests), retrying in {{seconds}} s…",
     "providerWaitNow": "Waiting for the AI model (busy or too many requests), retrying…",
     "sandboxWait": "Waiting for a free sandbox…",
@@ -948,6 +949,7 @@
     "record": "record"
   },
   "chat": {
+    "waitingForUpload": "Waiting for the upload to finish…",
     "promptLibrary": {
       "title": "Prompt library",
       "newTitle": "New prompt",
@@ -1079,6 +1081,8 @@
     "recents": "Recents",
     "sharedChats": "Shared chats",
     "sharedBy": "Shared by {{name}}",
+    "sharedReadOnly": "This chat was shared with you. You can read it, but not reply.",
+    "sharedReadOnlyBy": "{{name}} shared this chat with you. You can read it, but not reply.",
     "noSharedChats": "No shared chats",
     "yourChats": "Your chats",
     "noChatsFound": "No chats found",
@@ -4059,10 +4063,10 @@
         "dismiss": "Dismiss",
         "failed": "Your choice could not be saved. Try again.",
         "changes": {
-          "asks": "Before sending company content outside your organization (a Slack post, an email, a new issue), the agent asks the user first.",
+          "asks": "Once the agent has read your organization's data in a chat, it asks the person for approval before anything leaves your organization, such as a Slack post, an email or a new issue.",
           "steering": "A message sent while the agent works joins the running task, and Stop keeps the answer written so far.",
           "screens": "New settings pages: Approvals and Memories, and for admins Unknown effects.",
-          "legacy": "Plan-and-execute, Universal Agent Mode and project chats run as before; there the agent does not send company content outside after reading it, and says so."
+          "legacy": "Plan-and-execute, Universal Agent Mode and project chats stay on the classic chat. They can't ask for approval, so once the agent has read your organization's data there, it doesn't send anything outside your organization, and it tells the person why."
         }
       },
       "conflict": {
@@ -5842,6 +5846,13 @@
         "methodsLabel": "Enabled sign-in methods",
         "loading": "Loading…",
         "none": "No sign-in methods enabled"
+      },
+      "chatPanel": {
+        "description": "Open the panel with each answer's sources, citations and outputs beside every chat. You can still open or close it in any chat.",
+        "failed": "Couldn't save this setting. Try again.",
+        "label": "Show the Context panel by default",
+        "loadFailed": "Couldn't load this setting.",
+        "title": "Chat"
       }
     },
     "services": {
@@ -6860,7 +6871,7 @@
         "planMonthly": "Monthly",
         "continue": "Continue",
         "devTitle": "Free Business development key",
-        "devDescription": "For development and testing: up to 10 users for a year, not for production use. We email you a code to confirm your address. Get it again from the same address to renew it for another year.",
+        "devDescription": "For development and testing: up to 10 users for six months, not for production use. We email you a code to confirm your address. It is a one-time key and is not renewed: to keep using Business after it ends, buy a license.",
         "getDevKey": "Get a free development key",
         "devInstalled": "Development key installed",
         "processing": "Your bank payment is being processed. We'll email your key when it clears; select Check again then.",
@@ -6891,7 +6902,7 @@
           "code_expired": "This code has expired. Send a new one.",
           "not_found": "That code request wasn't found. Send a new code.",
           "already_licensed": "This installation or email already has a paid license.",
-          "development_used": "A development key already belongs to this email on another installation, or to another email on this one.",
+          "development_used": "This email or this installation has already had a development key. Development keys are one-time and are not renewed.",
           "email_not_verified": "Confirm your email again. The check lasts an hour.",
           "seats_in_use": "More people already hold a seat than that. Choose a larger number, or remove people first.",
           "payment_failed": "The card was declined, so nothing changed. Update it in Manage subscription.",
@@ -7123,8 +7134,8 @@
     "svcAcctAckKnowledge": "I understand which knowledge applies, that search uses my permissions as the person who saved this agent, and that users in my organisation may see answers drawn from content I could access in those sources.",
     "svcAcctAckToolsets": "I understand that toolsets use credentials stored for this agent (the palette key icon), and that people who use the agent do not run toolsets with their own personal sign-in.",
     "svcAcctAckOrg": "I understand that this agent is available to everyone in my organisation.",
-    "svcAcctCheckboxHintConvert": "Select all three checkboxes to convert.",
-    "svcAcctCheckboxHintCreate": "Select all three checkboxes to create.",
+    "svcAcctCheckboxHintConvert": "Select every checkbox to convert.",
+    "svcAcctCheckboxHintCreate": "Select every checkbox to create.",
     "toolsetCredentialsTitle": "Agent toolset credentials",
     "toolsetCredentialsBadge": "Service agent",
     "toolsetCredentialsDesc": "Stored for this agent only. Runs use these credentials for everyone.",
@@ -7872,7 +7883,7 @@
       "titleTo": "{{action}} to {{destination}}?",
       "titleIn": "{{action}} in {{app}}?",
       "titleAction": "{{action}}?",
-      "whyPrivate": "Earlier in this conversation the agent read private content, so it asks before it sends anything outside your organization, such as a message, an email or a file written to another app. Nothing is sent until you decide.",
+      "whyPrivate": "Earlier in this conversation the agent read your organization's data, so it asks before it sends anything outside your organization, such as a message, an email or a file written to another app. Nothing is sent until you decide.",
       "whyUnknown": "Earlier in this conversation the agent used a result from a connected app or an outside tool whose origin cannot be checked, so it asks before it sends anything outside your organization, such as a message, an email or a file written to another app. Nothing is sent until you decide.",
       "willSend": "What will be sent",
       "nothingToSend": "No content, only the action itself.",
@@ -8141,74 +8152,6 @@
       "reindexFailedError": "Failed to reindex failed records",
       "manualIndexStart": "Indexing manual-indexing records…",
       "manualIndexError": "Failed to start manual indexing"
-    },
-    "trash": {
-      "menuLabel": "Recently deleted",
-      "title": "Recently deleted",
-      "back": "Back to the collection",
-      "retentionNote": "Deleted items stay here for at least {{days}} days. After that, a scheduled cleanup removes them for good, and they can't be restored.",
-      "columns": {
-        "name": "Name",
-        "type": "Type",
-        "location": "Location",
-        "deletedAt": "Deleted",
-        "deletedBy": "Deleted by",
-        "removedAfter": "Removed for good"
-      },
-      "typeFolder": "Folder",
-      "typeFile": "File",
-      "folderWithItems_one": "Folder with {{count}} item",
-      "folderWithItems_other": "Folder with {{count}} items",
-      "fileWithAttachments_one": "File with {{count}} attachment",
-      "fileWithAttachments_other": "File with {{count}} attachments",
-      "topLevel": "Top level",
-      "unknownUser": "Unknown",
-      "untitled": "Untitled",
-      "removedAfterDate": "After {{date}}",
-      "removedAfterDays": "After {{days}} days",
-      "parentInTrash": "The folder '{{folder}}' is deleted too. Restore it first.",
-      "restore": "Restore",
-      "restoreSelected_one": "Restore {{count}} item",
-      "restoreSelected_other": "Restore {{count}} items",
-      "selected_one": "{{count}} selected",
-      "selected_other": "{{count}} selected",
-      "clearSelection": "Clear selection",
-      "selectAll": "Select all on this page",
-      "selectItem": "Select {{name}}",
-      "restoring": "Restoring…",
-      "emptyTitle": "Nothing was deleted recently",
-      "empty": "Files and folders deleted from this collection appear here, so you can restore them.",
-      "loadFailed": "We couldn't load the recently deleted items. Check your connection, then try again.",
-      "noPermission": "You don't have permission to restore this item. Ask the collection's owner for edit access.",
-      "gone": "This item is no longer in the trash. It may have been restored or removed for good. Refresh the list.",
-      "changed": "This item changed while it was being restored. Refresh the list and try again.",
-      "restoreFailed": "We couldn't restore this item. Try again in a moment.",
-      "failureLine": "'{{name}}': {{reason}}",
-      "moreFailures_one": "…and {{count}} more",
-      "moreFailures_other": "…and {{count}} more",
-      "restoreFailedTitle": "Couldn't restore '{{name}}'",
-      "noneRestored_one": "{{count}} item couldn't be restored",
-      "noneRestored_other": "None of the {{count}} items could be restored",
-      "reindexPending": "Restored, but some files aren't searchable yet because they couldn't be queued for indexing. PipesHub queues them again on its own within about an hour. To do it sooner, open each file's menu and choose {{action}}.",
-      "searchableAfterIndexing": "Restored items are back where they were, and show up in search again once indexing finishes.",
-      "renamed": "'{{from}}' came back as '{{to}}', because another item there already has that name.",
-      "partiallyRestored": "Restored {{restored}} of {{total}} items",
-      "restoredOne": "Restored '{{name}}'",
-      "restoredMany_one": "Restored {{count}} item",
-      "restoredMany_other": "Restored {{count}} items",
-      "showing": "Showing {{from}}–{{to}} of {{total}}",
-      "showingAtLeast": "Showing {{from}}–{{to}} of {{total, number}}+",
-      "previous": "Previous",
-      "next": "Next",
-      "nameAndMore_one": "{{name}} and {{count}} more",
-      "nameAndMore_other": "{{name}} and {{count}} more",
-      "deletedTogether_one": "{{count}} item deleted together",
-      "deletedTogether_other": "{{count}} items deleted together",
-      "withOthers": "With {{names}}",
-      "withOthersAndMore_one": "With {{names}} and {{count}} more",
-      "withOthersAndMore_other": "With {{names}} and {{count}} more",
-      "restoredOneAndMore_one": "Restored '{{name}}' and {{count}} more",
-      "restoredOneAndMore_other": "Restored '{{name}}' and {{count}} more"
     }
   },
   "reindexScope": {
@@ -10165,8 +10108,8 @@
     "why": {
       "flowReadUnknown_one": "This sends words to {{destination}}. An earlier step used a result from a connected app or an outside tool whose origin cannot be checked, so we ask before anything leaves your organization.",
       "flowReadUnknown_other": "These send words to {{destination}}. An earlier step used a result from a connected app or an outside tool whose origin cannot be checked, so we ask before anything leaves your organization.",
-      "flowReadPrivate_one": "This sends words to {{destination}}. Earlier in this conversation the agent read private content, so we ask before anything leaves your organization.",
-      "flowReadPrivate_other": "These send words to {{destination}}. Earlier in this conversation the agent read private content, so we ask before anything leaves your organization.",
+      "flowReadPrivate_one": "This sends words to {{destination}}. Earlier in this conversation the agent read your organization's data, so we ask before anything leaves your organization.",
+      "flowReadPrivate_other": "These send words to {{destination}}. Earlier in this conversation the agent read your organization's data, so we ask before anything leaves your organization.",
       "siteUpload": "This conversation read private data, so requests to {{destination}} wait for you: a link or an upload can carry what it read. Package installs keep working meanwhile."
     },
     "paused": "Paused, waiting for you",
@@ -10199,6 +10142,7 @@
       "decided": "Decided by you",
       "answered": "You answered: {{answer}}",
       "skipped": "Skipped (you sent a new message)",
+      "answeredWithheld": "Answered",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "Denied by you, because “{{reason}}”",
       "approvedWithChanges": "Approved with your changes"

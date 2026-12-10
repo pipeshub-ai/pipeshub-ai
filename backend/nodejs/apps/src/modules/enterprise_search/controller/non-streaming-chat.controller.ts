@@ -9,6 +9,7 @@ import {
 } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
 import { logLevelFor } from '../../../libs/utils/error.middleware.utils';
+import { abortOnClientClose } from '../../../libs/utils/release-on-close';
 import {
   validateNoFormatSpecifiers,
   validateNoXSS,
@@ -65,6 +66,7 @@ import {
 } from '../services/conversation/turn/turn-lifecycle';
 import { TurnRun } from '../services/conversation/turn/turn-run';
 import { RUN_ID_HEADER } from '../utils/turn-stream';
+import { readSessionOf } from '../services/conversation/http/conversation-context';
 import { givesEarlierResults } from '../utils/earlier-turns';
 
 const logger = Logger.getInstance({ service: 'Non-streaming chat' });
@@ -262,6 +264,7 @@ const nonStreamingTurn =
         requestId,
         run,
         answer: turns.streamFor(req, deps).answer,
+        signal: abortOnClientClose(res),
       });
       outcome = outcomeForStatus(turn.conversation.status as string);
       // Release before replying: a client that sends again on seeing the answer must not meet our lease.
@@ -298,6 +301,8 @@ const nonStreamingTurn =
           {
             freshIds: [freshId],
             identity: callerIdentityOf(req as AuthenticatedUserRequest),
+            // As its guard reads it: a thread's rows as its room's, whose people say since when each reads it.
+            session: readSessionOf(req),
           },
         );
         res.status(HTTP_STATUS.OK).json({

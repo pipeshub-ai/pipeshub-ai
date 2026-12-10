@@ -614,8 +614,10 @@ async def test_each_batch_is_checked_against_the_collection_s_model_before_it_is
     vs = make_store(world)
     vs.model_name = "bge-m3"
     vs.collection_registry.check_writer_model = AsyncMock()
-    await vs._write_and_verify(docs(3), "rec-1", "c", fence=fence_stub())
-    vs.collection_registry.check_writer_model.assert_awaited_with("c", "bge-m3")
+    fence = fence_stub()
+    await vs._write_and_verify(docs(3), "rec-1", "c", fence=fence)
+    # With the batch's epoch: one bound to another model by a relabel refuses it too.
+    vs.collection_registry.check_writer_model.assert_awaited_with("c", "bge-m3", fence)
     assert world.upserts == [3]
 
 

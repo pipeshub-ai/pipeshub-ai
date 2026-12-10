@@ -12,6 +12,7 @@ import {
   RolesPermissionsSection,
   PasswordSecuritySection,
   DemoDataSection,
+  ChatPanelSection,
 } from "./components";
 import { ProfileExtraSections } from "@/config";
 import { useProfilePage } from "./hooks/use-profile-page";
@@ -117,6 +118,9 @@ export default function ProfilePage() {
         <Box style={{ marginBottom: 'var(--space-5)' }}>
           <RolesPermissionsSection role={role} />
         </Box>
+
+        {/* ── Chat section: how the context panel starts ── */}
+        <ChatPanelSection />
 
         {/* ── Demo data section (only while the Acme Corp demo exists) ── */}
         <DemoDataSection isAdmin={role === USER_ROLES.ADMIN} />

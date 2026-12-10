@@ -311,6 +311,8 @@ describe('FU: follow-ups that arrive after the run ended', () => {
     openConversation({
       lastDurableRun: null,
       isOwner: true,
+      // The conversation GET says the chat is on the harness, so the saved run id is a harness run.
+      durable: true,
       messages: [
         { id: 'u2', role: 'user', content: [{ type: 'text', text: 'Which regions?' }] },
         { id: 'a2', role: 'assistant', content: [{ type: 'text', text: 'Mostly EMEA.' }], metadata: { custom: { durableRunId: RUN.runId } } },

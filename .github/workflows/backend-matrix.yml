@@ -123,6 +123,8 @@ on:
       - 'backend/python/tests/integration/messaging/**'
       - 'backend/python/tests/integration/paid_results/**'
       - 'backend/python/tests/integration/vector_db/**'
+      - 'backend/python/tests/integration/coordination/**'
+      - 'backend/python/tests/support/membership_*.py'
       - 'backend/python/tests/integration/kv/**'
       # Where real-graph tests live.
       - 'backend/python/tests/integration/*.py'
@@ -371,8 +373,9 @@ jobs:
           - suite: vector
             backend: redis
             compose: integration/docker-compose.integration.vector-db.yml
-            services: redis-vector-it
-            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py
+            services: redis-vector-it redis-coordination-it
+            # tests/integration/coordination: the membership token on this Redis (its file names carry "redis", which `-k` selects)
+            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py tests/integration/coordination
             select: redis
           # Redis too: the stranded-record sweep publishes onto a real stream.
           # Qdrant too: the trash's vector cleanup runs against a real collection.
@@ -491,6 +494,10 @@ jobs:
       QDRANT_GRPC_PORT: '6334'
       OPENSEARCH_HOST: localhost
       REDIS_VECTOR_HOST: localhost
+      # The coordination tests (membership token) run on a Redis of their own, redis-coordination-it (host port 6401): they change its
+      # memory limit and eviction policy. COORDINATION_REDIS_DISPOSABLE says the server may be changed and emptied of the test's keys.
+      REDIS_RUNTIME_TEST_URL: localhost:6401
+      COORDINATION_REDIS_DISPOSABLE: '1'
 
     steps:
       - name: Checkout code

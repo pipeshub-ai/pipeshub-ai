@@ -589,6 +589,24 @@ def _credential_text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _refuse_unusable_settings(toolset_type: str, auth_type: str, settings: object) -> None:
+    """Refuse settings the toolset's client factory would refuse when an agent builds the client
+    (a Jira Cloud site URL that is not an Atlassian site), so the save fails, not the agent run."""
+    # Lazy imports: toolsets → factories → clients → toolsets is a circular dependency.
+    from app.agents.tools.factories.base import ToolsetMisconfiguredError
+    from app.agents.tools.factories.registry import ClientFactoryRegistry
+
+    if not isinstance(settings, dict):
+        return
+    factory = ClientFactoryRegistry.get_factory((toolset_type or "").lower())
+    if factory is None:
+        return
+    try:
+        factory.check_settings(auth_type or "", settings)
+    except ToolsetMisconfiguredError as e:
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(e)) from e  # user-written message, by the factory
+
+
 def _refuse_undeclared_auth_fields(request: Request, instance: dict[str, Any], auth: object) -> None:
     """Refuse credential fields the toolset does not declare, so a save cannot add
     settings (endpoints, client credentials) the instance never asked for.
@@ -1475,6 +1493,8 @@ async def create_toolset_instance(
             detail=f"Auth type '{auth_type}' is not supported by toolset '{toolset_type}'. Supported: {supported}"
         )
 
+    _refuse_unusable_settings(toolset_type, auth_type, auth_config)
+
     if await _scope_for_new_instance(body.get("scope"), user_context, request, config_service) == toolset_store.SCOPE_PERSONAL:
         return await _create_personal_instance(
             request, user_context, config_service,
@@ -1832,6 +1852,7 @@ async def _update_personal_instance(
         settings = await _validated_personal_settings(
             request, toolset_type, auth_type, _keep_stored_secrets(incoming, stored)
         )
+        _refuse_unusable_settings(toolset_type, auth_type, settings)
         oauth_client_changed = auth_type == "OAUTH" and any(
             settings.get(key) != stored.get(key) for key in ("clientId", "clientSecret", "tenantId")
         )
@@ -1973,6 +1994,7 @@ async def update_toolset_instance(
             value=body.get("authConfig"), field_name="authConfig", allow_empty=True
         )
         instance["auth"] = _keep_stored_secrets(auth_config, instance.get("auth"))
+        _refuse_unusable_settings(toolset_type, auth_type, instance["auth"])
 
     # Recalculate inheritedFromOrgId server-side when oauth config linkage changed.
     if oauth_credentials_changed and instance.get("oauthConfigId"):
@@ -2409,6 +2431,7 @@ async def authenticate_toolset_instance(
     _refuse_undeclared_auth_fields(request, instance, auth)
     if any(is_redacted_placeholder(v) for v in auth.values()):
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="A masked value cannot be saved. Enter the value again.")
+    _refuse_unusable_settings(instance.get("toolsetType", ""), instance.get("authType", ""), auth)
 
     # Validate required fields based on auth type
     if auth_type == "API_TOKEN":
@@ -2466,6 +2489,7 @@ async def update_toolset_credentials(
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="Credentials are required.")
     instance = await _instance_for_credential_update(instance_id, user_context["org_id"], config_service, user_id)
     _refuse_undeclared_auth_fields(request, instance, auth)
+    _refuse_unusable_settings(instance.get("toolsetType", ""), instance.get("authType", ""), auth)
 
     org_id = current_org_id()
     records = legacy_records(config_service)
@@ -3744,6 +3768,7 @@ async def authenticate_agent_toolset(
     if not auth:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="Credentials are required.")
     _refuse_undeclared_auth_fields(request, instance, auth)
+    _refuse_unusable_settings(instance.get("toolsetType", ""), instance.get("authType", ""), auth)
 
     # Validate required fields per auth type — mirrors the user authenticate endpoint
     if auth_type.upper() == "API_TOKEN":
@@ -3797,6 +3822,7 @@ async def update_agent_toolset_credentials(
         instance_id, _get_user_context(request)["org_id"], config_service
     )
     _refuse_undeclared_auth_fields(request, instance, auth)
+    _refuse_unusable_settings(instance.get("toolsetType", ""), instance.get("authType", ""), auth)
 
     org_id = current_org_id()
     records = legacy_records(config_service)
