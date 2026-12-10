@@ -34,6 +34,9 @@ from app.agents.actions.code_graph.repos import (
     suggest_code_repos,
 )
 from app.agents.actions.code_graph.results import with_repo_commit
+from app.agents.actions.knowledge_graph.listing_citations import (
+    LISTING_CITATIONS_OFF_KEY,
+)
 from app.api.connection_limit import groups_outside_limit
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
@@ -250,6 +253,8 @@ def _toolset(
             logger=logger, config_service=container.config_service(), graph_provider=graph_provider,
         ),
         "retrieval_service": retrieval_service,
+        # An API caller gets no answer to cite into.
+        LISTING_CITATIONS_OFF_KEY: True,
     })
 
 
