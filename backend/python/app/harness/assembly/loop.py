@@ -30,6 +30,7 @@ from app.harness.assembly.code_task import (
 from app.harness.assembly.code_task import PROMPT_SECTION as CODE_TASK_SECTION
 from app.harness.assembly.deep_route import ROUTE_KEY
 from app.harness.assembly.prompt_shown import PROMPT_SHOWN_SLOT, prompt_shown
+from harness_core.gates.plan import SUBMIT_PLAN
 from harness_core.kernel.durable.slots import PRE_RUN_SLOT_PREFIX
 
 if TYPE_CHECKING:
@@ -424,9 +425,14 @@ def goal_from_slot(slot: JsonValue, query: str) -> Goal:
     )
 
 
+# The tools no registry holds that the kernel offers beside the disclosed ones: ``code_task`` (CTL-6) and the plan
+# gate's ``submit_plan``, the one tool a run held to "Approve plan first" acts through.
+_KERNEL_TOOLS = frozenset({CODE_TASK, SUBMIT_PLAN})
+
+
 def _with_delegation(schemas: list[Any] | None, offered: list[Any] | None) -> list[Any] | None:
-    """The disclosed tools plus ``code_task``, which no registry holds: the kernel offers it beside them (CTL-6)."""
-    extra = [s for s in offered or [] if s.name == CODE_TASK]
+    """The disclosed tools plus the kernel's own (``_KERNEL_TOOLS``) it offers beside them."""
+    extra = [s for s in offered or [] if s.name in _KERNEL_TOOLS]
     return [*(schemas or []), *extra] if extra else schemas
 
 
