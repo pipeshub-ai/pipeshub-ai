@@ -110,6 +110,19 @@ export function describePriorityCases(harness: () => ContractHarness): void {
       expect((await claimNext('background'))?.runId).to.equal(person.runId);
     });
 
+    it('a run admitted before classes reads as interactive: above background, and no claim above interactive takes it', async () => {
+      const legacy = await interactive();
+      if (h.backend.unrank === undefined) expect.fail('the backend cannot write a run admitted before classes');
+      await h.backend.unrank(legacy.orgId, legacy.runId);
+      expect((await h.service.get(legacy.orgId, legacy.runId))?.priorityRank).to.equal(undefined);
+      // A full worker announcing what its claims advertise asks above interactive: nothing is above it.
+      for (let index = 0; index < 5; index += 1) {
+        expect(await claimNext('interactive')).to.equal(null);
+      }
+      // A full worker preempting a background run still gets it, as an interactive run.
+      expect((await claimNext('background'))?.runId).to.equal(legacy.runId);
+    });
+
     it('GA-24: a scheduled run a person answered rises to approval_resume, ahead of background runs older than it', async () => {
       const asked = await h.claim(await scheduled(), 'worker-a', 20 * MINUTE);
       later();
@@ -229,6 +242,7 @@ export function describePriorityCases(harness: () => ContractHarness): void {
       if (store === undefined) expect.fail('backend has no child store');
       const children = new ChildRunService({
         runs: h.backend.executionStore,
+        inputs: h.backend.inputs,
         children: store,
         journals: new JournalService(h.backend.payloads, testCipher()),
       });

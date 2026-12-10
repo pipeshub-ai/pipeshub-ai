@@ -132,18 +132,14 @@ describe('the confidence badge', () => {
 });
 
 describe('a headline question', () => {
-  it('at desktop width leaves the gap to the line under it', () => {
-    response.headline = { compact: false };
-    answer();
-    const question = screen.getByTestId('user-query-heading').closest('[data-chat-question]') as HTMLElement;
-    expect(question.style.marginBottom).toBe('0px');
-  });
-
-  it('with no line, on a narrow screen, is 8 px over the answer’s own 16 (24 in all)', () => {
-    response.headline = { compact: true };
-    answer();
-    const question = screen.getByTestId('user-query-heading').closest('[data-chat-question]') as HTMLElement;
-    expect(question.style.marginBottom).toBe('var(--space-2)');
+  it('is 12 px over what answers it, at any width (a room question is its asker\'s bubble)', () => {
+    for (const compact of [false, true]) {
+      response.headline = { compact };
+      answer();
+      const question = screen.getByTestId('user-query-heading').closest('[data-chat-question]') as HTMLElement;
+      expect(question.style.marginBottom).toBe('var(--space-3)');
+      cleanup();
+    }
   });
 
   it('leaves an answer without one 16 px under the question', () => {

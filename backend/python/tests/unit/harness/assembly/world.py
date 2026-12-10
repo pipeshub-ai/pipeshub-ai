@@ -250,6 +250,7 @@ def claim(
     trigger: dict[str, Any] | None = None,
     locale: str | None = None,
     keyword_search_budget: str | None = None,
+    dates: dict[str, Any] | None = None,
 ) -> NodeClaim:
     run = HarnessRun.model_validate(
         {
@@ -285,6 +286,7 @@ def claim(
                 **({"currentTime": current_time} if current_time is not None else {}),
                 **({"locale": locale} if locale is not None else {}),
                 **({"keywordSearchBudget": keyword_search_budget} if keyword_search_budget is not None else {}),
+                **(dates or {}),
             },
             "createdAt": created_at,
             "updatedAt": 0,

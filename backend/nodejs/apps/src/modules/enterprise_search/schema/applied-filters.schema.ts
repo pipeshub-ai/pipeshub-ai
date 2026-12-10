@@ -27,6 +27,18 @@ export const appliedFiltersSchema = new Schema(
     recordGroups: [filterItemSchema],
     records: [filterItemSchema],
     recordsExact: [filterItemSchema],
+    // No default: a turn that picked no people keeps the stored shape it always had.
+    people: {
+      type: [
+        {
+          roles: [String],
+          ids: [String],
+          labels: [String],
+          _id: false,
+        },
+      ],
+      default: undefined,
+    },
   },
   { _id: false },
 );

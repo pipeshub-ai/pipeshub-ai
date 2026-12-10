@@ -55,6 +55,10 @@ PINNED = {
     15: "988730eeda8045bf2d211ba2168a43b5abcaf503fde3a30ac27cc69bf89ea377",  # 12 (main's work fields) and what the stranded-record sweep reads (deferralPending, waitingMarker, strandRepublish)
     # The stranded-record sweep's fields (15) and the owed-enrichment fields together: the rule that both changes need, landed second.
     16: "91beec4fb1e71e9e314974733c5106682d9eaa2478ec905dcb7306f4173e8133",  # 15 plus classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince
+    # Builds of the OCR text layer's layered copy stamped 16 for their own rule (15 + ocrLayerDocumentId, ocrLayerRev:
+    # fc10b3075e801b428070680689a08960ef3f11802e5f6ba9b144c4328aabf778), which collides with main's 16 above and is recorded
+    # here only; 17 is above both.
+    17: "7e0187fba3fd8daa876887c06c08152851fe2dedec33d8f9d7d8c4f6880d3b87",  # 16 + ocrLayerDocumentId, ocrLayerRev (the OCR text layer's layered copy)
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {

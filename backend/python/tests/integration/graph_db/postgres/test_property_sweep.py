@@ -181,14 +181,28 @@ async def test_the_change_index_is_the_revisions_and_is_valid(w: World) -> None:
 
 @pytest.mark.pg_table_lock
 async def test_the_seek_reads_the_index(w: World, pg_db: KernelDB) -> None:
-    """The plan of the vetted function's query is an index scan of nodes_record_change, not a read of every record of the org."""
+    """The vetted function's query can be answered from nodes_record_change alone: an index scan of it, with no sort and no read of every record of the org.
+
+    Whether the planner *prefers* that plan at 3,000 rows is a tie of costs (an index scan of an estimated one row against a read of a few pages plus
+    a sort), and statistics the tests before this one left decide the tie: the plan flipped to Seq Scan plus Sort on CI runs. So the plan is asked
+    with sequential scans and every kind of sort costed out of reach (``SET LOCAL``, inside the EXPLAIN's own transaction): what is left is whether the index covers the
+    predicate and delivers the order. Dropping or reshaping the index, or an ORDER BY it cannot serve, still fails here (the plan then has a Sort or a Seq Scan,
+    which costing them out does not forbid when nothing else can answer)."""
     await w.nodes("records", *[_rec(w, f"p{i:04d}", updated=i + 1) for i in range(3000)])
     await pg_db.run(lambda tx: tx.execute("ANALYZE graph.nodes"), write=True)
-    plan = await pg_db.run(lambda tx: tx.fetch("""EXPLAIN SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records'
-        AND n.doc->>'connectorId' = $2 AND jsonb_typeof(n.doc->'updatedAtTimestamp') = 'number'
-        AND (n.doc->'updatedAtTimestamp', n.id COLLATE ucs_basic) > (to_jsonb(2900::bigint), '' COLLATE ucs_basic)
-        ORDER BY n.doc->>'connectorId', n.doc->'updatedAtTimestamp', n.id COLLATE ucs_basic LIMIT 500""", w.org, CONNECTOR))
-    assert "nodes_record_change" in "\n".join(r[0] for r in plan)
+
+    async def explain(tx) -> list[str]:
+        await tx.execute("SET LOCAL enable_seqscan = off")
+        await tx.execute("SET LOCAL enable_sort = off")
+        await tx.execute("SET LOCAL enable_incremental_sort = off")      # an index on the connector alone with a sort on top of it is a plan too
+        return [r[0] for r in await tx.fetch("""EXPLAIN SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records'
+            AND n.doc->>'connectorId' = $2 AND jsonb_typeof(n.doc->'updatedAtTimestamp') = 'number'
+            AND (n.doc->'updatedAtTimestamp', n.id COLLATE ucs_basic) > (to_jsonb(2900::bigint), '' COLLATE ucs_basic)
+            ORDER BY n.doc->>'connectorId', n.doc->'updatedAtTimestamp', n.id COLLATE ucs_basic LIMIT 500""", w.org, CONNECTOR)]
+
+    plan = "\n".join(await pg_db.run(explain))
+    assert "nodes_record_change" in plan, plan
+    assert "Sort" not in plan and "Seq Scan" not in plan, plan
 
 
 async def test_the_epoch_is_a_compare_and_set_that_one_of_six_claimants_wins(w: World) -> None:

@@ -512,8 +512,9 @@ export function messageRunId(custom: unknown): string | null {
 
 /**
  * The run the activity panel shows: the run in flight, else the last one this
- * session followed, else (after a reload) the one that wrote the latest answer,
- * unless the conversation is someone else's: its runs are not the viewer's (D-5).
+ * session followed, else (after a reload) the one that wrote the latest answer
+ * in a conversation on the durable harness, unless the conversation is someone
+ * else's: its runs are not the viewer's (D-5).
  */
 export function activityRun(slot: RunSlot | undefined): DurableAgentRunHandle | null {
   // A viewer follows the owner's run live (D14), but its activity, timeline and follow-ups are the owner's (F3).
@@ -521,6 +522,8 @@ export function activityRun(slot: RunSlot | undefined): DurableAgentRunHandle | 
   if (slot.durableRun) return slot.durableRun;
   if (slot.lastDurableRun) return slot.lastDurableRun;
   if (!slot.convId) return null;
+  // Today's loop saves its run id on an answer too; the harness knows a run only in a session it runs (`durable`).
+  if (slot.durable !== true) return null;
   const runId = latestAnswerRunId(slot.messages);
   if (!runId) return null;
   return { ...(slot.threadAgentId ? { agentId: slot.threadAgentId } : {}), sessionId: slot.convId, runId };

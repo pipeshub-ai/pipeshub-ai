@@ -3,12 +3,14 @@ import { sessionRepositorySchema } from '../../agent-harness/domain/repository';
 import { runGatesSchema } from '../../agent-harness/domain/run-gates';
 import { contract } from '../../agent-harness/contracts/zod-contract';
 import {
+  appliedFiltersSchema as sharedAppliedFiltersSchema,
   MAX_FILTER_IDS,
   NAMED_ENTITY_KINDS,
   REQUEST_FILTER_KEYS,
   requestFiltersSchema,
 } from '../../../libs/validators/request-filters';
 import { keywordSearchBudgetSchema } from '../../../libs/validators/keyword-search-budget';
+import { PERSON_ROLES } from '../../../libs/validators/person-roles';
 import { codeVectorScopeSchema } from '../../../libs/validators/code-vector-scope';
 import {
   validateNoFormatSpecifiers,
@@ -102,30 +104,7 @@ const agentListLimitSchema = z.preprocess(
 // Reusable sub-schemas
 // ---------------------------------------------------------------------------
 
-/** Rich filter node (appliedFilters) — used for display/persistence only. */
-// The display fields are optional: a scope stored from an API caller's ids holds the id alone
-// (stored-scope.ts), and asking again resends the stored scope as it is.
-const appliedFilterNodeSchema = z.object({
-  id: z.string(),
-  name: z.string().optional(),
-  nodeType: z.string().optional(),
-  connector: z.string().optional(),
-  // For the chip's file-type icon.
-  extension: z.string().optional(),
-  mimeType: z.string().optional(),
-  // Named in the question with @, so it is shown as a chip there.
-  mentioned: z.boolean().optional(),
-});
-
-export const appliedFiltersSchema = z
-  .object({
-    apps: z.array(appliedFilterNodeSchema).optional(),
-    kb: z.array(appliedFilterNodeSchema).optional(),
-    recordGroups: z.array(appliedFilterNodeSchema).optional(),
-    records: z.array(appliedFilterNodeSchema).optional(),
-    recordsExact: z.array(appliedFilterNodeSchema).optional(),
-  })
-  .optional();
+export const appliedFiltersSchema = sharedAppliedFiltersSchema.optional();
 
 const filtersSchema = requestFiltersSchema;
 
@@ -1633,10 +1612,48 @@ export const enterpriseSearchCoMentionedSchema = z.object({
 export const enterpriseSearchRecordsByPersonSchema = z.object({
   body: z.object({
     person: z.string().min(1, { message: 'A person is required' }).max(320),
-    roles: z.array(z.string().min(1).max(32)).max(20).optional(),
+    roles: z
+      .array(z.string().trim().toLowerCase().pipe(z.enum(PERSON_ROLES)))
+      .max(20)
+      .optional(),
     recordTypes: z.array(z.string().min(1).max(64)).max(20).optional(),
     limit: pageLimit,
     cursor: pageCursor,
+  }),
+});
+
+/** `GET /search/people`: an empty `q` lists only the caller; otherwise 2 or more characters. */
+export const enterpriseSearchPeopleSchema = z.object({
+  query: z.object({
+    q: z
+      .string()
+      .max(200)
+      .refine((q) => {
+        const words = q.trim().split(/\s+/).join(' ');
+        return words.length === 0 || words.length >= 2;
+      }, 'Type at least 2 characters of a name or a whole email.')
+      .optional(),
+    agentKey: z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[A-Za-z0-9_\-:.]+$/, 'agentKey is not a valid agent key.')
+      .optional(),
+    role: z.enum(['author', 'editor']).optional(),
+    limit: z.coerce.number().int().min(1).max(20).optional(),
+    // Apps or collections to keep the lookup to, comma-separated: it only narrows what the caller can read.
+    connectorIds: z
+      .string()
+      .max(8000)
+      .regex(
+        /^[A-Za-z0-9_\-:.,]*$/,
+        'connectorIds is not a list of source ids.',
+      )
+      .refine(
+        (ids) => ids.split(',').filter(Boolean).length <= 100,
+        'Name at most 100 sources.',
+      )
+      .optional(),
   }),
 });
 

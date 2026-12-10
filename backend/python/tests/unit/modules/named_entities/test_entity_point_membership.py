@@ -43,7 +43,7 @@ def _store() -> SimpleNamespace:
     tx = MagicMock(txn="tx-1")
 
     @asynccontextmanager
-    async def transaction() -> AsyncIterator[MagicMock]:
+    async def transaction(explicit: bool | None = None) -> AsyncIterator[MagicMock]:
         yield tx
 
     return SimpleNamespace(transaction=transaction)

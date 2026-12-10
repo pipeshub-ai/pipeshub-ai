@@ -20,6 +20,7 @@ from harness_core.kernel.durable.delegation import (
 )
 from harness_core.testing import armed
 from harness_core.testing.run_spec import minimal_run_spec
+from harness_core.tools.call_tool import CALL_TOOL
 
 from .support import RUN, Crash, World, assert_paired, reply, scripted
 
@@ -71,6 +72,36 @@ async def _run_child(world: World, child: str, text: str = "child answer") -> No
     _, port = scripted(reply(text))
     done = await world.run(world.kernel(port), child)
     assert done.status == "completed"
+
+
+async def _refused_call_tool(args: Mapping[str, JsonValue], ctx: ToolContext) -> ToolExecution:
+    return ToolExecution(status="error", content="call_tool needs the name of a tool")
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"name": "delegate", "arguments": {"goal": "find the churn", "task_id": "churn"}},
+        {"name": CALL_TOOL, "arguments": {"name": "delegate", "arguments": {"goal": "find the churn", "task_id": "churn"}}},
+    ],
+    ids=["through call_tool", "through a call_tool wrapped in a call_tool"],
+)
+async def test_k1_a_delegation_through_call_tool_spawns_its_child(arguments: dict[str, JsonValue]) -> None:
+    """The delegation is planned from the unwrapped call, so its batch must be built from it too: before, the batch
+    read the raw ``call_tool`` and left the call out, and the run ended with ``kernel_error``."""
+    world = _world()
+    world.tools.add(CALL_TOOL, _refused_call_tool, tags=[("category", "read")])
+    _, port = scripted(reply("", (CALL_TOOL, arguments)), reply("final"))
+    first = await world.run(_parent(world, port))
+    assert (first.status, first.reason) == ("suspended", "join")
+    (child,) = world.journal.children_of(RUN)
+    (spawned,) = world.events("child.spawned")
+    assert spawned.data["taskId"] == "churn"
+    await _run_child(world, child)
+    done = await world.run(_parent(world, port))
+    assert done.status == "completed"
+    (text,) = _tool_texts(port)
+    assert json.loads(text) == {"output": "child answer", "success": True}
 
 
 async def test_k1_parent_delegates_waits_and_resumes_with_the_result() -> None:

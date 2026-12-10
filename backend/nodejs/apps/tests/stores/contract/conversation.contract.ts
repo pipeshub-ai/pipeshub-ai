@@ -8,6 +8,7 @@ import { expect } from 'chai';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS } from '../../../src/libs/repositories/conversation';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
 
 export interface ConversationFixture {
@@ -22,6 +23,10 @@ export interface ConversationFixture {
   /** False on a store that refuses access-version bumps (PostgreSQL keeps none). */
   aclVersions: boolean;
   newId(): string;
+  /** Overwrites the stored appliedFilters of a session's messages past the store's write path, as an older release left them. */
+  storeRawAppliedFilters(sessionId: string, appliedFilters: Record<string, unknown>): Promise<void>;
+  /** The chat's rev and the row's change stamp, read outside the repository: a quiet close must move neither. */
+  stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number; updatedAt?: number }>;
 }
 
 const CHAT: SessionScope = { kind: 'chat' };
@@ -65,6 +70,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
       first,
     );
   const actor = (org: string, user: string) => ({ orgId: org, userId: user });
+  /** Runs `fn` as a request of `org` does: methods that take no org argument act for the bound one. */
+  const asOrg = <T>(org: string, user: string, fn: () => Promise<T>): Promise<T> =>
+    runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt' }), fn);
 
   describe('create and read', () => {
     it('openSession returns string ids and stores the first message at seq 1', async () => {
@@ -79,6 +87,38 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(rows[0]!.dto.seq).to.equal(1);
       expect(rows[0]!.dto.sessionId).to.equal(s._id);
       expect(rows[0]!.dto.content).to.equal('hi');
+    });
+
+    it('appliedFilters keep people with their labels, and read back identically', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const applied = {
+        people: [
+          { roles: ['author', 'editor'], ids: ['u1', 'u2'], labels: ['Priya Shah', 'Lee'] },
+          { roles: ['assignee'], ids: ['u3'], labels: ['Sam'] },
+        ],
+      };
+      const s = await open(org, user, {}, { ...userMsg('with filters'), appliedFilters: applied });
+      const rows = await repo.listMessages(s._id, { orgId: org });
+      expect(rows[0]!.dto.appliedFilters).to.deep.include(applied);
+      const bare = await open(org, user, {}, userMsg('no filters'));
+      const bareRows = await repo.listMessages(bare._id, { orgId: org });
+      const stored = (bareRows[0]!.dto.appliedFilters ?? {}) as Record<string, unknown>;
+      expect(stored).to.not.have.property('people');
+    });
+
+    it('appliedFilters stored before people existed read back with exactly the stored keys', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, {}, userMsg('old'));
+      const old = {
+        apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }],
+        kb: [],
+        recordGroups: [],
+        records: [],
+        recordsExact: [],
+      };
+      await fx.storeRawAppliedFilters(s._id, old);
+      const rows = await repo.listMessages(s._id, { orgId: org });
+      expect(rows[0]!.dto.appliedFilters).to.deep.equal(old);
     });
 
     it('a caller-allocated id opens one session: a second open under it is refused SessionExistsError and writes nothing', async () => {
@@ -485,14 +525,26 @@ export function describeConversationContract(fx: ConversationFixture): void {
     it('softDeleteAgent, project link and visibility', async () => {
       const org = fx.newId(), user = fx.newId(), project = fx.newId();
       const s = await open(org, user, { sessionType: 'agent', agentKey: 'ag', conversationSource: 'agent_chat' });
-      const linked = await repo.setProjectLink(agent('ag'), s._id, { projectId: project, projectVisibility: 'private' });
+      const linked = await asOrg(org, user, () => repo.setProjectLink(agent('ag'), s._id, { projectId: project, projectVisibility: 'private' }));
       expect(linked).to.include({ projectId: project, projectVisibility: 'private' });
-      expect((await repo.setProjectVisibility(agent('ag'), s._id, 'project'))!.projectVisibility).to.equal('project');
-      const unlinked = await repo.setProjectLink(agent('ag'), s._id, null);
+      expect((await asOrg(org, user, () => repo.setProjectVisibility(agent('ag'), s._id, 'project')))!.projectVisibility).to.equal('project');
+      const unlinked = await asOrg(org, user, () => repo.setProjectLink(agent('ag'), s._id, null));
       expect(unlinked).to.not.have.property('projectId');
       const del = await repo.softDeleteAgent(s._id, org, user, 'ag');
       expect(del).to.include({ isDeleted: true, deletedBy: user });
-      expect(await repo.setProjectLink(CHAT, s._id, null)).to.equal(null);
+      expect(await asOrg(org, user, () => repo.setProjectLink(CHAT, s._id, null))).to.equal(null);
+    });
+
+    it('project link and visibility write only a session of the org the call runs as', async () => {
+      const orgA = fx.newId(), orgB = fx.newId(), user = fx.newId(), project = fx.newId(), other = fx.newId();
+      const b = await open(orgB, user);
+      await asOrg(orgB, user, () => repo.setProjectLink(CHAT, b._id, { projectId: project, projectVisibility: 'private' }));
+      await asOrg(orgA, user, async () => {
+        expect(await repo.setProjectLink(CHAT, b._id, { projectId: other, projectVisibility: 'project' }), 'link').to.equal(null);
+        expect(await repo.setProjectLink(CHAT, b._id, null), 'unlink').to.equal(null);
+        expect(await repo.setProjectVisibility(CHAT, b._id, 'project'), 'visibility').to.equal(null);
+      });
+      expect(await repo.findById(b._id)).to.include({ projectId: project, projectVisibility: 'private' });
     });
 
     it('softDeleteAgent: one conditional write, of a live chat of the org and the agent', async () => {
@@ -593,6 +645,16 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const byJob = await open(org, u2, withAgent('ag2'));
       expect(await repo.softDeleteByAgent(org, 'ag2', null)).to.equal(1);
       expect((await repo.findById(byJob._id))!.isDeleted).to.equal(true);
+    });
+
+    it('softDeleteByAgent leaves the chats it is told to keep', async () => {
+      const org = fx.newId(), u1 = fx.newId(), admin = fx.newId();
+      const withAgent = { sessionType: 'agent' as const, agentKey: 'ag', conversationSource: 'agent_chat' as const };
+      const goes = await open(org, u1, withAgent);
+      const stays = await open(org, u1, withAgent);
+      expect(await repo.softDeleteByAgent(org, 'ag', admin, undefined, [stays._id, 'not-an-id'])).to.equal(1);
+      expect((await repo.findById(goes._id))!.isDeleted).to.equal(true);
+      expect((await repo.findById(stays._id))!.isDeleted).to.not.equal(true);
     });
 
     it('softDeleteByProject deletes every member\'s live chats of that project, private ones included', async () => {
@@ -1010,6 +1072,17 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed', by: [bob] }), 'already closed').to.deep.equal([]);
       expect(await repo.closeShareRequests(ref, { ver: 'another-version', state: 'dismissed' }), 'another version').to.deep.equal([]);
       expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed' })).to.deep.equal([carol]);
+    });
+
+    it('a quiet close returns the asks it closes, and a repeated close returns none', async () => {
+      const org = fx.newId(), dana = fx.newId(), bob = fx.newId();
+      const { ref, ver } = await answerOf(org, dana);
+      const v = ver ?? 'legacy';
+      await repo.addShareRequest(ref, ver, ask(bob, v), null);
+      const before = await fx.stampsOf?.(ref);
+      expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed', by: [bob], quiet: true })).to.deep.equal([bob]);
+      if (fx.stampsOf) expect(await fx.stampsOf(ref), 'a quiet close moves no stamp').to.deep.equal(before);
+      expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed', by: [bob] }), 'already closed').to.deep.equal([]);
     });
 
     it('asks made in another membership than the one given are closed as void, and no others; their sender may ask again', async () => {

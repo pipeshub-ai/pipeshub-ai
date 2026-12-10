@@ -61,6 +61,7 @@ from app.connectors.sources.postgres.connector import PostgreSQLConnector
 from app.models.entities import FileRecord, RecordGroupType, RecordType, SQLTableRecord
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.support import it_backends
 from tests.support.edition_defaults import postgres_sync_state
 from tests.support.in_memory_config import InMemoryConfigService
@@ -302,3 +303,64 @@ async def test_a_deleted_group_takes_its_live_records_with_it(
     assert await world.processor.on_record_group_deleted("staging", world.connector_id) is True
 
     await _assert_kept_or_gone(world, table.id, group, "staging", trash_on)
+
+
+async def _viewer(w: _World) -> str:
+    """A user of the org who has the connector's App and a READER grant on every group of it; returns the user's key."""
+    now = get_epoch_timestamp_in_ms()
+    key = f"viewer-{w.connector_id}"
+    await w.graph.batch_upsert_nodes([{"id": key, "userId": f"uid-{key}", "orgId": w.org_id, "email": f"{key}@example.com", "fullName": "Viewer",
+                                       "isActive": True, "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.USERS.value)
+    await w.graph.batch_upsert_nodes([{"id": w.connector_id, "name": "Shop", "type": "PostgreSQL", "appGroup": "Databases", "scope": "team",
+                                       "isActive": True, "orgId": w.org_id, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+                                     collection=CollectionNames.APPS.value)
+
+    def edge(frm: str, fc: str, to: str, tc: str, **extra: object) -> dict:
+        return {"from_id": frm, "from_collection": fc, "to_id": to, "to_collection": tc, "createdAtTimestamp": now, "updatedAtTimestamp": now, **extra}
+    users, apps = CollectionNames.USERS.value, CollectionNames.APPS.value
+    await w.graph.batch_create_edges([edge(key, users, w.connector_id, apps, syncState="COMPLETED", lastSyncUpdate=now)],
+                                     collection=CollectionNames.USER_APP_RELATION.value)
+    groups = [g.get("_key") or g["id"] for g in await w.graph.get_documents_paginated(GROUPS, filters={"connectorId": w.connector_id}, limit=50)]
+    await w.graph.batch_create_edges([edge(key, users, g, GROUPS, type="USER", role="READER") for g in groups],
+                                     collection=CollectionNames.PERMISSION.value)
+    return key
+
+
+async def _drop_viewer(w: _World, key: str) -> None:
+    if isinstance(w.graph, Neo4jProvider):
+        await w.graph.client.execute_query("MATCH (n) WHERE n.id IN $ids DETACH DELETE n", parameters={"ids": [key, w.connector_id]})
+        return
+    for collection, node in ((CollectionNames.USERS.value, key), (CollectionNames.APPS.value, w.connector_id)):
+        await w.graph.http_client.execute_aql(f"FOR d IN {collection} FILTER d._key == @k REMOVE d IN {collection}", {"k": node})
+    for edges in (CollectionNames.PERMISSION.value, CollectionNames.USER_APP_RELATION.value):
+        await w.graph.http_client.execute_aql(
+            f"FOR e IN {edges} FILTER e._from == @u REMOVE e IN {edges}", {"u": f"{CollectionNames.USERS.value}/{key}"})
+
+
+async def test_a_group_kept_for_the_trash_is_not_listed_and_does_not_open(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A group the source deleted, kept while its records are in the trash (``isDeletedAtSource``), is neither listed in the knowledge hub nor opened
+    by the access check; a live group of the same connector is both."""
+    _trash(monkeypatch, True)
+    kept = await _synced(world, _table(world, "kept", "orders"))
+    gone = await _synced(world, _table(world, "gone", "events"))
+    kept_id, gone_id = kept.get("_key") or kept["id"], gone.get("_key") or gone["id"]
+    key = await _viewer(world)
+    try:
+        assert await world.processor.on_record_group_deleted("gone", world.connector_id) is True
+        assert (await world.group("gone") or {}).get("isDeletedAtSource") is True     # premise: kept for the trash
+
+        g, org = world.graph, world.org_id
+        checked = await g.check_access(key, org, node_ids=[kept_id, gone_id])
+        assert set(checked.node_ids) == {kept_id}
+        assert await g.get_knowledge_hub_node_access(gone_id, key, org, [MimeTypes.FOLDER.value]) is None
+        assert await g.get_knowledge_hub_node_access(kept_id, key, org, [MimeTypes.FOLDER.value]) is not None
+
+        acc = await g.get_knowledge_hub_access_v3(key, org)
+        kw = {"grantee_ids": acc["grantee_ids"], "gated_app_ids": acc["gated_app_ids"], "grants_by_connector": acc["by_connector"], "user_key": key}
+        for flatten in (False, True):
+            page = await g.get_knowledge_hub_connector_page_v3(world.connector_id, org, limit=50, flatten=flatten, start_id=world.connector_id,
+                                                               start_type="app", **kw)
+            ids = {r["id"] for r in page["rows"]}
+            assert kept_id in ids and gone_id not in ids, (flatten, ids)
+    finally:
+        await _drop_viewer(world, key)

@@ -1,4 +1,6 @@
 import React, { useEffect } from 'react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
@@ -335,6 +337,15 @@ describe('Chat page — new chat', () => {
     const hrefs = Array.from(container.querySelectorAll('a')).map((a) => a.getAttribute('href'));
     expect(hrefs).toContain('https://github.com/pipeshub-ai/pipeshub-ai');
     expect(hrefs).toContain('https://docs.pipeshub.com/introduction');
+  });
+
+  it("the composer's column passes touches through its own box, so on a phone the strip above the box scrolls the chat", () => {
+    renderPage();
+    const column = screen.getByRole('textbox', { name: 'Message composer' }).closest<HTMLElement>('.chat-composer-column');
+    expect(column?.style.pointerEvents).toBe('none');
+    // What is in it takes them again (jsdom applies no stylesheet: the rule itself).
+    const css = readFileSync(resolve(__dirname, '../../../globals.css'), 'utf8');
+    expect(css).toMatch(/\.chat-composer-column > \* \{\s*pointer-events: auto;\s*\}/);
   });
 
   it('greets the user by name and offers the composer', () => {
@@ -1072,6 +1083,18 @@ describe('Chat page — opening a conversation', () => {
       expect(fetchConversation).toHaveBeenCalledTimes(2);
       expect(toastError).not.toHaveBeenCalled();
       expect(openSlot().failedLoad ?? null).toBeNull();
+    });
+
+    it('a busy server (429): says it is busy, not to check the connection, and opens it by itself (round 3)', async () => {
+      const failure = new AxiosError('Too many requests');
+      failure.response = { status: 429, statusText: '', data: {}, headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() } } as never;
+      fetchConversation.mockRejectedValueOnce(processError(failure as AxiosError<never>)).mockResolvedValue(conversationDetail());
+      renderPage('conversationId=conv-1');
+
+      expect(await screen.findByText(FAILED)).toBeTruthy();
+      expect(screen.getByText('PipesHub is busy right now. Please try again in a few seconds.')).toBeTruthy();
+      expect(screen.queryByText('Check your connection and try again.')).toBeNull();
+      expect(await screen.findByText('You get 25 days a year.', {}, { timeout: 3_000 })).toBeTruthy();
     });
 
     it('the first of an agent chat, whose loader is the same', async () => {

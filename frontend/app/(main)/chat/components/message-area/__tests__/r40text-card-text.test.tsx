@@ -60,7 +60,9 @@ describe('SEC-B-04: the approval card shows exactly what will happen', () => {
 
   it('a lookalike host is shown in punycode with what it looks like beside it', () => {
     const { container } = show(call({ to: 'ceo@pіpeshub.com', text: 'hi' }, { reason: flowReason('ceo@xn--ppeshub-rog.com') }));
-    expect(screen.getByTestId('interaction-heading').textContent).toContain('xn--ppeshub-rog.com');
+    // Where it sends is on the "Goes to" line, in its real form; the lookalike is nowhere a destination.
+    expect(screen.getByTestId('approval-goes-to').textContent).toContain('xn--ppeshub-rog.com');
+    expect(screen.getByTestId('interaction-heading').textContent).not.toContain('pіpeshub.com');
     expect(container.textContent).not.toContain('pіpeshub.com?');
     expect(screen.getByTestId('approval-text-check-host').textContent).toBe(
       'xn--ppeshub-rog.com mixes alphabets and looks like pіpeshub.com. It is shown in its real form because it may not be the site it seems to be.',
@@ -93,7 +95,7 @@ describe('SEC-B-04: the approval card shows exactly what will happen', () => {
     show(call({ to: ['Renée Müller <renee@münchen.de>'], text: 'Hallo, danke!' }, { reason: flowReason('renee@münchen.de') }));
     expect(screen.queryByTestId('approval-text-check')).toBeNull();
     expect(screen.queryAllByTestId('display-marker')).toHaveLength(0);
-    expect(screen.getByTestId('interaction-heading').textContent).toContain('renee@münchen.de');
+    expect(screen.getByTestId('approval-goes-to').textContent).toContain('renee@münchen.de');
   });
 
   it('"Allow all" reads every call, so one hidden recipient among many still raises the note', () => {

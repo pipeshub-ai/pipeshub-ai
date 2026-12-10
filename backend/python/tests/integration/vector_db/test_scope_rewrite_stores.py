@@ -116,13 +116,13 @@ class _Contract:
 
     async def test_a_held_up_writer_cannot_write_over_a_newer_rewrite(self, vector_service, monkeypatch) -> None:
         for layer in ("generation_check", "store_fence") if vector_service.generation_fence else ("generation_check",):
-            env = await self.make(vector_service, HR)
-            try:
-                await held_up_writer(env, layer, monkeypatch)
-            finally:
-                await self.drop(vector_service, env)
-                monkeypatch.undo()
-                monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+            # a layer's patches are its own: undoing the test's monkeypatch would also drop the suite's in-memory membership token store
+            with monkeypatch.context() as layer_patches:
+                env = await self.make(vector_service, HR)
+                try:
+                    await held_up_writer(env, layer, layer_patches)
+                finally:
+                    await self.drop(vector_service, env)
 
 
 async def in_org(org: str, call):

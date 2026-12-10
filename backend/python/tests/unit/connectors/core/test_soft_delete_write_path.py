@@ -1,8 +1,8 @@
 """The record delete paths with ENABLE_SOFT_DELETE off and on.
 
 Off, every path is the hard delete, unchanged. On, the same paths mark the
-records (one batch id per action) and publish ``softDeleteRecords`` for their
-vectors, never ``deleteRecord``, which is what removes blob and Mongo content.
+records (one batch id per action) and publish nothing for indexing: the
+vectors, blob and Mongo content stay until the purge.
 """
 
 from __future__ import annotations
@@ -22,9 +22,6 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
-from app.connectors.services.vector_cleanup_events import (
-    MAX_VIRTUAL_RECORD_IDS_PER_EVENT,
-)
 from app.models.entities import FileRecord, Record, RecordType
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
@@ -257,10 +254,7 @@ class TestFlagOn:
         assert kwargs["batch_id"]
         store.delete_record_by_key.assert_not_called()
         store.delete_parent_child_edge_to_record.assert_not_called()
-        assert _event_types(proc) == [EventTypes.SOFT_DELETE_RECORDS.value]
-        payload = proc.messaging_producer.send_message.await_args.args[1]["payload"]
-        assert payload["virtualRecordIds"] == ["v1"]
-        assert payload["batchId"] == kwargs["batch_id"]
+        assert _event_types(proc) == []
 
     @pytest.mark.parametrize(("cascade", "follow"), [
         (True, ("PARENT_CHILD", "ATTACHMENT")),
@@ -281,10 +275,7 @@ class TestFlagOn:
         store.delete_records_recursive.assert_not_called()
         assert result["softDeleted"] is True
         assert [r["record_id"] for r in result["deleted_records"]] == ["f1", "a", "b"]
-        (event,) = [c.args[1] for c in proc.messaging_producer.send_message.await_args_list]
-        assert event["eventType"] == EventTypes.SOFT_DELETE_RECORDS.value
-        assert event["payload"]["virtualRecordIds"] == ["va", "vb"]
-        assert event["payload"]["deleteSource"] == "USER"
+        proc.messaging_producer.send_message.assert_not_called()
 
     async def test_each_action_gets_its_own_batch(self) -> None:
         proc = _processor()
@@ -296,49 +287,15 @@ class TestFlagOn:
         batches = {c.kwargs["batch_id"] for c in store.soft_delete_records.await_args_list}
         assert len(batches) == 2
 
-    async def test_many_vectors_are_sent_in_chunks(self) -> None:
+    async def test_the_trash_keeps_the_vectors(self) -> None:
+        """Search drops trashed records through the access check; the purge removes the vectors."""
         proc = _processor()
         store = _with_store(proc, AsyncMock())
-        count = MAX_VIRTUAL_RECORD_IDS_PER_EVENT + 1
-        store.soft_delete_records = AsyncMock(return_value=_soft_result([(f"r{i}", f"v{i}") for i in range(count)]))
+        store.soft_delete_records = AsyncMock(return_value=_soft_result([("r1", "v1")]))
         with flag(True):
-            await proc.on_records_deleted_cascade(["root"], "c1")
-        sizes = [len(c.args[1]["payload"]["virtualRecordIds"]) for c in proc.messaging_producer.send_message.await_args_list]
-        assert sizes == [MAX_VIRTUAL_RECORD_IDS_PER_EVENT, 1]
-
-    async def test_an_unpublished_cleanup_is_reported_not_raised(self) -> None:
-        proc = _processor()
-        store = _with_store(proc, AsyncMock())
-        store.soft_delete_records = AsyncMock(return_value=_soft_result([("r1", "v1")]))
-        proc.messaging_producer.send_message = AsyncMock(side_effect=RuntimeError("broker down"))
-        with flag(True), patch(f"{MODULE}.retry_async", AsyncMock(side_effect=RuntimeError("broker down"))):
             result = await proc.on_records_deleted_cascade(["r1"], "c1")
-        assert result["vectorCleanupPending"] is True
-        assert result["vectorCleanupFailedVirtualRecordIds"] == ["v1"]
-
-    async def test_a_cleanup_the_broker_refuses_is_reported_as_unpublished(self) -> None:
-        """send_message answers False without raising when the broker refuses the event."""
-        proc = _processor()
-        store = _with_store(proc, AsyncMock())
-        store.soft_delete_records = AsyncMock(return_value=_soft_result([("r1", "v1")]))
-        proc.messaging_producer.send_message = AsyncMock(return_value=False)
-
-        async def once(fn, **_kwargs) -> object:
-            return await fn()
-
-        with flag(True), patch(f"{MODULE}.retry_async", once):
-            result = await proc.on_records_deleted_cascade(["r1"], "c1")
-        assert result["vectorCleanupPending"] is True
-        assert result["vectorCleanupFailedVirtualRecordIds"] == ["v1"]
-
-    async def test_an_unpublished_cleanup_names_the_records_like_the_hard_path(self) -> None:
-        """KB folder delete reads vectorCleanupFailedRecordIds; the soft path must set it too."""
-        proc = _processor()
-        store = _with_store(proc, AsyncMock())
-        store.soft_delete_records = AsyncMock(return_value=_soft_result([("r1", "v1"), ("r2", "v2"), ("r3", None)]))
-        with flag(True), patch.object(proc, "_publish_soft_delete_events", AsyncMock(return_value=["v2"])):
-            result = await proc.on_records_deleted_cascade(["r1"], "c1")
-        assert result["vectorCleanupFailedRecordIds"] == ["r2"]
+        assert result["success"] is True and "vectorCleanupPending" not in result
+        proc.messaging_producer.send_message.assert_not_called()
 
     async def test_a_failed_mark_raises(self) -> None:
         """Nothing was marked, so nothing may be reported as deleted."""
@@ -399,10 +356,7 @@ class TestDeleteByExternalId:
         assert call.kwargs["deleted_by_user_id"] is None
         store.delete_records_recursive.assert_not_called()
         counted.assert_called_once_with("CONNECTOR", 2)
-        assert _event_types(proc) == [EventTypes.SOFT_DELETE_RECORDS.value]
-        payload = proc.messaging_producer.send_message.await_args.args[1]["payload"]
-        assert payload["virtualRecordIds"] == ["vm", "va"]
-        assert (payload["batchId"], payload["deleteSource"]) == (call.kwargs["batch_id"], "CONNECTOR")
+        assert _event_types(proc) == []
 
     async def test_flag_on_a_message_not_stored_is_left_alone(self) -> None:
         proc = _processor()

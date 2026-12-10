@@ -220,8 +220,10 @@ async def _target(
             return _response({"error": repo_not_found_message(None, record_id)}, 404)
         if not repo:
             return found
-    matches = await matching_code_repos(graph_provider, org_id, user_id, repo or "")
-    matches = await _inside_limit(request, graph_provider, org_id, user_id, matches)
+    matches = await matching_code_repos(
+        graph_provider, org_id, user_id, repo or "",
+        keep=lambda repos: _inside_limit(request, graph_provider, org_id, user_id, repos),
+    )
     if not matches:
         # Only in the not-found path, and only readable repos inside the caller's limit.
         near = await suggest_code_repos(graph_provider, org_id, user_id, repo or "")

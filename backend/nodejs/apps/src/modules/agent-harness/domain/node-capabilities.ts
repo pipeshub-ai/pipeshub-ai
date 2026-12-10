@@ -74,6 +74,14 @@ export const KNOWLEDGE_EXPORTS_FEATURE = 'knowledge_exports';
 export const PRIORITY_PREEMPTION_FEATURE = 'priority_preemption';
 
 /**
+ * A claim-next naming `aboveClass` `interactive` takes no run, a run admitted before classes included (it reads as
+ * interactive): a full worker sends one to announce what its claims now advertise (its engines joined), since a
+ * renewal repeats its claim's features. A worker announces only under a Node that names it; under any other it
+ * waits for a free slot, whose next claim names them.
+ */
+export const CAPABILITY_ANNOUNCEMENTS_FEATURE = 'capability_announcements';
+
+/**
  * WP-63 part A: `x.pipeshub.repository.fetched`, a public repository the
  * worker fetched for an engine run (its activity line and audit record).
  */
@@ -176,6 +184,7 @@ export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
     SKIPPED_INPUTS_FEATURE,
     ATTACHMENT_TOO_LARGE_FEATURE,
     ATTACHMENT_COUNT_FEATURE,
+    CAPABILITY_ANNOUNCEMENTS_FEATURE,
   ],
 });
 
