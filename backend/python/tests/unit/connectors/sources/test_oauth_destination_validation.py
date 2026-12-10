@@ -425,6 +425,42 @@ async def test_a_refused_rename_of_a_connector_app_leaves_the_cached_list_as_it_
 
 
 @pytest.mark.asyncio
+async def test_an_edit_that_corrects_a_stored_http_top_level_token_url_is_saved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An app saved with an http token URL is repaired by an edit that sends the https one (with the client secret,
+    which a new destination needs again): the sign-in flow's top-level URL follows it."""
+    monkeypatch.setattr(router, "is_request_admin", lambda _request: True)
+    apps = _CachedApps([{**_stored_app(tokenUrl="http://auth.example.com/oauth/token"),
+                         "tokenUrl": "http://auth.example.com/oauth/token"}])
+
+    await router.update_oauth_config(
+        "CustomApp", "app-1", _update_request({"config": {"tokenUrl": "https://auth.example.com/oauth/token", "clientSecret": "s2"}}),
+        config_service=apps,
+    )
+
+    [saved] = apps.written or []
+    assert saved["tokenUrl"] == saved["config"]["tokenUrl"] == "https://auth.example.com/oauth/token"
+
+
+@pytest.mark.asyncio
+async def test_an_edit_that_keeps_a_stored_http_top_level_token_url_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(router, "is_request_admin", lambda _request: True)
+    apps = _CachedApps([{**_stored_app(tokenUrl="https://auth.example.com/oauth/token"),
+                         "tokenUrl": "http://auth.example.com/oauth/token"}])
+
+    with pytest.raises(HTTPException) as refused:
+        await router.update_oauth_config(
+            "CustomApp", "app-1", _update_request({"config": {"clientId": "c2"}}), config_service=apps,
+        )
+
+    assert refused.value.status_code == HttpStatusCode.BAD_REQUEST.value
+    assert apps.written is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("top_level", [
     {"tokenUrl": "http://auth.example.com/oauth/token"},
     {"authorizeUrl": "http://auth.example.com/oauth/authorize"},

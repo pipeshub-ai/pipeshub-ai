@@ -11599,6 +11599,11 @@ async def update_oauth_config(
             merged = {**existing_cfg, **cleaned}
             _check_oauth_app_urls(connector_type, merged)
             oauth_config[OAuthConfigKeys.CONFIG] = merged
+            # The app's top-level provider URLs, which the sign-in flow reads, follow a new value sent here,
+            # so an edit that corrects one is checked and saved as sent; one it does not send is kept and checked.
+            for key in (AuthFieldKeys.AUTHORIZE_URL, AuthFieldKeys.TOKEN_URL):
+                if cleaned.get(key):
+                    oauth_config[key] = cleaned[key]
 
         # Ensure OAuth infrastructure fields are present (if missing, add from registry)
         await _update_oauth_infrastructure_fields(oauth_config, connector_type, config_service, base_url)
