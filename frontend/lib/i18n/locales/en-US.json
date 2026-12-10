@@ -4191,10 +4191,10 @@
         "dismiss": "Dismiss",
         "failed": "Your choice could not be saved. Try again.",
         "changes": {
-          "asks": "Before sending company content outside your organization (a Slack post, an email, a new issue), the agent asks the user first.",
+          "asks": "Once the agent has read company information in a chat, it asks the person for approval before it posts in Slack, sends an email or creates an issue.",
           "steering": "A message sent while the agent works joins the running task, and Stop keeps the answer written so far.",
           "screens": "New settings pages: Approvals and Memories, and for admins Unknown effects.",
-          "legacy": "Plan-and-execute, Universal Agent Mode and project chats run as before; there the agent does not send company content outside after reading it, and says so."
+          "legacy": "Plan-and-execute, Universal Agent Mode and project chats work as they do today. They can't ask for approval, so once the agent has read company information there, it won't post, email or create issues, and it tells the person why."
         }
       },
       "conflict": {

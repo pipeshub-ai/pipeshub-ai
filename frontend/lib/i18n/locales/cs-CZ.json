@@ -4307,10 +4307,10 @@
         "dismiss": "Zavřít",
         "failed": "Vaši volbu se nepodařilo uložit. Zkuste to znovu.",
         "changes": {
-          "asks": "Před odesláním firemního obsahu mimo vaši organizaci (příspěvek ve Slacku, e-mail, nové issue) se agent nejprve zeptá uživatele.",
+          "asks": "Jakmile agent v chatu přečte firemní informace, požádá uživatele o schválení, než něco zveřejní ve Slacku, odešle e-mail nebo vytvoří issue.",
           "steering": "Zpráva odeslaná během práce agenta se připojí k běžící úloze a Zastavit zachová dosud napsanou odpověď.",
           "screens": "Nové stránky nastavení: Schválení a Vzpomínky, pro správce také Neznámé účinky.",
-          "legacy": "Plan-and-execute, Universal Agent Mode a chaty projektů běží jako dříve; v nich agent po přečtení firemní obsah ven neposílá a řekne to."
+          "legacy": "Plan-and-execute, Universal Agent Mode a chaty projektů fungují jako dosud. Nemohou žádat o schválení, takže jakmile v nich agent přečte firemní informace, nic nezveřejní, neodešle e-mail ani nevytvoří issue a uživateli vysvětlí proč."
         }
       },
       "conflict": {
