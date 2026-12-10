@@ -41,6 +41,7 @@ import {
   getMessages,
   appendMessageFeedback,
   attachMessages,
+  ownerIdOf,
   findSessionIdsMatchingContent,
   isClassifiedFailureAnswer,
 } from '../../../../src/modules/enterprise_search/utils/utils'
@@ -4078,6 +4079,36 @@ describe('chatSessions helpers', () => {
       expect(viewers).to.deep.equal(['viewer-1'])
       expect(attachMessages(session, [], 'viewer-1', { asStored: true }).internalNote).to.equal('kept back')
       expect(viewers).to.have.length(1)
+    } finally {
+      useConversationExtensions(undefined)
+    }
+  })
+
+  it("attachMessages gives the message view the session's owner: its userId, else a detail read's initiator, never the viewer", () => {
+    const owners: Array<string | undefined> = []
+    useConversationExtensions({
+      views: {
+        displayTitle: (title) => title,
+        viewMessage: (message, _viewerId, ownerId) => {
+          owners.push(ownerId)
+          return message
+        },
+        viewConversation: (conversation) => conversation,
+        viewRunFailures: (conversation) => conversation,
+        viewSources: (rows) => Promise.resolve(rows),
+        rowShownTo: () => Promise.resolve(true),
+        viewOthersRow: (view) => view,
+      },
+    })
+    try {
+      const owner = new mongoose.Types.ObjectId()
+      const row = { _id: new mongoose.Types.ObjectId(), messageType: 'bot_response', content: 'done', runId: 'run-1' }
+      // A detail read (findDetail) selects initiator but not userId.
+      attachMessages({ _id: new mongoose.Types.ObjectId(), initiator: owner }, [row], 'viewer-1')
+      attachMessages({ _id: new mongoose.Types.ObjectId(), userId: owner, initiator: 'someone-else' }, [row], 'viewer-1')
+      attachMessages({ _id: new mongoose.Types.ObjectId() }, [row], 'viewer-1')
+      expect(owners).to.deep.equal([String(owner), String(owner), undefined])
+      expect(ownerIdOf({ initiator: owner })).to.equal(String(owner))
     } finally {
       useConversationExtensions(undefined)
     }

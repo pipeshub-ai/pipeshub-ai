@@ -793,10 +793,17 @@ const withoutUnselectedFields = (session: object): Record<string, unknown> => {
   );
 };
 
-/** A session's owner as text, the person whose turn a row that names no sender is; undefined when it has none. */
-const ownerIdOf = (session: unknown): string | undefined => {
-  const owner = (session as { userId?: { toString(): string } | null } | null)
-    ?.userId;
+/**
+ * A session's owner as text, the person whose turn a row that names no sender is; undefined when it has none. A
+ * detail read selects `initiator`, not `userId` (`SessionDetailDto`), so the owner falls back to it; never the viewer.
+ */
+export const ownerIdOf = (session: unknown): string | undefined => {
+  type Id = { toString(): string } | null | undefined;
+  const { userId, initiator } = (session ?? {}) as {
+    userId?: Id;
+    initiator?: Id;
+  };
+  const owner = userId ?? initiator;
   return owner === undefined || owner === null ? undefined : owner.toString();
 };
 
