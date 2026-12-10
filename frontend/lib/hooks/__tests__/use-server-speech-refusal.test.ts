@@ -11,6 +11,8 @@ import { useServerSpeechRecognition } from '../use-server-speech-recognition';
 
 // As the API client's interceptor rejects them: a plain object with a status and the server's words.
 const OUTAGE = { type: 'SERVER', statusCode: 500, message: 'The speech service failed.' };
+// What the API client rejects with when it drops a request on a sign-out or account switch.
+const CANCELLED = { type: 'REQUEST_CANCELLED', message: 'Request was cancelled.' };
 
 withTestAdminRefusals();
 
@@ -36,6 +38,20 @@ describe('reading aloud', () => {
   it('hands on none for any other failure', async () => {
     expect((await read(OUTAGE))[1]).toBeUndefined();
   });
+
+  it('hands on what the request threw, so the caller can say the reason', async () => {
+    expect(await read(OUTAGE)).toEqual(['speech-synthesis-failed', undefined, OUTAGE]);
+  });
+
+  it('says nothing about a request the client cancelled, and stops speaking', async () => {
+    post.mockRejectedValue(CANCELLED);
+    const onError = vi.fn();
+    const { result } = renderHook(() => useServerSpeechSynthesis({ onError }));
+    act(() => result.current.speak('Hello there.'));
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    await waitFor(() => expect(result.current.isSpeaking).toBe(false));
+    expect(onError).not.toHaveBeenCalled();
+  });
 });
 
 describe('dictation', () => {
@@ -60,7 +76,8 @@ describe('dictation', () => {
     }
   }
 
-  const dictate = async (failure: unknown) => {
+  /** Records and stops once with every transcribe call failing with `failure`; resolves once that call settled. */
+  const recordOnce = async (failure: unknown) => {
     post.mockRejectedValue(failure);
     vi.stubGlobal('MediaRecorder', FakeRecorder);
     Object.defineProperty(navigator, 'mediaDevices', {
@@ -74,7 +91,20 @@ describe('dictation', () => {
       await Promise.resolve();
     });
     await waitFor(() => expect(FakeRecorder.last?.state).toBe('recording'));
-    act(() => result.current.stop());
+    await act(async () => {
+      result.current.stop();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    // Let the rejected request run through the hook's catch.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    return onError;
+  };
+
+  const dictate = async (failure: unknown) => {
+    const onError = await recordOnce(failure);
     await waitFor(() => expect(onError).toHaveBeenCalled());
     return onError.mock.calls[0];
   };
@@ -85,5 +115,14 @@ describe('dictation', () => {
 
   it('hands on none for any other failure', async () => {
     expect((await dictate(OUTAGE))[1]).toBeUndefined();
+  });
+
+  it('names the failure and hands on what the request threw, so the caller can say the reason', async () => {
+    expect(await dictate(OUTAGE)).toEqual(['transcription-failed', undefined, OUTAGE]);
+  });
+
+  it('says nothing about a request the client cancelled', async () => {
+    const onError = await recordOnce(CANCELLED);
+    expect(onError).not.toHaveBeenCalled();
   });
 });

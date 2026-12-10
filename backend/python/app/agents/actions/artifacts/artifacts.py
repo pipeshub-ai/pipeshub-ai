@@ -673,7 +673,7 @@ class ArtifactManager:
                 "is available. To use this content in an artifact, use the text already "
                 "provided in search results rather than trying to link to the source file."
             ),
-            "source_url": record.weburl or None,
+            "source_url": None if record.hide_weburl else (record.weburl or None),
             "file_name": record.record_name,
             "hint": (
                 "source_url is a link to the file in its source system (e.g. Google Drive). "

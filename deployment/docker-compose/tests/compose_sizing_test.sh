@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Datastore sizing and search diversity tuning (needs `docker compose config` only; starts nothing).
-#  1. With an empty environment the sizing values equal the literals they replaced.
+#  1. With an empty environment Neo4j pins no size (the wrapper derives them from its limit) and the sizing values of the
+#     other stores equal the literals they replaced; Neo4j starts through the memory wrapper, which is mounted.
 #  2. The new variables take effect.
 #  3. An empty value falls back to the default.
 #  4. An override file that sets the existing neo4j key names still wins.
@@ -39,9 +40,14 @@ neo = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in
        (c["neo4j"]["environment"] if isinstance(c["neo4j"]["environment"], list)
         else [f"{k}={v}" for k, v in c["neo4j"]["environment"].items()])} \
       if isinstance(c["neo4j"]["environment"], list) else c["neo4j"]["environment"]
-for k in ("NEO4J_dbms_memory_heap_initial__size", "NEO4J_dbms_memory_heap_max__size",
-          "NEO4J_dbms_memory_pagecache_size"):
-    print(k, neo.get(k))
+for k in ("NEO4J_server_memory_heap_initial__size", "NEO4J_server_memory_heap_max__size",
+          "NEO4J_server_memory_pagecache_size", "NEO4J_db_tx__log_rotation_retention__policy"):
+    print(k, neo.get(k) or "-")
+n = c["neo4j"]
+print("neo4j entrypoint", " ".join(n.get("entrypoint", [])), "|", " ".join(n.get("command", [])))
+print("neo4j wrapper mounted", any(v.get("target") == "/pipeshub/memory-entrypoint.sh" and v.get("read_only")
+                                  and v.get("source", "").endswith("/deployment/docker-compose/neo4j/memory-entrypoint.sh")
+                                  for v in n.get("volumes", [])))
 for s in ("neo4j", "mongodb", "qdrant"):
     if s in c:
         print(s, "limit", mem(s, "limits"), "reservation", mem(s, "reservations"))
@@ -57,9 +63,12 @@ GiB=1073741824; MiB=1048576
 for f in docker-compose.yml docker-compose.build.neo4j.yml; do
   render "$f" "$TMP/default.json"
   got="$(summarize "$TMP/default.json" | grep -E '^(NEO4J_|neo4j|qdrant)')"
-  want="NEO4J_dbms_memory_heap_initial__size 1G
-NEO4J_dbms_memory_heap_max__size 2G
-NEO4J_dbms_memory_pagecache_size 1G
+  want="NEO4J_server_memory_heap_initial__size -
+NEO4J_server_memory_heap_max__size -
+NEO4J_server_memory_pagecache_size -
+NEO4J_db_tx__log_rotation_retention__policy 2 files
+neo4j entrypoint tini -g -- /pipeshub/memory-entrypoint.sh | neo4j
+neo4j wrapper mounted True
 neo4j limit $((4*GiB)) reservation $((2*GiB))
 qdrant limit $(( $( [[ $f == docker-compose.yml ]] && echo 6 || echo 4 ) *GiB)) reservation $((2*GiB))"
   check "$f defaults" "$want" "$got"
@@ -73,12 +82,25 @@ qdrant limit $(( $( [[ $f == docker-compose.yml ]] && echo 6 || echo 4 ) *GiB)) 
     NEO4J_MEMORY_LIMIT=2304M NEO4J_MEMORY_RESERVATION=1G QDRANT_MEMORY_RESERVATION=512M \
     MONGO_MEMORY_RESERVATION=256M
   got="$(summarize "$TMP/set.json" | grep -E '^(NEO4J_|neo4j|qdrant)')"
-  want="NEO4J_dbms_memory_heap_initial__size 256M
-NEO4J_dbms_memory_heap_max__size 1536M
-NEO4J_dbms_memory_pagecache_size 128M
+  want="NEO4J_server_memory_heap_initial__size 256M
+NEO4J_server_memory_heap_max__size 1536M
+NEO4J_server_memory_pagecache_size 128M
+NEO4J_db_tx__log_rotation_retention__policy 2 files
+neo4j entrypoint tini -g -- /pipeshub/memory-entrypoint.sh | neo4j
+neo4j wrapper mounted True
 neo4j limit $((2304*MiB)) reservation $GiB
 qdrant limit $(( $( [[ $f == docker-compose.yml ]] && echo 6 || echo 4 ) *GiB)) reservation $((512*MiB))"
   check "$f variables take effect" "$want" "$got"
+  # The values the case renders must also START: the wrapper, given them at that limit, derives sizes (a warning, not a refusal, below
+  # the smallest limit it derives a heap for, because the heap and page cache are pinned).
+  cg="$(mktemp -d)"; echo $((2304 * MiB)) > "$cg/memory.max"
+  if out="$(env -i PATH="$PATH" NEO4J_server_memory_heap_initial__size=256M NEO4J_server_memory_heap_max__size=1536M NEO4J_server_memory_pagecache_size=128M \
+      PIPESHUB_NEO4J_MEMORY_DRY_RUN=1 PIPESHUB_CGROUP_ROOT="$cg" PIPESHUB_PROC_CGROUP="$cg/none" PIPESHUB_NPROC=8 sh "$COMPOSE_DIR/neo4j/memory-entrypoint.sh" 2>/dev/null)"; then
+    check "$f the pinned variables start the wrapper at their limit" "1536 128" "$(sed -n -e 's/^heap_max=//p' -e 's/^page_cache=//p' <<<"$out" | paste -sd' ')"
+  else
+    check "$f the pinned variables start the wrapper at their limit" "starts" "refused"
+  fi
+  rm -rf "$cg"
   if [[ $f == docker-compose.yml ]]; then
     check "$f mongo reservation takes effect" "mongodb limit $((2*GiB)) reservation $((256*MiB))" \
       "$(summarize "$TMP/set.json" | grep '^mongodb')"
@@ -86,19 +108,19 @@ qdrant limit $(( $( [[ $f == docker-compose.yml ]] && echo 6 || echo 4 ) *GiB)) 
 
   # An empty value means unset: it falls back to the default instead of rendering an invalid size.
   render "$f" "$TMP/empty.json" NEO4J_MEMORY_LIMIT= NEO4J_HEAP_MAX=
-  check "$f empty value uses the default" "NEO4J_dbms_memory_heap_max__size 2G
+  check "$f empty value uses the default" "NEO4J_server_memory_heap_max__size -
 neo4j limit $((4*GiB)) reservation $((2*GiB))" \
-    "$(summarize "$TMP/empty.json" | grep -E '^(NEO4J_dbms_memory_heap_max|neo4j)')"
+    "$(summarize "$TMP/empty.json" | grep -E '^(NEO4J_server_memory_heap_max|neo4j limit)')"
 
-  # An override file using the existing key names still wins over the base file.
+  # An override file using the key names still wins over the base file.
   cat > "$TMP/override.yml" <<'YML'
 services:
   neo4j:
     environment:
-      - NEO4J_dbms_memory_heap_max__size=3G
+      - NEO4J_server_memory_heap_max__size=3G
 YML
   EXTRA_FILE="$TMP/override.yml" render "$f" "$TMP/ovr.json"
-  check "$f override file wins" "NEO4J_dbms_memory_heap_max__size 3G" \
+  check "$f override file wins" "NEO4J_server_memory_heap_max__size 3G" \
     "$(summarize "$TMP/ovr.json" | grep heap_max)"
 done
 

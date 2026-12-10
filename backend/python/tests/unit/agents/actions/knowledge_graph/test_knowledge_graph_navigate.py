@@ -1537,6 +1537,28 @@ class TestDepth2ContextEnrichment:
         assert "Assignee: Dana" in text
 
 
+    @pytest.mark.asyncio
+    async def test_a_hidden_link_is_not_filled_in_from_the_typed_record(self) -> None:
+        state = self._state_on_folder()
+        gp = state["graph_provider"]
+        record = MagicMock(weburl="https://console.example.com/bucket/item.pdf", hide_weburl=True)
+        record.to_llm_context.return_value = "Record ID: f1\nName: item.pdf"
+        item = _make_node_item("f1", "item.pdf", "record", "FILE")
+        mock_resp = _make_knowledge_hub_response(items=[item], total=1)
+        mock_resp.typed_records = {"f1": record}
+        gp.get_node_depths_batch = AsyncMock(return_value={"f1": 1})
+        gp.get_record_by_id = AsyncMock(return_value=None)
+
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes",
+            new=AsyncMock(return_value=mock_resp),
+        ):
+            success, text = await KnowledgeGraph(state=state).navigate(node_id="folder1", depth=2)
+
+        assert success
+        assert "console.example.com" not in text
+
+
 class TestNavigateNameFilter:
     @pytest.mark.asyncio
     async def test_navigate_without_name_filter(self):
@@ -1784,8 +1806,9 @@ class TestNavigateTimeFilters:
             new=AsyncMock(side_effect=AssertionError("get_nodes must not be called on bad input")),
         ):
             tool = KnowledgeGraph(state=state)
-            success, text = await tool.navigate(created_after="not-a-date")
-        assert not success
+            out = await tool.navigate(created_after="not-a-date")
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "not a valid ISO 8601 date" in text
 
     @pytest.mark.asyncio
@@ -1796,26 +1819,29 @@ class TestNavigateTimeFilters:
         still accepted and interpreted as UTC — see test_created_after_only."""
         state = self._state()
         tool = KnowledgeGraph(state=state)
-        success, text = await tool.navigate(created_after="2026-07-01T00:00:00")
-        assert not success
+        out = await tool.navigate(created_after="2026-07-01T00:00:00")
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "timezone" in text.lower()
 
     @pytest.mark.asyncio
     async def test_inverted_range_returns_error(self):
         state = self._state()
         tool = KnowledgeGraph(state=state)
-        success, text = await tool.navigate(
+        out = await tool.navigate(
             created_after="2026-07-31", created_before="2026-07-01"
         )
-        assert not success
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "on or before" in text.lower() or "inverted" in text.lower()
 
     @pytest.mark.asyncio
     async def test_future_created_after_returns_error(self):
         state = self._state()
         tool = KnowledgeGraph(state=state)
-        success, text = await tool.navigate(created_after="2099-01-01")
-        assert not success
+        out = await tool.navigate(created_after="2099-01-01")
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "future" in text.lower()
 
 

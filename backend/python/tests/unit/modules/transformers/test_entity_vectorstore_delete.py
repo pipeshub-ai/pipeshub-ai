@@ -108,13 +108,14 @@ class TestDeleteEntityFilter:
         vector_db_service.delete_points.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_delete_failure_is_logged_not_raised(self) -> None:
+    async def test_delete_failure_raises(self) -> None:
         vector_db_service = MagicMock()
         vector_db_service.filter_collection = AsyncMock(return_value={"must": []})
         vector_db_service.delete_points = AsyncMock(side_effect=RuntimeError("db down"))
         store = _make_store(vector_db_service)
 
-        await store.delete_entity("org-1", "record", "r1")  # must not raise
+        with pytest.raises(RuntimeError, match="db down"):
+            await store.delete_entity("org-1", "record", "r1")
 
 
 # ======================================================================
@@ -433,6 +434,30 @@ class TestExclusiveLookingPointsAreCheckedAgainstTheGraph:
 
         assert _membership(entities, "topic:t1") == (["conn-b"], ["gb"])
         assert entities.by_id_orgs == ["org-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_named_entity_point_another_connector_still_mentions_is_rewritten_not_deleted(self) -> None:
+        """Through the graph's own answer, as the connector-delete handler wires it:
+        a named entity the graph left out read as reached by nothing and was deleted."""
+        import logging
+
+        from app.core.org_context import for_org
+        from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+
+        graph = ArangoHTTPProvider(logger=MagicMock(spec=logging.Logger), config_service=MagicMock())
+        graph.http_client = AsyncMock()
+        graph.execute_query = AsyncMock(return_value=[
+            {"id": "n1", "connectorIds": ["conn-a", "conn-b"], "recordGroupIds": ["ga", "gb"]},
+        ])
+        entities = _Entities(_entity_point("n1", "named_entity", ["conn-a"], ["ga"], kind="organization"))
+
+        with for_org("org-1", job="test"):       # the handler runs in the connector's org
+            await _store_over(entities).delete_entities_by_connector(
+                "org-1", "conn-a", record_group_ids=["ga"],
+                membership_lookup=lambda refs: graph.get_taxonomy_entity_membership(refs, "org-1"),
+            )
+
+        assert _membership(entities, "named_entity:n1") == (["conn-b"], ["gb"])
 
     @pytest.mark.asyncio
     async def test_a_point_nothing_reaches_any_more_is_deleted(self) -> None:

@@ -200,3 +200,20 @@ async def test_gmail_workspace_without_delegation_answers_400_naming_delegation(
     assert "Domain-wide delegation" in error.detail
     assert "(1234)" in error.detail
     connector.cleanup.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_turning_on_a_connector_whose_node_is_gone_answers_404_without_its_id() -> None:
+    from app.utils.user_messages import not_found
+
+    container = MagicMock()
+    container.connectors_map = {}
+    graph_provider = MagicMock()
+    graph_provider.get_document = AsyncMock(return_value=None)
+    with pytest.raises(HTTPException) as caught:
+        await router_module._build_and_store_connector(
+            container, CONNECTOR_ID, "SHAREPOINT ONLINE", MagicMock(), graph_provider, "user-1", ORG_ID,
+            is_admin=True, logger=logging.getLogger("test_router_init_oauth_app_missing"),
+        )
+    assert (caught.value.status_code, caught.value.detail) == (404, not_found("This connector"))
+    assert CONNECTOR_ID not in caught.value.detail

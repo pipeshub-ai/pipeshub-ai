@@ -330,7 +330,7 @@ describeIfMongo('Compare models branches on a real MongoDB', function () {
       id: branchId,
     } as never);
     expect(summary?._id).to.equal(branchId);
-    await repo().setArchived({ kind: 'chat' }, branchId, { by: String(owner) });
+    await repo().setArchived({ kind: 'chat' }, branchId, String(orgId), { by: String(owner) });
     const archived = await repo().searchArchived({
       orgId: String(orgId),
       userId: String(owner),
@@ -935,7 +935,7 @@ describeIfMongo('Compare models branches on a real MongoDB', function () {
 
     const b = await seedChat();
     const made = await branchOf(String(b.session._id), b.ids[2]!);
-    await repo().setArchived({ kind: 'chat' }, String(b.session._id), {
+    await repo().setArchived({ kind: 'chat' }, String(b.session._id), String(orgId), {
       by: String(owner),
     });
     expect(

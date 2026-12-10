@@ -154,7 +154,7 @@ HELPERS = {
     "soft_delete_records": lambda p, _org: p.soft_delete_records(["x1"], "app2", delete_source="USER", batch_id="b1", deleted_by_user_id="u1"),
     "restore_records": _trash_then_restore,
     "delete_record": lambda p, org: p.delete_record("x1", "u1", org, delete_source=DeleteSource.CONNECTOR),
-    "unlink_nodes_missed_by_full_sync": lambda p, _org: p.unlink_nodes_missed_by_full_sync("app1", {"records": ["fold"], "recordGroups": ["g1"]}),
+    "delete_edges_of_nodes": lambda p, _org: p.delete_edges_of_nodes(["records/fold", "recordGroups/g1"], ["nodeRelations", "belongsTo"]),
     "link_record_to_group": lambda p, _org: p.link_record_to_group("f2", "g2", inherit=True),
     "update_node_if_match": lambda p, org: p.update_node_if_match("f1", "records", {"recordName": "Matched", "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"}, "connectorId", "app1"),
     "remove_nodes_by_field": lambda p, _org: p.remove_nodes_by_field("records", "recordName", field_value="Two"),

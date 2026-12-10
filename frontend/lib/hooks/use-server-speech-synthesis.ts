@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { apiClient } from '@/lib/api';
-import { refusalMessage } from '@/lib/api/api-error';
+import { isRequestCancelledError, refusalMessage } from '@/lib/api/api-error';
 
 interface UseServerSpeechSynthesisOptions {
   /** Optional voice override (otherwise the provider default is used). */
@@ -13,8 +13,11 @@ interface UseServerSpeechSynthesisOptions {
   /** Playback speed (0.25 – 4.0). */
   rate?: number;
   onEnd?: () => void;
-  /** `refusal` is the server's words when the call met a refusal only an admin can lift. */
-  onError?: (error: string, refusal?: string) => void;
+  /**
+   * `refusal` is the server's words when the call met a refusal only an admin can lift;
+   * `cause` is what a failed speech request threw, for the caller to read the server's reason from.
+   */
+  onError?: (error: string, refusal?: string, cause?: unknown) => void;
 }
 
 interface UseServerSpeechSynthesisReturn {
@@ -231,7 +234,13 @@ export function useServerSpeechSynthesis(
   }, []);
 
   const endSession = useCallback(
-    (session: Session, reason: 'completed' | 'cancelled' | 'error', errorMessage?: string, refusal?: string) => {
+    (
+      session: Session,
+      reason: 'completed' | 'cancelled' | 'error',
+      errorMessage?: string,
+      refusal?: string,
+      cause?: unknown,
+    ) => {
       if (session.cancelled && reason !== 'cancelled') return;
       session.cancelled = true;
 
@@ -255,7 +264,7 @@ export function useServerSpeechSynthesis(
       if (reason === 'completed') {
         onEndRef.current?.();
       } else if (reason === 'error') {
-        onErrorRef.current?.(errorMessage ?? 'speech-synthesis-failed', refusal);
+        onErrorRef.current?.(errorMessage ?? 'speech-synthesis-failed', refusal, cause);
       }
     },
     [teardownPlayback]
@@ -321,8 +330,13 @@ export function useServerSpeechSynthesis(
         blob = await job.promise;
       } catch (err) {
         if (session.cancelled) return;
-        const message = err instanceof Error ? err.message : 'speech-synthesis-failed';
-        endSession(session, 'error', message, refusalMessage(err));
+        // A request the client cancelled (sign-out, account switch) ends the reading without a report.
+        if (isRequestCancelledError(err)) {
+          endSession(session, 'cancelled');
+          return;
+        }
+        // The request's own failure goes along, so the caller can say the server's reason.
+        endSession(session, 'error', 'speech-synthesis-failed', refusalMessage(err), err);
         return;
       }
       if (session.cancelled) return;

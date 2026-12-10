@@ -35,7 +35,7 @@ import { markClientSafe } from '../../../src/libs/errors/reader-friendly'
 import { KafkaError } from '../../../src/libs/errors/kafka.errors'
 import { RedisServiceNotInitializedError } from '../../../src/libs/errors/redis.errors'
 import { ConnectionError } from '../../../src/libs/errors/database.errors'
-import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../src/libs/errors/backend-error'
+import { handleBackendError, SERVICE_UNAVAILABLE_MESSAGE } from '../../../src/libs/errors/backend-error'
 import { INVALID_PATH_SEGMENT_MESSAGE } from '../../../src/libs/middlewares/safe-path-params.middleware'
 import { Logger } from '../../../src/libs/services/logger.service'
 import { MongoNetworkError, MongoServerSelectionError } from 'mongodb'
@@ -459,6 +459,48 @@ describe('ErrorMiddleware', () => {
       const response = res.json.firstCall.args[0]
       expect(response.error.code).to.equal('HTTP_BAD_REQUEST')
       expect(response.error.message).to.equal('Invalid input')
+    })
+
+    it('relays the reason a model check refused with, as its own field, capped', () => {
+      const error = new BadRequestError('The gateway refused the test call.', { reasonCode: 'budget_exceeded', reason: 'budget exceeded: 100.0048 >= 100.0000 dollars' })
+      const res = createMockResponse()
+
+      handler(error, createMockRequest(), res, createMockNext())
+
+      const response = res.json.firstCall.args[0]
+      expect(response.error.reason).to.equal('budget exceeded: 100.0048 >= 100.0000 dollars')
+      expect(response.error.reasonCode).to.equal('budget_exceeded')
+
+      const long = new BadRequestError('x', { reason: 'y'.repeat(2000) })
+      const res2 = createMockResponse()
+      handler(long, createMockRequest(), res2, createMockNext())
+      expect(res2.json.firstCall.args[0].error.reason).to.have.length(300)
+    })
+
+    it("relays an upper-case refusal code (a Private AI mode's), and never a mixed-case word or a sentence", () => {
+      const res = createMockResponse()
+      handler(new BadRequestError('Not local.', { reasonCode: 'AI_MODE_MODEL_NOT_LOCAL' }), createMockRequest(), res, createMockNext())
+      expect(res.json.firstCall.args[0].error.reasonCode).to.equal('AI_MODE_MODEL_NOT_LOCAL')
+      for (const notACode of ['Ai_Mode', 'two words', 'AI-MODE', 'a'.repeat(70)]) {
+        const r = createMockResponse()
+        handler(new BadRequestError('x', { reasonCode: notACode }), createMockRequest(), r, createMockNext())
+        expect(r.json.firstCall.args[0].error).to.not.have.property('reasonCode')
+      }
+    })
+
+    it('does not relay a reason that is not text, or one on a failure of our own plumbing', () => {
+      const res = createMockResponse()
+      handler(new BadRequestError('x', { reason: { nested: 'object' } }), createMockRequest(), res, createMockNext())
+      expect(res.json.firstCall.args[0].error).to.not.have.property('reason')
+      for (const notText of [42, true, ['a'], null]) {
+        const r = createMockResponse()
+        handler(new BadRequestError('x', { reason: notText }), createMockRequest(), r, createMockNext())
+        expect(r.json.firstCall.args[0].error).to.not.have.property('reason')
+      }
+
+      const res2 = createMockResponse()
+      handler(new KafkaError('broker host kafka-1:9092 refused', { reason: 'kafka-1:9092' } as any), createMockRequest(), res2, createMockNext())
+      expect(res2.json.firstCall.args[0].error).to.not.have.property('reason')
     })
 
     it('should respond with 401 for UnauthorizedError', () => {
@@ -1282,6 +1324,94 @@ describe('ErrorMiddleware', () => {
       expect(body2.code).to.equal('HTTP_SERVICE_UNAVAILABLE')
       expect(body2).to.not.have.property('details')
     })
+  })
+})
+
+// E5: a relayed Python refusal answers in the envelope with its words, its fields and its form errors.
+describe('ErrorMiddleware: relayed details', () => {
+  const env = envGuard()
+  let handler: ReturnType<typeof ErrorMiddleware.handleError>
+  let originalLogger: any
+
+  beforeEach(() => {
+    env.snapshot()
+    process.env.NODE_ENV = 'production'
+    originalLogger = (ErrorMiddleware as any).logger
+    ;(ErrorMiddleware as any).logger = { error: sinon.stub(), warn: sinon.stub(), info: sinon.stub(), debug: sinon.stub() }
+    handler = ErrorMiddleware.handleError()
+  })
+
+  afterEach(() => {
+    env.restore()
+    ;(ErrorMiddleware as any).logger = originalLogger
+    sinon.restore()
+  })
+
+  const answer = (error: Error): { status: number; body: any } => {
+    const res = createMockResponse()
+    handler(error, createMockRequest({ context: { requestId: 'r-5' } }), res, createMockNext())
+    return { status: res.status.firstCall.args[0], body: res.json.firstCall.args[0] }
+  }
+
+  it('a skill edit conflict: the message is the sentence and its fields are error.details', () => {
+    const { status, body } = answer(
+      handleBackendError(
+        {
+          response: {
+            status: 409,
+            data: { detail: { message: 'This skill was changed by someone else.', currentUpdatedAt: 99, currentVersion: '1.0.3' } },
+          },
+        },
+        'update skill',
+      ),
+    )
+    expect(status).to.equal(409)
+    expect(body).to.deep.equal({
+      error: {
+        code: 'HTTP_CONFLICT',
+        message: 'This skill was changed by someone else.',
+        requestId: 'r-5',
+        details: { currentUpdatedAt: 99, currentVersion: '1.0.3' },
+      },
+    })
+  })
+
+  it('a 422 list: the message names the fields and error.fieldErrors lets a form mark them', () => {
+    const { status, body } = answer(
+      handleBackendError(
+        {
+          statusCode: 422,
+          data: {
+            detail: [
+              { type: 'missing', loc: ['body', 'name'], msg: 'Field required' },
+              { type: 'missing', loc: ['body', 'email'], msg: 'Field required' },
+            ],
+          },
+        },
+        'create user',
+      ),
+    )
+    expect(status).to.equal(422)
+    expect(body.error.message).to.equal('Name: Field required; Email: Field required')
+    expect(body.error.fieldErrors).to.deep.equal([
+      { field: 'name', message: 'Field required' },
+      { field: 'email', message: 'Field required' },
+    ])
+  })
+
+  it('a 5xx never sends relayed details', () => {
+    const { body } = answer(new BadGatewayError('We could not do that.', { relayedDetails: { host: 'x' } }))
+    expect(body.error).to.not.have.property('details')
+  })
+
+  it('a relayed value that is not an object is not sent', () => {
+    const { body } = answer(new ConflictError('Taken.', { relayedDetails: ['a'] }))
+    expect(body.error).to.not.have.property('details')
+  })
+
+  it('a domain error keeps its own publicDetails', () => {
+    const { body } = answer(new TestDomainError(409, 'CONVERSATION_BUSY', { runId: 'r1' }, { relayedDetails: { other: 1 } }))
+    expect(body.error.details).to.deep.equal({ runId: 'r1' })
   })
 })
 

@@ -1405,6 +1405,48 @@ class TestDownstreamBrake:
         # A soft shrink: the ordinary cooldown, not the incident one.
         assert state.get(Pool.INDEX_HEAVY).cooldown_until == 1000.0 + policy_mod.SHRINK_COOLDOWN_SECONDS
 
+    def _timeouts_step(self, heavy: int, light: int, worker_count: int = 1) -> Limits:
+        limits, _ = next_limits(
+            self._limits(heavy, light), self._healthy_snapshot(), self._index_ceilings(),
+            ControllerState.initial(), {p: self._busy_demand(32) for p in Pool}, now=1000.0,
+            feedback=self._window(timeouts={"qdrant": 2}), worker_count=worker_count,
+        )
+        return limits
+
+    def test_two_timeouts_take_a_pool_of_two_to_a_floor_of_one(self) -> None:
+        # Two workers split the heavy floor of 2, so each may go to 1; ceil(2 x 0.75) = 2 kept it at 2.
+        assert policy_mod.pressure_floor(Pool.INDEX_HEAVY, self._index_ceilings().index_heavy, worker_count=2) == 1
+        assert self._timeouts_step(2, 64, worker_count=2).get(Pool.INDEX_HEAVY) == 1
+
+    def test_two_timeouts_take_one_off_a_pool_of_three(self) -> None:
+        # ceil(3 x 0.75) = 3: without the one-off minimum the pool never left 3.
+        assert policy_mod.pressure_floor(Pool.INDEX_HEAVY, self._index_ceilings().index_heavy) == 2
+        assert self._timeouts_step(3, 64).get(Pool.INDEX_HEAVY) == 2
+
+    @pytest.mark.parametrize(("current", "expected"), [(4, 3), (8, 6), (32, 24)])
+    def test_two_timeouts_still_take_a_quarter_off_a_larger_pool(self, current: int, expected: int) -> None:
+        assert self._timeouts_step(current, 64).get(Pool.INDEX_HEAVY) == expected
+
+    def test_repeated_timeouts_walk_a_pool_down_to_its_floor(self) -> None:
+        ceilings = self._index_ceilings()
+        floor = policy_mod.pressure_floor(Pool.INDEX_HEAVY, ceilings.index_heavy)
+        limits, state = self._limits(32, 64), ControllerState.initial()
+        seen = []
+        for i in range(16):
+            limits, state = next_limits(
+                limits, self._healthy_snapshot(), ceilings, state,
+                {p: self._busy_demand(32) for p in Pool}, now=1000.0 + i * INTERVAL,
+                feedback=self._window(timeouts={"qdrant": 2}),
+            )
+            seen.append(limits.get(Pool.INDEX_HEAVY))
+        assert seen[:11] == [24, 18, 14, 11, 9, 7, 6, 5, 4, 3, 2]
+        assert set(seen[11:]) == {floor}
+
+    @pytest.mark.parametrize("current", [2, 1])
+    def test_timeouts_never_take_a_pool_below_its_floor_or_raise_it(self, current: int) -> None:
+        # Floor 2: a pool at its floor holds, and one the memory target already held under it is not lifted.
+        assert self._timeouts_step(current, 64).get(Pool.INDEX_HEAVY) == current
+
     def test_one_timeout_does_not_shrink(self) -> None:
         limits, _ = next_limits(
             self._limits(32, 64), self._healthy_snapshot(), self._index_ceilings(),

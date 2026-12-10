@@ -87,6 +87,108 @@ class TestErrorPath:
         assert result["answer"] == (
             "The AI model rejected this request: invalid Qwen3.8 reasoning_effort"
         )
+        assert result["errorDetail"] == "invalid Qwen3.8 reasoning_effort"
+
+    async def test_a_used_up_budget_answers_with_the_providers_reason_beside_its_code(self) -> None:
+        """The web app words the code itself; `errorDetail` is what it shows after those words, so the person sees
+        what the provider said was wrong (here, which limit), with links and account ids removed."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: OpenAI API error (complete): Error code: 429 - {'error': {'message': "
+                "'You exceeded your current quota for organization org-AbC123xyz, please check your plan and billing "
+                "details. See https://platform.openai.com/docs/guides/error-codes.', 'type': 'insufficient_quota'}}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "quota_exceeded"
+        assert result["answer"] == _USER_MESSAGES["quota_exceeded"]
+        assert result["errorDetail"].startswith("You exceeded your current quota")
+        assert "org-AbC123xyz" not in result["errorDetail"]
+        assert "platform.openai.com" not in result["errorDetail"]
+        completion = next(e["data"] for e in sink.events if e["event"] == "complete")
+        assert completion["errorDetail"] == result["errorDetail"]
+
+    async def test_a_rejected_key_answers_with_its_codes_words_alone(self) -> None:
+        """A provider can quote the rejected key back, in a shape no mask knows: the answer carries no detail."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: Error code: 401 - {'error': {'message': 'Incorrect API key provided: abc.def.ghi.', "
+                "'code': 'invalid_api_key'}}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "auth_error"
+        assert result["answer"] == _USER_MESSAGES["auth_error"]
+        assert "errorDetail" not in result
+
+    async def test_a_rejected_key_that_reads_as_too_large_keeps_the_canned_words(self) -> None:
+        """A key named like a too-large hint makes a 401 read as request_too_large, whose answer otherwise quotes the
+        provider: here neither the answer nor its detail carries the provider's text."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: Error code: 401 - {'error': {'message': 'Incorrect API key provided: "
+                "context_length_exceeded.', 'code': 'invalid_api_key'}}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "request_too_large"
+        assert result["answer"] == _USER_MESSAGES["request_too_large"]
+        assert "errorDetail" not in result
+
+    async def test_a_passing_failure_carries_no_detail(self) -> None:
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: Error code: 429 - {'error': {'message': 'Your requests to gpt-5.4 have "
+                "exceeded rate limit.'}}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "rate_limit"
+        assert "errorDetail" not in result
+
+    async def test_a_model_call_that_never_connected_carries_no_detail(self) -> None:
+        """A timeout, cut-off or unreachable model is answered from the run's code: waiting fixes it, so no provider
+        text rides along even when the error text holds a body that would otherwise give one."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: Error code: 429 - {'error': {'message': 'You exceeded your current quota, please "
+                "check your plan and billing details.', 'type': 'insufficient_quota'}}"
+            ),
+            agent_error_code="model_unreachable",
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "model_unreachable"
+        assert "errorDetail" not in result
 
 
 def _failure_line(context: object) -> tuple:
@@ -557,6 +659,20 @@ class TestCancelledPath:
         assert event_types == ["answer_chunk", "complete"]
         assert sink.events[0]["data"]["accumulated"] == "Here is the partial answer"
 
+    async def test_stopped_answer_saves_a_closed_diff_with_recounted_headers(self) -> None:
+        # The live display repairs a closed diff block; the saved stopped answer must not bring the miscount back.
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        streamed = "Fix:\n\n```diff\n--- a/f.py\n+++ b/f.py\n@@ -1,9 +1,9 @@\n a\n-b\n+c\n```\n\nNext I"
+
+        result = await finalizer.run(
+            agent_success=False, agent_error="Cancelled", agent_output=None,
+            event_sink=_RecordingSink(), streamed_answer=streamed, agent_cancelled=True,
+        )
+
+        assert result["status"] == "stopped"
+        assert "@@ -1,2 +1,2 @@" in result["answer"] and "@@ -1,9 +1,9 @@" not in result["answer"]
+
     async def test_cancelled_before_any_text_streamed_persists_an_empty_answer_not_a_fallback(
         self,
     ) -> None:
@@ -644,3 +760,48 @@ class TestCancelledPath:
 
         assert result["status"] == "stopped"
         assert "reasoning" in result
+
+
+class TestBudgetRefusal:
+    async def test_a_gateway_402_budget_refusal_answers_with_the_usage_limit_not_a_generic_failure(self) -> None:
+        """The Gemini SDK flattens the gateway's top-level body into ``402 None. {...}`` (no ``Error code:``)."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: LangChain transport error (complete): 402 None. {'type': 'budget_exceeded', "
+                "'message': 'model_config * on gemini budget exceeded: 100.0048 >= 100.0000 dollars'}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "budget_exceeded"
+        assert "usage limit" in result["answer"]
+        assert result["answer"] != _USER_MESSAGES["unknown"]
+
+
+_MISCOUNTED_DIFF = "```diff\n--- a/f.py\n+++ b/f.py\n@@ -1,7 +1,9 @@\n a\n-b\n+c\n d\n```"
+_RECOUNTED_DIFF = "```diff\n--- a/f.py\n+++ b/f.py\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n```"
+
+
+class TestDiffBlocksInTheAnswer:
+    async def test_miscounted_hunk_header_is_recounted_in_answer_parts_and_complete_event(self) -> None:
+        """The answer a person copies (complete event, saved parts) carries a diff git can apply, even when the model
+        miscounted its hunk header: only the counts change."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+        answer = f"Fix:\n\n{_MISCOUNTED_DIFF}"
+
+        result = await finalizer.run(
+            agent_success=True, agent_error=None, agent_output=answer, event_sink=sink, streamed_answer=answer,
+        )
+
+        assert result["answer"] == f"Fix:\n\n{_RECOUNTED_DIFF}"
+        complete = next(e for e in sink.events if e["event"] == "complete")
+        assert complete["data"]["answer"] == result["answer"]
+        final_parts = [p for p in result.get("parts") or [] if p.get("type") == "text" and p.get("isFinal")]
+        assert all(_RECOUNTED_DIFF in p["content"] for p in final_parts)

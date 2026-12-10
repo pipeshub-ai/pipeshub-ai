@@ -40,6 +40,27 @@ export interface ActivityDto {
   updatedAt?: Date;
 }
 
+/** A row of the retention walk. */
+export interface ActivityAgeRow {
+  id: string;
+  /** Absent for an attempt made before the person was known. */
+  userId?: string;
+  activityType: string;
+  isDeleted: boolean;
+}
+
+/** A person and an activity type. */
+export interface ActivityKey {
+  userId: string;
+  activityType: string;
+}
+
+/** One page of the newest session-ending entry per person, in person-id order; `next` is the cursor for the page after, null at the end. */
+export interface SessionEndingPage {
+  rows: Array<{ userId: string; activityType: string; createdAt: Date }>;
+  next: string | null;
+}
+
 export interface ActivityRepository {
   record(entry: NewActivity): Promise<void>;
   /** One write for several entries (a role change reaches every membership). */
@@ -57,9 +78,42 @@ export interface ActivityRepository {
     userIds: string[],
     since: Date,
   ): Promise<ActivityDto[]>;
+  /** Removes every entry of this person in the organisation (their account is being erased); number removed. */
+  deleteForUser(orgId: string, userId: string): Promise<number>;
+  /**
+   * One organisation's session-ending entries created at or after `since`, the newest per person, `limit` people per page in id
+   * order after the cursor `after` (null for the first page). Reads that organisation's rows only.
+   */
+  listSessionEndingPage(
+    orgId: string,
+    since: Date,
+    after: string | null,
+    limit: number,
+  ): Promise<SessionEndingPage>;
   /** The newest password change of this person. */
   latestPasswordChange(
     userId: string,
     orgId: string,
   ): Promise<ActivityDto | null>;
+  /**
+   * Up to `limit` of the organisation's rows created before `cutoff`, by id after `after`. `orgId` null reads the rows
+   * that name no organisation (attempts recorded before the person was known to one; PostgreSQL keeps none).
+   */
+  pageOlderThan(
+    orgId: string | null,
+    q: { cutoff: Date; after?: string; limit: number },
+  ): Promise<ActivityAgeRow[]>;
+  /** The id of each person's newest live row of each type asked for, however old it is. */
+  newestLiveIds(
+    orgId: string | null,
+    keys: readonly ActivityKey[],
+  ): Promise<string[]>;
+  /** Removes these rows of the organisation; how many went. */
+  deleteByIds(orgId: string | null, ids: readonly string[]): Promise<number>;
+  /**
+   * The first organisation id after `after` (null: from the start) that rows name but no organisation record holds,
+   * removed ones included; null when there is none. PostgreSQL: always null, since an organisation's row is never
+   * removed there (its erase keeps it) and a read across organisations needs a vetted function.
+   */
+  nextVanishedOrgId(after: string | null): Promise<string | null>;
 }

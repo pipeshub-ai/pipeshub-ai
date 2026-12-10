@@ -1,6 +1,6 @@
 /**
  * SS1 on PostgreSQL (WP-114): the share route changes a conversation's participants and journals the change in one
- * durable unit of work (`withParticipantRecord` → `inDurableTransaction`), so a recorder that fails rolls the share
+ * durable unit of work (`ConversationSharing` → `inDurableTransaction`), so a recorder that fails rolls the share
  * back (PE-5), and one that succeeds commits the share with its event (PE-10's atomic half). Runs the real route
  * handler with `DOC_STORE=postgres` against the conversation repository and the PostgreSQL journal.
  *
@@ -8,6 +8,7 @@
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
+import mongoose from 'mongoose';
 import sinon from 'sinon';
 import { PgConversationRepository } from '../../../src/libs/repositories/conversation/pg';
 import {
@@ -19,6 +20,7 @@ import {
   type UserRepository,
 } from '../../../src/libs/repositories/user';
 import * as controller from '../../../src/modules/enterprise_search/controller/es_controller';
+import { setConversationContext } from '../../../src/modules/enterprise_search/services/conversation/http/conversation-context';
 import { IAMServiceCommand } from '../../../src/libs/commands/iam/iam.service.command';
 import { AIServiceCommand } from '../../../src/libs/commands/ai_service/ai.service.command';
 import { SealedJournalStore } from '../../../src/modules/agent-harness/application/sealed-journal-store';
@@ -88,6 +90,13 @@ for (const bin of pgBins()) {
         sinon
           .stub(AIServiceCommand.prototype, 'execute')
           .resolves({ statusCode: 200, data: {} } as never);
+        // On PostgreSQL the share never reaches Mongoose: every model query runs through Query#exec.
+        sinon
+          .stub(mongoose.Query.prototype, 'exec')
+          .rejects(new Error('Mongoose query on PostgreSQL'));
+        sinon
+          .stub(mongoose, 'startSession')
+          .rejects(new Error('Mongoose session on PostgreSQL'));
       });
       afterEach(() => sinon.restore());
 
@@ -111,33 +120,74 @@ for (const bin of pgBins()) {
           return session._id;
         });
 
-      const share = (
+      // The route's guard (still on Mongoose) is replaced by the grant it would give the owner.
+      const route = (
+        handler: typeof controller.shareConversationById,
         orgId: string,
         owner: string,
         sessionId: string,
         body: Record<string, unknown>,
-        using: SessionParticipantRecorder<Tx>,
+        using: SessionParticipantRecorder<Tx> | undefined,
       ) =>
         inOrg(
           orgId,
           async () => {
             const next = sinon.stub();
             const res = { status: () => res, json: () => res };
-            await controller.shareConversationById(appConfig, undefined, () => using)(
-              {
-                headers: { authorization: 'Bearer owner' },
-                params: { conversationId: sessionId },
-                body,
-                query: {},
-                user: { userId: owner, orgId },
-                context: { requestId: 'req-share' },
-              } as never,
+            const req = {
+              headers: { authorization: 'Bearer owner' },
+              params: { conversationId: sessionId },
+              body,
+              query: {},
+              user: { userId: owner, orgId },
+              context: { requestId: 'req-share' },
+            };
+            const caller = { userId: owner, orgId, teamIds: [] };
+            setConversationContext(req as never, {
+              caller,
+              grant: {
+                session: {
+                  _id: new mongoose.Types.ObjectId(sessionId),
+                  orgId,
+                  userId: owner,
+                  initiator: owner,
+                },
+                role: 'owner',
+                via: [],
+                caller,
+              },
+            } as never);
+            await handler(appConfig, undefined, () => using)(
+              req as never,
               res as never,
               next as never,
             );
             return next.firstCall?.args[0] as unknown;
           },
           owner,
+        );
+      const share = (
+        orgId: string,
+        owner: string,
+        sessionId: string,
+        body: Record<string, unknown>,
+        using: SessionParticipantRecorder<Tx> | undefined,
+      ) =>
+        route(controller.shareConversationById, orgId, owner, sessionId, body, using);
+      const unshare = (
+        orgId: string,
+        owner: string,
+        sessionId: string,
+        userIds: string[],
+        using: SessionParticipantRecorder<Tx> | undefined,
+      ) =>
+        route(
+          controller.unshareConversationById as typeof controller.shareConversationById,
+          orgId,
+          owner,
+          sessionId,
+          { userIds },
+          using,
         );
 
       const stored = (orgId: string, sessionId: string) =>
@@ -150,8 +200,7 @@ for (const bin of pgBins()) {
             ))!.session,
         );
 
-      // MongoDB only until the follow-up moves chats onto the repositories: chats refuse DOC_STORE=postgres in this version.
-      it.skip('PE-5: a recorder that fails rolls the share back: the conversation keeps its participants', async () => {
+      it('PE-5: a recorder that fails rolls the share back: the conversation keeps its participants', async () => {
         const [org, owner, recipient] = [hexOrg(), hexOrg(), hexOrg()];
         const sessionId = await legacySession(org, owner);
         const failing: SessionParticipantRecorder<Tx> = {
@@ -178,8 +227,7 @@ for (const bin of pgBins()) {
         ).to.have.length(0);
       });
 
-      // MongoDB only until the follow-up moves chats onto the repositories: chats refuse DOC_STORE=postgres in this version.
-      it.skip('PE-10: a recorder that succeeds commits the share with its event, in the same unit', async () => {
+      it('PE-10: a recorder that succeeds commits the share with its event, in the same unit', async () => {
         const [org, owner, recipient] = [hexOrg(), hexOrg(), hexOrg()];
         const sessionId = await legacySession(org, owner);
         expect(
@@ -210,6 +258,84 @@ for (const bin of pgBins()) {
             },
           ],
         ]);
+      });
+
+      it('unshare removes the member, journals it, and clears the share when nobody is left', async () => {
+        const [org, owner, recipient] = [hexOrg(), hexOrg(), hexOrg()];
+        const sessionId = await legacySession(org, owner);
+        expect(
+          await share(org, owner, sessionId, { userIds: [recipient] }, recorder),
+        ).to.equal(undefined);
+        expect(
+          await unshare(org, owner, sessionId, [recipient], recorder),
+        ).to.equal(undefined);
+        const session = await stored(org, sessionId);
+        expect(session.isShared).to.equal(false);
+        expect(session.sharedWith).to.deep.equal([]);
+        const events = await inOrg(org, () =>
+          journal.readStream(org, sessionId, 0, 100),
+        );
+        expect(events.map((e) => (e.data as { role: string }).role)).to.deep.equal([
+          'viewer',
+          'none',
+        ]);
+      });
+
+      it('without the harness, share and unshare commit in a unit of work on PostgreSQL alone', async () => {
+        const [org, owner, recipient] = [hexOrg(), hexOrg(), hexOrg()];
+        const sessionId = await legacySession(org, owner);
+        expect(
+          await share(org, owner, sessionId, { userIds: [recipient] }, undefined),
+        ).to.equal(undefined);
+        let session = await stored(org, sessionId);
+        expect(session.isShared).to.equal(true);
+        expect(session.sharedWith!.map((s) => s.userId)).to.deep.equal([recipient]);
+        expect(
+          await unshare(org, owner, sessionId, [recipient], undefined),
+        ).to.equal(undefined);
+        session = await stored(org, sessionId);
+        expect(session.isShared).to.equal(false);
+        expect(session.sharedWith).to.deep.equal([]);
+      });
+
+      for (const [path, using] of [
+        ['in a unit of work', undefined],
+        ['with the harness', recorder],
+      ] as const) {
+        it(`two shares of one chat at once keep both recipients (${path})`, async () => {
+          const [org, owner, first, second] = [hexOrg(), hexOrg(), hexOrg(), hexOrg()];
+          const sessionId = await legacySession(org, owner);
+          // Each share waits after its read until the other has read too (or 500 ms): an unlocked read loses a recipient.
+          const read = PgConversationRepository.prototype.findGranted;
+          let reads = 0;
+          sinon
+            .stub(PgConversationRepository.prototype, 'findGranted')
+            .callsFake(async function (this: PgConversationRepository, ...args: Parameters<typeof read>) {
+              const row = await read.apply(this, args);
+              reads += 1;
+              const until = Date.now() + 500;
+              while (reads < 2 && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
+              return row;
+            });
+          expect(
+            await Promise.all([
+              share(org, owner, sessionId, { userIds: [first] }, using),
+              share(org, owner, sessionId, { userIds: [second] }, using),
+            ]),
+          ).to.deep.equal([undefined, undefined]);
+          const session = await stored(org, sessionId);
+          expect(session.sharedWith!.map((s) => s.userId).sort()).to.deep.equal([first, second].sort());
+        });
+      }
+
+      it('a conversation of another org is not found, and is left unshared', async () => {
+        const [org, other, owner, recipient] = [hexOrg(), hexOrg(), hexOrg(), hexOrg()];
+        const sessionId = await legacySession(org, owner);
+        const error = await share(other, owner, sessionId, { userIds: [recipient] }, undefined);
+        expect((error as Error | undefined)?.message).to.equal(
+          'Conversation not found or unauthorized',
+        );
+        expect((await stored(org, sessionId)).isShared).to.equal(false);
       });
     },
   );

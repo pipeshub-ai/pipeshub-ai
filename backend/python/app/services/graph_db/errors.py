@@ -2,9 +2,19 @@
 
 import re
 
+from app.exceptions.graph_db_exceptions import (
+    GraphLockUnavailableError,
+    GraphQueryError,
+)
+
 
 class UniqueConstraintViolation(Exception):
-    """A write hit a unique constraint (Neo4j) or unique index (Arango)."""
+    """A write hit a unique constraint (Neo4j) or unique index (Arango).
+
+    Raise it ``from`` the driver's error with a fixed message, never ``str(e)``: a
+    Neo4j constraint error names the clashing value, and every line that formats
+    this error prints its message.
+    """
 
 
 def violates_unique_constraint(message: str) -> bool:
@@ -20,3 +30,17 @@ def violates_unique_constraint(message: str) -> bool:
         or "already exists with label" in lowered
         or "constraintvalidationfailed" in lowered
     )
+
+
+# Ours, raised ``from`` a driver's error with a fixed message: the driver's text, and the code in it, is in the cause.
+_FIXED_MESSAGE_ERRORS = (UniqueConstraintViolation, GraphQueryError, GraphLockUnavailableError)
+
+
+def error_text_matches(error: BaseException, pattern: re.Pattern[str]) -> bool:
+    """Whether ``pattern`` (a store's error code, such as Arango's ``[1200]``) is in ``error``'s text or, for one of the
+    errors above, in its cause's: the text its message quoted before it became fixed. Answers yes or no, so the text
+    never leaves here."""
+    if pattern.search(str(error)):
+        return True
+    cause = error.__cause__ if isinstance(error, _FIXED_MESSAGE_ERRORS) else None
+    return cause is not None and pattern.search(str(cause)) is not None

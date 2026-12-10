@@ -84,6 +84,9 @@ class CloudRecordsDb(FakeRecordsDb):
     async def get_user_group_by_external_id(self, connector_id: str, external_id: str) -> object:
         return self.groups_by_external_id.get(external_id)
 
+    async def holds_source_account(self, connector_id: str, source_user_id: str) -> bool:
+        return False      # the connector's accounts are not kept as SourceAccount nodes here (the setting is off)
+
     async def get_placeholder_records(self, connector_id: str) -> list[Any]:
         return list(self.placeholders)
 
@@ -97,7 +100,7 @@ class CloudRecordsDb(FakeRecordsDb):
         return [u for sid, u in latest.items() if sid not in withdrawn]
 
     async def on_records_deleted_cascade(
-        self, record_ids: list[str], connector_id: str, cascade_children: bool = True
+        self, record_ids: list[str], connector_id: str, cascade_children: bool = True, include_trashed_roots: bool = False
     ) -> dict[str, Any]:
         """Deletes each root and what hangs under it, as the store does.
 

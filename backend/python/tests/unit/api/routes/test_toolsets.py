@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 import pytest
 from fastapi import HTTPException
 
+from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
 from tests.support.bound_org import bind_test_org
 
 OAUTH_APP_SAVE_FAILED = "Failed to save the OAuth app. Please try again."
@@ -2603,16 +2604,15 @@ class TestCreateToolsetInstance:
     @pytest.mark.asyncio
     async def test_unconfirmed_role_creates_nothing(self) -> None:
         """Read as "member", an administrator's new instance would become personal for good."""
-        from app.api.middlewares.caller_role import CallerRoleStatus
+        from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
         from app.api.routes.toolsets import create_toolset_instance
 
         request = _make_request(body_dict={"instanceName": "x", "toolsetType": "jira", "authType": "NONE"})
         request.app.state.toolset_registry = _make_registry("jira")
         config_service = AsyncMock()
 
-        with patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=False), \
-             patch("app.api.routes.toolsets.fetch_caller_role", new_callable=AsyncMock,
-                   return_value=MagicMock(status=CallerRoleStatus.UNKNOWN)):
+        with patch("app.api.routes.toolset_resolvers.fetch_caller_role", new_callable=AsyncMock,
+                   return_value=CallerRole(CallerRoleStatus.UNKNOWN)):
 
             with pytest.raises(HTTPException) as exc:
                 await create_toolset_instance(request, config_service=config_service)
@@ -5450,15 +5450,12 @@ class TestCreateToolsetInstanceRoute:
     @pytest.mark.asyncio
     async def test_create_instance_not_admin(self) -> None:
         """A member's new instance is their own, under their key, never in the org list."""
-        from app.api.middlewares.caller_role import CallerRoleStatus
         from app.api.routes.toolsets import create_toolset_instance
         cs = AsyncMock()
         cs.list_keys_in_directory = AsyncMock(return_value=[])
         req = _make_request(body_dict={"instanceName": "x", "toolsetType": "jira", "authType": "NONE"})
         req.app.state.toolset_registry = _make_registry("jira")
-        with patch("app.api.routes.toolsets._check_user_is_admin", return_value=False), \
-             patch("app.api.routes.toolsets.fetch_caller_role", new_callable=AsyncMock,
-                   return_value=MagicMock(status=CallerRoleStatus.VALID)):
+        with patch("app.api.routes.toolsets._check_user_is_admin", return_value=False):
             result = await create_toolset_instance(req, cs)
         assert result["instance"]["scope"] == "personal"
         (path, _record), _ = cs.set_config.call_args
@@ -5825,9 +5822,10 @@ class TestDeleteToolsetInstanceRoute:
             assert exc.value.status_code == 500
 
     @pytest.mark.asyncio
-    async def test_delete_credential_failure_counted(self) -> None:
-        """Cover line 1786 (credential deletion exception)."""
+    async def test_delete_credential_failure_keeps_the_instance(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A sign-in delete that fails in a way that is not an outage answers 500 and saves no list."""
         from app.api.routes.toolsets import delete_toolset_instance
+        monkeypatch.delenv(CONTROL_PLANE_CREDENTIALS, raising=False)
         cs = AsyncMock()
         cs.set_config = AsyncMock()
         # The write replays its change onto a fresh read of the whole list (TSC-21).
@@ -5845,9 +5843,11 @@ class TestDeleteToolsetInstanceRoute:
         with patch("app.api.routes.toolsets._check_user_is_admin", return_value=True), \
              patch("app.api.routes.toolsets._load_instances_for_mutation", return_value=instances), \
              patch("app.api.routes.toolsets._get_graph_provider", return_value=mock_gp):
-            result = await delete_toolset_instance("i1", req, cs)
+            with pytest.raises(HTTPException) as exc:
+                await delete_toolset_instance("i1", req, cs)
 
-        assert result["deletedCredentialsCount"] == 0
+        assert exc.value.status_code == 500
+        cs.set_config.assert_not_awaited()
 
 
 class TestGetMyToolsetsRoute:
@@ -6035,7 +6035,9 @@ class TestGetMyToolsetsRoute:
                 config_service=cs,
             )
 
-        assert result["toolsets"][0]["auth"] == {"apiToken": "tok123"}
+        # The caller's own stored secret is listed masked, never in clear.
+        from app.config.redaction import REDACTED_PLACEHOLDER
+        assert result["toolsets"][0]["auth"] == {"apiToken": REDACTED_PLACEHOLDER}
 
 
 class TestAuthenticateToolsetInstanceRoute:
@@ -7297,7 +7299,7 @@ class TestAgentScopedToolsets:
     # _resolve_agent_with_permission
     # ------------------------------------------------------------------
     @pytest.mark.asyncio
-    async def test_resolve_agent_user_not_found_raises_401(self) -> None:
+    async def test_resolve_agent_user_not_found_raises_404(self) -> None:
         from app.api.routes.toolsets import _resolve_agent_with_permission
 
         request = _make_request()
@@ -7308,21 +7310,21 @@ class TestAgentScopedToolsets:
              patch("app.api.routes.toolsets._get_graph_provider", return_value=graph_provider):
             with pytest.raises(HTTPException) as exc:
                 await _resolve_agent_with_permission("a1", request)
-        assert exc.value.status_code == 401
+        assert exc.value.status_code == 404
 
     @pytest.mark.asyncio
-    async def test_resolve_agent_malformed_user_raises_401(self) -> None:
+    async def test_resolve_agent_malformed_user_raises_500(self) -> None:
         from app.api.routes.toolsets import _resolve_agent_with_permission
 
         request = _make_request()
         graph_provider = AsyncMock()
-        graph_provider.get_user_by_user_id = AsyncMock(return_value={})
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"email": "ann@acme.com"})
 
         with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._get_graph_provider", return_value=graph_provider):
             with pytest.raises(HTTPException) as exc:
                 await _resolve_agent_with_permission("a1", request)
-        assert exc.value.status_code == 401
+        assert exc.value.status_code == 500
 
     @pytest.mark.asyncio
     async def test_resolve_agent_no_permission_raises_404(self) -> None:

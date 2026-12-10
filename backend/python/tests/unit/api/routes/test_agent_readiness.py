@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
-from app.agents.constants.toolset_constants import get_toolset_config_path
+from app.agents.constants.toolset_constants import (
+    get_toolset_config_path,
+    get_toolset_personal_owner_path,
+)
 from app.harness.credentials.tool_credentials import toolset_reference
 from app.modules.agents.readiness import compute_agent_readiness
 from tests.support.agent_routes import (
@@ -13,6 +18,7 @@ from tests.support.agent_routes import (
     as_user,
     make_client,
 )
+from tests.support.log_capture import failure_line
 
 TOOLSETS = "agentToolsets"
 HAS_TOOLSET = "agentHasToolset"
@@ -54,6 +60,7 @@ class TestReadinessRoute:
             "unavailableTools": [{
                 "kind": "toolset", "instanceId": "inst-ts-y", "displayName": "Gmail", "name": "gmail",
                 "problem": "not_configured", "authMode": None, "sharedCredential": False, "userCanConnect": True,
+                "scope": "org",
             }],
         }
         assert "s3cret" not in response.text
@@ -156,6 +163,7 @@ class TestReadinessRoute:
         assert body["unavailableTools"] == [{
             "kind": "mcp", "instanceId": "inst-ln", "displayName": "Linear", "name": "linear",
             "problem": "not_authenticated", "authMode": "oauth", "sharedCredential": False, "userCanConnect": True,
+            "scope": "org",
         }]
         assert "s3cret" not in response.text
 
@@ -320,3 +328,127 @@ class TestComputeAgentReadiness:
             {"mcpServers": [{"instanceId": "m1"}]}, {"userId": "u"}, config_service=FakeConfigService(),
         )
         assert result.unavailable_tools == [] and result.configured_mcp_servers is None
+
+    async def test_an_unconnected_org_action_is_one_the_caller_can_connect(self) -> None:
+        """An org action the caller has not connected: a 1:1 (`stubs=False`) stops, as on main, with an
+        item the caller can connect themselves (the chat's Connect button, then Try again)."""
+        agent = {"toolsets": [{"instanceId": "i-org", "name": "jira"}]}
+        result = await compute_agent_readiness(
+            agent, {"userId": "u-bob"}, config_service=FakeConfigService(), agent_id="a", stubs=False,
+        )
+        assert result.can_send is False
+        (item,) = result.unavailable_tools
+        assert (item.scope, item.user_can_connect, item.problem) == ("org", True, "not_configured")
+        assert result.blocked_message == (
+            "This agent requires the following actions to be set up — not configured: 'Jira'. "
+            "Please connect your actions in Workspace → Actions before using this agent."
+        )
+
+    async def test_someone_elses_personal_action_is_not_offered_to_connect(self) -> None:
+        """A personal action belongs to one user and is in no one else's registry: the caller is not
+        offered a Connect that cannot work, and is told who can fix it."""
+        agent = {"toolsets": [{"instanceId": "i-pers", "name": "jira", "instanceName": "Jira"}]}
+        config = FakeConfigService(
+            {get_toolset_personal_owner_path("i-pers"): {"orgId": "org-1", "userId": "u-alice"}},
+        )
+        result = await compute_agent_readiness(
+            agent, {"userId": "u-bob"}, config_service=config, agent_id="a", stubs=False,
+        )
+        assert result.can_send is False
+        (item,) = result.unavailable_tools
+        assert (item.scope, item.user_can_connect) == ("personal", False)
+        assert item.wire()["scope"] == "personal" and item.wire()["userCanConnect"] is False
+        assert result.blocked_message == (
+            "This agent uses personal actions that only their owner can use — 'Jira'. "
+            "Ask the agent's owner to switch them to organization actions, or to have an administrator add one."
+        )
+
+    async def test_the_message_also_names_the_actions_the_caller_can_connect(self) -> None:
+        agent = {"toolsets": [
+            {"instanceId": "i-pers", "name": "jira", "instanceName": "Jira"},
+            {"instanceId": "i-org", "name": "slack", "instanceName": "Slack"},
+        ]}
+        config = FakeConfigService(
+            {get_toolset_personal_owner_path("i-pers"): {"orgId": "org-1", "userId": "u-alice"}},
+        )
+        result = await compute_agent_readiness(
+            agent, {"userId": "u-bob"}, config_service=config, agent_id="a", stubs=False,
+        )
+        assert [(i.display_name, i.user_can_connect) for i in result.unavailable_tools] == [
+            ("Jira", False), ("Slack", True),
+        ]
+        assert result.blocked_message == (
+            "This agent uses personal actions that only their owner can use — 'Jira'. "
+            "Ask the agent's owner to switch them to organization actions, or to have an administrator add one. "
+            "It also requires these actions to be set up — not configured: 'Slack'. Connect them in Workspace → Actions."
+        )
+
+    async def test_a_group_chat_runs_on_and_offers_someone_elses_personal_action_as_a_stub(self) -> None:
+        """A run that offers stubs (a group chat's) still goes on; the stub is not one the caller can connect."""
+        agent = {"toolsets": [{"instanceId": "i-pers", "name": "jira"}]}
+        config = FakeConfigService(
+            {get_toolset_personal_owner_path("i-pers"): {"orgId": "org-1", "userId": "u-alice"}},
+        )
+        result = await compute_agent_readiness(
+            agent, {"userId": "u-bob"}, config_service=config, agent_id="a", stubs=True,
+        )
+        assert result.can_send is True and result.blocked_message is None
+        (item,) = result.unavailable_tools
+        assert (item.scope, item.user_can_connect) == ("personal", False)
+
+    async def test_the_caller_can_connect_their_own_personal_action(self) -> None:
+        agent = {"toolsets": [{"instanceId": "i-mine", "name": "jira"}]}
+        config = FakeConfigService(
+            {get_toolset_personal_owner_path("i-mine"): {"orgId": "org-1", "userId": "u-bob"}},
+        )
+        result = await compute_agent_readiness(
+            agent, {"userId": "u-bob"}, config_service=config, agent_id="a", stubs=False,
+        )
+        (item,) = result.unavailable_tools
+        assert (item.scope, item.user_can_connect) == ("personal", True)
+
+    async def test_someone_elses_personal_mcp_server_stops_a_1_1_and_is_not_offered_to_connect(self) -> None:
+        """Another user's personal MCP server never resolves for the caller (only its owner sees it), so it
+        reads as not found: a 1:1 stops on it and no Connect is offered."""
+        server = {"instanceId": "m-pers", "name": "github", "displayName": "GitHub"}
+        config = FakeConfigService({
+            "/services/mcp/user-instances/org-1/u-alice/m-pers": {
+                "_id": "m-pers", "orgId": "org-1", "createdBy": "u-alice", "scope": "personal", "name": "GitHub",
+                "transport": "streamable_http", "url": "https://mcp.example.com/mcp", "authMode": "oauth",
+            },
+        })
+        result = await compute_agent_readiness(
+            {"mcpServers": [server]}, {"userId": "u-bob", "orgId": "org-1"}, config_service=config, agent_id="a",
+            mcp_servers=[server], stubs=False,
+        )
+        assert result.can_send is False
+        (item,) = result.unavailable_tools
+        assert (item.kind, item.problem, item.user_can_connect) == ("mcp", "not_found", False)
+
+    async def test_an_owner_that_cannot_be_read_is_not_taken_for_an_org_action(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A store failure on the owner pointer must not read as "no owner": that would offer a Connect
+        for what may be someone else's personal action, or send the user to an admin who can't help.
+        Its scope is `unknown`, and the refusal says to try again. The store's words stay out of the log."""
+        owner_path = get_toolset_personal_owner_path("i-pers")
+
+        class OwnerUnreadable(FakeConfigService):
+            async def get_config(self, key: str, *args: object, **kwargs: object) -> object:
+                if key == owner_path:
+                    if not kwargs.get("raise_on_error"):
+                        return None  # what the store answers for a failed read unless asked to raise
+                    raise ConnectionError("store down")
+                return await super().get_config(key, *args, **kwargs)  # type: ignore[arg-type]
+
+        agent = {"toolsets": [{"instanceId": "i-pers", "name": "jira", "instanceName": "Jira"}]}
+        with caplog.at_level("WARNING"):
+            result = await compute_agent_readiness(
+                agent, {"userId": "u-bob"}, config_service=OwnerUnreadable(), agent_id="a", stubs=False,
+            )
+        assert result.can_send is False
+        (item,) = result.unavailable_tools
+        assert (item.scope, item.user_can_connect) == ("unknown", False)
+        assert item.wire()["scope"] == "unknown"
+        assert result.blocked_message == (
+            "This agent's actions couldn't all be checked — 'Jira'. Please try again in a moment."
+        )
+        failure_line(caplog.records, "agent.route.failed", "unavailable", logging.WARNING, "store down")

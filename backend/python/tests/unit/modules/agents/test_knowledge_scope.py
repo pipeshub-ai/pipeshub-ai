@@ -168,7 +168,7 @@ def _graph(*, apps: dict, roles: dict, user_key: str | None = "caller-key") -> M
         return_value={"_key": user_key} if user_key else None
     )
 
-    async def _role(kb_id: str, user: str) -> str | None:
+    async def _role(kb_id: str, user: str, **_: object) -> str | None:
         return roles.get((kb_id, user))
 
     graph.get_user_kb_permission = AsyncMock(side_effect=_role)
@@ -188,7 +188,7 @@ class TestAdmitCallerProjectCollections:
     async def test_callers_hidden_project_collection_is_admitted(self) -> None:
         graph = _graph(apps={"proj-kb": HIDDEN}, roles={("proj-kb", "caller-key"): "READER"})
         assert await _admit(graph, ["proj-kb"]) == ["proj-kb"]
-        graph.get_user_by_user_id.assert_awaited_once_with("caller-user")
+        graph.get_user_by_user_id.assert_awaited_once_with("caller-user", org_id=ORG)
 
     async def test_visible_kb_is_not_admitted_even_with_access(self) -> None:
         graph = _graph(apps={"kb-v": {**HIDDEN, "isHidden": False}}, roles={("kb-v", "caller-key"): "OWNER"})
@@ -231,7 +231,7 @@ class TestAdmitCallerProjectCollections:
     async def test_permission_error_skips_only_that_collection(self, caplog) -> None:
         graph = _graph(apps={"a": HIDDEN, "b": HIDDEN}, roles={("b", "caller-key"): "READER"})
 
-        async def _role(kb_id: str, user: str) -> str | None:
+        async def _role(kb_id: str, user: str, **_: object) -> str | None:
             if kb_id == "a":
                 raise RuntimeError("boom")
             return "READER"
@@ -469,9 +469,12 @@ class TestServiceAccountKnowledge:
         )
         return graph
 
-    async def _kept(self, graph: MagicMock, *, bound: bool, knowledge: list | None = None) -> list[str]:
+    async def _kept(
+        self, graph: MagicMock, *, bound: bool, knowledge: list | None = None, licensed: bool = True,
+    ) -> list[str]:
         kept = await service_account_knowledge(
-            graph, self.KNOWLEDGE if knowledge is None else knowledge, "sa-1", ORG, logging.getLogger("t"), bound=bound,
+            graph, self.KNOWLEDGE if knowledge is None else knowledge, "sa-1", ORG, logging.getLogger("t"),
+            bound=bound, licensed=licensed,
         )
         return [k["connectorId"] for k in kept]
 
@@ -491,10 +494,35 @@ class TestServiceAccountKnowledge:
         knowledge = [{"connectorId": i, "type": "UNKNOWN"} for i in ("drive-team", "drive-mine", "kb-2", "gone")]
         assert await self._kept(graph, bound=bound, knowledge=knowledge) == ["drive-team"]
 
+    @pytest.mark.parametrize("bound", [False, True])
+    async def test_a_connector_limited_to_less_than_the_whole_org_is_not_searched(self, bound: bool) -> None:
+        """A team connector limited to its creator (or to a value nobody passes) is no longer shared with the org. The agent
+        runs as its creator, whom the limit admits, so keeping it would hand the creator's reach to every caller."""
+        limited = [{"_key": "creator-only", "scope": "team", "accessLimit": "CREATOR"},
+                   {"_key": "org-wide", "scope": "team", "accessLimit": "ORG"},
+                   {"_key": "cleared", "scope": "team", "accessLimit": None},
+                   {"_key": "unknown", "scope": "team", "accessLimit": "UNKNOWN"},
+                   {"_key": "empty", "scope": "team", "accessLimit": ""}]
+        knowledge = [{"connectorId": k["_key"], "type": "DRIVE"} for k in limited]
+        assert await self._kept(self._graph(limited), bound=bound, knowledge=knowledge) == ["org-wide", "cleared"]
+
     async def test_collections_alone_need_no_lookup(self) -> None:
         graph = self._graph(self.INSTANCES)
         assert await self._kept(graph, bound=True, knowledge=[{"connectorId": "kb-1", "type": "KB"}]) == ["kb-1"]
         graph.get_user_connector_instances.assert_not_awaited()
+
+    async def test_without_a_licence_an_unbound_agent_keeps_only_open_connectors(self) -> None:
+        instances = [*self.INSTANCES, {"_key": "s3-team", "scope": "team", "type": "S3"},
+                     {"_key": "azure-team", "scope": "team", "type": "Azure Blob"}]
+        instances[2] = {**instances[2], "type": "DRIVE WORKSPACE"}
+        knowledge = [{"connectorId": i, "type": "UNKNOWN"} for i in ("drive-team", "s3-team", "azure-team")]
+        kept = await self._kept(self._graph(instances), bound=False, knowledge=knowledge, licensed=False)
+        assert kept == ["s3-team", "azure-team"]
+
+    async def test_without_a_licence_a_bound_agent_keeps_the_orgs_connectors(self) -> None:
+        instances = [{**i, "type": "DRIVE WORKSPACE"} if i.get("_key") == "drive-team" else i for i in self.INSTANCES]
+        kept = await self._kept(self._graph(instances), bound=True, licensed=False)
+        assert kept == ["pg-team", "drive-team", "legacy", "kb-1"]
 
     async def test_what_is_left_out_is_logged_as_a_count(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.INFO, logger="t"):

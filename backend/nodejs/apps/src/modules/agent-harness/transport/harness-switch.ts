@@ -1,9 +1,14 @@
 import { Router, type Request, type RequestHandler } from 'express';
 import jwt from 'jsonwebtoken';
-import { NotFoundError } from '../../../libs/errors/http.errors';
+import { withCause } from '../../../libs/errors/base.error';
+import {
+  NotFoundError,
+  ServiceUnavailableError,
+} from '../../../libs/errors/http.errors';
 import { stripTokenDisplayPrefix } from '../../oauth_provider/constants/constants';
 import {
   agentHarnessSwitchedOn,
+  orgHarnessLabsFlag,
   orgHarnessOn,
   type AgentHarnessEnvironment,
 } from '../config';
@@ -17,12 +22,15 @@ export const AGENT_HARNESS_NOT_ENABLED =
 export const AGENT_HARNESS_NOT_ON_FOR_ORG =
   'The agent harness is not turned on for this organization.';
 
+export const AGENT_HARNESS_SWITCH_UNREADABLE =
+  'Whether the agent harness is on for this organization could not be checked. Try again in a moment.';
+
 export const AGENT_HARNESS_NO_SUCH_ROUTE = 'No such agent harness route.';
 
 type OrgHarness = (
   orgId: string,
   env: AgentHarnessEnvironment,
-) => Promise<boolean>;
+) => Promise<boolean | null>;
 
 const skip: RequestHandler = (_req, _res, next) => {
   next();
@@ -75,11 +83,12 @@ export const whenHarnessSwitchedOn = (
 /**
  * Every path in the harness's own namespace answers a JSON 404 that says why where the harness is off, before the
  * web app's SPA fallback could answer a GET with the page's HTML: an API client reads one plain answer, not a page.
- * Off on the install, every request; on, a request whose org has the harness off.
+ * Off on the install, every request; on, a request whose org has the harness off. An org switch that cannot be read
+ * is a 503, never "not turned on".
  */
 export const harnessNamespaceWhileOff = (
   env: AgentHarnessEnvironment = process.env,
-  harnessOn: OrgHarness = orgHarnessOn,
+  harnessOn: OrgHarness = orgHarnessLabsFlag,
 ): RequestHandler => {
   if (!agentHarnessSwitchedOn(env)) {
     return (_req, _res, next) => {
@@ -92,9 +101,21 @@ export const harnessNamespaceWhileOff = (
       next();
       return;
     }
-    harnessOn(orgId, env).then((on) => {
-      next(on ? undefined : new NotFoundError(AGENT_HARNESS_NOT_ON_FOR_ORG));
-    }, next);
+    harnessOn(orgId, env).then(
+      (on) => {
+        next(on ? undefined : new NotFoundError(AGENT_HARNESS_NOT_ON_FOR_ORG));
+      },
+      (error: unknown) => {
+        next(
+          withCause(
+            new ServiceUnavailableError(AGENT_HARNESS_SWITCH_UNREADABLE, {
+              retryAfter: '5',
+            }),
+            error,
+          ),
+        );
+      },
+    );
   };
 };
 

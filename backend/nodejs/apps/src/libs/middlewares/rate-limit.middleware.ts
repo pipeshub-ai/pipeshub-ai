@@ -221,8 +221,12 @@ export interface KeyedRateLimiterOptions {
   isFailure?: (req: Request, res: Response) => boolean;
   // Narrows an anonymous caller's per-IP bucket, e.g. to the account it names.
   anonymousSubKey?: (req: Request) => string | undefined;
-  // Writes the 429 body, for surfaces whose clients expect another shape than the REST error.
-  respond?: (res: Response, message: string, retryAfter: number | null) => void;
+  // Writes the 429 body, for surfaces whose clients expect another shape than the REST error; returning `false` sends the REST body.
+  respond?: (
+    res: Response,
+    message: string,
+    retryAfter: number | null,
+  ) => unknown;
   /** Error code sent on a 429, with `retryAfter` under `details`. Without it the historical body is kept. */
   code?: string;
   /** Count in the shared cache so the limit holds across replicas; falls back to in-process on error. */
@@ -286,10 +290,7 @@ export function createKeyedRateLimiter(
       });
       const retrySeconds =
         retryAfter === undefined ? null : parseInt(String(retryAfter), 10);
-      if (respond) {
-        respond(res, message, retrySeconds);
-        return;
-      }
+      if (respond && respond(res, message, retrySeconds) !== false) return;
       const error = new TooManyRequestsError(message);
       res.status(429).json({
         error:
@@ -319,12 +320,14 @@ export function createKeyedRateLimiter(
 export function createOAuthClientRateLimiter(
   logger: Logger,
   maxRequestsPerMinute: number,
+  respond?: KeyedRateLimiterOptions['respond'],
 ): RequestHandler {
   return createKeyedRateLimiter(logger, {
     prefix: 'oauth-client',
     maxRequestsPerMinute,
     message: 'Too many OAuth client requests. Please try again later.',
     shared: true,
+    respond,
   });
 }
 
@@ -342,6 +345,37 @@ export function createSkillsImportRateLimiter(
     maxRequestsPerMinute,
     message: 'Too many skill import requests. Please try again later.',
     shared: true,
+  });
+}
+
+/**
+ * Files added to a skill one at a time. Its own bucket: adding the files of a
+ * skill is a burst of uploads, and must not use up the import allowance.
+ */
+export function createSkillFileUploadRateLimiter(
+  logger: Logger,
+  maxRequestsPerMinute = 60,
+): RequestHandler {
+  return createKeyedRateLimiter(logger, {
+    prefix: 'skills-file-upload',
+    maxRequestsPerMinute,
+    message: 'Too many skill file uploads. Please try again later.',
+  });
+}
+
+/**
+ * Skills created with their files in one request (`POST /skills/with-files`).
+ * Its own bucket: one create carries up to 500 files, so it must not use up
+ * the per-file upload allowance, nor the other way round.
+ */
+export function createSkillCreateWithFilesRateLimiter(
+  logger: Logger,
+  maxRequestsPerMinute = 10,
+): RequestHandler {
+  return createKeyedRateLimiter(logger, {
+    prefix: 'skills-create-files',
+    maxRequestsPerMinute,
+    message: 'Too many skills created with files. Please try again later.',
   });
 }
 

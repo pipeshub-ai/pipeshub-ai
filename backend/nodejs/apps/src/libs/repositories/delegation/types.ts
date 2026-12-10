@@ -76,6 +76,8 @@ export interface DelegationRepository {
   ): Promise<boolean>;
   /** Number of entries removed. */
   revokeAllFor(orgId: string, serviceAccountId: string): Promise<number>;
+  /** Removes every entry that lets a service account act as this person; number removed. */
+  revokeAllForSubject(orgId: string, subjectUserId: string): Promise<number>;
   recordEvent(event: NewDelegationEvent): Promise<void>;
   /** Newest first; one service account or the whole organisation. */
   listEvents(

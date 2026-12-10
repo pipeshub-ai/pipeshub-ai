@@ -80,7 +80,9 @@ class Graph:
         self.context_reads += 1
         return None if self.down else self.contexts.get(record_id)
 
-    async def get_user_kb_permission(self, kb_id: str, user_id: str, transaction: str | None = None) -> Any:  # noqa: ANN401
+    async def get_user_kb_permission(
+        self, kb_id: str, user_id: str, transaction: str | None = None, *, org_id: str | None = None,
+    ) -> Any:  # noqa: ANN401
         if self.down:
             self._fail()
         return self.roles.get((kb_id, user_id))
@@ -133,12 +135,6 @@ def _client(graph: Graph, logger: logging.Logger | None = None) -> TestClient:
 
 
 @pytest.fixture(autouse=True)
-def _trash_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The trash flag is a config-store read; these tests are about the graph store.
-    monkeypatch.setattr(kb_module, "is_soft_delete_enabled", AsyncMock(return_value=True))
-
-
-@pytest.fixture(autouse=True)
 def _upload_grant_is_checked_elsewhere(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(R, "_granted_documents", AsyncMock(return_value=frozenset()))
 
@@ -161,17 +157,15 @@ ACCESS_CHECK_ROUTES = [
     ("get", f"/api/v1/kb/{KB}/permissions", None),
     ("put", f"/api/v1/kb/{KB}/folder/f1", {"name": "New"}),
     ("delete", f"/api/v1/kb/{KB}/folder/f1", None),
-    ("get", f"/api/v1/kb/{KB}/trash", None),
     ("post", f"/api/v1/kb/{KB}/permissions", {"role": "READER", "userIds": ["u2"]}),
     ("put", f"/api/v1/kb/{KB}/permissions", {"role": "WRITER", "userIds": ["u2"]}),
     ("delete", f"/api/v1/kb/{KB}/permissions", {"userIds": ["u2"], "teamIds": []}),
     ("delete", f"/api/v1/kb/{KB}/records", {"recordIds": ["r1"]}),
     ("delete", f"/api/v1/kb/{KB}/folder/f1/records", {"recordIds": ["r1"]}),
     ("put", f"/api/v1/kb/{KB}/record/r1/move", {"newParentId": None}),
-    ("post", "/api/v1/kb/record/r1/restore", None),  # the record read comes first; see the restore tests
 ]
 FIRST_READ_ROUTES = [
-    *ACCESS_CHECK_ROUTES[:-1],
+    *ACCESS_CHECK_ROUTES,
     ("post", "/api/v1/kb/", {"kbName": "Docs"}),
     ("get", "/api/v1/kb/", None),
     ("put", "/api/v1/kb/record/r1", {"updates": {"recordName": "a.pdf"}}),
@@ -197,20 +191,6 @@ def test_update_record_reads_the_user_before_the_kb_context() -> None:
     assert graph.context_reads == 0
 
 
-def test_restore_whose_record_read_fails_is_a_503_not_gone() -> None:
-    _assert_503(_client(Graph(down=True)).post("/api/v1/kb/record/r1/restore"))
-
-
-def test_restore_records_answers_each_failed_item_with_a_503() -> None:
-    response = _client(Graph(down=True)).post("/api/v1/kb/records/restore", json={"recordIds": ["r1", "r2"]})
-    assert response.status_code == 200
-    rows = response.json()["results"]
-    assert [(r["recordId"], r["code"], r["reason"]) for r in rows] == [
-        ("r1", 503, DATABASE_UNREACHABLE), ("r2", 503, DATABASE_UNREACHABLE),
-    ]
-    assert DRIVER_TEXT not in response.text
-
-
 def test_a_non_store_failure_of_the_read_is_also_a_503() -> None:
     # Like get_document_or_503: a read that raised under raise_on_error is the store's answer, whatever the type.
     _assert_503(_client(Graph(down=True, error=RuntimeError)).get(f"/api/v1/kb/{KB}"))
@@ -219,7 +199,6 @@ def test_a_non_store_failure_of_the_read_is_also_a_503() -> None:
 def test_a_service_503_keeps_its_retry_after(monkeypatch: pytest.MonkeyPatch) -> None:
     graph = Graph(roles={(KB, "uk1"): "OWNER"})
     graph.uploads_down = True  # the listing before a hard delete fails: the service answers 503 itself
-    monkeypatch.setattr(kb_module, "is_soft_delete_enabled", AsyncMock(return_value=False))
     response = _client(graph).delete(f"/api/v1/kb/{KB}/folder/f1")
     assert response.status_code == 503
     assert response.headers.get("Retry-After") == "5"
@@ -401,13 +380,6 @@ def test_update_record_without_kb_context_keeps_404(users: dict | None) -> None:
     assert (response.status_code, response.json()["detail"]) == (404, "Knowledge base context not found for record")
 
 
-@pytest.mark.parametrize("records", [{}, {"r1": {**TRASHED, "orgId": "org2"}}], ids=["missing", "other org"])
-def test_restore_of_an_item_that_is_not_there_keeps_404(records: dict) -> None:
-    response = _client(Graph(records=records)).post("/api/v1/kb/record/r1/restore")
-    assert response.status_code == 404
-    assert "Retry-After" not in response.headers
-
-
 async def test_push_authorize_without_a_role_keeps_kb_not_found() -> None:
     push = KbPushService.__new__(KbPushService)
     push.kb_service = _service(Graph())
@@ -418,7 +390,7 @@ async def test_push_authorize_without_a_role_keeps_kb_not_found() -> None:
 
 # ---- a failure past the caller's read is still each method's own 500
 
-@pytest.mark.parametrize(("method", "path", "body"), ACCESS_CHECK_ROUTES[:-1], ids=[f"{m} {p}" for m, p, _ in ACCESS_CHECK_ROUTES[:-1]])
+@pytest.mark.parametrize(("method", "path", "body"), ACCESS_CHECK_ROUTES, ids=[f"{m} {p}" for m, p, _ in ACCESS_CHECK_ROUTES])
 def test_a_failure_after_the_user_read_stays_a_500(method: str, path: str, body: Any) -> None:  # noqa: ANN401
     graph = Graph()
     graph.get_user_kb_permission = AsyncMock(side_effect=RuntimeError(DRIVER_TEXT))

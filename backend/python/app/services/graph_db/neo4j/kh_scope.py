@@ -43,7 +43,7 @@ BATCH = 5000
 # The full walk's hop limit (``{1,50}`` in the flatten): a node deeper than this is only listed as a seed.
 MAX_DEPTH = 50
 # Bumped whenever what a stamp writes changes meaning; a meta of another version is restamped, never read.
-STAMP_VERSION = 3
+STAMP_VERSION = 4
 
 # The listing's sort fields and the stored property each reads. Dates are not here: the listing shows a
 # connector node's source date, which no stamped property holds, so a date sort is always the full query's.
@@ -73,7 +73,7 @@ INDEX_WAIT_SECONDS = 120
 ORDERED = """
 MATCH (n:{label}) USING INDEX n:{label}(connectorId, {prop})
 WHERE n.connectorId = $c AND n.{prop} >= {low} AND n.khScope IN $open
-  AND n.orgId = $org AND NOT n:KhPlaceholder AND NOT n:KhDeleted AND NOT coalesce(n.accessOnly, false) {keyset}
+  AND n.orgId = $org AND NOT n:KhPlaceholder AND NOT n:KhDeleted AND NOT coalesce(n.accessOnly, false) AND NOT coalesce(n.isDeletedAtSource, false) {keyset}
 RETURN n.id AS id, n.{prop} AS sortKey
 ORDER BY n.connectorId {sdir}, n.{prop} {sdir}, n.id {iddir}
 LIMIT $limit
@@ -82,7 +82,7 @@ LIMIT $limit
 SEEK = """
 MATCH (n:Record) USING INDEX n:Record(khScope, {prop})
 WHERE n.khScope IN $open AND n.{prop} >= {low} AND n.connectorId = $c
-  AND n.orgId = $org AND NOT n:KhPlaceholder AND NOT n:KhDeleted AND NOT coalesce(n.accessOnly, false) {keyset}
+  AND n.orgId = $org AND NOT n:KhPlaceholder AND NOT n:KhDeleted AND NOT coalesce(n.accessOnly, false) AND NOT coalesce(n.isDeletedAtSource, false) {keyset}
 RETURN n.id AS id, n.{prop} AS sortKey
 ORDER BY n.{prop} {sdir}, n.id {iddir}
 LIMIT $limit
@@ -94,7 +94,7 @@ CALL () {{
     MATCH (n:RecordGroup) WHERE n.connectorId = $c RETURN n
 }}
 WITH n WHERE n.khSortName IS NULL AND n.khScope IN $open AND n.orgId = $org AND NOT n:KhPlaceholder
-  AND NOT n:KhDeleted AND NOT coalesce(n.accessOnly, false) {keyset}
+  AND NOT n:KhDeleted AND NOT coalesce(n.accessOnly, false) AND NOT coalesce(n.isDeletedAtSource, false) {keyset}
 RETURN n.id AS id ORDER BY n.id LIMIT $limit
 """
 KEYSET = "AND n.{prop} {cmp}= $ks AND (n.{prop} {cmp} $ks OR n.id {idcmp} $kid)"
@@ -137,7 +137,7 @@ _NOT_NUMBER = "NOT ({p} IS :: INTEGER NOT NULL OR {p} IS :: FLOAT NOT NULL)"
 _NODE_FIELDS = f"""
     n.id AS id, n:KhDeleted AS del, n:KhHidesChildren AS hides, coalesce(n.accessRule, 'OPEN') AS rule,
     n.permissionModel AS pm, n:KhPlaceholder AS ph, n:KhFolder AS folder,
-    n.orgId = $org AND NOT coalesce(n.accessOnly, false) AS sameOrg,
+    n.orgId = $org AND NOT coalesce(n.accessOnly, false) AND NOT coalesce(n.isDeletedAtSource, false) AS sameOrg,
     n.khSortName IS NULL AS nullName, n.khScope AS old,
     {_NOT_NUMBER.format(p="n.updatedAtTimestamp")} AS nullUpd,
     {_NOT_NUMBER.format(p="n.createdAtTimestamp")} AS nullCre, n.origin AS origin,
@@ -736,11 +736,11 @@ async def page_payload(
     if after is None or after_rank == 0 or (not forward and after_rank == 1):
         keyset = ""
         if after is not None and after_rank == 0:
-            keyset = KEYSET.format(prop=prop, cmp=cmp, idcmp=idcmp)
+            keyset = KEYSET.format(prop=prop, cmp=cmp, idcmp=idcmp)  # vocabulary: closed (prop comes from SORT_PROPS, else Fallback is raised; sort_dir and direction are checked against ASC/DESC and next/prev at the top, so prop, cmp, idcmp, sdir, iddir are members of finite sets; keyset is empty or KEYSET filled from them)
             params.update({"ks": after.get("sortKey"), "kid": after["id"]})
-        recs = await _ql(client, (ORDERED.format(label="Record", keyset=keyset, **fmt) if ordered
+        recs = await _ql(client, (ORDERED.format(label="Record", keyset=keyset, **fmt) if ordered  # vocabulary: closed (prop comes from SORT_PROPS, else Fallback is raised; sort_dir and direction are checked against ASC/DESC and next/prev at the top, so prop, cmp, idcmp, sdir, iddir are members of finite sets; keyset is empty or KEYSET filled from them)
                                   else SEEK.format(keyset=keyset, **fmt)), params)
-        groups = await _ql(client, ORDERED.format(label="RecordGroup", keyset=keyset, **fmt), params)
+        groups = await _ql(client, ORDERED.format(label="RecordGroup", keyset=keyset, **fmt), params)  # vocabulary: closed (prop comes from SORT_PROPS, else Fallback is raised; sort_dir and direction are checked against ASC/DESC and next/prev at the top, so prop, cmp, idcmp, sdir, iddir are members of finite sets; keyset is empty or KEYSET filled from them)
 
         def beyond(key: str | int | float, nid: str) -> bool:
             if after is None or after_rank != 0:

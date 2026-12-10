@@ -30,9 +30,10 @@ const MODEL_ACCESS: ReadonlySet<string> = new Set<string>([
 /**
  * The text for an admission the server refused, from its code (null: no code, e.g. a network failure). A quota
  * refusal names its rule in `reasonCode`: the cap on chats answering at once is waited out by an answer ending, not
- * by a minute passing, so it has its own words.
+ * by a minute passing, so it has its own words. A code this build has no words for reads as the server's own message
+ * when it sent a readable one (`serverMessage`), else as the generic refusal.
  */
-export function admissionRefusalText(code: string | null, reasonCode?: string | null): string {
+export function admissionRefusalText(code: string | null, reasonCode?: string | null, serverMessage?: string | null): string {
   const name = bare(code)?.replace(/^AGENT_HARNESS_/, '') ?? null;
   switch (name) {
     case 'QUOTA_EXCEEDED':
@@ -100,9 +101,8 @@ export function admissionRefusalText(code: string | null, reasonCode?: string | 
     case null:
       return i18n.t('chatStream.admission.network');
     default:
-      return name !== null && MODEL_ACCESS.has(name)
-        ? i18n.t('chatStream.admission.modelAccess')
-        : i18n.t('chatStream.admission.failed');
+      if (name !== null && MODEL_ACCESS.has(name)) return i18n.t('chatStream.admission.modelAccess');
+      return serverMessage?.trim() || i18n.t('chatStream.admission.failed');
   }
 }
 
@@ -220,6 +220,11 @@ export function runErrorText(
       return i18n.t('chatStream.runError.modelNoLongerConfigured');
     case 'mcp_unavailable':
       return i18n.t('chatStream.runError.mcpUnavailable');
+    // A Private AI mode turns built agents off: Node relays the refusal's code with general words, so it is worded here.
+    case 'AI_MODE_AGENTS_OFF':
+      return i18n.t('chatStream.runError.aiModeAgentsOff');
+    case 'AI_MODE_PLACEMENT_REFUSED':
+      return i18n.t('chatStream.runError.aiModePlacementRefused');
     // WP-79/WP-84: a server that answers without a tool the run was using will not bring it back by waiting.
     case 'mcp_tool_withdrawn': {
       const named = (servers ?? []).filter((label) => typeof label === 'string' && label.trim() !== '');
@@ -293,8 +298,10 @@ export class DurableAdmissionError extends Error {
     readonly reasonCode: string | null = null,
     /** The refusal's HTTP status; undefined when no answer came. A card's send reads it (CARDFAIL). */
     readonly status?: number,
+    /** The server's readable message, said when the code is one this build has no words for. */
+    readonly serverMessage: string | null = null,
   ) {
-    super(admissionRefusalText(code, reasonCode));
+    super(admissionRefusalText(code, reasonCode, serverMessage));
     this.name = 'DurableAdmissionError';
   }
 }
@@ -315,15 +322,39 @@ const isToolErrorCode = (code: unknown): code is ToolErrorCode =>
 
 /**
  * A failed call's sentence: by its code (an older worker's failure without one reads as `failed`), and "nothing
- * was sent" for a write whose outcome is definite.
+ * was sent" for a write whose outcome is definite. A recovered call (`recoveredFailures`) says the agent made it
+ * again with success, so it never reads like one still failing.
  */
 export function toolFailureText(
   failure: { errorCode?: string | null; nothingSent?: boolean },
   tool: string,
+  recovered = false,
 ): string {
+  if (recovered) return i18n.t('chatStream.toolFailure.recovered', { tool });
   const code = isToolErrorCode(failure.errorCode) ? failure.errorCode : 'failed';
   const text = TOOL_FAILURES[code](tool);
   return failure.nothingSent === true ? `${text} ${i18n.t('chatStream.toolFailure.nothingSent')}` : text;
+}
+
+type CallOutcome = { type?: string; toolCallId?: string; toolName?: string; status?: string; errorCode?: string | null };
+
+/**
+ * The calls the agent made incorrectly (`invalid_call`) and then made again with success, by id. Nothing went wrong
+ * for the person, so they are not drawn as a failure. "Again" is any later successful call of the same tool, whatever
+ * its arguments: the tool worked for the agent, not necessarily the same call fixed.
+ */
+export function recoveredFailures(parts: readonly CallOutcome[]): ReadonlySet<string> {
+  const recovered = new Set<string>();
+  const succeededLater = new Set<string | undefined>();
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    const part = parts[index]!;
+    if (part.type !== 'tool_call') continue;
+    if (part.status === 'completed') succeededLater.add(part.toolName);
+    else if (part.status === 'failed' && part.errorCode === 'invalid_call' && part.toolCallId && succeededLater.has(part.toolName)) {
+      recovered.add(part.toolCallId);
+    }
+  }
+  return recovered;
 }
 
 /** An error answer's words (QA17-O2), so neither the worker's English nor a provider's message reaches the reader. */
@@ -344,7 +375,22 @@ const ANSWER_ERRORS: Readonly<Partial<Record<AnswerErrorCode, () => string>>> = 
   approval_expired: () => i18n.t('chatStream.answerError.approvalExpired'),
   budget_exhausted: () => i18n.t('chatStream.answerError.budgetExhausted'),
   budget_insufficient: () => i18n.t('chatStream.answerError.budgetInsufficient'),
+  model_timeout: () => i18n.t('chatStream.answerError.modelTimeout'),
+  model_timeout_cpu: () => i18n.t('chatStream.answerError.modelTimeoutCpu'),
+  answer_cut_off: () => i18n.t('chatStream.answerError.answerCutOff'),
+  answer_cut_off_cpu: () => i18n.t('chatStream.answerError.answerCutOffCpu'),
+  model_busy: () => i18n.t('chatStream.answerError.modelBusy'),
+  model_busy_cpu: () => i18n.t('chatStream.answerError.modelBusyCpu'),
+  model_unreachable: () => i18n.t('chatStream.answerError.modelUnreachable'),
 };
+
+/**
+ * An error answer whose model stopped mid-answer: its saved text is what the model had shown, and the code's words
+ * are a notice under it, not the answer.
+ */
+export function isCutOffAnswer(code: unknown): boolean {
+  return code === 'answer_cut_off' || code === 'answer_cut_off_cpu';
+}
 
 /** The reader's words for an error answer's code; null for an answer that is not one or a code we do not know. */
 export function answerErrorText(code: unknown): string | null {
@@ -418,6 +464,13 @@ const ANSWER_ERROR_NEXT: Readonly<Partial<Record<AnswerErrorCode, NextActionKind
   approval_expired: 'retry',
   budget_exhausted: 'ask_admin',
   budget_insufficient: 'ask_admin',
+  model_timeout: 'retry',
+  model_timeout_cpu: 'retry',
+  answer_cut_off: 'retry',
+  answer_cut_off_cpu: 'retry',
+  model_busy: 'wait_then_retry',
+  model_busy_cpu: 'wait_then_retry',
+  model_unreachable: 'wait_then_retry',
 };
 
 export const NEXT_ACTION_TABLES = { runErrors: RUN_ERROR_NEXT, answerErrors: ANSWER_ERROR_NEXT } as const;

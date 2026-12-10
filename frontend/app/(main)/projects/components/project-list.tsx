@@ -21,6 +21,7 @@ import { useChatStore } from '@/chat/store';
 import { CreateProjectDialog, DeleteProjectDialog, LeaveProjectDialog } from '@/chat/sidebar/dialogs';
 import { useUserStore } from '@/lib/store/user-store';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { formatRelativeTime } from '@/lib/utils/formatters';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -340,8 +341,9 @@ export function ProjectList() {
         bumpProjectsVersion();
         toast.success(t(action === 'archive' ? 'chat.projects.archiveSuccess' : 'chat.projects.restoreSuccess'));
       }
-    } catch {
-      toast.error(
+    } catch (error) {
+      toastApiFailure(
+        error,
         t(
           action === 'pin' || action === 'unpin'
             ? 'chat.projects.workspace.updatePinFailed'
@@ -361,8 +363,8 @@ export function ProjectList() {
       dropFromView(pendingDelete._id);
       removeProjectFromList(pendingDelete._id);
       setPendingDelete(null);
-    } catch {
-      toast.error(t('chat.projects.deleteDialog.failed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.deleteDialog.failed'));
     } finally {
       setBusyId(null);
     }
@@ -386,8 +388,8 @@ export function ProjectList() {
       removeProjectFromList(pendingLeave._id);
       setPendingLeave(null);
       toast.success(t('chat.projects.leaveDialog.left'));
-    } catch {
-      toast.error(t('chat.projects.leaveDialog.failed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.leaveDialog.failed'));
     } finally {
       setBusyId(null);
     }

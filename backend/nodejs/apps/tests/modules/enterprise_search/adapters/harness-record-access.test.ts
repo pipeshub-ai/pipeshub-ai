@@ -7,6 +7,7 @@ import {
   HarnessArtifactReadAccess,
   HarnessRecordReadAccess,
   RECORD_ACCESS_BATCH,
+  readAccessBreaker,
   recordAccessBreaker,
 } from '../../../../src/modules/enterprise_search/adapters/harness-record-access';
 import { indexed, live } from '../../agent-harness/support/citations';
@@ -166,10 +167,14 @@ describe('HarnessArtifactReadAccess (SS0)', () => {
 });
 
 describe('the record authorization while it keeps failing', () => {
-  beforeEach(() => recordAccessBreaker.reset());
+  beforeEach(() => {
+    recordAccessBreaker.reset();
+    readAccessBreaker.reset();
+  });
   afterEach(() => {
     sinon.restore();
     recordAccessBreaker.reset();
+    readAccessBreaker.reset();
   });
 
   const timedOut = (): Error => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
@@ -193,6 +198,21 @@ describe('the record authorization while it keeps failing', () => {
     const files = new HarnessArtifactReadAccess(() => 'http://query:8000');
     expect((await rejects(files.decide({ authorization: 'Bearer v', artifactIds: ['a1'] }))).reason).to.equal('unavailable');
     expect(execute.callCount, 'nothing more was sent').to.equal(5);
+  });
+
+  it("reads that time out within their short budget stop reads asking, never a memory or admission check", async () => {
+    const execute = sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
+      if (this.timeoutMs === 2_500) throw timedOut();
+      return { statusCode: 200, data: { readable: [], decisions: [] }, msg: '' } as never;
+    });
+    const records = new HarnessRecordReadAccess(() => 'http://query:8000');
+    for (let i = 0; i < 5; i += 1) await rejects(records.decide({ ...query, timeoutMs: 2_500 }));
+    // Reads now fail closed at once, without asking.
+    await rejects(records.decide({ ...query, timeoutMs: 2_500 }));
+    expect(execute.callCount).to.equal(5);
+    // A check with the authority's own budget (memory, admission) still asks, and is answered.
+    expect((await records.decide(query)).size).to.equal(0);
+    expect(execute.callCount).to.equal(6);
   });
 
   it('a refusal is an answer: it keeps the authority asked', async () => {

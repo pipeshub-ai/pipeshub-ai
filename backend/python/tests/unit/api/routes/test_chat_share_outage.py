@@ -165,10 +165,11 @@ async def test_postgres_get_edge_that_raises_whatever_the_flag_is_a_503_not_a_50
 
 
 @pytest.mark.asyncio
-async def test_a_failure_that_is_not_an_outage_is_raised_as_is_not_a_503() -> None:
+async def test_a_failure_that_is_not_an_outage_is_the_routes_500_not_a_503() -> None:
     gp = _graph(frozenset({("get_edge", "k-bob")}), error=KeyError)
-    with pytest.raises(KeyError):
+    with pytest.raises(HTTPException) as exc:
         await chatbot.revoke_attachment_permissions(_req(ATT_BODY), gp, CLAIMS)
+    assert exc.value.status_code == 500 and isinstance(exc.value.__cause__, KeyError)
     gp.batch_delete_edges.assert_not_called()
 
 

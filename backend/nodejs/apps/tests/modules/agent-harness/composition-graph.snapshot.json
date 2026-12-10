@@ -8196,7 +8196,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -8835,8 +8836,11 @@
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -9145,7 +9149,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -9482,8 +9487,11 @@
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -9733,6 +9741,7 @@
       "engineWorkers": "Object",
       "logger": "fake:logger",
       "preferences": "fake:codingEnginePreferences",
+      "sandboxMode": "string",
       "transaction": "fake:controlPlane"
      },
      "releases": [
@@ -9889,6 +9898,7 @@
        "tools": "Object"
       }
      ],
+     "sandboxGap": "null",
      "withoutGvisor": "boolean"
     },
     "logger": "fake:logger",
@@ -9963,7 +9973,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -10202,8 +10213,11 @@
     "fetchImpl": "function",
     "options": {
      "class": "Object",
+     "logger": "fake:logger",
+     "reader": "string",
      "ttlMs": "number"
-    }
+    },
+    "outage": "null"
    },
    "groupAccess": "null",
    "journals": {
@@ -10494,7 +10508,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -10654,8 +10669,11 @@
      "endpoint": "function",
      "fetchImpl": "function",
      "options": {
-      "class": "Object"
-     }
+      "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string"
+     },
+     "outage": "null"
     },
     "ceilings": {
      "class": "Object",
@@ -10668,6 +10686,7 @@
     },
     "logger": "fake:logger",
     "preferences": "fake:codingEnginePreferences",
+    "sandboxMode": "string",
     "transaction": "fake:controlPlane"
    },
    "releases": [
@@ -11072,6 +11091,7 @@
      }
     }
    ],
+   "sandboxGap": "null",
    "withoutGvisor": "boolean"
   },
   "AgentHarnessConversationGrants": {
@@ -11217,7 +11237,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -11743,8 +11764,11 @@
     "fetchImpl": "function",
     "options": {
      "class": "Object",
+     "logger": "fake:logger",
+     "reader": "string",
      "ttlMs": "number"
-    }
+    },
+    "outage": "null"
    },
    "floor": {
     "class": "ClaimFloor",
@@ -12265,8 +12289,11 @@
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -12611,7 +12638,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -13063,8 +13091,11 @@
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -13473,7 +13504,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -14062,6 +14094,11 @@
    "deps": {
     "class": "Object",
     "bus": "fake:activity.bus",
+    "citations": {
+     "class": "SharedCitationService",
+     "logger": "fake:logger",
+     "records": "fake:recordAccess"
+    },
     "content": {
      "class": "RunContentService",
      "blobs": "fake:payloads",
@@ -14182,7 +14219,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -14456,7 +14494,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "ceilings": {
       "class": "Object",
@@ -14469,6 +14508,7 @@
      },
      "logger": "fake:logger",
      "preferences": "fake:codingEnginePreferences",
+     "sandboxMode": "string",
      "transaction": "fake:controlPlane"
     },
     "releases": [
@@ -14873,6 +14913,7 @@
       }
      }
     ],
+    "sandboxGap": "null",
     "withoutGvisor": "boolean"
    },
    "collaboratorTurns": "fake:collaboratorTurns",
@@ -14966,7 +15007,8 @@
        "credential": "function",
        "endpoint": "function",
        "fetchImpl": "function",
-       "options": "Object"
+       "options": "Object",
+       "outage": "null"
       },
       "ceilings": {
        "class": "Object",
@@ -14987,6 +15029,7 @@
         "Object",
         "Object"
        ],
+       "sandboxGap": "null",
        "withoutGvisor": "boolean"
       },
       "eligibility": {
@@ -15366,6 +15409,7 @@
        "Object",
        "Object"
       ],
+      "sandboxGap": "null",
       "withoutGvisor": "boolean"
      },
      "logger": "fake:logger",
@@ -15623,8 +15667,11 @@
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -15899,7 +15946,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -16560,7 +16608,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -16871,7 +16920,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -17349,8 +17399,11 @@
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -17586,7 +17639,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -17847,7 +17901,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -18042,6 +18097,7 @@
       "engineWorkers": "Object",
       "logger": "fake:logger",
       "preferences": "fake:codingEnginePreferences",
+      "sandboxMode": "string",
       "transaction": "fake:controlPlane"
      },
      "releases": [
@@ -18198,6 +18254,7 @@
        "tools": "Object"
       }
      ],
+     "sandboxGap": "null",
      "withoutGvisor": "boolean"
     },
     "logger": "fake:logger",
@@ -18497,8 +18554,11 @@
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -18703,6 +18763,7 @@
       "engineWorkers": "Object",
       "logger": "fake:logger",
       "preferences": "fake:codingEnginePreferences",
+      "sandboxMode": "string",
       "transaction": "fake:controlPlane"
      },
      "releases": [
@@ -18859,6 +18920,7 @@
        "tools": "Object"
       }
      ],
+     "sandboxGap": "null",
      "withoutGvisor": "boolean"
     },
     "isolation": "function",
@@ -19042,7 +19104,8 @@
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -19377,8 +19440,11 @@
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",

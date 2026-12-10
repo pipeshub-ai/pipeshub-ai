@@ -175,6 +175,8 @@
         "backend/python/tests/unit/harness/test_r47polish_fu1_unread_count.py",
         "backend/python/tests/unit/harness/test_r35_slack_lane.py",
         "backend/python/tests/unit/harness/test_r47journey_journeys.py",
+        "backend/python/tests/unit/harness/test_journey_org_rule_card.py",
+        "backend/python/tests/unit/harness/test_journeys_service_agent_cleanup.py",
         "backend/python/tests/unit/harness/test_r50jfix_journeys.py",
         "backend/python/tests/unit/harness/test_stack_signin.py",
         "backend/nodejs/apps/tests/modules/agent-harness/r34fix-attachment-limits.test.ts",
@@ -218,7 +220,8 @@
         "backend/nodejs/apps/tests/modules/control-plane/ctl5-retired-layer-keys.test.ts",
         "backend/python/tests/unit/harness/engines/test_run01_research_scenario.py",
         "backend/nodejs/apps/tests/modules/agent-harness/oss-approval-defaults.test.ts",
-        "backend/python/tests/unit/harness/test_approvals_layers.py"
+        "backend/python/tests/unit/harness/test_approvals_layers.py",
+        "backend/nodejs/apps/tests/modules/control-plane/folded-sections.test.ts"
       ]
     },
     {
@@ -373,7 +376,8 @@
         "backend/nodejs/apps/src/modules/agent-harness/ports/pin-sources.ts",
         "backend/python/app/harness/assembly/descriptor_pins.py",
         "backend/nodejs/apps/src/modules/agent-harness/domain/run-policy-fields.ts",
-        "backend/nodejs/apps/src/modules/agent-harness/domain/agent-environment.ts"
+        "backend/nodejs/apps/src/modules/agent-harness/domain/agent-environment.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/ai-mode-pin.ts"
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/spec-pinning.test.ts",
@@ -426,7 +430,9 @@
         "backend/nodejs/apps/tests/modules/control-plane/ma1-model-resolution.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/c410-run-policy.test.ts",
         "backend/python/tests/unit/harness/test_c4_10_run_tuning.py",
-        "backend/nodejs/apps/tests/modules/agent-harness/wp100-output-language.test.ts"
+        "backend/nodejs/apps/tests/modules/agent-harness/wp100-output-language.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/ai-mode-pin.test.ts",
+        "backend/python/tests/unit/harness/test_ai_mode_pinning.py"
       ]
     },
     {
@@ -785,6 +791,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/domain/next-runs.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/actor-readmission.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/turn-labels.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/sources-read.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/agent-access.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/admission-http.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/agent-definition.ts",
@@ -822,6 +829,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/admission-quota-ledger*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/org-contention.mongo.itest.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/agent-access.http.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/agent-not-visible-404.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/next-run-readmission.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/inline-claim-hint.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/harness-rollout.test.ts",
@@ -1073,6 +1081,7 @@
         "backend/python/tests/unit/harness/test_childref.py",
         "backend/python/tests/unit/harness_core/journal/**",
         "backend/python/tests/unit/harness/test_wp62_journal_bounds.py",
+        "backend/python/tests/unit/harness/test_journal_commit_bytes.py",
         "backend/python/tests/unit/harness/test_content_store*.py",
         "backend/python/tests/unit/harness/test_checkpoint_store.py",
         "backend/nodejs/apps/tests/stores/mongo-transactions.itest.ts",
@@ -1604,6 +1613,7 @@
         "backend/python/tests/unit/harness_core/gateway/test_tool_tracing.py",
         "backend/python/tests/unit/harness_core/gateway/test_port_contracts.py",
         "backend/python/tests/unit/harness_core/gateway/test_tg05_argument_validation.py",
+        "backend/python/tests/unit/harness_core/gateway/test_g148_stock_validation.py",
         "backend/python/tests/unit/harness_core/gateway/test_tg08_rate_limited_reads.py",
         "backend/python/tests/unit/harness/gateway/**",
         "backend/nodejs/apps/tests/modules/agent-harness/r11-internal-metrics.test.ts",
@@ -2052,6 +2062,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/interactions.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/deny-reason.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/approvals-*.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/approval-deadline-qa.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/approval-pattern.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/session-decision-controller.test.ts",
         "backend/python/tests/unit/harness/test_ux2_measure.py",
@@ -2062,6 +2073,7 @@
         "frontend/app/(main)/chat/__tests__/decide409-batch-decisions.test.ts",
         "frontend/tests/e2e/chat/chat-allow-all-batch.spec.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/turn-labels.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/sources-read.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/ux2-import-label.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/projection/run-projector-approvals.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/projection/ux1-approval-reason.test.ts",
@@ -2411,6 +2423,7 @@
         "backend/python/tests/unit/harness/test_egress_*.py",
         "backend/python/tests/unit/harness_core/gateway/test_sec1_model_exfiltration.py",
         "backend/python/tests/unit/harness_core/test_http_limits.py",
+        "backend/python/tests/unit/harness_core/repos/**",
         "backend/python/tests/unit/harness/test_c6_40_listener_read_limits.py",
         "backend/nodejs/apps/tests/modules/agent-harness/read-limits.test.ts",
         "backend/python/tests/unit/harness/test_g21_egress_proxy_role.py",
@@ -3069,7 +3082,8 @@
         "backend/nodejs/apps/tests/modules/agent-harness/ctl5-harness-brings-features.test.ts",
         "backend/python/tests/unit/deployment/test_process_monitor_harness_switch.py",
         "frontend/app/components/harness-gate/__tests__/harness-off.test.tsx",
-        "backend/nodejs/apps/tests/modules/agent-harness/harness-switch.test.ts"
+        "backend/nodejs/apps/tests/modules/agent-harness/harness-switch.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/agent-not-visible-404.test.ts"
       ]
     },
     {

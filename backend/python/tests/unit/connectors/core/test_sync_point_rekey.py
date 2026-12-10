@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger("test_sync_point_rekey")
 ORG_A, ORG_B = "org-a", "org-b"
+EXTERNAL = "0005eb0c-7a10-5a02-a43f-b6bce9eefcfe"
 
 
 def _secret() -> str:
@@ -58,7 +59,7 @@ class ContractGraph:
 
     def __init__(self) -> None:
         self.points: dict[str, dict[str, Any]] = {}
-        self.orgs = [{"_key": ORG_A, "isExternal": False}, {"_key": ORG_B, "isExternal": True}]
+        self.orgs = [{"_key": ORG_A, "isExternal": False}, {"_key": ORG_B, "isExternal": False}]
         self.pages: list[tuple[str, str | None]] = []
         self.before_write: Any = None
 
@@ -233,6 +234,19 @@ async def test_sp5_the_walk_pages_by_key_through_every_org(keys: tuple[str, str]
     assert len(a_pages) == 3 and a_pages[0] is None
     assert [org for org, _ in graph.pages] == [ORG_A, ORG_A, ORG_A, ORG_B]
     assert await sync_point_rekey.all_org_ids(_graph(graph)) == [ORG_A, ORG_B]
+
+
+async def test_sp5b_an_external_organization_inside_the_org_is_not_walked(keys: tuple[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    old, new = keys
+    graph = ContractGraph()
+    # One org and an external organization (an account a connector files under it): its sync points carry the org's id.
+    graph.orgs = [{"_key": ORG_A, "isExternal": False}, {"_key": EXTERNAL, "isExternal": True, "parentOrgId": ORG_A}]
+    _ = await _connector_points(graph, ORG_A, 2)
+    ring = _switch(monkeypatch, new, old)
+    report = await rekey(_graph(graph), ring, apply=False)
+    assert report.total == 2
+    assert {org for org, _ in graph.pages} == {ORG_A}
+    assert await sync_point_rekey.all_org_ids(_graph(graph)) == [ORG_A]
 
 
 async def test_sp6_main_prints_counts_only_and_a_failure_by_our_message_or_type(

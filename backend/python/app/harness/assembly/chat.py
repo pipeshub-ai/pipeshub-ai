@@ -76,7 +76,7 @@ async def build_chat_environment(
     policy = run.chat.policy()
 
     user_doc, org_doc, user_context_flag, system_prompts, entity_store = await asyncio.gather(
-        get_user_or_503(graph, run.actor_id),
+        get_user_or_503(graph, run.actor_id, org_id=run.org_id),
         _load_org_doc(graph, run.org_id),
         is_user_context_enabled(config_service),
         load_system_prompts(config_service, logger),
@@ -187,7 +187,11 @@ async def shape_chat_goal(
     import logging
 
     from app.agents.agent_loop.retrieval_ledger import emit_prefetch_retrieval_context
-    from app.agents.chat_modes.setup import apply_prefetch, start_prefetch
+    from app.agents.chat_modes.setup import (
+        apply_prefetch,
+        read_whole_target,
+        start_prefetch,
+    )
 
     legacy_log = logging.getLogger("app.harness.assembly.chat")
     started = start_prefetch(
@@ -201,6 +205,7 @@ async def shape_chat_goal(
     )
     prefetched = await started if started is not None else None
     apply_prefetch(context, goal, prefetched, registry=registry, log=legacy_log)
+    await read_whole_target(context, goal, log=legacy_log)
     # Into the presenter's sink: journaled with the pre-run commit (inert unless the run opted in).
     await emit_prefetch_retrieval_context(context, scheduled=started is not None, result=prefetched)
     log.info(

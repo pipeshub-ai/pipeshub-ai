@@ -49,6 +49,11 @@
   font-display: swap;
 }
 
+/* A page that embeds the chat sets this to cap the composer's panels; zero specificity, so any value of its own wins. */
+:where(:root) {
+  --chat-input-panel-max-height: none;
+}
+
 /* ========================
    Custom Accent Color Scale
    Base color: #047857 (Emerald)
@@ -530,6 +535,20 @@ body {
   border-radius: var(--radius-1) !important;
 }
 
+/* Chat chips that open a file in the preview sidebar: a tint on top of any chip colour, and a focus ring */
+.chat-file-chip {
+  cursor: pointer;
+  outline: none;
+  transition: box-shadow 120ms ease;
+}
+.chat-file-chip:hover {
+  box-shadow: inset 0 0 0 999px var(--gray-a3);
+}
+.chat-file-chip:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
 /* Records table column boundaries (kb-column-widths.tsx): a hairline appears on hover / drag */
 .kb-col-resize::after {
   content: '';
@@ -619,6 +638,48 @@ body {
   background: var(--frost-bg);
   -webkit-backdrop-filter: var(--frost-filter);
   backdrop-filter: var(--frost-filter);
+  animation: side-panel-in 220ms ease-out both;
+}
+.workspace-drawer-frost.is-closing {
+  animation: side-panel-out 180ms ease-in both;
+}
+.workspace-drawer-backdrop {
+  animation: side-panel-fade-in 240ms ease both;
+}
+.workspace-drawer-backdrop.is-closing {
+  animation: side-panel-fade-out 180ms ease both;
+}
+/* Radix side panels (Dialog.Content): Radix waits for the exit animation before it unmounts. */
+.side-panel-slide[data-state='open'] {
+  animation: side-panel-in 220ms ease-out both !important;
+}
+.side-panel-slide[data-state='closed'] {
+  animation: side-panel-out 180ms ease-in both !important;
+}
+@keyframes side-panel-in {
+  from { transform: translateX(calc(100% + 10px)); }
+  to { transform: none; }
+}
+@keyframes side-panel-out {
+  from { transform: none; }
+  to { transform: translateX(calc(100% + 10px)); }
+}
+@keyframes side-panel-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes side-panel-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-drawer-frost,
+  .workspace-drawer-frost.is-closing,
+  .workspace-drawer-backdrop,
+  .workspace-drawer-backdrop.is-closing,
+  .side-panel-slide[data-state] {
+    animation: none !important;
+  }
 }
 
 /* Workspace menu card: rises out of the footer button on open, sinks back on close */
@@ -705,31 +766,22 @@ body {
    Custom SegmentedControl Styling
    ======================== */
 
-/* The selected segment is Radix's sliding indicator, painted lighter than the
-   track in both modes: the page white with a hairline in light, the muted fill
-   with a strong edge in dark. The selected item itself stays transparent, so
-   the indicator slides between items instead of the item repainting.
+/* The selected segment is Radix's sliding indicator in the page's own colour with a
+   hairline, on a faint track, in both modes: the selected tab reads as a cut-out of the
+   page rather than a raised chip. The selected item itself stays transparent, so the
+   indicator slides between items instead of the item repainting.
    Height is left to the Radix size prop (24, 32 or 40px). */
 .radix-themes .rt-SegmentedControlRoot {
   background-color: var(--fill-ghost-hover);
+  --segmented-control-transition-duration: 220ms;
+}
+.radix-themes .rt-SegmentedControlIndicator {
+  transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
 }
 .radix-themes .rt-SegmentedControlIndicator::before {
   background-color: var(--color-background);
   border: 1px solid var(--gray-a4);
   box-shadow: none;
-}
-/* Dark: the track is the ghost tint over a black wash, so the muted-fill
-   indicator reads above it rather than level with it. */
-.dark .rt-SegmentedControlRoot,
-.dark-theme .rt-SegmentedControlRoot {
-  background-color: transparent;
-  background-image: linear-gradient(var(--fill-ghost-hover), var(--fill-ghost-hover)),
-    linear-gradient(var(--black-a5), var(--black-a5));
-}
-.dark .rt-SegmentedControlIndicator::before,
-.dark-theme .rt-SegmentedControlIndicator::before {
-  background-color: var(--fill-muted);
-  border-color: var(--border-strong);
 }
 @media (prefers-reduced-motion: reduce) {
   .radix-themes .rt-SegmentedControlRoot {
@@ -884,11 +936,6 @@ input.secret-field-masked::placeholder {
   }
 }
 
-/* The composer row scrolls when its content outgrows it. */
-.chat-composer-row {
-  overflow-y: auto;
-}
-
 .kb-search-input::placeholder {
   color: var(--gray-11);
 }
@@ -959,15 +1006,6 @@ li > blockquote {
   }
 }
 
-@keyframes shimmer-sweep {
-  0% {
-    background-position: 200% 0;
-  }
-  100% {
-    background-position: -200% 0;
-  }
-}
-
 @keyframes generatingShimmer {
   0%   { background-position: 200% 0; }
   100% { background-position: -200% 0; }
@@ -1004,23 +1042,13 @@ li > blockquote {
   pointer-events: none;
 }
 
-/* Skeleton shimmer: a quiet band sweeping right to left across a loading bar's
-   --fill-active surface, so loading reads as "working on it". The band is
-   --gray-a8 (a weaker alpha is invisible on the bar). Every bar on screen runs
-   the same sweep in phase. Static under reduced motion (below). */
+/* Skeleton shimmer: a loading bar's --fill-active surface fades softly in and
+   out, so loading reads as "working on it" without a moving highlight. A bar may
+   set an animation-delay to ripple with its neighbours. Static under reduced
+   motion (below). */
 .skeleton-shimmer {
-  background-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    transparent 30%,
-    var(--gray-a8) 50%,
-    transparent 70%,
-    transparent 100%
-  );
-  background-size: 200% 100%;
-  background-repeat: no-repeat;
-  background-position: 200% 0;
-  animation: shimmer-sweep 1.5s linear infinite;
+  animation: shimmer-pulse 1.4s ease-in-out infinite;
+  animation-delay: calc(var(--skeleton-row, 0) * 80ms);
 }
 
 /* A toast arriving: slides in from the right edge and fades, on the surface motion role. */
@@ -1042,7 +1070,6 @@ li > blockquote {
   .skeleton-shimmer,
   [class*="shimmer"],
   [style*="shimmer-pulse"],
-  [style*="shimmer-sweep"],
   [style*="pulse"] {
     animation: none !important;
   }
@@ -1144,6 +1171,22 @@ li > blockquote {
 @keyframes mobileSheetBackdropIn {
   from { opacity: 0; }
   to   { opacity: 1; }
+}
+
+/* MobileBottomSheet: up on open, back down on close (Radix waits for the closing animation before it unmounts). */
+.mobile-sheet[data-state='open'] { animation: mobileSheetSlideUp 0.25s ease-out; }
+.mobile-sheet[data-state='closed'] { animation: mobileSheetSlideDown 0.2s ease-in both; }
+.mobile-sheet-backdrop[data-state='open'] { animation: mobileSheetBackdropIn 0.2s ease-out; }
+.mobile-sheet-backdrop[data-state='closed'] { animation: side-panel-fade-out 0.2s ease-in both; }
+@keyframes mobileSheetSlideDown {
+  from { transform: translateY(0); }
+  to   { transform: translateY(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mobile-sheet[data-state],
+  .mobile-sheet-backdrop[data-state] {
+    animation: none;
+  }
 }
 
 /* ========================
@@ -1843,6 +1886,10 @@ th code {
   line-height: 20px;
   letter-spacing: 0;
   white-space: nowrap;
+  /* A long hint (a long language, a phone) ends in an ellipsis inside the box. */
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background-image: linear-gradient(
     100deg,
     var(--gray-a11) 0%,
@@ -1862,12 +1909,23 @@ th code {
   from { background-position: 100% 0; }
   to { background-position: 0% 0; }
 }
+/* The empty composer's next hint rises into place, and the sweep starts again across its words. */
+.chat-placeholder-shimmer.chat-placeholder-rise {
+  animation:
+    chat-placeholder-rise 320ms cubic-bezier(0.2, 0, 0, 1),
+    chat-placeholder-sweep 3.2s linear infinite;
+}
+@keyframes chat-placeholder-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .kb-row-in {
     animation: none;
   }
-  .chat-placeholder-shimmer {
+  .chat-placeholder-shimmer,
+  .chat-placeholder-shimmer.chat-placeholder-rise {
     animation: none;
     color: var(--gray-a11);
     background: none;
@@ -2429,3 +2487,36 @@ th code {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Header inside the floating (frosted) secondary sidebar panel: let the frost show through */
+.secondary-panel-header > * { background-color: transparent !important; }
+
+/* AnimatedTabsList (app/components/ui/animated-tabs-list.tsx): one underline that slides between tabs */
+.tabs-slide { position: relative; --tab-left: 0px; --tab-width: 0px; }
+.tabs-slide .rt-TabsTrigger[data-state="active"]::before,
+.tabs-slide .rt-TabsTrigger[data-state="active"]::after { display: none; }
+.tabs-slide::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  width: var(--tab-width, 0);
+  transform: translateX(var(--tab-left, 0));
+  background-color: var(--accent-8);
+  pointer-events: none;
+}
+.tabs-slide[data-ready]::after {
+  transition: transform 260ms cubic-bezier(0.32, 0.72, 0, 1), width 260ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tabs-slide[data-ready]::after { transition: none; }
+}
+
+/* Connector filters: hover feedback on collapsible headers and clickable cards */
+.filter-header-hover { border-radius: var(--radius-2); transition: background-color 150ms ease; }
+.filter-header-hover:hover { background-color: var(--gray-a3); }
+.filter-header-hover:focus-visible { outline: 2px solid var(--accent-8); outline-offset: 2px; }
+.filter-card-hover { transition: background-color 150ms ease, border-color 150ms ease; }
+.filter-card-hover:hover { background-color: var(--gray-a3) !important; border-color: var(--gray-a7) !important; }
+

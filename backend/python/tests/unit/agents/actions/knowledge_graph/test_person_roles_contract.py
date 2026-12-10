@@ -4,9 +4,8 @@ PERSON_ROLES and the OpenAPI by-person contract. A role missing from either copy
 import re
 from pathlib import Path
 
-import yaml
-
 from app.agents.actions.knowledge_graph.ops.people import ROLE_EDGES
+from tests.support.openapi_spec import openapi_spec
 
 _NODE = Path(__file__).resolve().parents[6] / "nodejs" / "apps" / "src" / "modules"
 
@@ -20,7 +19,7 @@ def test_the_mcp_tool_takes_every_role_in_order() -> None:
 
 
 def test_the_openapi_contract_takes_every_role_in_order() -> None:
-    spec = yaml.safe_load((_NODE / "api-docs" / "pipeshub-openapi.yaml").read_text(encoding="utf-8"))
+    spec = openapi_spec()
     roles = spec["components"]["schemas"]["RecordsByPersonRequest"]["properties"]["roles"]["items"]["enum"]
 
     assert roles == list(ROLE_EDGES)

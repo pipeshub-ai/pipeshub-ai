@@ -13,10 +13,11 @@ interface MentionIconProps {
   size?: number;
 }
 
-/** The app a mentioned node comes from; a collection's own items show their file type instead. */
+/** A mentioned node's icon: an app its own mark, anything else its file or folder icon with its app in the corner. */
 export function MentionIcon({ nodeType, connector, extension, mimeType, name, size = 13 }: MentionIconProps) {
   const app = (connector ?? '').trim();
-  if (app && app.toUpperCase() !== 'KB') {
+  // The app itself shows its own mark; what lives in the app shows its file or folder with the app's mark in the corner.
+  if (app && app.toUpperCase() !== 'KB' && (!nodeType || nodeType === 'app')) {
     return <KbNodeNameIcon isKnowledgeHub nodeType="app" connector={app} name={name} size={size} />;
   }
   return (

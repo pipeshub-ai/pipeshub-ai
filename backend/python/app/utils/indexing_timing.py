@@ -28,6 +28,8 @@ from typing import TYPE_CHECKING
 
 from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.services.messaging.error_classifier import is_record_deleted, is_source_refusal
+from app.services.resource_governor.signals import get_default_lead_meter
+from app.utils import graph_call_metrics
 from app.utils.error_class import (
     OUR_BUGS,
     classify_error,
@@ -43,6 +45,8 @@ from app.utils.logging_fields import log_event
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from app.services.resource_governor.gate import Permit
+
 __all__ = [
     "INDEX_END",
     "RecordTimeline",
@@ -50,6 +54,7 @@ __all__ = [
     "current_timeline",
     "end_record",
     "note",
+    "note_embed_started",
     "record_stage",
     "slow_step_seconds",
     "stage",
@@ -91,6 +96,7 @@ PARSE_REQUESTED = "parse_requested"
 PARSE_ADMITTED = "parse_admitted"
 PARSED = "parsed"
 RELEASED = "released"
+EMBED_STARTED = "embed_started"
 
 
 def timing_enabled() -> bool:
@@ -131,7 +137,7 @@ class RecordTimeline:
     can exceed the record's wall time — it is busy time, not elapsed time.
     """
 
-    __slots__ = ("record_id", "event_type", "tier", "started", "facts", "ended", "_marks", "_stages")
+    __slots__ = ("record_id", "event_type", "tier", "started", "facts", "ended", "graph", "_marks", "_stages", "_graph_token", "permit")
 
     def __init__(
         self,
@@ -147,8 +153,13 @@ class RecordTimeline:
         self.started = time.perf_counter() if started is None else started
         self.facts: dict[str, object] = {}
         self.ended = False
+        # The graph calls this record's job makes (and the tasks it spawns): bound by begin_record, reported on index.end.
+        self.graph = graph_call_metrics.RecordGraphCounters(record_id)
+        self._graph_token: Token | None = None
         self._marks: dict[str, float] = {}
         self._stages: dict[str, _StageStat] = {}
+        # The index gate's permit this record holds (set once admitted): landed when the record sends its first embedding batch.
+        self.permit: Permit | None = None
 
     def note(self, **facts: object) -> bool:
         """Facts for the end line. ``None`` values are skipped; a later fact wins, except ``exc`` and ``page``,
@@ -159,12 +170,26 @@ class RecordTimeline:
             if first_wins in self.facts:
                 facts.pop(first_wins, None)
         self.facts.update((key, value) for key, value in facts.items() if value is not None)
+        if facts.get("record_id") is not None:
+            self.graph.record_id = str(facts["record_id"])  # a stage job's record, or PostgreSQL's once parsed
         return True
 
     def mark(self, name: str, at: float | None = None) -> None:
         """Record a boundary; only its first crossing counts."""
         if name not in self._marks:
             self._marks[name] = time.perf_counter() if at is None else at
+
+    def seconds_since(self, name: str, now: float | None = None) -> float | None:
+        """Seconds from the ``name`` boundary to ``now``; None when the record has not crossed it."""
+        at = self._marks.get(name)
+        if at is None:
+            return None
+        return max(0.0, (time.perf_counter() if now is None else now) - at)
+
+    def admit(self, permit: Permit | None) -> None:
+        """The record holds its index permit: the boundary, and the permit its first embedding batch will land."""
+        self.mark(ADMITTED)
+        self.permit = permit
 
     def has_mark(self, name: str) -> bool:
         return name in self._marks
@@ -247,6 +272,21 @@ def current_record_id() -> str | None:
     return str(record_id) if record_id else None
 
 
+def note_embed_started() -> None:
+    """The record is about to send its first embedding batch: the time since its admission to the index pool is one lead-time sample.
+
+    Only the first call of a record counts. Never raises and changes nothing the record does."""
+    timeline = _current.get()
+    if timeline is None or timeline.has_mark(EMBED_STARTED):
+        return
+    timeline.mark(EMBED_STARTED)
+    if timeline.permit is not None:
+        timeline.permit.land()
+    lead = timeline.seconds_since(ADMITTED)
+    if lead is not None:
+        get_default_lead_meter().observe(lead)
+
+
 def note(**facts: object) -> bool:
     """Facts for the current record's ``index.end`` line (see :meth:`RecordTimeline.note`).
     False, and nothing noted, outside a record or after it ended."""
@@ -263,6 +303,8 @@ def begin_record(
 ) -> tuple[RecordTimeline, Token]:
     """Open a timeline and make it current for this task and the tasks it spawns."""
     timeline = RecordTimeline(record_id, event_type, tier, started=started)
+    if graph_call_metrics.metrics_enabled():
+        timeline._graph_token = graph_call_metrics.bind_counters(timeline.graph)
     return timeline, _current.set(timeline)
 
 
@@ -282,6 +324,9 @@ def end_record(
         # it; the value is dropped with that context anyway.
         with contextlib.suppress(ValueError):
             _current.reset(token)
+    if timeline._graph_token is not None:
+        graph_call_metrics.unbind_counters(timeline._graph_token)
+        timeline._graph_token = None
     try:
         _write_end(timeline, outcome, logger or _logger)
     except Exception:
@@ -305,8 +350,10 @@ def _write_end(timeline: RecordTimeline, internal: str, logger: logging.Logger) 
     outcome = _outcome(internal, disposition, reason, exc, noted_outcome)
     # Deleted while it was being indexed: nobody acts on it.
     level = logging.INFO if is_record_deleted(exc) else _level(outcome, disposition, reason, cls)
-    if isinstance(end_level, int) and outcome == "skipped" and reason == "requeued":
-        level = end_level  # a hand-back's own level: a wake that repeats an earlier pause is DEBUG
+    if isinstance(end_level, int) and outcome == "skipped" and reason in ("requeued", "rate_limited"):
+        # A hand-back's own level: a wake that repeats an earlier pause, or a record of a connector its source paused,
+        # is DEBUG.
+        level = end_level
     if reason == "terminal" and exc is not None and is_source_refusal(exc):
         reason = "source_refused"  # the source's 4xx with a stored reason, at its class's level
     fields = {
@@ -318,6 +365,7 @@ def _write_end(timeline: RecordTimeline, internal: str, logger: logging.Logger) 
         "tier": timeline.tier,
         "duration_ms": round((time.perf_counter() - timeline.started) * 1000),
         **timeline.timing_fields(),
+        **timeline.graph.as_fields(),
         "cause_type": innermost_type(exc) if exc is not None and has_chain(exc) else None,
         "code": code if isinstance(code := getattr(exc, "code", None), str) else None,
         **facts,  # noted facts win, record_id and event_type included (a stage job's record)
@@ -357,6 +405,10 @@ def _level(outcome: str, disposition: object, reason: object, cls: str | None) -
         return logging.INFO
     if disposition == "dead_letter" and reason != "terminal":
         return logging.ERROR  # gave up on a record a retry would not fix: a human reindexes it
+    if disposition == "retry":
+        # Another attempt follows. If it fails too, the attempt that gives up logs at ERROR;
+        # one that recovers was never a fault anyone acts on, so it does not page.
+        return logging.WARNING
     return max(logging.WARNING, level_for(cls)) if cls else logging.WARNING
 
 

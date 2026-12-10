@@ -154,7 +154,7 @@ from app.harness.schedules import (
     schedule_reader,
 )
 from app.harness.schedules import schedule_tools as schedule_toolset
-from app.harness.tool_provenance import platform_rule
+from app.harness.tool_provenance import added_rules, platform_rule
 from app.harness.web_addresses import run_addresses
 from app.harness.worker.claimer import RUN_JOB_SOURCE
 from app.harness.write_identity.ports import write_identity_port
@@ -344,6 +344,10 @@ class Catalog:
             for name, children in delegates.items()
         )
         return dataclasses.replace(self, tools=self.tools + added, delegates=dict(delegates))
+
+    def offered_names(self) -> list[str]:
+        """The tools the model is offered: every catalog tool but the retired names that stay callable."""
+        return [tool.name for tool in self.tools if not tool.hidden]
 
     def effects(self) -> dict[str, ToolEffect]:
         effects: dict[str, ToolEffect] = {}
@@ -862,7 +866,7 @@ class PipesHubRuntimeAssembler:
                 deliverable=pinned_deliverable(claim.spec, run.query).name,
                 budget=RunBudget.of_claim(claim),
                 sources=ConnectedSources.of(
-                    tools.registry, (t.name for t in built.catalog.tools),
+                    tools.registry, built.catalog.offered_names(),
                     essential=env.context.essential_toolset_names, state=env.context.tool_state,
                     known=lazy.sources() if (lazy := lazy_servers(tools.sources)) is not None else (),
                 ),
@@ -1350,10 +1354,10 @@ def _compose(
         registry,
         transports,
         hooks=hooks.registry,
-        allowed={t.name for t in catalog.tools},
+        allowed=set(catalog.offered_names()),
         skills=skill_manager is not None,
     )
-    flat_names = [t.name for t in catalog.tools]
+    flat_names = catalog.offered_names()
     pre_run: list[PreRunStep] = []
     if memory is not None and memory.recalled:
         pre_run.append(MemoryRecallStep(memory.source, log=log))
@@ -1435,7 +1439,7 @@ def _shape(
         granted=sum(1 for t in catalog.tools if t.grant is not None),
         platform=sum(1 for t in catalog.tools if t.grant is None),
         delegates=len(catalog.delegates),
-        withheld=len(tools.sourced) - len(composed.flat_names),
+        withheld=sum(1 for t in tools.sourced if not t.hidden) - len(composed.flat_names),
         **{f"from_{name}": count for name, count in sorted(tools.by_source.items())},
     )
     citations = CitationJournal(env.context, registry=registry, log=log)
@@ -1476,6 +1480,7 @@ def _shape(
         sub_agent=sub_agent,
         deep=run.deep,
         plan=plan_ledger,
+        content=tools.content_store,
         log=log,
     )
     routes = disclosure.routes()
@@ -1494,7 +1499,7 @@ def _shape(
     stamp = ProvenanceStamp.for_tools(
         [*effects, *deferred_ids], catalog.provenance(), journal=claim.journal_accepts(PROVENANCE_RECORDS),
         sources_of=call_provenance,
-        late_rule=lambda name: MCP_RULE if lazy is not None and lazy.owns(name) else None,
+        late_rule=lambda name: late_rule(registry, name, lazy),
         log=log, review=review,
     )
     port = RegistryToolPort(
@@ -1837,8 +1842,11 @@ def _sub_agent_spec(
             loop=ReActLoop(),
         )
     from app.agents.agent_loop.factory import session_tool_grant
+    from app.harness.assembly.deep import without_coordinator_memory_tools
 
-    names = [n for n in spec.tool_names if TAG_UI_ONLY not in registry.tags_for_name(n)]
+    names = without_coordinator_memory_tools(
+        [n for n in spec.tool_names if TAG_UI_ONLY not in registry.tags_for_name(n)]
+    )
     # The child's session list is fixed at its first request (R4): what the loop granted it mid-run is in it now.
     names = session_tool_grant(names, env.context, registry) if names else names
     return spec.model_copy(update={"tool_names": names, "max_turns": claim.spec.budgets.max_turns}), domain
@@ -1952,6 +1960,16 @@ def late_effect(
     return dataclasses.replace(effect, tool_id=f"{PLATFORM}@dynamic/{name}")
 
 
+def late_rule(registry: ToolRegistry, name: str, lazy: LazyMcpServers | None = None) -> ProvenanceRule | None:
+    """The provenance rule of a tool registered mid-run, from the effect ``late_effect`` gives it: an MCP server's tool
+    built at first use ``MCP_RULE``, a ``LATE_TOOLS`` tool by what it returns (``added_rules``); ``None`` for any other.
+    A deferred tool is not looked up here: its rule is its catalog declaration."""
+    if lazy is not None and lazy.owns(name):
+        return MCP_RULE
+    effect = late_effect(registry, name, None, lazy)
+    return None if effect is None else added_rules({name: effect}, {})[name]
+
+
 def first_use_preparer(
     sources: Iterable[ToolSource], registry: ToolRegistry
 ) -> Callable[[Sequence[str]], Awaitable[Mapping[str, str] | None]] | None:
@@ -2048,4 +2066,4 @@ def _transport_provider() -> str:
     return provider()
 
 
-__all__ = ["Catalog", "PipesHubRuntimeAssembler", "RunContainer", "build_catalog", "late_effect", "run_org_context"]
+__all__ = ["Catalog", "PipesHubRuntimeAssembler", "RunContainer", "build_catalog", "late_effect", "late_rule", "run_org_context"]

@@ -125,6 +125,10 @@ interface MentionMenuProps {
   sources?: MentionSourcesOptions;
   /** One line under the list. `undefined` shows the keys the first time the menu ever opens; `null` shows nothing. */
   footer?: React.ReactNode | null;
+  /** No row is highlighted until an arrow key or the pointer picks one, so Enter before that is left to the text. */
+  manualHighlight?: boolean;
+  /** The list's accessible name; unset, it is the `@` menu's. */
+  listLabel?: string;
 }
 
 interface Row {
@@ -476,7 +480,7 @@ function ItemRow({
         transition: 'background-color var(--motion-micro) var(--motion-ease)',
       }}
     >
-      {checkbox}
+      {checkbox ?? item.checkbox}
       {item.icon ? (
         <span style={{ ...iconBox, opacity: item.disabled ? 0.5 : 1 }} aria-hidden>
           {item.icon}
@@ -675,8 +679,10 @@ function searchRow(item: KnowledgeHubNode, metaCache: Record<string, { name: str
   };
 }
 
+// Source rows are known by identity, so a host item whose key or value looks like one is never read as one.
+const SOURCE_ROWS = new WeakSet<object>();
 const rowOfItem = (item: MentionMenuItem): Row | null =>
-  item.key.startsWith('source:') ? (item.value as Row) : null;
+  typeof item.value === 'object' && item.value !== null && SOURCE_ROWS.has(item.value) ? (item.value as Row) : null;
 
 // ── The menu ──
 
@@ -701,6 +707,8 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
     groups: hostGroups,
     sources = {},
     footer,
+    manualHighlight = false,
+    listLabel,
   },
   ref
 ) {
@@ -711,6 +719,8 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
   const userId = useAuthStore((s) => s.user?.id ?? null);
   const [stack, setStack] = useState<View[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
+  // With `manualHighlight`, no row is active until the user moves to one; typing on takes it away again.
+  const [idle, setIdle] = useState(manualHighlight);
   const [atEnd, setAtEnd] = useState(true);
   const [recentTick, setRecentTick] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -735,7 +745,7 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
   const filter = query.trim();
   const searching = filter.length >= MENTION_SEARCH_MIN_CHARS;
   const preferred = sources.preferred && sources.preferred.length > 0 && top === null ? sources.preferred : null;
-  const sourcesShown = !sources.hidden || top !== null;
+  const sourcesShown = !sources.hidden || (top !== null && top.kind !== 'group');
   const roots = useHubRoots(sourcesShown && level === null && (preferred === null || top?.kind === 'browse'));
   const children = useNodeChildren(sourcesShown ? (level?.nodeType ?? '') : '', sourcesShown ? (level?.id ?? '') : '');
   const search = useMentionSearch(sourcesShown && searching ? filter : '', level);
@@ -760,15 +770,18 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `recentTick` re-reads what a pick stored
   const recent = useMemo(() => recentSourceTimes(readRecentSources(userId)), [userId, recentTick]);
   const sourceItem = useCallback(
-    (row: Row): MentionMenuItem => ({
-      key: `source:${row.node.id}`,
-      label: row.node.name,
-      description: row.node.subtitle,
-      icon: <NodeIcon row={row} size={18} />,
-      canOpen: Boolean(row.node.hasChildren),
-      recentAt: recent.get(row.node.id),
-      value: row,
-    }),
+    (row: Row): MentionMenuItem => {
+      SOURCE_ROWS.add(row);
+      return {
+        key: `source:${row.node.id}`,
+        label: row.node.name,
+        description: row.node.subtitle,
+        icon: <NodeIcon row={row} size={18} />,
+        canOpen: Boolean(row.node.hasChildren),
+        recentAt: recent.get(row.node.id),
+        value: row,
+      };
+    },
     [recent]
   );
 
@@ -916,13 +929,17 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
   const clampedIndex = Math.min(activeIndex, Math.max(rows.length - 1, 0));
 
   useEffect(() => {
+    setIdle(manualHighlight);
+  }, [query, manualHighlight]);
+
+  useEffect(() => {
     setActiveIndex(0);
     listRef.current?.scrollTo?.({ top: 0 });
   }, [viewKey]);
 
-  const { fromPointer } = useActiveOptionInView(listRef, '[data-mention-active]', clampedIndex);
+  const { fromPointer } = useActiveOptionInView(listRef, '[data-mention-active]', idle ? undefined : clampedIndex);
 
-  const activeId = rows.length > 0 ? `${listId}-${clampedIndex}` : undefined;
+  const activeId = rows.length > 0 && !idle ? `${listId}-${clampedIndex}` : undefined;
   useEffect(() => {
     onActiveChange(activeId);
   }, [activeId, onActiveChange]);
@@ -1020,7 +1037,7 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
     ref,
     () => ({
       keyDown: (event, caretAtEnd) => {
-        const row = rows[clampedIndex];
+        const row = idle ? undefined : rows[clampedIndex];
         const composing = event.isComposing ?? event.nativeEvent?.isComposing ?? false;
         // Alt+Enter ticks the row: a space must stay a space, for a name that has one.
         const ticking = checkable && event.altKey && event.key === 'Enter';
@@ -1031,13 +1048,15 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
           case 'ArrowDown':
             if (rows.length === 0) return false;
             event.preventDefault();
-            setActiveIndex((clampedIndex + 1) % rows.length);
+            setIdle(false);
+            setActiveIndex(idle ? 0 : (clampedIndex + 1) % rows.length);
             if (clampedIndex + 1 >= rows.length - 1 && hasMore) loadMore();
             return true;
           case 'ArrowUp':
             if (rows.length === 0) return false;
             event.preventDefault();
-            setActiveIndex((clampedIndex - 1 + rows.length) % rows.length);
+            setIdle(false);
+            setActiveIndex(idle ? rows.length - 1 : (clampedIndex - 1 + rows.length) % rows.length);
             return true;
           case 'ArrowRight': {
             const source = row?.type === 'item' ? rowOfItem(row.item) : null;
@@ -1075,7 +1094,7 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
         }
       },
     }),
-    [rows, clampedIndex, hasMore, loadMore, open, back, stack.length, query, sections, searching, activate, checkable]
+    [rows, clampedIndex, idle, hasMore, loadMore, open, back, stack.length, query, sections, searching, activate, checkable]
   );
 
   const empty =
@@ -1142,7 +1161,7 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
         ref={listRef}
         id={listId}
         role="listbox"
-        aria-label={t('chat.atMenu.label', { defaultValue: 'Mention suggestions' })}
+        aria-label={listLabel ?? t('chat.atMenu.label', { defaultValue: 'Mention suggestions' })}
         className="no-scrollbar"
         onScroll={measureEnd}
         style={{
@@ -1192,10 +1211,11 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
                   section.rows.map((row) => {
                     const index = rowIndex++;
                     const id = `${listId}-${index}`;
-                    const active = index === clampedIndex;
+                    const active = index === clampedIndex && !idle;
                     const hover = () => {
-                      if (index === clampedIndex) return;
+                      if (index === clampedIndex && !idle) return;
                       fromPointer();
+                      setIdle(false);
                       setActiveIndex(index);
                     };
                     if (row.type === 'more') {

@@ -1,6 +1,6 @@
 # Node test suite — agent guide
 
-The Mocha suite for the Node API (`backend/nodejs/apps`): unit tests that run on every pull request, and real-store tests (`*.itest.ts`): the module MongoDB and Redis ones in the unit-test job (`test:itest`), the rest in their own workflows, though some are run by none (see below). Read this before you add or move a test, a helper or a global hook, or before you change `.mocharc.yaml`, `.c8rc.json` or the test scripts in `package.json`.
+The Mocha suite for the Node API (`backend/nodejs/apps`): unit tests that run on every pull request, and real-store tests (`*.itest.ts`): the module MongoDB and Redis ones in the unit-test job (`test:itest`), the rest in their own workflows; `scripts/test_node_itest_runners.py` fails a pull request whose itest no job runs. Read this before you add or move a test, a helper or a global hook, or before you change `.mocharc.yaml`, `.c8rc.json` or the test scripts in `package.json`.
 
 Repo-wide rules are in the root [AGENTS.md](../../../../AGENTS.md). Setup, the npm scripts and coverage reports are in [README.md](./README.md); this file adds what it does not say. How each module's tests are run is in that module's guide (for example [libs/middlewares/AGENTS.md](../src/libs/middlewares/AGENTS.md)).
 
@@ -11,7 +11,7 @@ flowchart LR
   Rc[".mocharc.yaml<br/>require: global mocks and hooks<br/>spec: tests/**/*.test.ts"] --> Unit["npm test<br/>c8 + mocha, 4 parallel workers"]
   Unit --> UT["unit-test.yml<br/>nodejs-unit-tests (Node 22, 24): test:coverage-gate<br/>redis-cluster job: whole suite, serial"]
   Itest["*.itest.ts<br/>real MongoDB, PostgreSQL, MinIO, Azurite"] -->|"mocha --no-config, npm run test:pg*"| WF["storage-backends.yml, pg-stores.yml,<br/>pg-runtime.yml, node-pg-runtime.yml,<br/>docstore-migrate.yml"]
-  WF --> Skip["scripts/assert_no_skips.py<br/>a skip fails most of these jobs"]
+  WF --> Skip["scripts/assert_no_skips.py<br/>a skip fails each of these jobs"]
 ```
 
 - `.mocharc.yaml` loads the global mocks and root hooks before any test file, runs `tests/**/*.test.ts` in 4 parallel workers, with a 10 s timeout per test.
@@ -49,7 +49,7 @@ flowchart LR
 
 **No real connections in a unit test.** ioredis and kafkajs are replaced globally, and `helpers/no-network-global.ts` refuses any dial past loopback and fails the test (unless its title says `@network`). Use the fakes in `helpers/` (and `envGuard()` for `process.env`) before writing a new one, and put a new shared fake there.
 
-**A real-store test is a `*.itest.ts` file, and something must run it.** `npm test` never loads one. It skips itself when its environment variables are missing (each file's header lists them). `pg-stores.yml`, `pg-runtime.yml`, `docstore-migrate.yml` and the MongoDB job in `storage-backends.yml` fail on any skip (`scripts/assert_no_skips.py`; `docstore-migrate.yml` allows only its opt-in `timing` suite, which runs with `MIGRATE_SCALE=1`); `node-pg-runtime.yml` and the file-storage job do not check. `test:pg-stores` runs `tests/stores/pg-*.itest.ts` by glob, but `storage-backends.yml` names its Mongo files one by one: a new `mongo-*.itest.ts` runs in CI only once it is added there. Most existing `stores/mongo-*.itest.ts` files (identity, oauth, conversation, delegation, ...) are named by no workflow, so their contract cases run in CI on PostgreSQL only.
+**A real-store test is a `*.itest.ts` file, and something must run it.** `npm test` never loads one. It skips itself, or fails, when its environment variables are missing (each file's header lists them). `pg-stores.yml`, `pg-runtime.yml`, `node-pg-runtime.yml`, `docstore-migrate.yml`, `ai-mode-stores.yml` and both jobs in `storage-backends.yml` fail on any skip (`scripts/assert_no_skips.py`; `docstore-migrate.yml` allows only its opt-in `timing` suite, which runs with `MIGRATE_SCALE=1`, and the file-storage job only its Azure-only case on S3). `test:pg-stores` runs `tests/stores/pg-*.itest.ts` by glob, and `storage-backends.yml` runs `tests/stores/mongo*.itest.ts` by glob (except `mongo-fence`, which needs `enableTestCommands` and runs in `docstore-migrate.yml`), so the MongoDB half of each contract runs in CI too. `test:pg-import` runs in `pg-stores.yml`.
 
 **A repository change is tested through its shared contract.** A method on a repository with a `mongo.ts` and a `pg.ts` gets its cases in `stores/contract/<name>.contract.ts`, which both stores' itest files call, not in one store's file (root [AGENTS.md](../../../../AGENTS.md), "Storage is pluggable").
 
@@ -61,7 +61,7 @@ flowchart LR
 - **The logger-isolation hook reports at the end, not in `afterEach`** (#4796). A failing `afterEach` makes Mocha skip the rest of the suite and its cleanup.
 - **A serial run guards against root `sinon.restore` hooks** (#3552). The bug only shows without `--parallel`, so the guard test is written to fail there.
 - **Workers wait to write coverage on SIGTERM** (#3520). Mocha's pool killed workers mid-write under c8 and their coverage was silently lost.
-- **A real-store workflow fails on a skip** (`scripts/assert_no_skips.py`, #4706), where it runs that check: `pg-stores.yml`, `pg-runtime.yml`, `docstore-migrate.yml` and the MongoDB job in `storage-backends.yml`, not `node-pg-runtime.yml` or the file-storage job. Apart from an opt-in suite such as that `MIGRATE_SCALE=1` timing run (allowed with `--allow`), a suite skips only when its service is missing, which in CI means the workflow is broken; a green run with skips tested nothing.
+- **A real-store workflow fails on a skip** (`scripts/assert_no_skips.py`, #4706): `pg-stores.yml`, `pg-runtime.yml`, `node-pg-runtime.yml`, `docstore-migrate.yml`, `ai-mode-stores.yml` and both jobs in `storage-backends.yml`. `scripts/test_node_itest_runners.py` fails a step that runs a `tests/stores`, `tests/libs` or `tests/scripts` itest unless an `assert_no_skips.py` call in its job reads that step's report. Apart from an opt-in suite such as that `MIGRATE_SCALE=1` timing run (allowed with `--allow`), a suite skips only when its service is missing, which in CI means the workflow is broken; a green run with skips tested nothing.
 
 ## Changing this code
 
@@ -75,7 +75,7 @@ flowchart LR
 ### Adding a real-store test
 
 - [ ] Name it `*.itest.ts`, list its environment variables in the file header, and skip only when they are missing.
-- [ ] Make sure a workflow runs it: a glob in `test:itest` or a `test:pg*` script, or the file list in `storage-backends.yml` or `docstore-migrate.yml`. Add the path to that workflow's `paths` filter if it is not covered.
+- [ ] Make sure a workflow runs it: a glob in `test:itest` or a `test:pg*` script, or a glob in `storage-backends.yml` or `docstore-migrate.yml`; `scripts/test_node_itest_runners.py` fails if none does. Add the path to that workflow's `paths` filter if it is not covered.
 - [ ] For a repository, add the cases to its contract in `stores/contract/` so both stores run them.
 
 ### Editing `.mocharc.yaml`, the global helpers or the coverage gates
@@ -119,6 +119,8 @@ Real stores (each file's header lists the variables; `README.md` shows a MongoDB
 npm run test:pg-stores        # PG_TEST_BINS, PG_TEST_PGBOUNCER, PG_TEST_MIGRATE_PYTHON; MONGO_IT_URI for the cross-store files
 npm run test:pg               # node-pg-runtime.yml
 npm run test:pg-services      # pg-runtime.yml
+npm run test:pg-import        # pg-stores.yml (PG_TEST_BINS)
+npm run test:ai-mode-stores   # ai-mode-stores.yml: REDIS_IT_URL, PG_RUNTIME_TEST_URL, ETCD_IT_URL
 ```
 
 ## Keeping this file true

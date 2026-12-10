@@ -4,14 +4,17 @@
  */
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, cleanup, fireEvent, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import type { Conversation } from '../types';
+import { useToastStore } from '@/lib/store/toast-store';
+import { refusal } from '../../__tests__/refusal';
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/config', () => ({ chatExtension: { formatConversationTitle: (title: string | undefined) => title } }));
-vi.mock('../api', () => ({ ArchivedChatsApi: {} }));
+const api = vi.hoisted(() => ({ restoreConversation: vi.fn() }));
+vi.mock('../api', () => ({ ArchivedChatsApi: api }));
 
 import { ArchivedChatsSidebar } from '../components/archived-chats-sidebar';
 
@@ -90,5 +93,24 @@ describe('the archive shelf row menu', () => {
 
     expect(await screen.findAllByRole('menuitem')).toHaveLength(2);
     expect(onSelect).not.toHaveBeenCalled();
+  });
+});
+
+describe('the archive shelf: a refused restore', () => {
+  it("says why under the shelf's title, in one toast", async () => {
+    useToastStore.getState().clearAll();
+    api.restoreConversation.mockRejectedValue(refusal(409, 'A chat with this title is already in your list'));
+    renderShelf();
+    await menuEntries('My plan');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Restore' }));
+
+    await waitFor(() =>
+      expect(
+        useToastStore
+          .getState()
+          .toasts.filter((t) => !t.isExiting)
+          .map((t) => [t.variant, t.title, t.description]),
+      ).toEqual([['error', 'Failed to restore chat', 'A chat with this title is already in your list. Reference: req-e9e']]),
+    );
   });
 });

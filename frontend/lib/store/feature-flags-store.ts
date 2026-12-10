@@ -32,6 +32,8 @@ interface FeatureFlagsState {
   engineRuns: boolean;
   /** The server serves "Continue privately" (SS3): the durable harness infrastructure is ready. */
   continuePrivately: boolean;
+  /** The server turned the data explorer on (`DATA_EXPLORER_ENABLED`); its routes still check for an org admin. */
+  dataExplorer: boolean;
   loading: boolean;
   /**
    * The last read failed, so `flags` is a stand-in (`{}`, or the last good answer) and says nothing about what the
@@ -44,6 +46,8 @@ interface FeatureFlagsState {
 
 interface FeatureFlagsActions {
   fetchFlags: () => Promise<void>;
+  /** Reads the flags again when the last answer is older than `maxAgeMs`. */
+  refreshIfStale: (maxAgeMs: number) => Promise<void>;
 }
 
 export type FeatureFlagsStore = FeatureFlagsState & FeatureFlagsActions;
@@ -52,6 +56,10 @@ const EFFECTIVE_FLAGS_URL =
   '/api/v1/configurationManager/platform/feature-flags/effective';
 
 let fetchPromise: Promise<void> | null = null;
+/** When the server last answered with the flags (0 = never). */
+let lastAnsweredAt = 0;
+/** When refreshIfStale last asked (0 = never), so a failing read is not retried on every focus. */
+let lastStaleRefreshAt = 0;
 
 /**
  * The waits before each retry of a failed read (UIADOPT1-FU-1): a transient network error on first load, such as
@@ -76,6 +84,7 @@ interface EffectiveFlagsResponse {
   harnessReconcile?: unknown;
   continuePrivately?: unknown;
   engineRuns?: unknown;
+  dataExplorer?: unknown;
 }
 
 /** One read: asked again on no answer (NO_ANSWER_RETRY_MS); a read that still fails falls back and retries later. */
@@ -125,6 +134,7 @@ export const useFeatureFlagsStore = create<FeatureFlagsStore>()(
       harnessReconcile: false,
       continuePrivately: false,
       engineRuns: false,
+      dataExplorer: false,
       loading: false,
       readFailed: false,
       retrying: false,
@@ -147,11 +157,13 @@ export const useFeatureFlagsStore = create<FeatureFlagsStore>()(
               state.harnessReconcile = data?.harnessReconcile === true;
               state.continuePrivately = data?.continuePrivately === true;
               state.engineRuns = data?.engineRuns === true;
+              state.dataExplorer = data?.dataExplorer === true;
               state.loading = false;
               state.readFailed = false;
               state.retrying = false;
             });
             attempt = 0;
+            lastAnsweredAt = Date.now();
           } catch {
             // Mark the load as finished rather than leaving `flags` null forever.
             // An indefinite `null` would permanently block pages that wait for
@@ -183,6 +195,13 @@ export const useFeatureFlagsStore = create<FeatureFlagsStore>()(
           fetchPromise = null;
         }
       },
+
+      refreshIfStale: async (maxAgeMs: number) => {
+        const now = Date.now();
+        if (now - lastAnsweredAt < maxAgeMs || now - lastStaleRefreshAt < maxAgeMs) return;
+        lastStaleRefreshAt = now;
+        await useFeatureFlagsStore.getState().fetchFlags();
+      },
     })),
     { name: 'FeatureFlagsStore' },
   ),
@@ -192,6 +211,8 @@ export const useFeatureFlagsStore = create<FeatureFlagsStore>()(
 // own through HealthGate. A switch to another org keeps the app on screen, so it loads them here.
 onSessionEnd(({ refetch }) => {
   fetchPromise = null;
+  lastAnsweredAt = 0;
+  lastStaleRefreshAt = 0;
   generation += 1;
   attempt = 0;
   if (retryTimer) clearTimeout(retryTimer);
@@ -224,11 +245,11 @@ export const selectProjectsEnabled = (s: FeatureFlagsStore) =>
 /** Chat "Compare models" defaults to disabled; admins opt in from Labs. */
 export const selectChatCompareEnabled = (s: FeatureFlagsStore) =>
   s.flags?.ENABLE_CHAT_COMPARE === true;
+/** The prompt library (Beta) defaults to disabled; admins opt in from Labs. */
+export const selectPromptLibraryEnabled = (s: FeatureFlagsStore) =>
+  s.flags?.ENABLE_PROMPT_LIBRARY === true;
 /** Skills default to enabled (Beta); admins opt out from Labs. */
 export const selectSkillsEnabled = (s: FeatureFlagsStore) => s.flags?.ENABLE_SKILLS !== false;
-/** The trash ("Move Deleted Records to the Trash") defaults to disabled; admins opt in from Labs. */
-export const selectSoftDeleteEnabled = (s: FeatureFlagsStore) =>
-  s.flags?.ENABLE_SOFT_DELETE === true;
 /** User/org prompt context defaults to enabled; admins opt out from Labs. */
 export const selectUserContextEnabled = (s: FeatureFlagsStore) =>
   s.flags?.ENABLE_USER_CONTEXT !== false;
@@ -270,6 +291,9 @@ export const selectEngineRunsEnabled = (s: Pick<FeatureFlagsState, 'engineRuns'>
 /** Whether this deployment serves "Continue privately" on shared conversations (SS3). */
 export const selectContinuePrivatelyEnabled = (s: Pick<FeatureFlagsState, 'continuePrivately'>) =>
   s.continuePrivately === true;
+
+/** The data explorer is served by this deployment; only org admins may open it. */
+export const selectDataExplorerEnabled = (s: Pick<FeatureFlagsState, 'dataExplorer'>) => s.dataExplorer === true;
 
 /** Reusing previewed record content defaults to enabled; admins opt out from Labs. */
 export const selectRecordPreviewCacheEnabled = (s: FeatureFlagsStore) =>

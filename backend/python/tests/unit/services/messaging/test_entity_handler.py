@@ -24,6 +24,7 @@ from app.exceptions.non_retryable import NonRetryableError
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres.identity import IdentityMixin
+from app.services.graph_db.taxonomy import global_department_key
 from app.services.messaging.kafka.handlers.entity import EntityEventService
 from app.utils.logger import log_record_fields
 from tests.unit.attempt_start import attempt_start_via
@@ -135,6 +136,133 @@ class TestProcessEvent:
 class TestOrgCreated:
     """Tests for __handle_org_created."""
 
+    @staticmethod
+    def _recording_graph(existing_departments: list[dict]) -> tuple[AsyncMock, list[tuple]]:
+        calls: list[tuple] = []
+        graph_provider = AsyncMock()
+
+        stored = list(existing_departments)      # the departments the store holds: a seed's writes are read back
+
+        async def upsert(nodes, collection, *a, **k) -> None:
+            calls.append(("upsert", collection, [n.get("departmentName") or n.get("id") for n in nodes]))
+            if collection == CollectionNames.DEPARTMENTS.value:
+                stored.extend(nodes)
+
+        async def read(collection, filters, *a, **k) -> list[dict]:
+            calls.append(("read", collection, filters))
+            return [dict(d) for d in stored if all(d.get(f) == v for f, v in filters.items())]
+
+        async def edges(edges, collection, *a, **k) -> None:
+            calls.append(("edges", collection, [e["to_id"] for e in edges]))
+
+        graph_provider.batch_upsert_nodes = AsyncMock(side_effect=upsert)
+        graph_provider.get_nodes_by_filters = AsyncMock(side_effect=read)
+        graph_provider.create_edges_if_absent = AsyncMock(side_effect=edges)
+        return graph_provider, calls
+
+    @pytest.mark.asyncio
+    async def test_the_departments_are_seeded_after_the_org_and_before_they_are_linked(self) -> None:
+        """A store with no departments (PostgreSQL) gets every default one, and the org is linked to what is then there."""
+        from app.config.constants.arangodb import DepartmentNames
+
+        graph_provider, calls = self._recording_graph([])
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._create_all_team_for_org = AsyncMock()
+
+        assert await svc.process_event("orgCreated", {"orgId": "org-1", "accountType": AccountType.ENTERPRISE.value, "userId": "u-1"})
+
+        assert [c[:2] for c in calls] == [
+            ("upsert", CollectionNames.ORGS.value),
+            ("read", CollectionNames.DEPARTMENTS.value),        # which departments exist
+            ("upsert", CollectionNames.DEPARTMENTS.value),      # the missing ones
+            ("read", CollectionNames.DEPARTMENTS.value),        # what the org links to
+            ("edges", CollectionNames.ORG_DEPARTMENT_RELATION.value),
+        ]
+        assert calls[2][2] == [d.value for d in DepartmentNames]
+        assert calls[4][2] == [global_department_key(d.value) for d in DepartmentNames], "the org is linked to every seeded department"
+
+    @pytest.mark.asyncio
+    async def test_existing_departments_are_not_written_again_and_are_linked(self) -> None:
+        from app.config.constants.arangodb import DepartmentNames
+
+        existing = [{"id": f"k{i}", "departmentName": d.value} for i, d in enumerate(DepartmentNames)]
+        graph_provider, calls = self._recording_graph(existing)
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._create_all_team_for_org = AsyncMock()
+
+        assert await svc.process_event("orgCreated", {"orgId": "org-1", "accountType": AccountType.ENTERPRISE.value, "userId": "u-1"})
+
+        assert [c for c in calls if c[0] == "upsert" and c[1] == CollectionNames.DEPARTMENTS.value] == []
+        assert [c for c in calls if c[0] == "edges"] == [
+            ("edges", CollectionNames.ORG_DEPARTMENT_RELATION.value, [d["id"] for d in existing]),
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("seeded", [False, True], ids=["no-departments-yet", "departments-there"])
+    async def test_a_bootstrap_of_an_org_that_exists_still_seeds_and_links_the_departments(self, seeded: bool) -> None:
+        """A bootstrap retried after a failure that followed the org's write returns early; the departments are seeded and linked first."""
+        from app.config.constants.arangodb import DepartmentNames
+
+        existing = [{"id": f"k{i}", "departmentName": d.value} for i, d in enumerate(DepartmentNames)]
+        graph_provider, calls = self._recording_graph(existing if seeded else [])
+        graph_provider.create_node_if_absent = AsyncMock(return_value=False)
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._create_all_team_for_org = AsyncMock()
+
+        assert await svc._handle_org_created({"orgId": "org-1", "accountType": AccountType.ENTERPRISE.value}, bootstrap=True) is True
+
+        assert (("upsert", CollectionNames.DEPARTMENTS.value) in [c[:2] for c in calls]) is not seeded
+        assert [c[:2] for c in calls if c[0] == "read"][-1] == ("read", CollectionNames.DEPARTMENTS.value)
+        linked = [d["id"] for d in existing] if seeded else [global_department_key(d.value) for d in DepartmentNames]
+        assert [c for c in calls if c[0] == "edges"] == [("edges", CollectionNames.ORG_DEPARTMENT_RELATION.value, linked)]
+        svc._create_all_team_for_org.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_seed_the_store_refused_fails_the_event_before_any_link(self) -> None:
+        """ArangoDB answers False for a write it refused part of: the event fails and is delivered again, it is not acknowledged with an org
+        that has no departments."""
+        from app.exceptions.graph_db_exceptions import GraphWriteError
+
+        graph_provider, calls = self._recording_graph([])
+        written = graph_provider.batch_upsert_nodes.side_effect
+
+        async def refuse_departments(nodes, coll, *a, **k) -> bool | None:
+            if coll == CollectionNames.DEPARTMENTS.value:
+                return False
+            return await written(nodes, coll, *a, **k)
+
+        graph_provider.batch_upsert_nodes = AsyncMock(side_effect=refuse_departments)
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._create_all_team_for_org = AsyncMock()
+
+        with pytest.raises(GraphWriteError):
+            await svc._handle_org_created({"orgId": "org-1", "accountType": AccountType.ENTERPRISE.value})
+
+        assert ("upsert", CollectionNames.ORGS.value, ["org-1"]) in calls, "the org was written before the refused seed"
+        assert [c for c in calls if c[0] == "edges"] == []
+        svc._create_all_team_for_org.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_seed_the_store_refused_does_not_fail_a_first_requests_bootstrap(self) -> None:
+        """For a first request the org and its All team are still written; the event and the start-up step seed the departments."""
+        graph_provider, calls = self._recording_graph([])
+        graph_provider.create_node_if_absent = AsyncMock(return_value=True)
+        written = graph_provider.batch_upsert_nodes.side_effect
+
+        async def refuse_departments(nodes, coll, *a, **k) -> bool | None:
+            if coll == CollectionNames.DEPARTMENTS.value:
+                return False
+            return await written(nodes, coll, *a, **k)
+
+        graph_provider.batch_upsert_nodes = AsyncMock(side_effect=refuse_departments)
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._create_all_team_for_org = AsyncMock()
+
+        assert await svc._handle_org_created({"orgId": "org-1", "accountType": AccountType.ENTERPRISE.value}, bootstrap=True) is True
+
+        graph_provider.create_node_if_absent.assert_awaited_once()
+        svc._create_all_team_for_org.assert_awaited_once()
+
     @pytest.mark.asyncio
     async def test_enterprise_account_type(self):
         """Business/enterprise payload maps to ENTERPRISE account type."""
@@ -212,7 +340,7 @@ class TestOrgCreated:
                 {"_key": "dept-2", "departmentName": "Sales"},
             ]
         )
-        graph_provider.batch_create_edges = AsyncMock()
+        graph_provider.create_edges_if_absent = AsyncMock()
         svc = _make_entity_service(graph_provider=graph_provider)
         svc._create_kb_connector_app_instance = AsyncMock()
 
@@ -225,15 +353,15 @@ class TestOrgCreated:
         assert result is True
 
         # Should create department edges
-        graph_provider.batch_create_edges.assert_awaited()
+        graph_provider.create_edges_if_absent.assert_awaited()
 
     @pytest.mark.asyncio
     async def test_no_departments_no_edge_creation(self):
-        """When no departments exist, no edge creation call is made."""
+        """When the read after the seed finds no department, no link is written."""
         graph_provider = AsyncMock()
         graph_provider.batch_upsert_nodes = AsyncMock()
         graph_provider.get_nodes_by_filters = AsyncMock(return_value=[])
-        graph_provider.batch_create_edges = AsyncMock()
+        graph_provider.create_edges_if_absent = AsyncMock()
         svc = _make_entity_service(graph_provider=graph_provider)
         svc._create_kb_connector_app_instance = AsyncMock()
 
@@ -245,7 +373,7 @@ class TestOrgCreated:
         result = await svc.process_event("orgCreated", payload)
         assert result is True
 
-        graph_provider.batch_create_edges.assert_not_awaited()
+        graph_provider.create_edges_if_absent.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_missing_registered_name_uses_default(self):
@@ -662,6 +790,21 @@ class TestUserDeleted:
         assert user_data["id"] == "user-key-1"
 
     @pytest.mark.asyncio
+    async def test_cached_access_moves_before_the_source_accounts_are_unlinked(self) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_email = AsyncMock(return_value=MagicMock(id="user-key-1", user_id=None))
+        svc = _make_entity_service(graph_provider=graph_provider)
+        order: list[str] = []
+        svc._unlink_source_accounts = AsyncMock(side_effect=lambda _key: order.append("unlink"))
+
+        async def notified(_org: str, **_people: object) -> None:
+            order.append("notify")
+
+        with patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock(side_effect=notified)):
+            assert await svc.process_event("userDeleted", {"orgId": "org-1", "email": "alice@test.com"}) is True
+        assert order[:2] == ["notify", "unlink"], "a stalled unlink must not keep access cached from before the delete"
+
+    @pytest.mark.asyncio
     async def test_a_late_delete_finds_its_user_by_user_id_not_the_new_holder_of_the_address(self) -> None:
         """u-old was deleted after u-new took the address. Its late userDeleted deactivates u-old, never u-new."""
         graph_provider = AsyncMock()
@@ -691,6 +834,24 @@ class TestUserDeleted:
         svc = _make_entity_service(graph_provider=graph_provider)
         assert await svc.process_event("userDeleted", {"orgId": "org-1", "userId": "u-old", "email": "alice@test.com"}) is False
         graph_provider.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_skill_erasure_still_removes_the_credentials_and_then_raises(self) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "key-1", "orgId": "org-1", "email": "a@b.com"})
+        svc = _make_entity_service(graph_provider=graph_provider)
+        steps = ("_remove_mcp_data", "_remove_personal_toolsets", "_remove_api_toolset_data", "_remove_personal_oauth_apps")
+        cleanup = {name: AsyncMock() for name in steps}
+        for name, step in cleanup.items():
+            setattr(svc, name, step)
+        down = RuntimeError("skill file storage unreachable")
+        with (
+            patch("app.services.messaging.kafka.handlers.entity.erase_skill_author", AsyncMock(side_effect=down)),
+            pytest.raises(RuntimeError, match="unreachable"),
+        ):
+            await svc.process_event("userDeleted", {"orgId": "org-1", "userId": "u-1", "email": "a@b.com"})
+        for step in cleanup.values():
+            step.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_user_not_found_returns_false(self):
@@ -1215,7 +1376,7 @@ class TestDefaultKbCreateConverges:
         graph = _KbGraph(conflicts_on=2, honours_explicit=honours_explicit)
         svc = _service_on(graph)
         with patch(
-            "app.services.messaging.kafka.handlers.entity.ConnectorFactory.create_and_start_sync",
+            "app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock, return_value=None,
         ):
             result = await svc._get_or_create_knowledge_base("user-key", "user-1", "org-1")
@@ -1243,7 +1404,7 @@ class TestDefaultKbCreateConverges:
             assert _kb_edges(graph, kb_id) == {(CollectionNames.PERMISSION.value, "user-key")}
 
         with patch(
-            "app.services.messaging.kafka.handlers.entity.ConnectorFactory.create_and_start_sync",
+            "app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock, return_value=None,
         ):
             result = await svc._get_or_create_knowledge_base("user-key", "user-1", "org-1")
@@ -1654,7 +1815,7 @@ class TestGetOrCreateKnowledgeBaseCreationActive:
         svc.app_container.connectors_map = {}
 
         with patch(
-            "app.services.messaging.kafka.handlers.entity.ConnectorFactory.create_and_start_sync",
+            "app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock,
             side_effect=RuntimeError("connector start failed"),
         ):
@@ -1778,7 +1939,7 @@ class TestCreateKbConnectorAppInstanceEdgeCases:
                 create=True,
             ):
                 with patch(
-                    "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+                    "app.connectors.core.factory.connector_factory.ConnectorFactory"
                 ) as mock_factory:
                     mock_factory.create_and_start_sync = AsyncMock(return_value=None)
                     result = await svc._create_kb_connector_app_instance("org-1", "u1")
@@ -1804,7 +1965,7 @@ class TestCreateKbConnectorAppInstanceEdgeCases:
                 create=True,
             ):
                 with patch(
-                    "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+                    "app.connectors.core.factory.connector_factory.ConnectorFactory"
                 ) as mock_factory:
                     mock_factory.create_and_start_sync = AsyncMock(return_value=None)
                     # Pass no created_by_user_id

@@ -5,7 +5,7 @@ import { Types } from 'mongoose'
 import { DefaultConversationGuards } from '../../../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards'
 import { ConversationNotFoundError } from '../../../../../src/modules/enterprise_search/services/conversation/domain/errors'
 import type { ConversationOperation } from '../../../../../src/modules/enterprise_search/services/conversation/domain/types'
-import { ChatSession } from '../../../../../src/modules/enterprise_search/schema/chat.session.schema'
+import { getConversationRepository } from '../../../../../src/libs/repositories/conversation'
 
 /**
  * Who may act on a chat as its owner, as main's lookups had it: sharing, the project link, delete, archive and
@@ -17,8 +17,6 @@ const ORG = new Types.ObjectId()
 const OWNER = new Types.ObjectId()
 const STARTER = new Types.ObjectId()
 const AGENT_KEY = 'agent-1'
-
-const leanOf = <T>(value: T) => ({ select: () => ({ lean: () => Promise.resolve(value) }) })
 
 const guards = () =>
   new DefaultConversationGuards({
@@ -37,7 +35,10 @@ const chat = (initiator: Types.ObjectId, agent: boolean) => ({
 })
 
 async function decide(op: ConversationOperation, kind: 'chat' | 'agent', session: Record<string, unknown>): Promise<unknown> {
-  sinon.stub(ChatSession, 'findOne').returns(leanOf(session) as never)
+  // The guard reads the session through the conversation repository, which returns ids as strings.
+  sinon.stub(getConversationRepository(), 'findLive').resolves(
+    Object.fromEntries(Object.entries(session).map(([k, v]) => [k, v instanceof Types.ObjectId ? String(v) : v])) as never,
+  )
   let error: unknown = 'not called'
   const req = {
     params: { conversationId: String(session._id), ...(kind === 'agent' && { agentKey: AGENT_KEY }) },

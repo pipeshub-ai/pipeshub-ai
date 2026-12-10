@@ -63,19 +63,6 @@ export function CreateFolderDialog({
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      {/* Dark overlay matching Figma design */}
-      {open && (
-        <Box
-          style={{
-            position: 'fixed',
-            inset: 0,
-            // backgroundColor: 'rgba(28, 32, 36, 0.5)',
-            zIndex: 999,
-            cursor: 'pointer',
-          }}
-          onClick={() => onOpenChange(false)}
-        />
-      )}
       <Dialog.Content
         style={{
           maxWidth: '432px',

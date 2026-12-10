@@ -370,9 +370,11 @@ describe("CMDUI: an agent chat's /engine saves only an engine its owner listed",
     expect(asked.length).to.equal(before);
   });
 
-  it('an agent the caller may not run saves nothing', async () => {
+  it('an agent the caller may not run is answered as missing (404) and saves nothing', async () => {
     const count = calls.length;
-    expect((await put('/agents/not-mine/conversations/s1/coding-engine', { engine: 'codex' })).status).to.equal(403);
+    const refused = await put('/agents/not-mine/conversations/s1/coding-engine', { engine: 'codex' });
+    expect(refused.status).to.equal(404);
+    expect(((await refused.json()) as { error: { message: string } }).error.message).to.equal('Agent not found');
     expect(calls.length).to.equal(count);
   });
 

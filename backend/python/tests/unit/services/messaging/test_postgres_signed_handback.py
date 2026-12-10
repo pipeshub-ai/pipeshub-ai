@@ -115,6 +115,7 @@ def _consumer(queue: _Queue, hand_backs: int = 0, group: str = "g", on_check=Non
     consumer._handbacks = {}
     consumer._handback_log = {}
     consumer._opened = {}
+    consumer._refunding = set()
     consumer._drive_indexing = AsyncMock()
     consumer._abandon = AsyncMock()
     return consumer

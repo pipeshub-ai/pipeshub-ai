@@ -18,6 +18,8 @@ import Citation from '../../../../modules/enterprise_search/schema/citation.sche
 import { Conversation } from '../../../../modules/enterprise_search/schema/conversation.schema';
 import { AgentConversation } from '../../../../modules/enterprise_search/schema/agent.conversation.schema';
 import { Notifications } from '../../../../modules/notification/schema/notification.schema';
+import { getConversationRepository } from '../../conversation';
+import { unusedCitationIds } from '../../conversation/citations';
 
 const BATCH = 1_000;
 const MAJORITY = { writeConcern: { w: 'majority' as const } };
@@ -116,6 +118,13 @@ export class HarnessConversationEraser
       orgId,
       listed,
       markRemovedElsewhere(org, session),
+      (recordIds) =>
+        getConversationRepository().listCarriedAttachments(
+          orgId,
+          recordIds,
+          sessionId,
+          { liveOnly: true },
+        ),
     );
     const citationIds = [
       ...new Set(
@@ -128,10 +137,16 @@ export class HarnessConversationEraser
     ];
     let citations = 0;
     for (const batch of chunks(citationIds, BATCH)) {
-      // Citations carry their org only in metadata; it still pins the delete to the tenant.
+      const gone = await unusedCitationIds(batch, (wanted) =>
+        getConversationRepository().citationIdsInUse(orgId, wanted, {
+          exceptSession: sessionId,
+        }),
+      );
+      if (gone.length === 0) continue;
+      // Citations carry their org only in metadata; it still pins the delete to the org.
       const deleted = await Citation.deleteMany(
         {
-          _id: { $in: batch.map((id) => new mongoose.Types.ObjectId(id)) },
+          _id: { $in: gone.map((id) => new mongoose.Types.ObjectId(id)) },
           'metadata.orgId': orgId,
         },
         MAJORITY,
@@ -148,8 +163,9 @@ export class HarnessConversationEraser
       { orgId: org, sessionId: session },
       MAJORITY,
     );
+    // Only while still deleted. The steps above already ran: chats have no restore, and one would have to refuse an erasure under way.
     const sessions = await ChatSession.deleteOne(
-      { _id: session, orgId: org },
+      { _id: session, orgId: org, isDeleted: true },
       MAJORITY,
     );
     await Conversation.deleteOne({ _id: session, orgId: org }, MAJORITY);

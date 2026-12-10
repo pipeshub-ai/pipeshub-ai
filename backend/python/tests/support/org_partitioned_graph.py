@@ -113,7 +113,9 @@ class PgLikeGraph(FakeGraph):
         self._merge(org, nodes)
         return True
 
-    async def get_document(self, key: str, collection: str, transaction: str | None = None) -> dict | None:
+    async def get_document(
+        self, key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
         org = current_org_id()
         return next((dict(d) for o, d in self.apps if o == org and d["_key"] == key), None)
 

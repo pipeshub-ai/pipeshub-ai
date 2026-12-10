@@ -32,11 +32,13 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.connectors.sources.localKB.upload_grant import GrantedDocument
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.integration.kb_org import bound_to_org
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -132,7 +134,7 @@ async def kb(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
             CollectionNames.USERS.value,
         )
 
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = org_id
         processor.messaging_producer = AsyncMock()
         processor.messaging_producer.send_messages.side_effect = lambda _topic, messages: [True] * len(messages)
@@ -140,7 +142,7 @@ async def kb(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
         async def processor_for_kb(_kb_id: str) -> DataSourceEntitiesProcessor:
             return processor
 
-        service = KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=processor_for_kb)
+        service = bound_to_org(KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=processor_for_kb), org_id)
         created = await service.create_knowledge_base(user_id=user_id, org_id=org_id, name=f"kb {run}")
         assert created and created.get("success") is not False, created
         apps.append(created["id"])

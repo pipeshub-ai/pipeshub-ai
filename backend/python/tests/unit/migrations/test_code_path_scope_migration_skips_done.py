@@ -1,4 +1,4 @@
-"""An org the code path scope backfill already marked is not scanned again on the next start."""
+"""An org the code path scope backfill already marked is not asked for on its own again on the next start."""
 
 from __future__ import annotations
 
@@ -26,13 +26,21 @@ class FakeGraph:
     async def upsert_sync_point(self, key: str, data: dict, collection: str) -> None:
         self.points[key] = data
 
-    async def backfill_code_path_scope(self, batch: int, *, org_id: str) -> int:
-        self.scanned.append(org_id)
-        updated, self.pending[org_id] = self.pending.get(org_id, 0), 0
+    async def backfill_code_path_scope(self, batch: int, *, org_id: str | None = None, cursor: Any = None) -> int:  # noqa: ANN401
+        """The store-wide walk (no org) fills every pending org in one page and is done at the next call; a call for one org reads only that org."""
+        self.scanned.append(org_id or "*")
+        if cursor is not None:
+            if cursor.exhausted:
+                return 0
+            cursor.exhausted = True
+        orgs = [org_id] if org_id else list(self.pending)
+        updated = sum(self.pending.get(o, 0) for o in orgs)
+        for o in orgs:
+            self.pending[o] = 0
         return updated
 
-    async def code_path_scope_pending(self, *, org_id: str) -> bool:
-        return self.pending.get(org_id, 0) > 0
+    async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
+        return any(n > 0 for o, n in self.pending.items() if org_id in (None, o))
 
 
 async def test_a_marked_org_is_skipped_and_an_unmarked_one_is_filled_and_marked() -> None:
@@ -41,7 +49,8 @@ async def test_a_marked_org_is_skipped_and_an_unmarked_one_is_filled_and_marked(
     total = await migration.run_code_path_scope_backfill(graph, logging.getLogger("test"))  # type: ignore[arg-type]
 
     assert total == 7
-    assert "done" not in graph.scanned and "todo" in graph.scanned
+    assert "done" not in graph.scanned, "a marked org is never asked for on its own"
+    assert "*" in graph.scanned, "the unmarked one is filled by the store-wide walk"
     assert await migration.scope_ready(graph, "todo")  # type: ignore[arg-type]
 
 

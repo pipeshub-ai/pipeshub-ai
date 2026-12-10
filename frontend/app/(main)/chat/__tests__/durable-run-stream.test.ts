@@ -11,6 +11,7 @@ import {
   jwtExpiringIn,
   sseResponse,
 } from '@/lib/api/__tests__/sse-response';
+import deDE from '@/lib/i18n/locales/de-DE.json';
 import type { MessagePart, SSEAnswerChunkEvent, SSEStatusEvent } from '../types';
 import type { StreamMessageCallbacks } from '../api';
 import {
@@ -481,6 +482,21 @@ describe('followDurableRun — terminal outcomes (F-9, F-10, F-11, F-14)', () =>
     await settle(followDurableRun(TARGET, tab.callbacks));
     expect(fetchMock.mock.calls.map((call) => String(call[0])).some((url) => url.includes('/stream'))).toBe(false);
     expect(tab.errors.map((e) => e.message)).toEqual([STREAM_ERROR_MESSAGES.sessionExpired]);
+  });
+
+  it('ends the same way in another language: the session error is told by its kind, not its words', async () => {
+    useAuthStore.setState({ accessToken: jwtExpiringIn(-60) });
+    fetchMock.mockResolvedValue(jsonResponse(401, {}));
+    const tab = openTab();
+    await i18n.changeLanguage('de-DE');
+    try {
+      await settle(followDurableRun(TARGET, tab.callbacks));
+    } finally {
+      await i18n.changeLanguage('en-US');
+    }
+    expect(fetchMock.mock.calls.map((call) => String(call[0])).some((url) => url.includes('/stream'))).toBe(false);
+    expect(tab.errors.map((e) => e.message)).toEqual([deDE.apiError.stream.sessionExpired]);
+    expect(logged('stream.terminal_error')).toEqual([expect.objectContaining({ reason: 'session_expired' })]);
   });
 
   it('treats 403 as final', async () => {

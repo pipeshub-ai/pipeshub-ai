@@ -1226,6 +1226,10 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           onRequestDeleteAgent={() => setAgentDeleteDialogOpen(true)}
           onExport={loadedAgent && harnessOn ? () => setExportOpen(true) : undefined}
           serviceAccountPermissionDenied={!canAccessServiceAgent}
+          // Only an administrator picks the account a service agent searches as,
+          // and the server refuses anyone else. An unknown admin state reads as
+          // no, the same way converting to a service agent does.
+          serviceAccountIdentityPermissionDenied={isAdmin !== true}
           deletePermissionDenied={!canDeleteAgentPermission}
           sharePermissionDenied={isOrgShareLocked(loadedAgent, canShareAgent)}
           createdBy={loadedAgent?.createdBy ?? null}

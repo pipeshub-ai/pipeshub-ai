@@ -88,16 +88,30 @@ def test_which_records_the_code_file_path_decides(
 # -- in-process parsing --------------------------------------------------------
 
 
-async def test_a_plain_text_repository_file_goes_to_the_code_file_path() -> None:
+async def test_a_plain_text_repository_file_with_no_grammar_is_indexed_as_its_lines() -> None:
     processor = _legacy_processor()
+    processor.process_plain_text_document = MagicMock(side_effect=lambda **_: _noop_gen())
     ep = _make_event_processor(processor=processor)
     _as_code_file(ep, "text/plain")
 
     await _drain(ep, _repository_event("site.css", "text/plain", b"body { margin: 0 }"))
 
+    processor.process_plain_text_document.assert_called_once()
+    processor.process_code_document.assert_not_called()
+    processor.process_txt_document.assert_not_called()
+
+
+async def test_a_plain_text_file_of_another_connector_still_goes_to_the_code_file_path() -> None:
+    processor = _legacy_processor()
+    ep = _make_event_processor(processor=processor)
+    _as_code_file(ep, "text/plain")
+    event = _repository_event("site.css", "text/plain", b"body { margin: 0 }")
+    event["payload"]["connectorName"] = ""
+
+    await _drain(ep, event)
+
     processor.process_code_document.assert_called_once()
     assert processor.process_code_document.call_args.kwargs["recordName"] == "site.css"
-    processor.process_txt_document.assert_not_called()
 
 
 async def test_a_lock_file_goes_to_the_code_file_path_not_the_json_parser() -> None:
@@ -107,7 +121,10 @@ async def test_a_lock_file_goes_to_the_code_file_path_not_the_json_parser() -> N
 
     await _drain(ep, _repository_event("package-lock.json", "application/json", b"{}"))
 
-    processor.process_code_document.assert_called_once()
+    # Refused by its name before a twin can be chosen (the refusal moved ahead of the dedup): the status and the reason
+    # people see are written there, and the JSON parser never reads it.
+    processor._skip_code_file.assert_called_once()
+    assert processor._skip_code_file.call_args.args[3] == "generated"
     processor.process_structured_document.assert_not_called()
 
 
@@ -147,8 +164,9 @@ async def test_a_generated_file_is_never_sent_to_the_parsing_service() -> None:
     await _drain(ep, _repository_event("package-lock.json", "application/json", b"{}"))
 
     parsing_client.parse.assert_not_awaited()
-    # The code-file path writes the status and the reason people see.
-    processor.process_code_document.assert_called_once()
+    # Refused before the dedup, where the status and the reason people see are written.
+    processor._skip_code_file.assert_called_once()
+    assert processor._skip_code_file.call_args.args[3] == "generated"
 
 
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
@@ -163,7 +181,8 @@ async def test_an_oversized_text_file_is_never_sent_to_the_parsing_service(
     await _drain(ep, _repository_event("dump.sql", "text/plain", b"INSERT INTO t VALUES (1);\n" * 100))
 
     parsing_client.parse.assert_not_awaited()
-    processor.process_code_document.assert_called_once()
+    processor._skip_code_file.assert_called_once()
+    assert processor._skip_code_file.call_args.args[3] == "too_large"
 
 
 @pytest.mark.parametrize(
@@ -171,8 +190,6 @@ async def test_an_oversized_text_file_is_never_sent_to_the_parsing_service(
     [
         ("export.csv", "csv", "text/csv"),
         ("export.tsv", "tsv", "text/tab-separated-values"),
-        ("fixtures.json", "json", "application/json"),
-        ("values.yml", "yaml", "application/yaml"),
     ],
 )
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
@@ -232,7 +249,7 @@ async def test_an_uploaded_minified_script_is_still_sent_to_the_parsing_service(
     processor.process_code_document.assert_not_called()
 
 
-@pytest.mark.parametrize("name", ["main.py", "site.css"])
+@pytest.mark.parametrize("name", ["main.py"])
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
 async def test_source_and_small_text_files_are_sent_unchanged(name: str) -> None:
     processor = _legacy_processor()
@@ -300,17 +317,10 @@ async def test_a_clean_file_records_that_it_was_scanned() -> None:
 _LEAKY_COMPOSE = b'services:\n  db:\n    environment:\n      DB_PASSWORD: "CANARYSECRET-7f3a9c1e5b2d4086"\n'
 
 
-@pytest.mark.parametrize(("name", "mime_type"), [
-    ("docker-compose.yml", "application/yaml"),
-    ("appsettings.json", "application/json"),
-    ("README.md", "text/markdown"),
-])
+@pytest.mark.parametrize(("name", "mime_type"), [("README.md", "text/markdown")])
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
-async def test_a_repository_config_file_is_scanned_whatever_parser_reads_it(
-    name: str, mime_type: str,
-) -> None:
-    """These reach the YAML/JSON/Markdown parsers, not the code one, and used
-    to be indexed with their credentials in place."""
+async def test_a_repository_document_is_scanned_whatever_parser_reads_it(name: str, mime_type: str) -> None:
+    """A Markdown file reaches the parsing service, not the code parser, and used to be indexed with its credentials in place."""
     processor = _legacy_processor()
     ep, parsing_client = _service_processor(processor)
     _as_code_file(ep, mime_type)
@@ -323,9 +333,63 @@ async def test_a_repository_config_file_is_scanned_whatever_parser_reads_it(
     assert _recorded_redactions(ep) == [1]
 
 
+@pytest.mark.parametrize(("name", "mime_type"), [
+    ("docker-compose.yml", "application/yaml"),
+    ("appsettings.json", "application/json"),
+])
+@pytest.mark.parametrize("service", ["true", "false"])
+async def test_a_repository_config_file_is_scanned_before_the_lines_route_indexes_it(
+    name: str, mime_type: str, service: str,
+) -> None:
+    """A repository's YAML and JSON are indexed as their own lines now; the scan still runs ahead of that route in both pipelines."""
+    processor = _legacy_processor()
+    seen: dict[str, Any] = {}
+
+    async def capture(*_args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        seen["text"] = kwargs.get("text_binary")
+        async for event in _noop_gen():
+            yield event
+
+    processor.process_plain_text_document = MagicMock(side_effect=capture)
+    with patch.dict(os.environ, {"USE_PARSING_SERVICE": service}):
+        ep, parsing_client = _service_processor(processor)
+        _as_code_file(ep, mime_type)
+        ep.graph_provider.get_document.return_value["connectorName"] = "GITLAB"
+        await _drain(ep, _repository_event(name, mime_type, _LEAKY_COMPOSE))
+
+    text = seen["text"].decode() if isinstance(seen["text"], (bytes, bytearray)) else str(seen["text"])
+    assert "CANARYSECRET" not in text
+    assert "DB_PASSWORD" in text, "the file's other lines are kept"
+    assert parsing_client.parse.await_count == 0, "the lines route never reaches the parsing service"
+    assert _recorded_redactions(ep) == [1]
+
+
 @pytest.mark.parametrize(("record_type", "expected"), [
     ("CODE_FILE", True), ("FILE", False), (None, False),
 ])
 def test_only_repository_files_are_scanned_unless_read_as_code(record_type, expected) -> None:
     assert EventProcessor._scans_for_secrets(record_type, reads_as_code_file=False) is expected
     assert EventProcessor._scans_for_secrets(record_type, reads_as_code_file=True) is True
+
+
+@pytest.mark.parametrize("name", ["fixtures.json", "values.yml", "site.css"])
+@pytest.mark.parametrize("service", ["true", "false"])
+async def test_a_repository_json_yaml_or_text_file_stored_as_plain_text_never_reaches_the_parsing_service(name: str, service: str) -> None:
+    """Indexed as its own lines, as its parser label says, in both pipelines."""
+    processor = _legacy_processor()
+    seen: dict[str, Any] = {}
+
+    async def capture(*_a: Any, **kw: Any) -> Any:  # noqa: ANN401
+        seen["text"] = kw.get("text_binary")
+        async for event in _noop_gen():
+            yield event
+
+    processor.process_plain_text_document = MagicMock(side_effect=capture)
+    with patch.dict(os.environ, {"USE_PARSING_SERVICE": service}):
+        ep, parsing_client = _service_processor(processor)
+        _as_code_file(ep, "text/plain")
+        await _drain(ep, _repository_event(name, "text/plain", b"b: 1\n# kept\na: 2\n"))
+
+    assert parsing_client.parse.await_count == 0
+    processor.process_code_document.assert_not_called()
+    assert seen["text"] == "b: 1\n# kept\na: 2\n"

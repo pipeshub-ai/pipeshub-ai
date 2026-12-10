@@ -306,6 +306,13 @@ async def _stopped_on_the_card(store: _Store) -> str:
     mapper = first.tool_state["citation_ref_mapper"] = CitationRefMapper()
     ref = mapper.get_or_create_ref(_RECORD)
     mapper.get_or_create_ref(_UNSHOWN)
+    # What the search read, as the request holds it: the record's block, and one the turn never cites.
+    first.tool_state["final_results"] = [
+        {"block_web_url": _RECORD, "content": "Project Heron's owner is Mira Holt.", "virtual_record_id": "vr-heron",
+         "metadata": {"recordId": "rec-heron", "orgId": "org-1"}},
+        {"block_web_url": _UNSHOWN, "content": "Something else.", "virtual_record_id": "vr-other", "metadata": {}},
+    ]
+    first.tool_state["virtual_record_id_to_result"] = {"vr-heron": {"record_name": "Heron plan", "origin": "UPLOAD", "id": "rec-heron"}}
     agent = SimpleNamespace(visible_tools=set(), context=await _history(
         UserMessage(content=_ASKED),
         AssistantMessage(content="", tool_calls=[_SEARCH]),
@@ -368,6 +375,79 @@ async def test_after_the_card_a_fact_from_the_record_never_cites_the_page_the_ca
     assert "Mira Holt" in owner and "](" not in owner
     assert quote.endswith(f"[1]({_WIKI_BLOCKS[1]})")
     assert [c["metadata"]["webUrl"] for c in citations] == [_WIKI_BLOCKS[1]]
+
+
+async def test_after_the_card_the_fact_from_the_record_cites_the_record_from_the_block_the_turn_kept() -> None:
+    """The turn kept the block each of its refs cites, for the citations alone. The answering
+    request read none of the record, yet the fact from it cites it; the request's own results stay as they were."""
+    store = _Store()
+    await _stopped_on_the_card(store)
+    kept = store.values[_KEY]["cited"]
+    assert [b["block_web_url"] for b in kept] == [_RECORD]
+    assert kept[0]["metadata"]["recordName"] == "Heron plan" and kept[0]["metadata"]["recordId"] == "rec-heron"
+
+    from app.agents.agent_loop.hooks.citations import CitationCollector
+
+    second = _context(store)
+    mapper = second.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    page = [mapper.get_or_create_ref(url) for url in _WIKI_BLOCKS]
+    own = [{"block_web_url": _WIKI_BLOCKS[0], "content": "Herons and people.", "metadata": {}}]
+    second.tool_state["final_results"] = list(own)
+    history = await _the_card_as_the_history_has_it()
+    assert await parked_turn.restore(second, history, call_id="f1") == []
+    (record_ref,) = re.findall(r"\[(ref\d+)\]", _shown(await history.messages(), "s1"))
+
+    collector = CitationCollector(second)
+    assert second.tool_state["final_results"] == own, "the request's own results are never added to"
+    answer = f"Project Heron's owner is Mira Holt [source]({record_ref}).\n\"Herons are long-legged birds.\" [source]({page[1]})"
+    text, citations = normalize_citations_and_chunks_for_agent(
+        answer, collector.final_results, virtual_record_id_to_result={}, records=[], ref_to_url=mapper.ref_to_url,
+        web_records=[{"url": url, "content": "Herons are long-legged birds.", "title": "Heron - Wikipedia"} for url in _WIKI_BLOCKS],
+    )
+    owner, quote = text.split("\n")
+    assert owner == f"Project Heron's owner is Mira Holt [1]({_RECORD})."
+    assert quote.endswith(f"[2]({_WIKI_BLOCKS[1]})")
+    assert citations[0]["metadata"]["recordId"] == "rec-heron"
+    assert citations[0]["content"] == "Project Heron's owner is Mira Holt."
+
+
+async def test_a_turn_put_back_that_stops_again_keeps_the_blocks_its_earlier_refs_cite() -> None:
+    """The answering request reads none of the record, and its run stops on a second card. The turn is kept again
+    with the block the record's ref cites, which this request holds only as what the turn put back kept."""
+    store = _Store()
+    await _stopped_on_the_card(store)
+    second = _context(store)
+    second.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    second.tool_state["final_results"] = []
+    history = await _the_card_as_the_history_has_it()
+    assert await parked_turn.restore(second, history, call_id="f1") == []
+    parked_turn.carried_on(second, len(await history.messages()))
+    again = ToolCall(id="f2", name="dynamic__fetch_url", arguments={"url": _WIKI})
+    await history.add(AssistantMessage(content="", tool_calls=[again]))
+    await history.add(ToolMessage(content=_WAITING, tool_call_id="f2"))
+
+    await parked_turn.keep(second, SimpleNamespace(visible_tools=set(), context=history), call_id="f2", ttl_seconds=60)  # type: ignore[arg-type]
+
+    kept = store.values[_KEY]
+    assert sorted(kept["callIds"]) == ["f2"]
+    assert [b["block_web_url"] for b in kept["cited"]] == [_RECORD]
+    assert kept["cited"][0]["content"] == "Project Heron's owner is Mira Holt."
+
+
+async def test_a_turn_too_large_with_its_cited_blocks_is_kept_without_them() -> None:
+    store = _Store()
+    first = _context(store)
+    mapper = first.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    ref = mapper.get_or_create_ref(_RECORD)
+    first.tool_state["final_results"] = [{"block_web_url": _RECORD, "content": "x" * 950_000, "metadata": {}}]
+    agent = SimpleNamespace(visible_tools=set(), context=await _history(
+        UserMessage(content=_ASKED),
+        AssistantMessage(content=f"Owner [source]({ref}).", tool_calls=[_FETCH]),
+        ToolMessage(content=_WAITING, tool_call_id="f1"),
+    ))
+    await parked_turn.keep(first, agent, call_id="f1", ttl_seconds=60)  # type: ignore[arg-type]
+    assert store.values[_KEY]["refs"] == {ref: _RECORD}
+    assert "cited" not in store.values[_KEY]
 
 
 async def test_a_turn_put_back_before_this_request_numbered_anything_starts_its_refs() -> None:

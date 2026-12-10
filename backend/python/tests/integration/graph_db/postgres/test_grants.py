@@ -230,6 +230,228 @@ async def test_the_grants_of_users_the_connector_does_not_link_go_and_a_linked_u
     assert await w.p.remove_unlinked_user_access_to_connector(APP) == 0          # a repeat finds nothing
 
 
+async def test_every_grant_on_the_records_an_owner_holds_goes_whoever_holds_it(w: World) -> None:
+    """Content the source shows to no one now (an owner it hides): every grant on the connector's records whose stored owner, an
+    OWNED_BY entity relation, is that member or person goes, a user's, a group's and the organization's alike, so ``u`` reads none
+    of them; another owner's record and the same owner's record of another connector keep theirs, and so does the membership."""
+    await w.nodes("apps", {"_key": OTHER_APP, "type": "CONNECTOR", "isActive": True})
+    await w.edge("permission", ("users", "u"), ("apps", OTHER_APP), type="USER", role="READER")
+    await w.nodes("users", {"_key": "own"})
+    await w.nodes("person", {"_key": "p-own"})
+    await w.nodes("organizations", {"_key": "o1"})
+    await w.edge("belongsTo", ("users", "u"), ("organizations", "o1"), entityType="ORGANIZATION")
+    await w.nodes("groups", {"_key": "grp", "connectorId": APP})
+    await w.member("u", "grp")
+    await w.nodes("records", rec("mine1"), rec("mine2"), rec("pmine"), rec("theirs"), rec("elsewhere", connectorId=OTHER_APP))
+    for key, owner in (("mine1", ("users", "own")), ("mine2", ("users", "own")), ("pmine", ("person", "p-own")),
+                       ("theirs", ("users", "other")), ("elsewhere", ("users", "own"))):
+        await w.edge("entityRelations", ("records", key), owner, edgeType="OWNED_BY")
+    for edge_type in ("AUTHORED_BY", "LAST_MODIFIED_BY"):            # own only created and changed theirs: not its content
+        await w.edge("entityRelations", ("records", "theirs"), ("users", "own"), edgeType=edge_type)
+    await grant(w, "u", "records", "mine1")
+    await grant(w, "o1", "records", "mine1", from_coll="organizations", type_="ORG")
+    await grant(w, "grp", "records", "mine2", from_coll="groups", type_="GROUP")
+    await grant(w, "u", "records", "pmine")
+    for key in ("theirs", "elsewhere"):
+        await grant(w, "u", "records", key)
+    owned = ("mine1", "mine2", "pmine", "theirs", "elsewhere")
+    assert await w.allowed("u", *owned) == set(owned)
+
+    assert await w.p.remove_grants_on_records_owned_by(APP, ["own", "p-own"]) == 4
+
+    assert await w.allowed("u", *owned) == {"theirs", "elsewhere"}
+    assert keys(await w.p.get_users_with_permission_to_node("grp", "groups")) == {"u"}            # a membership is not a record grant
+    assert await w.p.remove_grants_on_records_owned_by(APP, ["own", "p-own"]) == 0          # a repeat finds nothing
+    assert await w.p.remove_grants_on_records_owned_by(APP, []) == 0
+
+
+async def _drives(w: World) -> None:
+    """An owner's drive (external id ``box-own``) holding a record it is the stored owner of (``mine1``), one written before owners
+    were stored (``legacy``) and one in the trash; another connector's drive with the same external id; ``u`` reads all four records."""
+    await w.nodes("apps", {"_key": OTHER_APP, "type": "CONNECTOR", "isActive": True})
+    await w.edge("permission", ("users", "u"), ("apps", OTHER_APP), type="USER", role="READER")
+    await w.nodes("users", {"_key": "own"})
+    await w.nodes("person", {"_key": "p-own"})
+    await w.nodes("recordGroups", {"_key": "drv", "connectorId": APP, "externalGroupId": "box-own"},
+                  {"_key": "drv2", "connectorId": OTHER_APP, "externalGroupId": "box-own"})
+    await w.nodes("records", rec("mine1", externalRecordId="x-mine1", mimeType="text/plain"),
+                  rec("folder", externalRecordId="x-folder", mimeType="application/vnd.folder"),
+                  rec("legacy", externalRecordId="x-legacy", mimeType="text/plain"),
+                  rec("trashed", externalRecordId="x-trashed", mimeType="text/plain", isDeleted=True),
+                  rec("other", externalRecordId="x-other", mimeType="text/plain", connectorId=OTHER_APP))
+    for key in ("mine1", "folder"):
+        await w.edge("entityRelations", ("records", key), ("users", "own"), edgeType="OWNED_BY")
+    await w.nodes("records", rec("authored", externalRecordId="x-authored", mimeType="text/plain"))
+    for edge_type in ("AUTHORED_BY", "LAST_MODIFIED_BY"):            # own only created and changed it: not its content
+        await w.edge("entityRelations", ("records", "authored"), ("users", "own"), edgeType=edge_type)
+    await grant(w, "u", "records", "authored")
+    for key, group in (("mine1", "drv"), ("legacy", "drv"), ("trashed", "drv"), ("other", "drv2")):
+        await w.edge("belongsTo", ("records", key), ("recordGroups", group))
+    for key in ("mine1", "folder", "legacy", "trashed", "other"):
+        await grant(w, "u", "records", key)
+    await grant(w, "own", "recordGroups", "drv", role="OWNER")
+    await grant(w, "p-own", "recordGroups", "drv", from_coll="person", type_="USER")
+    await grant(w, "u", "recordGroups", "drv2", role="OWNER")
+
+
+async def test_the_records_in_an_owners_drive_lose_their_grants_too(w: World) -> None:
+    """A record in the owner's drive is the owner's content even with no OWNED_BY (written before owners were stored): its grants go too,
+    each record once however it was found, and another connector's drive with the same external id keeps its records' grants."""
+    await _drives(w)
+    assert await w.allowed("u", "mine1", "folder", "legacy", "other") == {"mine1", "folder", "legacy", "other"}
+
+    assert await w.p.remove_grants_on_records_owned_by(APP, ["own"], ["box-own"]) == 4      # mine1 found both ways, counted once
+
+    assert await w.allowed("u", "mine1", "folder", "legacy", "other", "authored") == {"other", "authored"}
+    assert keys(await w.p.get_users_with_permission_to_node("drv", "recordGroups")) == {"own"}   # the drive's own grants stay
+    assert await w.p.remove_grants_on_records_owned_by(APP, [], ["box-own"]) == 0
+
+
+async def test_an_owners_live_records_are_found_by_stored_owner_and_by_drive(w: World) -> None:
+    await _drives(w)
+
+    got = await w.p.get_records_owned_by(APP, ["own"], ["box-own"])
+
+    assert sorted(got, key=lambda r: r["externalRecordId"]) == [
+        {"externalRecordId": "x-folder", "mimeType": "application/vnd.folder"},
+        {"externalRecordId": "x-legacy", "mimeType": "text/plain"},
+        {"externalRecordId": "x-mine1", "mimeType": "text/plain"},
+    ]
+    assert await w.p.get_records_owned_by(APP, ["p-own"]) == []
+    assert await w.p.get_records_owned_by(APP, [], []) == []
+
+
+async def test_the_users_holding_a_grant_on_each_record_group(w: World) -> None:
+    await _drives(w)
+
+    assert await w.p.get_record_group_grantees(APP, ["box-own", "missing"]) == {"box-own": ["own"]}   # a person is not a user
+    await w.p.remove_user_access_to_connector(APP, "own")
+    assert await w.p.get_record_group_grantees(APP, ["box-own"]) == {}
+    assert await w.p.get_record_group_grantees(APP, []) == {}
+
+
+async def _two_copies_of_one_drive(w: World) -> None:
+    """One drive stored twice (two writes of it that raced): each copy holds a record with no stored owner, and only the second holds the
+    owner's grant."""
+    await w.nodes("users", {"_key": "own", "email": "own@x.test"})
+    await w.nodes("recordGroups", {"_key": "drv-a", "connectorId": APP, "externalGroupId": "box-own"},
+                  {"_key": "drv-b", "connectorId": APP, "externalGroupId": "box-own"})
+    await w.nodes("records", rec("la", externalRecordId="x-la", mimeType="text/plain"),
+                  rec("lb", externalRecordId="x-lb", mimeType="text/plain"))
+    await w.edge("belongsTo", ("records", "la"), ("recordGroups", "drv-a"))
+    await w.edge("belongsTo", ("records", "lb"), ("recordGroups", "drv-b"))
+    for key in ("la", "lb"):
+        await grant(w, "u", "records", key)
+    await grant(w, "own", "recordGroups", "drv-b", role="OWNER")
+
+
+async def test_every_copy_of_a_drive_stored_twice_loses_its_records_grants(w: World) -> None:
+    await _two_copies_of_one_drive(w)
+    assert await w.allowed("u", "la", "lb") == {"la", "lb"}
+
+    assert await w.p.remove_grants_on_records_owned_by(APP, [], ["box-own"]) == 2
+
+    assert await w.allowed("u", "la", "lb") == set()
+
+
+async def test_every_copy_of_a_drive_stored_twice_is_read_again_and_its_holders_seen(w: World) -> None:
+    await _two_copies_of_one_drive(w)
+
+    got = sorted(r["externalRecordId"] for r in await w.p.get_records_owned_by(APP, [], ["box-own"]))
+
+    assert got == ["x-la", "x-lb"]
+    assert await w.p.get_record_group_grantees(APP, ["box-own"]) == {"box-own": ["own"]}
+
+
+async def test_a_trashed_record_found_by_its_stored_owner_loses_its_grant_but_is_not_read_again(w: World) -> None:
+    await w.nodes("users", {"_key": "own"})
+    await w.nodes("records", rec("live", externalRecordId="x-live", mimeType="text/plain"),
+                  rec("gone", externalRecordId="x-gone", mimeType="text/plain", isDeleted=True))
+    for key in ("live", "gone"):
+        await w.edge("entityRelations", ("records", key), ("users", "own"), edgeType="OWNED_BY")
+        await grant(w, "u", "records", key)
+
+    assert [r["externalRecordId"] for r in await w.p.get_records_owned_by(APP, ["own"])] == ["x-live"]
+    assert await w.p.remove_grants_on_records_owned_by(APP, ["own"]) == 2
+    assert keys(await w.p.get_users_with_permission_to_node("gone", "records")) == set()
+
+
+async def test_people_are_read_by_email_in_the_bound_org(w: World) -> None:
+    await w.nodes("person", {"_key": "p-ana", "email": "ana@x.test", "fullName": "Ana"}, {"_key": "p-bo", "email": "bo@x.test", "fullName": "Bo"})
+
+    assert await w.p.get_people_by_emails(["ana@x.test", "bo@x.test", "nobody@x.test"], w.org) == {"ana@x.test": ["p-ana"], "bo@x.test": ["p-bo"]}
+    await w.nodes("person", {"_key": "p-bo-2", "email": "bo@x.test", "fullName": "Bo"})       # two people can share an address
+    assert await w.p.get_people_by_emails(["bo@x.test"], w.org) == {"bo@x.test": ["p-bo", "p-bo-2"]}
+    assert await w.p.get_people_by_emails(["ana@x.test"], "another-org") == {}                     # another org reads nothing
+    assert await w.p.get_people_by_emails([], w.org) == {}
+
+
+async def test_the_users_a_connector_links_are_named_as_its_drive_grants_name_them(w: World) -> None:
+    """The restore asks whether a linked account holds its drive: the ids of the links and of the grant holders must agree."""
+    await w.nodes("users", {"_key": "own", "email": "own@x.test"})
+    await w.edge("userAppRelation", ("users", "own"), ("apps", APP), sourceUserId="box-own", syncState="NOT_STARTED")
+    await w.nodes("recordGroups", {"_key": "drv", "connectorId": APP, "externalGroupId": "box-own"})
+    await grant(w, "own", "recordGroups", "drv", role="OWNER")
+
+    links = await w.p.get_app_user_links(w.org, APP)
+    grantees = await w.p.get_record_group_grantees(APP, ["box-own"])
+
+    assert [link["sourceUserId"] for link in links] == ["box-own"]
+    assert {link["id"] for link in links} == set(grantees["box-own"])
+
+
+def _statement(name: str) -> str:
+    import inspect
+
+    from app.services.graph_db.postgres import permissions
+
+    source = inspect.getsource(permissions)
+    start = source.index(f"pipeshub:graph.{name} */")
+    return source[source.rindex('"""', 0, start) + 3: source.index('"""', start)]
+
+
+@pytest.mark.parametrize(("name", "args"), [
+    ("get_record_group_grantees", lambda org: [org, APP, ["box-1", "box-2"]]),
+    ("get_records_owned_by", lambda org: [org, ["nobody"], APP, ["box-1"]]),
+    ("remove_grants_on_records_owned_by", lambda org: [org, ["nobody"], APP, ["box-1"]]),
+])
+async def test_the_record_group_lookups_go_through_the_vetted_read_as_the_services_run_them(w: World, pg_db, name, args) -> None:
+    """Row security keeps a plain statement from nodes_group_external (`->>` is not leakproof), so the drives are found by
+    graph.record_groups_by_external, which reads it; nodes are reached only by their primary key, never scanned, even with sequential scans off."""
+    import json
+
+    await w.nodes("recordGroups", *({"_key": f"g{n}", "connectorId": APP, "externalGroupId": f"box-{n}"} for n in range(300)))
+
+    async def explain(tx) -> list:
+        await tx.execute("SET LOCAL enable_seqscan = off")
+        return await tx.fetch("EXPLAIN (FORMAT JSON) " + _statement(name), *args(w.org))
+
+    plan = json.loads((await pg_db.run(explain))[0][0])
+
+    def nodes_of(node: dict) -> list[dict]:
+        return [node, *(n for child in node.get("Plans", []) for n in nodes_of(child))]
+
+    steps = nodes_of(plan[0]["Plan"])
+    assert any(s.get("Node Type") == "Function Scan" and s.get("Function Name") == "record_groups_by_external" for s in steps), steps
+    assert [s for s in steps if s.get("Node Type") == "Seq Scan" and s.get("Relation Name") in ("nodes", "edges")] == []
+
+
+@pytest.mark.parametrize("call", ["remove_grants_on_records_owned_by", "get_records_owned_by", "get_record_group_grantees"])
+async def test_an_owners_grants_and_records_with_no_org_bound_fail(pg_provider, call: str) -> None:
+    """A call with no org bound is a bug in its caller: it raises rather than run in no org or in every org."""
+    from app.core.org_context import MissingOrgContext
+
+    with pytest.raises(MissingOrgContext):
+        await getattr(pg_provider, call)(APP, ["own"])
+
+
+async def test_people_by_email_with_no_org_bound_fail(pg_provider) -> None:
+    from app.core.org_context import MissingOrgContext
+
+    with pytest.raises(MissingOrgContext):
+        await pg_provider.get_people_by_emails(["ana@x.test"], "org-1")
+
+
 async def test_a_suspended_users_grants_leave_the_typed_graph_once_drained_and_a_team_grant_still_admits(w: World, pg_db) -> None:
     """The removal reaches the typed graph through the change capture: until the drain the connector is answered by the walk, and after it
     kg itself denies what the user held alone and still admits what the team grants."""
@@ -374,6 +596,8 @@ async def test_an_agent_is_reached_by_the_users_own_grant_else_the_organizations
     assert {k: (await p.check_agent_permission("a2", "other", w.org))[k] for k in ("access_type", "user_role")} == {"access_type": "ORG", "user_role": "OWNER"}       # an edge of another type is not the user's own grant
     assert await p.check_agent_permission("a3", "other", w.org) is None                          # only an edge of another type: no access
     assert await p.check_agent_permission("gone", "u", w.org) is None                            # deleted
+    assert await p.check_agent_permission("a1", "nobody", w.org) is None                         # an id that names no user of the org gets no organization grant
+    assert await p.check_agent_permission("a1", w.org, w.org) is None                            # nor does the organization's own id
     assert await p.check_agent_permission("missing", "u", w.org) is None
     assert await p.check_agent_permission("a1", "u", _org()) is None                             # another org asked of this one
     await w.p.delete_edge("u", "users", "a1", "agentInstances", "permission")
@@ -394,27 +618,6 @@ async def test_an_agent_check_that_fails_denies_and_answers_again_when_the_store
 
 
 # ---- the knowledge hub ---------------------------------------------------------------------------------------------------------------------
-
-async def test_the_apps_a_user_holds_through_a_grant_or_a_team_and_no_other(w: World) -> None:
-    await team(w)
-    await w.nodes("apps", {"_key": "direct", "type": "KB"}, {"_key": "hidden", "type": "KB", "isHidden": True}, {"_key": "foreign", "type": "KB"},
-                  {"_key": "viaTeam", "type": "KB"}, {"_key": "viaOtherTeam", "type": "KB"}, {"_key": "typed", "type": "KB"})
-    await w.nodes("apps", {"_key": "foreign", "type": "KB", "orgId": "elsewhere"})
-    await grant(w, "m1", "apps", "direct")
-    await grant(w, "m1", "apps", "hidden")
-    await grant(w, "m1", "apps", "foreign")
-    await grant(w, "m1", "apps", "typed", type_="GROUP")                         # a direct edge of another type is not a USER grant
-    await w.edge("permission", ("teams", "t1"), ("apps", "viaTeam"), type="TEAM")
-    await w.edge("permission", ("teams", "t2"), ("apps", "viaOtherTeam"), type="TEAM")
-    await grant(w, "outsider", "teams", "t2", type_="GROUP")                     # an edge of another type is not membership
-    await w.edge("permission", ("teams", "t2"), ("apps", "viaTeam"), type="GROUP")      # nor is a team edge of another type a team grant
-    got = await w.p.get_user_permission_app_ids("m1", w.org)
-    assert sorted(got) == ["direct", "kb", "viaOtherTeam", "viaTeam"]
-    assert await w.p.get_user_permission_app_ids("outsider", w.org) == []
-    assert await w.p.get_user_permission_app_ids("m1", _org()) == []
-    await w.p.delete_team_member_edges("t1", ["m1"])
-    assert sorted(await w.p.get_user_permission_app_ids("m1", w.org)) == ["direct", "viaOtherTeam"]        # a removed member loses the team's apps, not their own
-
 
 async def test_the_gate_and_the_connector_types_come_from_the_apps_a_user_passes_and_widen_when_unreadable(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     await w.nodes("users", {"_key": "u", "userId": "uid-u"}, {"_key": "other", "userId": "uid-other"})
@@ -487,3 +690,13 @@ async def test_a_node_read_fails_closed_unless_the_check_could_not_answer_and_re
         await w.p.get_knowledge_hub_node_access("r", "u", w.org, [])
     monkeypatch.setattr(w.p, "_q", real)
     assert (await w.p.get_knowledge_hub_node_access("r", "u", w.org, []))["id"] == "r"
+
+
+async def test_a_user_the_source_no_longer_lets_in_also_leaves_the_connectors_roles(w: World) -> None:
+    """A role membership is the user's own access too: it goes with the rest, and another connector's role stays."""
+    await w.nodes("apps", {"_key": OTHER_APP, "type": "CONNECTOR", "isActive": True})
+    await w.nodes("roles", {"_key": "r1", "connectorId": APP}, {"_key": "r2", "connectorId": OTHER_APP})
+    await w.member("u", "r1", "roles")
+    await w.member("u", "r2", "roles")
+    assert await w.p.remove_user_access_to_connector(APP, "u") == 1
+    assert {e["_to"] for e in await w.p.get_edges_from_node("users/u", "permission") if e["_to"].startswith("roles/")} == {"roles/r2"}

@@ -94,13 +94,14 @@ describe('P-3: execute-scoped agent access over HTTP', () => {
     expect(store.dispatches).to.have.length(0);
   });
 
-  it('refuses a caller without access to the agent and writes nothing', async () => {
+  it('answers a caller without access to the agent as if it did not exist (404) and writes nothing', async () => {
     const reply = await http.post(
       '/agents/agent-1/runs',
       'no-access-session',
       admissionBody(),
     );
-    expect(reply.status).to.equal(403);
+    expect(reply.status).to.equal(404);
+    expect(reply.body.error.message).to.equal('Agent not found');
     expect(store.dispatches).to.have.length(0);
   });
 

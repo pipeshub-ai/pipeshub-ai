@@ -17,6 +17,7 @@ import {
 } from '../../../libs/errors/http.errors';
 import { serverFailureMessage } from '../../../libs/errors/reader-friendly';
 import { withCause } from '../../../libs/errors/base.error';
+import { handleBackendError } from '../../../libs/errors/backend-error';
 import { AppConfig } from '../../tokens_manager/config/config';
 
 // Headers that cause issues when blindly forwarded through the node proxy to
@@ -89,25 +90,16 @@ const readerText = (data: unknown): string | undefined => {
 };
 
 /**
- * The body to send on for a speech service reply of 400 or worse.
- *
- * Every route here forwards the upstream status as-is, so this decides only
- * what the reader is told. A 4xx keeps the service's own words — those are
- * written for the person who made the request. A 5xx does not: its words
- * describe the machine that broke, so plain advice goes to the person. Not
+ * The error for a speech service reply of 400 or worse, answered in the error
+ * envelope like every other relayed failure (`handleBackendError`): a 4xx
+ * keeps the service's own words, a 5xx gets `action` in plain words. Not
  * logged here: the call's upstream.call.end line has the status.
  */
-function bodyForUpstreamError(
-  status: number,
-  data: unknown,
+function upstreamError(
+  response: { status: number; data: unknown; headers?: unknown },
   action: string,
-): unknown {
-  if (status < 400) return data;
-  const ownWords = readerText(data);
-  if (status < 500) {
-    return ownWords !== undefined ? { detail: ownWords } : data;
-  }
-  return { detail: serverFailureMessage(action) };
+): Error {
+  return handleBackendError({ response }, action);
 }
 
 /**
@@ -174,15 +166,11 @@ export const getSpeechCapabilities =
         validateStatus: () => true,
       });
 
-      res
-        .status(response.status)
-        .json(
-          bodyForUpstreamError(
-            response.status,
-            response.data,
-            'check the speech settings',
-          ),
-        );
+      if (response.status >= 400) {
+        next(upstreamError(response, 'check the speech settings'));
+        return;
+      }
+      res.status(response.status).json(response.data);
     } catch (error) {
       next(mapAxiosError(error, 'check the speech settings'));
     }
@@ -222,19 +210,15 @@ export const synthesizeSpeech =
         requestConfig,
       );
 
-      // Error paths: upstream returns JSON. Forward it as JSON so the client
-      // can show the specific failure reason instead of a binary blob.
+      // Error paths: upstream returns JSON. Answer it in the error envelope so
+      // the client can show the specific failure reason instead of a binary blob.
       if (response.status >= 400) {
-        const payload = parseUpstreamError(response);
-        res
-          .status(response.status)
-          .json(
-            bodyForUpstreamError(
-              response.status,
-              payload,
-              'read this message aloud',
-            ),
-          );
+        next(
+          upstreamError(
+            { ...response, data: parseUpstreamError(response) },
+            'read this message aloud',
+          ),
+        );
         return;
       }
 
@@ -312,32 +296,28 @@ export const transcribeAudio =
         validateStatus: () => true,
       });
 
-      res
-        .status(response.status)
-        .json(
-          bodyForUpstreamError(
-            response.status,
-            response.data,
-            'turn your recording into text',
-          ),
-        );
+      if (response.status >= 400) {
+        next(upstreamError(response, 'turn your recording into text'));
+        return;
+      }
+      res.status(response.status).json(response.data);
     } catch (error) {
       next(mapAxiosError(error, 'turn your recording into text'));
     }
   };
 
+/**
+ * The JSON body of an error reply that came back as bytes. Undefined when it is
+ * empty or not JSON (a proxy's page): `handleBackendError` then words it by
+ * its status, so the page's text never reaches the reader.
+ */
 function parseUpstreamError(response: AxiosResponse<Buffer>): unknown {
   try {
     const contentType = String(response.headers['content-type'] || '');
     const raw = Buffer.from(response.data).toString('utf-8');
-    if (!raw) {
-      return { detail: `Upstream returned status ${response.status}` };
-    }
-    if (contentType.includes('application/json')) {
-      return JSON.parse(raw);
-    }
-    return { detail: raw };
+    if (!raw || !contentType.includes('application/json')) return undefined;
+    return JSON.parse(raw);
   } catch {
-    return { detail: `Upstream returned status ${response.status}` };
+    return undefined;
   }
 }

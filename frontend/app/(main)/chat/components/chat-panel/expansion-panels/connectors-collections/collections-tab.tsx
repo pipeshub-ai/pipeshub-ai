@@ -360,7 +360,10 @@ export function CollectionsTab({
       gap="2"
       style={{ flex: 1, minWidth: 0, width: '100%', overflow: 'hidden' }}
     >
-      <PanelSearchInput value={searchQuery} onChange={setSearchQuery} placeholder={searchPlaceholder} />
+      {/* In a row of its own: straight in this column, its flex: 1 would take a share of the list's height. */}
+      <Flex style={{ flexShrink: 0 }}>
+        <PanelSearchInput value={searchQuery} onChange={setSearchQuery} placeholder={searchPlaceholder} />
+      </Flex>
 
       {queryTooShort && (
         <Text size="1" style={{ color: 'var(--neutral-a11)', padding: '0 var(--space-1)', flexShrink: 0 }}>

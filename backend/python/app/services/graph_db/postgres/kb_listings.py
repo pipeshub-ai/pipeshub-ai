@@ -43,7 +43,7 @@ _KB_FOLDERS = """/* pipeshub:graph.children_kb_folders */ WITH fo AS (
     SELECT (SELECT count(*) FROM fo) AS total, p.doc, cnt.subs, cnt.recs, p.rn FROM (SELECT 1) one
     LEFT JOIN LATERAL (SELECT x.id, x.doc, row_number() OVER (ORDER BY x.doc->>'recordName' COLLATE "C", x.id) AS rn FROM fo x
                        ORDER BY x.doc->>'recordName' COLLATE "C", x.id OFFSET $5 LIMIT $6) p ON true
-    LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE c.doc->>'mimeType' = ANY($3::text[])) AS subs,
+    LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE coalesce((c.doc->>'isDeleted')::boolean, false) = false AND c.doc->>'mimeType' = ANY($3::text[])) AS subs,
                               count(*) FILTER (WHERE coalesce((c.doc->>'isDeleted')::boolean, false) = false AND NOT (c.doc->>'mimeType' = ANY($3::text[]))) AS recs
                        FROM graph.edges ce JOIN graph.nodes c ON c.org_id = ce.org_id AND c.coll = 'records' AND c.id = ce.to_id
                        WHERE ce.org_id = $1 AND ce.coll = 'nodeRelations' AND ce.doc->>'relationshipType' = 'PARENT_CHILD' AND ce.from_coll = 'records'
@@ -52,7 +52,7 @@ _FOLDER_FOLDERS = """/* pipeshub:graph.children_folder_folders */ WITH fo AS (
       SELECT s.id, s.doc, sf.doc->>'path' AS path FROM graph.nodes fr
       JOIN graph.edges e ON e.org_id = fr.org_id AND e.coll = 'nodeRelations' AND e.doc->>'relationshipType' = 'PARENT_CHILD' AND e.from_coll = 'records'
         AND e.from_id = fr.id AND e.to_coll = 'records'
-      JOIN graph.nodes s ON s.org_id = fr.org_id AND s.coll = 'records' AND s.id = e.to_id
+      JOIN graph.nodes s ON s.org_id = fr.org_id AND s.coll = 'records' AND s.id = e.to_id AND coalesce((s.doc->>'isDeleted')::boolean, false) = false
       JOIN LATERAL (SELECT f.doc FROM graph.edges te JOIN graph.nodes f ON f.org_id = te.org_id AND f.coll = 'files' AND f.id = te.to_id
                     WHERE te.org_id = s.org_id AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = s.id AND f.doc->>'isFile' = 'false'
                     ORDER BY f.id LIMIT 1) sf ON true
@@ -63,7 +63,7 @@ _FOLDER_FOLDERS = """/* pipeshub:graph.children_folder_folders */ WITH fo AS (
     SELECT (SELECT count(*) FROM fo) AS total, p.doc, p.path, cnt.subs, cnt.recs, p.rn FROM (SELECT 1) one
     LEFT JOIN LATERAL (SELECT x.id, x.doc, x.path, row_number() OVER (ORDER BY x.doc->>'recordName' COLLATE "C", x.id) AS rn FROM fo x
                        ORDER BY x.doc->>'recordName' COLLATE "C", x.id OFFSET $4 LIMIT $5) p ON true
-    LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE cf.doc->>'isFile' = 'false') AS subs,
+    LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE coalesce((c.doc->>'isDeleted')::boolean, false) = false AND cf.doc->>'isFile' = 'false') AS subs,
                               count(*) FILTER (WHERE coalesce((c.doc->>'isDeleted')::boolean, false) = false AND (cf.id IS NULL OR cf.doc->>'isFile' <> 'false')) AS recs
                        FROM graph.edges ce JOIN graph.nodes c ON c.org_id = ce.org_id AND c.coll = 'records' AND c.id = ce.to_id
                        LEFT JOIN LATERAL (SELECT f.id, f.doc FROM graph.edges te JOIN graph.nodes f ON f.org_id = te.org_id AND f.coll = 'files' AND f.id = te.to_id
@@ -314,9 +314,9 @@ class KbListingsMixin(PgBase):
         return _artifact(r["rdoc"], r["adoc"], r["pdoc"]) if r else None
 
     # ---- agent templates and the legacy hub app ---------------------------------------------------------------------
-    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None) -> dict | None:
+    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """The template with the user's access: their own USER grant first, else a grant to a team they belong to. A deleted template, no grant, a
-        failed read: None."""
+        failed read: None (it raises with ``raise_on_error``)."""
         org = current_org_id()
         try:
             r = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.get_template */ SELECT t.doc, a.access, a.role, a.pid, a.created, a.updated FROM graph.nodes t,
@@ -337,13 +337,15 @@ class KbListingsMixin(PgBase):
                 WHERE t.org_id = $1 AND t.coll = 'agentTemplates' AND t.id = $3 AND coalesce((t.doc->>'isDeleted')::boolean, false) = false""",
                                                       org, user_id, template_id, _TEMPLATE_ROLES), transaction)
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_template")
             return None
         return _with_access(r) if r else None
 
-    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None) -> list[dict]:
+    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         """The live templates the user holds a grant on (``access_type`` USER) or reaches through a team they are in (TEAM, the highest team role), once each,
-        their own grants first; a failed read is an empty list."""
+        their own grants first; a failed read is an empty list (it raises with ``raise_on_error``)."""
         org = current_org_id()
         try:
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_all_agent_templates */ SELECT * FROM (
@@ -366,6 +368,8 @@ class KbListingsMixin(PgBase):
                   ORDER BY t.id, gr.ord, gr.rk DESC, gr.pid) x
                 ORDER BY x.ord, x.id""", org, user_id, _TEMPLATE_ROLES), transaction)
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_all_agent_templates")
             return []

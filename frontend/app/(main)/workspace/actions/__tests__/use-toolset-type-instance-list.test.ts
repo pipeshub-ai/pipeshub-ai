@@ -10,6 +10,8 @@ vi.mock('@/app/(main)/toolsets/api', async (importOriginal) => ({
 }));
 
 import { useToolsetTypeInstanceList } from '../hooks/use-toolset-type-instance-list';
+import { useToastStore } from '@/lib/store/toast-store';
+import { refusal } from '../../__tests__/refusal';
 
 type Res = Awaited<ReturnType<typeof import('@/app/(main)/toolsets/api').ToolsetsApi.getMyToolsets>>;
 
@@ -89,5 +91,16 @@ describe('useToolsetTypeInstanceList', () => {
     await waitFor(() => expect(result.current.typeListLoading).toBe(false));
     expect(result.current.typeListInstances).toEqual([]);
     expect(result.current.typeListFilterCounts).toBeNull();
+  });
+
+  it("says why the list didn't load, under the page's title", async () => {
+    useToastStore.getState().clearAll();
+    api.getMyToolsets.mockRejectedValue(refusal(403, 'Actions are turned off for your role'));
+    const { result } = setup();
+    await waitFor(() => expect(result.current.typeListLoading).toBe(false));
+    const shown = useToastStore.getState().toasts.filter((t) => !t.isExiting);
+    expect(shown.map((t) => [t.variant, t.title, t.description])).toEqual([
+      ['error', 'Could not load actions. Try again.', 'Actions are turned off for your role. Reference: req-e9e'],
+    ]);
   });
 });

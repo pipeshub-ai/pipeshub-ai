@@ -7,8 +7,7 @@ test("Handwritten Conversation Lifecycle", async () => {
 
   const events = await readAll(
     await pipeshub.conversations.streamChat({
-      query: "Reply with the single word OK.",
-      chatMode: "internal_search",
+      body: { query: "Reply with the single word OK.", chatMode: "internal_search" },
     }),
   );
   const conversationId = createdConversationId(events);

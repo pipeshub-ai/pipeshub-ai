@@ -121,6 +121,20 @@ class TestShare:
         assert graph.created == []
 
     @pytest.mark.asyncio
+    async def test_a_trashed_artifact_cannot_be_shared(self) -> None:
+        class TrashedGraph(FakeGraph):
+            async def get_document(self, key, collection, transaction=None, *, raise_on_error=False) -> dict | None:
+                doc = await super().get_document(key, collection, transaction, raise_on_error=raise_on_error)
+                if doc is not None and collection == CollectionNames.RECORDS.value:
+                    doc = {**doc, "isDeleted": True}
+                return doc
+
+        graph = TrashedGraph()
+        with pytest.raises(ArtifactNotFoundError):
+            await _service(graph).share(_actor(), ARTIFACT_ID, ["bob"])
+        assert graph.created == []
+
+    @pytest.mark.asyncio
     async def test_a_user_without_access_cannot_share(self) -> None:
         with pytest.raises(AccessDeniedError):
             await _service(FakeGraph()).share(_actor("bob"), ARTIFACT_ID, ["carol"])

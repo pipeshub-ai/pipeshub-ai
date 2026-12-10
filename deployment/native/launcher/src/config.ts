@@ -13,7 +13,7 @@ export type PyService = (typeof PY_SERVICES)[number];
 export const SERVICES = ["api", "pg", ...PY_SERVICES] as const;
 export type ServiceName = (typeof SERVICES)[number];
 export type Ports = Record<ServiceName, number>;
-export type ProcessName = "node" | PyService | "placement" | "fold";
+export type ProcessName = "node" | PyService | "placement" | "fold" | "upkeep";
 
 export const HOST = "127.0.0.1";
 
@@ -208,7 +208,7 @@ const LOGIN: Record<PyService, "query" | "connectors" | "indexing" | "kv"> = {
   query: "query", connectors: "connectors", indexing: "indexing", embedding: "kv", docling: "kv",
 };
 
-/** The environment of each long-running process. No process sees another service's login, the administrator's or (except placement) the migrate one. */
+/** The environment of each long-running process. No process sees another service's login, the administrator's or (except placement and upkeep) the migrate one. */
 export function serviceEnvs(c: Ctx): Record<ProcessName, Record<string, string>> {
   const s = c.secrets, base = common(c);
   const jobs = dsn(c, "pipeshub_jobs", s.pg_jobs);
@@ -226,6 +226,7 @@ export function serviceEnvs(c: Ctx): Record<ProcessName, Record<string, string>>
     ...py,
     placement: { ...base, PG_MIGRATE_URL: migrate, PG_JOBS_URL: jobs },
     fold: { ...base, PG_JOBS_URL: jobs },
+    upkeep: { ...base, PG_MIGRATE_URL: migrate, PG_JOBS_URL: jobs },
   };
 }
 

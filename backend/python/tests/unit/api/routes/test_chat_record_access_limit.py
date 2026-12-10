@@ -22,7 +22,7 @@ def _request(body: dict) -> MagicMock:
 
 def _graph() -> AsyncMock:
     graph = AsyncMock()
-    graph.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "r", "isDeleted": False}, {"id": "q", "isDeleted": False}])
+    graph.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "r", "orgId": "org-1", "isDeleted": False}, {"id": "q", "orgId": "org-1", "isDeleted": False}])
     graph.get_records_by_weburls = AsyncMock(return_value=[{"id": "r", "webUrl": "https://deck.example.test/r"}])
     return graph
 

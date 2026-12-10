@@ -1,81 +1,117 @@
 import type { Core, StylesheetJson } from 'cytoscape';
+import { FAMILIES } from '../model/families';
 import type { GraphModel } from '../model/graph-model';
-import { DEFAULT_COLOUR, KIND_COLOUR } from './colours';
-import { capModel, diffModel } from './model-diff';
+import { DEFAULT_COLOUR, FAMILY_COLOUR, KIND_COLOUR, KIND_FILL } from './colours';
+import { capModel, diffModel, PLAIN_LABELS, type EngineLabels } from './model-diff';
 import type { Quality } from './tiers';
 import type { EngineHandlers, GraphEngine } from './types';
 
-// Node colours by kind (./colours), and a dashed edge when the link is inferred by name. Colour is
-// never the only cue: the label, the tooltip and the table twin all name the kind.
+// A node is a pill with its name inside, filled by kind and edged in the kind's colour; a link is coloured by its
+// family, and dashed when it was inferred by name. Colour is never the only cue: the hover card, the details panel
+// and the table all name the kind and the link in words.
 
 export interface EngineTheme {
   /** Label colour and the halo behind it, so a line never strikes through a name. */
   text: string;
   background: string;
+  dark: boolean;
 }
 
-const LIGHT: EngineTheme = { text: '#1c2220', background: '#ffffff' };
+const LIGHT: EngineTheme = { text: '#1c2220', background: '#ffffff', dark: false };
 
 /** The explorer's colours from the page's own theme (Radix variables), with light defaults. */
 export function readTheme(el: Element | null): EngineTheme {
   if (!el || typeof getComputedStyle !== 'function') return LIGHT;
   const css = getComputedStyle(el);
   const pick = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
-  return { text: pick('--gray-12', LIGHT.text), background: pick('--color-background', LIGHT.background) };
+  const dark = css.colorScheme === 'dark' || Boolean(el.closest?.('.dark, .dark-theme'));
+  return { text: pick('--gray-12', dark ? '#edeef0' : LIGHT.text), background: pick('--color-background', dark ? '#111113' : LIGHT.background), dark };
 }
 
 export function buildStyle(theme: EngineTheme = LIGHT): StylesheetJson {
+  const mode = theme.dark ? 'dark' : 'light';
+  const fill = KIND_FILL[mode];
+  const line = FAMILY_COLOUR[mode];
+  const muted = theme.dark ? '#b0b4ba' : '#60646c';
   return [
     {
       selector: 'node',
       style: {
+        shape: 'round-rectangle',
         label: 'data(label)',
-        width: 14,
-        height: 14,
-        'font-size': 11,
+        width: 'data(w)',
+        height: 16,
+        padding: '7px',
+        'font-size': 12,
+        'font-weight': 500,
         'text-valign': 'center',
-        'text-halign': 'right',
-        'text-margin-x': 6,
-        'background-color': DEFAULT_COLOUR,
+        'text-halign': 'center',
+        'background-color': fill.other,
+        'border-width': 1,
+        'border-color': DEFAULT_COLOUR,
         'min-zoomed-font-size': 7,
         color: theme.text,
-        'text-background-color': theme.background,
-        'text-background-opacity': 0.85,
-        'text-background-padding': '1px',
         // Cytoscape's default grey disc under a grabbed node is noise on top of the texture.
         'overlay-opacity': 0,
       },
     },
     ...Object.entries(KIND_COLOUR).map(([kind, colour]) => ({
       selector: `node[kind = "${kind}"]`,
-      style: { 'background-color': colour },
+      style: { 'border-color': colour },
     })),
-    // Classes and interfaces are squares: hue alone must not be what tells them from functions.
-    { selector: 'node[kind = "class"], node[kind = "interface"]', style: { shape: 'round-rectangle' } },
+    { selector: 'node[kind = "class"], node[kind = "interface"]', style: { 'background-color': fill.type } },
+    { selector: 'node[kind = "function"], node[kind = "method"]', style: { 'background-color': fill.callable } },
     // Applied while the view moves when labels are hidden in motion (Cytoscape 3.34 types
     // `hideLabelsOnViewport` but does not implement it, so the class does the work).
     { selector: 'node.moving', style: { label: '' } },
-    { selector: 'node.focus', style: { width: 22, height: 22, 'border-width': 3, 'border-color': theme.text, 'font-weight': 'bold', 'font-size': 13 } },
-    { selector: 'node:selected', style: { 'border-width': 4, 'border-color': '#a86f00' } },
+    { selector: 'node.focus', style: { 'border-width': 3, 'border-color': theme.text, 'font-weight': 'bold', 'font-size': 14, height: 20, width: 'data(wf)' } },
+    { selector: 'node:selected', style: { 'border-width': 3, 'border-color': '#a86f00' } },
+    // A group's heading is words on the canvas, not a thing to click; its "more" row is a dashed button.
+    {
+      selector: 'node[decoration = "head"]',
+      style: { 'background-opacity': 0, 'border-width': 0, color: muted, 'font-size': 11, 'font-weight': 'bold', events: 'no' },
+    },
+    {
+      selector: 'node[decoration = "more"]',
+      style: { 'background-color': theme.background, 'border-style': 'dashed', 'border-color': muted, color: muted, 'font-weight': 600 },
+    },
     {
       selector: 'edge',
       style: {
-        width: 1.2,
-        'curve-style': 'straight',
-        'line-color': '#7b8985',
-        'target-arrow-color': '#7b8985',
+        width: 1.5,
+        'curve-style': 'bezier',
+        'line-color': line.calls,
+        'target-arrow-color': line.calls,
         'target-arrow-shape': 'triangle',
-        'arrow-scale': 0.8,
+        'arrow-scale': 0.9,
+        // A wider target than the line itself, so a person can point at one link among many.
+        'overlay-padding': 6,
         'overlay-opacity': 0,
+        'font-size': 11,
+        'font-weight': 'bold',
+        'text-background-color': theme.background,
+        'text-background-opacity': 1,
+        'text-background-padding': '2px',
       },
     },
+    ...FAMILIES.map((family) => ({
+      selector: `edge[family = "${family}"]`,
+      style: { 'line-color': line[family], 'target-arrow-color': line[family], color: line[family] },
+    })),
+    // The UML marks: a hollow triangle for "is a kind of", a diamond for "is part of".
+    { selector: 'edge[family = "types"]', style: { 'target-arrow-fill': 'hollow', 'arrow-scale': 1.3 } },
+    { selector: 'edge[family = "members"]', style: { 'target-arrow-shape': 'diamond', width: 1.2 } },
     { selector: 'edge[inferred = 1]', style: { 'line-style': 'dashed' } },
+    { selector: 'edge.named, edge:selected', style: { label: 'data(verb)', width: 2.6 } },
+    { selector: '.dimmed', style: { opacity: 0.18 } },
   ] as StylesheetJson;
 }
 
 export interface CytoscapeEngineOptions {
   /** Tests only: no container, no canvas. */
   headless?: boolean;
+  /** The picture's own words (group headings, "more", link verbs), translated by the page. */
+  labels?: EngineLabels;
   /** Tests only: the Cytoscape instance, once mounted. */
   expose?: (cy: Core) => void;
 }
@@ -101,7 +137,9 @@ export function createCytoscapeEngine(options: CytoscapeEngineOptions = {}): Gra
   let ignoreMotionUntil = 0;
   /** Kept so a redraw, a remount of the model or a resize keeps the ring and the focus mark. */
   let selected: string | null = null;
+  let selectedEdge: string | null = null;
   let focused: string | null = null;
+  const labels = options.labels ?? PLAIN_LABELS;
   let stopWatching: (() => void) | null = null;
   /** destroy() ran: a mount still waiting for the library must not build anything afterwards. */
   let destroyed = false;
@@ -157,13 +195,40 @@ export function createCytoscapeEngine(options: CytoscapeEngineOptions = {}): Gra
         autounselectify: false,
       });
       options.expose?.(cy);
-      cy.on('tap', 'node', (e) => h.onSelect(e.target.id()));
+      cy.on('tap', 'node', (e) => {
+        const decoration = e.target.data('decoration');
+        if (decoration === 'more') h.onShowMore(e.target.data('group'));
+        else if (!decoration) h.onSelect(e.target.id());
+      });
+      cy.on('tap', 'edge', (e) => h.onSelectEdge(e.target.id()));
       cy.on('tap', (e) => {
         if (e.target === cy) h.onSelect(null);
       });
-      cy.on('dbltap', 'node', (e) => h.onExpand(e.target.id()));
-      cy.on('mouseover', 'node', (e) => h.onHover(e.target.id(), e.renderedPosition));
-      cy.on('mouseout', 'node', () => h.onHover(null));
+      cy.on('dbltap', 'node', (e) => {
+        if (!e.target.data('decoration')) h.onExpand(e.target.id());
+      });
+      cy.on('mouseover', 'node', (e) => {
+        if (e.target.data('decoration')) return;
+        // What the pointer is on, and what it links to, stay bright; the links name themselves.
+        const near = e.target.closedNeighborhood();
+        cy!.batch(() => {
+          cy!.elements().not(near).not('node[decoration]').addClass('dimmed');
+          near.edges().addClass('named');
+        });
+        h.onHover(e.target.id(), e.renderedPosition);
+      });
+      cy.on('mouseout', 'node', () => {
+        cy!.batch(() => cy!.elements().removeClass('dimmed named'));
+        h.onHover(null);
+      });
+      cy.on('mouseover', 'edge', (e) => {
+        e.target.addClass('named');
+        h.onHoverEdge(e.target.id(), e.renderedPosition);
+      });
+      cy.on('mouseout', 'edge', (e) => {
+        e.target.removeClass('named');
+        h.onHoverEdge(null);
+      });
       cy.on('viewport drag', () => {
         if (performance.now() < ignoreMotionUntil) return;
         lastMotion = performance.now();
@@ -202,7 +267,7 @@ export function createCytoscapeEngine(options: CytoscapeEngineOptions = {}): Gra
       if (!cy) return;
       latest = whole;
       const model = capModel(whole, quality?.hardCap ?? Infinity);
-      const diff = diffModel(drawn, model);
+      const diff = diffModel(drawn, model, labels);
       // A new view (Open, a filter change, a link) is fitted into the picture; later additions are not.
       const first = !drawn || Object.keys(drawn.nodes).length === 0 || drawn.view !== model.view;
       cy.batch(() => {
@@ -214,6 +279,7 @@ export function createCytoscapeEngine(options: CytoscapeEngineOptions = {}): Gra
       });
       drawn = model;
       this.select(selected);
+      this.selectEdge(selectedEdge);
       this.setFocus(focused);
       if (diff.addNodes.length === 0 && diff.removeIds.length === 0 && diff.moveNodes.length === 0) return;
       const duration = quality?.simplified || quality?.animate === false ? 0 : 200;
@@ -244,7 +310,14 @@ export function createCytoscapeEngine(options: CytoscapeEngineOptions = {}): Gra
     select(id) {
       selected = id;
       if (!cy) return;
-      cy.elements(':selected').unselect();
+      cy.nodes(':selected').unselect();
+      if (id) cy.getElementById(id).select();
+    },
+
+    selectEdge(id) {
+      selectedEdge = id;
+      if (!cy) return;
+      cy.edges(':selected').unselect();
       if (id) cy.getElementById(id).select();
     },
 
@@ -276,6 +349,7 @@ export function createCytoscapeEngine(options: CytoscapeEngineOptions = {}): Gra
       drawn = null;
       latest = null;
       selected = null;
+      selectedEdge = null;
       focused = null;
       handlers = null;
     },

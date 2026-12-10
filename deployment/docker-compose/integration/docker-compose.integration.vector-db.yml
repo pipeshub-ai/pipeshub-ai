@@ -36,8 +36,8 @@ services:
         soft: 50000
         hard: 50000
     ports:
-      # The client talks gRPC (prefer_grpc defaults on) and reads its gRPC port
-      # as 6334, which is also the port the tests pass it.
+      # The client talks gRPC (prefer_grpc defaults on) on 6334; its REST calls
+      # go to QDRANT_PORT, which backend-matrix sets to 6343.
       - "6334:6334"
       - "6343:6333"
     healthcheck:
@@ -108,4 +108,33 @@ services:
       resources:
         limits:
           memory: 2G
+          pids: 4096
+
+  # A Redis of its own for the membership token tests (tests/integration/coordination): they change the server's memory limit and
+  # eviction policy, which no other suite may share.
+  redis-coordination-it:
+    <<: [*hardened, *read-only-root]
+    cap_add: [SETUID, SETGID, SETPCAP]
+    image: redis:8.4.8@sha256:319f54e668c14f68cee51d1fdf9dba699deecac048fc0e52962433a3ef5562c0
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    ports:
+      - "6401:6379"
+    command:
+      - redis-server
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 512M
           pids: 4096

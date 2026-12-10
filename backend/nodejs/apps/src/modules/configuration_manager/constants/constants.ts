@@ -181,24 +181,34 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
   },
   {
     key: 'ENABLE_CHAT_COMPARE',
-    label: 'Enable Compare Models in Chat (Beta)',
+    label: 'Enable Compare Models in Chat',
     description:
       'Let users send one question to two configured models at once and choose the better answer. Disable to hide Compare models in chat and reject its requests.',
     defaultEnabled: false,
+    beta: true,
+  },
+  {
+    key: 'ENABLE_PROMPT_LIBRARY',
+    label: 'Enable Prompt Library',
+    description:
+      'Let people save prompts and use them again from the chat box, and let admins publish their own to the organization. Disable to hide the prompt library button and reject its requests; saved prompts are kept.',
+    defaultEnabled: false,
+    beta: true,
   },
   {
     key: 'ENABLE_SKILLS',
-    label: 'Enable Skills (Beta)',
+    label: 'Enable Skills',
     description:
       'Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them. Disable to hide Skills everywhere and stop agents from loading skill tools.',
     defaultEnabled: true,
+    beta: true,
   },
   {
     key: 'ENABLE_SOFT_DELETE',
     label: 'Move Deleted Records to the Trash',
     description:
-      'When you delete a record, move it to the trash instead of removing it straight away. It disappears from search, chat and lists at once, and its search data is removed, but the record, its file and its sharing are kept. Files and folders deleted from a collection can be restored from its Recently deleted page (or the records API), and a record a connector sync put there comes back when the source has it again; restoring re-indexes it. Every two weeks a cleanup permanently removes records that have been in the trash for at least 14 days, with their files; this cannot be undone. Disable to delete records immediately, as before; records already in the trash are still removed on that schedule.',
-    defaultEnabled: false,
+      'When a connector sync finds an item deleted at the source, move its record to the trash instead of removing it straight away. It disappears from search, chat and lists at once, but the record, its search data and its sharing are kept, and it comes back when the source has it again. Deleting from a collection is always permanent. Every two weeks a cleanup permanently removes records that have been in the trash for at least 14 days; this cannot be undone. Disable to remove such records immediately; records already in the trash are still removed on that schedule.',
+    defaultEnabled: true,
     advanced: true,
   },
   {
@@ -214,6 +224,30 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     label: 'Classify Records When First Used',
     description:
       'Make records searchable without classifying them, and classify a record (summary, categories, topics, departments) the first time a search returns it. Saves the classification model calls for records nobody searches for; until then a record has no summary and does not match category or department filters. Disable to classify every record right after it is indexed; records already waiting then stay unclassified until they are reindexed.',
+    defaultEnabled: false,
+    advanced: true,
+  },
+  {
+    key: 'KNOWLEDGE_GRAPH_TOOLS',
+    label: 'Knowledge Graph Entity Tools',
+    description:
+      "Let agents look up the knowledge graph's entities (departments, topics, record groups, record titles) and list or search the records connected to one, and tell them how in their instructions. Disable to remove these tools and that guidance; agents still search, browse and read records.",
+    defaultEnabled: true,
+    advanced: true,
+  },
+  {
+    key: 'KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES',
+    label: 'People and Companies in the Knowledge Graph',
+    description:
+      'Let the knowledge graph entity tools also find colleagues and companies (and, with Extract Named Entities on, the organizations, products and places named in documents), and the records connected to them. Disable to limit those tools to departments, topics, record groups and record titles. Needs Knowledge Graph Entity Tools.',
+    defaultEnabled: true,
+    advanced: true,
+  },
+  {
+    key: 'KNOWLEDGE_GRAPH_RECORD_QUERY',
+    label: 'Exact Record Queries in the Knowledge Graph',
+    description:
+      'Let agents filter, count, total and group records exactly (for example by status, priority, dates, amount, person or organisation) with one tool that reads every record the user may open, instead of counting search results. Needs Knowledge Graph Entity Tools; not available when the knowledge graph is stored in PostgreSQL.',
     defaultEnabled: false,
     advanced: true,
   },

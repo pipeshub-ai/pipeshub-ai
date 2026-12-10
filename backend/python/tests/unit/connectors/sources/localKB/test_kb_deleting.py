@@ -26,8 +26,6 @@ ARGS = {
     "update_record": {"user_id": "u1", "record_id": "r1", "updates": {"recordName": "x"}},
     "delete_records_in_kb": {"kb_id": "kb1", "record_ids": ["r1"], "user_id": "u1"},
     "delete_records_in_folder": {"kb_id": "kb1", "folder_id": "f1", "record_ids": ["r1"], "user_id": "u1"},
-    "restore_record": {"record_id": "r1", "user_id": "u1", "org_id": "org1"},
-    "restore_records": {"record_ids": ["r1"], "user_id": "u1", "org_id": "org1"},
     "create_kb_permissions": {"kb_id": "kb1", "requester_id": "u1", "user_ids": ["u2"], "team_ids": [], "role": "READER"},
     "update_kb_permission": {"kb_id": "kb1", "requester_id": "u1", "user_ids": ["u2"], "team_ids": [], "new_role": "READER"},
     "remove_kb_permission": {"kb_id": "kb1", "requester_id": "u1", "user_ids": ["u2"], "team_ids": []},
@@ -86,8 +84,7 @@ def test_a_new_public_coroutine_fails_until_classified() -> None:
 @pytest.mark.asyncio
 async def test_each_write_method_refuses_a_deleting_kb(service, method) -> None:
     arrange(service, status=APP_STATUS_DELETING)
-    with patch.object(kb_module, "is_soft_delete_enabled", AsyncMock(return_value=True)):
-        result = await getattr(service, method)(**ARGS[method])
+    result = await getattr(service, method)(**ARGS[method])
     assert (result["success"], result["code"], result.get("errorCode")) == (False, 409, "KB_BEING_DELETED"), result
 
 
@@ -96,8 +93,7 @@ async def test_each_write_method_refuses_a_deleting_kb(service, method) -> None:
 async def test_each_write_method_is_not_refused_by_a_live_kb(service, method) -> None:
     """Negative control: the refusal comes from the marker, not from the arrangement."""
     arrange(service, status=None)
-    with patch.object(kb_module, "is_soft_delete_enabled", AsyncMock(return_value=True)):
-        result = await getattr(service, method)(**ARGS[method])
+    result = await getattr(service, method)(**ARGS[method])
     assert (result or {}).get("errorCode") != "KB_BEING_DELETED"
 
 
@@ -347,7 +343,8 @@ async def test_a_kb_still_there_after_a_failed_cascade_is_still_500(service, mon
 async def test_a_reread_that_fails_is_never_taken_for_gone(service) -> None:
     unconfirmed(service, LOST_REPLY, reread_error=ConnectionError("store down"))
     result = await service.delete_knowledge_base("kb1", "u1", "org1")
-    assert (result["success"], result["code"]) == (False, 500)
+    # The store did not answer: a 503 asks for the retry, which is safe (the KB stays DELETING and every step is idempotent).
+    assert (result["success"], result["code"]) == (False, 503)
     service.kafka_service.publish_event.assert_not_awaited()
 
 

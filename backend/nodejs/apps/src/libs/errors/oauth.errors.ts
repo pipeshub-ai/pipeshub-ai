@@ -54,6 +54,13 @@ export class InvalidClientError extends OAuthError {
   }
 }
 
+/** RFC 6749 §5.2 `invalid_request`: for example, client credentials in both the Authorization header and the body that disagree. */
+export class InvalidRequestError extends OAuthError {
+  constructor(message: string, metadata?: ErrorMetadata) {
+    super('INVALID_REQUEST', message, 400, metadata);
+  }
+}
+
 export class InvalidRedirectUriError extends OAuthError {
   constructor(message: string, metadata?: ErrorMetadata) {
     super('INVALID_REDIRECT_URI', message, 400, metadata);

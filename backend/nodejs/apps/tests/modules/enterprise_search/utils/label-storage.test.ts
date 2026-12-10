@@ -201,7 +201,8 @@ describe('answer labels in storage', () => {
       store.install()
       const s = session(store)
       const [inserted] = await appendMessages(s._id, s.orgId, [buildAIResponseMessage({ statusCode: 200, data: { answer: 'A.', citations: [], provenance: DANAS_LABEL } as never })])
-      const returned = (inserted as unknown as mongoose.Document).toObject() as Row
+      // The repository returns plain rows.
+      const returned = inserted as unknown as Row
       expect(returned).to.not.have.any.keys('provenance', 'labelHistory')
       expect(returned.labelVer).to.be.a('string')
       expect((store.messagesOf(s._id)[0]?.provenance as Row).ver).to.equal(returned.labelVer)
@@ -214,7 +215,7 @@ describe('answer labels in storage', () => {
       const old = store.addMessage(s, { messageType: 'bot_response', content: 'Old.' })
       const next = buildAIResponseMessage({ statusCode: 200, data: { answer: 'New.', citations: [], provenance: DANAS_LABEL } as never })
       const replaced = await updateMessageById(old._id, s.orgId, next)
-      const returned = (replaced as unknown as mongoose.Document).toObject() as Row
+      const returned = replaced as unknown as Row
       expect(returned).to.not.have.any.keys('provenance', 'labelHistory')
       const stored = store.messagesOf(s._id)[0] as Row
       expect(stored.labelHistory).to.deep.equal([{ ver: LEGACY_LABEL_VER }])

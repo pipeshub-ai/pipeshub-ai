@@ -158,6 +158,7 @@ class OCRHandler:
         return VLMOCRStrategy(
             logger=self.logger,
             config=cast("ConfigurationService", config),
+            contain_page_refusals=bool(kwargs.get("contain_page_refusals", False)),
         )
 
     async def process_document(self, content: bytes) -> Dict[str, Any]:

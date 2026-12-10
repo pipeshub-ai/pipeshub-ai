@@ -5,6 +5,8 @@ import { Box, Button, Dialog, Flex, Select, Text, Tooltip } from '@radix-ui/them
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ServiceAccountsApi } from '../../../workspace/service-accounts/api';
+import { isProcessedError } from '@/lib/api/api-error';
+import { describeFailure } from '@/lib/api/error-description';
 
 /** The Select cannot hold an empty string, so "no binding" needs a token. */
 const CREATOR = '__creator__';
@@ -24,7 +26,10 @@ export interface ServiceAgentIdentityControlProps {
   /** The bound account, when the list has not been fetched yet. */
   boundLabel?: string | null;
   disabled?: boolean;
-  /** Admin-only, like every other service-account choice. */
+  /**
+   * The viewer may read the binding but not change it. Admin-only, like every
+   * other service-account choice, and the server refuses it either way.
+   */
   permissionDenied?: boolean;
 }
 
@@ -55,6 +60,11 @@ export function ServiceAgentIdentityControl({
   const [chosen, setChosen] = useState<string>(value ?? CREATOR);
 
   useEffect(() => {
+    // Listing service accounts is administrator-only, so asking as anyone else
+    // earns a 403 and a toast saying so — on page load, for a bound agent,
+    // without the viewer having touched anything. The button falls back to
+    // `boundLabel`, which is what it shows before the list arrives anyway.
+    if (permissionDenied) return;
     // Also when the agent is already bound and the dialog is shut: the closed
     // button names the account, and without the list it could only say "a
     // service account", which is the one thing an administrator already knows.
@@ -80,15 +90,17 @@ export function ServiceAgentIdentityControl({
               isDisabled: a.isDisabled,
             }))
         );
-      } catch {
+      } catch (err) {
         if (cancelled) return;
-        setLoadError(t('agentBuilder.identityLoadError'));
+        const failed = t('agentBuilder.identityLoadError');
+        const reason = isProcessedError(err) ? describeFailure(err) : '';
+        setLoadError(reason ? `${failed} ${reason}` : failed);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [open, value, accounts, loadError, t]);
+  }, [open, value, accounts, loadError, permissionDenied, t]);
 
   const openDialog = useCallback(() => {
     setChosen(value ?? CREATOR);
@@ -114,7 +126,7 @@ export function ServiceAgentIdentityControl({
       variant="soft"
       color="gray"
       size="2"
-      disabled={disabled || permissionDenied}
+      disabled={disabled}
       onClick={openDialog}
       style={{ flexShrink: 0, maxWidth: 260 }}
     >
@@ -145,7 +157,11 @@ export function ServiceAgentIdentityControl({
             {t('agentBuilder.identityDialogBody')}
           </Dialog.Description>
 
-          {loadError !== null ? (
+          {permissionDenied ? (
+            <Text size="2" color="gray">
+              {t('agentBuilder.identityAdminOnly')}
+            </Text>
+          ) : loadError !== null ? (
             <Flex align="center" gap="2">
               <Text size="2" color="red">
                 {loadError}
@@ -197,16 +213,18 @@ export function ServiceAgentIdentityControl({
           <Flex gap="2" mt="4" justify="end">
             <Dialog.Close>
               <Button variant="soft" color="gray" type="button">
-                {t('common.cancel')}
+                {t(permissionDenied ? 'common.close' : 'common.cancel')}
               </Button>
             </Dialog.Close>
-            <Button
-              type="button"
-              onClick={confirm}
-              disabled={accounts === null && loadError === null}
-            >
-              {t('agentBuilder.identityChoose')}
-            </Button>
+            {permissionDenied ? null : (
+              <Button
+                type="button"
+                onClick={confirm}
+                disabled={accounts === null && loadError === null}
+              >
+                {t('agentBuilder.identityChoose')}
+              </Button>
+            )}
           </Flex>
         </Dialog.Content>
       </Dialog.Root>

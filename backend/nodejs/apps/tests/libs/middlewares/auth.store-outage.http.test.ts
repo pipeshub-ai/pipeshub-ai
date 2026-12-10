@@ -140,7 +140,7 @@ describe('AuthMiddleware: a store read that fails while checking a token is not 
     findLiveIdentity = sinon.stub().resolves({ createdBy: OWNER })
     getAccountType = sinon.stub().resolves({ accountType: 'enterprise' })
     setOAuthAppRepository({ findLiveIdentity } as any)
-    setOrgRepository({ getAccountType } as any)
+    setOrgRepository({ getAccountType, isActive: async () => true } as any)
     setUserRepository({
       getAuthSnapshot: sinon.stub().resolves({ _id: OWNER, email: 'owner@example.com', role: 'member', kind: 'human' }),
     } as any)

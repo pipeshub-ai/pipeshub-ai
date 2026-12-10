@@ -1,0 +1,49 @@
+name: db-migrations-tree
+
+# The checks of the migration tree that read only its files (no database), on every pull request that touches backend/db, with no label.
+# A duplicate or missing revision id is seen here, before the heavy db-migrations job (ci:db or ci:full) is asked for; that job runs the
+# same checks again.
+on:
+  pull_request:
+    branches:
+      - 'main'
+    paths:
+      - 'backend/db/**'
+      - '.github/workflows/db-migrations-tree.yml'
+  push:
+    branches:
+      - 'main'
+    paths:
+      - 'backend/db/**'
+      - '.github/workflows/db-migrations-tree.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-migrations-tree-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  tree-lint:
+    name: tree-lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install
+        run: pip install --require-hashes --no-deps -r backend/db/requirements-test.lock
+
+      - name: Revision ids and chain order
+        working-directory: backend
+        run: |
+          python -m db.epoch_lint
+          python -m pytest -q -p no:cacheprovider db/tests/test_graph_chain_order.py

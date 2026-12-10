@@ -157,6 +157,13 @@ def test_the_runtime_registers_classification_and_entities_after_the_indexer() -
     assert not runtime.publisher.bound
 
 
+def test_the_legacy_settle_of_the_followers_holds_the_record_lease_of_the_runtime() -> None:
+    """The settle of a copy of an unrecorded revision serialises on the copy's record lease; on ArangoDB the fenced edge copy relies on that
+    (its removal of what it created is safe only while no other writer of the same copy is inside the window)."""
+    runtime = _runtime()
+    assert runtime.follower_enrichment._record_leases is runtime.record_leases
+
+
 def test_health_reports_each_stage_with_zeroed_outcomes() -> None:
     stats = _runtime().stats()
     assert stats["publisher_bound"] is False

@@ -8,7 +8,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
+from app.models.blocks import (
+    Block,
+    BlocksContainer,
+    BlockType,
+    CitationMetadata,
+    DataFormat,
+)
 from app.services.parsing.interface import ParseResult
 
 WINDOW_CHARS = 4_000
@@ -30,20 +36,55 @@ def _split_line(line: str) -> list[str]:
     return parts
 
 
-def _windows(text: str) -> list[str]:
-    windows: list[str] = []
+def _has_text(line: str) -> bool:
+    """Whether a line holds anything but whitespace; it scans the whole line, so it is asked once per line."""
+    return bool(line.strip())
+
+
+def _numbered_windows(text: str) -> list[tuple[int, str]]:
+    """``(line number of its first line, window)`` pieces of *text*: whole lines, each at most ``WINDOW_CHARS``.
+
+    Lines are the ones an editor shows: cut at ``\n`` only, so a form feed or a Unicode line separator inside
+    a line does not shift the numbers after it. A window keeps its lines verbatim; only the line break at
+    its two ends is dropped, and a window of blank lines is dropped.
+    """
+    out: list[tuple[int, str]] = []
     current: list[str] = []
     size = 0
-    for line in text.splitlines(keepends=True):
-        for piece in _split_line(line) if len(line) > WINDOW_CHARS else [line]:
+    first = 1
+    of_text_line = False  # a piece of a line that has text elsewhere: its whitespace is the line's indentation
+
+    def flush() -> None:
+        nonlocal size, of_text_line
+        if current:
+            joined = "".join(current)
+            lead = len(joined) - len(joined.lstrip("\n"))
+            body = joined.strip("\n")  # a line keeps its own "\r": only the break between windows goes
+            if body.strip() or (of_text_line and body):
+                out.append((first + joined[:lead].count("\n"), body))
+        current.clear()
+        size = 0
+        of_text_line = False
+
+    lines = text.split("\n")
+    last = len(lines) - 1
+    for number, line in enumerate(lines, start=1):
+        whole = line + "\n" if number - 1 < last else line  # the break goes with the line it ends
+        line_has_text = _has_text(line)  # once per line: every piece of a line shares it
+        for piece in _split_line(whole) if len(whole) > WINDOW_CHARS else [whole]:
             if current and size + len(piece) > WINDOW_CHARS:
-                windows.append("".join(current))
-                current, size = [], 0
+                flush()
+            if not current:
+                first = number
             current.append(piece)
             size += len(piece)
-    if current:
-        windows.append("".join(current))
-    return [w for w in (w.strip("\r\n") for w in windows) if w.strip()]
+            of_text_line = of_text_line or line_has_text
+    flush()
+    return out
+
+
+def _windows(text: str) -> list[str]:
+    return [window for _line, window in _numbered_windows(text)]
 
 
 def plain_text_windows(text: str) -> list[str]:
@@ -51,13 +92,28 @@ def plain_text_windows(text: str) -> list[str]:
     return _windows(text)
 
 
-def plain_text_block(index: int, window: str) -> Block:
-    return Block(index=index, type=BlockType.TEXT, format=DataFormat.TXT, data=window)
+def plain_text_block(
+    index: int, window: str, line_number: int | None = None, data_format: DataFormat = DataFormat.TXT,
+) -> Block:
+    """A TEXT block of *window*; ``line_number`` is where its first line sits in the file, so lines can be read back by number."""
+    return Block(
+        index=index, type=BlockType.TEXT, format=data_format, data=window,
+        citation_metadata=CitationMetadata(line_number=line_number) if line_number else None,
+    )
 
 
-def plain_text_to_blocks(text: str) -> BlocksContainer:
-    """*text* as TEXT blocks of whole lines, each at most ``WINDOW_CHARS`` characters."""
-    return BlocksContainer(blocks=[plain_text_block(i, window) for i, window in enumerate(_windows(text))])
+def plain_text_to_blocks(text: str, data_format: DataFormat = DataFormat.TXT) -> BlocksContainer:
+    """*text* as TEXT blocks of whole lines, each at most ``WINDOW_CHARS`` characters.
+
+    A repository's source lines pass ``DataFormat.CODE``: the vector store then packs their lines into pieces instead
+    of splitting them into sentences, which cuts code and data at every line (one point per line). Positional, as
+    ``parse_pool.submit`` forwards positional arguments only.
+    """
+    return BlocksContainer(
+        blocks=[
+            plain_text_block(i, window, line, data_format) for i, (line, window) in enumerate(_numbered_windows(text))
+        ]
+    )
 
 
 class PlainTextParser:

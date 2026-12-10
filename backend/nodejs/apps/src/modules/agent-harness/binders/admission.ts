@@ -289,6 +289,11 @@ export const bindRunAdmission: HarnessBinder = ({
                     context.container
                       .get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY)
                       .workerCredential(),
+                  fetch,
+                  {
+                    reader: 'admission',
+                    ...(logger !== undefined ? { logger } : {}),
+                  },
                 ),
               }
             : {}),

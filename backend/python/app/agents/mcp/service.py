@@ -37,6 +37,7 @@ from app.config.configuration_service import ConfigurationService
 from app.core.org_context import org_of
 from app.services.featureflag.platform_settings import is_mcp_enabled
 from app.utils.concurrency import gather_with_concurrency
+from app.utils.log_redaction import redact_values
 from harness_core.refusals import HarnessRefusal
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,6 @@ __all__ = [
     "find_personal_instance_for_admin",
     "SHARED_CREDENTIAL_OWNER",
     "SHARED_CREDENTIAL_SLOT_MARKER",
-    "adopt_legacy_shared_credential",
     "credential_owner_id",
     "legacy_shared_credential",
     "resolve_effective_user_auth",
@@ -66,6 +66,7 @@ __all__ = [
     "instance_config_from_dict",
     "template_connection_fields",
     "credentials_to_discovery_dict",
+    "mask_sent_credentials",
     "is_effective_auth_authenticated",
     "get_authenticated_mcp_servers",
     "server_namespace",
@@ -308,7 +309,7 @@ def uses_shared_credential(instance: dict[str, Any]) -> bool:
 # shared credential can never be someone's personal one.
 SHARED_CREDENTIAL_OWNER = "_shared"
 # Set on records saved since the shared credential got its own slot. Older shared records kept
-# it at the creator's credential path; see `adopt_legacy_shared_credential`.
+# it at the creator's credential path; see `legacy_shared_credential`.
 SHARED_CREDENTIAL_SLOT_MARKER = "sharedCredentialSlot"
 
 
@@ -357,39 +358,18 @@ async def legacy_shared_credential(
     return legacy if isinstance(legacy, dict) else None
 
 
-async def adopt_legacy_shared_credential(
-    instance: dict[str, Any], config_service: ConfigurationService, *, raise_on_error: bool = False,
-) -> Optional[dict[str, Any]]:
-    """Move a shared credential saved before it had its own slot (at the creator's credential
-    path) into the shared slot, and return it. Moving rather than copying means an admin who
-    later disconnects it can't have the old copy found again. A no-op for records saved since
-    (they carry the slot marker), so it never adopts anyone's personal credential."""
-    legacy = await legacy_shared_credential(instance, config_service, raise_on_error=raise_on_error)
-    if legacy is None:
-        return None
-    instance_id, creator = instance.get("_id"), instance.get("createdBy")
-    from app.harness.credentials.legacy_records import legacy_records
-
-    seam, org_id = legacy_records(config_service), org_of(instance) or ""
-    try:
-        if await seam.save("mcp", org_id, instance_id, SHARED_CREDENTIAL_OWNER, legacy, user_id=creator):
-            await seam.remove("mcp", org_id, instance_id, creator, user_id=creator)
-    except Exception as e:
-        logger.warning(f"Could not move the legacy shared credential of MCP instance {instance_id}: {e}")
-    return legacy
-
-
 async def resolve_effective_user_auth(
     instance: dict[str, Any],
     user_id: str,
     config_service: ConfigurationService,
     *,
-    adopt: bool = True,
     raise_on_error: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Resolve which credential record actually backs `instance` for `user_id`.
 
-    `adopt=False` reads a legacy shared credential where it is instead of moving it, for a check that must not write.
+    A shared credential saved before it had its own slot is read where it is, at the creator's
+    path. A read never moves it: a move racing an admin disconnect could write it back after the
+    disconnect answered success, and the store has no compare-and-set to fence that write.
 
     - authMode == none: no record needed; returns {} (trivially authenticated).
     - otherwise the record of `credential_owner_id` — the creator's for a shared admin
@@ -404,9 +384,7 @@ async def resolve_effective_user_auth(
     if isinstance(record, dict):
         return record
     if owner_id == SHARED_CREDENTIAL_OWNER:
-        if not adopt:
-            return await legacy_shared_credential(instance, config_service, raise_on_error=raise_on_error)
-        return await adopt_legacy_shared_credential(instance, config_service, raise_on_error=raise_on_error)
+        return await legacy_shared_credential(instance, config_service, raise_on_error=raise_on_error)
     return None
 
 
@@ -494,6 +472,18 @@ def credentials_to_discovery_dict(auth_mode: str, credential_record: dict[str, A
         tokens = credential_record.get("oauthTokens") or {}
         return {"accessToken": tokens.get("accessToken") or tokens.get("access_token")}
     return credential_record.get("credentials") or {}
+
+
+def mask_sent_credentials(text: str, auth_mode: str, *credential_records: dict[str, Any]) -> str:
+    """`text` with every credential value these records send to their server masked, at any length. A
+    server can echo one in an error, and a raw key has no shape `redact_secrets_in_text` knows."""
+    values: list[object] = []
+    for record in credential_records:
+        sent = credentials_to_discovery_dict(auth_mode, record or {})
+        env = sent.get("env")
+        values += [sent.get(k) for k in ("apiToken", "headerValue", "accessToken")]
+        values += list(env.values()) if isinstance(env, dict) else []
+    return redact_values(text, values)
 
 
 # ---------------------------------------------------------------------------

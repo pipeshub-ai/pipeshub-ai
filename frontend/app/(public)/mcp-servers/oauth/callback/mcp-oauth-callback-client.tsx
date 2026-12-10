@@ -6,7 +6,7 @@ import { Box, Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
-import { isProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { failOnSessionEnd } from '@/lib/api/session-cache';
 import { integrationHandoffLink, type DesktopIntegrationFamily } from '@/lib/auth/desktop-oauth';
 import DesktopHandoffNotice from '@/app/(public)/auth/desktop-handoff-notice';
@@ -14,12 +14,6 @@ import {
   postMcpOAuthErrorToOpener,
   postMcpOAuthSuccessToOpener,
 } from '@/app/(main)/workspace/mcp-servers/oauth/mcp-oauth-window-messages';
-
-function userFacingCallbackError(e: unknown, fallback: string): string {
-  if (isProcessedError(e)) return e.message;
-  if (e instanceof Error && e.message.trim()) return e.message;
-  return fallback;
-}
 
 type CallbackStatus = 'processing' | 'success' | 'error';
 
@@ -109,7 +103,7 @@ export function McpOAuthCallbackClient({
           closeWindow();
         }, 900);
       } catch (e) {
-        const detail = userFacingCallbackError(e, t('workspace.mcpServers.oauth.retryHint'));
+        const detail = getUserFacingErrorMessage(e, t('workspace.mcpServers.oauth.retryHint'));
         setStatus('error');
         setError(detail);
         postMcpOAuthErrorToOpener(detail);

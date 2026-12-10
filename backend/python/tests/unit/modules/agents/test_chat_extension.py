@@ -1,6 +1,7 @@
 """The default chat hooks (`ChatExtension`) keep a chat that belongs to one user
 exactly as it was before the hooks existed."""
 
+import importlib.util
 import logging
 from unittest.mock import MagicMock
 
@@ -30,7 +31,8 @@ class _Query(BaseModel):
     previousConversations: list[dict] = []
 
 
-def test_the_default_is_a_plain_chat_extension() -> None:
+@pytest.mark.skipif(importlib.util.find_spec("ee") is not None, reason="a build that extends chat sets its own")
+def test_the_oss_default_is_a_plain_chat_extension() -> None:
     assert type(default_chat_extension()) is ChatExtension
 
 
@@ -44,6 +46,16 @@ class TestRequestHooks:
             _Query(query="@assistant help"), graph_provider=MagicMock(), config_service=MagicMock(),
             user_id="u", org_id="o", logger=logging.getLogger("test"),
         ) is None
+
+    async def test_the_turn_filters_are_returned_as_they_are(self) -> None:
+        filters = {"apps": ["a"], "kb": ["k"], "projectRecords": ["r"]}
+        before = {**filters, "apps": list(filters["apps"])}
+        prepared = await EXT.prepare_filters(
+            filters, requested_filters={"apps": ["x"]}, agent_id="agent-1", org_id="o", caller_user_id="u",
+            graph_provider=MagicMock(), logger=logging.getLogger("test"),
+        )
+        assert prepared is filters
+        assert prepared == before
 
     def test_state_and_context_carry_nothing_extra(self) -> None:
         assert EXT.chat_state_fields({"extra": {"x": 1}, "other": [1]}) == {}

@@ -15,10 +15,12 @@ const ORG = oid()
 const OWNER = oid()
 const AGENT_KEY = 'agent-1'
 
-function setup() {
+const READER = String(oid())
+
+function setup(shared: Record<string, unknown> = {}) {
   const store = new InMemoryChatStore()
   store.install()
-  const chat = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Q3', sessionType: 'chat' })
+  const chat = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Q3', sessionType: 'chat', ...shared })
   store.addMessage(chat, { messageType: 'user_query', content: 'When does Q3 close?' })
   const bot = store.addMessage(chat, { messageType: 'bot_response', content: 'Q3 closes on 31 August.', runId: 'r-chat' })
   const legacy = store.addMessage(chat, { messageType: 'bot_response', content: 'An answer before runs.' })
@@ -30,6 +32,7 @@ function setup() {
     sessionType: 'agent',
     agentKey: AGENT_KEY,
     conversationSource: 'agent_chat',
+    ...shared,
   })
   store.addMessage(agentChat, { messageType: 'user_query', content: 'Summarise the roadmap' })
   const agentBot = store.addMessage(agentChat, { messageType: 'bot_response', content: 'Three themes.', runId: 'r-agent' })
@@ -53,13 +56,13 @@ function runs() {
   }
 }
 
-const request = (params: Record<string, string>, body: Record<string, unknown>): never =>
+const request = (params: Record<string, string>, body: Record<string, unknown>, userId: unknown = OWNER): never =>
   ({
     headers: {},
     params,
     body,
     query: {},
-    user: { userId: OWNER, orgId: ORG, email: 'owner@example.com' },
+    user: { userId, orgId: ORG, email: 'owner@example.com' },
     context: { requestId: 'req-wp36' },
   }) as never
 
@@ -132,5 +135,21 @@ describe('WP-36 G-15 feedback is linked to its run and agent version (FB)', () =
     // The default handler, without the harness, still rates.
     const plain = await call(controller.updateFeedback, request({ conversationId: s.chatId, messageId: s.botId }, { isHelpful: true }))
     expect(plain.status).to.equal(200)
+  })
+
+  it("FB-5: a reader who rates another person's answer is given none of the asker's run; the stored rating keeps it", async () => {
+    const s = setup({ isShared: true, sharedWith: [{ userId: READER, accessLevel: 'read' }] })
+    const { port } = runs()
+    const theirs = await call(
+      controller.updateFeedbackWith(port),
+      request({ conversationId: s.chatId, messageId: s.botId }, { isHelpful: true }, READER),
+    )
+    expect(theirs.status, String(theirs.error)).to.equal(200)
+    expect(JSON.stringify(theirs.body)).to.not.include('r-chat')
+    expect(theirs.body.feedback).to.include({ isHelpful: true })
+    expect((s.store.messagesOf(s.chatId)[1]!.feedback as Array<Record<string, unknown>>)[0]).to.include({ runId: 'r-chat' })
+    // The asker's own rating names their run, as before.
+    const own = await call(controller.updateFeedbackWith(port), request({ conversationId: s.chatId, messageId: s.botId }, { isHelpful: false }))
+    expect(own.body.feedback).to.include({ runId: 'r-chat' })
   })
 })

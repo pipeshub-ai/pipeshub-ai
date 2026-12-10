@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Avatar, Badge, Box, Flex, Text } from '@radix-ui/themes';
+import { getInitials } from '@/app/components/ui/user-avatar';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 
@@ -52,15 +53,6 @@ interface SearchableCheckboxDropdownProps {
 // Component
 // ========================================
 
-function getInitials(name: string): string {
-  if (!name) return '?';
-  const parts = name.trim().split(/[\s._-]+/);
-  if (parts.length >= 2) {
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-  }
-  return name.slice(0, 2).toUpperCase();
-}
-
 export function SearchableCheckboxDropdown({
   options,
   selectedIds,
@@ -99,6 +91,25 @@ export function SearchableCheckboxDropdown({
       document.addEventListener('mousedown', handleClickOutside);
     }
     return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isOpen]);
+
+  // Escape closes only the open list when focus is in it or nowhere (a clicked
+  // row can leave focus on the page). Caught in the capture phase and marked
+  // handled, so a surrounding panel or dialog (and what was typed in it) stays
+  // open. An Escape from another layer, such as an open menu, is left to it.
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const target = e.target instanceof Node ? e.target : null;
+      const inList = !!target && !!dropdownRef.current?.contains(target);
+      const nowhere = !target || target === document.body || target === document.documentElement;
+      if (!inList && !nowhere) return;
+      e.preventDefault();
+      setIsOpen(false);
+    };
+    window.addEventListener('keydown', handleEscape, true);
+    return () => window.removeEventListener('keydown', handleEscape, true);
   }, [isOpen]);
 
   // Auto-scroll chips container to bottom when selection changes (for wrapped layout)
@@ -229,9 +240,6 @@ export function SearchableCheckboxDropdown({
     ) {
       // Remove last selected chip
       onSelectionChange(selectedIds.slice(0, -1));
-    }
-    if (e.key === 'Escape') {
-      setIsOpen(false);
     }
   };
 
@@ -471,7 +479,8 @@ export function SearchableCheckboxDropdown({
                         size="2"
                         variant="soft"
                         src={option.profilePicture}
-                        fallback={getInitials(option.label)}
+                        // The same initials as the user's avatar everywhere else.
+                        fallback={getInitials({ fullName: option.label, email: option.subtitle })}
                         style={{
                           width: 'var(--space-7)',
                           height: 'var(--space-7)',

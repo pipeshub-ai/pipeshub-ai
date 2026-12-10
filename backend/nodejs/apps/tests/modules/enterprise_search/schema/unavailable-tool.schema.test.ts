@@ -32,6 +32,25 @@ describe('enterprise_search/schema unavailableTools', () => {
     expect(doc.toObject().unavailableTools).to.deep.equal([{ ...gmail, needed: true }, { ...gmail, instanceId: 'i-old' }])
   })
 
+  it("keeps an action's scope and refuses an unknown one", () => {
+    const doc = new ChatSessionMessage({
+      sessionId: new mongoose.Types.ObjectId(),
+      orgId: new mongoose.Types.ObjectId(),
+      seq: 1,
+      messageType: 'bot_response',
+      content: 'x',
+      unavailableTools: [
+        { ...gmail, userCanConnect: false, scope: 'personal' },
+        { ...gmail, instanceId: 'i-x', scope: 'everyone' },
+        { ...gmail, instanceId: 'i-u', userCanConnect: false, scope: 'unknown' },
+      ],
+    })
+    expect(doc.toObject().unavailableTools[0]).to.deep.equal({ ...gmail, userCanConnect: false, scope: 'personal' })
+    expect(doc.toObject().unavailableTools[2]).to.deep.equal({ ...gmail, instanceId: 'i-u', userCanConnect: false, scope: 'unknown' })
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- the schema check alone, synchronously
+    expect(Object.keys(doc.validateSync()?.errors ?? {})).to.deep.equal(['unavailableTools.1.scope'])
+  })
+
   it('refuses an unknown kind or problem', () => {
     const doc = new ChatSessionMessage({
       sessionId: new mongoose.Types.ObjectId(),

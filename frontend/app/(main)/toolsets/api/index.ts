@@ -453,13 +453,17 @@ export const ToolsetsApi = {
   },
 
   /** Pages through my-toolsets until `instanceId` is found (OAuth verify after popup). */
-  async findMyToolsetByInstanceId(instanceId: string): Promise<BuilderSidebarToolset | undefined> {
+  async findMyToolsetByInstanceId(
+    instanceId: string,
+    { quiet = false }: { quiet?: boolean } = {},
+  ): Promise<BuilderSidebarToolset | undefined> {
     let page = 1;
     for (let guard = 0; guard < 100; guard += 1) {
       const res = await this.getMyToolsets({
         page,
         limit: MAX_TOOLSETS_LIST_LIMIT,
         includeRegistry: false,
+        quiet,
       });
       const hit = res.toolsets.find((t) => t.instanceId === instanceId);
       if (hit) return hit;

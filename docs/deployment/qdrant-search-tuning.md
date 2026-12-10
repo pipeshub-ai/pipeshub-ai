@@ -110,6 +110,68 @@ A value outside the list is ignored with a warning. A combination no store can
 build (an encoding without its quantization type, `pinned` originals) makes
 collection creation fail with the reason.
 
+**Datatype of the originals.** `QDRANT_DENSE_DATATYPE` is `float16` (default)
+or `float32`; any other value is ignored with a warning and gives float16. It
+stores the full-precision dense vectors of a new Qdrant collection at 2 or 4
+bytes per dimension; the quantized copy is built from them either way. It is not
+a layout choice: setting it does not stop the autotuner, and reconcile never
+changes it, because Qdrant fixes it at creation. Measurements and what happens
+to existing collections: [vector-db-sizing.md](vector-db-sizing.md#dense-vector-datatype).
+
+**One optimization at a time.** Every new Qdrant collection is created with
+`optimizers_config.max_optimization_threads = 1`: it runs one optimization job
+at a time instead of as many as the CPUs allow. On a large first index several
+jobs at once saturated a small Qdrant's disk and stalled every write behind
+them; one at a time keeps peak disk traffic to one job. The cost is a slower
+backlog: segments not yet indexed wait longer for their index build, and until
+then search scans them in full, so search on that collection is slower until
+the backlog drains. The limit is per shard, not server-wide: several
+collections indexing at once run one job each, and so does each shard of one
+collection. PipesHub does not set `shard_number`, so a standalone Qdrant gives a
+collection one shard, while a distributed (cluster) Qdrant defaults to one shard
+per node, and each of those shards can run its own job. It is not a setting.
+An existing collection keeps the value it was created with (the server default
+of as many jobs as the CPUs allow for most collections; the record index was
+already created with 1) until the storage reconcile below changes it, when
+needed.
+
+**Segment size cap.** Every new Qdrant collection is created with
+`optimizers_config.max_segment_size = 300000` (KB of vector data, about 50k
+points at 3072-dim float16, about 200k at 768-dim). Left unset, Qdrant picks
+about 256 MB per CPU. A merge reads every vector of the segments it joins, at
+random, while it builds the new segment's graph, so the page cache has to hold
+the merge's vectors. Under a 4 GiB limit, with about 2.4 GiB taken by the
+pinned quantized copy, the keyword payload indexes and the process itself, only
+about 1.6 GiB of cache was left, and merges into 0.6-0.85 GiB segments evicted
+what they were about to read: the same write load (6 rounds of 30k deletes and
+30k upserts on a 1.05M-point copy of a live collection, 4 CPU / 4 GiB) read
+15-23 GiB back from disk and hit the memory limit 46-64k times on the defaults,
+against 0.1 GiB and 782 times with the cap, and finished in 534 s instead of
+1,443-1,978 s. A 600000 cap helped only partly (3.4 GiB, 15k). Top-10 search
+results against the defaults: 92 of 100 queries identical, 98.8% of the score
+slots equal. The cost is more, smaller segments (10 became 14-17 on that copy),
+which each query searches; idle search latency stayed within noise.
+`QDRANT_MAX_SEGMENT_SIZE_KB` sets another cap; a large collection on a Qdrant
+with plenty of memory may want a larger cap and fewer segments. `0` leaves the
+cap to Qdrant for new collections and stops reconcile from setting one; it does
+not remove a cap an existing collection already has. An existing collection gets
+the cap from the storage reconcile below, the default 300000 too when the
+variable is unset; Qdrant applies it in seconds without a rebuild, and existing
+larger segments are not split, they stop growing.
+
+**Keyword payload indexes on disk.** The keyword payload indexes created with a
+new collection, when it gets no payload index tier (`VECTOR_MEMORY_PAYLOAD_INDEXES`
+unset), are created with `on_disk: true`: memory-mapped, so the parts filters read
+stay in the page cache and the rest is reclaimable, instead of the whole index in
+process memory. On the copy above, 11 keyword indexes held about 0.6 GiB of
+process memory; on disk, peak process memory fell from 2.33 to 1.79 GiB with the
+same search results. A tier, when set, goes on a new collection's indexes in the
+same way. An index added later to an existing collection (a missing one the index
+check creates) gets neither and keeps Qdrant's default placement, and an existing
+index keeps its placement: storage reconcile does not move payload indexes. On
+Qdrant 1.20.2 sending the index again with other parameters moves it in place, as
+the layout autotuner does for a cold tier ([vector-storage-autotune.md](vector-storage-autotune.md)).
+
 **How Qdrant gets them.** A structure with a tier is sent its `memory` field
 and the legacy flag beside it: `on_disk: false` only for `pinned`, so `cached`
 stays memory-mapped on a server that ignores `memory`. A structure without a
@@ -125,7 +187,8 @@ collection only.
 originals, quantized vectors or HNSW graph preloads their Lucene files
 (`index.store.preload`), `cold` is how it reads them anyway, and anything else
 is refused. Redis keeps everything in RAM: it accepts only `none` and `pinned`
-tiers; its own `dense_dtype` (FLOAT16 by default) is the lever for size.
+tiers; its own `dense_dtype` (FLOAT16 by default, as Qdrant's originals now
+are) is the lever for size.
 pgvector stores every space as halfvec with a 1-bit copy searched with a
 1-bit query and re-ranked; it accepts only `binary` with `one_bit` and a
 `default` or `binary` query, and no tier. A quantization left at its default is
@@ -133,7 +196,9 @@ not checked on any store, as before.
 
 **Existing collections.** None of this changes a collection that exists. With
 `VECTOR_STORAGE_RECONCILE_ENABLED=true` the storage reconcile moves one setting
-per pass toward the layout, but only settings that were chosen: the
+per pass toward the layout. On Qdrant its first step, when needed, is one
+optimization thread (above), then the segment cap (above: `QDRANT_MAX_SEGMENT_SIZE_KB`,
+or 300000 when it is unset; nothing at `0`); after that, only settings that were chosen: the
 quantization type and encodings only when the preset or `VECTOR_QUANTIZATION`
 and its encodings name them, and a tier only when its variable is set. A
 structure that already has a tier nobody chose here keeps it, and a quantized

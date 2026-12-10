@@ -1,9 +1,8 @@
-import mongoose from 'mongoose';
 import type { NotificationRow } from '../../../libs/repositories/notification';
 import type { NotificationBrokerMessage } from '../utils/notification-payload.resolver';
 
 export interface DeliveryPlan {
-  userIds: mongoose.Types.ObjectId[];
+  userIds: string[];
   /** User ids whose row is created already read, so they get no pop-up. */
   readFor?: ReadonlySet<string>;
   /** Extra fields for the live push only; never stored. Never throws. */
@@ -16,9 +15,7 @@ export interface DeliveryPlan {
    * takes someone's access away between the two is seen either here, or, when it commits after this, by that
    * change itself, which then finds the stored row. Throws `RetryableDeliveryError` when it cannot tell.
    */
-  stillFor?: (
-    userIds: readonly mongoose.Types.ObjectId[],
-  ) => Promise<ReadonlySet<string>>;
+  stillFor?: (userIds: readonly string[]) => Promise<ReadonlySet<string>>;
 }
 
 export interface INotificationDeliveryPolicy {
@@ -26,10 +23,7 @@ export interface INotificationDeliveryPolicy {
    * Decides who gets the event, before the empty-recipients check. Throws
    * `RetryableDeliveryError` when the answer may differ on a later try.
    */
-  plan(
-    event: NotificationBrokerMessage,
-    base: mongoose.Types.ObjectId[],
-  ): Promise<DeliveryPlan>;
+  plan(event: NotificationBrokerMessage, base: string[]): Promise<DeliveryPlan>;
 }
 
 /** A failure that may pass, so the event is retried rather than dropped. */

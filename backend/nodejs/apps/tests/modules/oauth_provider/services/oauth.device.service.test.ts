@@ -16,6 +16,7 @@ import {
   InvalidGrantError,
   InvalidClientError,
   UnsupportedGrantTypeError,
+  UnauthorizedClientError,
 } from '../../../../src/libs/errors/oauth.errors'
 import { BadRequestError, NotFoundError } from '../../../../src/libs/errors/http.errors'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
@@ -540,6 +541,18 @@ describe('OAuthDeviceService', () => {
     }
     expect(mockOAuthAppService.getAppByClientId.called).to.be.false
   })
+
+  // RFC 6749 §5.2: the grant exists here, this client may not use it.
+  for (const [step, run] of [
+    ['create', () => service.createAuthorization('cid', 'user:read', 'http://localhost:3000')],
+    ['poll', () => service.poll('cid', undefined, 'device-code')],
+  ] as const) {
+    it(`should refuse ${step} for an app without the device_code grant as unauthorized_client`, async () => {
+      mockOAuthAppService.isGrantTypeAllowed.returns(false)
+      const err = await run().then(() => expect.fail('should have thrown'), (e: unknown) => e)
+      expect(err).to.be.instanceOf(UnauthorizedClientError)
+    })
+  }
 
   it('should store a SHA-256 of device_code and a hyphen-free userCode', async () => {
     const create = sinon.stub(OAuthDeviceCode, 'create').resolves({} as any)

@@ -299,6 +299,21 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
     })
   }
 
+  it('createMcpInstance answers a 204 from the connectors service with 204, and its audit line does not throw', async () => {
+    handleResponseStub.callThrough()
+    executeStub.resolves({ statusCode: 204, data: undefined })
+    const handler = inRequestOrg(createMcpInstance(createMockAppConfig()))
+    const res = createMockResponse()
+    res.end = sinon.stub().returns(res)
+    const next = sinon.stub()
+
+    await handler(createMockRequest({ body: { some: 'payload' } }), res, next)
+
+    expect(res.status.calledOnceWithExactly(204)).to.be.true
+    expect(res.end.calledOnce).to.be.true
+    expect(next.called, 'no error after the 204').to.be.false
+  })
+
   // -------------------------------------------------------------------------
   // Query-string forwarding (handlers with non-trivial query params)
   // -------------------------------------------------------------------------

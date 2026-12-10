@@ -113,6 +113,16 @@ const EXEMPT: readonly Exempt[] = [
     near: '!isFormValid || submitting || savedSuccessfully',
     why: 'disabled control',
   },
+  {
+    file: 'app/(main)/workspace/connectors/components/instance-card/index.tsx',
+    line: `<MaterialIcon name="refresh" size={18} color={removing ? 'var(--gray-a8)' : 'var(--gray-11)'} />`,
+    why: 'disabled control',
+  },
+  {
+    file: 'app/(main)/workspace/connectors/components/instance-card/index.tsx',
+    line: `<MaterialIcon name="chevron_right" size={18} color={removing ? 'var(--gray-a8)' : 'var(--gray-11)'} />`,
+    why: 'disabled control',
+  },
   // R31-AXET-FU-1: hue steps 9/10 that are a fill, and faint neutrals that are disabled or sit on a solid fill.
   { file: 'app/globals.css', line: '--mode-chat-active-toggle: var(--iris-9)', why: 'line, fill or focus ring: no text' },
   { file: 'app/globals.css', line: '--mode-search-toggle: var(--accent-9)', why: 'line, fill or focus ring: no text' },

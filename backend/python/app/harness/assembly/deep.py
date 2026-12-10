@@ -375,10 +375,19 @@ def planning_message(registry: ToolRegistry) -> str:
 # ---- the sub-agent a spawn builds ----
 
 
+def without_coordinator_memory_tools(names: Sequence[str]) -> list[str]:
+    """``names`` less the tools only the coordinator the person talks to holds (``forget_memory``, ADR-MEM-04). The one
+    rule for every way a child gets its tools: the default pool, an explicit ``tools`` argument, a domain agent's."""
+    from app.agents.agent_loop.loops.orchestrator import COORDINATOR_MEMORY_TOOLS
+
+    return [n for n in names if n not in COORDINATOR_MEMORY_TOOLS]
+
+
 def sub_agent_pool(names: Sequence[str]) -> list[str]:
     """The tools a sub-agent with no ``tools`` of its own is given: the run's, but planning and spawning, which only
-    the run that delegates can do (a sub-agent offered them planned, then failed its spawn: QA-CLASSIC-FU-5)."""
-    return [n for n in names if n not in COORDINATION_TOOLS]
+    the run that delegates can do (a sub-agent offered them planned, then failed its spawn: QA-CLASSIC-FU-5), and
+    ``forget_memory``, which only the coordinator the person talks to holds (ADR-MEM-04, MEM04-FU-2)."""
+    return without_coordinator_memory_tools([n for n in names if n not in COORDINATION_TOOLS])
 
 
 def not_for_sub_agent(name: str) -> str:
@@ -421,6 +430,7 @@ def define_sub_agent(
     role = str(arguments.get("role") or "")
     tools = arguments.get("tools")
     names = [str(t) for t in cast("list[Any]", tools)] if isinstance(tools, list) else list(pool)
+    names = without_coordinator_memory_tools(names)
     if names:
         expanded = registry.expand_tool_names(names)
         if len(expanded) == 1:
@@ -428,7 +438,7 @@ def define_sub_agent(
             if isinstance(tool, AgentTool) and not tool.share_parent_results:
                 return SubAgentDefinition(
                     role=role,
-                    tool_names=tuple(tool.spec.tool_names),
+                    tool_names=tuple(without_coordinator_memory_tools(tool.spec.tool_names)),
                     max_turns=tool.spec.max_turns,
                     domain_agent=tool.name,
                 )
@@ -829,7 +839,10 @@ def _merge(state: dict[str, Any], sources: Mapping[str, Any]) -> None:
     from app.agents.actions.knowledge_graph.ops.results import (
         dedupe_append_final_results,
     )
+    from app.harness.citations import keep_stubs, untrimmed
 
+    keep_stubs(state, sources)
+    sources = untrimmed(sources)
     records = sources.get("records")
     if isinstance(records, dict) and records:
         existing = state.get("virtual_record_id_to_result")

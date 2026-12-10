@@ -6,10 +6,11 @@ import { Logger } from '../../../libs/services/logger.service';
 import multer from 'multer';
 import {
   createMulter,
+  isUploadLimit,
   requestDiskStorage,
 } from '../../../libs/utils/multer.utils';
+import { withCause } from '../../../libs/errors/base.error';
 import {
-  BadRequestError,
   ExpectedRefusalError,
   TooManyRequestsError,
 } from '../../../libs/errors/http.errors';
@@ -168,17 +169,17 @@ const uploadBody: RequestHandler = (req, res, next) => {
     else uploadsInFlight.set(who, left);
   });
   void uploadFiles(req, res, (error: unknown) => {
-    if (error instanceof multer.MulterError) {
-      next(
-        error.code === 'LIMIT_FILE_SIZE' || error.code === 'LIMIT_FILE_COUNT'
-          ? tooLarge(
-              'A file is larger than 100 MiB, or there are too many files',
-            )
-          : new BadRequestError(error.message),
-      );
-      return;
-    }
-    next(error as Error | undefined);
+    // A limit keeps the harness code the web app reads; any other multer or busboy refusal is the error middleware's 400.
+    next(
+      error instanceof multer.MulterError && isUploadLimit(error.code)
+        ? withCause(
+            tooLarge(
+              'More than 1,000 files, a file over 100 MiB, or a form field over 1 MiB',
+            ),
+            { code: error.code },
+          )
+        : (error as Error | undefined),
+    );
   });
 };
 

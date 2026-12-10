@@ -114,7 +114,7 @@ def test_handwritten_session_error_responses(session: Pipeshub):
                 }
             ]
         )
-    with raises_status(401):
+    with raises_status(400):
         session.user_account.reset_password(
             current_password="sdk-test-wrong-current-password",
             new_password="Sdk-test-unused-password-1",
