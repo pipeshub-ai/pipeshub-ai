@@ -16,7 +16,7 @@ import asyncio
 import logging
 import unicodedata
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal, NamedTuple, Optional
 
@@ -44,14 +44,24 @@ from app.agents.mcp import oauth_client as oauth_client_module
 from app.agents.mcp import service as mcp_service
 from app.agents.mcp import token_refresh as mcp_token_refresh
 from app.agents.mcp.client import MCPConnectionError, typed_refusal
-from app.agents.mcp.discovery import cached_tools_for_owner, discover_tools_for_owner
-from app.agents.mcp.errors import MCPUrlBlockedError, insufficient_scope
+from app.agents.mcp.discovery import (
+    cached_tools_for_owner,
+    credential_was_refused,
+    discover_tools_for_owner,
+)
+from app.agents.mcp.errors import (
+    MCPHttpStatusError,
+    MCPInsufficientScopeError,
+    MCPUrlBlockedError,
+    insufficient_scope,
+)
 from app.agents.mcp.failure import (
     SIGN_IN_FAILURES,
     MCPFailureReason,
     classify_mcp_failure,
     log_discover_end,
     mcp_error_class,
+    refused_address,
 )
 from app.agents.mcp.models import (
     DiscoveredOAuthMetadata,
@@ -66,7 +76,7 @@ from app.agents.mcp.models import (
 from app.agents.mcp.naming import assign_namespaces
 from app.agents.mcp.registry import MCPRegistry
 from app.agents.mcp.runner_fields import DECLARED_EGRESS_HOSTS
-from app.agents.mcp.service import template_connection_fields
+from app.agents.mcp.service import mask_sent_credentials, template_connection_fields
 from app.agents.mcp.url_guard import (
     MCPUrlPolicy,
     check_mcp_url_at_save,
@@ -74,12 +84,13 @@ from app.agents.mcp.url_guard import (
 )
 from app.agents.mcp.www_authenticate import challenge_scopes
 from app.api.middlewares.auth import (
+    confirmed_role,
     refuse_delegated_caller,
     require_interactive_session,
     require_interactive_session_except,
     require_scopes,
 )
-from app.api.middlewares.caller_role import CallerRoleStatus, fetch_caller_role
+from app.api.middlewares.caller_role import fetch_caller_role
 from app.api.middlewares.request_log import (
     add_request_log_fields,
     bind_request_log_fields,
@@ -213,23 +224,12 @@ async def _check_user_is_admin(
     user_id: str,
     request: Request,
     config_service: ConfigurationService,
-    *,
-    require_known: bool = False,
 ) -> bool:
     """Admin gate for MCP routes: the live role Node reports for the caller's own token,
     never a client- or proxy-supplied flag. ``user_id`` is kept for existing callers.
-
-    An unconfirmed role counts as "not an administrator", which is the safe answer for a gate.
-    With ``require_known`` it is an error instead, for callers where "not an administrator"
-    would quietly do something else."""
+    No answer from Node is the sign-in 503."""
     del user_id
-    role = await fetch_caller_role(request, config_service)
-    if require_known and role.status is not CallerRoleStatus.VALID:
-        raise HTTPException(
-            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
-            detail="We couldn't confirm your role right now, so nothing was created. Please try again.",
-        )
-    return role.is_admin
+    return confirmed_role(await fetch_caller_role(request, config_service)).is_admin
 
 
 def _get_config_service(request: Request) -> ConfigurationService:
@@ -274,14 +274,38 @@ _UPSTREAM_CLASSES = frozenset({"unavailable", "timeout", "upstream_5xx"})
 
 def _hand_over_mcp_failure(
     request: Request, e: BaseException, *, status: int, detail: str, reason: str, error_class: str | None = None,
+    coded: bool = False,
 ) -> HTTPException:
     """The HTTPException to raise ``from e`` for an MCP server's or OAuth provider's failure, marked for the
     request's line with what only this route knows: the MCP class, the reason, and that the cause's text (the
-    server's or provider's answer) stays off the line."""
-    http_exc = HTTPException(status_code=status, detail=detail)
+    server's or provider's answer) stays off the line. `coded`: the body carries the reason as `reasonCode`,
+    so a client can tell the server's failure from one of our own (an uncoded 5xx)."""
+    http_exc = HTTPException(status_code=status, detail={"reasonCode": reason, "message": detail} if coded else detail)
     mark_request_failure(request, http_exc, error_class=error_class or mcp_error_class(e), reason=reason,
                          include_error_text=False)
     return http_exc
+
+
+_ADDRESS_BLOCKED = (
+    "This MCP server's address points to a private or internal network and is blocked. "
+    "Ask an admin to change the server URL."
+)
+_SIGN_IN_ADDRESS_BLOCKED = (
+    "This MCP server's sign-in address points to a private or internal network and is blocked. "
+    "Ask an admin to change the server's OAuth settings."
+)
+_POLICY_REFUSED = "This server's settings aren't allowed on this deployment. Ask an admin to check them."
+
+
+def _refused_by_policy(request: Request, e: BaseException, *, reason: str, sign_in: bool = False) -> HTTPException:
+    """The HTTPException for a URL the guard refused or a launch the local-command policy refused
+    (`MCPFailureReason.BLOCKED`): 403, not 502, because only an administrator can fix it and the
+    gateway passes a 4xx's reason on. Never the refused address."""
+    if refused_address(e):
+        detail = _SIGN_IN_ADDRESS_BLOCKED if sign_in else _ADDRESS_BLOCKED
+    else:
+        detail = _POLICY_REFUSED
+    return _hand_over_mcp_failure(request, e, status=HttpStatusCode.FORBIDDEN.value, detail=detail, reason=reason)
 
 
 def _get_mcp_registry(request: Request) -> MCPRegistry:
@@ -681,7 +705,7 @@ async def list_popular_servers(request: Request, limit: int = Query(default=6, g
     user_context = _get_user_context(request)
     config_service = _get_config_service(request)
     # Only the servers this person can see: an edition may keep an admin server from some members.
-    visible = await resolve_mcp_instances_with_inheritance(config_service, current_org_id(), user_context["user_id"])
+    visible = await _visible_instances(config_service, current_org_id(), user_context["user_id"])
     rows = await mcp_service.popular_org_servers(config_service, visible)
     return {"servers": rows[:limit]}
 
@@ -778,7 +802,7 @@ async def create_instance(
     if payload.scope == mcp_service.SCOPE_PERSONAL:
         scope = mcp_service.SCOPE_PERSONAL
     else:
-        is_admin = await _check_user_is_admin(user_context["user_id"], request, config_service, require_known=True)
+        is_admin = await _check_user_is_admin(user_context["user_id"], request, config_service)
         scope = mcp_service.SCOPE_ORG if is_admin else mcp_service.SCOPE_PERSONAL
 
     registry = _get_mcp_registry(request)
@@ -883,6 +907,13 @@ async def update_instance(
     return {**record, "credentialsReset": credentials_reset}
 
 
+def _legacy_shared_creator(instance: dict[str, Any]) -> Optional[str]:
+    """The creator whose path holds a shared credential saved before it had its own slot."""
+    if instance.get(mcp_service.SHARED_CREDENTIAL_SLOT_MARKER):
+        return None
+    return instance.get("createdBy") or None
+
+
 async def _settle_shared_credential(
     config_service: ConfigurationService, existing: dict[str, Any], record: dict[str, Any],
 ) -> bool:
@@ -895,14 +926,24 @@ async def _settle_shared_credential(
     shared_before = mcp_service.uses_shared_credential(existing)
     shared_after = mcp_service.uses_shared_credential(record)
     if shared_before and shared_after:
-        # This edit marks the record as using the shared slot, so a credential still at the
-        # creator's legacy path has to move first or nobody would read it again.
-        await mcp_service.adopt_legacy_shared_credential(existing, config_service)
+        if not existing.get(mcp_service.SHARED_CREDENTIAL_SLOT_MARKER):
+            # A shared credential saved before the slot existed is read at the creator's path, and
+            # only while the record is unmarked; it is never moved, so the record stays unmarked.
+            record.pop(mcp_service.SHARED_CREDENTIAL_SLOT_MARKER, None)
         return False
     if shared_before == shared_after:
         return False
     shared_path = get_mcp_credentials_path(record["_id"], mcp_service.SHARED_CREDENTIAL_OWNER)
     removed = isinstance(await config_service.get_config(shared_path, default=None, use_cache=False), dict)
+    if shared_before and _legacy_shared_creator(existing):
+        # Sharing turned off: the shared credential still at the creator's path must not stay
+        # usable as the creator's own. Removed even when a read finds nothing, to finish a retry.
+        removed = removed or await await_or_503(
+            mcp_service.legacy_shared_credential(existing, config_service, raise_on_error=True)
+        ) is not None
+        await await_or_503(legacy_records(config_service).remove(
+            "mcp", org_of(record) or "", record["_id"], existing["createdBy"],
+        ))
     await await_or_503(legacy_records(config_service).remove(
         "mcp", org_of(record) or "", record["_id"], mcp_service.SHARED_CREDENTIAL_OWNER,
     ))
@@ -913,6 +954,11 @@ async def _settle_shared_credential(
 _CONNECTION_TARGET_FIELDS = (
     "typeId", "transport", "url", "command", "args", "authMode", "tokenUrl", DECLARED_EGRESS_HOSTS,
 )
+
+
+def _connection_target(instance: dict[str, Any]) -> dict[str, Any]:
+    """The fields `_connection_target_changed` compares, as a sign-in state stores them."""
+    return {field: instance.get(field) for field in _CONNECTION_TARGET_FIELDS}
 
 
 def _connection_target_changed(existing: dict[str, Any], record: dict[str, Any]) -> bool:
@@ -1000,9 +1046,7 @@ async def get_logos(request: Request) -> dict[str, Any]:
     """The logos of the custom servers the caller can see, by instance id."""
     config_service = _get_config_service(request)
     user_context = _get_user_context(request)
-    instances = await resolve_mcp_instances_with_inheritance(
-        config_service, current_org_id(), user_context["user_id"],
-    )
+    instances = await _visible_instances(config_service, current_org_id(), user_context["user_id"])
 
     async def _logo_of(instance_id: str) -> tuple[str, Optional[str]]:
         owner_svc = await resolve_instance_owner_config_service(instance_id, config_service) or config_service
@@ -1098,10 +1142,15 @@ async def _shared_aware_credential_path(
     instance: dict[str, Any], caller_id: str, config_service: ConfigurationService,
 ) -> str:
     """The credential path a disconnect clears. A shared credential still at the creator's
-    legacy path moves into the shared slot first, so deleting the slot really removes it."""
+    legacy path is removed there first; a failure raises, so the disconnect never reports
+    success while that copy can still be found."""
     owner_id = mcp_service.credential_owner_id(instance, caller_id)
-    if owner_id == mcp_service.SHARED_CREDENTIAL_OWNER:
-        await mcp_service.adopt_legacy_shared_credential(instance, config_service)
+    # Chosen from the record, not from a read: a retry after a partial removal reads nothing (the
+    # binding is revoked) while the raw copy may remain.
+    if owner_id == mcp_service.SHARED_CREDENTIAL_OWNER and _legacy_shared_creator(instance):
+        await await_or_503(legacy_records(config_service).remove(
+            "mcp", current_org_id(), instance["_id"], instance["createdBy"], user_id=caller_id
+        ))
     return get_mcp_credentials_path(instance["_id"], owner_id)
 
 
@@ -1123,11 +1172,28 @@ def _filter_stdio_env(
     return filtered
 
 
+# A server can echo the credential in its errors, and a sent value this short is masked there only
+# where it stands alone (log_redaction.redact_values), so it is refused here.
+_MIN_CREDENTIAL_CHARS = 4
+
+
+def _refuse_short_credential(field: str, value: Optional[str]) -> None:
+    """For a header value, its last word: the key part of ``Token <key>``, which may be echoed alone."""
+    words = (value or "").split()
+    if value and len((words or [""])[-1]) < _MIN_CREDENTIAL_CHARS:
+        what = f"The last word of {field}" if len(words) > 1 else field
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail=f"{what} must be at least {_MIN_CREDENTIAL_CHARS} characters.",
+        )
+
+
 def _build_credential_record(instance: dict[str, Any], payload: AuthenticateRequest, user_id: str, org_id: str) -> dict[str, Any]:
     auth_mode = instance.get("authMode")
     credentials: dict[str, Any] = {}
     if auth_mode == MCPAuthMode.API_TOKEN.value:
         filtered_env = _filter_stdio_env(instance, payload.env)
+        _refuse_short_credential("apiToken", payload.api_token)
         if payload.api_token:
             credentials["apiToken"] = payload.api_token
         if filtered_env:
@@ -1152,6 +1218,7 @@ def _build_credential_record(instance: dict[str, Any], payload: AuthenticateRequ
     elif auth_mode == MCPAuthMode.HEADERS.value:
         if not payload.header_value:
             raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="headerValue is required for this instance.")
+        _refuse_short_credential("headerValue", payload.header_value)
         credentials = {
             "headerName": instance.get("headerName") or "Authorization",
             "headerValue": payload.header_value,
@@ -1422,6 +1489,8 @@ async def _resolve_oauth_client(
             # `DCRError`'s message embeds the registration endpoint's raw response body (see
             # `dcr.register_dynamic_client`): it goes neither to our API caller nor on the line.
             # A provider that is down is degraded; any other refusal needs an administrator.
+            if classify_mcp_failure(e) is MCPFailureReason.BLOCKED:
+                raise _refused_by_policy(request, e, reason="dcr_failed", sign_in=True) from e
             cls = mcp_error_class(e)
             raise _hand_over_mcp_failure(
                 request, e, status=HttpStatusCode.BAD_GATEWAY.value,
@@ -1586,6 +1655,8 @@ async def _build_oauth_authorization_url(
         "redirectUri": redirect_uri,
         "resource": resource,
         "expiresAt": get_epoch_timestamp_in_ms() + SIGN_IN_STATE_TTL_SECONDS * 1000,
+        # The server as this sign-in found it: the callback saves nothing once its connection settings changed.
+        "target": _connection_target(instance),
     }
     if client.metadata_document and discovered is not None:
         # The callback remembers a refusal for this server, so its next sign-in registers instead.
@@ -1808,6 +1879,17 @@ def _callback_failure(
     return response
 
 
+def _server_changed(request: Request) -> dict[str, Any]:
+    return _callback_failure(request, {
+        "success": False,
+        "error": "server_changed",
+        "errorMessage": (
+            "This server was changed or removed while you were signing in, so the sign-in wasn't saved. "
+            "Please connect again."
+        ),
+    }, error_class="conflict")
+
+
 @router.get("/oauth/callback", dependencies=[Depends(require_scopes(OAuthScopes.MCP_WRITE))])
 async def handle_oauth_callback(
     request: Request,
@@ -1911,6 +1993,11 @@ async def handle_oauth_callback(
             "error": "instance_not_found",
             "errorMessage": "This MCP server no longer exists. Please refresh and try again.",
         }, error_class="not_found")
+    # A change of connection settings removes every sign-in for the old ones, so this one must not be saved after
+    # it. A state from an older server records no target: the server as read here stands in.
+    target = state_record.get("target") or _connection_target(instance)
+    if _connection_target_changed(target, instance):
+        return _server_changed(request)
 
     user_id = state_record["userId"]
     client_id = state_record["clientId"]
@@ -1959,6 +2046,10 @@ async def handle_oauth_callback(
             ),
         }, e, error_class=mcp_error_class(e))
     tokens = tokens.model_copy(update={"client_id": client_id})
+    # Again: the settings may have changed, or the server been removed, while the code was exchanged.
+    current = await _get_org_instance(instance_id, config_service, org_id, initiated_by)
+    if not current or _connection_target_changed(target, current):
+        return _server_changed(request)
 
     now_ms = get_epoch_timestamp_in_ms()
     record = {
@@ -2027,10 +2118,13 @@ async def refresh_oauth_token(request: Request, instance_id: str) -> dict[str, A
             reason=classify_mcp_failure(e).value,
         ) from e
     except oauth_client_module.MCPOAuthError as e:
+        reason = classify_mcp_failure(e)
+        if reason is MCPFailureReason.BLOCKED:
+            raise _refused_by_policy(request, e, reason=reason.value, sign_in=True) from e
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value,
             detail="Failed to refresh the OAuth token. Please try again or reconnect this MCP server.",
-            reason=classify_mcp_failure(e).value,
+            reason=reason.value,
         ) from e
 
     return {"success": True}
@@ -2141,12 +2235,29 @@ def _asks_for_sign_in_without_auth(instance: dict[str, Any], error: Exception) -
     return instance.get("authMode") == MCPAuthMode.NONE.value and _failure_reason(instance, error) in SIGN_IN_FAILURES
 
 
-def _connection_error_text(error: Exception, *, is_admin: bool) -> str:
+# Errors whose text never names the server's address. Exact types: a subclass can name it
+# (`ProxyNameRefusedError` names the host).
+_ADDRESS_FREE_ERRORS = (MCPInsufficientScopeError, MCPUrlBlockedError)
+
+
+def _connection_error_text(
+    error: Exception, *, is_admin: bool, shows_address: bool, mask: Callable[[str], str],
+) -> str:
     """A STDIO server's stderr is what an administrator needs to fix a broken instance, but
-    it can echo environment values, so nobody else gets it."""
+    it can echo environment values, so nobody else gets it. A personal server can't be STDIO,
+    so its owner has no stderr to miss.
+
+    The error's own text can name the server's address, path included, and a path can carry a
+    key. A member is not shown an org server's address (`_ADMIN_ONLY_CONNECTION_FIELDS`), so
+    without `shows_address` the text says only what went wrong. `mask` runs only on the server's
+    text: a short saved credential would otherwise be masked inside our own fixed wording."""
     if isinstance(error, MCPConnectionError) and is_admin:
-        return error.detail
-    return str(error)
+        return mask(error.detail)
+    if shows_address or type(error) in _ADDRESS_FREE_ERRORS:
+        return mask(str(error))
+    if isinstance(error, MCPHttpStatusError):
+        return f"The MCP server answered HTTP {error.status_code}. An administrator can see the details."
+    return "The MCP server couldn't be reached. An administrator can see the details."
 
 
 class _ListingDiscovery:
@@ -2258,7 +2369,12 @@ async def _discover_listing_tools(
             entry["toolsErrorCode"] = reason.value
             entry["toolsError"] = (
                 _SIGN_IN_WITHOUT_AUTH if _asks_for_sign_in_without_auth(instance, e)
-                else _connection_error_text(e, is_admin=is_admin)
+                else _connection_error_text(
+                    e,
+                    is_admin=is_admin,
+                    shows_address=mcp_service.is_personal(instance),
+                    mask=lambda text: mask_sent_credentials(text, instance.get("authMode", ""), effective_auth),
+                )
             )
             _log_listing_failure(instance, e, reason)
         except (mcp_token_refresh.MCPTokenRefreshError, oauth_client_module.MCPOAuthError) as e:
@@ -2302,6 +2418,10 @@ async def _build_mcp_instance_entry(
     entry["isAuthenticated"] = bool(effective_auth is not None and (
         effective_auth == {} or effective_auth.get("isAuthenticated")
     ))
+    record = effective_auth if isinstance(effective_auth, dict) else {}
+    # Why the provider signed this credential out, so the list says "Reconnect" rather than "Connect".
+    deauth_reason = record.get("deauthReason")
+    entry["deauthReason"] = deauth_reason if isinstance(deauth_reason, str) and not entry["isAuthenticated"] else None
     entry["disabledReason"] = stdio_policy.instance_disabled_reason(instance)
     # When the sign-in was made, so a client that started another can tell it went through.
     connected_at = effective_auth.get("connectedAt") if isinstance(effective_auth, dict) else None
@@ -2315,7 +2435,15 @@ async def _build_mcp_instance_entry(
     # When the tools shown were discovered, if they came from the tool cache (epoch ms).
     entry["toolsCachedAt"] = None
 
-    if include_tools and entry["isAuthenticated"]:
+    # The provider refused to renew this sign-in, or the server refused its stored token: the cached
+    # tools would only hide that.
+    if entry["deauthReason"] or (entry["isAuthenticated"] and (
+        record.get(mcp_token_refresh.REJECTIONS_FIELD)
+        or await credential_was_refused(config_service, instance, owner_id, record)
+    )):
+        entry["toolsErrorCode"] = MCPFailureReason.AUTH_EXPIRED.value
+        entry["toolsError"] = _REAUTH_REQUIRED
+    elif include_tools and entry["isAuthenticated"]:
         await _discover_listing_tools(
             entry, instance, effective_auth or {}, owner_id, config_service, discovery or _ListingDiscovery(),
             is_admin=is_admin, namespace=namespace,
@@ -2402,7 +2530,7 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
         # A typed refusal names its reason code; the runner or the hub logged it once.
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=_discovery_error(e), reason="refused",
-            error_class="forbidden",
+            error_class="forbidden", coded=True,
         ) from e
     except MCPConnectionError as e:
         reason = _failure_reason(instance, e)
@@ -2413,10 +2541,12 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
                 detail=_SIGN_IN_WITHOUT_AUTH if _asks_for_sign_in_without_auth(instance, e) else _REAUTH_REQUIRED,
                 reason=reason.value,
             ) from e
+        if reason is MCPFailureReason.BLOCKED:
+            raise _refused_by_policy(request, e, reason=reason.value) from e
         # A typed refusal names its reason code; anything else gets fixed text, never the exception's (#3819).
         detail = _discovery_error(e) if typed_refusal(e) is not None else action_failed("load this MCP server's tools")
         raise _hand_over_mcp_failure(
-            request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=detail, reason=reason.value,
+            request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=detail, reason=reason.value, coded=True,
         ) from e
     except (mcp_token_refresh.MCPTokenRefreshError, oauth_client_module.MCPOAuthError) as e:
         reason = classify_mcp_failure(e)
@@ -2424,9 +2554,11 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
             raise _hand_over_mcp_failure(
                 request, e, status=HttpStatusCode.CONFLICT.value, detail=_REAUTH_REQUIRED, reason=reason.value,
             ) from e
+        if reason is MCPFailureReason.BLOCKED:
+            raise _refused_by_policy(request, e, reason=reason.value, sign_in=True) from e
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=action_failed("load this MCP server's tools"),
-            reason=reason.value,
+            reason=reason.value, coded=True,
         ) from e
 
     return {"tools": await _listed_tools(config_service, instance_id, tools), "syncedAt": get_epoch_timestamp_in_ms()}

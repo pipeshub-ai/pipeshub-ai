@@ -1,3 +1,7 @@
+import {
+  discardAfterCommit,
+  runAfterCommit,
+} from '../utils/transaction-follow-up';
 import mongoose, { ClientSession } from 'mongoose';
 import type { Db, Document } from 'mongodb';
 import { UniqueConstraintError, VersionConflictError } from './errors';
@@ -8,7 +12,11 @@ import {
   mongoFenceArmed,
   mongoFenceInstalled,
 } from './fence';
-import { ServiceUnavailableError } from '../errors/http.errors';
+import {
+  GatewayTimeoutError,
+  ServiceUnavailableError,
+} from '../errors/http.errors';
+import { withCause } from '../errors/base.error';
 import type { Tx, UnitOfWork } from './uow';
 
 export class MongoTx implements Tx {
@@ -18,12 +26,19 @@ export class MongoTx implements Tx {
 
 /** The session behind a `Tx`, for Mongo repositories only. Undefined outside a transaction. */
 export const sessionOf = (tx?: Tx): ClientSession | undefined =>
-  // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
   (tx as MongoTx | undefined)?.session;
+
+/** MaxTimeMSExpired, and WriteConcernTimeout (WriteConcernFailed before MongoDB 8.1). A write concern error carries its code as `.code`. */
+const MONGO_TIMEOUT_CODES: ReadonlySet<number> = new Set([50, 64]);
 
 /**
  * Typed form of a Mongo driver error; anything else is returned unchanged.
  * Only the key names are kept for a duplicate, never the values (they can be emails).
+ *
+ * A timeout (`maxTimeMS`, a write concern wait, the driver's `timeoutMS`) is a 504, as PostgreSQL's statement timeout is,
+ * so callers retry. Unlike PostgreSQL's, it does not always mean nothing was applied: a write concern error, or the
+ * driver's client-side `timeoutMS`, can come after the write applied, unconfirmed. So only idempotent or keyed work may be
+ * retried on it.
  */
 export function mapMongoError(error: unknown): unknown {
   const e = error as
@@ -37,6 +52,12 @@ export function mapMongoError(error: unknown): unknown {
   }
   if (e?.name === 'VersionError') {
     return new VersionConflictError('Document was modified concurrently');
+  }
+  if (
+    (typeof e?.code === 'number' && MONGO_TIMEOUT_CODES.has(e.code)) ||
+    e?.name === 'MongoOperationTimeoutError'
+  ) {
+    return withCause(new GatewayTimeoutError('Database timed out'), error);
   }
   return error;
 }
@@ -59,7 +80,9 @@ export async function commitWithin(
   const commit = session.commitTransaction();
   commit.catch(() => undefined);
   const expired = new Promise<'expired'>((resolve) => {
-    timer = setTimeout(() => resolve('expired'), ms);
+    timer = setTimeout(() => {
+      resolve('expired');
+    }, ms);
   });
   try {
     if (
@@ -155,10 +178,17 @@ export class MongoUnitOfWork implements UnitOfWork {
       }
       const session = await mongoose.startSession();
       try {
-        const body = (): Promise<T> => fn(new MongoTx(session));
-        if (!mongoFenceArmed() || !mongoFenceInstalled())
-          return await session.withTransaction(body);
-        return await fencedTransaction(session, body, !opts?.readOnly);
+        // Each attempt starts with nothing registered for after the commit; what the committed one registered runs once.
+        const body = (): Promise<T> => {
+          discardAfterCommit(session);
+          return fn(new MongoTx(session));
+        };
+        const out =
+          !mongoFenceArmed() || !mongoFenceInstalled()
+            ? await session.withTransaction(body)
+            : await fencedTransaction(session, body, !opts?.readOnly);
+        await runAfterCommit(session);
+        return out;
       } finally {
         await session.endSession();
       }
@@ -167,6 +197,12 @@ export class MongoUnitOfWork implements UnitOfWork {
     }
   }
 }
+
+/** A driver or Mongoose failure that may pass by itself, such as an election. */
+export const isTransientMongoError = (error: unknown): boolean =>
+  error instanceof mongoose.mongo.MongoError ||
+  // An operation buffered while the connection is down times out as a plain MongooseError.
+  (error instanceof mongoose.Error && error.name === 'MongooseError');
 
 /** The application's MongoDB database, once connected: for repository code that uses the driver directly. */
 export const mongoDb = (): Db | undefined => mongoose.connection.db;

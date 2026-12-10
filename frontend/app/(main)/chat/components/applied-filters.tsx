@@ -25,6 +25,8 @@ function iconNodeType(item: ResolvedFilterNode): NodeType {
 
 interface AppliedFiltersProps {
   appliedFilters: AppliedFiltersData;
+  /** Opens a chip: a file in the preview panel, a folder, collection or connector in its details panel. */
+  onOpenNode?: (node: AppliedFilterNode) => void;
 }
 
 function toResolvedNodes(data: AppliedFiltersData, aloneLabel: (name: string) => string): ResolvedFilterNode[] {
@@ -49,7 +51,7 @@ function toResolvedNodes(data: AppliedFiltersData, aloneLabel: (name: string) =>
   return nodes;
 }
 
-export function AppliedFilters({ appliedFilters }: AppliedFiltersProps) {
+export function AppliedFilters({ appliedFilters, onOpenNode }: AppliedFiltersProps) {
   const { t } = useTranslation();
   const resolvedNodes = useMemo(
     () => toResolvedNodes(appliedFilters, (name) => t('chat.selectedAlone', { name })),
@@ -60,16 +62,33 @@ export function AppliedFilters({ appliedFilters }: AppliedFiltersProps) {
 
   return (
     <Flex align="center" gap="2" wrap="wrap" style={{ marginTop: 'var(--space-2)' }}>
-      {resolvedNodes.map((node) => (
+      {resolvedNodes.map((node) => {
+        // Filters saved before node types were kept fall back to the kind they were listed under.
+        const open = onOpenNode ? () => onOpenNode({ ...node.node, nodeType: iconNodeType(node) }) : undefined;
+        return (
         <Flex
           key={node.id}
           align="center"
           gap="1"
+          {...(open && {
+            role: 'button',
+            tabIndex: 0,
+            title: node.node.name,
+            className: 'chat-file-chip',
+            onClick: open,
+            onKeyDown: (e: React.KeyboardEvent) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                open();
+              }
+            },
+          })}
           style={{
             backgroundColor: 'var(--gray-a2)',
             border: '1px solid var(--border-default)',
-            borderRadius: 'var(--radius-full)',
-            padding: '2px var(--space-2)',
+            borderRadius: 'var(--radius-2)',
+            // Even 6px from the border to the icon on every side.
+            padding: '4px 5px',
             maxWidth: '180px',
             flexShrink: 0,
           }}
@@ -95,7 +114,8 @@ export function AppliedFilters({ appliedFilters }: AppliedFiltersProps) {
             {node.name}
           </Text>
         </Flex>
-      ))}
+        );
+      })}
     </Flex>
   );
 }

@@ -7,6 +7,7 @@ import {
   InvalidClientError,
   InvalidGrantError,
   UnsupportedGrantTypeError,
+  UnauthorizedClientError,
 } from '../../../libs/errors/oauth.errors'
 import { NotFoundError, BadRequestError } from '../../../libs/errors/http.errors'
 import {
@@ -78,7 +79,7 @@ export class OAuthDeviceService {
 
     const app = await this.oauthAppService.getAppByClientId(clientId)
     if (!this.oauthAppService.isGrantTypeAllowed(app, OAuthGrantType.DEVICE_CODE)) {
-      throw new UnsupportedGrantTypeError(
+      throw new UnauthorizedClientError(
         'device_code grant not allowed for this app',
       )
     }
@@ -192,7 +193,7 @@ export class OAuthDeviceService {
 
     const app = await this.oauthAppService.getAppByClientId(clientId)
     if (!this.oauthAppService.isGrantTypeAllowed(app, OAuthGrantType.DEVICE_CODE)) {
-      throw new UnsupportedGrantTypeError(
+      throw new UnauthorizedClientError(
         'device_code grant not allowed for this app',
       )
     }

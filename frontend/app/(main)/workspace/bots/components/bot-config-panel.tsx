@@ -1,8 +1,9 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useState, useEffect, useCallback, useContext, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, TextField, Select, Button, IconButton } from '@radix-ui/themes';
+import { Flex, Text, TextField, Select, Button } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { LoadingButton } from '@/app/components/ui/loading-button';
@@ -10,6 +11,7 @@ import { WorkspaceRightPanel, WorkspaceRightPanelBodyPortalContext } from '@/app
 import { FormField, FormFieldSelectTrigger, FormFieldTextField } from '@/app/(main)/workspace/components/form-field';
 import { DestructiveTypedConfirmationDialog } from '@/app/(main)/workspace/components/destructive-typed-confirmation-dialog';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { CONFIG_SECRET_PLACEHOLDER } from '@/lib/constants/config-secret-placeholder';
 import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
 import { useBotsStore } from '../store';
@@ -66,8 +68,8 @@ export function BotConfigPanel() {
         description: t('workspace.bots.toasts.deletedDescription', { name: editingConfig.name }),
       });
       await handleSaved();
-    } catch {
-      toast.error(t('workspace.bots.toasts.deleteError'));
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.bots.toasts.deleteError'));
     } finally {
       setIsDeleting(false);
       setShowDeleteDialog(false);
@@ -346,10 +348,9 @@ function SlackBotFormView({ editingConfig, agents, agentsComplete, onClose, onSa
       }
 
       onSaved();
-    } catch {
-      toast.error(isEditMode ? t('workspace.bots.toasts.updateError') : t('workspace.bots.toasts.createError'), {
-        description: t('workspace.bots.toasts.credentialsError'),
-      });
+    } catch (err: unknown) {
+      // The server's reason (a refused token, a conflicting edit, a permission), not always "check credentials".
+      toastApiFailure(err, isEditMode ? t('workspace.bots.toasts.updateError') : t('workspace.bots.toasts.createError'));
     } finally {
       setIsSaving(false);
     }
@@ -399,21 +400,7 @@ function SlackBotFormView({ editingConfig, agents, agentsComplete, onClose, onSa
             onChange={(e) => setBotToken(e.target.value)}
           >
             <TextField.Slot side="right">
-              <IconButton
-                className="touch-hit"
-                aria-label={showBotToken ? t('common.hideValue') : t('common.showValue')}
-                variant="ghost"
-                color="gray"
-                size="1"
-                onClick={() => setShowBotToken((v) => !v)}
-                style={{ cursor: 'pointer' }}
-              >
-                <MaterialIcon
-                  name={showBotToken ? 'visibility_off' : 'visibility'}
-                  size={16}
-                  color="var(--gray-11)"
-                />
-              </IconButton>
+              <PasswordRevealButton shown={showBotToken} onToggle={() => setShowBotToken((v) => !v)} />
             </TextField.Slot>
           </SecretTextField>
         </FormField>
@@ -427,21 +414,7 @@ function SlackBotFormView({ editingConfig, agents, agentsComplete, onClose, onSa
             onChange={(e) => setSigningSecret(e.target.value)}
           >
             <TextField.Slot side="right">
-              <IconButton
-                className="touch-hit"
-                aria-label={showSigningSecret ? t('common.hideValue') : t('common.showValue')}
-                variant="ghost"
-                color="gray"
-                size="1"
-                onClick={() => setShowSigningSecret((v) => !v)}
-                style={{ cursor: 'pointer' }}
-              >
-                <MaterialIcon
-                  name={showSigningSecret ? 'visibility_off' : 'visibility'}
-                  size={16}
-                  color="var(--gray-11)"
-                />
-              </IconButton>
+              <PasswordRevealButton shown={showSigningSecret} onToggle={() => setShowSigningSecret((v) => !v)} />
             </TextField.Slot>
           </SecretTextField>
         </FormField>

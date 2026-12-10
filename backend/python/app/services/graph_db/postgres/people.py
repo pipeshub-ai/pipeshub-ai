@@ -173,6 +173,26 @@ class PeopleMixin(IdentityMixin):
         kinds = dict(_BY_EMAIL)
         return {r["email"]: (r["id"], r["coll"], kinds[r["coll"]]) for r in rows}
 
+    async def get_people_by_emails(self, emails: list[str], org_id: str, transaction: str | None = None) -> dict[str, list[str]]:
+        """``{email: [person id, ...]}``, every match in id order, of the org's people with these (lowercased) emails: the vetted read of graph_0006, a thousand addresses at a time, since row
+        security keeps a plain statement from the email index; the statement only for addresses out of the function's bounds. Another org than the bound
+        one reads nothing. A failed read raises."""
+        if not self._named_org(org_id):
+            return {}
+        wanted = sorted({e for e in emails if e})
+        found: dict[str, set[str]] = {}
+        for start in range(0, len(wanted), 1000):
+            chunk = wanted[start:start + 1000]
+            rows = await self._principals_by_email(["person"], chunk, transaction)
+            if rows is None:
+                rows = await self._id_rows("""/* pipeshub:graph.get_people_by_emails */ SELECT id AS node_id, doc FROM graph.nodes
+                    WHERE org_id = $1 AND coll = 'person' AND doc->>'email' = ANY($2::text[])""", [current_org_id(), chunk], transaction)
+            for r in rows:
+                email = _doc(r["doc"]).get("email")
+                if isinstance(email, str) and email in chunk:
+                    found.setdefault(email, set()).add(r["node_id"])
+        return {email: sorted(ids) for email, ids in found.items()}
+
     # ---- the entity relations of a record -------------------------------------------------------------------------------------------------
     async def batch_create_entity_relations(self, edges: list[dict], transaction: str | None = None) -> bool:
         """Writes each edge between two nodes of the org, one per pair and ``edgeType`` (an existing one takes the new properties); an edge whose end or

@@ -12,11 +12,14 @@ ServiceNow on the simulator – what reaches PipesHub, and who may open it
   TC-SNSIM-SYNC-003  A new published version keeps the article's record
   TC-SNSIM-SYNC-004  A full sync after changes leaves the same state as the incremental runs
   TC-SNSIM-SYNC-005  A knowledge base filter syncs only that knowledge base; clearing it brings the rest back
+  TC-SNSIM-SYNC-006  The user who set up the connector is linked to the account it signs in as, unless the
+                     instance lists them as one of its users
 """
 
 import pytest
 from connectors.servicenow.servicenow_helpers import kb_filter
 from connectors.servicenow.sim_world import ServiceNowWorld, succeeded
+from helper.authenticated_identity import assert_authenticated_identity_link
 
 # Every kind clock/advance knows but user deactivation, which has its own test (access file).
 CHANGES = {"article_edit": 2, "article_version": 2, "article_create": 2, "article_retire": 1, "article_delete": 1,
@@ -70,3 +73,14 @@ class TestServiceNowSimSync:
         await w.assert_matches_source("with one knowledge base in scope", kbs_in_scope={kb})
         assert succeeded(await w.restart(filters={"sync": {"values": {}}}))
         await w.assert_matches_source("after the filter was cleared")
+
+    async def test_tc_snsim_sync_006_the_creator_is_linked_unless_listed(self, servicenow_world: ServiceNowWorld) -> None:
+        w = servicenow_world
+        assert succeeded(await w.start())
+        # The connector finds its own account with this query and links only on exactly one row.
+        rows = w.sim.table("sys_user", "sys_id=javascript:gs.getUserID()", "sys_id,email")
+        own = rows[0] if len(rows) == 1 else {}
+        email = own.get("email")
+        await assert_authenticated_identity_link(
+            w.graph, w.connector_id, email.strip() if isinstance(email, str) else None, own.get("sys_id") or None,
+        )

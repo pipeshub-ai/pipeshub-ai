@@ -86,16 +86,14 @@ from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.artifact_store import build_artifact_store
 from app.agents.agent_loop.cancellation_transport import with_cancellation
+from app.agents.agent_loop.compact_prompt import (
+    CompactPromptBuilder,
+    grant_profile_tools,
+)
 from app.agents.agent_loop.direct_transport import build_direct_transport
 from app.agents.agent_loop.domain_agents import (
     plan_domain_agents,
     register_domain_agents,
-)
-from app.agents.agent_loop.entity_search_tool import (
-    ENTITY_SEARCH_OFFERED_STATE_KEY,
-    NAMED_ENTITIES_ENABLED_STATE_KEY,
-    SEARCH_BY_ENTITIES_TOOL_NAME,
-    entity_search_tool_offered,
 )
 from app.agents.agent_loop.history_window import (
     HISTORY_SHARE,
@@ -140,9 +138,18 @@ from app.agents.agent_loop.hooks.context_reduction import report_context_reducti
 from app.agents.agent_loop.hooks.flow_guard import build_legacy_flow_guard
 from app.agents.agent_loop.hooks.progressive_tools import (
     ENTITY_TOOL_NAMES,
+    PROGRESSIVE_TOOL_NAMES,
+    RECORD_QUERY_TOOL_NAME,
+    progressive_tool_name,
 )
 from app.agents.agent_loop.hooks.unnamed_sources import keep_unnamed_sources_out
 from app.agents.agent_loop.image_guard import with_image_cap
+from app.agents.agent_loop.knowledge_graph_policy import (
+    SEARCH_BY_ENTITIES_TOOL_NAME,
+    decide_knowledge_graph_policy,
+    entity_tools_granted,
+    knowledge_graph_policy_in,
+)
 from app.agents.agent_loop.langchain_transport import LangChainTransport
 from app.agents.agent_loop.lazy_tools_wiring import (
     CONNECTORS_PARENT,
@@ -157,6 +164,7 @@ from app.agents.agent_loop.lazy_tools_wiring import (
 )
 from app.agents.agent_loop.loops.orchestrator import (
     COORDINATION_TOOL_NAMES,
+    COORDINATOR_MEMORY_TOOLS,
     COORDINATOR_QUESTION_TOOLS,
     domain_spec_factory,
     install_phase_gate,
@@ -178,6 +186,13 @@ from app.agents.agent_loop.output_cap_transport import (
     with_output_cap,
 )
 from app.agents.agent_loop.period_summary import period_summary_hint
+from app.agents.agent_loop.private_turn import (
+    MESSAGE_BUDGET_STATE_KEY,
+    private_stream_text,
+    seed_private_history,
+    shown_record_ids,
+    turn_profile,
+)
 from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
 from app.agents.agent_loop.prompt_cache import cache_strategy_for
 from app.agents.agent_loop.protocol.agui_emitter import AGUIEventEmitter
@@ -214,6 +229,7 @@ from app.agents.agent_loop.skills_wiring import (
     skills_enabled,
 )
 from app.agents.agent_loop.sse_emitter import SSEEventEmitter
+from app.agents.agent_loop.text_tool_calls import with_text_tool_calls
 from app.agents.agent_loop.tool_approvals import (
     WAITING_PREFIX,
     approval_gate,
@@ -242,10 +258,10 @@ from app.modules.agents.privacy.ledger import (
 from app.modules.agents.privacy.transport import with_ledger
 from app.services.featureflag.platform_settings import (
     is_agent_harness_on,
-    is_named_entity_extraction_enabled,
     is_skills_enabled,
 )
 from app.utils.citations import rewrite_request_refs
+from app.utils.env_utils import env_positive_int
 from app.utils.image_policy import resolve_image_policy
 from app.utils.logging_fields import log_event, log_once
 from app.utils.render_budget import fetch_result_cap
@@ -278,6 +294,7 @@ if TYPE_CHECKING:
     from app.agent_loop_lib.transport.base import LLMTransport
     from app.agents.actions.internal_tools.intrim_tools import AskUserQuestionItemInput
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.chat_modes.private_mode import ChatProfile
 
 logger = logging.getLogger(__name__)
 
@@ -334,6 +351,20 @@ _SWITCHED_TOOL_NAMES: frozenset[str] = frozenset({SEARCH_BY_ENTITIES_TOOL_NAME, 
 _MAX_TURNS = 15
 # Deep research searches, reads and cross-checks before answering; its web budget bounds the cost.
 _DEEP_RESEARCH_MAX_TURNS = 30
+MAX_TURNS_ENV_VAR = "PIPESHUB_AGENT_MAX_TURNS"
+DEEP_RESEARCH_MAX_TURNS_ENV_VAR = "PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH"
+# Long tasks (a coding benchmark, a large migration) need more turns than a chat; the ceiling keeps a stray extra
+# digit from letting one request run, and bill, for thousands of model calls.
+_MAX_TURNS_CEILING = 200
+
+
+def _max_turns(deep_research: bool) -> int:  # noqa: FBT001
+    """The root agent's turn cap, read per request so an operator's change applies without a restart.
+    A value below 1 or not a number falls back to the default (logged once per process); one above the ceiling
+    is clamped. Classic chat only: a harness run keeps its policy's `budgets.maxTurns`."""
+    if deep_research:
+        return min(env_positive_int(DEEP_RESEARCH_MAX_TURNS_ENV_VAR, _DEEP_RESEARCH_MAX_TURNS, once=True), _MAX_TURNS_CEILING)
+    return min(env_positive_int(MAX_TURNS_ENV_VAR, _MAX_TURNS, once=True), _MAX_TURNS_CEILING)
 
 #: Traversal results L3 keeps past its turn window. A walk spans more turns
 #: than the window holds, and each hop is the address the next one needs —
@@ -369,7 +400,7 @@ def _transport_provider() -> str:
     "azure_direct" is accepted as a deprecated alias so existing deployments,
     compose files and load-test scripts keep working across the rename.
 
-    Read per call rather than cached so an arm can be switched by restarting the
+    Read per call rather than cached so a mode can be switched by restarting the
     service, without a rebuild.
     """
     raw = os.getenv("PIPESHUB_AGENT_TRANSPORT", LANGCHAIN_TRANSPORT).strip().lower()
@@ -416,7 +447,7 @@ def _chat_context_profile(
         clearing_kept_tools=_CODE_TRAVERSAL_TOOLS,
         summarizer=(
             make_llm_summarizer(transport_registry, "langchain", model_name)
-            if transport_registry is not None else None
+            if transport_registry is not None and turn_profile(context).side_call("compaction") else None
         ),
         image_injectors=(shape_image_injection(context),),
         # Measures what L4-L9 take off the request and tells the person (QAFIX4).
@@ -459,12 +490,17 @@ UNCLEARED_RESULT_TOOLS = frozenset({
 
 def _initial_entity_tool_grant(tool_names: list[str], context: "AgentContext") -> list[str]:
     """Entity tools are hidden when no entity store is wired (they could only
-    fail). With one, both are granted from the start: a chat's tool list is fixed
-    at its first request (R4), and ``find_records_by_entity``'s own description
-    says it takes an entityId from ``search_entities``."""
-    if not context.tool_state.get("entity_vector_store"):
-        return [n for n in tool_names if n not in ENTITY_TOOL_NAMES]
-    return tool_names
+    fail) or the request's knowledge-graph mode has none. Otherwise they are
+    granted from the start: a chat's tool list is fixed at its first request
+    (R4), and ``find_records_by_entity``'s own description says it takes an
+    entityId from ``search_entities``. Only this request's listing tool is
+    granted: ``find_records`` and ``find_records_by_entity`` overlap."""
+    if not entity_tools_granted(context.tool_state):
+        # find_records reads the graph alone, and in record-query mode it is the only listing tool left.
+        kept = {RECORD_QUERY_TOOL_NAME} if knowledge_graph_policy_in(context.tool_state).record_query else set()
+        return [n for n in tool_names if n not in ENTITY_TOOL_NAMES - kept]
+    listing = progressive_tool_name(context.tool_state)
+    return [n for n in tool_names if n not in PROGRESSIVE_TOOL_NAMES - {listing}]
 
 
 def session_tool_grant(tool_names: list[str], context: "AgentContext", registry: "ToolRegistry") -> list[str]:
@@ -483,9 +519,16 @@ def session_tool_grant(tool_names: list[str], context: "AgentContext", registry:
     if not names:
         return names
     register_fetch_full_record(context, registry)
-    if set(names) <= {*COORDINATION_TOOL_NAMES, *COORDINATOR_QUESTION_TOOLS} or _FETCH_FULL_RECORD_TOOL_NAME in names:
+    if set(names) <= {*COORDINATION_TOOL_NAMES, *COORDINATOR_QUESTION_TOOLS, *COORDINATOR_MEMORY_TOOLS} or _FETCH_FULL_RECORD_TOOL_NAME in names:
         return names
     return [*names, _FETCH_FULL_RECORD_TOOL_NAME]
+
+
+def _turn_window(profile: "ChatProfile", configured: int | None, model_window: int | None) -> int | None:
+    if not profile.private:
+        return configured
+    window = configured or model_window
+    return profile.window(window) if window else configured
 
 
 class PipesHubAgentFactory:
@@ -544,9 +587,19 @@ class PipesHubAgentFactory:
         ).max_images_per_request
 
         output_cap = max_turn_output_chars()
-        configured_window = context.configured_context_window
         cache_settings = PromptCacheSettings.from_env()
         cache_scope = CacheScope(context.org_id, context.conversation_id)
+
+        chat_profile = turn_profile(context)
+        # A Private turn is shaped for its profile's window whatever the caller passed (a saved agent passes the
+        # model's stored context length, uncapped).
+        configured_window = _turn_window(chat_profile, context.configured_context_window, context.context_length)
+
+        def _private(transport: "LLMTransport") -> "LLMTransport":
+            # Only the fixed-tool profiles (cpu, gpu_small) take a call written as text; gpu_large's standard profile
+            # runs as before.
+            fixed_tools = chat_profile.private and chat_profile.tools is not None
+            return with_text_tool_calls(transport, lambda: shown_record_ids(context)) if fixed_tools else transport
 
         def _langchain_transport() -> LangChainTransport:
             return LangChainTransport(
@@ -573,7 +626,7 @@ class PipesHubAgentFactory:
         transport_registry.register(
             "langchain",
             with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
-                lambda: with_output_cap(_langchain_transport(), output_cap, context_window=configured_window),
+                lambda: _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)),
                 opik_active=opik_active,
                 project_name=opik_project_name,
             ), usage_sink), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
@@ -605,16 +658,16 @@ class PipesHubAgentFactory:
                 # `CancellationToken` wiring of their own -- they live in
                 # `agent_loop_lib` and know nothing about PipesHub's
                 # per-provider image policy or Stop Generation -- so both
-                # nets the LangChain arm applies inline (`max_images_per_
+                # nets the LangChain mode applies inline (`max_images_per_
                 # request`, `cancellation_token=` above) are wrapped around
                 # them here instead. `with_cancellation` is a no-op when
                 # `context.cancellation_token` is `None` (no `runId`
                 # registered for this request).
-                return with_cancellation(
+                return _private(with_cancellation(
                     with_output_cap(with_image_cap(direct, image_cap), output_cap, context_window=configured_window),
                     context.cancellation_token,
-                )
-            return with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)
+                ))
+            return _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window))
 
         transport_registry.register(
             DIRECT_TRANSPORT,
@@ -655,10 +708,7 @@ class PipesHubAgentFactory:
             skip_apps |= {"retrieval", "knowledgehub"}
         skip_apps |= await get_chat_extension().skip_apps(context)
         _mark("f:transports")
-        context.tool_state[NAMED_ENTITIES_ENABLED_STATE_KEY] = await is_named_entity_extraction_enabled(
-            context.tool_state.get("config_service"),
-        )
-        context.tool_state[ENTITY_SEARCH_OFFERED_STATE_KEY] = entity_search_tool_offered(context.tool_state)
+        await decide_knowledge_graph_policy(context.tool_state)
         tool_registry = await PipesHubToolLoader().load(
             context, skip_apps=skip_apps,
         )
@@ -738,7 +788,10 @@ class PipesHubAgentFactory:
             _mark("f:sandbox")
             skill_manager = await build_skill_manager(context, transport_registry)
             if skill_manager is not None:
-                register_skill_tools(tool_registry, skill_manager)
+                register_skill_tools(
+                    tool_registry, skill_manager, run_skill_files=context.skill_sandbox_files,
+                    code_execution=sandbox_manager is not None,
+                )
                 log_event(logger, "skills.enabled", level=logging.DEBUG, skills=catalog_size(skill_manager))
 
         _mark("f:sandbox+skills")
@@ -1084,6 +1137,21 @@ class PipesHubAgentFactory:
         from app import edition_services
 
         tool_names = edition_services.extend_tool_grant(tool_names, context, tool_registry)
+        if chat_profile.tools is not None:
+            # The fixed profiles' tools are the knowledge tools: with internal search off they grant none, whatever
+            # else registered a fetch (an attachment's session grant).
+            profile_tools = chat_profile.tools if context.has_knowledge else ()
+            tool_names = grant_profile_tools(tool_registry, profile_tools, compact_schemas=chat_profile.compact)
+            tool_disclosure, pinned_toolsets = "eager", []
+            if not tool_names:
+                # None of the profile's tools is on this request (internal search off): no tools at all. The kernel
+                # reads an empty grant as "every registered tool", so what was loaded is withdrawn.
+                for name in tool_registry.names():
+                    tool_registry.withdraw(name)
+        if chat_profile.compact:
+            prompt_builder = CompactPromptBuilder(
+                context.custom_instructions, context.project_instructions, context.response_language,
+            )
 
         spec = AgentSpec(
             name="pipeshub-agent",
@@ -1091,9 +1159,14 @@ class PipesHubAgentFactory:
             tool_names=tool_names,
             tool_disclosure=tool_disclosure,
             pinned_toolsets=pinned_toolsets,
-            model=ModelSpec(provider=_transport_provider(), model=model_name, context_window=configured_window),
+            model=ModelSpec(
+                provider=_transport_provider(), model=model_name, context_window=configured_window,
+                # A Private mode's window is its prompt cap plus its answer (`ChatProfile.window`): keep exactly the
+                # answer's share, so the messages get the prompt cap less the system prompt and tools.
+                reserved_output_tokens=chat_profile.budget.max_output_tokens if chat_profile.private else None,
+            ),
             loop=loop,
-            max_turns=_DEEP_RESEARCH_MAX_TURNS if context.deep_research else _MAX_TURNS,
+            max_turns=_max_turns(context.deep_research),
         )
         # Let `hooks/citations.py` grant `dynamic_fetch_full_record` to this
         # spec too once any nested search populates it — see
@@ -1123,11 +1196,19 @@ class PipesHubAgentFactory:
 
         _mark("f:runtime+compose")
         message_budget = _message_budget_tokens(spec, runtime, goal)
+        if chat_profile.private:
+            context.tool_state[MESSAGE_BUDGET_STATE_KEY] = message_budget
         if not clarifying_questions:
             await _attach_current_files(goal, context, runtime, message_budget)
             _mark("f:current_attachments")
 
-        if context.previous_conversations:
+        # The fixed-tool profiles replay questions and answers only; gpu_large's standard profile keeps the replay of
+        # prior tool calls and results.
+        if context.previous_conversations and chat_profile.private and chat_profile.tools is not None:
+            await seed_private_history(agent, context, chat_profile)
+            _mark("f:seed_history")
+            hold_history(context, agent)
+        elif context.previous_conversations:
             await self._seed_conversation_history(
                 agent, context.previous_conversations, context, message_budget_tokens=message_budget,
             )
@@ -1168,7 +1249,10 @@ class PipesHubAgentFactory:
         if context.event_sink is None:
             return None
         if context.protocol == "agui":
-            emitter = AGUIEventEmitter(context.event_sink, thread_id=context.conversation_id or "")
+            emitter = AGUIEventEmitter(
+                context.event_sink, thread_id=context.conversation_id or "",
+                text_filter=lambda text, final: private_stream_text(context, text, final=final),
+            )
             collector = TranscriptCollector(ref_to_url=context.citation_ref_to_url)
             context.transcript_collector = collector
             return CompositeEmitter([emitter, collector])
@@ -1355,6 +1439,7 @@ def _message_budget_tokens(spec: AgentSpec, runtime: AgentRuntime, goal: Any) ->
     prompt_tokens = count_text_tokens(build_system_prompt(spec, runtime, goal)) + count_schema_tokens(schemas)
     return ContextBudget.for_model(
         spec.model.model, context_window=spec.model.context_window, reserved_prompt_tokens=prompt_tokens,
+        reserved_output_tokens=spec.model.reserved_output_tokens,
     ).effective_max_tokens
 
 

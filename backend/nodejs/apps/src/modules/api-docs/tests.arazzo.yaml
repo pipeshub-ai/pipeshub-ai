@@ -126,6 +126,59 @@ workflows:
           - condition: $statusCode == 200
     x-speakeasy-test-group: Agents
 
+  # An SDK that fills optional fields with defaults sends shareWithOrg false and un-shares the agent.
+  # Sharing with the org needs the shareAgent group permission, which the admin's session always has.
+  - workflowId: agentPartialUpdateKeepsSharing
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
+    steps:
+      - stepId: createAgent
+        operationId: createAgent
+        requestBody:
+          contentType: application/json
+          payload:
+            name: sdk-test-agent-partial-update
+            shareWithOrg: true
+        successCriteria:
+          - condition: $statusCode == 201
+          - condition: $response.header.Content-Type == application/json
+          - condition: $response.body#/agent/name == sdk-test-agent-partial-update
+        outputs:
+          agentKey: $response.body#/agent/_key
+      - stepId: updateDescription
+        operationId: updateAgent
+        parameters:
+          - name: agentKey
+            in: path
+            value: $steps.createAgent.outputs.agentKey
+        requestBody:
+          contentType: application/json
+          payload:
+            description: sdk-test-partial-update
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/status == success
+      - stepId: getAgent
+        operationId: getAgent
+        parameters:
+          - name: agentKey
+            in: path
+            value: $steps.createAgent.outputs.agentKey
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/agent/description == sdk-test-partial-update
+          - condition: $response.body#/agent/shareWithOrg == true
+      - stepId: deleteAgent
+        operationId: deleteAgent
+        parameters:
+          - name: agentKey
+            in: path
+            value: $steps.createAgent.outputs.agentKey
+        successCriteria:
+          - condition: $statusCode == 200
+    x-speakeasy-test-group: Agents
+
   - workflowId: agentConversationRead
     steps:
       - stepId: createAgent
@@ -931,7 +984,7 @@ workflows:
           - condition: $statusCode == 200
     x-speakeasy-test-group: Knowledge Base
 
-  # ENABLE_SOFT_DELETE is off on the CI app (the default), so nothing can be restored: each record fails.
+  # The id names no record in the trash, so its restore fails while the request itself succeeds.
   - workflowId: recordRestoreRefused
     steps:
       - stepId: restoreRecords

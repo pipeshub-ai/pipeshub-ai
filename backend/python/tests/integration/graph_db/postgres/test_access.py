@@ -72,6 +72,74 @@ def rec(key: str, **kw: object) -> dict:
     return {"_key": key, "connectorId": APP, "recordName": key, **kw}
 
 
+async def test_an_org_limit_opens_a_connector_to_the_members_of_its_own_org_only(w: World) -> None:
+    """accessLimit ORG: a member of the connector's org passes the gate with no link; a member of another org only does not, nor does a user whose
+    link is all they have. Its records open to the member through APP_LEVEL."""
+    await w.nodes("users", {"_key": "m", "userId": "uid-m"}, {"_key": "x", "userId": "uid-x"})
+    await w.nodes("organizations", {"_key": w.org}, {"_key": "elsewhere"})
+    await w.edge("belongsTo", ("users", "m"), ("organizations", w.org), entityType="ORGANIZATION")
+    await w.edge("belongsTo", ("users", "x"), ("organizations", "elsewhere"), entityType="ORGANIZATION")
+    await w.nodes("apps", {"_key": "lim", "type": "DRIVE", "permissionModel": "APP_LEVEL", "accessLimit": "ORG", "createdBy": "uid-x"})
+    await w.edge("userAppRelation", ("users", "x"), ("apps", "lim"))
+    await w.nodes("records", rec("r", connectorId="lim", accessRule="RESTRICTED"))
+    await w.child(("apps", "lim"), ("records", "r"), inherits=False)
+    assert await w.allowed("m", "lim", "r") == {"lim", "r"}
+    assert await w.allowed("x", "lim", "r") == set()
+    assert await w.allowed("u", "lim", "r") == set()                     # u belongs to no org
+
+
+async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_its_limit_admits(w: World) -> None:
+    """A limited connector the orgId backfill could not stamp is the org's only once the org links it (orgAppRelation); then its limit decides who
+    passes the gate, finds it in entity search and sees it in the team list: CREATOR its creator alone, ORG, which names no org, nobody. One whose
+    orgId names another org stays out, linked or not."""
+    await w.nodes("users", {"_key": "c", "userId": "uid-c"}, {"_key": "m", "userId": "uid-m"})
+    await w.nodes("organizations", {"_key": w.org})
+    for who in ("c", "m"):
+        await w.edge("belongsTo", ("users", who), ("organizations", w.org), entityType="ORGANIZATION")
+    limited = {"type": "DRIVE", "permissionModel": "APP_LEVEL", "createdBy": "uid-c", "scope": "team", "name": "lim", "createdAtTimestamp": 1}
+    await w.nodes("apps", {"_key": "mine", "accessLimit": "CREATOR", "orgId": None, **limited},
+                  {"_key": "empty", "accessLimit": "CREATOR", "orgId": "", **limited},
+                  {"_key": "orgWide", "accessLimit": "ORG", "orgId": None, **limited},
+                  {"_key": "foreign", "accessLimit": "CREATOR", "orgId": "elsewhere", **limited})
+    apps = ("mine", "empty", "orgWide", "foreign")
+    records = ["r-mine", "r-empty", "r-orgWide", "r-foreign"]
+    for app in apps:
+        await w.nodes("records", rec(f"r-{app}", connectorId=app, accessRule="RESTRICTED"))
+        await w.child(("apps", app), ("records", f"r-{app}"), inherits=False)
+
+    async def reached_by(user_id: str) -> tuple[set[str], set[str]]:
+        context = await w.p.get_entity_access_context(user_id, w.org)
+        listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
+        return {a["id"] for a in context["apps"]} & set(apps), {r["_key"] for r in listed} & set(apps)
+    assert await w.allowed("c", *records) == set()                                # not linked by the org yet: nobody's
+    assert await reached_by("uid-c") == (set(), set())
+    for app in apps:
+        await w.edge("orgAppRelation", ("organizations", w.org), ("apps", app))
+    assert await w.allowed("c", *records) == {"r-mine", "r-empty"}
+    assert await w.allowed("m", *records) == set()
+    for user_id, reached in (("uid-c", {"mine", "empty"}), ("uid-m", set())):
+        context = await w.p.get_entity_access_context(user_id, w.org)
+        assert {a["id"] for a in context["apps"]} & set(apps) == reached, user_id
+        listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
+        assert {r["_key"] for r in listed} & set(apps) == reached, user_id
+        listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id)      # no scope: the same limited ones
+        assert {r["_key"] for r in listed} & set(apps) == reached, user_id
+
+
+async def test_entity_search_reaches_a_linked_app_only_when_it_is_the_orgs(w: World) -> None:
+    """A user-app link reaches an unlimited app in entity search only when the app is the org's: its orgId names the org, or it has none and the
+    org links it. One whose orgId names another org, or blank and linked by no one here, stays out whatever links it."""
+    await w.nodes("users", {"_key": "c", "userId": "uid-c"})
+    apps = {"own": {"orgId": w.org}, "foreign": {"orgId": "elsewhere"}, "blankLinked": {"orgId": None}, "blankUnlinked": {"orgId": None}}
+    await w.nodes("apps", *({"_key": k, "type": "DRIVE", "permissionModel": "APP_LEVEL", "name": k, **v} for k, v in apps.items()))
+    for app in apps:
+        await w.edge("userAppRelation", ("users", "c"), ("apps", app))
+    for app in ("own", "blankLinked"):
+        await w.edge("orgAppRelation", ("organizations", w.org), ("apps", app))
+    context = await w.p.get_entity_access_context("uid-c", w.org)
+    assert {a["id"] for a in context["apps"]} & set(apps) == {"own", "blankLinked"}
+
+
 async def test_a_user_with_no_gate_or_no_grant_opens_nothing(w: World) -> None:
     await w.nodes("records", rec("r"))
     await w.child(("apps", APP), ("records", "r"))
@@ -292,6 +360,45 @@ async def test_a_source_account_the_user_authenticated_as_adds_its_grants_inside
     assert await w.allowed("other", "viaBadge") == set()
 
 
+async def test_a_linked_source_account_holds_only_its_own_grants_and_not_those_of_a_user_that_shares_its_id(w: World) -> None:
+    """The link's grants are read by collection and id: a users node that happens to share the account's id is another principal."""
+    await w.nodes("sourceAccounts", {"_key": "acct", "connectorId": APP, "sourceUserId": "s1", "state": "listed",
+                                      "createdAtTimestamp": 1, "updatedAtTimestamp": 1})
+    await w.nodes("users", {"_key": "acct"})
+    await w.nodes("records", rec("viaAccount"), rec("viaNamesake"))
+    await w.edge("authenticatedAs", ("users", "u"), ("sourceAccounts", "acct"), connectorId=APP)
+    await w.edge("permission", ("sourceAccounts", "acct"), ("records", "viaAccount"), type="USER", role="READER")
+    await w.edge("permission", ("users", "acct"), ("records", "viaNamesake"), type="USER", role="READER")
+    assert await w.allowed("u", "viaAccount", "viaNamesake") == {"viaAccount"}          # grants read per node
+    access = await w.p.get_knowledge_hub_access_v3("u", w.org)                           # every grant read in one statement
+    assert {"viaAccount", "viaNamesake"} & set(access["by_connector"][APP]) == {"viaAccount"}
+    assert await w.allowed("u", "viaAccount", "viaNamesake", access=access) == {"viaAccount"}
+
+
+async def test_a_source_account_that_shares_a_users_id_gives_that_user_nothing_without_a_link(w: World) -> None:
+    """The user's own grants are read by bare id: a SourceAccount with the user's id is not the user, and grants only through a link."""
+    await w.nodes("sourceAccounts", {"_key": "u", "connectorId": APP, "sourceUserId": "s1", "state": "listed",
+                                      "createdAtTimestamp": 1, "updatedAtTimestamp": 1})
+    await w.nodes("records", rec("viaNamesake"))
+    await w.edge("permission", ("sourceAccounts", "u"), ("records", "viaNamesake"), type="USER", role="READER")
+    access = await w.p.get_knowledge_hub_access_v3("u", w.org)
+    assert "viaNamesake" not in access["by_connector"].get(APP, [])
+    assert await w.allowed("u", "viaNamesake") == set()
+
+
+async def test_a_withdrawn_source_account_gives_the_linked_user_nothing(w: World) -> None:
+    """Withdrawal keeps the account, its grants and the sign-in link (for when it is listed again), but a withdrawn account links nobody."""
+    await w.nodes("apps", {"_key": "app2", "type": "CONNECTOR", "isActive": True})
+    await w.nodes("sourceAccounts", {"_key": "acct", "connectorId": "app2", "sourceUserId": "s1", "state": "withdrawn",
+                                      "createdAtTimestamp": 1, "updatedAtTimestamp": 1})
+    await w.nodes("records", {"_key": "viaAccount", "connectorId": "app2", "recordName": "viaAccount"})
+    await w.edge("authenticatedAs", ("users", "u"), ("sourceAccounts", "acct"), connectorId="app2", via="authenticator")
+    await w.edge("permission", ("sourceAccounts", "acct"), ("records", "viaAccount"), type="USER", role="READER")
+    access = await w.p.get_knowledge_hub_access_v3("u", w.org)
+    assert access["gated_app_ids"] == [APP] and "app2" not in access["by_connector"]
+    assert await w.allowed("u", "viaAccount") == set()
+
+
 async def test_only_principals_can_be_grantees_of_the_gate(w: World) -> None:
     """An edge out of a node of another collection that shares a grantee's id is not the grantee's."""
     await w.nodes("apps", {"_key": "gated2", "type": "CONNECTOR"})
@@ -309,6 +416,17 @@ async def test_a_chat_attachment_outside_every_app_opens_only_by_a_grant_on_the_
     await w.edge("permission", ("users", "u"), ("records", "att"), type="USER", role="OWNER")
     await w.edge("permission", ("users", "u"), ("records", "conn"), type="USER", role="OWNER")
     assert await w.allowed("u", "att", "att2", "conn") == {"att"}
+
+
+async def test_a_chat_attachment_opens_by_the_users_own_grant_and_not_by_a_source_accounts_that_shares_its_id(w: World) -> None:
+    """The attachment's grants are read from the user's own holders: a SourceAccount with the user's id is not the user, linked or not."""
+    await w.nodes("sourceAccounts", {"_key": "u", "connectorId": APP, "sourceUserId": "s1", "state": "listed",
+                                      "createdAtTimestamp": 1, "updatedAtTimestamp": 1})
+    await w.nodes("records", {"_key": "viaNamesake", "connectorId": "gone-app", "origin": "UPLOAD"},
+                  {"_key": "own", "connectorId": "gone-app", "origin": "UPLOAD"})
+    await w.edge("permission", ("sourceAccounts", "u"), ("records", "viaNamesake"), type="USER", role="OWNER")
+    await w.edge("permission", ("users", "u"), ("records", "own"), type="USER", role="OWNER")
+    assert await w.allowed("u", "viaNamesake", "own") == {"own"}
 
 
 async def test_another_org_is_nobodys_and_a_node_of_another_org_is_not_there(w: World) -> None:
@@ -477,7 +595,7 @@ async def test_a_check_reads_one_state_a_membership_swapped_after_the_gate_opens
     await w.nodes("groups", {"_key": "grp"})
     await w.nodes("records", rec("r"))
     await w.member("u", "grp")
-    gate, swapped = type(w.p)._gate, []
+    gate, swapped = type(w.p)._gate_rows, []
 
     async def swapped_after_the_gate(self, tx, org, user_key) -> tuple | None:
         out = await gate(self, tx, org, user_key)
@@ -489,9 +607,10 @@ async def test_a_check_reads_one_state_a_membership_swapped_after_the_gate_opens
             swapped.append(True)
             await _elsewhere(swap)
         return out
-    monkeypatch.setattr(type(w.p), "_gate", swapped_after_the_gate)
+    monkeypatch.setattr(type(w.p), "_gate_rows", swapped_after_the_gate)
     assert await w.allowed("u", "r") == set()                          # before: a member, no grant; after: a grant, no member
-    monkeypatch.setattr(type(w.p), "_gate", gate)
+    assert swapped, "the gate was not read through _gate_rows"
+    monkeypatch.setattr(type(w.p), "_gate_rows", gate)
     assert await w.allowed("u", "r") == set()
     await w.member("u", "grp")
     assert await w.allowed("u", "r") == {"r"}

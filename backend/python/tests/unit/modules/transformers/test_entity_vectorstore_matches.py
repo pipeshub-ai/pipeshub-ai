@@ -187,6 +187,8 @@ class TestLevelIndex:
         fields = [call.kwargs["field_name"] for call in service.create_index.await_args_list]
         assert "metadata.level" in fields
         assert "metadata.entityType" in fields
+        # A new collection's keyword indexes are memory-mapped, as the records collections' are.
+        assert all(c.kwargs["field_schema"].get("on_disk") is True for c in service.create_index.await_args_list)
 
 
 def _existing(entity: EntityRecord, connector_ids, record_group_ids) -> VectorPoint:
@@ -419,12 +421,13 @@ class TestDeletesNeedNoEmbeddings:
 
         service.delete_points.assert_not_called()
 
-    async def test_delete_entity_never_raises(self) -> None:
+    async def test_delete_entity_raises_when_the_store_is_down(self) -> None:
         service = MagicMock()
         service.collection_exists = AsyncMock(side_effect=RuntimeError("vector db down"))
         store = self._store(service)
 
-        await store.delete_entity("org-1", "record", "r1")
+        with pytest.raises(RuntimeError):
+            await store.delete_entity("org-1", "record", "r1")
 
     async def test_connector_and_org_deletes_do_not_initialise_embeddings(self) -> None:
         service = MagicMock()
@@ -453,6 +456,7 @@ class TestInitHousekeeping:
         service.create_collection = AsyncMock()
         service.create_index = AsyncMock()
         service.scroll = AsyncMock(return_value=ScrollResult(points=[]))
+        service.existing_payload_indexes = AsyncMock(return_value=frozenset())
         store = _make_store(service)
         store._embedding_size = 2
 
@@ -461,6 +465,8 @@ class TestInitHousekeeping:
         service.create_collection.assert_not_awaited()
         fields = {c.kwargs["field_name"] for c in service.create_index.await_args_list}
         assert {"metadata.orgId", "metadata.level", "connectorIds", "recordGroupIds"} <= fields
+        # An existing collection's indexes keep their placement: re-sent with on_disk, one would be rebuilt.
+        assert all("on_disk" not in c.kwargs["field_schema"] for c in service.create_index.await_args_list)
 
     async def test_missing_ai_models_config_uses_the_default_model(self, monkeypatch) -> None:
 
@@ -705,7 +711,7 @@ async def test_comparing_names_reuses_the_query_vector_the_search_computed() -> 
 
     store = EntityVectorStore.__new__(EntityVectorStore)
 
-    store._index_ensures, store._drops = {}, 0
+    store._index_ensures, store._drops, store._pending_placement = {}, 0, {}
     store._dense_embeddings = MagicMock()
     store._ensure_initialized = AsyncMock()
     store._query_vector_cache = OrderedDict({instruct_query(store._dense_embeddings, "acme"): ([1.0, 0.0], None)})

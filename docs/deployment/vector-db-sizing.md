@@ -61,7 +61,9 @@ dimensions:
 | **Total** | **about 11.5 GiB** | |
 
 The full-precision vectors of the same collection took 31 GiB, and the whole
-collection 46 GiB on disk; neither number decides speed.
+collection 46 GiB on disk; neither number decides speed. Those vectors were
+float32; new collections store them as float16 by default, half that size (see
+[dense vector datatype](#dense-vector-datatype)).
 
 ### Memory needed by corpus size
 
@@ -102,6 +104,46 @@ the 5.08 million-point collection above, which needs about 11.5 GiB:
 These are the times of the semantic search stage alone. At 4 GiB only about
 2 GiB of page cache was left, and every new query read about 400 MB from disk.
 
+## Memory for indexing
+
+Indexing needs more than search. Qdrant's optimizer merges small segments into
+larger ones, and a merge reads every full-precision vector of the segment it
+builds, at random, while it builds that segment's graph. Those vectors have to
+fit in the page cache next to the search working set; when they do not, the merge
+reads them back from disk again and again, the indexer's calls time out, and the
+indexing governor slows everything down.
+
+The report judges this on its own, as `writeStatus` / `write_status`, from
+`writeNeededBytes` / `write_needed_bytes`: the search figure above plus the
+vectors of the largest merge, which is the collection's segment cap
+(`max_segment_size`) or, without one, about 200 MB per Qdrant CPU. The CPU count
+comes from Qdrant's telemetry and is read when Qdrant starts; without it the
+estimate assumes one CPU (about 200 MB), which can understate a larger Qdrant's
+merges, never overstate them. The search verdict (`status`) keeps its rules: a
+deployment that rarely indexes can be fine for search and short only during a
+large sync. Its figure can still rise: points deleted but not yet vacuumed hold
+their quantized vector and graph links, so the quantized copy and the graph are
+now counted for every stored vector (per dense vector name, from the answering
+node's telemetry), which can turn `status` from `ok` to `insufficient` while
+many deleted vectors wait for vacuum.
+
+Measured on a collection with 1.23M points (1.33M stored 3072-dim float16
+vectors, TurboQuant 2-bit pinned) at 4 CPU / 4 GiB:
+
+| Segment cap | Search needs | Indexing needs | What happened |
+| --- | --- | --- | --- |
+| none (Qdrant's choice) | 3.6 GiB | 4.4 GiB | merges read 15-23 GiB back from disk per test run |
+| 300000 KB | 3.6 GiB | 3.9 GiB | 0.1 GiB read back; same search results |
+
+When indexing would not fit only because merges are uncapped, and the cap
+PipesHub creates new collections with (300000 KB, `QDRANT_MAX_SEGMENT_SIZE_KB`,
+which needs [#7478](https://github.com/pipeshub-ai/pipeshub-ai/pull/7478)) can be
+shown to fit, `recommendation` is `cap_segments`. With only the host's RAM known
+the report recommends nothing: that figure can show a shortfall, never that the
+capped one fits. An existing collection gets the cap
+from the storage reconcile (`VECTOR_STORAGE_RECONCILE_ENABLED`):
+[qdrant-search-tuning.md](qdrant-search-tuning.md).
+
 ## Setting the limit
 
 ### Docker Compose
@@ -132,7 +174,8 @@ estimate above is larger than the memory Qdrant has:
 > has about Y GB, so searches read from disk and slow down further when several
 > run at once.
 
-The same report is at `GET /api/v1/health/vector-db/memory` (org admins only). It
+The same report is at `GET /api/v1/health/vector-db/memory` (org admins only; an OAuth or personal
+access token also needs `config:read`). It
 never changes any service's health status.
 
 Where the figures come from:
@@ -140,8 +183,10 @@ Where the figures come from:
 - **What the index needs** comes from Qdrant's collection information: the point
   count, the vector size, the quantization settings, the HNSW `m` and the number
   of points in each payload index, multiplied by the per-point figures above.
-  It lands within about 5% of the files on disk, on the low side, because points
-  deleted but not yet cleaned up are not counted.
+  It lands within about 5% of the files on disk, on the low side. Points deleted
+  but not yet cleaned up are counted for the quantized copy and the graph when
+  Qdrant reports its stored vectors (from its telemetry); without that figure
+  they are not counted, and the estimate reads lower.
 - **What Qdrant has** is `QDRANT_MEMORY_LIMIT` when the deployment states it. Without it, Qdrant's own figure is
   used, and what that is depends on the release. From 1.20 Qdrant reports its cgroup (container) limit when it runs
   under one, and the host's RAM otherwise: the figure is what Qdrant can actually use, so it can show that memory
@@ -167,6 +212,12 @@ only after the index has fitted again (`vector_db.memory_recovered`, INFO) and
 then outgrown the memory once more. With no `QDRANT_MEMORY_LIMIT` and an index of
 1 GiB or more, it writes `vector_db.memory_limit_unknown` once, at INFO.
 
+Indexing is reported the same way on its own: `vector_db.memory_insufficient_for_writes`
+(WARNING, once, with `write_needed_gib`, `available_gib`, `recommendation` and,
+when the segment cap would fix it, `cap_env=QDRANT_MAX_SEGMENT_SIZE_KB`), and
+`vector_db.memory_recovered_for_writes` (INFO) when it fits again. The layout
+autotuner still follows the search verdict only.
+
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `VECTOR_DB_MEMORY_CHECK_INTERVAL_S` | `3600` | Seconds between reports. `0` turns the check off; values under 60 are raised to 60. |
@@ -180,8 +231,12 @@ each indexing pod reports on its own. On a vector store without a memory report
 With telemetry on, the same figures are gauges:
 `pipeshub_vector_db_memory_needed_bytes`, `pipeshub_vector_db_memory_index_bytes`,
 `pipeshub_vector_db_memory_available_bytes` (labelled with its `source`),
-`pipeshub_vector_db_memory_points` and `pipeshub_vector_db_memory_insufficient`
-(1 while short), each labelled with the `store`.
+`pipeshub_vector_db_memory_points`, `pipeshub_vector_db_memory_insufficient`
+(1 while short), `pipeshub_vector_db_memory_write_needed_bytes` and
+`pipeshub_vector_db_memory_write_insufficient` (1 while `write_status` is
+`insufficient`; 0 for `ok` and also for `unknown` or an index under 1 GiB, so 0
+alone does not prove indexing fits),
+each labelled with the `store`.
 
 ## Write-ahead log
 
@@ -198,10 +253,15 @@ uses that once per shard, and once per replica on a cluster.
 | 32 MB | 1 | 38 MB |
 | 32 MB | 2 | 101 MB (49 + 52) |
 
-PipesHub creates every collection with 32 MB segments (Qdrant's own default).
-Set `QDRANT_WAL_CAPACITY_MB` (1-1024; anything else falls back to 32 with a
-warning) on the PipesHub services to change it: in the Compose `.env`, or
-`vectorDb.qdrantWalCapacityMb` in Helm. It replaces the Qdrant server's
+PipesHub creates every collection with 32 MB segments (Qdrant's own default),
+except the `entities` collection (knowledge-graph entity vectors), which gets
+8 MB: its writes are batches of at most 64 points, about 1 MB at 3,072
+dimensions. Set `QDRANT_WAL_CAPACITY_MB` (1-1024; anything else falls back to
+32 with a warning) on the PipesHub services to change it: in the Compose
+`.env`, or `vectorDb.qdrantWalCapacityMb` in Helm. `entities` takes the smaller
+of that value and 8: with 3,350 entity points its log, once Qdrant has flushed,
+takes 10.5 MB instead of 40.9 MB; during a write burst it peaks at about
+107-110 MB at either size, until Qdrant flushes. It replaces the Qdrant server's
 `QDRANT__STORAGE__WAL__WAL_CAPACITY_MB`, which no longer applies to collections
 PipesHub creates.
 
@@ -210,6 +270,28 @@ API to change it: an update that sets it answers `ok` and changes nothing, also
 after a restart. Collections created before this setting keep their old size
 (256 MB segments on earlier installs) until they are created again, for example
 by a new embedding model or a rebuild of the vector store.
+
+## Dense vector datatype
+
+By default PipesHub creates every new collection with its dense vectors stored as float16 (2 bytes per dimension) instead of
+Qdrant's default float32 (4 bytes). The full-precision vectors are usually most of a collection's disk, so they take
+half as much: at 3072 dimensions that was about 40% less disk for the whole collection, measured on a 249k-point code
+index and on a document set. In the same measurement search results did not change beyond rebuild noise
+(code queries: hybrid hit@1 -0.3 points over 640 queries; documents: the same top result for all 820 queries). The
+quantized copy, the HNSW graph and the memory needed for fast search (above) do not change, unless the
+full-precision vectors are part of the working set (`cached` originals, or no quantization): then they count at half.
+
+Set `QDRANT_DENSE_DATATYPE` on the PipesHub services to `float16` (the default) or `float32`; any other value is
+ignored with a warning and gives float16. In Helm it is `vectorDb.qdrantDenseDatatype`. PipesHub's search already
+requires Qdrant 1.10 or later, and every such release supports float16.
+
+Qdrant fixes a collection's datatype when it creates the collection and has no way to change it. The setting applies
+to collections created after it is set; existing collections keep their datatype until they are created again, for
+example by a new embedding model or by "Clean up embeddings" and a reindex. Qdrant's size thresholds (when a segment
+gets an HNSW index, when a filtered search scans instead of walking the graph) are in kilobytes of vectors, so with
+float16 they are reached at about twice as many points. Without quantization a scan near the threshold reads about
+the same bytes; with quantization it reads the quantized copy, which float16 does not shrink, so up to about twice
+as many bytes.
 
 ## Disk and io_uring
 
@@ -344,29 +426,31 @@ unset keeps the default below.
 | `MONGO_CACHE_GB` | `1` | WiredTiger cache size (GB) |
 | `MONGO_MEMORY_LIMIT` / `MONGO_MEMORY_RESERVATION` | `2G` / `512M` | MongoDB container limit and reservation (`docker-compose.yml` only; `docker-compose.build.neo4j.yml` sets no MongoDB limit or reservation) |
 | `QDRANT_MEMORY_LIMIT` / `QDRANT_MEMORY_RESERVATION` | `6G` / `2G` (`4G` / `2G` in `docker-compose.build.neo4j.yml`) | Qdrant container limit and reservation |
-| `NEO4J_HEAP_INITIAL` / `NEO4J_HEAP_MAX` | `1G` / `2G` | Neo4j JVM heap at start and at most |
-| `NEO4J_PAGECACHE` | `1G` | Neo4j page cache |
-| `NEO4J_MEMORY_LIMIT` / `NEO4J_MEMORY_RESERVATION` | `4G` / `2G` | Neo4j container limit and reservation |
+| `NEO4J_HEAP_INITIAL` / `NEO4J_HEAP_MAX` | derived | Neo4j JVM heap at start and at most. Set one only to pin it |
+| `NEO4J_PAGECACHE` | derived | Neo4j page cache. Set it only to pin it |
+| `NEO4J_MEMORY_LIMIT` / `NEO4J_MEMORY_RESERVATION` | `4G` / `2G` | Neo4j container limit and reservation. The heap, page cache, direct memory and transaction memory are derived from the limit when Neo4j starts, and Neo4j refuses to start in less than 3977M unless you pin the heap |
 
 - Neo4j also uses memory outside the heap and page cache (thread stacks,
-  metaspace, network buffers). The default limit leaves 1G for it above heap
-  maximum + page cache. Knowledge Hub listings over a large graph do grow the
-  heap to its maximum: with the limit equal to heap maximum + page cache (3G),
-  the kernel killed Neo4j within the first minute of concurrent listings over
-  400,000 records. When you change these values, keep heap maximum + page cache
-  at least 1G below the container limit.
+  metaspace, code cache, network buffers). The start-up script (`neo4j/memory-entrypoint.sh`)
+  budgets for it and derives the heap (half of what remains) and the page cache
+  (the other half) from `NEO4J_MEMORY_LIMIT`, so raising the limit is the
+  normal way to give Neo4j more memory.
+- A size you pin is used as given. If the pinned heap, page cache and the
+  memory the script budgets for exceed the container limit, Neo4j starts with a
+  warning in its log and can be killed by the kernel for memory: the old
+  defaults (a 2G heap and a 1G page cache in a 4G container) are such a split,
+  so remove old `NEO4J_HEAP_*` and `NEO4J_PAGECACHE` lines from `.env` unless
+  you chose them on purpose.
 - A reservation is not a cap. The container limit is what protects the rest of
-  the machine, so lower the limit and the heap together.
+  the machine, so lower the limit and let the heap follow it.
 - The Neo4j page cache holds the graph store. If the store outgrows it, graph
-  queries read from disk and slow down; raise `NEO4J_PAGECACHE` first.
-- Neo4j caps transaction memory at 70 % of its heap maximum, and that pool is
-  shared by every running transaction, not given to each one. A small heap
-  therefore limits how many relationships all concurrent writes can hold
-  together, and several large writes at once can use up the pool even when each
-  would fit alone. Lower `NEO4J_HEAP_MAX` only for small data sets.
-- Neo4j does not start if the initial heap is larger than the maximum. If you
-  set `NEO4J_HEAP_MAX` below `1G`, also lower `NEO4J_HEAP_INITIAL` to that value
-  or less.
+  queries read from disk and slow down; raise `NEO4J_MEMORY_LIMIT` first.
+- Transaction memory is derived too: 30 % of the heap is shared by every running
+  transaction, and one transaction may take at most half of it, so a heavy
+  statement is refused with a memory error instead of ending the server.
+  `NEO4J_dbms_memory_transaction_total_max` and `NEO4J_db_memory_transaction_max`
+  override it (`0` means no limit).
+- Neo4j does not start if the initial heap is larger than the maximum.
 
 If your override file already sets the `NEO4J_dbms_memory_*` keys, it keeps
 working: those key names are unchanged.

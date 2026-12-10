@@ -49,6 +49,7 @@ class TestRanking:
             ("sign a contract", "docusign", "Send a document for signature"),
             ("review pull requests", "github", "Review pull requests"),
             ("enrich company", "clay", "Enrich company and contact data"),
+            ("review inbox replies", "smartlead", "Review inbox replies and analytics"),
         ],
     )
     def test_a_job_finds_the_server_that_does_it_and_says_why(
@@ -85,6 +86,7 @@ class TestRanking:
         meetings = rank_templates(catalog, None, MCPCategory.MEETINGS.value)
         assert meetings and all(m.template.category is MCPCategory.MEETINGS for m in meetings)
         assert "clay" in _ids(rank_templates(catalog, None, MCPCategory.SALES.value))
+        assert "smartlead" in _ids(rank_templates(catalog, None, MCPCategory.SALES.value))
         assert _ids(rank_templates(catalog, "issues", MCPCategory.DEVELOPER.value))
         assert all(
             m.template.category is MCPCategory.DEVELOPER

@@ -8,26 +8,9 @@ wrong image whenever a server reorders or omits entries.
 
 from collections.abc import Sequence
 
-import httpx
-
 from app.services.embeddings.multimodal.interface import ImageEmbeddingResult
 
 _MISSING_EMBEDDING_ERROR = "no embedding returned for this image"
-_MAX_ERROR_BODY_CHARS = 300
-
-
-def describe_request_error(exc: Exception) -> str:
-    """``str(HTTPStatusError)`` names the status but never the body, so an
-    operator sees "422 Unprocessable Entity" with no hint that (say) the
-    configured model has no image schema. Append what the server said.
-    """
-    if not isinstance(exc, httpx.HTTPStatusError):
-        return str(exc)
-    try:
-        body = exc.response.text
-    except Exception:
-        return str(exc)
-    return f"{exc}: {body[:_MAX_ERROR_BODY_CHARS]}" if body else str(exc)
 
 
 def map_embedding_response(

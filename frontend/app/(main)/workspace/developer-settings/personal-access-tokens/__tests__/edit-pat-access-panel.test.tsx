@@ -5,7 +5,8 @@ import { en } from '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import { Theme } from '@radix-ui/themes';
 import { useToastStore } from '@/lib/store/toast-store';
-import { ErrorType, type ProcessedError } from '@/lib/api/api-error';
+import { AxiosError, AxiosHeaders } from 'axios';
+import { ErrorType, processError, type ProcessedError } from '@/lib/api/api-error';
 import type { PatListItem } from '../types';
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
@@ -57,7 +58,13 @@ function open(t: PatListItem = token) {
   return { onSaved, onOpenChange, onReload, show };
 }
 
-const refused: ProcessedError = { type: ErrorType.VALIDATION_ERROR, statusCode: 400, message: 'bad' };
+// A 400 with an empty body, as the API client hands it over: no reason the server
+// wrote for a reader, so the panel's own line shows, not the client's generic one.
+const refused = processError(
+  Object.assign(new AxiosError('Request failed with status code 400'), {
+    response: { status: 400, statusText: '', data: '', headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() } },
+  }) as AxiosError<never>
+);
 const noAnswer: ProcessedError = { type: ErrorType.NETWORK_ERROR, message: 'Network error.' };
 
 describe('Changing what a personal access token can see', () => {

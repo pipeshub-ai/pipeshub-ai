@@ -9,9 +9,10 @@ import { LOADING_SHOW_DELAY_MS } from './use-deferred-loading';
  * The one loading skeleton for lists.
  *
  * A bar is 10px (8px for paragraph previews), on the --fill-active role with
- * the smallest radius, and carries the shared `.skeleton-shimmer` sweep (static
- * under reduced motion). Every bar on screen sweeps in phase. Radix's own
- * Skeleton is not used: it pulses and forces its own colour.
+ * the smallest radius, and carries the shared `.skeleton-shimmer` pulse (static
+ * under reduced motion). Each row starts its pulse a beat after the one above,
+ * so the bars ripple down the list. Radix's own Skeleton is not used: it forces
+ * its own colour.
  *
  * Only the list body is a skeleton; the real header, toolbar and filters stay.
  * Rows take the real row's height, so nothing moves when the rows arrive.
@@ -75,6 +76,8 @@ export interface ListSkeletonColumn {
   minWidth?: string;
   /** The bar's width as a share of the column, 0 to 1. Default 0.6. */
   barWidth?: number;
+  /** Where the bar sits in its cell; match the column header's alignment. Default left. */
+  align?: 'left' | 'center';
   /** A glyph or avatar slot before the bar, such as a 32px avatar. */
   glyph?: {
     size: number;
@@ -132,6 +135,8 @@ export interface ListSkeletonProps {
 }
 
 const SIDEBAR_WIDTHS = ['75%', '60%', '85%'];
+/** Row `i`'s bars pulse after the rows above (`.skeleton-shimmer` reads --skeleton-row). */
+const rowWave = (i: number) => ({ '--skeleton-row': i }) as React.CSSProperties;
 const DEFAULT_COUNT: Record<ListSkeletonVariant, number> = {
   'sidebar-row': 3,
   'two-line': 4,
@@ -199,7 +204,7 @@ function Rows({ props }: { props: ListSkeletonProps }) {
               key={i}
               align="center"
               gap="2"
-              style={{ height: rowHeight, padding: '0 var(--space-3)', boxSizing: 'border-box' }}
+              style={{ ...rowWave(i), height: rowHeight, padding: '0 var(--space-3)', boxSizing: 'border-box' }}
             >
               {glyphSize > 0 && <SkeletonGlyph size={glyphSize} shape={glyphShape} />}
               <SkeletonBar width={SIDEBAR_WIDTHS[i % SIDEBAR_WIDTHS.length]} />
@@ -213,7 +218,7 @@ function Rows({ props }: { props: ListSkeletonProps }) {
       return (
         <Flex direction="column" gap="5" style={{ padding: '0 var(--space-3)' }}>
           {items.map((_, i) => (
-            <Flex key={i} align="start" gap="3">
+            <Flex key={i} align="start" gap="3" style={rowWave(i)}>
               {glyphSize > 0 && <SkeletonGlyph size={glyphSize} shape={glyphShape} />}
               <Flex direction="column" gap="2" style={{ flex: 1, minWidth: 0 }}>
                 <SkeletonBar width="calc(var(--space-9) * 2 + var(--space-3))" />
@@ -234,7 +239,7 @@ function Rows({ props }: { props: ListSkeletonProps }) {
               key={i}
               align="center"
               gap="2"
-              style={{ height: rowHeight, padding: '0 var(--space-2)', boxSizing: 'border-box' }}
+              style={{ ...rowWave(i), height: rowHeight, padding: '0 var(--space-2)', boxSizing: 'border-box' }}
             >
               {glyphSize > 0 && <SkeletonGlyph size={glyphSize} shape={glyphShape} />}
               <SkeletonBar width={SIDEBAR_WIDTHS[i % SIDEBAR_WIDTHS.length]} />
@@ -263,6 +268,7 @@ function Rows({ props }: { props: ListSkeletonProps }) {
               direction="column"
               gap="3"
               style={{
+                ...rowWave(i),
                 height: cardHeight,
                 padding: cardPadding,
                 boxSizing: 'border-box',
@@ -289,6 +295,7 @@ function Rows({ props }: { props: ListSkeletonProps }) {
               key={rowIndex}
               align="center"
               style={{
+                ...rowWave(rowIndex),
                 height: rowHeight,
                 borderBottom: '1px solid var(--border-subtle)',
                 backgroundColor: 'var(--surface-raised)',
@@ -307,6 +314,7 @@ function Rows({ props }: { props: ListSkeletonProps }) {
                 <Flex
                   key={i}
                   align="center"
+                  justify={col.align === 'center' ? 'center' : 'start'}
                   style={{
                     width: col.width,
                     minWidth: col.minWidth,

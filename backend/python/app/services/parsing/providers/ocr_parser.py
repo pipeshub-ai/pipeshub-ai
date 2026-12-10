@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from app.core import org_context
+from app.exceptions.indexing_exceptions import MultimodalModelNotConfiguredError
 from app.models.blocks import (
     Block,
     BlocksContainer,
@@ -15,20 +17,60 @@ from app.services.parsing.interface import (
     ParseErrorCode,
     ParseResult,
 )
+from app.services.parsing.text_fallback import INDEXING_NOTE_KEY
+from app.utils.user_errors import unreadable_pages_note
+
+if TYPE_CHECKING:
+    from app.ai_mode.resolver import AiModeResolver
 
 logger = logging.getLogger(__name__)
 
+OCR_REFUSED_IN_PRIVATE_MODE = (
+    "This workspace runs in a private AI mode, and the parsing service does not read scanned pages in that mode, so "
+    "nothing was sent to a model. Index with the parsing service off (USE_PARSING_SERVICE=false) to read them on "
+    "this server."
+)
+
+
+class OcrRefusedInPrivateModeError(MultimodalModelNotConfiguredError):
+    """The parsing service does not run OCR for an org in a private AI mode: its OCR is the VLM route, which the
+    mode's OCR policy does not choose. Nothing was sent to a model. Final for the record, like a missing model, and
+    read the same way by the callers: the text layer is used if there is one, else the record keeps this reason."""
+
+    ocr_skipped = "private AI mode"
+
+    def __init__(self) -> None:
+        super().__init__(OCR_REFUSED_IN_PRIVATE_MODE)
+
 
 class OCRParser:
-    """Delegates to :class:`OCRHandler`, then converts output to BlocksContainer."""
+    """Delegates to :class:`OCRHandler`, then converts output to BlocksContainer.
+
+    With an AI mode resolver, an org in a private mode is refused before the handler runs (fail closed): the
+    in-process indexing path is the one that applies the mode's OCR policy.
+    """
 
     def __init__(
         self,
         ocr_handler: OCRHandler,
         md_parser: Any,
+        ai_mode_resolver: AiModeResolver | None = None,
     ) -> None:
         self._handler = ocr_handler
         self._md_parser = md_parser
+        self._ai_mode_resolver = ai_mode_resolver
+
+    async def _refuse_in_private_mode(self, config: dict[str, Any] | None) -> None:
+        if self._ai_mode_resolver is None:
+            return
+        org_id = org_context.bound_org_id()  # the verified token's org, bound by the route's auth
+        if not org_id:
+            # No verified org: the mode cannot be known, so nothing is sent.
+            raise OcrRefusedInPrivateModeError()
+        # An undecidable mode raises what indexing already handles (retried, or the admin's reason).
+        resolved = await self._ai_mode_resolver.resolve_for_indexing(org_id)
+        if resolved.private:
+            raise OcrRefusedInPrivateModeError()
 
     def supported_formats(self) -> list[str]:
         return ["pdf"]
@@ -41,6 +83,7 @@ class OCRParser:
     ) -> ParseResult:
         from app.config.constants.ai_models import OCRProvider
 
+        await self._refuse_in_private_mode(config)
         ocr_result = await self._handler.process_document(content)
 
         provider_name = getattr(self._handler, "provider", "")
@@ -53,10 +96,11 @@ class OCRParser:
                 f"Unsupported OCR provider: '{provider_name}'",
             )
 
-        return ParseResult(
-            block_container=block_containers,
-            metadata={"ocr_provider": provider_name, "record_name": record_name},
-        )
+        metadata: dict[str, Any] = {"ocr_provider": provider_name, "record_name": record_name}
+        unreadable = ocr_result.get("unreadable_pages")
+        if unreadable:
+            metadata[INDEXING_NOTE_KEY] = unreadable_pages_note(unreadable)
+        return ParseResult(block_container=block_containers, metadata=metadata)
 
     async def _process_vlm_ocr_result(
         self, ocr_result: dict, record_name: str

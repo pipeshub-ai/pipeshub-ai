@@ -1,6 +1,6 @@
 import { injectable, inject } from 'inversify'
 import { Logger } from '../../../libs/services/logger.service'
-import { BadRequestError, ForbiddenError } from '../../../libs/errors/http.errors'
+import { BadRequestError, ForbiddenError, ServiceUnavailableError } from '../../../libs/errors/http.errors'
 import { InvalidClientError, InvalidScopeError } from '../../../libs/errors/oauth.errors';
 import {
   DYNAMIC_ACCESS_TOKEN_LIFETIME,
@@ -29,6 +29,10 @@ import {
   fetchClientMetadataDocument,
   isClientIdMetadataUrl,
 } from './client_metadata_document';
+import {
+  ClientAssertionRequest,
+  verifyClientAssertion,
+} from './client_assertion';
 import { dynamicClientOwnerOrg } from './dynamic-client-org';
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import { docStore } from '../../../libs/repositories/store-select';
@@ -123,7 +127,7 @@ export class OAuthDcrService {
     // Anyone may register, so no person did: the client is the instance's and names no creator.
     const orgId = await this.clientOrg()
     if (!orgId) {
-      throw new BadRequestError('Instance is not initialized')
+      throw new ServiceUnavailableError('Instance is not initialized')
     }
     const allowedScopes = this.resolveScopes(body.scope)
 
@@ -160,7 +164,44 @@ export class OAuthDcrService {
   }
 
   /**
-   * The client an authorization request names. A client id that is an https URL is a Client ID
+   * Authenticates a metadata document client at the token endpoint. A `none` client is public and
+   * proves nothing here (PKCE and the refresh token carry it, as for any public client); a
+   * `private_key_jwt` client must send a `client_assertion` signed with one of its keys. Clients
+   * whose id is not a document URL authenticate as before, with their stored secret if any. With
+   * CIMD turned off (`PIPESHUB_ENABLE_CIMD=false`), a client whose id is a document URL is refused.
+   *
+   * The document is fetched for `none` clients too, so their code exchange and refresh depend on
+   * the client's host. That is deliberate: the stored app does not record the method, and trusting
+   * a stale record would let a client that moved to private_key_jwt be refreshed without its key.
+   * A host that cannot answer is a `ClientMetadataUnavailableError`, which the token endpoint
+   * answers 503 `temporarily_unavailable`, so the client retries and keeps its refresh token.
+   */
+  async authenticateMetadataClient(
+    clientId: string,
+    request: ClientAssertionRequest,
+  ): Promise<void> {
+    if (!isClientIdMetadataUrl(clientId)) return;
+    // Turned off after such a client was stored: its document, and so the key it may require, is not
+    // read, so the client is refused rather than let refresh without the proof it declared.
+    if (!cimdEnabled()) {
+      throw new InvalidClientError(
+        'Client ID metadata document clients are turned off on this server',
+      );
+    }
+    // Fetched again, not taken from the stored app: the document is the client's registration,
+    // so a client that rotates keys or changes method is followed at once.
+    const doc = await fetchClientMetadataDocument(clientId);
+    if (doc.token_endpoint_auth_method !== 'private_key_jwt') return;
+    const issuer = this.appConfig.oauthIssuer;
+    await verifyClientAssertion(doc, request, [
+      `${issuer}/api/v1/oauth2/token`,
+      issuer,
+    ]);
+  }
+
+  /**
+   * The client an authorization request from a person of `orgId` names. A registered client of
+   * another workspace is refused as an unknown client_id. A client id that is an https URL is a Client ID
    * Metadata Document: it is fetched on every authorization request, so the consent page and the
    * redirect check follow the document as it is now.
    *
@@ -171,9 +212,12 @@ export class OAuthDcrService {
    * shortcut: the stored name and links keep their first fetch (they are overlaid from the
    * fresh document here); store them too if something reads them off the stored app.
    */
-  async resolveAuthorizeClient(clientId: string): Promise<AuthorizeClient> {
+  async resolveAuthorizeClient(
+    clientId: string,
+    orgId: string,
+  ): Promise<AuthorizeClient> {
     if (!cimdEnabled() || !isClientIdMetadataUrl(clientId)) {
-      const app = await this.oauthAppService.getAppByClientId(clientId);
+      const app = await this.oauthAppService.getAppForOrg(clientId, orgId);
       return { app, store: () => Promise.resolve(app) };
     }
     const doc = await fetchClientMetadataDocument(clientId);

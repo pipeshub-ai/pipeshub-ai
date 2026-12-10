@@ -2,7 +2,7 @@ import { Response, NextFunction } from 'express';
 import { ForbiddenError } from '../errors/http.errors';
 import { AuthenticatedUserRequest } from './types';
 import { OAuthScopeNames } from '../enums/oauth-scopes.enum';
-import { markScopeDenied } from './agent-call-recorder';
+import { markScopeDenied } from './agent-call-hooks';
 
 /**
  * Middleware factory that enforces OAuth scope validation on a per-route basis.

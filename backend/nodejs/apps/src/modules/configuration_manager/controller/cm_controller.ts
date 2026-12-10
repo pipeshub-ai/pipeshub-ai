@@ -6,18 +6,26 @@ import {
 } from '../../../libs/middlewares/types';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { Logger } from '../../../libs/services/logger.service';
+import { readJanitorStatus } from '../../../libs/services/janitor/status';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import { configPaths } from '../paths/paths';
 import {
   BadRequestError,
+  CompareAndSetExhaustedError,
   ConflictError,
   ForbiddenError,
   InternalServerError,
   NotFoundError,
   ServiceUnavailableError,
+  BadGatewayError,
+  GatewayTimeoutError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
-import { handleBackendError, safeCause } from '../../../libs/errors/backend-error';
+import {
+  REASON_CODE_PATTERN,
+  handleBackendError,
+  safeCause,
+} from '../../../libs/errors/backend-error';
 import { withCause } from '../../../libs/errors/base.error';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import {
@@ -61,6 +69,7 @@ import {
   orgHarnessTurnedOn,
 } from '../../agent-harness/config';
 import { engineRunsServed } from '../../../libs/repositories/agent-harness/engine-runs-probe';
+import { dataExplorerEnabled } from '../../data_explorer/switch';
 import { EnvFlagEnvironment } from '../../../libs/utils/env-flags';
 
 import {
@@ -170,6 +179,7 @@ import {
   smtpSettingsProblem,
 } from '../../mail/utils/smtp-transport';
 import { SmtpConfig } from '../../mail/middlewares/types';
+import { markRequestError } from '../../../libs/middlewares/access-log.middleware';
 import {
   buildS3HealthCheckErrorMessage,
   validateS3Capabilities,
@@ -179,7 +189,14 @@ import {
   S3_PARTIAL_CREDENTIALS_MESSAGE,
 } from '../../storage/utils/s3-credentials.util';
 import { modelDisplayName } from '../utils/model-display-name';
+import { unavailableBeforeCheck } from '../utils/health-check-relay';
+import { isRateLimitOnlyUpdate } from '../utils/ai-model-rate-limit';
 import { currentOrgContext } from '../../../libs/context/orgContext';
+import {
+  assertLocalityDeclarable,
+  localityRemovedWarning,
+  revalidateLocality,
+} from '../../ai_mode/locality-declaration';
 
 const logger = Logger.getInstance({
   service: 'ConfigurationManagerController',
@@ -330,10 +347,19 @@ export const createStorageConfig =
           });
 
           if (!s3HealthCheck.success) {
-            throw new BadRequestError(
-              buildS3HealthCheckErrorMessage(s3HealthCheck.checks),
-              { s3HealthCheck: s3HealthCheck.checks },
-            );
+            // Answered here, not by the error middleware, which would log the
+            // vendor's text the checks quote for the admin (IAM user, bucket, object path).
+            // The check's own WARN lines record which operation failed, with the
+            // status and code when the failure has them.
+            markRequestError(res, 'bad_request');
+            res.status(400).json({
+              error: {
+                code: 'HTTP_BAD_REQUEST',
+                message: buildS3HealthCheckErrorMessage(s3HealthCheck.checks),
+                requestId: req.context?.requestId,
+              },
+            });
+            return;
           }
 
           const encryptedS3Config = EncryptionService.getInstance(
@@ -765,6 +791,16 @@ export const setSmtpConfigEnabled =
   };
 
 const SLACK_BOT_CAS_MAX_RETRIES = 5;
+
+// A save that lost every compare-and-set attempt to another save is a 409: the
+// caller's change was not applied, and saving again will apply it. It is thrown
+// as CompareAndSetExhaustedError, which the error middleware logs at error.
+export const SLACK_BOT_SETTINGS_CHANGED =
+  'Someone else changed the Slack bot settings at the same time, so your change was not saved. Reload the page and save again.';
+export const SYSTEM_PROMPTS_CHANGED =
+  'Someone else changed the custom system prompts at the same time, so your change was not saved. Reload the page and save again.';
+export const WEB_SEARCH_SETTINGS_CHANGED =
+  'Someone else changed the web search settings at the same time, so your change was not saved. Reload the page and save again.';
 export const SLACK_BOT_SETTINGS_UNREADABLE =
   "The saved Slack bot settings couldn't be read, so nothing was shown or changed. This usually means the server's encryption key (the SECRET_KEY setting) changed after the bots were saved. Ask whoever runs your PipesHub server to restore the original key, then try again.";
 
@@ -818,7 +854,7 @@ const assertSlackAppNotAlreadyConfigured = (
         entry.botToken === credentials.botToken),
   );
   if (duplicate) {
-    throw new BadRequestError(
+    throw new ConflictError(
       'This Slack app is already connected to another bot in this organization',
     );
   }
@@ -850,16 +886,39 @@ const updateSlackBotStoreWithCAS = async <T>(
       return result;
     }
 
-    if (attempt === SLACK_BOT_CAS_MAX_RETRIES - 1) {
-      throw new Error(
-        'Failed to update Slack bot config due to concurrent modification. Please try again.',
-      );
+    if (attempt < SLACK_BOT_CAS_MAX_RETRIES - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
     }
-
-    await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
   }
 
-  throw new Error('Failed to update Slack bot config.');
+  // Every attempt lost to another save: the caller's change is not applied.
+  throw new CompareAndSetExhaustedError(
+    SLACK_BOT_SETTINGS_CHANGED,
+    'slack_bot',
+    SLACK_BOT_CAS_MAX_RETRIES,
+  );
+};
+
+/**
+ * A purged agent leaves no Slack bot answering as it: its bots answer as one saved with no agent does. Writes only
+ * when a bot names the agent; how many bots it changed.
+ */
+export const detachAgentFromSlackBots = async (
+  keyValueStoreService: KeyValueStoreService,
+  agentKey: string,
+): Promise<number> => {
+  const names = (store: SlackBotStore): SlackBotStore['configs'] =>
+    store.configs.filter((config) => config.agentId === agentKey);
+  if (names(await getSlackBotStore(keyValueStoreService)).length === 0)
+    return 0;
+  return updateSlackBotStoreWithCAS(keyValueStoreService, (store) => {
+    const bots = names(store);
+    for (const config of bots) {
+      delete config.agentId;
+      config.updatedAt = new Date().toISOString();
+    }
+    return bots.length;
+  });
 };
 
 /** Admin-facing shape. Credentials are masked; an edit re-submitting the
@@ -946,7 +1005,7 @@ export const createSlackBotConfig =
               (configItem) => configItem.agentId === normalizedAgentId,
             );
             if (duplicate) {
-              throw new BadRequestError(
+              throw new ConflictError(
                 'Selected agent is already linked to another Slack Bot configuration',
               );
             }
@@ -1005,7 +1064,7 @@ export const updateSlackBotConfig =
                 configItem.agentId === normalizedAgentId && configItem.id !== configId,
             );
             if (duplicate) {
-              throw new BadRequestError(
+              throw new ConflictError(
                 'Selected agent is already linked to another Slack Bot configuration',
               );
             }
@@ -1013,7 +1072,7 @@ export const updateSlackBotConfig =
 
           const previousConfig = store.configs[configIndex];
           if (!previousConfig) {
-            throw new Error("Config not found");
+            throw new NotFoundError('Slack Bot configuration not found');
           }
           const credentials = mergeSlackBotConfigPlaceholders(
             { botToken, signingSecret },
@@ -1095,6 +1154,8 @@ const labsDecision = (save: {
   featureFlags?: Record<string, unknown>;
   notices?: unknown;
   agentHarness?: unknown;
+  dataRetention?: unknown;
+  responseLanguage?: unknown;
 }): { decided: Record<string, unknown>; paths: string[] } => {
   const decided = Object.fromEntries(
     Object.entries(save).filter(([, value]) => value !== undefined),
@@ -1125,6 +1186,8 @@ export const setPlatformSettings =
         featureFlags,
         notices,
         agentHarness,
+        dataRetention,
+        responseLanguage,
         expected,
       } = req.body as PlatformSettingsSave;
       if (
@@ -1164,6 +1227,8 @@ export const setPlatformSettings =
         featureFlags,
         notices,
         agentHarness,
+        dataRetention,
+        responseLanguage,
       });
       const { result } = await controlPlane.run(
         { orgId, actor: actorRefOfUser(String(req.user?.userId)) },
@@ -1176,6 +1241,8 @@ export const setPlatformSettings =
                 featureFlags,
                 notices,
                 agentHarness,
+                dataRetention,
+                responseLanguage,
                 expected,
               }),
             ),
@@ -1253,6 +1320,29 @@ export const getPlatformSettings =
     }
   };
 
+/** Each janitor task's last run (both services), read from the saved task states. */
+export const getJanitorStatus =
+  (
+    keyValueStoreService: Pick<
+      KeyValueStoreService,
+      'get' | 'listKeysInDirectory'
+    >,
+  ) =>
+  async (
+    _req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      res
+        .status(200)
+        .json(await readJanitorStatus(keyValueStoreService))
+        .end();
+    } catch (error: unknown) {
+      next(error);
+    }
+  };
+
 export const getAvailablePlatformFeatureFlags =
   (env: EnvFlagEnvironment = process.env) =>
   async (
@@ -1303,6 +1393,7 @@ export const getEffectivePlatformFeatureFlags =
             harnessReconcile: false,
             continuePrivately: false,
             engineRuns: false,
+            dataExplorer: dataExplorerEnabled(env),
           })
           .end();
         return;
@@ -1333,6 +1424,8 @@ export const getEffectivePlatformFeatureFlags =
           harnessReconcile,
           continuePrivately,
           engineRuns: engineRunsOn,
+          // The server switch only: the page and the routes still check that the caller is an admin.
+          dataExplorer: dataExplorerEnabled(env),
         })
         .end();
     } catch (error: any) {
@@ -3067,25 +3160,65 @@ const MODEL_TYPES_WITHOUT_BULK_HEALTH_CHECK = [
   'decision',
 ] as const;
 
+type HealthCheckBody = { details?: Record<string, unknown> };
+
+/** Throws the AI service's sign-in 503 (see `unavailableBeforeCheck`) before a relay reads it as a check's answer. */
+const throwIfUnavailableBeforeCheck = (
+  response: AIServiceResponse | undefined,
+  operation: string,
+): void => {
+  const unavailable = unavailableBeforeCheck(response, operation);
+  if (unavailable) throw unavailable;
+};
+
 /**
- * Throws unless a bulk health check answered 200. A 400 means the settings are
- * wrong (an empty or rejected key, an endpoint the deployment may not call), so
- * its message, written for the admin, is passed on as a 400; anything else is
- * ours and stays a 500.
+ * Throws unless a bulk health check answered 200. The AI service writes its reason for the admin
+ * filling in the dialog, and writes it with an honest status: 4xx when the provider or gateway
+ * refused the settings or the call (a wrong key, an unknown model, a spent budget), 502, 503 or 504
+ * when the provider failed or did not answer. Each of those is passed on with its reason and its own
+ * class, so the dialog says why. Any other status is a fault of ours: a 500 with the fixed fallback.
+ * A 4xx is always sent as a 400: a 401 or 403 would read to the browser as the admin's own session
+ * having expired. A 503 from before the check (sign-in) keeps its status, words and Retry-After.
  */
 const throwUnlessHealthy = (
   response: AIServiceResponse | undefined,
   fallback: string,
 ): void => {
   if (response?.data && response.statusCode === 200) return;
-  if (response?.statusCode === 400) {
-    throw new BadRequestError(
-      healthCheckFailureMessage(response.data, fallback),
-    );
+  throwIfUnavailableBeforeCheck(response, fallback);
+  const status = response?.statusCode;
+  if (typeof status === 'number') {
+    const reason = (): string =>
+      healthCheckFailureMessage(response?.data, fallback);
+    // The model check's own machine code (`details.error_code`) rides beside the reason: the error middleware relays it
+    // as `error.reasonCode`. `details.reason` rides as `error.reason`; its words are also in the message.
+    const details = (response?.data as HealthCheckBody | undefined)?.details;
+    const code = details?.error_code;
+    const detailReason = details?.reason;
+    const metadata =
+      typeof code === 'string' || typeof detailReason === 'string'
+        ? {
+            ...(typeof code === 'string' && { reasonCode: code }),
+            ...(typeof detailReason === 'string' && { reason: detailReason }),
+          }
+        : undefined;
+    // 401 and 403 here are the AI service refusing this call's own credentials, which is ours to fix: they are not
+    // the admin's settings, and passed on they would read as the admin's session ending.
+    if (status >= 400 && status < 500 && status !== 401 && status !== 403) {
+      throw new BadRequestError(reason(), metadata);
+    }
+    // Only the AI service's own JSON (an object with `details`) is relayed on a 5xx. A proxy or ingress in front of it
+    // answers with text or a page, which is not a reason for the admin and is ours to fix: a 500 with the fallback.
+    const rawDetails: unknown = (
+      response?.data as { details?: unknown } | undefined
+    )?.details;
+    if (typeof rawDetails === 'object' && rawDetails !== null) {
+      if (status === 502) throw new BadGatewayError(reason(), metadata);
+      if (status === 503) throw new ServiceUnavailableError(reason(), metadata);
+      if (status === 504) throw new GatewayTimeoutError(reason(), metadata);
+    }
   }
-  throw withCause(new InternalServerError(fallback), {
-    status: response?.statusCode,
-  });
+  throw withCause(new InternalServerError(fallback), { status });
 };
 
 export const createAIModelsConfig =
@@ -3103,6 +3236,17 @@ export const createAIModelsConfig =
       }
       aiConfig.llm = aiConfig.llm ?? [];
       aiConfig.embedding = aiConfig.embedding ?? [];
+      const submitted = aiConfig as AIModelsConfig;
+      for (const modelType of AI_MODEL_TYPES) {
+        for (const entry of submitted[modelType] ?? []) {
+          assertLocalityDeclarable(
+            entry.locality,
+            modelType,
+            entry.provider,
+            entry.configuration,
+          );
+        }
+      }
 
       // Handle LLM health check
       if (aiConfig.llm.length > 0) {
@@ -3189,10 +3333,16 @@ export const createAIModelsConfig =
         });
       }
 
+      // Only the model lists are replaced: the stored mode and role
+      // assignments live in the same document and this body cannot set them.
       await aiModelsRepository(keyValueStoreService, save, req, [
         'embedding',
         'llm',
-      ]).replace(aiConfig);
+      ]).mutate((doc) => {
+        for (const modelType of AI_MODEL_TYPES) {
+          doc[modelType] = submitted[modelType] ?? [];
+        }
+      });
 
       // Notify other services about the new AI config. The initial config
       // may include LLM and/or embedding models; fire a separate event per
@@ -3444,6 +3594,8 @@ export const getAvailableModelsByType =
               modelFriendlyName: modelDisplayName(config, modelName),
             }),
             ...(defaultReasoningEffort && { defaultReasoningEffort }),
+            // A model the admin declared local: the chat says thinking is off by default and slower there.
+            ...(config.locality === 'local' && { locality: 'local' as const }),
           };
           markDefault = false; // Only mark first model as default
           flattenedModels.push(flattenedModel);
@@ -3501,11 +3653,8 @@ export const prepareEmbeddingModel =
 
       res.status(response.status).json(response.data);
     } catch (error: any) {
-      if (error.response) {
-        res.status(error.response.status).json(error.response.data);
-        return;
-      }
-      next(error);
+      // The embedding server's refusal in the error envelope, like every other relayed failure.
+      next(handleBackendError(error, 'prepare the embedding model'));
     }
   };
 
@@ -3614,6 +3763,7 @@ const checkEmbeddingModelTakeover = async (
           ...(nextActive.modelFriendlyName && {
             modelFriendlyName: nextActive.modelFriendlyName,
           }),
+          ...localityMark(nextActive.locality),
         },
       ]
     : [];
@@ -3674,6 +3824,10 @@ const takeoverRefusalMessage = (
 // The AI service answers a failed check as `{ message }`, `{ error: text | { message } }`, or
 // FastAPI's `{ detail: text | { message } }`, and a body of plain text in places. Each of them
 // carries the reason the admin needs; a shape not read here showed only the fallback.
+/** The locality mark for a health check payload: only `local` is sent, so an unmarked model reads as before. */
+const localityMark = (locality: unknown): { locality?: 'local' } =>
+  locality === 'local' ? { locality: 'local' } : {};
+
 const healthCheckFailureMessage = (data: unknown, fallback: string): string => {
   const textOf = (value: unknown): string | undefined => {
     const text =
@@ -3696,6 +3850,18 @@ const healthCheckFailureMessage = (data: unknown, fallback: string): string => {
   );
 };
 
+/**
+ * The health check's own machine code (`details.error_code`, e.g. `AI_MODE_MODEL_NOT_LOCAL`), as the
+ * `reasonCode` the error middleware relays elsewhere; nothing when the check sent none or not a code.
+ */
+const healthCheckReasonCode = (data: unknown): { reasonCode?: string } => {
+  const code = (data as { details?: { error_code?: unknown } } | null)?.details
+    ?.error_code;
+  return typeof code === 'string' && REASON_CODE_PATTERN.test(code)
+    ? { reasonCode: code }
+    : {};
+};
+
 export const addAIModelProvider =
   (
     keyValueStoreService: KeyValueStoreService,
@@ -3713,6 +3879,7 @@ export const addAIModelProvider =
         isDefault = false,
         isReasoning = false,
         contextLength,
+        locality,
       } = req.body;
 
       // Validate required fields
@@ -3732,6 +3899,8 @@ export const addAIModelProvider =
         return;
       }
 
+      assertLocalityDeclarable(locality, modelType, provider, configuration);
+
       const healthCheckPayload: Record<string, unknown> = {
         provider,
         configuration,
@@ -3740,6 +3909,7 @@ export const addAIModelProvider =
         isDefault,
         isReasoning,
         contextLength,
+        ...localityMark(locality),
       };
       if (modelType === 'embedding') {
         // Only the model that will embed may reshape the vector store; any
@@ -3763,6 +3933,7 @@ export const addAIModelProvider =
       const aiResponseData =
         (await aiServiceCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
       if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
         const errData: any = aiResponseData?.data ?? {};
         const reasonMessage =
@@ -3784,6 +3955,7 @@ export const addAIModelProvider =
           error: {
             status: 'error',
             message: reasonMessage,
+            ...healthCheckReasonCode(errData),
           },
         });
         return;
@@ -3812,6 +3984,7 @@ export const addAIModelProvider =
           isReasoning,
           contextLength,
           ...(modelFriendlyName && { modelFriendlyName }),
+          ...(locality === 'local' ? { locality: 'local' as const } : {}),
         };
 
         if (isDefault) {
@@ -3904,6 +4077,7 @@ export const updateAIModelProvider =
         isReasoning = false,
         isDefault = false,
         contextLength,
+        locality,
       } = req.body;
 
       // Validate required fields
@@ -4024,6 +4198,14 @@ export const updateAIModelProvider =
         restorable(targetModel.configuration as Record<string, unknown>),
       );
 
+      // Checked as the stored type and provider: those are what the save keeps.
+      assertLocalityDeclarable(
+        locality,
+        targetModelType,
+        targetModel.provider,
+        mergedConfiguration,
+      );
+
       const healthCheckPayload: Record<string, unknown> = {
         provider,
         configuration: mergedConfiguration,
@@ -4032,6 +4214,10 @@ export const updateAIModelProvider =
         isReasoning,
         isDefault,
         contextLength,
+        // The mark the save keeps: the request's, else the stored one (Python still checks the address).
+        ...localityMark(
+          locality === undefined ? targetModel.locality : locality,
+        ),
       };
       const activeEmbeddingBefore =
         targetModelType === 'embedding'
@@ -4054,42 +4240,61 @@ export const updateAIModelProvider =
           activeEmbeddingAfter?.modelKey === modelKey;
       }
 
-      const aiCommandOptions: AICommandOptions = {
-        uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(targetModelType)}`,
-        method: HttpMethod.POST,
-        headers: req.headers as Record<string, string>,
-        body: healthCheckPayload,
-      };
-
-      // Don't use nested try/catch with next() inside
-      const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
-      const aiResponseData =
-        (await aiServiceCommand.execute()) as AIServiceResponse;
-
-      if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
-        const errData: any = aiResponseData?.data ?? {};
-        const reasonMessage =
-          modelType === 'embedding' && isEmbeddingInUseRefusal(aiResponseData)
-            ? embeddingRefusalMessage(aiResponseData)
-            : healthCheckFailureMessage(
-                errData,
-                `Failed to do health check of ${modelType} configuration, check credentials again`,
-              );
-
-        // The reason is written for the admin filling in the dialog ("Incorrect
-        // API key provided"); the provider's text is never logged.
-        logger.warn('ai_model.health_check.failed', {
-          model_type: modelType,
-          provider,
-          status: aiResponseData?.statusCode,
+      // A save that changes only the model's rate limit changes nothing the probe
+      // would check, and the probe can be refused while the provider is limiting
+      // requests, which is when a lower limit is needed. A change of the default
+      // or of the active embedding model is not such a save.
+      const rateLimitOnly =
+        targetModelType === 'embedding' &&
+        activeEmbeddingBefore?.modelKey === activeEmbeddingAfter?.modelKey &&
+        isRateLimitOnlyUpdate(targetModel, {
+          configuration: mergedConfiguration as Record<string, unknown>,
+          isDefault: isDefault as boolean,
+          isMultimodal: isMultimodal as boolean,
+          isReasoning: isReasoning as boolean,
+          contextLength: contextLength as number | null | undefined,
         });
-        res.status(aiResponseData?.statusCode ?? 500).json({
-          error: {
-            status: 'error',
-            message: reasonMessage,
-          },
-        });
-        return;
+
+      if (!rateLimitOnly) {
+        const aiCommandOptions: AICommandOptions = {
+          uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(targetModelType)}`,
+          method: HttpMethod.POST,
+          headers: req.headers as Record<string, string>,
+          body: healthCheckPayload,
+        };
+
+        // Don't use nested try/catch with next() inside
+        const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
+        const aiResponseData =
+          (await aiServiceCommand.execute()) as AIServiceResponse;
+
+        throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
+        if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
+          const errData: any = aiResponseData?.data ?? {};
+          const reasonMessage =
+            modelType === 'embedding' && isEmbeddingInUseRefusal(aiResponseData)
+              ? embeddingRefusalMessage(aiResponseData)
+              : healthCheckFailureMessage(
+                  errData,
+                  `Failed to do health check of ${modelType} configuration, check credentials again`,
+                );
+
+          // The reason is written for the admin filling in the dialog ("Incorrect
+          // API key provided"); the provider's text is never logged.
+          logger.warn('ai_model.health_check.failed', {
+            model_type: modelType,
+            provider,
+            status: aiResponseData?.statusCode,
+          });
+          res.status(aiResponseData?.statusCode ?? 500).json({
+            error: {
+              status: 'error',
+              message: reasonMessage,
+              ...healthCheckReasonCode(errData),
+            },
+          });
+          return;
+        }
       }
 
       // Taking the default off the model that embeds hands embedding to
@@ -4103,6 +4308,7 @@ export const updateAIModelProvider =
           req,
           appConfig,
         );
+        throwIfUnavailableBeforeCheck(takeover, 'check the embedding model');
         if (!takeover.data || takeover.statusCode !== 200) {
           res.status(takeover.statusCode).json({
             error: {
@@ -4122,13 +4328,29 @@ export const updateAIModelProvider =
       // Set inside the mutate callback, so assert boolean to stop narrowing to false.
       let forwardingCredentialsCleared = false as boolean;
       let movedDuringCheck = false as boolean;
+      let activeChangedDuringSave = false as boolean;
+      let localityRemoved = false as boolean;
       try {
         saved = await aiModelsRepository(keyValueStoreService, save, req, [
           targetModelType,
         ]).mutate((latest) => {
           movedDuringCheck = false;
+          activeChangedDuringSave = false;
           const current = findModelEntry(latest, modelKey);
           if (!current || current.modelType !== targetModelType) {
+            throw new AiModelsWriteAborted();
+          }
+          // The probe was skipped because this save changes only the rate limit of the
+          // model that was (or was not) embedding when it was read. If another save
+          // changed which model embeds, or this model's default mark, in between, the
+          // request now does more than that and has not been checked: refuse it.
+          if (
+            rateLimitOnly &&
+            (activeEmbeddingModel(latest.embedding)?.modelKey !==
+              activeEmbeddingBefore?.modelKey ||
+              current.model.isDefault !== targetModel.isDefault)
+          ) {
+            activeChangedDuringSave = true;
             throw new AiModelsWriteAborted();
           }
           // A credential rotation can land during the health check; keep its keys.
@@ -4167,6 +4389,15 @@ export const updateAIModelProvider =
           if (modelFriendlyName !== undefined) {
             current.model.modelFriendlyName = modelFriendlyName;
           }
+          if (locality === 'local') {
+            current.model.locality = 'local';
+          } else if (locality === null) {
+            delete current.model.locality;
+          }
+          // A mark the request left alone is kept only while the endpoint stays local.
+          localityRemoved =
+            locality === undefined &&
+            revalidateLocality(current.modelType, current.model);
           if (isDefault) {
             for (const config of latest[current.modelType] ?? []) {
               if (config.modelKey !== modelKey) {
@@ -4186,6 +4417,22 @@ export const updateAIModelProvider =
             status: 'error',
             message:
               'This model was moved to another endpoint while it was being checked. Reload it and enter the credentials again.',
+          });
+          return;
+        }
+        if (error instanceof AiModelsWriteAborted && activeChangedDuringSave) {
+          // Answered here in the documented {status, message} shape, so this branch does what the error
+          // middleware would: classify the access line (even if the response is cut off) and log the refusal.
+          markRequestError(res, 'conflict');
+          logger.warn('ai_model.rate_limit_save.conflict', {
+            model_type: targetModelType,
+            provider: targetModel.provider,
+            reason: 'active_embedding_changed',
+          });
+          res.status(409).json({
+            status: 'error',
+            message:
+              'The embedding model changed while this was being saved. Reload it and try again.',
           });
           return;
         }
@@ -4239,6 +4486,7 @@ export const updateAIModelProvider =
             ? { forwardingCredentialsCleared: true }
             : {}),
         },
+        ...(localityRemoved ? { warnings: [localityRemovedWarning] } : {}),
       });
     } catch (error: any) {
       const handleError = handleBackendError(error, 'update AI model provider');
@@ -4405,6 +4653,7 @@ export const deleteAIModelProvider =
               : lastEmbeddingModelRefusalMessage(takeover),
           );
         }
+        throwIfUnavailableBeforeCheck(takeover, 'check the embedding model');
         if (!takeover.data || takeover.statusCode !== 200) {
           res.status(takeover.statusCode).json({
             error: {
@@ -4592,12 +4841,14 @@ export const updateDefaultAIModel =
               ...(targetModel.modelFriendlyName && {
                 modelFriendlyName: targetModel.modelFriendlyName,
               }),
+              ...localityMark(targetModel.locality),
             },
           });
           aiResponseData =
             (await aiServiceCommand.execute()) as AIServiceResponse;
         }
 
+        throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
         if (!aiResponseData?.data || aiResponseData?.statusCode !== 200) {
           const errData: any = aiResponseData?.data ?? {};
           const fallback =
@@ -4819,16 +5070,18 @@ export const setCustomSystemPrompt =
         if (casSuccess) {
           success = true;
           break;
-        } else if (attempt === MAX_RETRIES - 1) {
-          throw new Error(
-            'Failed to update custom system prompts due to persistent concurrent modification. Please try again.',
-          );
         }
-        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        if (attempt < MAX_RETRIES - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        }
       }
 
       if (!success) {
-        throw new Error('Failed to update custom system prompts after maximum retries.');
+        throw new CompareAndSetExhaustedError(
+          SYSTEM_PROMPTS_CHANGED,
+          'system_prompt',
+          MAX_RETRIES,
+        );
       }
 
       res.status(200).json({
@@ -4852,6 +5105,7 @@ async function proxyAiBackendGet(
   res: Response,
   next: NextFunction,
   path: string,
+  operation: string,
   query?: URLSearchParams,
 ): Promise<void> {
   try {
@@ -4867,7 +5121,8 @@ async function proxyAiBackendGet(
     res.status(response.status).json(response.data);
   } catch (error: any) {
     if (error?.response) {
-      res.status(error.response.status).json(error.response.data);
+      // The service's refusal in the error envelope, like every other relayed failure.
+      next(handleBackendError(error, operation));
     } else {
       next(
         withCause(
@@ -4897,6 +5152,7 @@ export const getAIModelRegistry =
       res,
       next,
       '/api/v1/ai-models/registry',
+      'load the AI model providers',
       params,
     );
   };
@@ -4914,6 +5170,7 @@ export const getAIModelRegistryCapabilities =
       res,
       next,
       '/api/v1/ai-models/registry/capabilities',
+      'load the AI model capabilities',
     );
   };
 
@@ -4935,6 +5192,7 @@ export const getAIModelProviderSchema =
       res,
       next,
       `/api/v1/ai-models/registry/${encodeURIComponent(providerId)}/schema`,
+      'load the AI model provider settings',
       params,
     );
   };
@@ -4954,6 +5212,7 @@ export const getWebSearchProviders =
           status: 'success',
           providers: [],
           configured: false,
+          enabled: true,
           settings: DEFAULT_WEB_SEARCH_SETTINGS,
           message: 'No web search providers found',
         });
@@ -4984,11 +5243,14 @@ export const getWebSearchProviders =
           : p,
       );
       const settings = normalizeWebSearchSettings(webSearchConfig.settings);
+      const enabled = webSearchConfig.enabled !== false;
 
       res.status(200).json({
         status: 'success',
         providers,
-        configured: isWebSearchConfigured(storedProviders),
+        // Chat reads this to allow its web search switch, so a disabled search is not configured.
+        configured: enabled && isWebSearchConfigured(storedProviders),
+        enabled,
         settings,
         message: 'Web search providers retrieved successfully',
       });
@@ -5001,7 +5263,7 @@ export const updateWebSearchSettings =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const { includeImages, maxImages } = req.body;
+      const { includeImages, maxImages, enabled } = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
 
       // Use Compare-and-Set (CAS) pattern with retries to prevent race conditions
@@ -5033,7 +5295,10 @@ export const updateWebSearchSettings =
           webSearchConfig.settings,
         );
         normalizedSettings = normalizeWebSearchSettings({
-          includeImages,
+          includeImages:
+            typeof includeImages === 'boolean'
+              ? includeImages
+              : existingSettings.includeImages,
           maxImages:
             typeof maxImages === 'number'
               ? maxImages
@@ -5041,6 +5306,7 @@ export const updateWebSearchSettings =
         });
 
         webSearchConfig.settings = normalizedSettings;
+        if (typeof enabled === 'boolean') webSearchConfig.enabled = enabled;
 
         const encryptedUpdatedConfig = EncryptionService.getInstance(
           configManagerConfig.algorithm,
@@ -5056,18 +5322,18 @@ export const updateWebSearchSettings =
         if (casSuccess) {
           success = true;
           break;
-        } else if (attempt === MAX_RETRIES - 1) {
-          throw new Error(
-            'Failed to update web search settings due to persistent concurrent modification. Please try again.',
-          );
         }
         // If CAS failed, retry with exponential backoff
-        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        if (attempt < MAX_RETRIES - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        }
       }
 
       if (!success || normalizedSettings === null) {
-        throw new Error(
-          'Failed to update web search settings after maximum retries.',
+        throw new CompareAndSetExhaustedError(
+          WEB_SEARCH_SETTINGS_CHANGED,
+          'web_search',
+          MAX_RETRIES,
         );
       }
 
@@ -5107,6 +5373,10 @@ export const addWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({
@@ -5255,6 +5525,10 @@ export const updateWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({
@@ -5449,6 +5723,10 @@ export const updateDefaultWebSearchProvider =
         const duckduckgoHealth = (await new AIServiceCommand(
           duckduckgoCheckOptions,
         ).execute()) as AIServiceResponse;
+        throwIfUnavailableBeforeCheck(
+          duckduckgoHealth,
+          'check the web search provider',
+        );
         // Choosing DuckDuckGo stays possible while it refuses the test search (blocked, rate limited):
         // that is how a shared server looks, not a broken setup, and it often passes later. The admin
         // is told. Any other failure still refuses, as it does for every other provider.
@@ -5573,6 +5851,10 @@ export const updateDefaultWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({

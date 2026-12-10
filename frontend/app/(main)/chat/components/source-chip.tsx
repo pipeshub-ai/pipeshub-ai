@@ -13,24 +13,52 @@ import type { MentionNode } from '@/app/(main)/chat/utils/node-mentions';
 const CHIP_STYLE: React.CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',
-  gap: 'var(--space-1)',
+  gap: 5,
   verticalAlign: 'bottom',
   maxWidth: '100%',
-  padding: '0 var(--space-1)',
-  borderRadius: 'var(--radius-2)',
+  padding: '0 6px',
+  margin: '0 2px',
+  borderRadius: 6,
   backgroundColor: 'var(--accent-a3)',
-  color: 'var(--accent-11)',
-  fontWeight: 'var(--font-weight-medium)',
+  color: 'var(--accent-a11)',
+  // A hairline edge, so the pill reads as a tag on any surface.
+  boxShadow: 'inset 0 0 0 1px var(--accent-a6)',
+  // A touch smaller than the text around it.
+  fontSize: '0.9em',
 };
 
-export function SourceChip({ source, label }: { source: MentionNode; label: string }) {
+export function SourceChip({
+  source,
+  label,
+  onOpen,
+}: {
+  source: MentionNode;
+  label: string;
+  /** Makes the chip a button that opens the source (a sent message; the composer's chips stay inert). */
+  onOpen?: (source: MentionNode) => void;
+}) {
   return (
     <span
-      className="ph-mention-chip ph-source-chip"
+      className={onOpen ? 'ph-mention-chip ph-source-chip chat-file-chip' : 'ph-mention-chip ph-source-chip'}
       data-testid="source-chip"
       data-source-id={source.id}
       title={source.name !== label ? source.name : undefined}
       style={CHIP_STYLE}
+      {...(onOpen && {
+        role: 'button',
+        tabIndex: 0,
+        onClick: (e: React.MouseEvent) => {
+          e.stopPropagation();
+          onOpen(source);
+        },
+        onKeyDown: (e: React.KeyboardEvent) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpen(source);
+          }
+        },
+      })}
     >
       <span aria-hidden style={{ display: 'inline-flex', lineHeight: 0, flexShrink: 0 }}>
         <MentionIcon
@@ -39,6 +67,7 @@ export function SourceChip({ source, label }: { source: MentionNode; label: stri
           extension={source.extension}
           mimeType={source.mimeType}
           name={source.name}
+          size={14}
         />
       </span>
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
@@ -54,7 +83,7 @@ export function WithheldSourceChip() {
       className="ph-mention-chip"
       data-testid="withheld-source-chip"
       title={t('chat.withheldSource.tooltip')}
-      style={{ ...CHIP_STYLE, backgroundColor: 'var(--gray-a3)', color: 'var(--gray-11)' }}
+      style={{ ...CHIP_STYLE, backgroundColor: 'var(--gray-a3)', color: 'var(--gray-11)', boxShadow: 'inset 0 0 0 1px var(--gray-a6)' }}
     >
       <span aria-hidden style={{ display: 'inline-flex', lineHeight: 0, flexShrink: 0 }}>
         {/* Drawn, not a font's glyph: a copy of the line keeps no icon's name. */}

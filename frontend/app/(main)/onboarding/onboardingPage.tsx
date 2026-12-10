@@ -5,16 +5,20 @@ import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Flex, Box, Text, Button, Spinner } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useOnboardingStore } from './store';
+import { onboardingStepsFor, useOnboardingStore } from './store';
 import { useAuthStore } from '@/config';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { toast } from '@/lib/store/toast-store';
+import { isProcessedError } from '@/lib/api/api-error';
+import { describeFailure } from '@/lib/api/error-description';
 import { getOnboardingStatus, updateOnboardingStatus } from './api';
+import { useAiMode } from '@/app/(main)/workspace/ai-models/hooks/use-ai-mode';
 import {
   OnboardingHeader,
   OnboardingBrandFooter,
   OnboardingSteps,
   StepAiModel,
+  StepAiMode,
   StepEmbeddingModel,
   StepStorage,
 } from './components';
@@ -47,6 +51,7 @@ function OnboardingPageInner() {
     currentStepId,
     completedStepIds,
     setCurrentStep,
+    setSteps,
     markStepCompleted,
     setOnboardingActive,
     submitting,
@@ -101,11 +106,23 @@ function OnboardingPageInner() {
       });
   }, [isHydrated, isAuthenticated, isAdmin, router, setOnboardingActive]);
 
+  // The optional AI mode step is added once the deployment says it offers private modes. The other
+  // steps do not wait for that read, and a failed read leaves the step out (the mode can be set later).
+  const aiMode = useAiMode(onboardingGate === 'allowed');
+  const offersAiMode = aiMode.status?.privateModesAvailable === true;
+  const aiModeKnown = aiMode.status !== null || aiMode.error !== null;
+  useEffect(() => {
+    setSteps(onboardingStepsFor(offersAiMode));
+  }, [offersAiMode, setSteps]);
+
   // Sync URL → store with validation; redirect to safe default if step is missing or unrecognised
   useEffect(() => {
     if (onboardingGate !== 'allowed') return;
     if (steps.length === 0) return;
     const stepParam = searchParams.get('step');
+    // Only a URL on the AI mode step waits for the read, and every URL waits for the steps to follow it.
+    if (stepParam === 'ai-mode' && !aiModeKnown) return;
+    if (steps.some((s) => s.id === 'ai-mode') !== offersAiMode) return;
     const isValidStep = stepParam ? steps.some((s) => s.id === stepParam) : false;
     if (!stepParam || !isValidStep) {
       router.replace(`/onboarding?step=${steps[0].id}`);
@@ -116,6 +133,8 @@ function OnboardingPageInner() {
     }
   }, [
     onboardingGate,
+    aiModeKnown,
+    offersAiMode,
     searchParams,
     steps,
     router,
@@ -155,10 +174,17 @@ function OnboardingPageInner() {
     setIsFinishing(true);
     try {
       await updateOnboardingStatus('configured');
-    } catch {
+    } catch (error) {
       // Leaving now would bring the admin straight back here on the next load.
       // Top placement keeps the toast off the Enter button the admin retries with.
-      toast.error(t('onboarding.nav.finishFailed'), { placement: 'top' });
+      // The call is quiet, so this is the only toast: it says why, in the server's words when it gave them.
+      toast.error(t('onboarding.nav.finishFailedTitle'), {
+        description: isProcessedError(error)
+          ? describeFailure(error, t('onboarding.nav.finishFailed'))
+          : t('onboarding.nav.finishFailed'),
+        placement: 'top',
+        showCloseButton: true,
+      });
       setIsFinishing(false);
       return;
     }
@@ -223,6 +249,9 @@ function OnboardingPageInner() {
             onRegistryHasSystemDefaultEmbedding={setEmbeddingRegistryHasDefault}
           />
         );
+      case 'ai-mode':
+        // Until the URL check moves off it, a step this deployment does not offer is not drawn.
+        return steps.some((step) => step.id === 'ai-mode') ? <StepAiMode /> : null;
       case 'storage':
         return (
           <StepStorage
@@ -244,7 +273,8 @@ function OnboardingPageInner() {
   // Progress steps to show (exclude 'loading' from the visible progress bar)
   const visibleSteps = steps.filter((s) => s.id !== 'loading');
 
-  if (onboardingGate !== 'allowed') {
+  // A URL on the optional step shows the loading screen until the read says whether the step exists.
+  if (onboardingGate !== 'allowed' || (stepFromUrl === 'ai-mode' && !aiModeKnown)) {
     return (
       <Flex
         align="center"

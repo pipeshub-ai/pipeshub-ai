@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Box, Flex, Tabs } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import type { ThreadMessageLike } from '@assistant-ui/react';
@@ -9,6 +9,7 @@ import { chatExtension } from '@/config';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { CHAT_MIN_WIDTH_PX } from '../../constants';
 import { useSplitWidth } from '../../hooks/use-split-width';
+import { slideColumn } from '@/app/components/ui/column-slide';
 import { useChatStore } from '../../store';
 import { extractAnswerMarkers } from '../../utils/parse-download-markers';
 import { ArtifactsPanel } from '../message-area/artifacts-panel';
@@ -27,7 +28,6 @@ import { useSlotPairs } from './use-slot-pairs';
 
 type PanelTab = 'sources' | 'citations' | 'context' | 'outputs';
 
-
 const NO_MESSAGES: ThreadMessageLike[] = [];
 
 /**
@@ -45,6 +45,9 @@ export function AnswerPanelFrame({
   context,
   outputs,
   testId = 'answer-side-panel',
+  enter = false,
+  leaving = false,
+  onLeft,
 }: {
   slotId: string;
   picker: ReactNode;
@@ -53,15 +56,46 @@ export function AnswerPanelFrame({
   context: ReactNode;
   outputs: ReactNode;
   testId?: string;
+  /** Slides open when it mounts. */
+  enter?: boolean;
+  /** Slides shut, then calls `onLeft`. */
+  leaving?: boolean;
+  onLeft?: () => void;
 }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<PanelTab>('sources');
   useEffect(() => onSourcesRequest(slotId, () => setTab('sources')), [slotId]);
   const [width, setWidth] = useSplitWidth(storedColumnWidth, clampColumnWidth);
+  const gutterRef = useRef<HTMLDivElement>(null);
+  const enterRef = useRef(enter);
+  useLayoutEffect(() => {
+    if (!enterRef.current || !gutterRef.current) return undefined;
+    return slideColumn(gutterRef.current, 'in').cancel;
+  }, []);
+  const onLeftRef = useRef(onLeft);
+  useEffect(() => {
+    onLeftRef.current = onLeft;
+  });
+  useEffect(() => {
+    if (!leaving) return undefined;
+    if (!gutterRef.current) {
+      onLeftRef.current?.();
+      return undefined;
+    }
+    let live = true;
+    const slide = slideColumn(gutterRef.current, 'out');
+    void slide.finished.then(() => live && onLeftRef.current?.());
+    // Opened again before it shut: back to full width at once.
+    return () => {
+      live = false;
+      slide.cancel();
+    };
+  }, [leaving]);
   return (
     // The gutter: the chat's own canvas, so the card floats on the chat instead of standing beside it as a third pane.
     // Its inset and hairline come on top of the card's width, and however wide it is set, the chat keeps its minimum.
     <Box
+      ref={gutterRef}
       style={{
         position: 'relative',
         display: 'flex',
@@ -266,10 +300,33 @@ export function previewWithAnswer(callbacks: CitationCallbacks, pair: MessagePai
 export function AnswerSidePanel({ slotId }: { slotId: string | null }) {
   const open = usePanelOpen();
   const wide = !useIsBelowDesktop();
-  return open && wide && slotId ? <OpenAnswerPanel key={slotId} slotId={slotId} /> : null;
+  const show = open && wide && slotId ? slotId : null;
+  // The chat whose column is drawn: kept while it slides shut. Opening slides it in; moving to another chat does not.
+  const [drawn, setDrawn] = useState<{ slotId: string; enter: boolean } | null>(null);
+  if (show && drawn?.slotId !== show) setDrawn({ slotId: show, enter: drawn === null });
+  if (!drawn) return null;
+  return (
+    <OpenAnswerPanel
+      key={drawn.slotId}
+      slotId={drawn.slotId}
+      enter={drawn.enter}
+      leaving={!show}
+      onLeft={() => setDrawn(null)}
+    />
+  );
 }
 
-function OpenAnswerPanel({ slotId }: { slotId: string }) {
+function OpenAnswerPanel({
+  slotId,
+  enter,
+  leaving,
+  onLeft,
+}: {
+  slotId: string;
+  enter: boolean;
+  leaving: boolean;
+  onLeft: () => void;
+}) {
   const { t } = useTranslation();
   const pairs = useSlotPairs(slotId);
   const reading = useReadingAnswer(slotId);
@@ -283,7 +340,12 @@ function OpenAnswerPanel({ slotId }: { slotId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `flags` is read inside toPlainText
     [pairs, flags],
   );
-  if (pairs.length === 0) return null;
+  // Nothing drawn, so nothing to slide shut.
+  const empty = pairs.length === 0;
+  useEffect(() => {
+    if (empty && leaving) onLeft();
+  }, [empty, leaving, onLeft]);
+  if (empty) return null;
 
   // Before the reader has scrolled, or once the answer read has gone, the newest.
   const pair = pairs.find((p) => p.key === reading) ?? pairs[pairs.length - 1];
@@ -296,8 +358,11 @@ function OpenAnswerPanel({ slotId }: { slotId: string }) {
       picker={<AnswerPicker answers={answers} currentKey={pair.key} onPick={(key) => pickAnswer(slotId, key)} />}
       sources={pending ? pendingHint : <SourcesTab flush citationMaps={pair.citationMaps} callbacks={callbacks} />}
       citations={pending ? pendingHint : <CitationsTab flush citationMaps={pair.citationMaps} callbacks={callbacks} />}
-      context={<PanelContext pair={pair} slotId={slotId} />}
+      context={<PanelContext pair={pair} slotId={slotId} extras={chatExtension.pairs.filterExtras(pair, 'context')} />}
       outputs={pending ? pendingHint : <PanelOutputs pair={pair} latestArtifactVersions={latestArtifactVersions} />}
+      enter={enter}
+      leaving={leaving}
+      onLeft={onLeft}
     />
   );
 }

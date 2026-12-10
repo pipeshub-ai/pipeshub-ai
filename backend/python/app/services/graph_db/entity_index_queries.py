@@ -21,8 +21,12 @@ _ORGS = CollectionNames.ORGS.value
 APP_STATUS_DELETING = "DELETING"
 
 ENTITY_INDEX_STATE_FIELD = "entityIndexState"
+# An app's payload-only facet backfill (``entity_index_rebuild``), done apart
+# from the projection so adding facets re-embeds nothing.
+ENTITY_FACETS_STATE_FIELD = "entityFacetsState"
 ENTITY_INDEX_SWEPT_AT_FIELD = "entityIndexSweptAt"
 ENTITY_INDEX_CANDIDATE_COLLECTIONS = frozenset({_APPS, _ORGS})
+ENTITY_INDEX_STATE_FIELDS = frozenset({ENTITY_INDEX_STATE_FIELD, ENTITY_FACETS_STATE_FIELD})
 
 
 @dataclass(frozen=True)
@@ -65,11 +69,11 @@ ENTITY_INDEX_SOURCES: dict[str, EntityIndexSource] = {
         EntityIndexSource(
             CollectionNames.RECORDS.value, "connectorId", "recordName",
             fields=("orgId", "recordGroupId", "indexingStatus", "hasIndexedCopy", "isDeleted",
-                    "isInternal", "isPlaceholder", "mimeType"),
+                    "isInternal", "isPlaceholder", "mimeType", "recordType"),
         ),
         EntityIndexSource(
             CollectionNames.RECORD_GROUPS.value, "connectorId", "groupName",
-            name_fallback="name", fields=("orgId",),
+            name_fallback="name", fields=("orgId", "groupType"),
         ),
         EntityIndexSource(
             CollectionNames.DEPARTMENTS.value, "orgId", "departmentName", include_global=True,
@@ -77,6 +81,10 @@ ENTITY_INDEX_SOURCES: dict[str, EntityIndexSource] = {
         # Named as on the index path (SinkOrchestrator._sync_record_linked_entities).
         EntityIndexSource(
             CollectionNames.USERS.value, "orgId", "fullName", name_fallback="email", blank_name_falls_back=True,
+        ),
+        # Outsiders record_people named, projected as people the same way.
+        EntityIndexSource(
+            CollectionNames.PEOPLE.value, "orgId", "fullName", name_fallback="email", blank_name_falls_back=True,
         ),
         EntityIndexSource(
             CollectionNames.ORGS.value, "parentOrgId", "name", required_true=("isExternal",),
@@ -103,18 +111,22 @@ def entity_index_source(source: str) -> EntityIndexSource:
     return spec
 
 
-def _check_candidate_collection(collection: str) -> None:
+def _check_candidate_collection(collection: str, state_field: str = ENTITY_INDEX_STATE_FIELD) -> None:
     if collection not in ENTITY_INDEX_CANDIDATE_COLLECTIONS:
         raise ValueError(f"{collection!r} does not carry entity index state")
+    if state_field not in ENTITY_INDEX_STATE_FIELDS or (state_field == ENTITY_FACETS_STATE_FIELD and collection != _APPS):
+        raise ValueError(f"{collection!r} does not carry {state_field!r}")
 
 
-def build_entity_index_candidate_aql(collection: str, *, with_sweep: bool) -> str:
-    _check_candidate_collection(collection)
+def build_entity_index_candidate_aql(
+    collection: str, *, with_sweep: bool, state_field: str = ENTITY_INDEX_STATE_FIELD,
+) -> str:
+    _check_candidate_collection(collection, state_field)
     # A CRM account lives among the orgs (isExternal) but is a document of its org, not an org to index.
     excluded = (
         f'FILTER doc.status != "{APP_STATUS_DELETING}"' if collection == _APPS else "FILTER doc.isExternal != true"
     )
-    due = f"doc.{ENTITY_INDEX_STATE_FIELD} != @marker"
+    due = f"doc.{state_field} != @marker"
     if with_sweep:
         swept = f"doc.{ENTITY_INDEX_SWEPT_AT_FIELD}"
         due = f"{due} OR {swept} == null OR {swept} < @sweep_before"
@@ -127,14 +139,16 @@ def build_entity_index_candidate_aql(collection: str, *, with_sweep: bool) -> st
     """
 
 
-def build_entity_index_candidate_cypher(collection: str, *, with_sweep: bool) -> str:
-    _check_candidate_collection(collection)
+def build_entity_index_candidate_cypher(
+    collection: str, *, with_sweep: bool, state_field: str = ENTITY_INDEX_STATE_FIELD,
+) -> str:
+    _check_candidate_collection(collection, state_field)
     label = collection_to_label(collection)
     excluded = (
         f"AND coalesce(n.status, '') <> '{APP_STATUS_DELETING}'" if collection == _APPS
         else "AND coalesce(n.isExternal, false) <> true"
     )
-    due = f"coalesce(n.{ENTITY_INDEX_STATE_FIELD}, '') <> $marker"
+    due = f"coalesce(n.{state_field}, '') <> $marker"
     if with_sweep:
         swept = f"n.{ENTITY_INDEX_SWEPT_AT_FIELD}"
         due = f"{due} OR {swept} IS NULL OR {swept} < $sweep_before"
@@ -227,7 +241,9 @@ def build_entity_index_source_page_cypher(source: str, *, has_after_key: bool) -
 
 
 __all__ = [
+    "ENTITY_FACETS_STATE_FIELD",
     "ENTITY_INDEX_CANDIDATE_COLLECTIONS",
+    "ENTITY_INDEX_STATE_FIELDS",
     "ENTITY_INDEX_SOURCES",
     "EntityIndexSource",
     "build_entity_index_candidate_aql",

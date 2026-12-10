@@ -18,6 +18,7 @@ import {
   type NewOAuthApp,
   type OAuthAppDto,
   type OAuthAppPatch,
+  type OAuthAppRetentionRow,
   type OAuthAppRepository,
   type OrgAppListQuery,
   type OwnedAppListQuery,
@@ -26,6 +27,16 @@ import {
 
 const oid = (id: string): Types.ObjectId => new Types.ObjectId(id);
 const ID_FIELDS = new Set(['tokenIdentityUserId', 'deletedBy']);
+
+/** Not an internal client: the per-org personal-token and service-token apps, the first-party device app. */
+const notInternalClient = (): Record<string, unknown> => ({
+  clientId: {
+    $nin: [FIRST_PARTY_DEVICE_CLIENT_ID],
+    $not: new RegExp(
+      `^(?:${PAT_APP_CLIENT_ID_PREFIX}|${SERVICE_TOKEN_APP_CLIENT_ID_PREFIX})`,
+    ),
+  },
+});
 
 /**
  * The apps a person manages in Developer Settings (index `{orgId, createdBy, isDeleted, createdAt}`); without a
@@ -38,12 +49,7 @@ const ownedFilter = (
   orgId: oid(orgId),
   isDeleted: false,
   ...(userId !== undefined && { createdBy: oid(userId) }),
-  clientId: {
-    $nin: [FIRST_PARTY_DEVICE_CLIENT_ID],
-    $not: new RegExp(
-      `^(?:${PAT_APP_CLIENT_ID_PREFIX}|${SERVICE_TOKEN_APP_CLIENT_ID_PREFIX})`,
-    ),
-  },
+  ...notInternalClient(),
   isDynamic: { $ne: true },
 });
 
@@ -312,13 +318,15 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
   async softDeleteActingAsCreator(
     orgId: string,
     userId: string,
-    deletedBy: string,
+    deletedBy: string | null,
   ): Promise<void> {
     await OAuthApp.updateMany(actingAsCreatorFilter(orgId, userId), {
       $set: {
         isDeleted: true,
         status: OAuthAppStatus.REVOKED,
-        deletedBy: oid(deletedBy),
+        deletedBy: deletedBy === null ? null : oid(deletedBy),
+        deletedAt: Date.now(),
+        clientSecretEncrypted: '',
       },
     });
   }
@@ -337,7 +345,10 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
   async listClientSecrets(
     orgId: string,
   ): Promise<Array<{ id: string; clientSecretEncrypted: string }>> {
-    const apps = await OAuthApp.find({ orgId: oid(orgId) })
+    const apps = await OAuthApp.find({
+      orgId: oid(orgId),
+      clientSecretEncrypted: { $ne: '' },
+    })
       .select('clientSecretEncrypted')
       .sort({ _id: 1 })
       .lean()
@@ -360,5 +371,49 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
       { $set: { clientSecretEncrypted: next } },
     );
     return result.modifiedCount === 1;
+  }
+
+  async pageForRetention(
+    orgId: string,
+    q: { after?: string; limit: number },
+  ): Promise<OAuthAppRetentionRow[]> {
+    if (q.after !== undefined && !Types.ObjectId.isValid(q.after)) return [];
+    const apps = await OAuthApp.find({
+      orgId: oid(orgId),
+      ...(q.after !== undefined ? { _id: { $gt: oid(q.after) } } : {}),
+    })
+      .select('_id clientId isDeleted isDynamic deletedAt createdAt updatedAt')
+      .sort({ _id: 1 })
+      .limit(q.limit)
+      .lean<
+        {
+          _id: Types.ObjectId;
+          clientId: string;
+          isDeleted?: boolean;
+          isDynamic?: boolean;
+          deletedAt?: number;
+          createdAt: Date;
+          updatedAt: Date;
+        }[]
+      >()
+      .exec();
+    return apps.map((a) => ({
+      id: String(a._id),
+      clientId: a.clientId,
+      isDeleted: a.isDeleted === true,
+      isDynamic: a.isDynamic === true,
+      ...(typeof a.deletedAt === 'number' && { deletedAt: a.deletedAt }),
+      createdAt: a.createdAt,
+      updatedAt: a.updatedAt,
+    }));
+  }
+
+  async hardDelete(orgId: string, id: string): Promise<boolean> {
+    if (!Types.ObjectId.isValid(id)) return false;
+    const { deletedCount } = await OAuthApp.deleteOne({
+      _id: oid(id),
+      orgId: oid(orgId),
+    });
+    return deletedCount === 1;
   }
 }

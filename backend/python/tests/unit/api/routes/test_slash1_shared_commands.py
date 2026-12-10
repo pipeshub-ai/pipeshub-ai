@@ -20,6 +20,7 @@ from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.loader import parse_skill_md
 from app.agents.agent_loop.skills.bundle_source import PinnedSkills
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore, erase_skill_author
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.routes.skills import (
     ExpandRequest,
     PublishRequest,
@@ -134,8 +135,17 @@ class TestWhoSeesASharedCommand:
 
     async def test_the_editor_lists_only_what_the_caller_may_change(self, graph) -> None:
         await _team_triage(graph)
-        assert "triage" not in await _editor(_req(graph, "bo"))
-        assert "triage" in await _editor(_req(graph, "asha"))
+        with _as_role("member"):
+            assert "triage" not in await _editor(_req(graph, "bo"))
+            assert "triage" in await _editor(_req(graph, "asha"))
+
+    async def test_the_editor_list_is_the_sign_in_503_when_node_cannot_say_the_role(self, graph) -> None:
+        """Not a member's narrower list: the caller may be an administrator."""
+        await _team_triage(graph)
+        with patch("app.api.routes.skills.fetch_caller_role", new=AsyncMock(return_value=CallerRole(CallerRoleStatus.UNKNOWN))), \
+             pytest.raises(HTTPException) as caught:
+            await _editor(_req(graph, "bo"))
+        assert caught.value.status_code == 503
 
 
 class TestWhoMayPublishAndChange:

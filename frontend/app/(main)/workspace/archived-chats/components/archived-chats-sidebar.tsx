@@ -17,6 +17,7 @@ import {
 } from '@/app/components/sidebar';
 import { getModifierSymbol } from '@/lib/utils/platform';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { Spinner } from '@/app/components/ui/spinner';
 import type { Conversation, AgentArchivedGroup } from '../types';
 import { ArchivedChatsApi } from '../api';
@@ -426,8 +427,8 @@ export function ArchivedChatsSidebar({
         icon: 'restore',
       });
       onRestored(convId, convAgentKey);
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.archivedChats.restoreError') });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.archivedChats.restoreError'));
     } finally {
       setRestoringId(null);
     }
@@ -451,8 +452,8 @@ export function ArchivedChatsSidebar({
         icon: 'check',
       });
       onDeleted(conversationId, agentKey);
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.archivedChats.deleteError') });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.archivedChats.deleteError'));
     } finally {
       setIsDeletingId(null);
     }

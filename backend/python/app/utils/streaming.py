@@ -32,6 +32,7 @@ from app.agents.agent_loop.prompt_cache import (
     forget_cache_params,
     without_cache_markers,
 )
+from app.config.constants.arangodb import sanitize_content_type
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.error.stream_errors import (
     map_source_status,
@@ -376,7 +377,7 @@ def create_stream_record_response(
     if additional_headers:
         headers.update(additional_headers)
 
-    media_type = mime_type if mime_type else "application/octet-stream"
+    media_type = sanitize_content_type(mime_type) or "application/octet-stream"
 
     return StreamingResponse(
         content_stream,

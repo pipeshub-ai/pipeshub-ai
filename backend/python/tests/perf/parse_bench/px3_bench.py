@@ -6,7 +6,7 @@ Entries, labelled in every result:
 
 * ``e2e`` (json, yaml, html, epub): the real ``Processor.process_*_document`` generator, with the sinks
   stubbed (graph read, record conversion and ``pipeline.apply`` are no-ops), so the GC of held blocks
-  and the rest of the indexing process are inside the window. Claim: parse plus stubbed pipeline (R2-9).
+  and the rest of the indexing process are inside the window. Claim: parse plus stubbed pipeline.
 * ``parse``: the parser alone (``JSONParser.parse``, ``YAMLParser.parse``, the HTML passes and
   ``parse_to_blocks``, the Excel loader and ``get_blocks_from_workbook``). Reported separately.
 

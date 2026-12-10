@@ -10,7 +10,7 @@ Rules shared by every Node module are in [../AGENTS.md](../AGENTS.md); repo-wide
 flowchart LR
   Client["OAuth client"] --> R["oauth.provider.routes.ts<br/>ValidationMiddleware"]
   R --> C["OAuthProviderController"]
-  R -->|"/token schema refusal"| V["oauthTokenValidationErrorHandler<br/>400, RFC body"]
+  R -->|"schema refusal"| V["oauthValidationErrorHandler<br/>400 / 401, RFC body"]
   C --> S["Services<br/>oauth_token, authorization_code,<br/>oauth.app, pat, device, …"]
   S -->|"success line"| Log["service logger"]
   C -->|"isOAuthRefusal"| Ref["4xx + RFC code<br/>DEBUG oauth.request.refused"]
@@ -26,9 +26,9 @@ flowchart LR
 
 | File | What it does |
 | --- | --- |
-| `utils/oauth-failure.ts` | `isOAuthRefusal`, `oauthErrorCode`, `oauthErrorBody`, `logOAuthRefusal`, `logOAuthServerFailure`, `answerOAuthServerFailure`, `OAUTH_SERVER_FAILURE` |
+| `utils/oauth-failure.ts` | `isOAuthRefusal`, `oauthErrorCode`, `oauthErrorBody`, `logOAuthRefusal`, `logOAuthServerFailure`, `answerOAuthServerFailure`, `answerOAuthRateLimited`, `OAUTH_SERVER_FAILURE` |
 | `controller/oauth.provider.controller.ts` | `/authorize`, `/token`, `/revoke`, `/introspect`, `/register`, device endpoints |
-| `middlewares/oauth.token-validation-error.middleware.ts` | `oauthTokenValidationErrorHandler`: a `/token` body the schema refuses, in RFC shape |
+| `middlewares/oauth.token-validation-error.middleware.ts` | `oauthValidationErrorHandler(endpoint)`: a body the schema refuses on `/token`, `/revoke`, `/introspect`, `/register` or `/device_authorization`, with that endpoint's RFC code |
 | `middlewares/oauth.auth.middleware.ts` | `OAuthAuthMiddleware`: bearer check, `insufficient_scope` |
 | `middlewares/oauth.redirect.middleware.ts` | Sends a browser without a session to the frontend's sign-in page |
 | `services/oauth_token.service.ts` | Issue, refresh (with rotation and reuse detection), revoke, introspect |
@@ -42,13 +42,13 @@ flowchart LR
 A refusal is an `OAuthError` with a 4xx status, or one of `DELIBERATE_REFUSALS` (`BadRequestError`, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`). Anything else is ours whatever its status: a `DecryptionError` (400) after a key change, a `ConflictError` from a lock timeout, a unique-constraint error, a driver error. Do not add a status class to `DELIBERATE_REFUSALS`; throw one of the four, or an `OAuthError` subclass, on purpose. Pinned by `oauth.provider.failures.test.ts` ("answers our … 500 server_error, at ERROR, without its text").
 
 **A refusal is answered in RFC 6749 shape with its own code.**
-`oauthErrorBody` gives `{ error, error_description }` (plus `state` on `/authorize`). The controller answers 400, or 401 for `invalid_client` and 403 for `access_denied`. A dead, rotated or unknown refresh token must map to `invalid_grant` (`InvalidGrantError`, `InvalidTokenError`, `ExpiredTokenError`, `NotFoundError` or `UnauthorizedError`): clients drop a refresh token only on `invalid_grant`. `server_error` is never a refusal's code. Pinned by the "answers … with no line above DEBUG" cases of `oauth.provider.failures.test.ts`.
+`oauthErrorBody` gives `{ error, error_description }` (plus `state` on `/authorize`). The controller answers 400, or 401 for `invalid_client` (with `WWW-Authenticate: Basic` on `/token` when the client used the Basic header) and 403 for `access_denied`. A grant the app may not use is `unauthorized_client`; `unsupported_grant_type` is only a grant this instance does not offer (an unknown `grant_type`, the device grant switched off). A schema refusal and a rate limit on the five RFC endpoints are in this shape too (`oauthValidationErrorHandler`, `answerOAuthRateLimited`); `/device/verify` and `/device/consent` are the web app's JSON routes: they share the one limiter (one count, even without the shared cache) and keep the REST body, because its `respond` returns `false` for them. A dead, rotated or unknown refresh token must map to `invalid_grant` (`InvalidGrantError`, `InvalidTokenError`, `ExpiredTokenError`, `NotFoundError` or `UnauthorizedError`): clients drop a refresh token only on `invalid_grant`. `server_error` is never a refusal's code. Pinned by the "answers … with no line above DEBUG" cases of `oauth.provider.failures.test.ts`.
 
 **Our failure is answered with `answerOAuthServerFailure`, never with our text.**
-It answers `500 server_error` with `OAUTH_SERVER_FAILURE`. `/revoke` and the bearer check pass `503`, which answers `temporarily_unavailable`, so the client keeps the token and retries instead of dropping one that may be fine. `/authorize` redirects with `server_error` and `/introspect` still answers `active: false`; both call `logOAuthServerFailure` themselves. Pinned by `oauth.provider.failures.test.ts` ("POST /revoke", "POST /introspect", "GET /authorize") and `oauth.auth.middleware.test.ts`.
+It answers `500 server_error` with `OAUTH_SERVER_FAILURE`. `/revoke`, `/introspect` and the bearer check pass `503`, which answers `temporarily_unavailable`, so the client keeps the token and retries instead of dropping one that may be fine; `/introspect` answers `active: false` only for a refusal (RFC 7662 §2.2): `OAuthTokenService.introspectToken` catches only the JWT check, so a failed store read reaches the controller as our failure. A `ServiceUnavailableError` (an identity being restored, an instance with no organisation yet) is also `503`, with its own sentence (our wording, as the error middleware would show it). `/authorize` redirects with `server_error` and calls `logOAuthServerFailure` itself. Pinned by `oauth.provider.failures.test.ts` ("POST /revoke", "POST /introspect", "GET /authorize") and `oauth.auth.middleware.test.ts`.
 
 **One line per failure, from the helpers.**
-A refusal is one DEBUG `oauth.request.refused` with `code` (`logOAuthRefusal`); a `/token` body the schema refuses adds `errors`, each issue's `field` and `code`, never a value. Our failure is one `oauth.request.failed` at `levelFor(classifyRequestError(error, 500))`, which also marks the access line. Do not add a `logger.error` beside them.
+A refusal is one DEBUG `oauth.request.refused` with `code` (`logOAuthRefusal`); a body the schema refuses adds `errors`, each issue's `field` and `code`, never a value. Our failure is one `oauth.request.failed` at `levelFor(classifyRequestError(error, 500))`, which also marks the access line. Do not add a `logger.error` beside them.
 
 **A change that worked is logged by the service that wrote it, never also by the controller.**
 An OAuth app, a personal access token, a grant, a delegation or an agent registration gets its line next to the store write. `PatController` and `OAuthAppController` take no logger; `OAuthAppController` writes only the `config.oauth_client.*` audit line (`auditSettingsChange`). A step the change runs keeps its own line (`OAuth tokens generated`, `All tokens revoked for app`). Pinned by `pat.controller.test.ts` and `oauth.app.controller.test.ts` ("… writes no log line of its own").
@@ -68,12 +68,13 @@ It is unvalidated client input, and `login_hint` is usually an email (`oauth.red
 - **A control character in a client id, secret, code or token is refused by the schema** (#6327), and one in the Basic header is `401 invalid_client` before any read, because PostgreSQL cannot store it and its error would read as our failure.
 - **Success lines come from the service only** (#6369). The controller and the service both logged each change, three lines for one authorization-code grant.
 - **One token sweep per app delete; snake_case fields in every service; no query on the redirect line** (#6389).
+- **Every RFC endpoint answers every refusal in RFC shape.** Schema refusals and the 429 used to be the REST `{ error: { code } }` envelope, a grant the app lacks was `unsupported_grant_type`, and `/introspect` answered our failure `active: false`, which tells a resource server to drop a good token. A 429 is `temporarily_unavailable` (RFC 6749 has no rate-limit code); `slow_down` stays the device poll's. (#7161)
 
 ## Changing this code
 
 ### Adding an endpoint
 - Catch every failure: `isOAuthRefusal(error)` then the refusal answer, else `answerOAuthServerFailure` (pass `503` where the RFC tells the client to retry).
-- Validate the body with `ValidationMiddleware`; a token-style endpoint needs an RFC-shaped schema refusal like `oauthTokenValidationErrorHandler`.
+- Validate the body with `ValidationMiddleware` and mount `oauthValidationErrorHandler(endpoint)` after the handler, with the endpoint's code in `REFUSAL_OF`; rate-limit it with the RFC limiter in `oauth.provider.routes.ts`.
 - Add it to "Routes that answer their own errors (Node)" in docs/logging.md and to the OpenAPI file.
 
 ### Adding a grant or a token kind
@@ -98,7 +99,7 @@ npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --grep 'PatController|OAu
 ```
 
 - `tests/modules/oauth_provider/controller/oauth.provider.failures.test.ts`: refusal vs our failure on each endpoint, the status and code table, one line each.
-- `tests/modules/oauth_provider/routes/oauth.provider.routes.test.ts`: the `/token` schema refusals.
+- `tests/modules/oauth_provider/routes/oauth.provider.routes.test.ts`: schema refusals and the 429 on each RFC endpoint, the consent page routes' REST 429, the shared count.
 - `tests/modules/oauth_provider/services/`: each service's success lines and their fields.
 
 ## Keeping this file true

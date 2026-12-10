@@ -51,6 +51,7 @@ const session = (userId: string, role: 'admin' | 'member') =>
       email: `${userId}@example.invalid`,
       role,
       iat: now() - 3600,
+      sst: (now() - 3600) * 1000,
     },
     JWT_SECRET,
     { expiresIn: '3h' },

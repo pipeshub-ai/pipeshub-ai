@@ -157,7 +157,7 @@ class TestCreateKbConnectorMissingConnectorsMap:
             "kb",
             create=True,
         ), patch(
-            "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+            "app.connectors.core.factory.connector_factory.ConnectorFactory"
         ) as mock_factory:
             fake_connector = MagicMock()
             mock_factory.create_and_start_sync = AsyncMock(return_value=fake_connector)

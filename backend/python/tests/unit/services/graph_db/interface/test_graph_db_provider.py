@@ -50,6 +50,22 @@ def _make_concrete_class():
 # ---------------------------------------------------------------------------
 
 
+def _type_checking_modules(module: types.ModuleType) -> list[str]:
+    """The modules ``module`` imports under ``if TYPE_CHECKING:``."""
+    import ast
+    import inspect
+
+    names: list[str] = []
+    for node in ast.walk(ast.parse(inspect.getsource(module))):
+        if isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING":
+            for stmt in node.body:
+                if isinstance(stmt, ast.ImportFrom) and stmt.module:
+                    names.append(stmt.module)
+                elif isinstance(stmt, ast.Import):
+                    names.extend(alias.name for alias in stmt.names)
+    return names
+
+
 class TestModuleImports:
     """Verify that the module can be imported and exposes the expected symbols."""
 
@@ -85,6 +101,13 @@ class TestModuleImports:
         # reload, which can trigger circular import noise in test environments.
         fake_fastapi = types.ModuleType("fastapi")
         fake_fastapi.Request = type("Request", (), {})
+
+        # The guarded imports run for real inside the patched reload, and
+        # patch.dict(sys.modules) drops what is first imported there; import
+        # them beforehand (all but the faked fastapi).
+        for module_name in _type_checking_modules(mod):
+            if module_name != "fastapi":
+                importlib.import_module(module_name)
 
         original = dict(vars(mod))
         try:
@@ -208,6 +231,13 @@ class TestAbstractMethodInventory:
         "stage_state_create",
         "stage_state_compare_and_set",
         "stage_states_stale",
+        "owed_copies_for_revision",
+        "owed_copies_due",
+        "settle_owed_copy",
+        "set_owed_due_time",
+        "remove_orphan_owed_markers",
+        "stage_state_followers_cas",
+        "stage_states_followers_due",
         "stage_states_delete_for_virtual_records",
         "get_stage_states_with_records",
         "stage_states_unheld_revisions",
@@ -291,6 +321,10 @@ class TestAbstractMethodInventory:
         "reset_indexing_status_for_connector",
         "compare_and_set_indexing_status",
         "list_unsupported_page",
+        "get_waiting_record_page",
+        "get_waiting_split_page",
+        "mark_waiting_records",
+        "get_virtual_record_mappings_page",
         "transition_unsupported",
         "claim_push_record",
         "retag_push_record",
@@ -324,6 +358,11 @@ class TestAbstractMethodInventory:
         "get_permitted_entity_records",
         "find_users",
         "find_people",
+        "get_person_nodes",
+        "get_record_query_candidates",
+        "get_record_query_rows",
+        "get_role_carriers",
+        "backfill_role_carriers",
         "get_record_people",
         "get_record_organizations",
         "get_record_group_organization",
@@ -443,7 +482,6 @@ class TestAbstractMethodInventory:
         "remove_sync_point",
         "delete_sync_points_by_connector_id",
         "delete_connector_sync_edges",
-        "unlink_nodes_missed_by_full_sync",
         # Batch operations
         "batch_upsert_app_users",
         "batch_upsert_user_groups",
@@ -530,6 +568,7 @@ class TestAbstractMethodInventory:
         # Authenticated-as (creator -> source account)
         "upsert_authenticated_as",
         "remove_authenticated_as",
+        "set_directory_link",
         # User operations
         "get_organization_users",
         # Agent permission operations
@@ -569,14 +608,17 @@ class TestAbstractMethodInventory:
         "get_due_named_entity_persist_retries",
         "clear_named_entity_persist_retry",
         "schedule_named_entity_reextract",
+        # Data explorer (bounded raw reads for org admins)
+        "explorer_collection_counts",
+        "explorer_find_nodes",
+        "explorer_edge_counts",
+        "explorer_neighbours",
         # Migrations
         "migrate_legacy_relation_edge",
         # Used by callers, once only on the concrete providers
         "_get_kb_context_for_record",
         "_fetch_existing_file_names_in_parent",
         "_validate_upload_context",
-        "get_user_app_ids",
-        "get_user_permission_app_ids",
         "_create_reindex_event_payload",
         "delete_inherit_permissions_relation_record_group",
         "get_user_apps",

@@ -1271,3 +1271,21 @@ class TestInContainerDeadline:
         assert result.stderr.startswith("[sandbox] Package installation timed out after 300s.")
         assert "UnixHTTPConnectionPool" not in result.stderr
         container.kill.assert_called_once()
+
+
+def test_typescript_runs_with_the_images_tsx_so_a_child_python3_is_the_images_python() -> None:
+    """`npx` puts the directory of `node` first on PATH: in an image whose `node` sits next to another Python, a
+    TypeScript program's `python3` would not be the one a Python run uses (and has none of its packages)."""
+    from app.agent_loop_lib.sandbox.coding.docker import _RUN_COMMANDS
+
+    assert _RUN_COMMANDS["typescript"] == "tsx {file}"
+    assert "npx" not in _RUN_COMMANDS["typescript"]
+
+
+@pytest.mark.parametrize(("cpus", "threads"), [(0.5, "1"), (1.0, "1"), (2.5, "3")])
+def test_math_libraries_get_one_thread_per_cpu_the_container_may_use(tmp_path, cpus: float, threads: str) -> None:
+    """A numpy import starts one thread per host CPU; on a big host two such processes pass the process limit."""
+    sandbox = DockerCodingSandbox(working_dir=str(tmp_path / "wd"), cpu_limit=cpus)
+    env = sandbox._run_env(has_py_deps=False, has_node_deps=False)  # pyright: ignore[reportPrivateUsage]
+    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        assert env[name] == threads

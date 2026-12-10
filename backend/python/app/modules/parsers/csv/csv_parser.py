@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import sys
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Dict, List, Optional, TextIO, Tuple, TypeVar, Union
@@ -41,7 +42,7 @@ from app.services.resource_governor.kinds import ParseKind
 from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
 from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
 from app.utils.error_class import log_failure
-from app.utils.indexing_helpers import generate_simple_row_text
+from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_text
 from app.utils.indexing_metrics import note_rows_over_budget
 from app.utils.is_truncated import is_truncated
 from app.utils.llm import get_llm_for_role
@@ -56,10 +57,48 @@ from app.utils.table_enrichment import (
     fallback_table_summary,
     gather_or_cancel,
     stored_row_texts,
+    tables_without_model,
+    with_plain_table_summaries,
 )
 from app.utils.table_row_memory import with_row_digest
 
 logger = create_logger("csv_parser")
+
+
+def _cell_kind(value: Any) -> str:  # noqa: ANN401 - a raw cell (str) or a placeholder
+    """number, bool, date, text or empty; a blank cell arrives as the "null" placeholder."""
+    if value is None or not str(value).strip() or value == "null":
+        return "empty"
+    text = str(value).strip()
+    if text.lower() in ("true", "false"):
+        return "bool"
+    try:
+        float(text)
+        return "number"
+    except ValueError:
+        pass
+    try:
+        datetime.fromisoformat(text)
+        return "date"
+    except ValueError:
+        return "text"
+
+
+def _column_kinds(rows: list[list[Any]], width: int) -> list[str]:
+    """Each column's kind over the rows: its one non-empty kind, "mixed", or "empty"."""
+    kinds = []
+    for col in range(width):
+        seen = {_cell_kind(row[col]) for row in rows if col < len(row)} - {"empty"}
+        kinds.append(seen.pop() if len(seen) == 1 else "mixed" if seen else "empty")
+    return kinds
+
+
+def _same_kinds(a: list[str], b: list[str]) -> bool:
+    return len(a) == len(b) and all(x == y or "empty" in (x, y) for x, y in zip(a, b))
+
+
+def _same_row(a: list[Any], b: list[Any]) -> bool:
+    return len(a) == len(b) and all(str(x).strip() == str(y).strip() for x, y in zip(a, b))
 
 T = TypeVar("T")
 
@@ -71,6 +110,9 @@ MAX_HEADER_GENERATION_ROWS = 10  # Maximum number of rows to use for header gene
 MAX_SUMMARY_SAMPLE_ROWS = 10  # Maximum number of sample rows for table summary
 MIN_ROWS_FOR_HEADER_ANALYSIS = 1  # Minimum number of rows required for header analysis
 MAX_HEADER_DETECTION_ROWS = 10  # CSV uses 6 rows (vs Excel's 4)
+# Tables of a new shape per file whose headers and summary the model decides; past it they are decided
+# without the model. A file with this many differently shaped tables is rarely a table at all.
+MAX_TABLES_FOR_LLM = 10
 
 
 # Below this a table's rows are converted inline: the loop is shorter than the
@@ -137,9 +179,12 @@ class CSVParser:
         record_name: str,
         config: dict[str, Any] | None = None,
     ) -> ParseResult:
-            llm, _ = await get_llm_for_role(
-                self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            plain = await tables_without_model(config)
+            llm = None
+            if not plain:
+                llm, _ = await get_llm_for_role(
+                    self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
 
             if parse_pool.should_offload(len(content)):
                 tables = await self.read_tables_in_worker(content, record_name)
@@ -161,7 +206,10 @@ class CSVParser:
                     },
                 )
 
-            block_containers = await self.get_blocks_from_csv_with_multiple_tables(tables, llm)
+            if llm is None:
+                block_containers = self.build_plain_blocks(tables)
+            else:
+                block_containers = await self.get_blocks_from_csv_with_multiple_tables(tables, llm)
 
             return ParseResult(
                 block_container=block_containers,
@@ -169,6 +217,11 @@ class CSVParser:
                     "record_name": record_name,
                 },
             )
+
+    def build_plain_blocks(self, tables: list[dict[str, Any]]) -> BlocksContainer:
+        """Every row of ``tables`` as plain text with its headers (the first row of each table), with no model call
+        and a table summary written without the model: for an org whose AI mode turns table summaries off."""
+        return with_plain_table_summaries(self._build_basic_block_container_from_tables(tables, max_rows=sys.maxsize))
 
     async def parse_to_blocks_lightweight(
         self,
@@ -236,7 +289,7 @@ class CSVParser:
             # Pad/truncate to column_count.
             if len(headers) < column_count:
                 headers.extend(f"Column_{i + 1}" for i in range(len(headers), column_count))
-            headers = self._deduplicate_headers(headers[:column_count])
+            headers = deduplicate_headers(headers[:column_count])
 
             data_rows = raw_rows[1:]
             remaining = max_rows - rows_emitted
@@ -389,35 +442,6 @@ class CSVParser:
         selected_rows.sort(key=lambda x: x[0])
 
         return [row for _, row, _ in selected_rows]
-
-    def _deduplicate_headers(self, headers: List[str]) -> List[str]:
-        """
-        Add suffixes to duplicate headers: Header, Header_2, Header_3, etc.
-
-        Args:
-            headers: List of header strings (may contain duplicates)
-
-        Returns:
-            List of deduplicated headers with numeric suffixes
-        """
-        seen = {}
-        deduplicated = []
-        for header in headers:
-            # Get base name (use Column_N for empty headers)
-            base_name = header
-
-            # Handle duplicates by adding numeric suffix
-            if base_name in seen:
-                seen[base_name] += 1
-                unique_name = f"{base_name}_{seen[base_name]}"
-            else:
-                seen[base_name] = 1
-                unique_name = base_name
-
-            deduplicated.append(unique_name)
-
-        return deduplicated
-
 
     def read_raw_rows(self, file_stream: TextIO) -> List[List[str]]:
         """
@@ -579,7 +603,7 @@ class CSVParser:
             data_start_line = start_row
 
 
-        headers = self._deduplicate_headers(headers)
+        headers = deduplicate_headers(headers)
 
         # A Python loop over every cell: seconds for a large table. In a thread
         # the interpreter hands the GIL back every few milliseconds, where
@@ -587,6 +611,12 @@ class CSVParser:
         return await _off_loop_if_many_rows(
             len(data_rows), self._rows_to_dicts, data_rows, headers, column_count, data_start_line
         )
+
+    def _deterministic_header_rows(self, raw_rows: list[list[Any]]) -> int:
+        """1 when the first row reads as a header without asking the model: there are rows under it, and
+        each of its cells is text (a blank cell, the "null" placeholder, a number or a date is not a header)."""
+        # shortcut: a first row of text over rows of text reads as a header too; past MAX_TABLES_FOR_LLM only.
+        return int(len(raw_rows) > 1 and all(_cell_kind(v) == "text" for v in raw_rows[0]))
 
     def _rows_to_dicts(
         self,
@@ -924,6 +954,9 @@ class CSVParser:
 
         # Track cumulative row count at record level
         cumulative_row_count = 0
+        # The last table whose headers were decided, and how many the model decided.
+        decided: dict[str, Any] | None = None
+        tables_for_llm = 0
 
         # Process each table independently
         for table_idx, table in enumerate(tables):
@@ -932,20 +965,59 @@ class CSVParser:
             if not raw_rows:
                 continue
 
-            # Prepare rows for header detection (first N rows)
-            detection_rows = raw_rows[:MAX_HEADER_DETECTION_ROWS]
-
-            # Detect headers using LLM
-            detection = await self.detect_headers_with_llm(detection_rows, llm)
-            logger.info(f"Table {table_idx + 1}: has_headers={detection.has_headers}, num_header_rows={detection.num_header_rows}")
-
-            # Unified processing path - handles all three scenarios
-            csv_result, line_numbers = await self.process_table_with_header_info(
-                raw_rows,
-                detection,
-                table["start_row"],
-                llm
+            width = len(raw_rows[0])
+            shape = (table.get("start_col"), width)
+            same_place = decided is not None and decided["shape"] == shape
+            repeated_header = same_place and decided["header_row"] is not None and _same_row(raw_rows[0], decided["header_row"])
+            # A repeated header row, or rows of the same kinds in the same columns: the table before it, split by
+            # blank rows, so its headers and summary hold. Anything else is a table of its own. Kinds alone say little
+            # of text-only columns under a header of their own: such a block may be another table whose first row is
+            # its header, so it is judged afresh unless the cap leaves nothing else to do.
+            kinds_decide = same_place and (
+                decided["typed"] or decided["header_rows"] == 0 or tables_for_llm >= MAX_TABLES_FOR_LLM
             )
+            reused = repeated_header or (
+                kinds_decide and _same_kinds(_column_kinds(raw_rows[:MAX_HEADER_DETECTION_ROWS], width), decided["kinds"])
+            )
+            if reused:
+                skip = 1 if repeated_header else 0
+                csv_result, line_numbers = await _off_loop_if_many_rows(
+                    len(raw_rows), self._rows_to_dicts, raw_rows[skip:], decided["headers"], width, table["start_row"] + skip
+                )
+                logger.info(f"Table {table_idx + 1}: same shape as table {decided['index'] + 1}, its headers reused")
+            else:
+                by_model = tables_for_llm < MAX_TABLES_FOR_LLM
+                if by_model:
+                    tables_for_llm += 1
+                    detection = await self.detect_headers_with_llm(raw_rows[:MAX_HEADER_DETECTION_ROWS], llm)
+                    logger.info(f"Table {table_idx + 1}: has_headers={detection.has_headers}, num_header_rows={detection.num_header_rows}")
+                    csv_result, line_numbers = await self.process_table_with_header_info(
+                        raw_rows, detection, table["start_row"], llm
+                    )
+                    header_rows = detection.num_header_rows if detection.has_headers else 0
+                else:
+                    header_rows = self._deterministic_header_rows(raw_rows)
+                    headers = (
+                        deduplicate_headers(list(raw_rows[0])) if header_rows
+                        else [f"Column_{i + 1}" for i in range(width)]
+                    )
+                    csv_result, line_numbers = await _off_loop_if_many_rows(
+                        len(raw_rows), self._rows_to_dicts, raw_rows[header_rows:], headers, width, table["start_row"] + header_rows
+                    )
+                    logger.info(f"Table {table_idx + 1}: past {MAX_TABLES_FOR_LLM} tables, headers decided without the model")
+                if csv_result:
+                    kinds = _column_kinds(raw_rows[header_rows:header_rows + MAX_HEADER_DETECTION_ROWS], width)
+                    decided = {
+                        "index": table_idx,
+                        "shape": shape,
+                        "header_rows": header_rows,
+                        "header_row": raw_rows[0] if header_rows == 1 else None,
+                        "headers": list(csv_result[0].keys()),
+                        "kinds": kinds,
+                        "typed": any(k in ("number", "bool", "date") for k in kinds),
+                        "summary": None,
+                        "summary_by_model": False,
+                    }
 
             if not csv_result:
                 continue
@@ -957,8 +1029,18 @@ class CSVParser:
             # Check if cumulative count exceeds threshold
             use_llm_for_rows = cumulative_row_count <= threshold
 
-            # Get table summary (always use LLM)
-            table_summary = await self.get_table_summary(llm, csv_result)
+            if reused:
+                # A plain summary states its table's row count: written again for this block's rows.
+                table_summary = (
+                    decided["summary"] if decided["summary_by_model"]
+                    else fallback_table_summary(list(csv_result[0].keys()), table_row_count)
+                )
+            else:
+                plain = fallback_table_summary(list(csv_result[0].keys()), table_row_count)
+                table_summary = await self.get_table_summary(llm, csv_result) if by_model else plain
+                decided["summary"] = table_summary
+                # The model's own summary is reused as written; the plain one (also its answer on a failure) is not.
+                decided["summary_by_model"] = table_summary != plain
 
             # Create table BlockGroup
             table_group_index = len(block_groups)

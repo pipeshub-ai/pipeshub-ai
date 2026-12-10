@@ -1,0 +1,614 @@
+"""The typed record query and its result. See ``docs/record-query.md``.
+
+A query is plain JSON an agent can write: ``where`` is a list of conditions
+(all must hold), each condition one of the shapes below; ``aggregate``,
+``group_by`` and ``describe`` say what to compute. Every field name and value
+kind is checked against ``record_fields`` when the query is built, so a
+malformed query fails with a message naming what exists, before any database
+work.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import math
+from typing import Any, Literal, Union
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
+
+from app.modules.retrieval.record_fields import (
+    FIELDS,
+    FieldKind,
+    Store,
+    canonical_field,
+    canonical_record_type,
+    canonical_role,
+    field,
+)
+from app.modules.retrieval.record_query.paging import NEWEST, OLDEST, decode_cursor
+
+MAX_ROWS = 50
+MAX_GROUPS = 20
+MAX_DESCRIBED_VALUES = 20
+# Longest attribute name describe looks up; a lookup names one attribute, not a sentence.
+MAX_ATTRIBUTE_LOOKUP_CHARS = 100
+_RANGE_KINDS = (FieldKind.DATE, FieldKind.NUMBER)
+_LIST_KINDS = (FieldKind.VALUE, FieldKind.TEXT, FieldKind.RECORD)
+_DAY_MS = 86_400_000
+
+
+def _value_key(value: str) -> str:
+    return value.strip().upper().replace(" ", "_").replace("-", "_")
+
+
+def _field_name(name: object) -> object:
+    return canonical_field(name) if isinstance(name, str) else name
+
+
+def day_start_ms(value: str) -> int:
+    day = dt.date.fromisoformat(value[:10])
+    return int(dt.datetime.combine(day, dt.time(), tzinfo=dt.UTC).timestamp() * 1000)
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+class FieldCondition(_Strict):
+    """``{"field": "status", "in": ["OPEN"]}`` or ``{"field": "created", "from": "2026-03-01", "to": ...}``.
+    Values of a value field match case-insensitively; date bounds are whole
+    UTC days, both inclusive; number bounds are inclusive."""
+
+    field: str
+    in_: list[str] | None = Field(default=None, alias="in")
+    from_: str | float | None = Field(default=None, alias="from")
+    to: str | float | None = None
+    # ``{"field": name, "missing": true}``: the record carries no value for it
+    # (no property, or an empty list). Decided by the engine, never pushed.
+    missing: bool | None = None
+
+    @field_validator("field", mode="before")
+    @classmethod
+    def _canonical(cls, name: object) -> object:
+        return _field_name(name)
+
+    @model_validator(mode="after")
+    def _matches_kind(self) -> FieldCondition:
+        spec = field(self.field)
+        if self.missing is not None:
+            if self.missing is not True or self.in_ is not None or self.from_ is not None or self.to is not None:
+                raise ValueError(f"{self.field} takes \"missing\": true alone")
+            if spec.store is Store.EDGE:
+                raise ValueError(f"{self.field} is matched with its own condition, not \"field\"")
+            return self
+        if spec.kind in _LIST_KINDS:
+            if not self.in_ or self.from_ is not None or self.to is not None:
+                raise ValueError(f"{self.field} takes \"in\": [values]")
+            if spec.values:
+                declared = {_value_key(v): v for v in spec.values}
+                unknown = {v for v in self.in_ if _value_key(v) not in declared}
+                if unknown:
+                    raise ValueError(f"{self.field} has no value {sorted(unknown)}; values: {', '.join(spec.values)}")
+                # Echoed and evaluated as stored: "Not started" is not_started.
+                self.in_ = [declared[_value_key(v)] for v in self.in_]
+            elif self.field == "record_type":
+                self.in_ = [canonical_record_type(v) for v in self.in_]
+        elif spec.kind in _RANGE_KINDS:
+            if self.in_ is not None or (self.from_ is None and self.to is None):
+                raise ValueError(f"{self.field} takes \"from\" and/or \"to\"")
+            for bound in (self.from_, self.to):
+                if bound is None:
+                    continue
+                if spec.kind is FieldKind.DATE:
+                    day_start_ms(str(bound))
+                elif not _finite(bound):
+                    raise ValueError(f"{self.field} bounds are numbers")
+        else:
+            raise ValueError(f"{self.field} is matched with its own condition, not \"field\"")
+        return self
+
+    def bounds_ms(self) -> tuple[int | None, int | None]:
+        """A date range as epoch ms, the end at the last millisecond of its day."""
+        start = day_start_ms(str(self.from_)) if self.from_ is not None else None
+        end = day_start_ms(str(self.to)) + _DAY_MS - 1 if self.to is not None else None
+        return start, end
+
+
+class _People(_Strict):
+    role: str | None = None
+    ids: list[str] | None = Field(default=None, min_length=1)
+    # A full name, an email or "me"; the tool resolves it to ids before the engine runs.
+    name: str | None = None
+
+    @field_validator("role")
+    @classmethod
+    def _known_role(cls, role: str | None) -> str | None:
+        return None if role is None else canonical_role(role)
+
+    @field_validator("name")
+    @classmethod
+    def _named(cls, name: str | None) -> str | None:
+        if name is None:
+            return None
+        name = " ".join(name.split())
+        if not name:
+            raise ValueError("person name must not be blank")
+        return name
+
+    @model_validator(mode="after")
+    def _who(self) -> _People:
+        if not self.ids and self.name is None:
+            raise ValueError('person takes "name" (a full name, an email or "me") or "ids"')
+        return self
+
+
+class PersonCondition(_Strict):
+    """A person, by name, email, ``me`` or ids ``search_entities`` returned, in a role; no role means any."""
+
+    person: _People
+
+
+class _Range(_Strict):
+    from_: float | None = Field(default=None, alias="from")
+    to: float | None = None
+
+
+class _Amount(_Range):
+    currency: str | None = None
+
+
+class _Quantity(_Range):
+    dimension: str | None = None
+
+
+class _Dates(_Strict):
+    """Whole UTC days, both inclusive, as YYYY-MM-DD; or epoch ms, where a UTC
+    midnight ``to`` covers that whole day."""
+
+    from_: str | int | None = Field(default=None, alias="from")
+    to: str | int | None = None
+
+
+class _Mention(_Strict):
+    kind: str | list[str] | None = None  # several kinds: any of them
+    name: str | None = None
+    amount: _Amount | None = None
+    quantity: _Quantity | None = None
+    date: _Dates | None = None
+    percent: _Range | None = None
+
+
+def _finite(value: str | float) -> bool:
+    """Whether a number bound is a finite number; the evaluator compares it as a float."""
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _date_ms(value: str | int) -> int:
+    return value if isinstance(value, int) else day_start_ms(value)
+
+
+def _exclusive_end_ms(value: str | int) -> int:
+    """The graph's exclusive end for an inclusive ``to``: the next day for a
+    date or a UTC midnight, else the next millisecond."""
+    end = _date_ms(value)
+    return end + (_DAY_MS if isinstance(value, str) or end % _DAY_MS == 0 else 1)
+
+
+class MentionCondition(_Strict):
+    """Records whose text mentions a value named-entity extraction found: a
+    kind, a name, an amount (with currency), a quantity, a date, a percent.
+    A text mention, not a field of the record: it filters, never totals or
+    groups. The engine resolves it to record ids before the scan."""
+
+    mentions: _Mention
+    _record_ids: frozenset[str] | None = PrivateAttr(default=None)
+
+    @model_validator(mode="after")
+    def _valid(self) -> MentionCondition:
+        from app.modules.retrieval.entity_filters import entity_query_from
+
+        if not any(v is not None for v in self.mentions.model_dump().values()):
+            raise ValueError("mentions takes kind, name, amount, quantity, date or percent")
+        date = self.mentions.date
+        for bound in (date.from_, date.to) if date else ():
+            if isinstance(bound, str):
+                day_start_ms(bound)
+        if date and date.from_ is not None and date.to is not None and _date_ms(date.from_) >= _exclusive_end_ms(date.to):
+            raise ValueError("mentions date from must be on or before to")
+        # A condition that filters on nothing would resolve to no record and read as an exact zero.
+        if entity_query_from(self.entity_filter()) is None:
+            raise ValueError("mentions takes a kind, a name, or a bound of amount, quantity, date or percent")
+        return self
+
+    def entity_filter(self) -> dict[str, Any]:
+        """The condition as ``EntityFilterResolver`` reads it (the date end exclusive)."""
+        m, raw = self.mentions, {}
+        if m.kind:
+            raw["kinds"] = [m.kind] if isinstance(m.kind, str) else list(m.kind)
+        if m.name:
+            raw["name"] = m.name
+        if m.date and (m.date.from_ is not None or m.date.to is not None):
+            raw["mentionedDate"] = {
+                "from": None if m.date.from_ is None else _date_ms(m.date.from_),
+                "to": None if m.date.to is None else _exclusive_end_ms(m.date.to),
+            }
+        if m.amount:
+            raw["amount"] = {"min": m.amount.from_, "max": m.amount.to, "currency": m.amount.currency or ""}
+        if m.quantity:
+            raw["quantity"] = {"min": m.quantity.from_, "max": m.quantity.to, "dimension": m.quantity.dimension or ""}
+        if m.percent:
+            raw["percent"] = {"min": m.percent.from_, "max": m.percent.to}
+        return raw
+
+    @property
+    def record_ids(self) -> frozenset[str] | None:
+        """The records the mention resolved to; None before the engine resolves it."""
+        return self._record_ids
+
+    def resolve(self, record_ids: frozenset[str]) -> None:
+        self._record_ids = record_ids
+
+
+class _Ids(_Strict):
+    ids: list[str] = Field(min_length=1)
+
+
+class OrganizationCondition(_Strict):
+    organization: _Ids
+
+
+class _Links(_Strict):
+    ids: list[str] = Field(min_length=1)
+    relation: str | None = None
+
+
+class LinkCondition(_Strict):
+    linked_to: _Links
+
+
+class _Entity(_Strict):
+    type: str
+    id: str
+
+
+class EntityCondition(_Strict):
+    """Any entity ``find_records_by_entity`` takes: a topic, a record group, ..."""
+
+    entity: _Entity
+
+
+class ExtensionCondition(_Strict):
+    """A condition a module added (``record_query.extensions``), written
+    ``{"<name>": value}``. The engine resolves it before the scan to the
+    record query's own conditions and/or a walk; until then it matches nothing."""
+
+    name: str
+    value: Any
+    _resolution: Any = PrivateAttr(default=None)
+    # The records its walk reached through records the user can open; None until the scan ran.
+    _walk_members: frozenset[str] | None = PrivateAttr(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _keyed(cls, data: object) -> object:
+        if isinstance(data, dict) and len(data) == 1:
+            ((name, value),) = data.items()
+            if name in _extension_conditions():
+                return {"name": name, "value": value}
+        return data
+
+    @model_validator(mode="after")
+    def _parsed(self) -> ExtensionCondition:
+        ext = _extension_conditions().get(self.name)
+        if ext is None:
+            raise ValueError(f"unknown condition {self.name!r}")
+        if not isinstance(self.value, ext.model):
+            self.value = ext.model.model_validate(self.value)
+        return self
+
+    @model_serializer
+    def _as_written(self) -> dict[str, Any]:
+        value = self.value.model_dump(by_alias=True) if isinstance(self.value, BaseModel) else self.value
+        return {self.name: value}
+
+    @property
+    def resolution(self) -> Any:  # noqa: ANN401 - extensions.Resolution; imported late
+        return self._resolution
+
+    def resolve(self, resolution: Any) -> None:  # noqa: ANN401
+        self._resolution = resolution
+
+    @property
+    def walk_members(self) -> frozenset[str] | None:
+        return self._walk_members
+
+    def set_walk_members(self, members: frozenset[str]) -> None:
+        self._walk_members = members
+
+
+def _extension_conditions() -> dict[str, Any]:
+    from app.modules.retrieval.record_query.extensions import registry
+
+    return registry().conditions
+
+
+def _extension_aggregates() -> dict[str, Any]:
+    from app.modules.retrieval.record_query.extensions import registry
+
+    return registry().aggregates
+
+
+class AllOf(_Strict):
+    all_of: list[Condition] = Field(min_length=1)
+
+
+class AnyOf(_Strict):
+    any_of: list[Condition] = Field(min_length=1)
+
+
+class Not(_Strict):
+    not_: Condition = Field(alias="not")
+
+
+Condition = Union[  # noqa: UP007 - pydantic resolves the recursive union by name
+    FieldCondition, PersonCondition, OrganizationCondition, LinkCondition, EntityCondition, MentionCondition,
+    ExtensionCondition, AllOf, AnyOf, Not,
+]
+# The where-item keys the record query's own conditions use; no extension may take one.
+BUILTIN_CONDITION_KEYS = frozenset({
+    "field", "person", "organization", "linked_to", "entity", "mentions", "all_of", "any_of", "not",
+})
+BUILTIN_AGGREGATES = ("count", "sum", "min", "max", "avg")
+
+
+class Aggregate(_Strict):
+    """One of ``BUILTIN_AGGREGATES``, or an aggregate an extension added."""
+
+    op: str = "count"
+    field: str | None = None
+
+    @field_validator("field", mode="before")
+    @classmethod
+    def _canonical(cls, name: object) -> object:
+        return _field_name(name)
+
+    @model_validator(mode="after")
+    def _numeric(self) -> Aggregate:
+        added = _extension_aggregates().get(self.op)
+        if added is not None:
+            added.check_field(self.field)
+            return self
+        if self.op not in BUILTIN_AGGREGATES:
+            ops = [*BUILTIN_AGGREGATES, *_extension_aggregates()]
+            raise ValueError(f"unknown aggregate {self.op!r}; aggregates: {', '.join(ops)}")
+        if self.op == "count":
+            if self.field is not None:
+                raise ValueError("count takes no field")
+        elif self.field is None or field(self.field).kind not in _RANGE_KINDS:
+            numeric = sorted(n for n, f in FIELDS.items() if f.kind is FieldKind.NUMBER)
+            raise ValueError(f"{self.op} needs a number field: {', '.join(numeric)}")
+        return self
+
+
+class GroupBy(_Strict):
+    """Exactly one of: a value field, people in a role, organisations, or the month of a date field."""
+
+    field: str | None = None
+    person_role: str | None = None
+    by_person: bool = False
+    organization: bool = False
+    month: str | None = None
+
+    @field_validator("person_role")
+    @classmethod
+    def _known_role(cls, role: str | None) -> str | None:
+        return None if role is None else canonical_role(role)
+
+    @field_validator("field", "month", mode="before")
+    @classmethod
+    def _canonical(cls, name: object) -> object:
+        return _field_name(name)
+
+    @model_validator(mode="after")
+    def _one(self) -> GroupBy:
+        chosen = [self.field is not None, self.by_person or self.person_role is not None, self.organization,
+                  self.month is not None]
+        if sum(chosen) != 1:
+            raise ValueError("group_by takes exactly one of field, person_role/by_person, organization, month")
+        if self.field is not None and field(self.field).kind not in (FieldKind.VALUE, FieldKind.TEXT):
+            raise ValueError(f"group by {self.field} is not possible; group by a value field or use month")
+        if self.month is not None and field(self.month).kind is not FieldKind.DATE:
+            raise ValueError(f"month needs a date field, not {self.month}")
+        return self
+
+
+def walk_conditions(conditions: list[Condition]) -> list[Condition]:
+    """Every condition, nested ones included, parents first."""
+    out: list[Condition] = []
+    for cond in conditions:
+        out.append(cond)
+        if isinstance(cond, AllOf):
+            out += walk_conditions(cond.all_of)
+        elif isinstance(cond, AnyOf):
+            out += walk_conditions(cond.any_of)
+        elif isinstance(cond, Not):
+            out += walk_conditions([cond.not_])
+    return out
+
+
+def _is_container(cond: object) -> bool:
+    return isinstance(cond, FieldCondition) and cond.field == "container"
+
+
+def _top_level_only(cond: object) -> bool:
+    """Conditions the provider applies to the scan and the evaluator cannot decide nested."""
+    return isinstance(cond, (EntityCondition, MentionCondition, ExtensionCondition)) or _is_container(cond)
+
+
+class RecordQuery(_Strict):
+    where: list[Condition] = Field(default_factory=list)
+    aggregate: Aggregate = Field(default_factory=Aggregate)
+    group_by: GroupBy | None = None
+    top: int = Field(default=10, ge=1, le=MAX_GROUPS)
+    limit: int = Field(default=20, ge=0, le=MAX_ROWS)
+    sort: str = NEWEST
+    cursor: str | None = None
+    describe: list[str] = Field(default_factory=list)
+
+    @field_validator("sort")
+    @classmethod
+    def _sortable(cls, sort: str) -> str:
+        """``newest``, ``oldest`` or ``"<date or number field> asc|desc"``; one key only."""
+        sort = " ".join(sort.lower().split())
+        if sort in (NEWEST, OLDEST):
+            return sort
+        name, _, direction = sort.partition(" ")
+        with contextlib.suppress(ValueError):
+            name = canonical_field(name)
+        sort = f"{name} {direction}"
+        if direction not in ("asc", "desc") or name not in FIELDS or FIELDS[name].kind not in _RANGE_KINDS:
+            sortable = sorted(n for n, f in FIELDS.items() if f.kind in _RANGE_KINDS)
+            raise ValueError(f"sort is newest, oldest, or \"<field> asc\" / \"<field> desc\" with one of "
+                             f"{', '.join(sortable)}")
+        return sort
+
+    @model_validator(mode="after")
+    def _entities_on_top(self) -> RecordQuery:
+        def nested(cond: Condition) -> bool:
+            if _top_level_only(cond):
+                return True
+            if isinstance(cond, (AllOf, AnyOf)):
+                return any(nested(c) for c in (cond.all_of if isinstance(cond, AllOf) else cond.any_of))
+            return isinstance(cond, Not) and nested(cond.not_)
+
+        if any(nested(c) for c in self.where if not _top_level_only(c)):
+            raise ValueError(
+                "an entity, container, mentions or "
+                + "".join(f"{n}, " for n in _extension_conditions())
+                + "condition goes in the top-level where list, not inside all_of, any_of or not"
+            )
+        added = [c.name for c in self.where if isinstance(c, ExtensionCondition)]
+        if twice := sorted({n for n in added if added.count(n) > 1}):
+            raise ValueError(f"one {twice[0]} condition per query")
+        return self
+
+    @model_validator(mode="after")
+    def _cursor_fits(self) -> RecordQuery:
+        if self.cursor:
+            decode_cursor(self.sort, self.cursor)
+        return self
+
+    @field_validator("describe")
+    @classmethod
+    def _describable(cls, names: list[str]) -> list[str]:
+        """A declared value field (or another name of one) lists its values; any other name is looked up in the
+        attribute catalog."""
+        kept: list[str] = []
+        for raw in names:
+            name = " ".join(str(raw).split())
+            try:
+                name = canonical_field(name)
+            except ValueError:
+                if not name or len(name) > MAX_ATTRIBUTE_LOOKUP_CHARS:
+                    raise ValueError(f"describe takes a field name or an attribute name of at most "
+                                     f"{MAX_ATTRIBUTE_LOOKUP_CHARS} characters") from None
+            else:
+                if FIELDS[name].kind not in (FieldKind.VALUE, FieldKind.TEXT):
+                    raise ValueError(f"describe lists values of value fields; {name} is {FIELDS[name].kind.value}")
+            if name not in kept:
+                kept.append(name)
+        return kept
+
+    @property
+    def attribute_lookups(self) -> list[str]:
+        """``describe`` names that are not declared fields: attributes to find in the catalog."""
+        return [n for n in self.describe if n not in FIELDS]
+
+
+class Group(BaseModel):
+    key: str
+    label: str
+    count: int
+    value: float | None = None
+    # An added aggregate's value for the group (``extensions.AggregateExtension``).
+    extension_value: Any = None
+
+
+class RecordQueryResult(BaseModel):
+    total: int
+    approximate: bool = False
+    # Why ``approximate``: "limit" (the scan cap of admitted records was reached) or "incomplete" (the deadline or
+    # the candidate ceiling stopped the count; it says nothing of how many more records match).
+    stopped: Literal["limit", "incomplete"] | None = None
+    value: float | None = None
+    # An added aggregate's value over every match.
+    extension_value: Any = None
+    # Lines the added conditions say about what they counted (a walk's reach, a bound that stopped it).
+    notes: list[str] = Field(default_factory=list)
+    # Matched records that do not carry the aggregate's field, so are not in ``value``.
+    value_missing: int = 0
+    groups: list[Group] = Field(default_factory=list)
+    # Rows an organisation grouping puts in no group, by reason; never in ``groups``.
+    unassigned: list[Group] = Field(default_factory=list)
+    unknown: dict[str, int] = Field(default_factory=dict)
+    described: dict[str, list[Group]] = Field(default_factory=dict)
+    # Records whose status maps to no state category, by raw status, when the query
+    # filters on state category or describes it; a grouping by state category lists them itself.
+    no_state_category: dict[str, int] = Field(default_factory=dict)
+    # How many of those a state category condition could not judge (counted in ``unknown`` too).
+    no_state_category_unjudged: int = 0
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+    # Where ``rows`` starts among the matches, for "records 21-40 of 57".
+    offset: int = 0
+    next_cursor: str | None = None
+    # Records shown or left unknown that wait for classification on first use:
+    # the fields ``app.modules.pipeline.first_use`` needs to ask for it. Never rendered.
+    not_classified: list[dict[str, Any]] = Field(default_factory=list)
+    # What the recall check reconciles search against (``recall.py``); never rendered.
+    matched_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True)
+    matched_virtual_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True)
+    connector_ids: list[str] = Field(default_factory=list, exclude=True)
+    resolved_query: Any = Field(default=None, exclude=True)  # the RecordQuery as the engine ran it
+
+
+for _model in (AllOf, AnyOf, Not, RecordQuery):
+    _model.model_rebuild()
+
+
+__all__ = [
+    "MAX_DESCRIBED_VALUES",
+    "MAX_GROUPS",
+    "MAX_ROWS",
+    "Aggregate",
+    "AllOf",
+    "AnyOf",
+    "Condition",
+    "BUILTIN_AGGREGATES",
+    "BUILTIN_CONDITION_KEYS",
+    "EntityCondition",
+    "ExtensionCondition",
+    "FieldCondition",
+    "Group",
+    "GroupBy",
+    "LinkCondition",
+    "MentionCondition",
+    "Not",
+    "OrganizationCondition",
+    "PersonCondition",
+    "RecordQuery",
+    "RecordQueryResult",
+    "day_start_ms",
+    "walk_conditions",
+]

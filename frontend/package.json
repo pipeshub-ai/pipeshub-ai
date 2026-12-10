@@ -53,6 +53,7 @@
     "@lottiefiles/dotlottie-react": "^0.20.0",
     "@radix-ui/themes": "^3.3.0",
     "@react-oauth/google": "^0.13.5",
+    "@tanstack/react-virtual": "3.14.31",
     "@tiptap/core": "^3.32.0",
     "@tiptap/extension-placeholder": "^3.32.0",
     "@tiptap/pm": "^3.32.0",
@@ -64,9 +65,12 @@
     "axios": "^1.20.0",
     "chokidar": "^3.6.0",
     "cytoscape": "3.34.4",
+    "d3-force": "3.0.0",
     "dayjs": "^1.11.23",
     "docx-preview": "^0.4.1",
     "dompurify": "^3.4.17",
+    "graphology": "0.26.0",
+    "graphology-layout-forceatlas2": "0.10.1",
     "i18next": "^26.5.7",
     "i18next-browser-languagedetector": "^8.2.1",
     "immer": "^11.2.7",
@@ -89,6 +93,7 @@
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
+    "sigma": "4.0.6",
     "socket.io-client": "^4.8.4",
     "swr": "^2.5.1",
     "tiptap-markdown": "^0.9.0",
@@ -99,6 +104,7 @@
   "devDependencies": {
     "@playwright/test": "^1.64.1",
     "@testing-library/react": "^16.3.3",
+    "@types/d3-force": "3.0.10",
     "@types/node": "^26.6.5",
     "@types/pngjs": "^6.0.5",
     "@types/react": "^19.3.0",
@@ -111,6 +117,7 @@
     "eslint": "^10.13.0",
     "eslint-config-next": "^16.3.8",
     "fast-check": "^4.10.2",
+    "graphology-types": "0.24.8",
     "jsdom": "^26.1.0",
     "jszip": "^3.10.2",
     "monocart-reporter": "^2.15.1",
@@ -122,6 +129,7 @@
   },
   "overrides": {
     "postcss": "^8.5.23",
+    "ws": "^8.23.0",
     "katex": "$katex"
   }
 }

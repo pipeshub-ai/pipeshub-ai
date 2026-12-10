@@ -1,8 +1,9 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import http from 'http';
+import { Readable } from 'stream';
 import type { AddressInfo } from 'net';
 import { containsXSSPattern } from '../../../src/utils/xss-sanitization';
 import * as mdToMrkdwn from '../../../src/integrations/slack-bot/src/utils/md_to_mrkdwn';
@@ -40,6 +41,9 @@ import {
   readMessageFromObject,
   readMessageFromTextPayload,
   extractSlackErrorMessage,
+  SLACK_BACKEND_TROUBLE_MESSAGE,
+  resolveSlackErrorMessage,
+  resolveSlackErrorMessageAsync,
   normalizeSlackErrorMessage,
   formatSlackErrorMessage,
   isReadableStreamLike,
@@ -934,6 +938,80 @@ describe('slack-bot/helpers', () => {
 
       it('trims leading/trailing whitespace', () => {
         expect(normalizeSlackErrorMessage('  msg  ')).to.equal('msg');
+      });
+    });
+
+    describe('a failed backend call never posts the text axios wrote', () => {
+      const axiosError = (message: string, status?: number, data?: unknown) =>
+        new AxiosError(
+          message,
+          undefined,
+          undefined,
+          {},
+          status === undefined ? undefined : ({ status, data } as any),
+        );
+      const both = async (error: unknown) => [
+        resolveSlackErrorMessage(error),
+        await resolveSlackErrorMessageAsync(error),
+      ];
+
+      for (const [label, error] of [
+        ['a 502 with no body', axiosError('Request failed with status code 502', 502, '')],
+        ['a 503 with an unreadable body', axiosError('Request failed with status code 503', 503, {})],
+        ['a refused connection', axiosError('connect ECONNREFUSED 10.0.0.5:8000')],
+      ] as const) {
+        it(`says PipesHub is having trouble for ${label}`, async () => {
+          expect(await both(error)).to.deep.equal([
+            SLACK_BACKEND_TROUBLE_MESSAGE,
+            SLACK_BACKEND_TROUBLE_MESSAGE,
+          ]);
+        });
+      }
+
+      it('never posts the text or HTML body of a 5xx, whether it arrives as text or as a stream', async () => {
+        const page = '<html><body>502 upstream backend-7.internal:8000</body></html>';
+        for (const body of [page, Buffer.from(page), Readable.from([page])]) {
+          expect(await resolveSlackErrorMessageAsync(axiosError('Request failed', 502, body))).to.equal(
+            SLACK_BACKEND_TROUBLE_MESSAGE,
+          );
+        }
+        const json = JSON.stringify({ message: 'The model is not configured.' });
+        expect(await resolveSlackErrorMessageAsync(axiosError('Request failed', 502, json))).to.equal(
+          'The model is not configured.',
+        );
+      });
+
+      it('still shows a plain-text reason below 500', async () => {
+        expect(await resolveSlackErrorMessageAsync(axiosError('Request failed', 400, 'Query is too long.'))).to.equal(
+          'Query is too long.',
+        );
+      });
+
+      for (const status of [401, 404]) {
+        it(`uses the default sentence for a ${status} with no body`, async () => {
+          const error = axiosError(`Request failed with status code ${status}`, status);
+          expect(await both(error)).to.deep.equal([
+            DEFAULT_SLACK_ERROR_MESSAGE,
+            DEFAULT_SLACK_ERROR_MESSAGE,
+          ]);
+        });
+      }
+
+      it('keeps the message the server sent', async () => {
+        const error = axiosError('Request failed with status code 502', 502, {
+          error: { message: 'The model is not configured.' },
+        });
+        expect(await both(error)).to.deep.equal([
+          'The model is not configured.',
+          'The model is not configured.',
+        ]);
+      });
+
+      it('keeps the message of an error that is not from axios', async () => {
+        expect(await both(new Error('Failed to start Slack stream'))).to.deep.equal([
+          'Failed to start Slack stream',
+          'Failed to start Slack stream',
+        ]);
       });
     });
 

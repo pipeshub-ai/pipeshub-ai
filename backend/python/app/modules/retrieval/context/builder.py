@@ -4,6 +4,10 @@ The search tool, first-turn prefetch and the legacy retrieval tool all go
 through ``KnowledgeContextBuilder.build``, so they cannot drift apart:
 
     hits -> units -> rank, keep the best -> neighbours -> FK tables -> graph context
+
+With an ``EvidencePlan`` (an org in a Private mode) the rank step is ``select_evidence``: rerank and cut to the
+evidence budget, on the units of the records retrieval admitted, and no neighbours are added past that budget. The
+enriched units are cut to that budget once more, so FK tables and graph headers cannot take the evidence past it.
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.modules.retrieval.context.evidence import fit_to_budget, select_evidence
 from app.modules.retrieval.context.neighbours import expand_neighbours
 from app.modules.retrieval.context.ranking import rank_units
 from app.utils.chat_helpers import (
@@ -25,6 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from app.config.configuration_service import ConfigurationService
+    from app.modules.retrieval.context.evidence import EvidencePlan, SelectedEvidence
     from app.modules.retrieval.context.units import Unit
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -36,6 +42,8 @@ class KnowledgeContext:
     """Chosen units, most relevant first; neighbours and FK tables after the hits."""
     virtual_record_id_to_result: dict[str, Any]
     """The records those units belong to, and nothing else."""
+    selection: SelectedEvidence | None = None
+    """How the evidence was chosen, when an ``EvidencePlan`` was given."""
 
 
 class KnowledgeContextBuilder:
@@ -66,6 +74,7 @@ class KnowledgeContextBuilder:
         is_multimodal_llm: bool,
         max_units: int | None = None,
         include_fk_children: bool = False,
+        evidence: EvidencePlan | None = None,
     ) -> KnowledgeContext:
         """``max_units`` caps the units shown. Hits take it first; neighbours
         get only the slots the hits left, as they always did.
@@ -84,9 +93,16 @@ class KnowledgeContextBuilder:
             graph_provider=self._graph_provider,
         )
         units = [unit for unit in units if records.get(unit.get("virtual_record_id")) is not None]
-        ranked = rank_units(units, max_units)
-        spare = None if max_units is None else max(max_units - len(ranked), 0)
-        ranked = expand_neighbours(ranked, records, limit=spare)
+        selection: SelectedEvidence | None = None
+        if evidence is not None:
+            selection = await select_evidence(
+                units, readable=virtual_to_record_map, records=records, plan=evidence,
+            )
+            ranked = selection.units
+        else:
+            ranked = rank_units(units, max_units)
+            spare = None if max_units is None else max(max_units - len(ranked), 0)
+            ranked = expand_neighbours(ranked, records, limit=spare)
 
         kept = {unit.get("virtual_record_id") for unit in ranked}
         records = {vrid: record for vrid, record in records.items() if vrid in kept}
@@ -114,4 +130,10 @@ class KnowledgeContextBuilder:
         await keep_record_text_inside_connection(
             records.values(), self._graph_provider, self._user_id, self._org_id, self._connection_sources,
         )
-        return KnowledgeContext(ranked=ranked, virtual_record_id_to_result=records)
+        if selection is not None and evidence is not None and evidence.evidence_tokens is not None:
+            # Enrichment appended related tables and record headers past the first cut: the budget holds for what is shown.
+            selection.units = ranked
+            ranked = fit_to_budget(selection, records, evidence.evidence_tokens, evidence.query)
+            kept = {unit.get("virtual_record_id") for unit in ranked}
+            records = {vrid: record for vrid, record in records.items() if vrid in kept}
+        return KnowledgeContext(ranked=ranked, virtual_record_id_to_result=records, selection=selection)

@@ -39,6 +39,10 @@ from app.services.parsing.interface import (
     ParserProvider,
 )
 from app.services.resource_governor.kinds import ParseKind
+from app.utils.user_errors import (
+    is_page_detection_failed_note,
+    is_unreadable_pages_note,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -67,6 +71,11 @@ def indexed_as_text_note(extension: str) -> str:
 
 def is_text_fallback_note(value: object) -> bool:
     return isinstance(value, str) and value.endswith(_NOTE_SUFFIX)
+
+
+def is_clearable_parse_note(value: object) -> bool:
+    """A note a parse writes about how it read the file, which a later parse that reads it cleanly drops."""
+    return is_text_fallback_note(value) or is_unreadable_pages_note(value) or is_page_detection_failed_note(value)
 
 
 # What stops a parse without saying anything about the file's content.

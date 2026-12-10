@@ -9,7 +9,7 @@ import { useToastStore } from '@/lib/store/toast-store';
 import { i18n } from '@/lib/i18n';
 import { engineName } from '../../ai-accounts/access-copy';
 import { enginesNotOk, setupCounts } from '../../ai-accounts/engine-setup';
-import type { EngineSetup, SetupCheck, SetupCheckId, SetupFix, SetupState } from '../../ai-accounts/types';
+import type { EngineSetup, SetupCheck, SetupCheckId, SetupFix, SetupReasonCode, SetupState } from '../../ai-accounts/types';
 
 // Literal keys, so `i18n:keys` checks every one.
 const NAMES: Readonly<Record<SetupCheckId, () => string>> = {
@@ -28,6 +28,17 @@ const MISSING: Readonly<Record<SetupCheckId, (engines: string) => string>> = {
   images: (engines) => i18n.t('aiAccounts.codingEngine.setup.missing.images', { engines }),
   models: (engines) => i18n.t('aiAccounts.codingEngine.setup.missing.models', { engines }),
   labs: () => i18n.t('aiAccounts.codingEngine.setup.missing.labs'),
+};
+
+/**
+ * A reason the state alone does not say: no sandbox by the server's own setting (not set up, so nothing to re-check),
+ * a check waiting on it, or a broker that could not be reached (an outage, which a re-check may clear).
+ */
+const REASONS: Readonly<Record<SetupReasonCode, () => string>> = {
+  code_execution_off: () => i18n.t('aiAccounts.codingEngine.setup.reason.code_execution_off'),
+  no_sandbox_broker: () => i18n.t('aiAccounts.codingEngine.setup.reason.no_sandbox_broker'),
+  needs_engine_sandbox: () => i18n.t('aiAccounts.codingEngine.setup.reason.needs_engine_sandbox'),
+  broker_unreachable: () => i18n.t('aiAccounts.codingEngine.setup.reason.broker_unreachable'),
 };
 
 /** A check's name, in the reader's language. */
@@ -145,11 +156,16 @@ function CheckRow({ check }: { check: SetupCheck }) {
   const { t } = useTranslation();
   const mark = MARKS[check.state];
   const line =
-    check.state === 'action_needed'
-      ? MISSING[check.id](engineList(enginesNotOk(check)))
-      : check.state === 'unknown'
-        ? t('aiAccounts.codingEngine.setup.unknown')
-        : null;
+    check.state === 'ok'
+      ? null
+      : check.reasonCode === 'broker_unreachable' && check.id !== 'engine_sandbox'
+        ? // The install hint once, on the engine sandbox row; the rows it also leaves unknown only say so.
+          t('aiAccounts.codingEngine.setup.reason.broker_unreachable_short')
+        : check.reasonCode !== undefined
+          ? REASONS[check.reasonCode]()
+          : check.state === 'action_needed'
+            ? MISSING[check.id](engineList(enginesNotOk(check)))
+            : t('aiAccounts.codingEngine.setup.unknown');
   return (
     <Flex gap="2" align="start" data-testid={`engine-setup-check-${check.id}`} data-state={check.state}>
       <Box style={{ paddingTop: 2 }}>
@@ -187,6 +203,7 @@ function Fix({ check, fix }: { check: SetupCheckId; fix: SetupFix }) {
         await navigator.clipboard.writeText(fix.value);
         addToast({ variant: 'success', title: t('aiAccounts.codingEngine.setup.copied') });
       } catch {
+        // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
         addToast({ variant: 'error', title: t('aiAccounts.codingEngine.setup.copyFailed') });
       }
     };

@@ -303,10 +303,176 @@ def test_classify_exception_keeps_a_missing_model_message() -> None:
     assert classify_exception(exc) == ("llm_not_configured", str(exc))
 
 
+def test_classify_exception_keeps_a_private_mode_placement_refusal_code() -> None:
+    """A Private AI mode's refusal of a model that is not local keeps its own code on the RUN_ERROR, so an API or MCP
+    client can tell it from a missing model; any other placement refusal without an answer code still reads as one."""
+    from app.agents.agent_loop.error_classification import classify_exception
+    from app.ai_mode.funnel import NOT_LOCAL_REASON, ModelNotLocalError
+    from app.utils.llm import ModelNotAllowedError
+
+    refused = ModelNotLocalError.because(NOT_LOCAL_REASON.format(what="AI model"), "AI model")
+    assert classify_exception(refused) == ("AI_MODE_PLACEMENT_REFUSED", str(refused))
+    assert classify_exception(ModelNotAllowedError("not here"))[0] == "llm_not_configured"
+
+
 def test_classify_exception_classifies_other_exceptions_by_text() -> None:
     from app.agents.agent_loop.error_classification import classify_exception
 
     assert classify_exception(RuntimeError("Error code: 429 - rate limit"))[0] == "rate_limit"
+
+
+class TestErrorDetail:
+    """`error_detail`: the provider's own reason for a failure someone has to fix, which the web app shows beside its
+    words for the answer's code; nothing for a failure that waiting fixes, nor for a rejected key."""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (
+                "LLM call failed: Error code: 429 - {'error': {'message': 'You exceeded your current quota, please "
+                "check your plan and billing details.', 'type': 'insufficient_quota'}}",
+                "You exceeded your current quota, please check your plan and billing details.",
+            ),
+            (
+                "Error code: 404 - {'error': {'message': 'The model `gpt-9` does not exist', 'code': 'model_not_found'}}",
+                "The model `gpt-9` does not exist",
+            ),
+            (
+                # A gateway's per-user budget: its own code, and the reason says which limit.
+                "LLM call failed: Error code: 400 - {'error': {'message': 'Budget has been exceeded! Current cost: "
+                "12.5, Max budget: 10.0', 'type': 'budget_exceeded', 'code': '400'}}",
+                "Budget has been exceeded! Current cost: 12.5, Max budget: 10.0",
+            ),
+            (
+                # Google's genai SDK words its errors `<status> <STATUS>. {...}`.
+                "LLM call failed: Gemini transport error (complete): 400 INVALID_ARGUMENT. {'error': {'code': 400, "
+                "'message': 'Model gemini-9 is not found for API version v1beta.', 'status': 'INVALID_ARGUMENT'}}",
+                "Model gemini-9 is not found for API version v1beta.",
+            ),
+        ],
+    )
+    def test_a_failure_to_fix_gives_the_providers_reason(self, raw: str, expected: str) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        assert error_detail(raw) == expected
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "Error code: 429 - {'error': {'message': 'Your requests to gpt-5.4 have exceeded rate limit.'}}",
+            "Error code: 503 - {'error': {'message': 'The engine is currently overloaded on host 10.0.0.4'}}",
+            "Request timed out after 30s",
+            "tool exploded",
+            "",
+            None,
+        ],
+    )
+    def test_a_passing_failure_or_one_without_a_body_gives_none(self, raw: str | None) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        assert error_detail(raw) is None
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "abc123def456ghi789",  # short
+            "abc.def.ghi.jkl",  # dotted
+            "abcdefghijklmnopqrstuvwx",  # letters only
+            "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789",  # a known shape
+        ],
+    )
+    def test_a_rejected_key_gives_none_whatever_its_answer_quotes(self, key: str) -> None:
+        """A provider can quote the key back in any shape, and only its value could be masked for sure: a rejected
+        key's answer keeps its code's words alone (the AI model check shows the provider's reason, masked by value)."""
+        from app.agents.agent_loop.error_classification import error_detail
+
+        for raw in (
+            f"Error code: 401 - {{'error': {{'message': 'Incorrect API key provided: {key}.', 'code': 'invalid_api_key'}}}}",
+            "LLM call failed: Anthropic API error (complete): Error code: 401 - {'type': 'error', 'error': "
+            f"{{'type': 'authentication_error', 'message': 'invalid x-api-key {key}'}}}}",
+            f"Error code: 403 - {{'error': {{'message': 'Permission denied for key {key}'}}}}",
+            "401 Unauthorized: invalid api key",
+        ):
+            assert classify_error(raw)[0] == "auth_error", raw
+            assert error_detail(raw) is None, raw
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            # A key named like a quota hint: the answer reads as quota_exceeded, but the failure is the key's.
+            "Error code: 401 - {'error': {'message': 'Incorrect API key provided: credit_balance.', "
+            "'code': 'invalid_api_key'}}",
+            "Error code: 429 - {'error': {'message': 'insufficient_quota for api_key abc.def', 'type': 'insufficient_quota'}}",
+            "Error code: 404 - {'error': {'message': 'No deployment for this API key: abc123', 'code': 'DeploymentNotFound'}}",
+        ],
+    )
+    def test_a_keys_failure_in_another_class_gives_none(self, raw: str) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        assert classify_error(raw)[0] != "auth_error"
+        assert error_detail(raw) is None
+
+    def test_keys_links_and_account_ids_are_removed(self) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        detail = error_detail(
+            "Error code: 404 - {'error': {'message': 'The model gpt-9 does not exist or the request with "
+            "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789 for organization org-AbC123xyz has no access to it. See "
+            "https://platform.openai.com/docs/models.', 'code': 'model_not_found'}}"
+        )
+        assert detail is not None and detail.startswith("The model gpt-9 does not exist")
+        assert "abcdefghijklmnopqrstuvwxyz0123456789" not in detail
+        assert "org-AbC123xyz" not in detail
+        assert "https://" not in detail
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "0123456789abcdef0123456789abcdef",  # Azure-style hex
+            "AbCdEf0123456789GhIjKl",  # 22 letters and digits
+            "live_0123456789abcdefghij-klmnopqrstuv",  # separators, 38 long
+        ],
+    )
+    def test_a_bare_key_the_provider_quotes_is_removed(self, key: str) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        detail = error_detail(f"Error code: 400 - {{'error': {{'message': 'Unrecognized request argument: {key}.'}}}}")
+        assert detail == "Unrecognized request argument: [redacted]."
+
+    def test_a_bare_key_across_the_length_cap_leaves_no_fragment(self) -> None:
+        """The key is masked in the whole message, before the cap: cut first, its first half would match nothing."""
+        from app.agents.agent_loop.error_classification import error_detail
+
+        key = "0123456789abcdef0123456789abcdef"
+        lead = "word " * 44 + "abc "  # 224 characters of short words: the key starts across the cut
+        detail = error_detail(f"Error code: 400 - {{'error': {{'message': '{lead}{key} and more'}}}}")
+        assert detail is not None and len(detail) <= 240
+        assert "0123456789abcdef" not in detail
+        assert detail.startswith(lead + "[redacted]")
+
+    @pytest.mark.parametrize(
+        "model", ["claude-3-5-sonnet-20241022", "gpt-4o-2024-08-06", "gemini-2.5-flash-preview-05-20"]
+    )
+    def test_a_model_name_is_kept(self, model: str) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        raw = f"Error code: 404 - {{'error': {{'message': 'The model `{model}` does not exist', 'code': 'model_not_found'}}}}"
+        assert error_detail(raw) == f"The model `{model}` does not exist"
+
+    def test_googles_form_leaves_the_answer_as_it_was(self) -> None:
+        """Only `error_detail` reads Google's `400 INVALID_ARGUMENT. {...}` body: `classify_error`'s answer for it
+        is the one it gave before, with its advice whole."""
+        raw = "400 INVALID_ARGUMENT. {'error': {'code': 400, 'message': 'request too large'}}"
+        assert classify_error(raw) == ("request_too_large", classify_error("request too large")[1])
+        from app.agents.agent_loop.error_classification import error_detail
+
+        assert error_detail(raw) == "request too large"
+
+    def test_a_long_reason_is_capped(self) -> None:
+        from app.agents.agent_loop.error_classification import error_detail
+
+        detail = error_detail("Error code: 400 - {'error': {'message': '" + "bad value " * 100 + "'}}")
+        assert detail is not None and len(detail) <= 240 and detail.endswith("…")
 
 
 class TestRunErrorText:

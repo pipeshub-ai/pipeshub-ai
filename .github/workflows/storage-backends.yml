@@ -18,16 +18,11 @@ on:
     branches:
       - 'main'
     paths:
-      - 'backend/nodejs/apps/src/modules/storage/**'
-      - 'backend/nodejs/apps/src/libs/services/mongo.service.ts'
-      - 'backend/nodejs/apps/src/libs/repositories/**'
-      - 'backend/nodejs/apps/src/libs/db/uow.ts'
-      - 'backend/nodejs/apps/src/libs/errors/storage.errors.ts'
+      # The Mongo store tests load schemas, services and controllers from most modules, so any source change runs them.
+      - 'backend/nodejs/apps/src/**'
       - 'scripts/assert_no_skips.py'
-      - 'backend/nodejs/apps/src/modules/user_management/services/user-admin.service.ts'
-      - 'backend/nodejs/apps/src/modules/user_management/repositories/**'
-      - 'backend/nodejs/apps/src/modules/user_management/schema/**'
       - 'backend/nodejs/apps/tests/stores/**'
+      - 'backend/nodejs/apps/tests/modules/prompt_library/**'
       - 'backend/nodejs/apps/package.json'
       - 'backend/nodejs/apps/package-lock.json'
       - '.github/workflows/storage-backends.yml'
@@ -118,7 +113,17 @@ jobs:
           # Azurite's published development account; not a secret.
           STORAGE_IT_AZURE_CONNECTION_STRING: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;
           TS_NODE_PROJECT: tsconfig.test.json
-        run: npx mocha --no-config --require ts-node/register --exit tests/stores/storage-adapters.itest.ts
+        run: npx mocha --no-config --require ts-node/register --exit --reporter xunit --reporter-option output="$RUNNER_TEMP/storage-junit.xml" tests/stores/storage-adapters.itest.ts
+
+      - name: No unexpected skips
+        if: ${{ always() }}
+        working-directory: .
+        env:
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          # The new-container case is Azure only; it skips itself on S3.
+          if [ "$BACKEND" = s3 ]; then set -- --allow "uploads straight away to a container that does not exist yet"; fi
+          python3 scripts/assert_no_skips.py "$RUNNER_TEMP/storage-junit.xml" "$@"
 
   mongodb:
     name: MongoDB (${{ matrix.topology }})
@@ -187,7 +192,8 @@ jobs:
           MONGO_IT_URI: ${{ matrix.uri }}
           REPLICA_SET_AVAILABLE: ${{ matrix.rs_available }}
           TS_NODE_PROJECT: tsconfig.test.json
-        run: npx mocha --no-config --require ts-node/register --exit --reporter xunit --reporter-option output="$RUNNER_TEMP/mongo-junit.xml" tests/stores/mongo-transactions.itest.ts tests/stores/mongoose-hooks.itest.ts tests/stores/mongo-document.itest.ts tests/stores/mongo-notification.itest.ts
+        # Every Mongo store test; mongo-fence needs enableTestCommands for its fail points and runs in docstore-migrate.yml.
+        run: npx mocha --no-config --require ts-node/register --exit --reporter xunit --reporter-option output="$RUNNER_TEMP/mongo-junit.xml" --ignore tests/stores/mongo-fence.itest.ts 'tests/stores/mongo*.itest.ts'
 
       - name: No unexpected skips, and the document store contract ran
         if: ${{ always() }}

@@ -11,3 +11,4 @@ Connector integration coverage
 Dependency review
 Edition guard
 integration-suite-guards
+Migration revision ids

@@ -16,11 +16,11 @@ import {
   Checkbox,
   Flex,
   IconButton,
-  SegmentedControl,
   Text,
   VisuallyHidden,
 } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
 import { UniversalToolsetRowIcon } from './universal-toolset-row-icon';
@@ -40,7 +40,7 @@ import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
 import { McpServerIcon } from '@/app/(main)/workspace/mcp-servers/components';
 import type { McpMyServerEntry } from '@/app/(main)/workspace/mcp-servers/types';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
-import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { CollectionsTab } from './connectors-collections/collections-tab';
 import { McpConnectRows, mcpServersToConnect } from './mcp-connect-rows';
@@ -77,39 +77,25 @@ function UniversalAgentFilterTablist({
   hiddenTabs?: TabValue[];
 }) {
   const { t } = useTranslation();
-  const visibleTabValues = useMemo(
-    () => TAB_VALUES.filter((v) => !hiddenTabs.includes(v)),
-    [hiddenTabs]
+  const items = useMemo(
+    () =>
+      TAB_VALUES.filter((v) => !hiddenTabs.includes(v)).map((v) => ({
+        value: v,
+        label: labels[v],
+        disabled: disabledTabs.includes(v),
+      })),
+    [hiddenTabs, disabledTabs, labels]
   );
 
   return (
-    // The one segmented control of the apps panel; its items hug their labels.
-    // Items cannot be disabled one by one, so a disabled tab ignores the pick.
-    <SegmentedControl.Root
-      size="2"
-      radius="small"
+    // The one segmented control of the apps panel: segments hug their labels and one pill slides between them.
+    <SegmentedTabs
+      size="1"
       aria-label={t('chat.agentResources.filterTabsLabel', { defaultValue: 'What to show' })}
       value={value}
-      onValueChange={(next) => {
-        const tab = next as TabValue;
-        if (!disabledTabs.includes(tab)) onValueChange(tab);
-      }}
-      style={{ flexShrink: 0, maxWidth: '100%' }}
-    >
-      {visibleTabValues.map((tabValue) => {
-        const isDisabled = disabledTabs.includes(tabValue);
-        return (
-          <SegmentedControl.Item
-            key={tabValue}
-            value={tabValue}
-            aria-disabled={isDisabled || undefined}
-            style={isDisabled ? { color: 'var(--text-placeholder)', cursor: 'not-allowed' } : undefined}
-          >
-            {labels[tabValue]}
-          </SegmentedControl.Item>
-        );
-      })}
-    </SegmentedControl.Root>
+      onValueChange={onValueChange}
+      items={items}
+    />
   );
 }
 
@@ -396,7 +382,7 @@ export function UniversalAgentResourcesPanel({
       } catch (err) {
         console.error('[UniversalAgentResourcesPanel] Failed to load my-toolsets page', page, err);
         if (quiet) {
-          toast.error(t('chat.universalAgent.toolsLoadError', { defaultValue: 'Failed to load available actions.' }));
+          toastApiFailure(err, t('chat.universalAgent.toolsLoadError', { defaultValue: 'Failed to load available actions.' }));
         } else if (page === 1) {
           // Mark cache so the initial-load effect does not retry in a tight loop on failure.
           _actionsPageCache = { ..._actionsPageCache, lastFetchedAt: Date.now() };
@@ -464,7 +450,7 @@ export function UniversalAgentResourcesPanel({
       _mcpCache = { ..._mcpCache, lastFetchedAt: Date.now() };
       const message = t('chat.universalAgent.mcpLoadError', { defaultValue: 'Failed to load MCP servers.' });
       // A background refresh that fails keeps the servers already shown, like the Actions list does.
-      if (quiet) toast.error(message);
+      if (quiet) toastApiFailure(err, message);
       else setMcpError(message);
       setMcpLoading(false);
       return undefined;
@@ -485,14 +471,15 @@ export function UniversalAgentResourcesPanel({
     void loadMcp();
   }, [mcpEnabled, mcpLoading, loadMcp]);
 
-  // Fresh on every visit to the Actions or MCP tab: one may have been connected or removed since the
-  // panel opened, which the cache above would otherwise hide for up to CACHE_TTL_MS.
-  const visitedTabRef = useRef(tab);
+  // Fresh on every visit to the Actions or MCP tab, including the one the panel opens on: one may have
+  // been connected or removed since, which the cache above would otherwise hide for up to CACHE_TTL_MS.
+  // A tab with nothing listed reloads with its skeleton; one with items refreshes them in place.
+  const visitedTabRef = useRef<typeof tab | null>(null);
   useEffect(() => {
     if (visitedTabRef.current === tab) return;
     visitedTabRef.current = tab;
-    if (tab === 'actions' && actionsEnabled) void loadPage(1, { quiet: true });
-    if (tab === 'mcp' && mcpEnabled) void loadMcp({ quiet: true });
+    if (tab === 'actions' && actionsEnabled) void loadPage(1, { quiet: toolCatalog.length > 0 });
+    if (tab === 'mcp' && mcpEnabled) void loadMcp({ quiet: mcpCatalog.length > 0 });
   }, [tab, actionsEnabled, mcpEnabled, loadPage, loadMcp]);
 
   // ── Tool selection helpers (same semantics as AgentScopedResourcesPanel) ──
@@ -1155,14 +1142,15 @@ export function UniversalAgentResourcesPanel({
       <Flex align="center" justify="between" gap="2" style={{ flexShrink: 0 }}>
         <Button
           type="button"
-          size="2"
-          variant="outline"
+          size="1"
+          variant="ghost"
           color="gray"
+          className="touch-size"
           onClick={resetToDefaults}
-          style={{ height: 32, cursor: 'pointer' }}
+          style={{ height: 28, margin: 0, padding: '0 var(--space-2)', gap: 'var(--space-1)', cursor: 'pointer' }}
         >
-          <MaterialIcon name="restart_alt" size={14} color="var(--neutral-11)" />
-          <Text size="2" weight="medium" style={{ color: 'var(--neutral-12)' }}>
+          <MaterialIcon name="restart_alt" size={16} color="var(--slate-11)" />
+          <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
             {t('chat.agentResources.resetDefaults', { defaultValue: 'Reset to defaults' })}
           </Text>
         </Button>

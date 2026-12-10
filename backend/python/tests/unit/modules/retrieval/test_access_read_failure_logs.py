@@ -25,7 +25,12 @@ from app.modules.retrieval.entity_filters import (
     EntityFilterUnavailableError,
 )
 from tests.support.graph_read_errors import CASES, GRAPH_KEY, SENTINELS, wrapped
-from tests.support.log_capture import assert_not_logged, assert_text_free, failure_line
+from tests.support.log_capture import (
+    HANDLER_HELPERS,
+    assert_not_logged,
+    assert_text_free,
+    failure_line,
+)
 from tests.unit.modules.retrieval.test_narrow_access_fallback import (
     ORG,
     _Access,
@@ -368,3 +373,9 @@ async def test_an_unreadable_selection_answers_unavailable_with_one_line(
     _checked(log, "search.selection_unreadable", "_resolve_selection", error_class, level)
     _no_user_in_warnings(log)
 
+
+def test_every_handler_helper_the_log_capture_accepts_is_a_real_method() -> None:
+    """A renamed helper would make its log lines match no source and the checks above would fail for the wrong reason, or pass vacuously."""
+    for handler, helpers in HANDLER_HELPERS.items():
+        for name in (handler, *helpers):
+            assert callable(getattr(mod.RetrievalService, name, None)), name

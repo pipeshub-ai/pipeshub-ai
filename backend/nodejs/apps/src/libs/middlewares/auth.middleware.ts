@@ -17,10 +17,14 @@ import {
 } from '../repositories/activity';
 import { getUserRepository } from '../repositories/user';
 import { findSessionRefusal } from '../utils/user-session.utils';
+import { resetLinkRefusal } from '../utils/reset-link-account';
 import { TokenScopes } from '../enums/token-scopes.enum';
 import { OAuthTokenService } from '../../modules/oauth_provider/services/oauth_token.service';
 import { parseScopeString } from '../../modules/oauth_provider/services/scope.validator.service';
-import { withoutRetiredScopes } from '../../modules/oauth_provider/config/scopes.config';
+import {
+  AdminOnlyScopes,
+  withoutRetiredScopes,
+} from '../../modules/oauth_provider/config/scopes.config';
 import { getOrgRepository } from '../repositories/org';
 import {
   getOAuthAppRepository,
@@ -45,7 +49,7 @@ import {
   setContextIdentity,
   setContextKnowledgeLimit,
 } from '../context/request-context';
-import { recordAgentCall } from './agent-call-recorder';
+import { recordAgentCall } from './agent-call-hooks';
 import { admitRequest } from '../../edition';
 import { MCP_PATH } from './rate-limit.middleware';
 import {
@@ -314,6 +318,16 @@ export class AuthMiddleware {
       throw new UnauthorizedError('OAuth token missing user identity');
     }
 
+    // The organisation a token names must still exist. A personal access token or an OAuth app's token outlives the removal of
+    // its organisation (the people and the tokens stay in place), and would go on reading its models and writing into it.
+    if (
+      !(await this.asVerified(orgId, userId, 'oauth', () =>
+        getOrgRepository().isActive(orgId),
+      ))
+    ) {
+      throw new UnauthorizedError('Organization not found or has been removed');
+    }
+
     let email: string | undefined;
     let role: 'admin' | 'member' | undefined;
     const user = await this.asVerified(orgId, userId, 'oauth', () =>
@@ -372,6 +386,28 @@ export class AuthMiddleware {
     role =
       user.role === 'admin' && user.kind !== 'service' ? 'admin' : 'member';
 
+    // A personal access token may carry every scope its owner's role allows, admin-only ones included, and it
+    // outlives a demotion (which revokes none). So those count only while its owner is still an admin. Other
+    // tokens are left alone: consent does not cap scopes by the consenting person's role, so a member may hold
+    // team:write from an admin-registered app and use it on routes a member may call.
+    // AdminOnlyScopes is read here, not copied, because a module may add to it at startup.
+    const keepsAdminScopes =
+      role === 'admin' || !isPatClientId(payload.client_id);
+    const grantedScopes = withoutRetiredScopes(tokenScopes).filter(
+      (scope) => keepsAdminScopes || !AdminOnlyScopes.has(scope),
+    );
+    if (
+      grantedScopes.length === 0 &&
+      tokenScopes.some((scope) => AdminOnlyScopes.has(scope)) &&
+      !keepsAdminScopes
+    ) {
+      // Same answer as a token with no scope names: nothing it carries can be used. A token that only ever held
+      // retired scopes keeps authenticating with none, as before.
+      throw new UnauthorizedError(
+        'Token carries no scopes this account may use',
+      );
+    }
+
     if (!accountType && isClientCredentials) {
       const org = await this.asVerified(orgId, userId, 'oauth', () =>
         getOrgRepository().getAccountType(orgId),
@@ -397,7 +433,7 @@ export class AuthMiddleware {
       delegatedBy,
       oauthClientId: payload.client_id,
       // A token issued before config:write was retired keeps it in its claim; it no longer counts.
-      oauthScopes: withoutRetiredScopes(tokenScopes),
+      oauthScopes: grantedScopes,
       oauthAudience: payload.aud,
       // The Python services take a personal access token's limit from here,
       // via /api/v1/users/me/role, because its owner can change it after the
@@ -494,6 +530,29 @@ export class AuthMiddleware {
                 'link_used',
               );
             }
+          }
+        }
+
+        // A lookup error propagates: a removed account's link must not work while it fails.
+        if (userId && orgId && scope === TokenScopes.PASSWORD_RESET) {
+          const refusal = await this.asVerified(
+            orgId,
+            userId,
+            'scoped_jwt',
+            async () =>
+              resetLinkRefusal(
+                await getUserRepository().getLive(orgId, userId),
+                userId,
+                decoded.iat as number | undefined,
+              ),
+          );
+          if (refusal) {
+            throw authRefusal(
+              new UnauthorizedError(
+                'Password reset link expired, please request for a new link',
+              ),
+              refusal,
+            );
           }
         }
 

@@ -41,12 +41,13 @@ DEFAULT_IGNORES = [
 
 
 # For a pushed repository. The client sends what git lists (its .gitignore already applied), so only what git would not know is left out:
-# tool caches, dependency folders, compiled and binary files, and artifact folders at the top of the repository. A source folder that merely
-# shares a build-output name (`internal/build`, `cmd/out`, `lib/env`, `pkg/dist`) is code.
+# tool caches, dependency folders (`node_modules/`, a top-level `vendor/`), and compiled, minified and binary files. A folder named like build
+# output (`build/`, `out/`, `dist/`, `target/`) is not left out by its name: if git lists it, the repository keeps source there (Chromium's
+# `build/`), and if git does not, the client never sends it.
 PUSHED_REPO_IGNORES = [
     ".git/", ".hg/", ".svn/", "node_modules/", "__pycache__/", ".venv/", ".tox/", ".mypy_cache/", ".pytest_cache/", ".ruff_cache/", ".idea/",
     ".vscode/", ".next/", ".nuxt/", ".gradle/", ".terraform/", "*.egg-info/", ".DS_Store",
-    "/dist/", "/build/", "/target/", "/out/", "/coverage/", "/vendor/",
+    "/coverage/", "/vendor/",
     *[p for p in DEFAULT_IGNORES if p.startswith("*.") or p in ("package-lock.json",)],
 ]
 
@@ -100,7 +101,7 @@ def _open_beneath(root: Path, rel: str) -> int:
         os.close(dfd)
 
 
-def _decode_name(rel: str) -> str:
+def decode_name(rel: str) -> str:
     """Undo ``safe_name``: ``%XX`` bytes back to the on-disk name (invalid UTF-8 becomes surrogates)."""
     return os.fsdecode(unquote_to_bytes(rel))
 
@@ -118,7 +119,7 @@ def safe_open(root: Path, rel: str, max_links: int = 1) -> int:
     file with ``st_nlink > 1`` is refused (and skipped by ``walk``), even when the
     other link is also inside the root.
     """
-    rel = normalize_rel(_decode_name(rel))  # ids are in ``safe_name`` form; check the decoded path
+    rel = normalize_rel(decode_name(rel))  # ids are in ``safe_name`` form; check the decoded path
     try:
         real = (root / rel).resolve()
         if not real.is_relative_to(root) or real == root:
@@ -345,18 +346,22 @@ def walk(
     use_gitignore: bool = True,  # noqa: FBT001, FBT002
     defaults: list[str] | None = None,
     max_links: int = 1,
+    skipped: dict[str, str] | None = None,
 ) -> Iterator[Entry]:
     """Yield regular files under ``root`` that survive the ignore rules.
 
     Skips symlinked directories (loop risk; shortcut: in-root dir links are not
     followed), symlinks whose target leaves the root, non-regular files and files
-    over ``max_bytes``.
+    over ``max_bytes``. With ``skipped``, every regular file left out only because a
+    ``.gitignore`` matches it (or a folder above it) is added there as ``"gitignore"``,
+    keyed like ``Entry.rel``; that means walking the folders a ``.gitignore`` excludes.
     """
     base = IgnoreStack().extended("", parse_ignore(DEFAULT_IGNORES if defaults is None else defaults))
-    stack = [("", base)]
+    stack = [("", base, False)]
     user_rules = parse_ignore(user_patterns or [])
+    without_gitignore = base.extended("", user_rules)
     while stack:
-        rel_dir, rules = stack.pop()
+        rel_dir, rules, gitignored = stack.pop()
         here = root / rel_dir if rel_dir else root
         try:
             with os.scandir(here) as it:
@@ -365,7 +370,7 @@ def walk(
             continue  # the folder went away while the walk ran: its files are gone
         except OSError as exc:
             raise WalkFailed(f"cannot read the folder {rel_dir or '.'}: {exc}") from exc
-        if use_gitignore:
+        if use_gitignore and not gitignored:
             gi = here / ".gitignore"
             try:
                 if gi.is_file() and not gi.is_symlink():
@@ -390,10 +395,16 @@ def walk(
                 continue  # removed while the walk ran
             except OSError as exc:
                 raise WalkFailed(f"cannot read {rel}: {exc}") from exc
-            if eff.ignored(rel, is_dir):
+            if gitignored or eff.ignored(rel, is_dir):
+                if skipped is None or without_gitignore.ignored(rel, is_dir):
+                    continue
+                if is_dir:
+                    stack.append((rel, rules, True))
+                elif stat.S_ISREG(st.st_mode) and st.st_size <= max_bytes and st.st_nlink <= max_links:  # else not the only reason
+                    skipped[safe_name(rel)] = "gitignore"
                 continue
             if is_dir:
-                stack.append((rel, rules))
+                stack.append((rel, rules, False))
             elif stat.S_ISREG(st.st_mode) and st.st_size <= max_bytes and st.st_nlink <= max_links:
                 yield Entry(safe_name(rel), st.st_size, st.st_mtime_ns)
 

@@ -134,13 +134,14 @@
       ],
       "parse": "trimmed, case-insensitive; unset or blank: no backend (fail closed, SandboxUnavailableError); an unknown value is refused, never guessed",
       "changedBy": "operator (install.sh wizard, Compose .env, Helm config.sandboxMode)",
-      "gates": "run_code's backend; broker mode also provisions the worker credential and gateway keys with the harness off (prepareAgentHarnessAuthority)",
+      "gates": "run_code's backend; broker mode also provisions the worker credential and gateway keys with the harness off (prepareAgentHarnessAuthority); the coding-engine setup checks read blank or an unknown value as code execution off, and e2b or local as no sandbox broker, without asking the broker (sandboxModeGap)",
       "dimension": "operator.SANDBOX_MODE",
       "readers": {
         "python": [
           "backend/python/app/agent_loop_lib/sandbox/coding/settings.py"
         ],
         "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/binders/models.ts",
           "backend/nodejs/apps/src/modules/agent-harness/composition.ts",
           "backend/nodejs/apps/src/modules/agent-harness/transport/internal-listener.ts"
         ]
@@ -700,6 +701,66 @@
       },
       "shipped": null,
       "notes": "A product flag, not a harness flag: listed because the durable path reads it (app/harness/assembly/tool_sources.py, is_named_entity_extraction_enabled)."
+    },
+    {
+      "name": "KNOWLEDGE_GRAPH_TOOLS",
+      "kind": "labs",
+      "scope": "org",
+      "default": true,
+      "parse": "featureFlags[key] is true; absent: true; a settings read that fails answers the org's last read value, else false",
+      "changedBy": "org admin (Labs)",
+      "gates": "the knowledge-graph entity tools and the Entities guidance of the agent prompt on both loops; a pin holds it as rollout.KNOWLEDGE_GRAPH_TOOLS, so every attempt of a durable run is offered the tools its admission saw",
+      "dimension": "rollout.KNOWLEDGE_GRAPH_TOOLS",
+      "readers": {
+        "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/domain/labs-stages.ts"
+        ],
+        "python": [
+          "backend/python/app/services/featureflag/platform_settings.py"
+        ]
+      },
+      "shipped": null,
+      "notes": "A product flag, not a harness flag: listed because the pin carries it (platform_settings.knowledge_graph_flags)."
+    },
+    {
+      "name": "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES",
+      "kind": "labs",
+      "scope": "org",
+      "default": true,
+      "parse": "featureFlags[key] is true; absent: true; a settings read that fails answers the org's last read value, else false",
+      "changedBy": "org admin (Labs)",
+      "gates": "people, companies and extracted named entities in those tools; a pin holds it as rollout.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES",
+      "dimension": "rollout.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES",
+      "readers": {
+        "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/domain/labs-stages.ts"
+        ],
+        "python": [
+          "backend/python/app/services/featureflag/platform_settings.py"
+        ]
+      },
+      "shipped": null,
+      "notes": "A product flag, not a harness flag: listed because the pin carries it (platform_settings.knowledge_graph_flags)."
+    },
+    {
+      "name": "KNOWLEDGE_GRAPH_RECORD_QUERY",
+      "kind": "labs",
+      "scope": "org",
+      "default": false,
+      "parse": "featureFlags[key] is true; absent: false; a settings read that fails answers the org's last read value, else false",
+      "changedBy": "org admin (Labs)",
+      "gates": "find_records (exact filters, totals and groups over records) in place of the listing tools, where the graph store serves it; a pin holds it as rollout.KNOWLEDGE_GRAPH_RECORD_QUERY",
+      "dimension": "rollout.KNOWLEDGE_GRAPH_RECORD_QUERY",
+      "readers": {
+        "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/domain/labs-stages.ts"
+        ],
+        "python": [
+          "backend/python/app/services/featureflag/platform_settings.py"
+        ]
+      },
+      "shipped": null,
+      "notes": "A product flag, not a harness flag: listed because the pin carries it (platform_settings.knowledge_graph_flags)."
     },
     {
       "name": "agentHarness.modelFamilies",
@@ -2337,6 +2398,11 @@
       "name": "HARNESS_WAIT_FOR_PERSON_DAYS",
       "kind": "env",
       "reason": "tuning: days a chat run waiting for a person's decision stays answerable (default 7; fractions allowed; the wait does not count against the run's deadline, FIX-P1-F3)"
+    },
+    {
+      "name": "HARNESS_APPROVAL_WAIT_HOURS",
+      "kind": "env",
+      "reason": "tuning: hours a chat run suspended on an approval waits before the approval expires (default 8, at most HARNESS_WAIT_FOR_PERSON_DAYS; fractions allowed; a value outside (0, 8760] refuses to start). Expired, the run resumes and finishes with what it has: a coding engine's answer stands, a loop reads the call as refused (APPROVAL-DEADLINE)"
     },
     {
       "name": "SANDBOX_PROVISION_TIMEOUT_S",

@@ -76,6 +76,7 @@
       "messageType": "bot_response",
       "content": "The Q3 launch moves to May [1](/record/live:00000000000000000000000000000001/preview#blockIndex=0) and the budget is unchanged [2](/record/live:00000000000000000000000000000001/preview#blockIndex=1).",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "citations": [
         {
           "citationId": "oid-5"
@@ -111,6 +112,12 @@
         }
       ],
       "labelVer": "oid-7",
+      "sourcesRead": {
+        "recordIds": [
+          "live:00000000000000000000000000000001"
+        ],
+        "complete": true
+      },
       "_id": "oid-8",
       "createdAt": "<timestamp>",
       "updatedAt": "<timestamp>",

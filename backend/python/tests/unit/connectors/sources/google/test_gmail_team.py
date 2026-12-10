@@ -172,6 +172,7 @@ def connector():
 
         logger = _make_logger()
         dep = AsyncMock()
+        dep.skips_permission_writes = AsyncMock(return_value=False)  # licensed
         dep.org_id = "org-123"
         dep.on_new_records = AsyncMock()
         dep.on_new_app_users = AsyncMock()
@@ -964,6 +965,7 @@ def connector_fullcov():
 
         logger = _make_logger_fullcov()
         dep = AsyncMock()
+        dep.skips_permission_writes = AsyncMock(return_value=False)  # licensed
         dep.org_id = "org-1"
         dep.on_new_records = AsyncMock()
         dep.on_new_app_users = AsyncMock()
@@ -2158,9 +2160,12 @@ class TestTeamGmailConnectionTestSetupProblems:
         with pytest.raises(ConnectorInitError, match=r"admin email .*\(admin@example.com\)"):
             await connector_fullcov.test_connection_and_access()
 
-    async def test_a_passing_outage_fails_without_a_setup_message(self, connector_fullcov) -> None:
+    async def test_a_passing_outage_is_raised_without_a_setup_message(self, connector_fullcov) -> None:
+        """The route answers it as an outage (502), not "verify your credentials"."""
         connector_fullcov.config = {"credentials": _WORKSPACE_CONFIG}
-        connector_fullcov.admin_data_source.users_get = AsyncMock(
-            side_effect=HttpError(MagicMock(status=503), b"Service Unavailable"))
+        outage = HttpError(MagicMock(status=503), b"Service Unavailable")
+        connector_fullcov.admin_data_source.users_get = AsyncMock(side_effect=outage)
 
-        assert await connector_fullcov.test_connection_and_access() is False
+        with pytest.raises(HttpError) as raised:
+            await connector_fullcov.test_connection_and_access()
+        assert raised.value is outage

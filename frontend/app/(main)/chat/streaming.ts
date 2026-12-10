@@ -42,6 +42,7 @@ import {
   mergeAskUserQuestionPayloads,
 } from './components/message-area/ask-user-question-card';
 import { i18n } from '@/lib/i18n';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toast } from '@/lib/store/toast-store';
 import { showNoModelToast } from './utils/no-model-toast';
 import {
@@ -91,7 +92,6 @@ import {
 import {
   StreamDroppedError,
   StreamError,
-  CHAT_STREAM_ERROR_MESSAGES,
 } from '@/lib/api/stream-errors';
 import {
   readAccessNotices,
@@ -218,17 +218,34 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+/** A Stop whose cancel is still out. The run and conversation ids can change after the Stop. */
+interface PendingStop {
+  runId: string;
+  convId: string | null;
+}
+
 /**
- * Stops that were pressed before the run's conversation id was known, by runId.
- * `onConnected` fills the id in even after the slot has moved on, so the cancel
- * can still be addressed once `conversation_created` arrives.
+ * Cancels still out, by the run id the stream knows now. `onConnected` fills the
+ * conversation id in even after the slot has moved on, so the cancel can still be
+ * addressed once `conversation_created` arrives.
  */
-const pendingStopConvIds = new Map<string, string | null>();
+const pendingStops = new Map<string, PendingStop>();
+
+/** The server gave the run its own id: the cancel must name that id, and later lookups use it. */
+function movePendingStop(fromRunId: string | null, toRunId: string): void {
+  const stop = fromRunId ? pendingStops.get(fromRunId) : undefined;
+  if (!stop || !fromRunId) return;
+  pendingStops.delete(fromRunId);
+  stop.runId = toRunId;
+  pendingStops.set(toRunId, stop);
+}
 
 interface CancelHandle {
   isAcknowledged(): boolean;
-  /** The conversation id the cancel was (last) addressed to, once known. */
+  /** The conversation id the cancel is addressed to, once known. */
   convId(): string | null;
+  /** The run id the cancel names now: the server's own id once the stream adopted it. */
+  runId(): string;
   /** Resolves once the cancel was acknowledged or the retry window closed. */
   readonly done: Promise<void>;
 }
@@ -238,7 +255,7 @@ interface CancelHandle {
  * window closes. Deliberately independent of the slot's lifecycle: it keeps
  * going after the grace timer settles the UI, and after a Stop-then-send has
  * moved the slot on to a new run. `knownConvId` is null on the very first
- * turn of a new chat; the id then comes from `pendingStopConvIds`.
+ * turn of a new chat; the id then comes from `pendingStops`.
  */
 function postCancelUntilAcknowledged(
   slotId: string,
@@ -249,24 +266,29 @@ function postCancelUntilAcknowledged(
   const deadline = Date.now() + STOP_CANCEL_RETRY_WINDOW_MS;
   let delay = STOP_CANCEL_RETRY_BASE_MS;
   let acknowledged = false;
-  let addressedConvId = knownConvId;
-  if (!knownConvId) pendingStopConvIds.set(runId, null);
+  const stop: PendingStop = { runId, convId: knownConvId };
+  pendingStops.set(runId, stop);
 
   const done = new Promise<void>((resolve) => {
     const finish = (): void => {
-      pendingStopConvIds.delete(runId);
+      if (pendingStops.get(stop.runId) === stop) pendingStops.delete(stop.runId);
       resolve();
     };
     const attempt = async (): Promise<void> => {
-      const convId = knownConvId ?? pendingStopConvIds.get(runId) ?? null;
+      const convId = stop.convId;
+      let askAgainNow = false;
       if (convId) {
-        addressedConvId = convId;
+        const attemptedRunId = stop.runId;
         try {
           const result = await withTimeout(
-            ChatApi.cancelStream(convId, runId, agentId ?? undefined),
+            ChatApi.cancelStream(convId, attemptedRunId, agentId ?? undefined),
             STOP_CANCEL_ATTEMPT_TIMEOUT_MS,
           );
-          if (result?.cancelled) {
+          // The stream replaced the run id while this was in flight. Some servers stop the run the old id
+          // named; others acknowledge an id nobody owns. Only the current id's answer says the run stopped.
+          if (attemptedRunId !== stop.runId) {
+            askAgainNow = true;
+          } else if (result?.cancelled) {
             acknowledged = true;
             finish();
             return;
@@ -279,6 +301,10 @@ function postCancelUntilAcknowledged(
         finish();
         return;
       }
+      if (askAgainNow) {
+        setTimeout(() => void attempt(), 0);
+        return;
+      }
       const wait = convId ? delay : STOP_CANCEL_CONV_ID_POLL_MS;
       if (convId) delay = Math.min(delay * 2, STOP_CANCEL_RETRY_MAX_MS);
       setTimeout(() => void attempt(), wait);
@@ -286,7 +312,7 @@ function postCancelUntilAcknowledged(
     void attempt();
   });
 
-  return { isAcknowledged: () => acknowledged, convId: () => addressedConvId, done };
+  return { isAcknowledged: () => acknowledged, convId: () => stop.convId, runId: () => stop.runId, done };
 }
 
 /**
@@ -604,10 +630,12 @@ export function editWasNotTaken(error: unknown): boolean {
  */
 function notifyRegenerateFailed(error: unknown, editLost: boolean): void {
   const refused = error instanceof ChatStreamError || (error instanceof StreamError && error.status !== undefined && error.status < 500);
-  const reason = refused ? chatExtension.stream.refusalText?.(error) ?? error.message : '';
+  const own = refused ? chatExtension.stream.refusalText?.(error) : null;
+  const reason = refused ? own ?? error.message : '';
   // One toast. The server's own words win, so a refusal only an admin can lift is never told to try again; the fixed
-  // line says less than the edit's own does.
-  if (editLost && (!reason || reason === CHAT_STREAM_ERROR_MESSAGES.unavailable)) toast.error(i18n.t('chat.editNotSaved'));
+  // "unavailable" line (chat's or the resumed run stream's) says less than the edit's own does.
+  const fixedLine = own == null && error instanceof StreamError && error.kind === 'unavailable';
+  if (editLost && (!reason || fixedLine)) toast.error(i18n.t('chat.editNotSaved'));
   else if (reason) toast.error(reason);
 }
 
@@ -738,8 +766,8 @@ function applyAskUserQuestionSse(
  */
 /** What a turn's failure before its first frame is to a card's send (CARDFAIL): by its HTTP status and code. */
 export function sendFailureOfError(error: unknown): SendFailure {
-  if (error instanceof DurableAdmissionError) return sendFailureOf(error.status, error.code);
-  if (error instanceof StreamError) return sendFailureOf(error.status, error.code ?? null);
+  if (error instanceof DurableAdmissionError) return sendFailureOf(error.status, error.code, error.serverMessage);
+  if (error instanceof StreamError) return sendFailureOf(error.status, error.code ?? null, error.serverText ? error.message : null);
   return sendFailureOf(undefined, null);
 }
 
@@ -1233,9 +1261,11 @@ export async function streamMessageForSlot(
   const session = chatExtension.stream.begin(slotId, slot, request);
   const adoptServerRunId = (serverRunId: string | undefined) => {
     if (!session?.adoptServerRunId || !serverRunId || serverRunId === streamRunId) return;
-    if (!slotIsOnRun(slotId, streamRunId)) return;
+    const onRun = slotIsOnRun(slotId, streamRunId);
+    // Before the slot guard: a Stop that already settled the slot must still cancel the server's id.
+    movePendingStop(streamRunId, serverRunId);
     streamRunId = serverRunId;
-    useChatStore.getState().updateSlot(slotId, { runId: serverRunId });
+    if (onRun) useChatStore.getState().updateSlot(slotId, { runId: serverRunId });
   };
 
   // Ephemeral empty assistant so the in-progress turn has a dedicated "last
@@ -1419,7 +1449,7 @@ export async function streamMessageForSlot(
 
   // For new conversations, push a pending sidebar entry keyed by slotId
   const isNewConversation = slot.isTemp;
-  if (isNewConversation) {
+  if (isNewConversation && !slot.isTemporaryChat) {
     store.addPendingConversation(slotId);
   }
 
@@ -1542,7 +1572,7 @@ export async function streamMessageForSlot(
   }
 
   try {
-    const route = turnRouteCallbacks(slotId, streamRunId, newChatEngine);
+    const route = turnRouteCallbacks(slotId, () => streamRunId, newChatEngine);
     const callbacks: StreamMessageCallbacks = {
       onDurableRunAccepted: (durableRun) => {
         settleSend({ sent: true });
@@ -1556,13 +1586,14 @@ export async function streamMessageForSlot(
 
       onConnected: (data) => {
         // Before the slot guard: a Stop already settled the slot but still needs this id to cancel.
-        if (streamRunId && pendingStopConvIds.has(streamRunId)) {
+        adoptServerRunId(data?.runId);
+        const stop = streamRunId ? pendingStops.get(streamRunId) : undefined;
+        if (stop && !stop.convId) {
           const stopRaw = (data as SSEConnectedEvent | undefined)?.conversationId;
           const stopId = typeof stopRaw === 'string' ? stopRaw.trim() : '';
-          if (stopId) pendingStopConvIds.set(streamRunId, stopId);
+          if (stopId) stop.convId = stopId;
         }
         if (!slotIsOnRun(slotId, streamRunId)) return;
-        adoptServerRunId(data?.runId);
         if (isNewConversation) {
           const raw = (data as SSEConnectedEvent | undefined)?.conversationId;
           const earlyId = typeof raw === 'string' ? raw.trim() : '';
@@ -2052,23 +2083,25 @@ export async function streamMessageForSlot(
         const currentStore = useChatStore.getState();
         if (isNewConversation && newConvId) {
           currentStore.resolveSlotConvId(slotId, newConvId);
-          currentStore.resolvePendingConversation(
-            slotId,
-            {
-              id: newConvId,
-              title: chatExtension.formatConversationTitle(data.conversation.title) ?? data.conversation.title,
-              createdAt: data.conversation.createdAt,
-              updatedAt: data.conversation.updatedAt,
-              isShared: data.conversation.isShared,
-              lastActivityAt: data.conversation.lastActivityAt,
-              status: data.conversation.status,
-              modelInfo: data.conversation.modelInfo,
-              isOwner: true,
-              sharedWith: [],
-              projectId: data.conversation.projectId ?? slot.projectId ?? undefined,
-            },
-            { isAgentStream: Boolean(request.agentId) }
-          );
+          if (!slot.isTemporaryChat) {
+            currentStore.resolvePendingConversation(
+              slotId,
+              {
+                id: newConvId,
+                title: chatExtension.formatConversationTitle(data.conversation.title) ?? data.conversation.title,
+                createdAt: data.conversation.createdAt,
+                updatedAt: data.conversation.updatedAt,
+                isShared: data.conversation.isShared,
+                lastActivityAt: data.conversation.lastActivityAt,
+                status: data.conversation.status,
+                modelInfo: data.conversation.modelInfo,
+                isOwner: true,
+                sharedWith: [],
+                projectId: data.conversation.projectId ?? slot.projectId ?? undefined,
+              },
+              { isAgentStream: Boolean(request.agentId) }
+            );
+          }
         } else {
           const existingConvId = newConvId || slot.convId;
           if (existingConvId) {
@@ -2393,9 +2426,10 @@ export async function streamRegenerateForSlot(
   // The run the server holds can carry an id of its own (`X-Run-Id`); Stop has to name that one.
   const adoptServerRunId = (serverRunId: string | undefined) => {
     if (!serverRunId || serverRunId === streamRunId) return;
-    if (!slotIsOnRun(slotId, streamRunId)) return;
+    const onRun = slotIsOnRun(slotId, streamRunId);
+    movePendingStop(streamRunId, serverRunId);
     streamRunId = serverRunId;
-    useChatStore.getState().updateSlot(slotId, { runId: serverRunId });
+    if (onRun) useChatStore.getState().updateSlot(slotId, { runId: serverRunId });
   };
 
   store.updateSlot(slotId, {
@@ -2496,11 +2530,12 @@ export async function streamRegenerateForSlot(
   const reloadViaAgentId = threadAgentId;
 
   const regenerateCallbacks: StreamMessageCallbacks = {
-    ...turnRouteCallbacks(slotId, streamRunId),
+    ...turnRouteCallbacks(slotId, () => streamRunId),
     onRunId: adoptServerRunId,
     onConnected: (data) => {
-      if (!slotIsOnRun(slotId, streamRunId)) return;
+      // Before the slot guard: a Stop that already settled the slot must still cancel the server's id.
       adoptServerRunId(data?.runId);
+      if (!slotIsOnRun(slotId, streamRunId)) return;
       scheduleStatus(statusMessageFromConnectedEvent(data));
     },
 
@@ -3018,9 +3053,18 @@ export function cancelStreamForSlot(slotId: string): void {
     // Aborting now would leave a durable run going unseen (LAT1): the turn's
     // first frame says which run to stop, and its callbacks stop it.
     const pendingRunId = slot.runId;
+    // The stream, not the run id: the server's `X-Run-Id` can replace the run id before the route is known.
+    // Once today's loop takes the Stop (`onLegacyTurn`), its own grace timer settles the slot.
+    const stream = slot.abortController;
     store.updateSlot(slotId, { stopping: true });
     debugLog.flush('stream-stop-requested', { slotId, runId: pendingRunId, route: 'pending' });
-    commitStoppedAfterGrace(slotId, (cur) => cur.runId === pendingRunId, DURABLE_STOP_GRACE_MS);
+    commitStoppedAfterGrace(
+      slotId,
+      (cur) =>
+        (cur.routePending || Boolean(cur.durableRun)) &&
+        (cur.runId === pendingRunId || (stream !== null && cur.abortController === stream)),
+      DURABLE_STOP_GRACE_MS,
+    );
     return;
   }
 
@@ -3051,7 +3095,7 @@ export function cancelStreamForSlot(slotId: string): void {
   store.updateSlot(slotId, { stopping: true, routePending: false });
   debugLog.flush('stream-stop-requested', { slotId, runId });
   const cancel = postCancelUntilAcknowledged(slotId, runId, threadAgentId ?? null, convId ?? null);
-  commitLegacyStopAfterGrace(slotId, runId, convId ?? null, cancel);
+  commitLegacyStopAfterGrace(slotId, cancel);
 }
 
 /**
@@ -3061,7 +3105,8 @@ export function cancelStreamForSlot(slotId: string): void {
  */
 function turnRouteCallbacks(
   slotId: string,
-  streamRunId: string | null,
+  /** The stream's run id now: the server's `X-Run-Id` can replace the client one before the route is known. */
+  currentRunId: () => string | null,
   /** The engine the turn's request named for the chat it creates (CMDUI2): read back once the route is known. */
   newChatEngine: string | null = null,
 ): Pick<StreamMessageCallbacks, 'onDurableRunAccepted' | 'onLegacyTurn'> {
@@ -3074,7 +3119,7 @@ function turnRouteCallbacks(
           newChatEngine,
         );
       }
-      if (!slotIsOnRun(slotId, streamRunId)) return;
+      if (!slotIsOnRun(slotId, currentRunId())) return;
       const stopped = useChatStore.getState().slots[slotId]?.stopping === true;
       useChatStore
         .getState()
@@ -3083,14 +3128,15 @@ function turnRouteCallbacks(
     },
     onLegacyTurn: () => {
       if (newChatEngine !== null) void confirmNewChatEngine(slotId, null, newChatEngine);
-      if (!slotIsOnRun(slotId, streamRunId)) return;
+      const runId = currentRunId();
+      if (!slotIsOnRun(slotId, runId)) return;
       const current = useChatStore.getState().slots[slotId];
       useChatStore.getState().updateSlot(slotId, { routePending: false });
       // A Stop that waited for the route (`cancelStreamForSlot`) is today's loop's Stop from here on.
-      if (current?.routePending && current.stopping && streamRunId) {
+      if (current?.routePending && current.stopping && runId) {
         const convId = current.convId ?? null;
-        const cancel = postCancelUntilAcknowledged(slotId, streamRunId, current.threadAgentId ?? null, convId);
-        commitLegacyStopAfterGrace(slotId, streamRunId, convId, cancel);
+        const cancel = postCancelUntilAcknowledged(slotId, runId, current.threadAgentId ?? null, convId);
+        commitLegacyStopAfterGrace(slotId, cancel);
       }
     },
   };
@@ -3158,19 +3204,14 @@ function commitStoppedAfterGrace(
  * Today's loop's Stop fallback: as `commitStoppedAfterGrace`, but closing the stream no longer
  * stops the run, so an unacknowledged cancel leaves the thread waiting on the server.
  */
-function commitLegacyStopAfterGrace(
-  slotId: string,
-  runId: string,
-  convId: string | null,
-  cancel: CancelHandle,
-): void {
+function commitLegacyStopAfterGrace(slotId: string, cancel: CancelHandle): void {
   setTimeout(() => {
     const cur = useChatStore.getState().slots[slotId];
-    if (!cur || !cur.isStreaming || cur.runId !== runId) return;
+    if (!cur || !cur.isStreaming || cur.runId !== cancel.runId()) return;
 
     // The open connection is the only way a brand-new chat learns its
     // conversation id, so without one it stays open until the cancel is done.
-    const knownConvId = convId ?? pendingStopConvIds.get(runId) ?? null;
+    const knownConvId = cancel.convId();
     if (knownConvId) {
       cur.abortController?.abort();
     } else {
@@ -3356,6 +3397,9 @@ export async function followDurableRunInSlot(
           artifacts: [],
           hasLoaded: true,
           conversationModelInfo: data.conversation.modelInfo,
+          // The stored rows too, as a fresh send keeps them: who asked each turn is read from them, so a resumed run's
+          // finished answer keeps its asker (the owner's, in a chat shared with the viewer).
+          rawMessages: data.conversation.messages,
           ...(unansweredAskUserQuestion
             ? { pendingAskUserQuestion: unansweredAskUserQuestion }
             : {}),
@@ -3398,7 +3442,7 @@ export async function followDurableRunInSlot(
         ? {
             messages: withStreamingErrorMessage(
               slot.messages,
-              error instanceof Error ? error.message : 'Failed to resume agent run',
+              getUserFacingErrorMessage(error, i18n.t('chatStream.errorFallback')),
             ),
           }
         : {}),

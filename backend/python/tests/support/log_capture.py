@@ -21,6 +21,11 @@ if TYPE_CHECKING:
 LOG_METHODS = frozenset({"debug", "info", "warning", "warn", "error", "exception", "critical", "fatal", "log"})
 
 
+#: A public handler whose body lives in a helper writes its log lines under the helper's function name. The helper is the same source: lines from
+#: either are the handler's own. ``test_access_read_failure_logs.py`` pins that each helper exists, so a rename cannot silently narrow the check.
+HANDLER_HELPERS: dict[str, tuple[str, ...]] = {"search_with_filters": ("_search_with_filters_once",)}
+
+
 def _rendered(record: logging.LogRecord) -> str:
     parts = [record.getMessage(), *(f"{k}={v}" for k, v in log_record_fields(record).items())]
     if record.exc_info:
@@ -95,7 +100,8 @@ def failure_line(
             or log_record_fields(r).get("error_message") is not None
         ]
         assert carrying == [event], f"records carrying an error: {carrying}, expected only {event!r}"
-        warned = [r.getMessage() for r in records if r.funcName == handler and r.levelno >= logging.WARNING]
+        sources = {handler, *HANDLER_HELPERS.get(handler, ())}
+        warned = [r.getMessage() for r in records if r.funcName in sources and r.levelno >= logging.WARNING]
         assert warned == [event], f"{handler} wrote WARNING-or-above {warned}, expected only {event!r}"
     return fields
 

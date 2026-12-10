@@ -43,6 +43,7 @@ from app.connectors.core.base.error.sql_stream_errors import (
 )
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     to_stream_error,
@@ -152,6 +153,7 @@ from app.sources.external.snowflake.profiling import (
 )
 from app.sources.external.snowflake.snowflake_ import SnowflakeDataSource
 from app.sources.external.snowflake.statements import SnowflakeStatementRunner
+from app.utils.api_call import ApiCallError
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -193,6 +195,12 @@ ORDERED_READ_MAX_ROWS = 1_000_000
 _UNAVAILABLE_SQLSTATE_CLASSES = frozenset({"08", "53", "57"})
 
 
+def _snowflake_unavailable(exc: BaseException) -> bool:
+    """Snowflake refused with an unavailable SQLSTATE class, which the SQL API answers as HTTP 422."""
+    sqlstate = getattr(exc, "sqlstate", None)
+    return isinstance(sqlstate, str) and sqlstate[:2] in _UNAVAILABLE_SQLSTATE_CLASSES
+
+
 def to_snowflake_stream_error(exc: BaseException, *, connector: str) -> HTTPException:
     """Map a Snowflake streaming failure, preferring SQLSTATE over HTTP status.
 
@@ -203,7 +211,7 @@ def to_snowflake_stream_error(exc: BaseException, *, connector: str) -> HTTPExce
     sqlstate = getattr(exc, "sqlstate", None)
     if not isinstance(sqlstate, str) or not sqlstate:
         return to_stream_error(exc, connector=connector)
-    if sqlstate[:2] in _UNAVAILABLE_SQLSTATE_CLASSES:
+    if _snowflake_unavailable(exc):
         return map_source_status(
             HttpStatusCode.SERVICE_UNAVAILABLE.value, connector=connector
         )
@@ -715,6 +723,8 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
     async def run_incremental_sync(self) -> None:
         """Every sync compares the catalog with the saved state; there is one path."""
         await self.run_sync()
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """Incomplete when the sync wrote less than the account has.
@@ -1739,6 +1749,11 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             self.logger.info("Snowflake connection test successful")
             return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
+            if _snowflake_unavailable(e):
+                # The stream rule: Snowflake is busy, paused or timed out, which says nothing about the credentials.
+                raise ApiCallError(str(e), status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value) from e
             self.logger.error(f"Connection test failed: {e}", exc_info=True)
             return False
 

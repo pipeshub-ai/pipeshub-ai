@@ -210,3 +210,33 @@ describe('saving a group with a name that is already taken', () => {
     expect(isGroupSaveRefusal(httpError(403, {}))).toBe(false);
   });
 });
+
+describe('deleting a group', () => {
+  it('says why the server refused the delete', async () => {
+    api.deleteGroup.mockRejectedValue(
+      httpError(403, {
+        error: { code: 'HTTP_FORBIDDEN', message: 'Only the group creator can delete it', requestId: 'req-5' },
+      })
+    );
+    api.getGroupUsers.mockResolvedValue({ users: [], totalCount: 0 });
+    useGroupsStore.setState({
+      isDetailPanelOpen: true,
+      isEditMode: true,
+      detailGroup: { _id: 'g1', name: 'Design', type: 'custom', orgId: 'o1', users: [] } as never,
+      editGroupName: 'Design',
+      editAddUserIds: [],
+    });
+    renderInTheme(<GroupDetailSidebar />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete group' }));
+    await screen.findByText('Delete group?');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete group' }).at(-1)!);
+
+    await waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(toasts()[0]).toMatchObject({
+      variant: 'error',
+      title: 'Failed to delete group',
+      description: 'Only the group creator can delete it. Reference: req-5',
+    });
+  });
+});

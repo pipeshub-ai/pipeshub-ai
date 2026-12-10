@@ -42,6 +42,9 @@ _FK_NEIGHBOURS = (
 REGISTRY: dict[str, tuple[Rule, str]] = {
     # Visibility chosen by the caller.
     "get_record_by_external_id": (Rule.PARAM, "connector sync passes ALL through GraphDataStore"),
+    "get_records_by_connector_external_ids": (
+        Rule.PARAM, "get_record_by_external_id for a batch: GraphDataStore passes ALL for work periods",
+    ),
     "get_records_by_status": (Rule.PARAM, "reindex, rebuild and sync sweeps must skip the trash"),
     "get_records_by_parent": (Rule.PARAM, "a folder whose children are all trashed reads as empty"),
     "get_records_by_record_ids": (Rule.PARAM, "search hydrates only live records"),
@@ -81,6 +84,8 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     ),
     "get_records_by_record_group": (Rule.LIVE, "reindex keyset walk"),
     "get_records_by_parent_record": (Rule.LIVE, "reindex keyset walk"),
+    "sample_record_ids_in_group": (Rule.LIVE, "access sample of a code repository"),
+    "get_records_owned_by": (Rule.LIVE, "a returning owner's records read again as it: one in the trash stays closed until it comes back"),
     "get_record_by_weburl": (Rule.LIVE, "resolves links and agent references"),
     "get_records_by_weburls": (Rule.LIVE, "joins a record to the records at the addresses it pastes"),
     "get_address_links_batch": (Rule.LIVE, "shown to the model as what mentions a record and what it mentions"),
@@ -90,6 +95,8 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_entity_candidate_records": (Rule.LIVE, "knowledge-graph entity tools list these records to users"),
     "page_record_ids_by_type": (Rule.LIVE, "the record-people backfill links live records only"),
     "get_permitted_entity_records": (Rule.LIVE, "knowledge-graph entity tools list these records to users"),
+    "get_record_query_candidates": (Rule.LIVE, "record queries count and list these records to users"),
+    "get_record_query_rows": (Rule.LIVE, "record queries show these rows to users"),
     "get_records_for_named_entities": (Rule.LIVE, "entity filters and find_records_by_value list these records to users"),
     "filter_nodes_with_permission_role": (
         Rule.LIVE, "the Location trail's ancestor check: the access check admits no trashed folder",
@@ -115,6 +122,10 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
         Rule.ALL,
         "per-user sync drops grants a user lost and deletes records nobody holds; a trashed record's grant goes too",
     ),
+    "get_records_without_grants": (
+        Rule.ALL, "a record nobody can read goes whether or not it is in the trash; the delete then follows the trash flag",
+    ),
+    "get_unseen_records_to_keep": (Rule.ALL, "reports trashed records on purpose, so a full sync never deletes them"),
     "get_file_record_by_id": (Rule.ALL, _BY_KEY),
     "get_record_by_path": (Rule.ALL, _SYNC_LOOKUP),
     "get_records_by_file_path": (
@@ -207,9 +218,17 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "reindex_record_group_records": (Rule.WRITE, "walks with get_records_by_record_group"),
     "update_indexing_status_for_record_ids": (Rule.WRITE, ""),
     "update_record_fields_for_ids": (Rule.WRITE, "the request of a Force reindex, by id, whatever the record's status"),
+    "get_waiting_record_page": (Rule.ALL, "the stranded sweep reads the waiting rows as get_documents_paginated did, trashed ones too; it skips a trashed one itself (is_live_record) where that matters"),
+    "mark_waiting_records": (Rule.WRITE, "gives records that wait the marker and a numeric queue time, by key; it touches no other field"),
+    "get_waiting_split_page": (Rule.ALL, "the same rows as get_waiting_record_page, read from the indexes of the three kinds the sweep can send; the sweep skips a trashed one itself"),
+    "get_virtual_record_mappings_page": (Rule.ALL, "mapping rows, not records: the orphan sweep asks the trash separately (get_virtual_record_ids_in_use with DELETED)"),
     "get_records_with_refresh_intent": (Rule.LIVE, "the intent sweep's read leaves the trash out; it re-reads each record under its lease"),
     "claim_push_record": (Rule.WRITE, "claims a push of a live record only: a trashed record never matches"),
     "retag_push_record": (Rule.WRITE, "retags a live pushed record only"),
+    "ensure_record_change_index": (Rule.WRITE, "creates an index; reads and writes no record"),
+    "record_change_index_online": (Rule.WRITE, "reads an index state; reads no record"),
+    "get_records_updated_since": (Rule.LIVE, "the projection sweep's change seek: live records of one connector and org"),
+    "get_records_needing_projection": (Rule.LIVE, "the projection sweep's walk: live records of one connector and org"),
     "set_record_properties": (Rule.WRITE, "writes projected values onto a record the caller read live; on a trashed one they are inert"),
     "compare_and_set_record_fields": (Rule.WRITE, "writes only records still on the given contentRev"),
     "stage_states_delete_for_virtual_records": (
@@ -231,6 +250,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "delete_record": (Rule.WRITE, ""),
     "delete_record_by_external_id": (Rule.WRITE, "looks the record up with ALL; LIVE for a soft delete"),
     "remove_user_access_to_record": (Rule.WRITE, "looks the record up with ALL"),
+    "remove_grants_on_records_owned_by": (Rule.WRITE, "takes the grants off trashed records too, so a restored one stays closed"),
     "delete_records_recursive": (Rule.WRITE, ""),
     "delete_single_record": (Rule.WRITE, ""),
     "soft_delete_records": (Rule.WRITE, "marks live records only"),

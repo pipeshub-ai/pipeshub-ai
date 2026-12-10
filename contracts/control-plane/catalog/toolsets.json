@@ -440,11 +440,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/calendar@c.c123fb71f480",
+      "ref": "toolset:pipeshub/calendar@c.b13762327d1e",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "calendar",
-      "version": "c.c123fb71f480",
+      "version": "c.b13762327d1e",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -608,7 +608,8 @@
             "app_group": "Google Workspace",
             "app_description": "Calendar OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": "https://oauth2.googleapis.com/revoke"
           }
         }
       },
@@ -961,11 +962,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/clickup@c.2508c5e8df0a",
+      "ref": "toolset:pipeshub/clickup@c.0c7b98c0479d",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "clickup",
-      "version": "c.2508c5e8df0a",
+      "version": "c.0c7b98c0479d",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -1116,7 +1117,8 @@
             "app_group": "Project Management",
             "app_description": "ClickUp OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": null
           }
         }
       },
@@ -2297,11 +2299,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/codegraph@c.5b06f25d51fa",
+      "ref": "toolset:pipeshub/codegraph@c.62a735200ddc",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "codegraph",
-      "version": "c.5b06f25d51fa",
+      "version": "c.62a735200ddc",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -2534,7 +2536,7 @@
                 {
                   "name": "include_tests",
                   "type": "boolean",
-                  "description": "Include test files and test symbols in results. False by default.",
+                  "description": "Not needed here: a file you name is read even if it is a test file.",
                   "required": false,
                   "default": false
                 },
@@ -2549,7 +2551,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:26d457b34d8e953329781be93bd17e89ac9d9bed2c980060c398954eaebe9aa6"
+            "digest": "sha256:1dd3dc10c19cea8c778560619a5b3c82e77a59fc357f1269659a26676ef7a71d"
           },
           {
             "name": "find_symbol_path",
@@ -2977,7 +2979,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:187267af526c573a43eec6fb543ddd815157ed4efc7a594e6a0efd020e53276b",
+      "descriptorSetDigest": "sha256:81019781035e5551810d10d54561ff7dbd238662c685ac3578fa432b8de78640",
       "deprecated": false,
       "createdAt": 0
     },
@@ -3101,11 +3103,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/confluence@c.6f35a5eac4f0",
+      "ref": "toolset:pipeshub/confluence@c.ca790cbf5dde",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "confluence",
-      "version": "c.6f35a5eac4f0",
+      "version": "c.ca790cbf5dde",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -3464,7 +3466,8 @@
             "app_group": "Documentation",
             "app_description": "Confluence OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": null
           }
         }
       },
@@ -5017,11 +5020,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/docs@c.c4e3116260e6",
+      "ref": "toolset:pipeshub/docs@c.c07de7fe3104",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "docs",
-      "version": "c.c4e3116260e6",
+      "version": "c.c07de7fe3104",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -5182,7 +5185,8 @@
             "app_group": "Google Workspace",
             "app_description": "Docs OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": "https://oauth2.googleapis.com/revoke"
           }
         }
       },
@@ -5355,11 +5359,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/drive@c.d1c44e6c5d5b",
+      "ref": "toolset:pipeshub/drive@c.54c5606bb471",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "drive",
-      "version": "c.d1c44e6c5d5b",
+      "version": "c.54c5606bb471",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -5526,7 +5530,8 @@
             "app_group": "Google Workspace",
             "app_description": "Drive OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": "https://oauth2.googleapis.com/revoke"
           }
         }
       },
@@ -5790,11 +5795,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/github@c.9f72089460d0",
+      "ref": "toolset:pipeshub/github@c.b12f7824dd59",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "github",
-      "version": "c.9f72089460d0",
+      "version": "c.b12f7824dd59",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -5965,7 +5970,8 @@
             "app_group": "Development",
             "app_description": "GitHub OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": null
           }
         }
       },
@@ -6896,11 +6902,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/gmail@c.e33985c99efc",
+      "ref": "toolset:pipeshub/gmail@c.83be0c84386f",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "gmail",
-      "version": "c.e33985c99efc",
+      "version": "c.83be0c84386f",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -7067,7 +7073,8 @@
             "app_group": "Google Workspace",
             "app_description": "Gmail OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": "https://oauth2.googleapis.com/revoke"
           }
         }
       },
@@ -7634,11 +7641,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/jira@c.603af4e28fb2",
+      "ref": "toolset:pipeshub/jira@c.339fa226186e",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "jira",
-      "version": "c.603af4e28fb2",
+      "version": "c.339fa226186e",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -7881,7 +7888,8 @@
             "app_group": "Project Management",
             "app_description": "JIRA OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": null
           }
         }
       },
@@ -9054,11 +9062,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/knowledgegraph@c.86559415c08c",
+      "ref": "toolset:pipeshub/knowledgegraph@c.ebfbf6d03101",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "knowledgegraph",
-      "version": "c.86559415c08c",
+      "version": "c.ebfbf6d03101",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -9260,7 +9268,7 @@
                 {
                   "name": "entity_ids",
                   "type": "array",
-                  "description": "Optional entityIds returned by search_entities in this turn — restricts the search to content connected to those entities. Accepts department/category/subcategory/topic/language entities and record_group entities (a Drive folder, Jira project, Slack channel, ...; restricts to that group's records). Nothing is detected from the query text automatically. If nothing matches inside the entity, the result says the entity filter was dropped.",
+                  "description": "Optional entityIds returned by search_entities in this turn, or the id of a record group this conversation is limited to or navigate showed in this turn — restricts the search to content connected to those entities. Accepts department/category/subcategory/topic/language entities and record_group entities (a Drive folder, Jira project, Slack channel, ...; restricts to that group's records). Nothing is detected from the query text automatically. If nothing matches inside the entity, the result says the entity filter was dropped.",
                   "required": false,
                   "items": {
                     "type": "string"
@@ -9281,7 +9289,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:76fe1d7bebc6c4096fcfa47e1c69bae8503e39875f07bd7ff9e5599d51fe9dcb"
+            "digest": "sha256:23668a2aa872f3f3126a6dc266e841f0d41d240dbe0051c272d95edcc7cc2678"
           },
           {
             "name": "summarize",
@@ -9416,6 +9424,89 @@
             "sink": null,
             "provider": "platform",
             "digest": "sha256:1b4b40a2dc6fc7b010a4a67c97f9dc412048fe8fc5629130ad165932a77b49a1"
+          },
+          {
+            "name": "find_records",
+            "description": "Filter, count, total and group every record the user can open, exactly",
+            "inputSchema": {
+              "parameters": [
+                {
+                  "name": "where",
+                  "type": "array",
+                  "description": "Conditions that must all hold (see the description).",
+                  "required": false,
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                {
+                  "name": "aggregate",
+                  "type": "object",
+                  "description": "{\"op\": \"count\" | \"sum\" | \"min\" | \"max\" | \"avg\", \"field\": number field}; default count.",
+                  "required": false,
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "count",
+                        "sum",
+                        "min",
+                        "max",
+                        "avg"
+                      ]
+                    },
+                    "field": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "name": "group_by",
+                  "type": "object",
+                  "description": "One of {\"field\": value field}, {\"month\": date field}, {\"person_role\": role}, {\"by_person\": true}, {\"organization\": true}.",
+                  "required": false
+                },
+                {
+                  "name": "describe",
+                  "type": "array",
+                  "description": "Value fields whose values among the matches to list, with counts (top 20); any other name looks up the attributes of that name.",
+                  "required": false,
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "name": "top",
+                  "type": "integer",
+                  "description": "Groups to return (1-20, default 10).",
+                  "required": false,
+                  "default": 10
+                },
+                {
+                  "name": "limit",
+                  "type": "integer",
+                  "description": "Records per page (0-50, default 20); 0 returns only the totals.",
+                  "required": false,
+                  "default": 20
+                },
+                {
+                  "name": "sort",
+                  "type": "string",
+                  "description": "Row order: \"newest\" (default), \"oldest\", or \"<date or number field> asc|desc\".",
+                  "required": false
+                },
+                {
+                  "name": "cursor",
+                  "type": "string",
+                  "description": "Cursor from the previous page's output, copied exactly. Omit for the first page.",
+                  "required": false
+                }
+              ]
+            },
+            "effect": "read",
+            "sink": null,
+            "provider": "platform",
+            "digest": "sha256:a8f133c4d2e7781e19d05669e9579cb41c1cf730473399c757a0eef76c0570f3"
           },
           {
             "name": "find_records_by_value",
@@ -9826,7 +9917,7 @@
                 {
                   "name": "entity_ids",
                   "type": "array",
-                  "description": "Optional entityIds returned by search_entities in this turn: a record_group (a Slack channel, Jira project, Confluence space, Drive folder) keeps the timeline to that group's records; a department/category/topic narrows by it.",
+                  "description": "Optional entityIds returned by search_entities in this turn, or the id of a record group this conversation is limited to or navigate showed in this turn: a record_group (a Slack channel, Jira project, Confluence space, Drive folder) keeps the timeline to that group's records; a department/category/topic narrows by it.",
                   "required": false,
                   "items": {
                     "type": "string"
@@ -9837,11 +9928,11 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:5cc2459176465e917a1c0d5fd0dd3b10ef788c3990db89c71b87722c7d729d4a"
+            "digest": "sha256:050097ada5d3285bfbfe3b98c9e463bb3356cb486e4e7010db07c0b9b3087ef5"
           }
         ]
       },
-      "descriptorSetDigest": "sha256:96335c7cf677b20f7c2497efac6ccdc7afce305327bbdf96be84e4cddc9c8f74",
+      "descriptorSetDigest": "sha256:235af988e5a08ea23bcf8dafc539523bb9f181add7bbe3d6fcd7db0dd72f12ad",
       "deprecated": false,
       "createdAt": 0
     },
@@ -11966,11 +12057,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/onedrive@c.500f60194948",
+      "ref": "toolset:pipeshub/onedrive@c.b3eff37470e1",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "onedrive",
-      "version": "c.500f60194948",
+      "version": "c.b3eff37470e1",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -12194,7 +12285,8 @@
             "app_group": "Microsoft 365",
             "app_description": "OneDrive OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": null
           }
         }
       },
@@ -12927,11 +13019,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/outlook@c.d01c576baab6",
+      "ref": "toolset:pipeshub/outlook@c.589300f869e2",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "outlook",
-      "version": "c.d01c576baab6",
+      "version": "c.589300f869e2",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -13152,7 +13244,8 @@
             "app_group": "Microsoft 365",
             "app_description": "Microsoft Outlook OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": null
           }
         }
       },
@@ -14170,11 +14263,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/salesforce@c.18e6d11cfb15",
+      "ref": "toolset:pipeshub/salesforce@c.473f9b4c0606",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "salesforce",
-      "version": "c.18e6d11cfb15",
+      "version": "c.473f9b4c0606",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -14405,7 +14498,8 @@
             "app_group": "CRM",
             "app_description": "Salesforce OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": "/services/oauth2/revoke"
           }
         }
       },
@@ -15548,11 +15642,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/sharepoint@c.1192366c50d1",
+      "ref": "toolset:pipeshub/sharepoint@c.f62d502391ef",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "sharepoint",
-      "version": "c.1192366c50d1",
+      "version": "c.f62d502391ef",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -15767,7 +15861,8 @@
             "app_group": "Microsoft 365",
             "app_description": "SharePoint OAuth for agents",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": null
           }
         }
       },
@@ -16398,11 +16493,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/sheets@c.6d4441cad4b6",
+      "ref": "toolset:pipeshub/sheets@c.61e098714a20",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "sheets",
-      "version": "c.6d4441cad4b6",
+      "version": "c.61e098714a20",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -16563,7 +16658,8 @@
             "app_group": "Google Workspace",
             "app_description": "Sheets OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": "https://oauth2.googleapis.com/revoke"
           }
         }
       },
@@ -16798,11 +16894,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/slack@c.69ff1f10aa03",
+      "ref": "toolset:pipeshub/slack@c.1c938b63fc18",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "slack",
-      "version": "c.69ff1f10aa03",
+      "version": "c.1c938b63fc18",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -17031,7 +17127,8 @@
             "app_group": "Communication",
             "app_description": "Slack OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": null
           }
         }
       },
@@ -18117,11 +18214,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/teams@c.eea6431ef995",
+      "ref": "toolset:pipeshub/teams@c.71dd52c930b2",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "teams",
-      "version": "c.eea6431ef995",
+      "version": "c.71dd52c930b2",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -18384,7 +18481,8 @@
             "app_group": "Microsoft 365",
             "app_description": "Microsoft Teams OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": null
           }
         }
       },
@@ -19513,11 +19611,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/zoom@c.e579ef420bd7",
+      "ref": "toolset:pipeshub/zoom@c.a33dba6ab2e4",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "zoom",
-      "version": "c.e579ef420bd7",
+      "version": "c.a33dba6ab2e4",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -19713,7 +19811,8 @@
             "app_group": "Video & Meetings",
             "app_description": "Zoom OAuth application for agent integration",
             "app_categories": [],
-            "documentation_links": []
+            "documentation_links": [],
+            "revocation_url": "https://zoom.us/oauth/revoke"
           }
         }
       },

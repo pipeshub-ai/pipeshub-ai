@@ -2,7 +2,7 @@
 
 import type { TFunction } from 'i18next';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Button, Callout, Flex, Switch, Text } from '@radix-ui/themes';
+import { Box, Button, Callout, Checkbox, Flex, Switch, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
@@ -17,7 +17,7 @@ import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret
 import { useBrand } from '@/lib/branding';
 import { aiModelFormOptions } from '@/config';
 import { aiModelsCapabilityLabel } from '../capability-i18n';
-import { resolveModelConfigSaveError } from '../resolve-model-config-save-error';
+import { isLocalityRefusal, resolveModelConfigSaveError } from '../resolve-model-config-save-error';
 import type { AIModelProvider, AIModelProviderField, ConfiguredModel, PickedModel } from '../types';
 import { CAPABILITY_TO_MODEL_TYPE, IDENTITY_FORWARDING_FIELD_PREFIX } from '../types';
 import { AIModelsApi } from '../api';
@@ -34,6 +34,14 @@ import {
 } from './model-picker';
 import { ModelCombobox } from './model-combobox';
 import { BatchProgressList } from './batch-progress-list';
+import {
+  EMPTY_RATE_LIMIT_DRAFT,
+  RateLimitFields,
+  rateLimitDraftFrom,
+  rateLimitDraftIsValid,
+  rateLimitPayload,
+  type RateLimitDraft,
+} from './rate-limit-fields';
 
 const COMPAT_FIELD_NAMES = ['isReasoning', 'isMultimodal', 'trustRemoteCode'] as const;
 
@@ -68,6 +76,14 @@ function positiveIntOrNull(v: unknown): number | null {
 // SentenceTransformer) rather than calling a remote API — these are the only
 // ones that can trigger a slow, untracked Hub download on first use.
 const LOCAL_EMBEDDING_PROVIDERS = new Set(['default', 'sentenceTransformers', 'huggingFace']);
+
+/** Form state key of the provider's rate limit; it is sent as `configuration.rateLimit`, never as typed. */
+const RATE_LIMIT_FIELD = 'rateLimit';
+
+/** Remote embedding providers take the provider's limits; the built-in ones run on this machine. */
+function takesRateLimit(provider: AIModelProvider | null, capability: string | null): boolean {
+  return capability === 'embedding' && Boolean(provider) && !LOCAL_EMBEDDING_PROVIDERS.has(provider!.providerId);
+}
 
 function resolveLocalEmbeddingModelName(
   provider: AIModelProvider,
@@ -304,6 +320,8 @@ export function ModelConfigDialog({
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [local, setLocal] = useState(false);
+  const [localityError, setLocalityError] = useState<string | null>(null);
   const [picked, setPicked] = useState<PickedModel[]>([]);
   const perModelFieldNames = useMemo<ReadonlySet<string>>(
     () => new Set([...PER_MODEL_FIELD_NAMES, ...aiModelFormOptions.perModelConfigKeys]),
@@ -336,6 +354,8 @@ export function ModelConfigDialog({
 
   useEffect(() => {
     setRevealState('hidden');
+    setLocal(mode === 'edit' && editModel?.locality === 'local');
+    setLocalityError(null);
     if (!open || !provider || !capability) {
       setFields([]);
       setValues({});
@@ -389,6 +409,9 @@ export function ModelConfigDialog({
           initial[field.name] = field.defaultValue ?? '';
         }
       }
+      if (takesRateLimit(provider, capability)) {
+        initial[RATE_LIMIT_FIELD] = rateLimitDraftFrom(editModel.configuration?.[RATE_LIMIT_FIELD]);
+      }
       setValues(initial);
       const existingModel = String(initial.model ?? '').trim();
       if (existingModel) {
@@ -408,6 +431,7 @@ export function ModelConfigDialog({
         const field = f as AIModelProviderField;
         defaults[field.name] = field.defaultValue ?? '';
       }
+      if (takesRateLimit(provider, capability)) defaults[RATE_LIMIT_FIELD] = EMPTY_RATE_LIMIT_DRAFT;
       setValues(defaults);
     }
   }, [open, provider, capability, mode, editModel, resetDiscoveryState, resetBatch]);
@@ -521,9 +545,19 @@ export function ModelConfigDialog({
     [capability, waitForModelDownload]
   );
 
+  /**
+   * `rateLimit` for the request: untouched is left out (the server keeps the stored value); touching
+   * either input sends both keys, and both empty sends `null`, which clears it.
+   */
+  const rateLimitConfiguration = (): Record<string, unknown> =>
+    RATE_LIMIT_FIELD in values && touchedFieldsRef.current.has(RATE_LIMIT_FIELD)
+      ? { [RATE_LIMIT_FIELD]: rateLimitPayload(values[RATE_LIMIT_FIELD] as RateLimitDraft) }
+      : {};
+
   const handleSave = async () => {
     if (!provider || !capability) return;
     setError(null);
+    setLocalityError(null);
     setSaving(true);
 
     try {
@@ -575,6 +609,7 @@ export function ModelConfigDialog({
         // Skip undefined values — JSON.stringify would silently drop them,
         // causing the backend to see a missing key instead of a clear error.
         if (val === undefined) continue;
+        if (key === RATE_LIMIT_FIELD) continue;
         // A stripped credential the user never touched is sent as an absent key,
         // which tells the backend to keep the stored value. Touching it and
         // clearing it still sends "", which clears it.
@@ -585,6 +620,8 @@ export function ModelConfigDialog({
           configuration[key] = val;
         }
       }
+
+      Object.assign(configuration, rateLimitConfiguration());
 
       if (provider.providerId === 'azureOpenAI') {
         if ('model' in configuration) {
@@ -633,6 +670,7 @@ export function ModelConfigDialog({
           isReasoning: (topLevel.isReasoning as boolean) ?? false,
           isDefault: shouldAutoDefault,
           contextLength: topLevel.contextLength ? Number(topLevel.contextLength) : null,
+          ...(local ? { locality: 'local' as const } : {}),
         });
       } else if (editModel) {
         const ready = await ensureLocalEmbeddingModelReady(provider, values);
@@ -652,9 +690,14 @@ export function ModelConfigDialog({
           isReasoning: (topLevel.isReasoning as boolean) ?? false,
           isDefault: editModel.isDefault ?? false,
           contextLength: topLevel.contextLength ? Number(topLevel.contextLength) : null,
+          // Leaving `locality` out keeps the stored mark, so clearing the box sends null.
+          ...(local ? { locality: 'local' as const } : editModel.locality === 'local' ? { locality: null } : {}),
         });
         if (updated?.details?.forwardingCredentialsCleared) {
           toast.warning(t('workspace.aiModels.configForwardingCredentialsCleared'));
+        }
+        if (Array.isArray(updated?.warnings) && updated.warnings.some((w: { code?: unknown }) => w?.code === 'LOCALITY_REMOVED')) {
+          toast.warning(t('workspace.aiModels.locality.removed'));
         }
       }
 
@@ -667,7 +710,8 @@ export function ModelConfigDialog({
       onClose();
     } catch (err: unknown) {
       endCheck([resolveModelDisplayName(values, provider)]);
-      setError(resolveModelConfigSaveError(err, t));
+      if (isLocalityRefusal(err)) setLocalityError(t('workspace.aiModels.locality.notPrivate'));
+      else setError(resolveModelConfigSaveError(err, t));
     } finally {
       setSaving(false);
     }
@@ -747,15 +791,18 @@ export function ModelConfigDialog({
   }, [provider?.iconPath]);
 
   const perModelMode = mode === 'add' && picked.length > 1;
+  /** A half-typed limit is not sent as "no limit": every batch submission, a retry included, waits for a valid draft. */
+  const rateLimitDraftOk = !(RATE_LIMIT_FIELD in values) || rateLimitDraftIsValid(values[RATE_LIMIT_FIELD] as RateLimitDraft);
   const formValid = useMemo(
     () =>
-      fields.length === 0
+      rateLimitDraftOk &&
+      (fields.length === 0
         ? true
         : allRequiredFieldsValid(
             perModelMode ? fields.filter((field) => !perModelFieldNames.has(field.name)) : fields,
             values,
             hiddenCredentials,
-          ),
+          )),
     [fields, values, hiddenCredentials, perModelMode, perModelFieldNames]
   );
 
@@ -942,7 +989,7 @@ export function ModelConfigDialog({
     const timer = window.setTimeout(() => {
       const configuration: Record<string, unknown> = {};
       for (const [key, val] of Object.entries(valuesRef.current)) {
-        if (perModelFieldNames.has(key) || TOP_LEVEL_FIELD_NAMES.has(key)) continue;
+        if (perModelFieldNames.has(key) || TOP_LEVEL_FIELD_NAMES.has(key) || key === RATE_LIMIT_FIELD) continue;
         if (val === undefined || val === '') continue;
         configuration[key] = val;
       }
@@ -961,18 +1008,18 @@ export function ModelConfigDialog({
   const sharedBatchConfiguration = (): Record<string, unknown> => {
     const configuration: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(values)) {
-      if (perModelFieldNames.has(key) || TOP_LEVEL_FIELD_NAMES.has(key)) continue;
+      if (perModelFieldNames.has(key) || TOP_LEVEL_FIELD_NAMES.has(key) || key === RATE_LIMIT_FIELD) continue;
       if (hiddenCredentials.has(key) && !touchedFieldsRef.current.has(key)) continue;
       if (val === undefined) continue;
       configuration[key] = provider?.providerId === 'azureOpenAI' && key === 'deploymentName'
         ? sanitizeAzureOpenAiCommaFreeValue(val)
         : val;
     }
-    return configuration;
+    return { ...configuration, ...rateLimitConfiguration() };
   };
 
   const runBatch = async (modelType: string, models: PickedModel[], defaultModel?: string) => {
-    if (!provider || !capability) return;
+    if (!provider || !capability || !rateLimitDraftOk) return;
     const prepared = normalizePickedIds(provider.providerId, models);
     for (const item of prepared) {
       const ready = await ensureLocalEmbeddingModelReady(provider, { ...values, model: item.id });
@@ -989,9 +1036,11 @@ export function ModelConfigDialog({
           provider.providerId === 'azureOpenAI' && defaultModel
             ? String(sanitizeAzureOpenAiCommaFreeValue(defaultModel) ?? '').trim() || undefined
             : defaultModel,
+        ...(local ? { locality: 'local' as const } : {}),
       },
       { merge: true },
     );
+    if (result.refusalCode === 'LOCALITY_NOT_PRIVATE') setLocalityError(t('workspace.aiModels.locality.notPrivate'));
     const savedIds = new Set(result.rows.filter((row) => row.status === 'healthy').map((row) => row.model));
     const savedNow = prepared.filter((item) => savedIds.has(item.id));
     endCheck(prepared.filter((item) => !savedIds.has(item.id)).map((item) => item.id), prepared.length);
@@ -1079,7 +1128,7 @@ export function ModelConfigDialog({
         ) : null}
         <BatchProgressList
           rows={batch.rows}
-          disabled={batch.running}
+          disabled={batch.running || !rateLimitDraftOk}
           onRetry={retryPicked}
           onRemove={(modelId) => {
             applyPicked(picked.filter((item) => item.id !== modelId));
@@ -1161,7 +1210,27 @@ export function ModelConfigDialog({
         revealing={revealState === 'loading'}
         discoverySlot={mode === 'add' ? discoverySlot : undefined}
         modelFieldSlot={modelFieldSlot}
+        rateLimitSlot={
+          RATE_LIMIT_FIELD in values ? (
+            <RateLimitFields
+              value={values[RATE_LIMIT_FIELD] as RateLimitDraft}
+              onChange={(next) => handleFieldChange(RATE_LIMIT_FIELD, next)}
+              disabled={saving || batch.running}
+            />
+          ) : undefined
+        }
         revealed={revealState === 'shown'}
+        localitySlot={
+          <LocalityField
+            checked={local}
+            disabled={saving || batch.running}
+            error={localityError}
+            onChange={(checked) => {
+              setLocal(checked);
+              setLocalityError(null);
+            }}
+          />
+        }
       />
       {downloadTarget && (
         <EmbeddingDownloadProgress
@@ -1212,7 +1281,9 @@ function ModelConfigFormBody({
   revealing,
   discoverySlot,
   modelFieldSlot,
+  rateLimitSlot,
   revealed,
+  localitySlot,
 }: {
   provider: AIModelProvider | null;
   capability: string | null;
@@ -1230,7 +1301,11 @@ function ModelConfigFormBody({
   discoverySlot?: React.ReactNode;
   /** Replaces the plain `model` text input in place. */
   modelFieldSlot?: React.ReactNode;
+  /** The provider's rate limit inputs, for remote embedding providers. */
+  rateLimitSlot?: React.ReactNode;
   revealed: boolean;
+  /** The "runs on this network" declaration, under the connection settings it is about. */
+  localitySlot?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const leaveBlankPlaceholder = t('workspace.aiModels.savedLeaveBlank');
@@ -1264,6 +1339,9 @@ function ModelConfigFormBody({
   );
 
   const section1Title = t('workspace.aiModels.configSectionCapabilityConfig', { capability: capLabel });
+
+  // The dialog keeps rendering through its close animation, after the provider is cleared.
+  if (!provider) return null;
 
   if (fields.length === 0) {
     return (
@@ -1388,7 +1466,9 @@ function ModelConfigFormBody({
               />
             )
           )}
+          {rateLimitSlot}
           {discoverySlot}
+          {localitySlot}
         </Flex>
       </Box>
 
@@ -1434,6 +1514,45 @@ function ModelConfigFormBody({
       ) : null}
 
       <ConfigSaveError error={error} />
+    </Flex>
+  );
+}
+
+/** Maps to `locality: "local"`. The server refuses it for a public endpoint (`LOCALITY_NOT_PRIVATE`). */
+function LocalityField({
+  checked,
+  disabled,
+  error,
+  onChange,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  error: string | null;
+  onChange: (checked: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Flex direction="column" gap="1" data-testid="ai-model-locality">
+      <Text as="label" size="2" style={{ minHeight: 44, display: 'flex', alignItems: 'center' }}>
+        <Flex align="center" gap="2">
+          <Checkbox
+            checked={checked}
+            disabled={disabled}
+            onCheckedChange={(value) => onChange(value === true)}
+            aria-invalid={error ? true : undefined}
+            aria-describedby="ai-model-locality-hint"
+          />
+          {t('workspace.aiModels.locality.label')}
+        </Flex>
+      </Text>
+      <Text id="ai-model-locality-hint" size="1" style={{ color: 'var(--gray-11)' }}>
+        {t('workspace.aiModels.locality.hint')}
+      </Text>
+      {error ? (
+        <Text role="alert" size="1" style={{ color: 'var(--red-11)' }}>
+          {error}
+        </Text>
+      ) : null}
     </Flex>
   );
 }

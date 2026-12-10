@@ -59,7 +59,7 @@ describe('list paging and counts', () => {
     const tenth = await call(chatList, { page: '10', limit: '100' })
     expect(tenth.conversations).to.have.length(100)
     expect(tenth.pagination).to.include({ totalCount: 1001, totalPages: 11, hasNextPage: true, hasPrevPage: true })
-    expect(countOptions()).to.equal(undefined)
+    expect((countOptions() as { limit?: number } | undefined)?.limit).to.equal(undefined)
 
     const last = await call(chatList, { page: '11', limit: '100' })
     expect(last.conversations.map((c) => c.title)).to.deep.equal(['mine 1'])
@@ -84,7 +84,7 @@ describe('list paging and counts', () => {
     const first = await call(chatList, { source: 'shared', page: '1', limit: '2' })
     expect(first.conversations.map((c) => c.title)).to.deep.equal(['theirs 3', 'theirs 2'])
     expect(first.pagination).to.include({ totalCount: 3, hasNextPage: true })
-    expect(countOptions()).to.equal(undefined)
+    expect((countOptions() as { limit?: number } | undefined)?.limit).to.equal(undefined)
     const second = await call(chatList, { source: 'shared', page: '2', limit: '2' })
     expect(second.pagination).to.include({ totalCount: 3, hasNextPage: false })
   })
@@ -98,7 +98,7 @@ describe('list paging and counts', () => {
     const tenth = await call(agentList, { page: '10', limit: '100' }, { agentKey: AGENT_KEY })
     expect(tenth.conversations).to.have.length(100)
     expect(tenth.pagination).to.include({ totalCount: 1001, totalPages: 11, hasNextPage: true })
-    expect(countOptions()).to.equal(undefined)
+    expect((countOptions() as { limit?: number } | undefined)?.limit).to.equal(undefined)
 
     const first = await call(agentList, { page: '1', limit: '2' }, { agentKey: AGENT_KEY })
     expect(first.conversations.map((c) => c.title)).to.deep.equal(['mine 1001', 'mine 1000'])

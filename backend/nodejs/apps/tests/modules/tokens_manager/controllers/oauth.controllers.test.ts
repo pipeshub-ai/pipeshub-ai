@@ -91,6 +91,25 @@ describe('tokens_manager/controllers/oauth.controllers', () => {
       expect(next.calledOnce).to.be.true
     })
 
+    it('answers a 204 from the connectors service with 204, and its audit line does not throw', async () => {
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 204, data: undefined } as never)
+      const handler = createOAuthConfig(mockAppConfig)
+      const req: any = {
+        user: { userId: 'user-1', orgId: 'org-1' },
+        params: { connectorType: 'google' },
+        body: { oauthInstanceName: 'test', config: {} },
+        headers: {},
+      }
+      const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub(), end: sinon.stub() }
+      const next = sinon.stub()
+
+      await handler(req, res, next)
+
+      expect(res.status.calledOnceWithExactly(204)).to.be.true
+      expect(res.end.calledOnce).to.be.true
+      expect(next.called, 'no error after the 204').to.be.false
+    })
+
     it('should call next with error when oauthInstanceName is missing', async () => {
       const handler = createOAuthConfig(mockAppConfig)
       const req: any = {

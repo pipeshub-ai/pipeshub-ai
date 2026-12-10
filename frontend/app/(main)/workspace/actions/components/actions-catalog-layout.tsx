@@ -1,9 +1,9 @@
 'use client';
 
+import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { useMemo } from 'react';
 import { Box, Flex, Grid, Heading, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import type { ActionCatalogItem } from '../types';
 import { ActionCard, type ActionCardCta } from './action-card';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -202,13 +202,7 @@ export function ActionsCatalogLayout({
       ) : null}
 
       {isLoading ? (
-        <Flex
-          align="center"
-          justify="center"
-          style={{ width: '100%', flex: 1 }}
-        >
-          <LottieLoader variant="loader" size={48} showLabel label={loadingLabel} />
-        </Flex>
+        <CardGridSkeleton columns={{ initial: '1', sm: '2', md: '3', lg: '3' }}  label={loadingLabel} />
       ) : filtered.length === 0 ? (
         <Flex
           direction="column"

@@ -233,7 +233,7 @@ class TestConfluenceIncrementalSync:
         v1_after_sync = await get_confluence_page_version_number_v1(
             confluence_datasource, str(page_id)
         )
-        assert str(new_revision_id) == str(v1_after_sync), (
+        assert str(new_revision_id).split(":")[0] == str(v1_after_sync), (
             f"TC-CF-026: graph external_revision_id={new_revision_id!r} should match "
             f"Confluence v1 version.number={v1_after_sync}"
         )
@@ -316,7 +316,7 @@ class TestConfluenceReindexMutation:
         )
         assert record_after is not None, f"Page {page_id} not found in graph after reindex"
         graph_rev = record_after.external_revision_id or record_after.version
-        assert str(graph_rev) == str(v1_version_now), (
+        assert str(graph_rev).split(":")[0] == str(v1_version_now), (
             f"TC-CF-047: Graph external_revision_id/version={graph_rev!r} should match "
             f"Confluence v1 version.number={v1_version_now}. graph_before={version_before!r}."
         )

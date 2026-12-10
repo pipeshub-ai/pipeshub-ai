@@ -80,8 +80,10 @@ class PdfFacts:
     scanned: bool
 
 
-def quick_facts(content: bytes, sample_pages: int = 8) -> PdfFacts:
+def quick_facts(content: bytes | str, sample_pages: int = 8) -> PdfFacts:
     """Page count and text layer from pdfium alone: no layout analysis, and only a sample of pages is read.
+
+    A ``str`` is a file's path: pdfium reads the pages it needs from the file instead of from a copy in memory.
 
     A file is scanned when at least half of the sampled pages have no text layer. Raises on a file pdfium
     cannot open (the caller falls back to the size prior and the full inspection later handles the file).
@@ -353,22 +355,38 @@ def image_share(content: DrawnContent) -> float:
     return int(covered.sum()) / (grid * grid)
 
 
-def textless_pages(content: bytes, max_pages: int) -> tuple[list[int], int]:
-    """The 1-based numbers of the pages of *content* whose content has no text layer, and how many there are.
+@dataclass(frozen=True)
+class TextlessScan:
+    """What ``textless_pages`` found, as 1-based page numbers in page order.
+
+    ``selected`` are the highest-scoring qualifying pages, at most the cap. ``over_cap`` are the other qualifying
+    pages. ``uninspectable`` are candidate pages (a short text layer) whose drawn content could not be read.
+    ``counted`` is False when the file's text layer could not be counted at all; the lists are then empty.
+    """
+
+    selected: list[int]
+    over_cap: list[int]
+    uninspectable: list[int]
+    counted: bool = True
+
+
+def textless_pages(content: bytes, max_pages: int) -> TextlessScan:
+    """The pages of *content* whose content has no text layer: those to read, and those that qualify but are not read.
 
     Run in a parse worker. pdfium's character counts pick the pages with little text without parsing them
     (so a long text document pays almost nothing); only those are opened with pdfplumber. At most
-    *max_pages* are returned (the highest-scoring ones, listed in page order); the second value is the
-    number found, so the caller can tell that the cap was hit. A file whose text layer cannot be counted
-    returns nothing.
+    *max_pages* are selected (the highest-scoring ones, listed in page order); the other qualifying pages are
+    ``over_cap``, so the caller can say which pages were left. A page that cannot be inspected is
+    ``uninspectable``. A file whose text layer cannot be counted returns ``counted=False``.
     """
     counts = text_layer_char_counts(content)
-    if not counts:
-        return [], 0
+    if counts is None:
+        return TextlessScan([], [], [], counted=False)
     candidates = [index for index, chars in enumerate(counts) if chars < TEXTLESS_PAGE_MAX_CHARS]
     if not candidates:
-        return [], 0
+        return TextlessScan([], [], [], counted=True)
     scored: list[tuple[int, int]] = []
+    uninspectable: list[int] = []
     with pdfplumber.open(io.BytesIO(content)) as pdf:
         pages = pdf.pages
         for index in candidates:
@@ -378,16 +396,20 @@ def textless_pages(content: bytes, max_pages: int) -> tuple[list[int], int]:
                 score = textless_page_score(drawn_content(pages[index]), counts[index])
             except Exception:
                 _logger.warning("Could not inspect a page for drawn content", exc_info=True)
+                uninspectable.append(index + 1)
                 score = 0
             finally:
                 pages[index].close()
             if score:
                 scored.append((score, index))
-    found = len(scored)
-    if found > max_pages:
-        scored.sort(key=lambda item: (-item[0], item[1]))
-        scored = scored[: max(0, max_pages)]
-    return sorted(index + 1 for _, index in scored), found
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    keep = max(0, max_pages)
+    return TextlessScan(
+        selected=sorted(index + 1 for _, index in scored[:keep]),
+        over_cap=sorted(index + 1 for _, index in scored[keep:]),
+        uninspectable=sorted(uninspectable),
+        counted=True,
+    )
 
 
 def extract_pages(content: bytes, page_numbers: Sequence[int]) -> bytes:

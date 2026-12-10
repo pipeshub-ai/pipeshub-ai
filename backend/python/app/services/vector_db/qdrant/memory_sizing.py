@@ -15,7 +15,8 @@ and ``cached`` count toward it (full-precision vectors included, when cached).
 ``cold`` does not: the operator chose to read it from disk on demand, and for the
 originals that leaves only the rescoring reads, which were never counted. A
 structure without a tier keeps the figure above whatever its legacy ``on_disk``
-flag says, because every query walks it either way.
+flag says, because every query walks it either way. Full-precision vectors take
+the bytes of the collection's datatype: 2 per dimension for float16, else 4.
 
 The per-point figures below were measured on a 5.08M-point collection (1536
 dimensions, int8 scalar quantization, HNSW m=16, five keyword payload indexes).
@@ -48,6 +49,18 @@ HNSW_BYTES_PER_POINT_AT_M16 = 60
 SPARSE_INDEX_BYTES_PER_POINT = 50
 # One keyword payload index entry, counted per (indexed field, point) pair.
 PAYLOAD_INDEX_BYTES_PER_FIELD_POINT = 65
+# Writing needs more than search: a merge reads every full-precision vector of the segment it builds, at random, while
+# it builds the graph, so those vectors have to fit in the page cache next to the search working set; when they do not, the merge reads them back
+# from disk again and again (15-23 GiB per test run there). Without max_segment_size, Qdrant 1.20 built segments of
+# about 200 MB of vectors per CPU (0.6-0.85 GiB at 4 CPUs). Write buffers need nothing on top of BASE_BYTES: with 4
+# writers, Qdrant's peak process memory (2.33 GiB) stayed below base plus the pinned and in-memory structures (3.5 GiB).
+# Calibrated on that collection at 4 GiB (1.33M stored 3072-dim float16 vectors, 2-bit pinned): uncapped it needs
+# 4.4 GiB for writes and thrashed; at 300000 KB it needs 3.9 GiB and ran without thrashing.
+UNCAPPED_SEGMENT_BYTES_PER_CORE = 200 * 1024**2
+# The cap PipesHub creates collections with (QDRANT_MAX_SEGMENT_SIZE_KB): what the report recommends when an uncapped
+# merge does not fit and a capped one does.
+RECOMMENDED_MAX_SEGMENT_SIZE_KB = 300_000
+RECOMMEND_SEGMENT_CAP = "cap_segments"
 # Below this the index is too small for a shortfall to matter, and the fixed
 # base figure (sized for large collections) would otherwise dominate the sum.
 MIN_INDEX_BYTES_TO_WARN = 1 * GIB
@@ -114,17 +127,23 @@ def _pinned(cfg: Mapping[str, Any]) -> bool:
     return tier == "pinned" if tier else bool(cfg.get("always_ram"))
 
 
+def original_bytes(vector: Mapping[str, Any]) -> int:
+    """Bytes per dimension of one dense vector's full-precision copy; Qdrant leaves datatype out for float32."""
+    return 2 if vector.get("datatype") == "float16" else _FLOAT32_BYTES
+
+
 def _quantized_bytes_per_point(
-    dimension: int, quantization: Mapping[str, Any] | None
+    dimension: int, quantization: Mapping[str, Any] | None, per_dimension: int
 ) -> tuple[str, int, bool, str | None]:
     """Return (kind, bytes per point, pinned in RAM, memory tier) for one dense vector."""
     if not quantization:
         # Without quantization the full vectors are what HNSW search reads.
-        return "none", dimension * _FLOAT32_BYTES, False, None
+        return "none", dimension * per_dimension, False, None
     if "scalar" in quantization:
         cfg = quantization.get("scalar") or {}
         return "scalar", dimension + SCALAR_CORRECTION_BYTES_PER_POINT, _pinned(cfg), _memory(cfg)
     if "product" in quantization:
+        # The compression ratio is per float32 dimension, whatever the originals' datatype.
         cfg = quantization.get("product") or {}
         ratio_text = str(cfg.get("compression") or "x4").lower().lstrip("x")
         ratio = int(ratio_text) if ratio_text.isdigit() and int(ratio_text) > 0 else 4
@@ -137,24 +156,35 @@ def _quantized_bytes_per_point(
         cfg = quantization.get("turbo") or {}
         bits = _TURBO_BITS.get(str(cfg.get("bits") or _DEFAULT_TURBO_BITS), 4.0)
         return "turbo", math.ceil(dimension * bits / 8), _pinned(cfg), _memory(cfg)
-    return "none", dimension * _FLOAT32_BYTES, False, None
+    return "none", dimension * per_dimension, False, None
 
 
 def _dense_vectors(params: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [v for _, v in named_dense_vectors(params)]
+
+
+def named_dense_vectors(params: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]:
+    """Each dense vector with its name; an unnamed (single) vector is named ``""``, as telemetry names it."""
     vectors = params.get("vectors") or {}
     if not isinstance(vectors, Mapping):
         return []
     if "size" in vectors:
-        return [vectors]
-    return [v for v in vectors.values() if isinstance(v, Mapping) and "size" in v]
+        return [("", vectors)]
+    return [(k, v) for k, v in vectors.items() if isinstance(v, Mapping) and "size" in v]
 
 
-def collection_footprint(name: str, info: Mapping[str, Any]) -> CollectionMemoryFootprint:
+def collection_footprint(
+    name: str, info: Mapping[str, Any], stored_vectors: Mapping[str, float] | None = None
+) -> CollectionMemoryFootprint:
     """Estimate one collection's search working set from ``GET /collections/{name}``.
 
-    ``info`` is that response's ``result`` object.
+    ``info`` is that response's ``result`` object. ``stored_vectors`` is, per dense vector name, the vectors the
+    collection's segments hold, from telemetry: points deleted but not yet vacuumed keep their quantized vector and
+    graph links until the optimizer rewrites their segment, so these are counted for those structures when known
+    (8-19% more on a collection under steady updates).
     """
     points = int(info.get("points_count") or 0)
+    stored_vectors = stored_vectors or {}
     config = info.get("config") or {}
     params = config.get("params") or {}
     collection_quantization = config.get("quantization_config")
@@ -167,10 +197,15 @@ def collection_footprint(name: str, info: Mapping[str, Any]) -> CollectionMemory
     hnsw = 0
     kinds: list[str] = []
     always_ram = False
-    for vector in _dense_vectors(params):
+    most_held = points
+    full_vectors = 0
+    for vector_name, vector in named_dense_vectors(params):
+        held = max(points, int(stored_vectors.get(vector_name) or 0))
+        most_held = max(most_held, held)
         dimension = int(vector.get("size") or 0)
+        per_dimension = original_bytes(vector)
         kind, per_point, pinned, tier = _quantized_bytes_per_point(
-            dimension, vector.get("quantization_config") or collection_quantization
+            dimension, vector.get("quantization_config") or collection_quantization, per_dimension
         )
         kinds.append(kind)
         always_ram = always_ram or pinned
@@ -179,13 +214,14 @@ def collection_footprint(name: str, info: Mapping[str, Any]) -> CollectionMemory
             # The originals are what search reads, so their own tier decides.
             tier = originals_tier
         elif originals_tier in _HOT_TIERS:
-            originals += points * dimension * _FLOAT32_BYTES
+            originals += points * dimension * per_dimension
+        full_vectors += held * dimension * per_dimension
         if tier != _COLD:
-            quantized += points * per_point
+            quantized += held * per_point
         m = (vector.get("hnsw_config") or {}).get("m", collection_m)
         hnsw_tier = _memory(vector.get("hnsw_config")) or collection_hnsw_tier
         if hnsw_tier != _COLD:
-            hnsw += int(points * HNSW_BYTES_PER_POINT_AT_M16 * (m or 0) / 16)
+            hnsw += int(held * HNSW_BYTES_PER_POINT_AT_M16 * (m or 0) / 16)
 
     sparse_vectors = params.get("sparse_vectors") or {}
     hot_sparse = [
@@ -202,6 +238,7 @@ def collection_footprint(name: str, info: Mapping[str, Any]) -> CollectionMemory
     )
     payload = field_points * PAYLOAD_INDEX_BYTES_PER_FIELD_POINT
 
+    cap_kb = (config.get("optimizer_config") or {}).get("max_segment_size")
     return CollectionMemoryFootprint(
         name=name,
         points=points,
@@ -212,7 +249,24 @@ def collection_footprint(name: str, info: Mapping[str, Any]) -> CollectionMemory
         sparse_index_bytes=sparse,
         payload_index_bytes=payload,
         original_vectors_bytes=originals,
+        stored_vectors=most_held,
+        full_vector_bytes=full_vectors,
+        max_segment_size_kb=int(cap_kb) if cap_kb else None,
     )
+
+
+def largest_merge_bytes(
+    fp: CollectionMemoryFootprint, cores: int | None, cap_kb: int | None = None, share: float = 1.0
+) -> int:
+    """The full-precision vectors one merge in this collection reads: a segment's worth, at most what the node holds.
+
+    ``cap_kb`` replaces the collection's own cap (to price a recommended one). Uncapped, the segment size follows
+    Qdrant's CPU count; with none known, one CPU (an estimate that can only fall short, never alarm wrongly).
+    ``share`` is the part of the collection the node holds (``node_share``).
+    """
+    cap = cap_kb if cap_kb is not None else fp.max_segment_size_kb
+    segment = cap * 1024 if cap else UNCAPPED_SEGMENT_BYTES_PER_CORE * max(int(cores or 1), 1)
+    return min(segment, int(fp.full_vector_bytes * share))
 
 
 def node_share(info: Mapping[str, Any], nodes: int) -> float:
@@ -236,6 +290,8 @@ def assess_memory(
     host_ram_bytes: Optional[int],
     nodes: int = 1,
     reported_is_container_limit: bool = False,
+    cores: int | None = None,
+    stored_vectors: Mapping[str, Mapping[str, int]] | None = None,
 ) -> VectorDBMemoryReport:
     """Compare the per-node working set of every collection with Qdrant's memory.
 
@@ -246,8 +302,22 @@ def assess_memory(
     host figure the status is ``insufficient`` or ``unknown``, never ``ok``. From
     1.20 Qdrant reports its container limit there (``reported_is_container_limit``),
     which is as good as a configured limit.
+
+    Writing is judged on its own (``write_status``): search plus the page cache the largest merge reads
+    (``largest_merge_bytes``). A deployment that rarely indexes can be fine for search and short for a big
+    sync; the search verdict stays what it was. When writing is short only because merges are uncapped, and the
+    recommended cap would fit, ``recommendation`` says so. ``cores`` is Qdrant's CPU count and ``stored_vectors``
+    each collection's stored dense vectors per vector name on the answering node, both from telemetry when it answers.
+    A node's stored count is scaled up by its share of the collection, so that the per-node figure below keeps it.
     """
-    footprints = [collection_footprint(name, info) for name, info in collections.items()]
+    stored_vectors = stored_vectors or {}
+    shares = {name: node_share(info, nodes) for name, info in collections.items()}
+    footprints = [
+        collection_footprint(
+            name, info, {k: v / shares[name] for k, v in (stored_vectors.get(name) or {}).items()}
+        )
+        for name, info in collections.items()
+    ]
     index_bytes = int(
         sum(
             fp.index_bytes * node_share(collections[fp.name], nodes)
@@ -266,14 +336,31 @@ def assess_memory(
     elif host_ram_bytes:
         available, source = host_ram_bytes, SOURCE_REPORTED if reported_is_container_limit else SOURCE_HOST
 
-    if available is None:
-        status = STATUS_UNKNOWN
-    elif needed > available and index_bytes >= MIN_INDEX_BYTES_TO_WARN:
-        status = STATUS_INSUFFICIENT
-    elif source == SOURCE_HOST and not configured_limit_bytes:
-        status = STATUS_UNKNOWN
-    else:
-        status = STATUS_OK
+    def verdict(wanted: int) -> str:
+        if available is None:
+            return STATUS_UNKNOWN
+        if wanted > available and index_bytes >= MIN_INDEX_BYTES_TO_WARN:
+            return STATUS_INSUFFICIENT
+        if source == SOURCE_HOST and not configured_limit_bytes:
+            return STATUS_UNKNOWN
+        return STATUS_OK
+
+    status = verdict(needed)
+    merge = max((largest_merge_bytes(fp, cores, share=shares[fp.name]) for fp in footprints), default=0)
+    write_needed = needed + merge
+    write_status = verdict(write_needed)
+    recommendation = None
+    if write_status == STATUS_INSUFFICIENT and any(fp.max_segment_size_kb is None for fp in footprints):
+        capped = max(
+            (
+                largest_merge_bytes(fp, cores, fp.max_segment_size_kb or RECOMMENDED_MAX_SEGMENT_SIZE_KB, shares[fp.name])
+                for fp in footprints
+            ),
+            default=0,
+        )
+        # Only when the capped figure can be shown to fit: a host's RAM alone never proves that.
+        if verdict(needed + capped) == STATUS_OK:
+            recommendation = RECOMMEND_SEGMENT_CAP
 
     return VectorDBMemoryReport(
         status=status,
@@ -285,4 +372,7 @@ def assess_memory(
         points=points,
         nodes=max(int(nodes or 1), 1),
         collections=footprints,
+        write_needed_bytes=write_needed,
+        write_status=write_status,
+        recommendation=recommendation,
     )

@@ -795,29 +795,33 @@ export class OAuthTokenService {
     // RFC 7009: The authorization server validates...that the token was issued to the client
     // We include clientId in the query to ensure the token belongs to this client
 
-    if (!tokenType || tokenType === 'access_token') {
+    const revokeAccess = async (): Promise<boolean> => {
       if (
-        await this.inHolderOrg(tokenHash, 'access', () =>
+        !(await this.inHolderOrg(tokenHash, 'access', () =>
           repo.revokeAccessByHash(tokenHash, clientId),
-        )
+        ))
       ) {
-        this.logger.info('Access token revoked', { client_id: clientId });
-        return true;
+        return false;
       }
-    }
-
-    if (!tokenType || tokenType === 'refresh_token') {
+      this.logger.info('Access token revoked', { client_id: clientId });
+      return true;
+    };
+    const revokeRefresh = async (): Promise<boolean> => {
       if (
-        await this.inHolderOrg(tokenHash, 'refresh', () =>
+        !(await this.inHolderOrg(tokenHash, 'refresh', () =>
           repo.revokeRefreshByHash(tokenHash, clientId),
-        )
+        ))
       ) {
-        this.logger.info('Refresh token revoked', { client_id: clientId });
-        return true;
+        return false;
       }
-    }
+      this.logger.info('Refresh token revoked', { client_id: clientId });
+      return true;
+    };
 
-    return false;
+    // RFC 7009 §2.1: the hint only orders the lookup; a wrong hint must still revoke.
+    return tokenType === 'refresh_token'
+      ? (await revokeRefresh()) || (await revokeAccess())
+      : (await revokeAccess()) || (await revokeRefresh());
   }
 
   /**
@@ -958,65 +962,68 @@ export class OAuthTokenService {
     token: string,
     clientId: string,
   ): Promise<IntrospectResponse> {
+    let payload: OAuthTokenPayload;
     try {
-      const payload = jwt.verify(token, this.verifyKey, {
+      payload = jwt.verify(token, this.verifyKey, {
         algorithms: [this.algorithm],
       }) as OAuthTokenPayload;
-      if (parseScopeString(payload.scope).length === 0) {
-        return { active: false };
-      }
-      const tokenHash = this.hashToken(token);
-
-      // RFC 7662: Validate that the token was issued to the requesting client
-      // Or the requesting client is authorized to introspect tokens (resource server)
-      // For now, we only allow the token's client to introspect it
-      if (payload.client_id !== clientId) {
-        // Return inactive rather than error to prevent information disclosure
-        return { active: false };
-      }
-
-      // Check revocation
-      const storedToken = !payload.isRefreshToken
-        ? await getIdentityLookup().resolveToken(tokenHash)
-        : await getIdentityLookup().resolveRefresh(tokenHash);
-
-      if (!storedToken) {
-        return { active: false };
-      }
-
-      // Same rule as verifyAccessToken: revoking a registration does not touch its tokens' rows.
-      if (
-        payload.agent_registration_id !== undefined &&
-        !(await this.isAgentRegistrationLive(
-          payload.agent_registration_id,
-          storedToken.orgId,
-        ))
-      ) {
-        return { active: false };
-      }
-
-      // Build introspection response per RFC 7662
-      const response: IntrospectResponse = {
-        active: true,
-        scope: payload.scope,
-        client_id: payload.client_id,
-        token_type: !payload.isRefreshToken ? 'Bearer' : 'refresh_token',
-        exp: payload.exp,
-        iat: payload.iat,
-        user_id: payload.userId,
-        iss: payload.iss,
-        jti: payload.jti,
-      };
-
-      // RFC 7662: Add username if available (for user tokens)
-      if (storedToken.userId) {
-        response.username = storedToken.userId;
-      }
-
-      return response;
     } catch {
+      // RFC 7662 2.2: a token that does not verify (malformed, expired, another key) is inactive.
       return { active: false };
     }
+    // A store read that fails throws: RFC 7662 2.3, the caller is answered an error, not an inactive token.
+    if (parseScopeString(payload.scope).length === 0) {
+      return { active: false };
+    }
+    const tokenHash = this.hashToken(token);
+
+    // RFC 7662: Validate that the token was issued to the requesting client
+    // Or the requesting client is authorized to introspect tokens (resource server)
+    // For now, we only allow the token's client to introspect it
+    if (payload.client_id !== clientId) {
+      // Return inactive rather than error to prevent information disclosure
+      return { active: false };
+    }
+
+    // Check revocation
+    const storedToken = !payload.isRefreshToken
+      ? await getIdentityLookup().resolveToken(tokenHash)
+      : await getIdentityLookup().resolveRefresh(tokenHash);
+
+    if (!storedToken) {
+      return { active: false };
+    }
+
+    // Same rule as verifyAccessToken: revoking a registration does not touch its tokens' rows.
+    if (
+      payload.agent_registration_id !== undefined &&
+      !(await this.isAgentRegistrationLive(
+        payload.agent_registration_id,
+        storedToken.orgId,
+      ))
+    ) {
+      return { active: false };
+    }
+
+    // Build introspection response per RFC 7662
+    const response: IntrospectResponse = {
+      active: true,
+      scope: payload.scope,
+      client_id: payload.client_id,
+      token_type: !payload.isRefreshToken ? 'Bearer' : 'refresh_token',
+      exp: payload.exp,
+      iat: payload.iat,
+      user_id: payload.userId,
+      iss: payload.iss,
+      jti: payload.jti,
+    };
+
+    // RFC 7662: Add username if available (for user tokens)
+    if (storedToken.userId) {
+      response.username = storedToken.userId;
+    }
+
+    return response;
   }
 
   /**

@@ -118,6 +118,17 @@ export class MongoDelegationRepository implements DelegationRepository {
     return result.deletedCount;
   }
 
+  async revokeAllForSubject(
+    orgId: string,
+    subjectUserId: string,
+  ): Promise<number> {
+    const result = await ServiceAccountDelegation.deleteMany({
+      orgId: { $eq: orgId },
+      subjectUserId: { $eq: subjectUserId },
+    }).exec();
+    return result.deletedCount;
+  }
+
   async recordEvent(event: NewDelegationEvent): Promise<void> {
     await DelegationEvent.create({
       orgId: new Types.ObjectId(event.orgId),

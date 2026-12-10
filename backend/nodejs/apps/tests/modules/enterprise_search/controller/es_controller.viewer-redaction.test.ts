@@ -611,6 +611,66 @@ const fetchAll = async (userId: string) => {
   return { question: messages.find((m) => m.messageType === 'user_query'), answer: messages.find((m) => m.messageType === 'bot_response') }
 }
 
+describe('one read asks the access check about each id once', () => {
+  afterEach(() => sinon.restore())
+
+  it('two checks of one read side by side share the ids one of them is asking', async () => {
+    const asked = stubAccess(['rec-a', 'rec-b'])
+    const known = newReadable()
+    const [first, second] = await Promise.all([
+      readableRecordIds(appConfig, { userId: VIEWER, orgId: ORG }, ['rec-a', 'rec-b'], [], known),
+      readableRecordIds(appConfig, { userId: VIEWER, orgId: ORG }, ['rec-b', 'rec-c'], [], known),
+    ])
+    expect(asked.flat().sort()).to.deep.equal(['rec-a', 'rec-b', 'rec-c'])
+    for (const out of [first, second]) {
+      expect(out.failed).to.equal(false)
+      expect([...out.ids].sort()).to.deep.equal(['rec-a', 'rec-b'])
+      expect(out.asked.has('i:rec-b')).to.equal(true)
+    }
+  })
+
+  it('a check that waits on one that fails is unconfirmed too', async () => {
+    stubAccess(null)
+    const known = newReadable()
+    const [, second] = await Promise.all([
+      readableRecordIds(appConfig, { userId: VIEWER, orgId: ORG }, ['rec-a'], [], known),
+      readableRecordIds(appConfig, { userId: VIEWER, orgId: ORG }, ['rec-a'], [], known),
+    ])
+    expect(second.failed).to.equal(true)
+  })
+})
+
+describe("an answer that states what its own search read, without citing it (sourcesRead)", () => {
+  afterEach(() => sinon.restore())
+  const uncited = { messageType: 'bot_response', content: 'The code is CANARY-CODE-7Q2.', citations: [], sourcesRead: { recordIds: ['rec-private'], complete: true } }
+
+  it('the chat read hides it from a reader who cannot open what the run read, and never returns the list', async () => {
+    const calls = stubAccess(['rec-other'])
+    stubConversation([asked(), uncited])
+    const { answer: a } = await fetchAll(VIEWER)
+    expect(a.answerHidden).to.not.equal(undefined)
+    expect(JSON.stringify(a)).to.not.contain('CANARY-CODE-7Q2')
+    expect(JSON.stringify(a)).to.not.contain('rec-private')
+    expect(calls.flat()).to.include('rec-private')
+  })
+
+  it('a reader who can open it reads it; nobody is given the list', async () => {
+    stubAccess(['rec-private'])
+    stubConversation([asked(), uncited])
+    const { answer: a } = await fetchAll(VIEWER)
+    expect(a.content).to.equal('The code is CANARY-CODE-7Q2.')
+    expect(a).to.not.have.property('sourcesRead')
+  })
+
+  it("its asker's own read is as before: judged by what it cites", async () => {
+    const calls = stubAccess([])
+    stubConversation([asked(), uncited])
+    const { answer: a } = await fetchAll(OWNER)
+    expect(a.content).to.equal('The code is CANARY-CODE-7Q2.')
+    expect(calls).to.have.length(0)
+  })
+})
+
 describe('lost access hides the whole answer, for the owner too', () => {
   afterEach(() => sinon.restore())
   const lost = { redacted: true, reason: 'no_longer_accessible' }
@@ -622,7 +682,7 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
     expect(question.content).to.equal(QUESTION)
     expect(a.answerHidden).to.deep.equal(lost)
-    expect(a.content).to.equal('This answer used content you can no longer access.')
+    expect(a.content).to.equal("This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.")
     for (const k of ['citations', 'attachments', 'referenceData', 'followUpQuestions', 'reasoning', 'tools', 'parts']) expect(a[k], k).to.deep.equal([])
     const wire = JSON.stringify(a)
     for (const leaked of [SECRET, 'The answer', 'readable text', 'I looked at', 'And the budget', 'visible answer text', TOOL_TEXT, R_NO]) expect(wire).to.not.contain(leaked)
@@ -675,7 +735,7 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
     expect(question.content).to.equal(QUESTION)
     expect(a.answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
-    expect(a.content).to.equal("We couldn't confirm your access. Try again.")
+    expect(a.content).to.equal("We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.")
     expect(JSON.stringify(a)).to.not.contain(SECRET)
     expect(JSON.stringify(a)).to.not.contain('The answer')
   })
@@ -798,6 +858,60 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
     expect(page.map((m) => m.messageType)).to.deep.equal(['tool_call', 'tool_call'])
     for (const m of page) expect(m.answerHidden).to.deep.equal(lost)
     expect(JSON.stringify(page)).to.not.contain(SECRET)
+  })
+
+  describe("with an edition's row filter, the rows before a page are read with the same filter", () => {
+    const LEFT_OUT = 'row-the-edition-leaves-out'
+    afterEach(() => {
+      useConversationExtensions(undefined)
+    })
+
+    for (const [route, handler, kind] of [
+      ['a chat', getChat, {}],
+      ['an agent chat', getAgentChat, { agentKey: 'agent-1' }],
+    ] as const) {
+      it(`${route}: a page that starts with a card of a hidden answer hides it, not judged by the filtered-out turn before`, async () => {
+        stubAccess(['rec-ok', 'att-ok'])
+        // Stored order. The edition gives the reader none of the first turn, so the reader's rows are the hidden
+        // answer's turn alone: its question, the answer, and its card.
+        const rows = [
+          { messageType: 'user_query', content: LEFT_OUT, ...at(0) },
+          { messageType: 'bot_response', content: LEFT_OUT, citations: [], ...at(1) },
+          { messageType: 'user_query', content: QUESTION, ...at(2) },
+          { ...answer(), ...at(3) },
+          card(4),
+        ]
+        useConversationExtensions({
+          details: { ...conversationExtensions().details, rowFilter: async () => ({ content: { $ne: LEFT_OUT } }) },
+        })
+        stubConversation(rows, undefined, kind)
+        const filtered = (filter: unknown) =>
+          JSON.stringify(filter ?? {}).includes(LEFT_OUT) ? rows.filter((m) => m.content !== LEFT_OUT) : rows
+        ;(ChatSessionMessage.countDocuments as sinon.SinonStub).callsFake(async (filter: unknown) => filtered(filter).length)
+        ;(ChatSessionMessage.find as sinon.SinonStub).callsFake((filter: unknown) => {
+          let skip = 0
+          let limit: number | undefined
+          const q: any = chain(undefined)
+          q.skip = sinon.stub().callsFake((n: number) => ((skip = n), q))
+          q.limit = sinon.stub().callsFake((n: number) => ((limit = n), q))
+          const value = () => filtered(filter).slice(skip, limit === undefined ? undefined : skip + limit).map((m) => ({ ...m }))
+          q.exec = sinon.stub().callsFake(async () => value())
+          q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(value()).then(ok, bad)
+          return q
+        })
+        // One row a page: the first page holds only the card; its answer is on the page before.
+        const r = res()
+        const next = sinon.stub()
+        const params = { conversationId: SESSION, ...('agentKey' in kind && { agentKey: kind.agentKey }) }
+        await handler()(req(OWNER, { params, query: { page: '1', limit: '1' } }), r, next)
+        sinon.assert.notCalled(next)
+        const page = r.json.firstCall.args[0].conversation.messages as any[]
+
+        expect(page.map((m) => m.messageType)).to.deep.equal(['tool_call'])
+        expect(page[0].answerHidden).to.deep.equal(lost)
+        expect(JSON.stringify(page)).to.not.contain(SECRET)
+      })
+    }
   })
 
   const pageOf = async (userId: string, rows: any[], query: Record<string, string>) => {
@@ -1408,6 +1522,35 @@ describe("a viewer never sees another person's reasoning or tool steps", () => {
     }
   })
 
+  it("when the harness's citation check ran and refused a citation, the hidden answer says why: no access, not unconfirmed", async () => {
+    stubAccess([])
+    const citations: any = {
+      checksRecords: () => true,
+      // Decided: nothing of the record is readable to the reader (a source it names nothing about is refused).
+      decide: () => Promise.resolve(CitationAccess.from(new Map())),
+    }
+    const rows = [
+      { messageType: 'user_query', content: 'question' },
+      { messageType: 'bot_response', content: `cites ${SECRET}`, citations: [{ citationId: citation(CIT_NO, 'rec-no', SECRET) }] },
+      { messageType: 'user_query', content: 'next' },
+      { messageType: 'bot_response', content: `follows ${SECRET}` },
+    ]
+    stubConversation(rows, [{ userId: VIEWER }])
+    const r = res()
+    const next = sinon.stub()
+    await behindGuard(realGuards(), 'read', getConversationById(appConfig, undefined, { citations }) as Handler, 'chat')(
+      req(VIEWER, { params: { conversationId: SESSION } }) as never,
+      r as never,
+      next as never,
+    )
+    sinon.assert.notCalled(next)
+    const answers = r.json.firstCall.args[0].conversation.messages.filter((m: any) => m.messageType === 'bot_response')
+    expect(answers[0].answerHidden).to.deep.equal({ redacted: true, reason: 'no_access' })
+    // The answer after it was built on it: hidden as such, never as "couldn't confirm".
+    expect(answers[1].answerHidden.reason).to.not.equal('access_check_unavailable')
+    expect(JSON.stringify(answers)).to.not.contain(SECRET)
+  })
+
   it("a failed access check hides another user's answer even when it names no record", async () => {
     stubAccess(null)
     stubConversation([
@@ -1479,7 +1622,8 @@ describe("the owner reads a collaborator's turn the chat's own turn code wrote a
     }
 
     const [ours, harness] = replies
-    expect(harness.answerHidden, 'a harness turn').to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
+    // The check ran and refused it: the reason is that, never "couldn't confirm".
+    expect(harness.answerHidden, 'a harness turn').to.deep.equal({ redacted: true, reason: 'no_access' })
     expect(ours.answerHidden).to.deep.equal(harness.answerHidden)
     expect(JSON.stringify(ours)).to.not.contain(SECRET)
   })

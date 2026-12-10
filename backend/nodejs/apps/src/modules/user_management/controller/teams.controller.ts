@@ -25,6 +25,7 @@ import type {
 
 
 import { handleBackendError } from '../../../libs/errors/backend-error';
+import { BaseError } from '../../../libs/errors/base.error';
 import { audit } from '../../../libs/services/audit';
 import {
   auditTeamMembers,
@@ -50,10 +51,15 @@ const teamRefusal = (
   protectedTeam = false,
 ): Error => {
   const error = handleBackendError(aiResponse, operation);
+  // A 409 that names its own reason (another edit of the team won the race) is not the taken name.
+  const ownReason =
+    error instanceof BaseError && error.metadata?.reasonCode !== undefined;
   const reason =
     protectedTeam && aiResponse.statusCode === HTTP_STATUS.FORBIDDEN
       ? 'protected_team'
-      : TEAM_REFUSALS[aiResponse.statusCode];
+      : aiResponse.statusCode === HTTP_STATUS.CONFLICT && ownReason
+        ? undefined
+        : TEAM_REFUSALS[aiResponse.statusCode];
   return reason === undefined ? error : userRefusal(error, reason);
 };
 

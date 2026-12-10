@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -57,6 +58,7 @@ from app.modules.retrieval.selection_scope import (
     limits_rows,
     resolve_request_scopes,
     resolve_user_key,
+    unreached_source_ids,
     within_connection,
 )
 from app.modules.retrieval.title_hits import UnindexedMatch, find_unindexed_matches
@@ -124,8 +126,16 @@ class SearchQuery(BaseModel):
     # on that date, and a plain ranked search otherwise. "off" is always the
     # plain ranked search.
     timeline: Literal["created", "modified", "off"] | None = None
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
 
     _validate_filters = field_validator("filters")(validate_request_filters)
+
+
+def _code_scope_kwargs(body: "SearchQuery | RetrieveQuery") -> dict[str, str]:
+    """``code_vector_scope`` for the search, only when the request set it, so other requests make the call they always made."""
+    return {"code_vector_scope": body.codeVectorScope} if body.codeVectorScope else {}
 
 
 DEFAULT_RETRIEVE_LIMIT = 8
@@ -158,6 +168,9 @@ class RetrieveQuery(BaseModel):
     # Off by default, unlike /search: a retrieval call is latency-bound, and the
     # caller usually wrote the query itself.
     rewriteQuery: bool = False
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
 
     _validate_filters = field_validator("filters")(validate_request_filters)
 
@@ -570,10 +583,10 @@ async def _unindexed_matches(
         if limits_rows(filter_groups):
             # Apps a selection or limit reaches only through folders or records
             # are not in ``apps``; without them a strict scope reaches nothing.
-            user_key = await resolve_user_key(graph_provider, user_id)
+            user_key = await resolve_user_key(graph_provider, user_id, org_id)
             if user_key:
                 _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filter_groups)
-                source_ids += [c for sc in scopes for c in sorted(sc.connector_ids - sc.app_ids)]
+                source_ids += unreached_source_ids(scopes)
         context = await get_entity_access_context(
             None,
             graph_provider,
@@ -615,7 +628,25 @@ def _with_unindexed_matches(results: dict[str, Any], matches: list[UnindexedMatc
     return payload
 
 
-@router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE))])
+_logger = logging.getLogger(__name__)
+
+
+async def _model_rewrite_allowed(config_service: ConfigurationService) -> bool:
+    """Whether the org's AI mode lets a model rewrite and expand the query. A Private mode that keeps those side
+    calls off, or a mode that cannot be decided now, searches the query as typed: retrieval needs no chat model."""
+    from app.agents.chat_modes.private_mode import chat_profile
+    from app.core.org_context import bound_org_id
+
+    try:
+        profile = await chat_profile(config_service, bound_org_id())
+    except Exception:
+        _logger.warning("search.rewrite_skipped", extra={"reason": "ai_mode_unavailable"})
+        return False
+    return profile.side_call("rewrite") and profile.side_call("expansion")
+
+
+# Node's POST /search accepts semantic:read or semantic:write.
+@router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE, OAuthScopes.SEMANTIC_READ))])
 @inject
 async def search(
     request: Request,
@@ -646,7 +677,7 @@ async def search(
                 config_service=container.config_service(),
                 container=container,
             ):
-                if body.rewriteQuery:
+                if body.rewriteQuery and await _model_rewrite_allowed(container.config_service()):
                     queries = await _rewritten_queries(request, retrieval_service, body.query, logger)
                 else:
                     queries = _queries_for_search(body.query, None, None)
@@ -662,6 +693,7 @@ async def search(
                         filter_groups=filter_groups,
                         knowledge_search=True,
                         time_range=bounds,
+                        **_code_scope_kwargs(body),
                     )
 
                 # Names are not matched by date or entity filters, so a search with
@@ -1024,7 +1056,7 @@ async def retrieve(
                 config_service=container.config_service(),
                 container=container,
             ):
-                if body.rewriteQuery:
+                if body.rewriteQuery and await _model_rewrite_allowed(container.config_service()):
                     queries = await _rewritten_queries(request, retrieval_service, body.query, logger)
                 else:
                     queries = _queries_for_search(body.query, None, None)
@@ -1037,6 +1069,7 @@ async def retrieve(
                     filter_groups=within_connection(body.filters, connection_limit(user)),
                     knowledge_search=True,
                     time_range=time_range,
+                    **_code_scope_kwargs(body),
                 )
                 if body.maxChunksPerRecord is None:
                     results = _apply_result_limit(results, body.limit, body.query)

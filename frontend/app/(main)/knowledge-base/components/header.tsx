@@ -46,8 +46,6 @@ interface KBHeaderProps {
   /** Shown when browsing inside a KB collection */
   showIndexingStatus?: boolean;
   onIndexingStatusClick?: () => void;
-  /** Opens the collection's Recently deleted page; only passed while the trash is on */
-  onRecentlyDeletedClick?: () => void;
 
   // Collections mode only actions (hidden in all-records mode)
   onCreateFolder?: () => void;
@@ -140,8 +138,12 @@ function BreadcrumbItem({
   };
 
   return (
-    <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
-      <CrumbIcon crumb={crumb} connector={connector} size={18} />
+    // A long name ends in "…": an ancestor's past 192px, the current one's when the row runs out of room. Icons and
+    // the info button never shrink, so they always show.
+    <Flex align="center" gap="2" style={{ flex: '0 1 auto', minWidth: 0 }}>
+      <Flex style={{ flexShrink: 0 }}>
+        <CrumbIcon crumb={crumb} connector={connector} size={18} />
+      </Flex>
       {isEditing ? (
         <input
           ref={inputRef}
@@ -166,11 +168,14 @@ function BreadcrumbItem({
         <Text
           size="2"
           weight="medium"
+          truncate
+          title={crumb.name}
           onClick={canRename ? startEditing : (isClickable ? onClick : undefined)}
           style={{
             color: isLast ? 'var(--slate-12)' : 'var(--slate-11)',
             cursor: canRename ? 'text' : (isClickable ? 'pointer' : 'default'),
-            whiteSpace: 'nowrap',
+            minWidth: 0,
+            maxWidth: isLast ? undefined : 'calc(var(--space-9) * 3)',
           }}
           onMouseEnter={(e) => {
             if (isClickable) {
@@ -220,7 +225,6 @@ export function Header({
   onRefresh,
   showIndexingStatus,
   onIndexingStatusClick,
-  onRecentlyDeletedClick,
   onCreateFolder,
   onUpload,
   onShare,
@@ -438,18 +442,6 @@ export function Header({
               {t('collections.stats.menuLabel', { defaultValue: 'Analytics' })}
             </Button>
           )}
-          {!foldActions && onRecentlyDeletedClick && (
-            <Button
-              variant="ghost"
-              size="1"
-              color="gray"
-              onClick={onRecentlyDeletedClick}
-              style={HEADER_TEXT_BUTTON}
-            >
-              <MaterialIcon name="delete_outline" size={14} color="var(--slate-11)" />
-              {t('collections.trash.menuLabel')}
-            </Button>
-          )}
         </Flex>
 
         {/* Collections mode only actions */}
@@ -563,9 +555,6 @@ export function Header({
               { label: t('action.refresh'), icon: 'refresh', onSelect: onRefresh },
               ...(showIndexingStatus && onIndexingStatusClick
                 ? [{ label: t('collections.stats.menuLabel', { defaultValue: 'Analytics' }), icon: 'analytics', onSelect: onIndexingStatusClick }]
-                : []),
-              ...(onRecentlyDeletedClick
-                ? [{ label: t('collections.trash.menuLabel'), icon: 'delete_outline', onSelect: onRecentlyDeletedClick }]
                 : []),
               viewMode === 'grid'
                 ? { label: t('artifacts.listView'), icon: 'view_list', onSelect: () => setViewMode('list') }

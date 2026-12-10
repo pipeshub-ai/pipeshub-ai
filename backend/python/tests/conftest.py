@@ -17,8 +17,10 @@ from hypothesis import settings
 from hypothesis.database import DirectoryBasedExampleDatabase
 
 from tests.hang_dump import pytest_exception_interact  # noqa: F401  (a hook: pytest finds it by name)
+from tests.query_text_log import install as _install_query_text_log
 from tests.xdist_scopes import pytest_xdist_make_scheduler  # noqa: F401  (a hook: pytest finds it by name)
 
+_install_query_text_log()
 os.environ.setdefault("SECRET_KEY", "78aa78e734a5383b62cd145ce0e7037fa5496d3b899200385dd1cc44b2f70421")
 # LiteLLM fetches its model price map from GitHub when imported unless told to use the copy it ships (H9).
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
@@ -469,6 +471,35 @@ def _opik_client_ended() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _vrid_lease_binding_is_per_test() -> Iterator[None]:
+    """The lease manager that guards virtual records is a class attribute (``VectorStore.vrid_leases``), set by the service's
+    start-up. A test that runs that start-up (test_indexing_main) left it bound, and every later test in the process then
+    guarded a virtual record on a lease store that was not there: the guard reported its records busy, and deletes kept them."""
+    module = sys.modules.get("app.modules.transformers.vectorstore")
+    before = None if module is None else module.VectorStore.vrid_leases
+    yield
+    module = sys.modules.get("app.modules.transformers.vectorstore")
+    if module is not None:
+        module.VectorStore.vrid_leases = before
+
+
+@pytest.fixture(autouse=True)
+def _membership_seq_is_per_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The membership token store is chosen by the deployment's Redis mode, and the refused mark's graph is registered by the vector store
+    that is built. A test gets an in-memory store and no registered graph, so no test dials a Redis that is not there and none sees
+    another's mark."""
+    from app.services.vector_db import membership_seq
+    from tests.support.membership_seq import InMemoryMembershipSeq
+
+    store = InMemoryMembershipSeq()
+    monkeypatch.setattr(membership_seq, "membership_seq", lambda: store)
+    monkeypatch.setattr(membership_seq._wiring, "graph", None)
+    monkeypatch.setattr(membership_seq._wiring, "config_service", None)
+    monkeypatch.setattr(membership_seq._wiring, "no_writer_logged", False)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _scope_generation_is_per_test() -> Iterator[None]:
     """The scope generation a service resolves at start is process-wide (``scope_fields._resolved``). A test that runs a
     service's start-up with a stubbed configuration leaves it unavailable (-2), and every later test in that xdist worker
@@ -481,6 +512,36 @@ def _scope_generation_is_per_test() -> Iterator[None]:
         module._resolved["generation"] = before
 
 
+def _clear_gone_state() -> None:
+    stats = sys.modules.get("app.services.graph_db.postgres.connector_stats")
+    if stats is not None:
+        stats._tidied.clear()
+    gone = sys.modules.get("app.services.graph_db.postgres.kg.gone")
+    if gone is not None:
+        gone._cursor.clear()
+        gone._due.clear()
+        gone._fast.clear()
+
+
+@pytest.fixture(autouse=True)
+def _gone_cleanup_state_is_per_test() -> Iterator[None]:
+    """The connector stats keep the orgs they have tidied, and kg.gone each org's sweep cursor and pace, per process: one test must not decide
+    whether a later one, reusing an org against fresh storage, tidies or sweeps."""
+    _clear_gone_state()
+    yield
+    _clear_gone_state()
+
+
+@pytest.fixture(autouse=True)
+def _indexing_gate_is_per_test() -> Iterator[None]:
+    """The AI-mode gate a service installs at start is process-wide (``app.modules.pipeline.ai_mode``). One a test left
+    behind, over a stubbed configuration, would make every later indexing test in the worker refuse its model steps."""
+    yield
+    module = sys.modules.get("app.modules.pipeline.ai_mode")
+    if module is not None:
+        module.reset_indexing_gate()
+
+
 @pytest.fixture(autouse=True)
 def _sse_shutdown_state_is_per_test() -> Iterator[None]:
     """sse_starlette ends every SSE stream in the process once a uvicorn server it watched saw an exit
@@ -490,6 +551,18 @@ def _sse_shutdown_state_is_per_test() -> Iterator[None]:
     sse = sys.modules.get("sse_starlette.sse")
     if sse is not None:
         sse.AppStatus.should_exit = False
+
+
+@pytest.fixture(autouse=True)
+def _tracemalloc_stops_with_its_test() -> Iterator[None]:
+    """A test that measures memory and times out between ``tracemalloc.start()`` and ``stop()`` would leave tracing on for every
+    later test of its worker, which runs them several times slower (two byte-budget tests then ran past the job's limit)."""
+    import tracemalloc
+
+    was_tracing = tracemalloc.is_tracing()
+    yield
+    if not was_tracing and tracemalloc.is_tracing():
+        tracemalloc.stop()
 
 
 @pytest.fixture(autouse=True)
@@ -539,6 +612,17 @@ def _reset_log_once() -> Iterator[None]:
     if logging_fields is not None:
         logging_fields._log_once_last.clear()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_loop_lag_monitor_left_registered() -> Iterator[None]:
+    """A started ``LoopLagMonitor`` registers for its loop's thread; one a test never stopped must not answer
+    ``loop_held_seconds`` in the next test on that thread."""
+    yield
+    loop_lag_monitor = sys.modules.get("app.utils.loop_lag_monitor")
+    if loop_lag_monitor is not None:
+        with loop_lag_monitor._monitors_lock:
+            loop_lag_monitor._monitors.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -689,7 +773,9 @@ def mock_vector_db_service():
     service.get_capabilities = _MagicMock(return_value=caps)
     service.get_service_name = _MagicMock(return_value="mock")
     service.transient_search_error = _MagicMock(return_value=None)
-    return service
+    from tests.support.write_batch import with_write_path_defaults
+
+    return with_write_path_defaults(service)
 
 
 @pytest.fixture
@@ -709,3 +795,27 @@ def mock_blob_store():
     return MagicMock()
 
 
+@pytest.fixture
+def hard_delete_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The trash (``ENABLE_SOFT_DELETE``) is on by default; a module of hard-delete tests opts back into the old
+    default with ``pytestmark = pytest.mark.usefixtures("hard_delete_by_default")``. A test that turns the flag on
+    in its own settings still gets the trash."""
+    from app.services.featureflag.config.config import CONFIG
+    from app.services.featureflag.platform_settings import PLATFORM_FLAG_DEFAULTS
+
+    monkeypatch.setitem(PLATFORM_FLAG_DEFAULTS, CONFIG.ENABLE_SOFT_DELETE, False)
+
+
+@pytest.fixture(autouse=True)
+def skill_blobs() -> Iterator[object]:
+    """Skill files live in blob storage (`resource_blobs.py`); a test keeps them in memory. Ask for this fixture to
+    look at what was stored."""
+    from app.agents.agent_loop.skills.resource_blobs import (
+        configure_skill_resource_blobs,
+    )
+    from tests.support.skill_blobs import InMemorySkillResourceBlobs
+
+    blobs = InMemorySkillResourceBlobs()
+    configure_skill_resource_blobs(blobs)
+    yield blobs
+    configure_skill_resource_blobs(None)

@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Coroutine, List, Optional, Tuple
 
 from box_sdk_gen.managers.files import UpdateFileByIdParent
@@ -123,7 +124,9 @@ class Box:
         Args:
             client: An initialized `BoxClient` instance
         """
-        self.client = BoxDataSource(client)
+        # Box's SDK blocks a thread per call; these threads are the toolset's own.
+        self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="box-toolset")
+        self.client = BoxDataSource(client, self._executor)
         # Dedicated background event loop for running coroutines from sync context
         self._bg_loop = asyncio.new_event_loop()
         self._bg_loop_thread = threading.Thread(
@@ -151,6 +154,8 @@ class Box:
                 self._bg_loop_thread.join()
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
+            if getattr(self, "_executor", None) is not None:
+                self._executor.shutdown(wait=False, cancel_futures=True)
         except Exception as exc:
             logger.warning(f"Box shutdown encountered an issue: {exc}")
 

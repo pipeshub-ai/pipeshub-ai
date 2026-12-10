@@ -13,13 +13,14 @@ asserts every case of that batch.
   B2  incremental sync        membership removed, group+user deleted, idempotency of a no-op run
   F1  full sync (filters)     folders=[Inbox, Sent Items], custom off, every indexing toggle off
   F1b full sync (filters)     custom off, no standard folder selected
-  F2  full sync (filters)     users=[S] (upper-cased), both groups excluded
+  F2  full sync (filters)     users=[S] (upper-cased), both groups and the shared mailbox excluded
   F3  full sync (filters)     folders=[Inbox] + custom on, users not_in [S]
   F4  full sync (filters)     folders not_in [Inbox] + custom on
   R   full sync (restore)     baseline scope + indexing back on
   FS  forced full sync        the UI's "full sync" changes no record
 
-Ten syncs in total. Access is asserted two ways: the product's batch access check
+Ten syncs in total. The shared-mailbox cases (``OUTLOOK_TEST_SHARED_MAILBOX``) ride on these syncs and
+skip when no shared mailbox is configured. Access is asserted two ways: the product's batch access check
 (``check_access``, what search/chat/listing use) and the record endpoint as each mailbox owner.
 """
 
@@ -53,6 +54,7 @@ from app.models.permission import EntityType, PermissionType  # noqa: E402
 from connectors.outlook import constants as C  # noqa: E402
 from connectors.outlook.constants import OUTLOOK_CONNECTOR_TYPE  # noqa: E402
 from connectors.outlook.conftest import (  # noqa: E402
+    Mailbox,
     OutlookWorld,
     baseline_sync_values,
     poll_message,
@@ -234,6 +236,13 @@ def _reindex_as(ctx: Ctx, user: SecondUser, record_id: str) -> None:
         f"{ctx.client.base_url}{ctx.client._reindex_record_path(record_id)}", headers=user.headers, timeout=60,
     )
     assert resp.status_code == 200, f"reindex of {record_id} failed: HTTP {resp.status_code} {resp.text[:300]}"
+
+
+def _shared(ctx: Ctx) -> Mailbox:
+    """The seed shared mailbox; skips the case when the run has none."""
+    if ctx.world.shared is None:
+        pytest.skip(f"shared mailbox cases skipped: {ctx.world.shared_skip}")
+    return ctx.world.shared
 
 
 async def _await_condition(check: Any, description: str, timeout: int = 120) -> None:
@@ -585,6 +594,50 @@ class TestB0Baseline:
             got = await ctx.admitted(admin_id, *ids.values())
             assert not got, f"org admin outside the tenant can read mailbox content: {sorted(got)}"
 
+    @pytest.mark.order(18)
+    async def test_tc_ol_shmbx_001_shared_mailbox_granted_to_full_access_holders(self, ctx: Ctx) -> None:
+        """A shared mailbox's root carries READ for its Full Access holder (P), no owner; S reads none of it."""
+        shared = _shared(ctx)
+        rg = await ctx.mailbox(shared.source_id)
+        assert_graph_entity_matches(
+            OutlookExpected.record_group_mailbox(
+                connector_id=ctx.cid, user_email=shared.email, user_source_id=shared.source_id,
+            ),
+            rg, entity="record_group", skip_compare=RECORD_GROUP_SKIP_COMPARE,
+        )
+        p_node = await ctx.graph.get_user_by_source_id(ctx.p.source_id, ctx.cid)
+        await ctx.assertions.assert_permission_role(
+            from_collection=_USERS, from_key=p_node.id, to_collection=_RECORD_GROUPS, to_key=rg.id,
+            expected_role=PermissionType.READ.value, expected_type=EntityType.USER.value,
+        )
+        assert not await ctx.edges(_RECORD_GROUPS, rg.id, _APPS, ctx.cid, _INHERIT), (
+            "a shared mailbox must not inherit from the app: that opens it to everyone on the connector"
+        )
+        rec = await ctx.must_record(ctx.world.messages["shared"], "mail in the shared mailbox")
+        inbox = await ctx.folder_id(shared.source_id, "inbox")
+        assert rec.external_record_group_id == inbox
+        folder = await ctx.must_group(inbox, "shared mailbox's Inbox")
+        assert folder.parent_external_group_id == mailbox_external_id(shared.source_id)
+        allowed = {"shared mail": rec.id, "shared mailbox": rg.id}
+        await ctx.assert_access(ctx.p, allowed, {})
+        await ctx.assert_access(ctx.s, {}, allowed)
+        assert record_access_status(ctx.p.session, rec.id) == 200
+        assert record_access_status(ctx.s.session, rec.id) in NO_ACCESS_STATUSES
+
+    @pytest.mark.order(18)
+    async def test_tc_ol_shmbx_002_filter_options_list_the_shared_mailbox(self, ctx: Ctx) -> None:
+        """The Shared Mailboxes filter picker lists the shared mailbox, found by search."""
+        shared = _shared(ctx)
+        ids: set[str] = set()
+        page = 1
+        while shared.email.lower() not in ids:
+            found = ctx.client.get_filter_options(ctx.cid, "shared_mailboxes", search=shared.email.split("@")[0], page=page)
+            ids |= {str(o["id"]).lower() for o in found.get("options") or []}
+            if not found.get("hasMore"):
+                break
+            page += 1
+        assert shared.email.lower() in ids, f"shared mailbox missing from the filter options: {ids}"
+
     @pytest.mark.order(19)
     async def test_tc_ol_perm_002_record_endpoint_as_owner(self, ctx: Ctx) -> None:
         """End to end: each owner opens its own mail; the other gets a denial (never a 5xx)."""
@@ -670,6 +723,16 @@ class TestStream:
     async def test_tc_ol_stream_007_non_owner_is_refused(self, ctx: Ctx) -> None:
         """Streaming someone else's mail is refused, not served."""
         rec = await ctx.must_record(ctx.world.messages["basic"], "basic mail")
+        assert _stream_as(ctx, ctx.s.session, rec.id).status_code in NO_ACCESS_STATUSES
+
+    @pytest.mark.order(26)
+    async def test_tc_ol_shmbx_003_stream_as_full_access_holder(self, ctx: Ctx) -> None:
+        """A shared mailbox's mail streams for its Full Access holder and is refused to anyone else."""
+        _shared(ctx)
+        rec = await ctx.must_record(ctx.world.messages["shared"], "mail in the shared mailbox")
+        resp = _stream_as(ctx, ctx.p.session, rec.id)
+        assert resp.status_code == 200, resp.text[:300]
+        assert C.MAIL_BODY_MARKER in resp.text
         assert _stream_as(ctx, ctx.s.session, rec.id).status_code in NO_ACCESS_STATUSES
 
 
@@ -859,6 +922,18 @@ async def phase_b1(ctx: Ctx) -> dict[str, Any]:
     w.m365_group_ids.append(new_group.id)
     state["new_group_id"] = new_group.id
 
+    if w.shared is not None:
+        # The shared mailbox answers P: its reply (Sent Items) threads under the Inbox copy B0 stored.
+        await h.reply(w.shared.source_id, m["shared"], f"<p>{w.name('shared reply')}</p>")
+        w.subjects["shared_reply"] = f"RE: {w.subjects['shared']}"
+        reply = await poll_message(
+            h, w.shared.source_id, w.subjects["shared_reply"], "sentitems", "shared mailbox's reply in its sent items",
+        )
+        m["shared_reply"] = reply.id
+        w.extra_message_ids.append((w.shared.source_id, reply.id))
+        p_copy = await poll_message(h, p, w.subjects["shared_reply"], "inbox", "shared mailbox's reply in P inbox")
+        w.extra_message_ids.append((p, p_copy.id))
+
     # Graph is eventually consistent; only sync once every change is visible.
     async def _source_settled() -> bool:
         moved = await h.find_messages_by_subject(p, w.subjects["move"], f["target"])
@@ -1034,6 +1109,15 @@ class TestB1Incremental:
             )
         parents = await ctx.graph.get_record_incoming_relations(ctx.cid, ctx.world.messages["p_reply"], "SIBLING")
         assert parents == [ctx.world.messages["p_sent"]], f"thread link duplicated or lost: {parents}"
+
+    @pytest.mark.order(53)
+    async def test_tc_ol_shmbx_004_reply_links_to_parent_synced_earlier(self, ctx: Ctx, phase_b1: dict[str, Any]) -> None:
+        """A shared mailbox's reply is linked to its parent stored by an earlier sync (no owner to look it up by)."""
+        _shared(ctx)
+        m = ctx.world.messages
+        await ctx.must_record(m["shared_reply"], "shared mailbox's reply")
+        parents = await ctx.graph.get_record_incoming_relations(ctx.cid, m["shared_reply"], "SIBLING")
+        assert parents == [m["shared"]], f"reply must have exactly one thread parent (the B0 Inbox copy), got {parents}"
 
 
 # =============================================================================
@@ -1312,6 +1396,9 @@ async def phase_f2(ctx: Ctx, phase_f1b: None) -> None:
     values = dict(baseline_sync_values(w))
     values["users"] = list_value("in", [ctx.s.email.upper()])  # matched case-insensitively
     values["groups"] = list_value("not_in", [w.group_mail, w.throwaway_group_mail])
+    if w.shared is not None:
+        # Every shared mailbox: the tenant's others must not be synced either. Matched case-insensitively.
+        values["shared_mailboxes"] = list_value("not_in", sorted({w.shared.email.upper(), *w.shared_addresses}))
     await ctx.filter_sync("F2 users=[S], groups excluded", values, {})
 
 
@@ -1338,6 +1425,16 @@ class TestF2UsersAndGroups:
         assert await ctx.graph.count_permission_edges_to_record_groups(ctx.cid, w.group_id) == 0
         post = await ctx.must_record(w.group_posts["group"], "group post")
         await ctx.assert_access(ctx.p, {}, {"group post": post.id})
+
+    @pytest.mark.order(82)
+    async def test_tc_ol_filter_012_shared_mailbox_excluded(self, ctx: Ctx, phase_f2: None) -> None:
+        """shared_mailboxes not_in [it]: its root keeps no grant and P can no longer read its mail."""
+        shared = _shared(ctx)
+        grants = await ctx.graph.count_permission_edges_to_record_groups(ctx.cid, mailbox_external_id(shared.source_id))
+        assert grants == 0, f"excluded shared mailbox still carries {grants} grant(s)"
+        rec = await ctx.record(ctx.world.messages["shared"])
+        if rec is not None:  # deleted or only unlinked, depending on the full-sync delete settings
+            await ctx.assert_access(ctx.p, {}, {"shared mail": rec.id})
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="session")
@@ -1426,6 +1523,14 @@ class TestRestore:
         for label, ext in (("F1 mail", m["f1_mail"]), ("F1 group post", w.group_posts["group_f1"])):
             rec = await ctx.must_record(ext, label)
             assert rec.indexing_status != _AUTO_INDEX_OFF, f"{label} still AUTO_INDEX_OFF after indexing was re-enabled"
+
+    @pytest.mark.order(100)
+    async def test_tc_ol_shmbx_005_restore_grants_the_shared_mailbox_again(self, ctx: Ctx, phase_restore: dict[str, Any]) -> None:
+        """Back in scope: P reads the shared mailbox's mail again and S still does not."""
+        _shared(ctx)
+        rec = await ctx.must_record(ctx.world.messages["shared"], "mail in the shared mailbox")
+        await ctx.assert_access(ctx.p, {"shared mail": rec.id}, {})
+        await ctx.assert_access(ctx.s, {}, {"shared mail": rec.id})
 
 
 # =============================================================================

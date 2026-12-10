@@ -13,6 +13,8 @@ import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/s
 import { ConnectorsApi } from '../../api';
 import { useConnectorsStore, type ConnectorOAuthAppListRow } from '../../store';
 import { OAUTH_FORM_WANTS_NEW_REGISTRATION, oauthCredentialFormDiffersFromBaseline, resolveLinkedOAuthAppId } from '../../utils/auth-helpers';
+import { withServerReason } from '../../utils/failure-messages';
+import { i18n } from '@/lib/i18n';
 import { resolveAuthFields } from './helpers';
 import { useCanEnterOAuthClient, usePanelConnectorScope } from './use-can-enter-oauth-client';
 
@@ -125,11 +127,11 @@ export function OAuthAppSelector() {
         const apps = isPersonalConnector ? rows : rows.filter((row) => !row.personal);
         finishOAuthAppsListFetch(connectorType, { ok: true, apps });
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!cancelled) {
           finishOAuthAppsListFetch(connectorType, {
             ok: false,
-            error: 'Could not load OAuth apps for this connector.',
+            error: withServerReason(i18n.t('workspace.connectors.authTab.oauthAppsLoadError'), error),
           });
         }
       });

@@ -2,7 +2,7 @@ import { envFlag } from '../../libs/utils/env-flags';
 import { hardenedProfile } from '../../libs/utils/security-profile';
 import { offeringFromEnv } from './application/model-access-service';
 import type { FlowSettings } from './domain/deployment-policy';
-import { waitForPersonMs } from './domain/execution';
+import { approvalWaitMs, waitForPersonMs } from './domain/execution';
 import { DEFAULT_CLAIM_FLOOR_EVERY } from './domain/priority-class';
 export type AgentHarnessEnvironment = Readonly<
   Record<string, string | undefined>
@@ -116,29 +116,18 @@ export async function orgHarnessOn(
   orgId: string | null | undefined,
   env: AgentHarnessEnvironment = process.env,
 ): Promise<boolean> {
-  if (!agentHarnessSwitchedOn(env) || !orgId || orgHarnessReader === null) {
-    return false;
-  }
-  try {
-    return await orgHarnessReader(orgId);
-  } catch {
-    return false;
-  }
+  if (!agentHarnessSwitchedOn(env) || !orgId) return false;
+  return (await orgHarnessLabsFlag(orgId).catch(() => null)) ?? false;
 }
 
 /**
- * The org's Labs Agent harness switch alone, for the engine setup check (ENGINE-SETUP): null before a reader is
- * recorded or when the setting cannot be read, which the check shows as unknown, never as off.
+ * The org's Labs Agent harness switch alone: null before a reader is recorded, and a rejection when the setting
+ * cannot be read, so a caller can tell "off" from "unknown" (the engine setup check, the harness namespace).
  */
 export async function orgHarnessLabsFlag(
   orgId: string,
 ): Promise<boolean | null> {
-  if (orgHarnessReader === null) return null;
-  try {
-    return await orgHarnessReader(orgId);
-  } catch {
-    return null;
-  }
+  return orgHarnessReader === null ? null : orgHarnessReader(orgId);
 }
 
 /** Told when an org's harness turns on from a Labs save; recorded by the harness's background services. */
@@ -346,12 +335,13 @@ export const agentHarnessHealth = (
  * The harness settings a typo must stop at startup, before anything is served
  * (CPD-0, R2 CP0): the offering, which the model-access composition would
  * otherwise refuse only once the container is built, and how long a run waits
- * for a person (FIX-P1-F3), which a store would refuse only at a run's first
- * approval.
+ * for a person (FIX-P1-F3) or for an approval (APPROVAL-DEADLINE), which a store
+ * would refuse only at a run's first approval.
  */
 export function validateAgentHarnessEnvironment(
   env: AgentHarnessEnvironment = process.env,
 ): void {
   offeringFromEnv(env);
   waitForPersonMs(env);
+  approvalWaitMs(env);
 }

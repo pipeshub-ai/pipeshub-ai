@@ -130,6 +130,7 @@ async def prefetch_retrieval(
     caller_user_id: str | None = None,
     read_in_full: bool = False,
     can_fetch: bool = True,
+    code_vector_scope: str | None = None,
 ) -> PrefetchResult | None:
     """Runs upfront retrieval for the current query.
 
@@ -170,6 +171,9 @@ async def prefetch_retrieval(
             limit=limit,
             filter_groups=filters,
             caller_user_id=caller_user_id,
+            # Only when set, so a turn without the option makes the call it always made.
+            **({"code_vector_scope": code_vector_scope} if code_vector_scope else {}),
+            evidence_for=query,
         )
     except Exception as exc:  # noqa: BLE001 - surfaced as a graceful empty prefetch
         # The turn carries on without it. No error text: a search error can quote the query.
@@ -230,6 +234,7 @@ async def prefetch_retrieval(
         virtual_to_record_map,
         is_multimodal_llm=is_multimodal_llm,
         include_fk_children=True,
+        evidence=result.get("evidencePlan"),
     )
     virtual_record_id_to_result = knowledge.virtual_record_id_to_result
     if not knowledge.ranked:
@@ -246,7 +251,12 @@ async def prefetch_retrieval(
 
     # TARGETED_RETRIEVAL: the first-turn context is held to what one search
     # result may hold, a few passages per record, like the search tool's.
-    targeted = targeted_retrieval_enabled()
+    # A Private mode's evidence cut has already sized the passages to its
+    # token budget: trimming one it admitted drops text it paid for (a form's
+    # cells that sit far from the matched one). A selection with no token cut
+    # (gpu_large) keeps these limits.
+    token_cut = knowledge.selection is not None and knowledge.selection.evidence_tokens is not None
+    targeted = targeted_retrieval_enabled() and not token_cut
     per_record = passages_per_record(limit) if targeted else 0
     omitted: dict[str, int] = {}
     if targeted:

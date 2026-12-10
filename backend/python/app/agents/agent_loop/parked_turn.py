@@ -19,7 +19,9 @@ Its citation refs (`ref1`) are numbered per request, and the request that answer
 afresh: the call the person allowed runs first, so its results take the numbers the turn's refs had.
 So the turn is kept with what its refs stood for, and put back with each made a ref of the answering
 request for the same source (`carry_request_refs`): a fact the model took from a record never cites
-the page the card fetched.
+the page the card fetched. The blocks its refs name are kept too, for the citations alone
+(`CITED_BLOCKS`): the answering request reads none of them, so without them the fact would cite
+nothing. They never join the request's results, which the prompt and the label read.
 """
 from __future__ import annotations
 
@@ -67,6 +69,9 @@ QUESTION_TTL_SECONDS = 86400
 VISIBLE_TOOLS = "_parked_turn_visible_tools"
 _STOPPED = "_parked_turn_stopped_calls"
 _MAX_BYTES = 900_000
+# `context.tool_state`: the blocks the refs of a turn put back stand for, as the citations of this request's answer
+# read them (`CitationCollector.final_results`); never the request's own results.
+CITED_BLOCKS = "_parked_turn_cited_blocks"
 # Each result is kept up to the size an approved call's result is given to the model.
 _MAX_RESULT_CHARS = 20_000
 _MESSAGE = TypeAdapter(Message)
@@ -271,6 +276,45 @@ def _refs_of(context: "AgentContext", turn: list[Any]) -> dict[str, str]:
     return {ref: known[ref] for ref in sorted(used) if ref in known}
 
 
+def _cited_blocks(context: "AgentContext", refs: dict[str, str]) -> list[dict[str, Any]]:
+    """The result blocks of this request the turn's refs stand for, as a citation is made of one: its text, its address
+    and its metadata, with what the record of its block says filled in where the block doesn't."""
+    from app.utils.chat_helpers import group_child_results
+
+    wanted = set(refs.values())
+    records = context.tool_state.get("virtual_record_id_to_result") or {}
+    found: dict[str, dict[str, Any]] = {}
+    for doc in context.tool_state.get("final_results") or []:
+        if not isinstance(doc, dict):
+            continue
+        for block in group_child_results(doc) or [doc]:
+            url = block.get("block_web_url") if isinstance(block, dict) else None
+            if url not in wanted or url in found:
+                continue
+            content = block.get("content")
+            content = content[0] if isinstance(content, tuple) and content else content
+            if not isinstance(content, str) or not content:
+                continue
+            metadata = dict(block.get("metadata") or {})
+            vrid = block.get("virtual_record_id") or metadata.get("virtualRecordId")
+            record = records.get(vrid) if isinstance(records, dict) and vrid else None
+            if isinstance(record, dict):
+                for key, field in (("origin", "origin"), ("recordName", "record_name"), ("recordId", "id"), ("mimeType", "mime_type")):
+                    if not metadata.get(key) and record.get(field):
+                        metadata[key] = record.get(field)
+            found[url] = json.loads(json.dumps(
+                {"block_web_url": url, "content": content, "metadata": metadata, "virtual_record_id": vrid},
+                default=str,
+            ))
+    # A turn put back by this request and stopped again: the blocks it kept are only in `CITED_BLOCKS`, as this
+    # request read none of them. A block this request read itself comes first.
+    for block in context.tool_state.get(CITED_BLOCKS) or []:
+        url = block.get("block_web_url") if isinstance(block, dict) else None
+        if url in wanted and url not in found and isinstance(block.get("content"), str):
+            found[url] = block
+    return list(found.values())
+
+
 def _carried(context: "AgentContext", part: list[Any], refs: object) -> list[Any]:
     """A part of the kept turn with its refs made this request's, each for the source it stood for (`refs`, as the turn
     was kept); a ref it doesn't name (a turn kept before refs were) can't be cited."""
@@ -310,6 +354,10 @@ async def keep(context: "AgentContext", agent: "Agent", *, call_id: Optional[str
         if len(json.dumps(record, default=str)) > _MAX_BYTES:
             log_event(logger, "parked_turn.not_kept", reason="too_large")
             return
+        # The blocks its refs cite, while the turn still fits with them: without them a fact cites nothing.
+        cited = {**record, "cited": _cited_blocks(context, record["refs"])}
+        if cited["cited"] and len(json.dumps(cited, default=str)) <= _MAX_BYTES:
+            record = cited
         await context.config_service.set_config(
             _path(context.conversation_id, context.user_id), record, ttl_seconds=max(stopped.values()),
             keep_in_cache=False,
@@ -377,6 +425,10 @@ async def restore(context: "AgentContext", history: "ContextManager", *, call_id
     for message in messages:
         await history.add(message)
     _note_results(placed)
+    context.tool_state[CITED_BLOCKS] = [
+        b for b in raw.get("cited") or []
+        if isinstance(b, dict) and isinstance(b.get("block_web_url"), str) and isinstance(b.get("content"), str)
+    ]
     context.tool_state[_CARRIED_ON] = {"callIds": sorted(set().union(*(ids for _, _, ids in placed)))}
     names = raw.get("visibleTools")
     return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []

@@ -5,7 +5,8 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SSEGetOptions } from '@/lib/api/streaming';
-import { StreamError } from '@/lib/api/stream-errors';
+import { sessionExpiredError, StreamError } from '@/lib/api/stream-errors';
+import { i18n } from '@/lib/i18n';
 import type {
   ActivityCommand,
   ActivityEvent,
@@ -311,6 +312,23 @@ describe('the activity stream client', () => {
     await run.done;
     expect(sse.calls).toHaveLength(1);
     expect(run.connections).toEqual(['connecting', 'unavailable']);
+  });
+
+  it('a session that could not be refreshed is "unavailable", without retrying, in any language', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await i18n.changeLanguage('de-DE');
+    try {
+      sse.plan.push((o) => o.onError(sessionExpiredError()));
+      const run = await follow();
+      await vi.advanceTimersByTimeAsync(5_000);
+      run.controller.abort();
+      await run.done;
+      expect(sse.calls).toHaveLength(1);
+      expect(run.connections).toEqual(['connecting', 'unavailable']);
+    } finally {
+      await i18n.changeLanguage('en-US');
+    }
   });
 
   it('stops when aborted (the panel closed)', async () => {

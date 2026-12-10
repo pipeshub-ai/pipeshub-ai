@@ -8,6 +8,7 @@ import {
 } from '../errors/backend-error';
 import {
   BadRequestError,
+  CompareAndSetExhaustedError,
   ExpectedRefusalError,
   HttpError,
   LargePayloadError,
@@ -124,6 +125,8 @@ const omitAccessNotices = (
   const { accessNotices: _sent, ...rest } = metadata;
   return rest;
 };
+
+const MAX_RELAYED_REASON_CHARS = 300;
 
 export class ErrorMiddleware {
   private static logger = Logger.getInstance({ service: 'ErrorMiddleware' });
@@ -247,9 +250,14 @@ export class ErrorMiddleware {
         : 500;
     const errorClass = classifyRequestError(error, status);
     markRequestError(res, errorClass);
-    // A refusal the route expects (a lost claim race, a role that may not write) is routine.
+    // A refusal the route expects (a lost claim race, a role that may not write) is routine; a compare-and-set that
+    // lost every attempt is answered 409 but more likely a stuck store, so it alerts.
     const level =
-      error instanceof ExpectedRefusalError ? 'info' : levelFor(errorClass);
+      error instanceof ExpectedRefusalError
+        ? 'info'
+        : error instanceof CompareAndSetExhaustedError
+          ? 'error'
+          : levelFor(errorClass);
     this.logger[level]('http.request.error', {
       method: req.method,
       route: routeTemplate(req),
@@ -307,6 +315,28 @@ export class ErrorMiddleware {
       ? undefined
       : publicFieldErrors(error);
 
+    // The reason another service gave in words (a model check's "budget exceeded: ..."): text written to be read, already
+    // masked where it was made, capped here. Never for a failure whose details describe our internals.
+    const reason: unknown = error.metadata?.reason;
+    const relayedReason =
+      !isInternalPlumbing && typeof reason === 'string' && reason.trim() !== ''
+        ? reason.slice(0, MAX_RELAYED_REASON_CHARS)
+        : undefined;
+
+    // A relayed 4xx refusal's other fields (backend-error's `relayedDetails`), so a client can act on them. A domain
+    // error's own `publicDetails` come first; a 5xx never carries a service's fields.
+    const relayed: unknown = error.metadata?.relayedDetails;
+    const details =
+      error instanceof DomainHttpError && error.publicDetails
+        ? error.publicDetails
+        : error.statusCode >= 400 &&
+            error.statusCode < 500 &&
+            typeof relayed === 'object' &&
+            relayed !== null &&
+            !Array.isArray(relayed)
+          ? relayed
+          : undefined;
+
     const errorResponse = {
       error: {
         code: isInternalPlumbing ? 'INTERNAL_ERROR' : error.code,
@@ -314,13 +344,12 @@ export class ErrorMiddleware {
           ? INFRASTRUCTURE_FAILURE_MESSAGE
           : error.message,
         ...(relayedCode && { reasonCode: relayedCode }),
+        ...(relayedReason && { reason: relayedReason }),
         ...(requestId && { requestId }),
         // Which input each problem belongs to, so a form can mark the field
         // instead of showing the sentence as a toast.
         ...(fieldErrors && { fieldErrors }),
-        ...(error instanceof DomainHttpError &&
-          error.publicDetails &&
-          !isInternalPlumbing && { details: error.publicDetails }),
+        ...(details && !isInternalPlumbing && { details }),
         // Only include metadata in development, and never for a failure whose
         // details describe our internals.
         // The access notices are sent at the top level; left out here, the sanitizer would meet the same array twice and

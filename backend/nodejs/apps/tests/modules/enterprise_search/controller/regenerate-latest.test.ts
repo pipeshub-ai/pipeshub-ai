@@ -91,6 +91,17 @@ describe('regenerate the latest answer', () => {
         expect(answer?.labelHistory ?? []).to.deep.equal([])
       })
 
+      it('the latest answer named in upper case is still the latest', async () => {
+        const w = world(agent)
+        const run = regenerate(w, agent, w.botId.toUpperCase())
+        await settle()
+
+        expect(run.res.eventsOf('RUN_ERROR')).to.deep.equal([])
+        expect(w.ai.streamCalls, 'the AI service is asked again').to.have.length(1)
+        w.ai.finish()
+        await run.done
+      })
+
       it('an answer older than a failed run is not the newest one, and is refused', async () => {
         const w = world(agent)
         w.store.addMessage(w.session, { messageType: 'user_query', content: 'And now?' })

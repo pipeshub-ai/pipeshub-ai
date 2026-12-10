@@ -60,3 +60,42 @@ async def test_sec_fs_04_artifact_stream_carries_the_headers(mime: str, attachme
     assert response.headers["x-content-type-options"] == "nosniff"
     assert (response.headers.get("content-disposition") == "attachment") is attachment
     assert (response.headers.get("content-security-policy") == UNTRUSTED_CONTENT_CSP) is attachment
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["stream", "json"])
+async def test_sec_fs_04_the_real_relay_puts_the_headers_on_what_it_returns(answer: str, unused_tcp_port: int) -> None:
+    """Through the real ``relay_stored_file`` and a loopback storage service (the router-level test above replaces
+    it): the headers the router hands over are on the streaming answer and on the legacy JSON one.
+    Kills: a relay that builds either response without them."""
+    from aiohttp import web
+
+    from app.connectors.api.router import _stream_artifact_from_storage
+
+    async def handler(request: web.Request) -> web.StreamResponse:
+        if answer == "json":
+            return web.json_response({"data": list(b"<svg onload=x()>")})
+        return web.Response(body=b"<svg onload=x()>", content_type="application/octet-stream")
+
+    app = web.Application()
+    app.router.add_get("/api/v1/document/internal/ext-1/buffer", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
+    try:
+        record = MagicMock()
+        record.external_record_id = "ext-1"
+        record.mime_type = "image/svg+xml"
+        config = AsyncMock()
+        config.get_config = AsyncMock(return_value={"storage": {"endpoint": f"http://127.0.0.1:{unused_tcp_port}"}})
+        with patch(f"{_ROUTER}.generate_jwt", new_callable=AsyncMock, return_value="tok"):
+            response = await _stream_artifact_from_storage(record, "o1", config)
+        if answer == "stream":
+            assert [c async for c in response.body_iterator] == [b"<svg onload=x()>"]
+        else:
+            assert type(response).__name__ == "Response" and response.body == b"<svg onload=x()>"
+    finally:
+        await runner.cleanup()
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["content-disposition"] == "attachment"
+    assert response.headers["content-security-policy"] == UNTRUSTED_CONTENT_CSP

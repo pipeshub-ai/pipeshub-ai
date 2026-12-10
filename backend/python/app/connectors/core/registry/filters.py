@@ -22,9 +22,32 @@ from typing import Any, Union
 from pydantic import BaseModel, Field, model_validator
 
 from app.config.configuration_service import ConfigurationService
+from app.utils.logging_fields import log_event
 
 # Module logger for filter parsing warnings
 _logger = logging.getLogger(__name__)
+
+
+class FilterSettingsUnavailableError(RuntimeError):
+    """A connector's saved filters could not be read, so what they leave out is unknown.
+
+    Raised by a strict read (``read_saved_filters``) instead of answering no filters:
+    an exclusion read as "no filters" would sync and index what it excludes. The
+    message names the connector and the filter, never a saved value.
+    """
+
+
+@dataclass(frozen=True)
+class SyncFilterCheck:
+    """What a connector's saved sync filters say of stored records a reindex is about to queue again.
+
+    ``outside``: ids of the records the filters leave out; the reindex removes them instead.
+    ``unsure``: ids the connector cannot place now; the reindex neither queues nor removes
+    them, and the next sync settles them. Every other record is reindexed.
+    """
+
+    outside: frozenset[str] = frozenset()
+    unsure: frozenset[str] = frozenset()
 
 # Type alias for filter values (string, bool, list, number, datetime tuple, or None)
 # Datetime values are stored as (start, end) tuple of epoch integers in milliseconds
@@ -89,6 +112,8 @@ class FilterOptionsResponse:
         has_more: Whether more results are available
         cursor: Optional cursor for cursor-based pagination
         message: Optional error or info message
+        missing: For a lookup of saved values (``ids``), the values that name nothing any more; None when the
+            connector cannot look its values up
     """
     success: bool
     options: list[FilterOption]
@@ -97,6 +122,7 @@ class FilterOptionsResponse:
     has_more: bool
     cursor: str | None = None
     message: str | None = None
+    missing: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization"""
@@ -111,6 +137,8 @@ class FilterOptionsResponse:
             result["cursor"] = self.cursor
         if self.message is not None:
             result["message"] = self.message
+        if self.missing is not None:
+            result["missing"] = self.missing
         return result
 
 
@@ -263,6 +291,7 @@ class SyncFilterKey(str, Enum):
     CREATED_BY = "created_by"
     USERS = "users"
     GROUPS = "groups"
+    SHARED_MAILBOXES = "shared_mailboxes"
 
     # SQL Connectors
     TABLES = "tables"
@@ -995,7 +1024,9 @@ class FilterCollection(BaseModel):
     def from_dict(
         cls,
         filter_dict: dict[str, Any],
-        logger: Logger | None = None
+        logger: Logger | None = None,
+        *,
+        strict: bool = False,
     ) -> 'FilterCollection':
         """
         Create FilterCollection from config dict.
@@ -1003,6 +1034,10 @@ class FilterCollection(BaseModel):
         Args:
             filter_dict: Dict of filter configurations (pass empty dict if no filters)
             logger: Optional logger for warnings (uses module logger if not provided)
+            strict: Raise FilterSettingsUnavailableError for a filter that cannot be
+                read, instead of logging and skipping it: also one that holds values
+                but no operator, and a date value that is not a range. A filter whose
+                operator and value are both empty is unset, and is skipped either way.
 
         Expected format:
             {
@@ -1023,10 +1058,14 @@ class FilterCollection(BaseModel):
             try:
                 # Validate filter structure
                 if not isinstance(val, dict):
+                    if strict:
+                        raise FilterSettingsUnavailableError(f"The saved filter {key!r} is not a filter entry")
                     log.warning(f"Skipping filter: expected dict, got {type(val).__name__}")
                     continue
 
                 if "operator" not in val or "type" not in val:
+                    if strict:
+                        raise FilterSettingsUnavailableError(f"The saved filter {key!r} has no operator or type")
                     log.warning("Skipping filter: missing required 'operator' or 'type'")
                     continue
 
@@ -1034,18 +1073,57 @@ class FilterCollection(BaseModel):
                 if operator is None or (
                     isinstance(operator, str) and not operator.strip()
                 ):
+                    # The dashboard leaves a row it never configured that way, values empty
+                    # (a date range of nulls). One with values was saved some other way: read
+                    # as unset, an exclusion would be dropped.
+                    if strict and _holds_a_value(val.get("value")):
+                        raise FilterSettingsUnavailableError(f"The saved filter {key!r} has values but no operator")
                     log.debug("Skipping filter %s: empty operator (unset)", key)
                     continue
+
+                # The model reads a date value that is not a {start, end} range as no range at all.
+                if strict and val.get("type") == FilterType.DATETIME.value and not _is_a_range(val.get("value")):
+                    raise FilterSettingsUnavailableError(f"The saved filter {key!r} holds a date value that is not a range")
 
                 # Model validator handles key, operator, and value validation
                 filter_data = {"key": key, **val}
                 filters.append(Filter.model_validate(filter_data))
 
             except ValueError as e:
+                if strict:
+                    # The validation text can quote the saved value; it stays on the cause.
+                    raise FilterSettingsUnavailableError(f"The saved filter {key!r} could not be read") from e
                 log.warning(f"Invalid filter: {e}")
                 continue
+            except (TypeError, OverflowError) as e:
+                # A date bound int() cannot take: a list, an object, infinity.
+                if strict:
+                    raise FilterSettingsUnavailableError(f"The saved filter {key!r} could not be read") from e
+                raise
 
         return cls(filters=filters)
+
+
+def _holds_a_value(value: object) -> bool:
+    """Whether a saved filter value holds anything: a blank, an empty list or a range of nulls does not."""
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict):
+        return any(_holds_a_value(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_holds_a_value(v) for v in value)
+    return True
+
+
+def _is_a_range(value: object) -> bool:
+    """Whether a saved date value is a ``{start, end}`` range, or holds nothing: any other value reads as no range."""
+    if value is None:
+        return True
+    if not isinstance(value, dict):
+        return False
+    return set(value) <= {"start", "end"} or not _holds_a_value(value)
 
 
 def _passes_list_filter(list_filter: Filter | None, value: str | None, normalise: Callable[[str], str]) -> bool:
@@ -1152,11 +1230,55 @@ def sync_filter_selection_problems(
     return problems
 
 
+async def read_saved_filters(
+    config_service: ConfigurationService,
+    connector_id: str,
+    logger: Logger | None = None,
+) -> tuple[FilterCollection, FilterCollection]:
+    """The connector's saved (sync, indexing) filters, read from the store, never from a cache.
+
+    Raises FilterSettingsUnavailableError when they cannot be read: the store failed,
+    the connector has no saved config, a filters section is not what a save writes, or
+    a saved filter does not parse. Only a config that holds no filters reads as none.
+    Unlike the default ``load_connector_filters``, a config marked disabled is still
+    read: being disabled does not lift its filters.
+    """
+    log = logger or _logger
+    try:
+        config = await config_service.get_config(
+            f"/services/connectors/{connector_id}/config", use_cache=False, raise_on_error=True,
+        )
+    except Exception as e:
+        raise FilterSettingsUnavailableError(f"The saved filters of connector {connector_id} could not be read") from e
+    if not isinstance(config, dict):
+        raise FilterSettingsUnavailableError(f"Connector {connector_id} has no saved config to read its filters from")
+    filters_config = config.get("filters")
+    if filters_config is None:
+        return FilterCollection(), FilterCollection()
+    if not isinstance(filters_config, dict):
+        raise FilterSettingsUnavailableError(f"The saved filters of connector {connector_id} are not a filters section")
+    collections: list[FilterCollection] = []
+    for category in (FilterCategory.SYNC.value, FilterCategory.INDEXING.value):
+        section = filters_config.get(category)
+        values = section.get("values") if isinstance(section, dict) else None
+        if section is None or (isinstance(section, dict) and values is None):
+            collections.append(FilterCollection())
+            continue
+        if not isinstance(values, dict):
+            raise FilterSettingsUnavailableError(
+                f"The saved {category} filters of connector {connector_id} are not a filters section"
+            )
+        collections.append(FilterCollection.from_dict(values, log, strict=True))
+    return collections[0], collections[1]
+
+
 async def load_connector_filters(
     config_service: ConfigurationService,
     connector_name: str,
     connector_id: str,
-    logger: Logger | None = None
+    logger: Logger | None = None,
+    *,
+    strict: bool = False,
 ) -> tuple[FilterCollection, FilterCollection]:
     """
     Load sync and indexing filters from config service.
@@ -1166,10 +1288,13 @@ async def load_connector_filters(
         connector_name: Name of connector (e.g., "confluence", "outlook")
         connector_id: ID of connector (e.g., "confluence_123", "outlook_456")
         logger: Optional logger (uses module logger if not provided)
+        strict: Read with ``read_saved_filters``: settings that cannot be read raise
+            FilterSettingsUnavailableError instead of reading as no filters, so a
+            sync that calls this stops rather than syncing what the filters exclude.
 
     Returns:
         Tuple of (sync_filters, indexing_filters)
-        Returns empty collections if config not found or on error.
+        Returns empty collections if config not found or on error, unless ``strict``.
 
     Expected config structure:
         {
@@ -1189,6 +1314,15 @@ async def load_connector_filters(
         }
     """
     log = logger or _logger
+    if strict:
+        sync_filters, indexing_filters = await read_saved_filters(config_service, connector_id, log)
+        if sync_filters or indexing_filters:
+            log_event(
+                log, "connector_filters.loaded", connector_id=connector_id,
+                sync_filters=len(sync_filters), indexing_filters=len(indexing_filters),
+            )
+        return sync_filters, indexing_filters
+
     empty_filters = (FilterCollection(), FilterCollection())
     config_path = f"/services/connectors/{connector_id}/config"
 

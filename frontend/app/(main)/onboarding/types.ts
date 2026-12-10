@@ -13,6 +13,7 @@ export type OnboardingStepId =
   // | 'org-profile'
   | 'ai-model'
   | 'embedding-model'
+  | 'ai-mode'
   | 'storage'
   | 'smtp'
   | 'loading';

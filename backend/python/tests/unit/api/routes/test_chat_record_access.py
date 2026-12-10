@@ -26,7 +26,7 @@ def _request(body: dict) -> MagicMock:
 @pytest.mark.asyncio
 async def test_returns_only_records_the_token_viewer_may_read() -> None:
     graph = AsyncMock()
-    graph.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "b", "isDeleted": False}])
+    graph.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "b", "orgId": "org-1", "isDeleted": False}])
     with patch("app.api.routes.chatbot.readable_for_reader", AsyncMock(return_value={"a": "Plans"})) as check:
         out = await check_viewer_record_access(_request({"recordIds": ["a", "b", "a"]}), graph, VIEWER)
     check.assert_awaited_once_with(graph, {"a", "b"}, "viewer", "org-1", timeout=2.0)
@@ -58,7 +58,7 @@ def _rows(*pairs: tuple[str, str]) -> list[dict]:
 @pytest.mark.asyncio
 async def test_urls_map_to_records_and_are_readable_only_when_every_record_is() -> None:
     graph = AsyncMock()
-    graph.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "a", "isDeleted": False}])
+    graph.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "a", "orgId": "org-1", "isDeleted": False}])
     graph.get_records_by_weburls = AsyncMock(
         return_value=_rows(("r1", "u1"), ("r2", "u2"), ("r3", "u2"))
     )

@@ -69,11 +69,12 @@ from app.utils.cooperative_yield import ROW_SLICE_CELLS as _ROW_SLICE_CELLS
 from app.utils.cooperative_yield import CooperativeYield
 from app.utils.env_config import env_int, env_positive_int
 from app.utils.error_class import log_failure
-from app.utils.indexing_helpers import generate_simple_row_text
+from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_text
 from app.utils.indexing_metrics import note_rows_over_budget
 from app.utils.is_truncated import is_truncated
 from app.utils.llm import get_llm_for_role
 from app.utils.opik import get_llm_invoke_config
+from app.utils.spool import SpoolHandle
 from app.utils.streaming import (
     invoke_with_structured_output_and_reflection,
 )
@@ -83,6 +84,8 @@ from app.utils.table_enrichment import (
     describe_row_dicts,
     fallback_table_summary,
     stored_row_texts,
+    tables_without_model,
+    with_plain_table_summaries,
 )
 from app.utils.table_row_memory import with_row_digest
 from app.utils.user_errors import EXCEL_TOO_LARGE, UNREADABLE_FILE
@@ -544,13 +547,19 @@ class ExcelParser:
         config: dict[str, Any] | None = None,
     ) -> ParseResult:
             document_parser = self.new_document_parser()
-            llm, _ = await get_llm_for_role(
-                self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            plain = await tables_without_model(config)
+            llm = None
+            if not plain:
+                llm, _ = await get_llm_for_role(
+                    self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
             # openpyxl's load is synchronous and can take seconds on large
             # workbooks; keep it off the event loop.
             await asyncio.to_thread(document_parser.load_workbook_from_binary, content)
-            blocks_containers = await document_parser.create_blocks(llm)
+            if llm is None:
+                blocks_containers = await document_parser.create_blocks_plain()
+            else:
+                blocks_containers = await document_parser.create_blocks(llm)
 
             return ParseResult(
                 block_container=blocks_containers,
@@ -577,19 +586,29 @@ class ExcelParser:
         """
         self.logger.info("Loading workbook from binary data")
         self.file_binary = file_binary
+        self._load(file_binary, len(file_binary) if file_binary else 0)
+
+    def load_workbook_from_spool(self, handle: SpoolHandle) -> None:
+        """``load_workbook_from_binary`` for a record's spool file: the load job carries the path and the worker opens
+        the file read-only, so neither this process nor the job holds the workbook's bytes. The caller keeps the
+        handle until this returns. Blocks the calling thread."""
+        self.logger.info("Loading workbook from the spool file")
+        self._load(handle.path if handle.size else b"", handle.size)
+
+    def _load(self, source: bytes | str, size: int) -> None:
         self._output = _OutputBudget(OUTPUT_BUDGET_FACTOR * EXCEL_MAX_TEXT_CHARS)
-        if not self.file_binary:
+        if not source:
             return
         try:
             model = parse_pool.run_blocking(
                 load_workbook_model,
-                file_binary,
+                source,
                 EXCEL_LOAD_MAX_BYTES,
                 EXCEL_MAX_SHEET_XML_BYTES,
                 EXCEL_MAX_TEXT_CHARS,
                 EXCEL_LOAD_MAX_SECONDS,
                 label="xlsx workbook",
-                size=len(file_binary),
+                size=size,
                 timeout=EXCEL_LOAD_MAX_SECONDS,
                 kind=ParseKind.EXCEL_LOAD,
             )
@@ -644,6 +663,11 @@ class ExcelParser:
             if self.workbook:
                 self.workbook.close()
 
+    async def create_blocks_plain(self) -> BlocksContainer:
+        """Blocks with no model call, for an org whose AI mode turns table summaries off: each sheet one table,
+        every row as plain text with its headers, and a table summary written without the model."""
+        return with_plain_table_summaries(await self.create_blocks_lightweight())
+
     async def create_blocks_lightweight(self, max_rows: int | None = None) -> BlocksContainer:
         """Create blocks from a loaded workbook without LLM enrichment.
 
@@ -687,10 +711,11 @@ class ExcelParser:
                 self._output.release_cells(held_cells)
                 continue
 
-            col_names = [
+            # A repeated header is suffixed (Name, Name_2), as the CSV path does: keyed by it, a row kept one value.
+            col_names = deduplicate_headers([
                 str(h) if h is not None else f"col_{i}"
                 for i, h in enumerate(headers)
-            ]
+            ])
             # the sheet name is written into the sheet group, the table group and every block
             self._output.charge_text(sheet_name, sheet_name, *col_names)
             self._output.charge(2 * _GROUP_BYTES)
@@ -735,10 +760,7 @@ class ExcelParser:
             row_indices: list[int] = []
             for ri, row in enumerate(rows):
                 row_data = {
-                    (
-                        cell.get("header")
-                        or (col_names[ci] if ci < len(col_names) else f"col_{ci}")
-                    ): cell.get("value")
+                    (col_names[ci] if ci < len(col_names) else f"col_{ci}"): cell.get("value")
                     for ci, cell in enumerate(row)
                 }
                 bi = len(blocks)
@@ -800,14 +822,19 @@ class ExcelParser:
             self.logger.info(f"Processing sheet: {sheet.title}")
             sheet_data = {"headers": [], "data": []}
 
-            # Extract headers from first row
-            first_row = next(sheet.iter_rows(min_row=1, max_row=1))
+            # The header is the first row with a value: empty rows above a table are layout, not its header.
+            header_row, first_row = next(
+                (
+                    (number, row) for number, row in enumerate(sheet.iter_rows(), 1)
+                    if any(cell.value is not None and cell.value != "" for cell in row)
+                ),
+                (1, ()),
+            )
             sheet_data["headers"] = [cell.value for cell in first_row]
-            self.logger.info(f"Extracted {len(sheet_data['headers'])} headers from first row")
+            self.logger.info(f"Extracted {len(sheet_data['headers'])} headers from row {header_row}")
 
-            # Start from second row
             self._output.charge_cells(len(sheet_data["headers"]))
-            for row_idx, row in enumerate(sheet.iter_rows(min_row=2), 2):
+            for row_idx, row in enumerate(sheet.iter_rows(min_row=header_row + 1), header_row + 1):
                 if max_data_rows is not None and len(sheet_data["data"]) >= max_data_rows:
                     break
                 self._output.charge_cells(len(row))
