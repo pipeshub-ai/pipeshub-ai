@@ -15,7 +15,6 @@ import {
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useInteractionFocus } from '../../hooks/use-interaction-focus';
-import { activeCardStyle } from './approval-card';
 import { cardWords, groundingCardOf } from './grounding-card';
 import { isAskUserQuestionTool } from '../../utils/tool-display';
 import { useMinutesLeft } from './use-minutes-left';
@@ -67,6 +66,14 @@ function optionLabel(opt: AskUserQuestionOption | string): string {
 function sameText(a: string | undefined, b: string | undefined): boolean {
   return (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
 }
+
+/**
+ * The question card's frame: the card's own neutral border, drawn inside its box. No ring around it: a ring is drawn
+ * outside the box, where the timeline's column clips it (its right edge read broken), and the card is not amber.
+ */
+export const questionCardStyle = (active: boolean): React.CSSProperties => ({
+  backgroundColor: active ? 'var(--color-panel-solid)' : 'var(--olive-2)',
+});
 
 export function normalizeAskUserQuestionPayload(
   raw: AskUserQuestionPayload,
@@ -951,7 +958,7 @@ export function AskUserQuestionCard({
       data-interaction-active={isActive ? 'true' : undefined}
       onKeyDown={onKeyDown}
       // The approval cards' frame: the card's own outline, and the amber ring while it is the reply's call to action.
-      style={{ marginTop: 'var(--space-2)', ...activeCardStyle(isActive) }}
+      style={{ marginTop: 'var(--space-2)', ...questionCardStyle(isActive) }}
     >
       {isActive ? (
         <span id={`${ids}-keys`} style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
