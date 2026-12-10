@@ -86,7 +86,7 @@ LEGACY_REFUSALS: Final = (LEGACY_FLOW_REFUSAL, LEGACY_SEND_REFUSAL, LEGACY_WEB_R
 _SEEN = "flow_guard_seen"
 _SENT_ONLY = "flow_guard_sent_only"
 _RANK: Final[dict[Sensitivity, int]] = {"public": 0, "private": 1, "unknown": 2}
-_ARTIFACT_RECEIPTS = frozenset(
+ARTIFACT_RECEIPTS = frozenset(
     f"artifacts{sep}{tool}" for tool in ("save_artifact", "update_artifact", "promote_artifact") for sep in ("__", "_")
 )
 
@@ -130,7 +130,7 @@ def _note_result(context: Any, name: str, ctx: ToolCallContext, effect: ToolEffe
     if (
         is_loop_machinery(ctx.tool_path, ctx.tags)
         or kind in ("none", "public")
-        or name in _ARTIFACT_RECEIPTS
+        or name in ARTIFACT_RECEIPTS
         or {TAG_OUTPUT_DERIVED, TAG_PROVIDER_PLATFORM} <= set(ctx.tags)
     ):
         return
