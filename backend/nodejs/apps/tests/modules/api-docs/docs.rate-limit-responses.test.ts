@@ -169,15 +169,19 @@ describe('The rate-limit wording matches what the app-wide limiter does', () => 
   const rateLimits = intro.slice(intro.indexOf('**Rate limits.**'))
   const rateLimited = String(spec.components.responses.RateLimited.description).replace(/\s+/g, ' ')
 
-  it('names the credential that selects the per-user bucket: a bearer JWT in the Authorization header', () => {
+  it('names the credential that selects the per-user bucket: a bearer session JWT this app signed', () => {
     for (const text of [rateLimits, rateLimited]) {
-      expect(text).to.include('valid bearer JWT in its `Authorization` header')
+      expect(text).to.include('bearer session JWT this app signed')
       expect(text).not.to.include('valid session token')
     }
+    expect(rateLimits).to.include('an OAuth access token or an `x-session-token` header does not select it')
   })
 
-  it('RateLimited says sign-in, password and token routes are always counted per address', () => {
-    expect(rateLimited).to.include('sign-in, password and token routes are always counted per address')
+  it('names every route prefix counted per address, and RateLimited says so too', () => {
+    for (const prefix of ['userAccount', 'auth', 'oauth2', 'orgAuthConfig', 'saml']) {
+      expect(rateLimits).to.include(`\`/api/v1/${prefix}\``)
+    }
+    expect(rateLimited).to.include('sign-in, password and OAuth token routes the introduction lists are always counted per address')
   })
 
   it('a page load is refused by the bucket it is counted in, not only its address', () => {
@@ -188,6 +192,7 @@ describe('The rate-limit wording matches what the app-wide limiter does', () => 
   it('only the app-wide limiter answers a browser navigation with the HTML page; a route\'s limiter answers JSON', async () => {
     expect(rateLimits).to.include('the app-wide limiter\'s refusal of a browser navigation')
     expect(rateLimits).to.include('answers the same JSON body, to a browser navigation too')
+    expect(rateLimits).to.include('which answer the flat OAuth error body `OAuthRateLimited` describes')
 
     const navigation = { accept: 'text/html,application/xhtml+xml,*/*;q=0.8' }
     const answer = async (limiter: express.RequestHandler): Promise<string | null> => {

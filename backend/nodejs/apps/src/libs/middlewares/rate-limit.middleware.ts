@@ -108,9 +108,9 @@ function isVerifiedServiceCall(
 const WEB_APP_ASSET = /^\/(?:_next\/static|fonts)\//;
 /** Paths the API owns, as the SPA fallback reads them: never a page of the web app. */
 const API_PATH = /^\/(?:api|\.well-known|mcp)(?:\/|$)/i;
-/** Sign-in, password and token routes: always counted per address, whatever token a request carries. */
+/** Sign-in (SAML included), password and OAuth token routes: always counted per address, whatever token a request carries. */
 const SIGN_IN_PATH =
-  /^\/api\/v1\/(?:userAccount|auth|oauth2|orgAuthConfig)(?:\/|$)/i;
+  /^\/api\/v1\/(?:userAccount|auth|oauth2|orgAuthConfig|saml)(?:\/|$)/i;
 
 /** The user of a request whose bearer token is a session token this app signed and that has not expired. */
 function signedInUserId(

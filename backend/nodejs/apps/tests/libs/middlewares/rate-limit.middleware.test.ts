@@ -674,6 +674,7 @@ describe('Rate Limit Middleware', () => {
       app.use(limiter)
       app.get('/api/v1/conversations', (_req, res) => { res.json({}) })
       app.post('/api/v1/userAccount/authenticate', (_req, res) => { res.json({}) })
+      app.get('/api/v1/saml/signIn', (_req, res) => { res.json({}) })
       app.use(limiter.giveBack)
       app.get('*', (_req, res) => { res.type('html').send('<html>app</html>') })
       const server = app.listen(0)
@@ -705,6 +706,11 @@ describe('Rate Limit Middleware', () => {
     it('keeps sign-in routes per address, whatever token a request carries', async () => {
       const signIn = (user: string) => ({ path: '/api/v1/userAccount/authenticate', method: 'POST', headers: { Authorization: tokenOf(user) } })
       expect(statuses(await run(1, [signIn('ada'), signIn('bob')]))).to.deep.equal([200, 429])
+    })
+
+    it('keeps the SAML sign-in routes per address, whatever token a request carries', async () => {
+      const saml = (user: string) => ({ path: '/api/v1/saml/signIn', headers: { Authorization: tokenOf(user) } })
+      expect(statuses(await run(1, [saml('ada'), saml('bob')]))).to.deep.equal([200, 429])
     })
 
     it("does not count the web app's build files, fonts and pages", async () => {
