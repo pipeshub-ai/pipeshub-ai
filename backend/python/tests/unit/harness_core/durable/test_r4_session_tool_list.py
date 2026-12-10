@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from harness_core.failpoints import Arm, Nth, Raise
+from harness_core.gates.plan import PLAN_SCHEMA, SUBMIT_PLAN
 from harness_core.kernel.core.tool_schema import ToolSchema
 from harness_core.kernel.durable import ToolExecution
 from harness_core.kernel.fold import fold_run, fold_session, make_checkpoint
@@ -60,11 +61,15 @@ class GrowingShaper:
     world: World
     key: str | None = "react"
     extra: list[str] = field(default_factory=list[str])
+    # The run is held to "Approve plan first": its gate offers ``submit_plan`` beside the catalog.
+    plan: bool = False
 
     async def shape(self, call: ModelCall, turn: int, state: RunState) -> ModelCall:
         found = [f"found_{i}" for i in range(len(state.invocations))]
         tools = [_schema(CALL_TOOL, CALL_TOOL_DESCRIPTION, CALL_TOOL_INPUT_SCHEMA), _schema("lookup")]
         tools += [_schema(n) for n in sorted({*found, *self.extra})]
+        if self.plan:
+            tools.append(PLAN_SCHEMA)
         return dataclasses.replace(call, tools=tools, tool_list_key=self.key)
 
     async def enter(self, turn: int, state: RunState) -> None:
@@ -231,3 +236,44 @@ async def test_r4_a_description_only_change_still_runs() -> None:
     _ = await _second_run_calling_lookup(world)
     status, _ = await _result_text(world)
     assert status == "ok"
+
+
+async def test_r4_a_plan_gated_run_in_a_pinned_session_still_offers_submit_plan() -> None:
+    """The chat's first run pinned the list without the plan gate; a later run held to "Approve plan first" must still
+    see ``submit_plan``, the one tool it acts through, beside the pinned list, which stays as it was."""
+    world = _world()
+    shaper = GrowingShaper(world)
+    _, port = scripted(reply("READY"))
+    assert (await world.run(world.kernel(port, shaper=shaper))).status == "completed"
+    first = port.calls[0].tools or []
+
+    shaper.plan = True
+    _admit_next(world)
+    _, later = scripted(reply("planned"))
+    assert (await world.run(world.kernel(later, shaper=shaper), NEXT)).status == "completed"
+
+    names = [t.name for t in later.calls[0].tools or []]
+    assert SUBMIT_PLAN in names
+    assert [t for t in later.calls[0].tools or [] if t.name != SUBMIT_PLAN] == list(first)
+    pinned = [e for e in world.events("loop.state_saved") if SESSION_TOOLS_SLOT in e.data["slots"]]
+    assert len(pinned) == 1, "the session's list is not pinned again"
+
+
+async def test_r4_a_plan_gated_first_run_does_not_pin_submit_plan_for_later_runs() -> None:
+    """The gate's tool is the run's: a plan-gated first run does not leave ``submit_plan`` in the session's list for
+    a later run without the gate."""
+    world = _world()
+    shaper = GrowingShaper(world, plan=True)
+    _, port = scripted(reply("planned"))
+    assert (await world.run(world.kernel(port, shaper=shaper))).status == "completed"
+    assert SUBMIT_PLAN in [t.name for t in port.calls[0].tools or []]
+
+    shaper.plan = False
+    _admit_next(world)
+    _, later = scripted(reply("done"))
+    assert (await world.run(world.kernel(later, shaper=shaper), NEXT)).status == "completed"
+
+    assert SUBMIT_PLAN not in [t.name for t in later.calls[0].tools or []]
+    session = fold_session(world.journal.events(SESSION), stream_id=SESSION)
+    entry = session.tool_lists["react"]
+    assert isinstance(entry, dict) and entry["count"] == 2
