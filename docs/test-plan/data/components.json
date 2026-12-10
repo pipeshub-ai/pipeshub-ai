@@ -3549,6 +3549,8 @@
         "integration-tests/harness/e2e/**",
         "backend/python/tests/unit/harness/test_qa6_runner.py",
         "backend/python/tests/unit/harness/test_qafinal_st1_rows.py",
+        "backend/python/tests/unit/harness/e2e_isolation.py",
+        "backend/python/tests/unit/harness/test_e2e_runner_does_not_shadow_scripts.py",
         "backend/python/tests/unit/harness/test_mcpe2e_runner.py",
         "deployment/helm/tests/test_operator_settings.py",
         "integration-tests/unit/test_release_tree.py",
