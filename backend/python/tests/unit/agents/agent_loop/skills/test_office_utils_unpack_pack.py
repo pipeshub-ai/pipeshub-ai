@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from types import ModuleType
 
 SCRIPTS = (
@@ -49,23 +50,27 @@ ENTITY_PART = (
 )
 
 
-def _load(name: str) -> ModuleType:
+def _load(name: str, mp: pytest.MonkeyPatch) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
+    mp.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
     return module
 
 
 @pytest.fixture(scope="module")
-def unpack() -> ModuleType:
-    return _load("unpack")
+def unpack() -> Iterator[ModuleType]:
+    with pytest.MonkeyPatch.context() as mp:
+        yield _load("unpack", mp)
 
 
 @pytest.fixture(scope="module")
-def pack() -> ModuleType:
-    return _load("pack")
+def pack(unpack: ModuleType) -> Iterator[ModuleType]:
+    # pack.py puts its own folder on sys.path and imports unpack; both are undone after the module.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sys, "path", list(sys.path))
+        yield _load("pack", mp)
 
 
 def _docx(path: Path, extra: dict[str, str] | None = None) -> Path:
