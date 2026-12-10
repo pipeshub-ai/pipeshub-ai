@@ -44,6 +44,7 @@ from app.harness.mcp_runner.process import process_mcp_runner
 from app.harness.provider_gate import provider_admission
 from app.harness.run_policy.live import worker_live_layer
 from app.harness.run_policy.select import RunPolicies
+from app.harness.run_usage import run_usage
 from app.harness.sandbox.client import process_broker_client
 from app.harness.supply_chain.revocations import RevocationRefresher, revocations_url
 from app.harness.telemetry import harness_tracer
@@ -135,6 +136,9 @@ async def run_worker(
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(services.config_service(), logger, "agent_harness_worker")
+    # Before any run is claimed: what a run's model spend is recorded and checked as beyond its ledger account.
+    usage = run_usage()
+    await usage.start(services.config_service())
     # Decided before the journal client exists: its advertisement says whether this worker runs engines.
     engine_plan = await plan_engines(run_services) if assembler is None else None
     # Before the advertisement too: whether this worker carries a person's own sign-in needs its relay (SIGNGAP).
@@ -287,6 +291,8 @@ async def run_worker(
         if fills is not None:
             await fills.stop()
         await claimer.stop()
+        # After the claimer: the runs it drained have recorded their spend.
+        await usage.stop()
         try:
             _ = await process_mcp_hub.aclose()
         except Exception as exc:

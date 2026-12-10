@@ -147,6 +147,7 @@ from app.harness.reconcile import build_reconcile_hooks
 from app.harness.run_gates import pipeshub_verify_ports
 from app.harness.run_policy.resolved import bind_run_tuning
 from app.harness.run_policy.select import RunPolicies
+from app.harness.run_usage import NO_RUN_USAGE_SCOPE, RunUsageScope, run_usage
 from app.harness.schedules import (
     SCHEDULE_CREATE_TOOL,
     NodeSchedules,
@@ -686,7 +687,11 @@ class PipesHubRuntimeAssembler:
             _ = bind_summarizer(env.context.tool_state, model, model_id=model_name(run), guard=guard)
             # Sources open MCP sessions and sandboxes; a build that fails after
             # this point would otherwise leave them to the garbage collector.
+            usage: RunUsageScope = NO_RUN_USAGE_SCOPE
             try:
+                # Before the first model call and before the tools load: what the attempt's model spend is recorded
+                # as beyond its ledger account, and whether the run may spend at all (``RunUsage``).
+                usage = await run_usage().begin(run, model, log)
                 memory = run_memory(run, claim, log)
                 workspace = await self._run_code_workspace(claim, run)
                 # Before the tools load: who the run's writes are from (OWD-18, an extension point).
@@ -704,14 +709,20 @@ class PipesHubRuntimeAssembler:
                 activity = built.activity
                 content = await container.content_store()
             except BaseException:
-                await close_environment(env.context, log)
+                try:
+                    await close_environment(env.context, log)
+                finally:
+                    await usage.end()
                 raise
 
         async def close() -> None:
-            if activity is not None:
-                await activity.aclose()
-            await tools.items.close()
-            await close_environment(env.context, log)
+            try:
+                if activity is not None:
+                    await activity.aclose()
+                await tools.items.close()
+                await close_environment(env.context, log)
+            finally:
+                await usage.end()
 
         from app.harness.tool_rules import ToolRulesPolicy
 
