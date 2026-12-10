@@ -8,6 +8,7 @@ import type {
   ForkOrigin,
   ModelInfo,
   ReasoningEffort,
+  SharedByInfo,
   SharedWithEntry,
   ConversationsListResponse,
 } from '@/chat/types';
@@ -478,6 +479,8 @@ export interface AgentConversationDetailApi {
   forkedFrom?: ForkOrigin;
   forks?: ForkChild[];
   access: { isOwner: boolean; accessLevel: string };
+  /** For a chat shared with the caller: who shared it. */
+  sharedBy?: SharedByInfo;
   /** The project the conversation belongs to, and whether the project's members may read it. */
   projectId?: string;
   projectVisibility?: 'private' | 'project';

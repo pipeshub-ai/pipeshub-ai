@@ -271,6 +271,8 @@ export interface ChatResponseProps {
   /** Persisted ask_user_question payload from a historical tool_call — renders read-only question card */
   persistedAskUserQuestion?: AskUserQuestionPayload;
   persistedAskUserQuestionAnswers?: Record<string, AskUserQuestionAnswer>;
+  /** The card was answered, with none of what was picked readable here: it reads as answered, never as skipped. */
+  persistedAskUserQuestionAnswerWithheld?: boolean;
   /** Persisted feedback value from the backend — initialises the like/dislike button state */
   feedbackInfo?: { value?: 'like' | 'dislike' };
   /** Set when this response was cut short by a user-initiated Stop (see `IMessage.status`, Node). */
@@ -368,6 +370,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   createdAt,
   persistedAskUserQuestion,
   persistedAskUserQuestionAnswers,
+  persistedAskUserQuestionAnswerWithheld,
   feedbackInfo,
   status,
   truncatedBy,
@@ -940,7 +943,9 @@ export const ChatResponse = React.memo(function ChatResponse({
       ? 'pending'
       : Object.keys(questionAnswers).length > 0 && pendingAskUserQuestion?.status !== 'skipped'
         ? 'answered'
-        : 'skipped';
+        : !askQuestionMatchesRow && persistedAskUserQuestionAnswerWithheld
+          ? 'answered'
+          : 'skipped';
   // ANSWER-CONTRACT-FU-5: a question is not an answer. A row whose turn ended on its card (still open, skipped by a
   // new message, or replied to in the chat) shows no confidence; an answered card's row shows its answer's.
   const endedOnQuestion =
@@ -998,10 +1003,10 @@ export const ChatResponse = React.memo(function ChatResponse({
     },
     [effectiveArtifacts, artifactActions],
   );
-  const messageRun = useMessageRun(runId, isLastMessage);
+  const messageRun = useMessageRun(runId, isLastMessage, { answer: true });
   // ADR-MEM-03 D2: the latest answer asks what its turn kept; older ones show their own `remember` steps.
   // A collaborator who started this turn in someone else's conversation reads what it kept too (the route checks the actor).
-  const ownTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true });
+  const ownTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true, answer: true });
   const turnMemories = useTurnMemories(ownTurnRun, isLastMessage && !isStreaming && ownTurnRun !== null);
   // C10.05: the live cost beside the elapsed time in the steps' header, while the run works.
   const liveCost = useLiveRunCost(messageRun, isStreaming);
@@ -1093,6 +1098,10 @@ export const ChatResponse = React.memo(function ChatResponse({
     }
     if (questionState === 'skipped') {
       return <InteractionReceipt tone="muted" status="skipped" text={t('interaction.receipt.skipped')} />;
+    }
+    if (questionState === 'answered' && !rerunAnswers && persistedAskUserQuestionAnswerWithheld && Object.keys(questionAnswers).length === 0) {
+      // Answered by someone whose picks this reader may not read: who answered, never what.
+      return <InteractionReceipt tone="ok" status="answered" text={ext.answeredByOther ?? t('interaction.receipt.answeredWithheld')} />;
     }
     if (questionState === 'answered') {
       const answer = answerSummary(
@@ -1241,7 +1250,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   const [keptLevelPlace, setKeptLevelPlace] = useState(false);
   if (isStreaming && answerShown && !textHeld && !keptLevelPlace) setKeptLevelPlace(true);
   const levelShown = !isStreaming && Boolean(confidence) && !endedOnQuestion;
-  const levelPlaceCloses = keptLevelPlace && !isStreaming && !levelShown && !ext.hideConfidence;
+  const levelPlaceCloses = keptLevelPlace && !isStreaming && !levelShown && !ext.hideConfidence && !ext.confidenceNote;
   const levelBadge = ext.hideConfidence
     ? null
     : levelShown && confidence
@@ -1249,11 +1258,31 @@ export const ChatResponse = React.memo(function ChatResponse({
       : isStreaming || keptLevelPlace
         ? <ConfidenceIndicator confidence="High" marginBottom="0" placeholder />
         : null;
+  // An extension's note on the answer goes beside the level, after a dot, or alone in its place: once the answer is
+  // done, the place kept for a level that never came goes, and while it streams the dot keeps its place unseen.
+  const noteBadge = isStreaming || levelShown ? levelBadge : null;
+  const levelLine = ext.confidenceNote ? (
+    <Flex align="center" gap="2" wrap="wrap">
+      {noteBadge}
+      {noteBadge && (
+        <Text
+          size="1"
+          aria-hidden="true"
+          style={{ color: 'var(--text-secondary)', visibility: levelShown ? undefined : 'hidden' }}
+        >
+          ·
+        </Text>
+      )}
+      {ext.confidenceNote}
+    </Flex>
+  ) : (
+    levelBadge
+  );
   // One element from the first streamed word to the end, so the badge taking its place is the same node.
-  const confidenceBadge = levelBadge && (
+  const confidenceBadge = levelLine && (
     <div className="level-slot" data-open={!levelPlaceCloses}>
       <div>
-        <div style={{ paddingBottom: 'var(--space-2)' }}>{levelBadge}</div>
+        <div style={{ paddingBottom: 'var(--space-2)' }}>{levelLine}</div>
       </div>
     </div>
   );
@@ -1262,14 +1291,15 @@ export const ChatResponse = React.memo(function ChatResponse({
     if (levelPlaceCloses) shellRef.current?.dispatchEvent(new Event(TRAIL_FOLD_EVENT, { bubbles: true }));
   }, [levelPlaceCloses]);
 
-  const renderTabContent = (opts?: { padding?: string; leadTight?: boolean }) => {
+  const renderTabContent = (opts?: { padding?: string; flush?: boolean; leadTight?: boolean }) => {
     // 24px under the question or the tabs, as a margin so it merges with the question's own and with the first
     // block's (a status line, a heading): the first line lands in one place, with steps or without, live or done.
-    // On a wide row, 16 straight under the question. No bottom spacing: the last block's own margin and the actions'
+    // On a wide row, 16 straight under the question. `flush` (a room's row with no tabs over it) adds none: the
+    // question's or the agent line's own gap is the whole of it. No bottom spacing: the last block's own margin and the actions'
     // 24px collapse into one gap. A host that draws the answer elsewhere (the answer panel) passes its own padding.
     const spacing: React.CSSProperties = opts?.padding
       ? { padding: opts.padding }
-      : { marginTop: wideRow ? 'var(--space-4)' : 'var(--space-5)' };
+      : { marginTop: opts?.flush ? 0 : wideRow ? 'var(--space-4)' : 'var(--space-5)' };
     const answerContent = (
       <AnswerContent
         content={answerShown}
@@ -1298,7 +1328,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           );
         }
         return (
-          <Box style={spacing} className={opts?.leadTight ? 'answer-lead-tight' : undefined}>
+          <Box style={spacing} className={opts?.flush ? 'answer-lead-flush' : opts?.leadTight ? 'answer-lead-tight' : undefined}>
             {/* Agent activity timeline — thinking / tool calls / sub-agents,
                 streamed live or rendered from the persisted transcript.
                 While streaming, the live status ("Thinking...", "Using
@@ -1770,6 +1800,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       allowFeedback={ext.allowFeedback}
       allowFork={ext.allowFork}
       leadingActions={leadingActions}
+      room={ext.roomToolbar}
       content={speakContent}
       citationMaps={effectiveCitationMaps}
       // A /run answer is the command's exit status: no model ran, so none is named.
@@ -1821,7 +1852,11 @@ export const ChatResponse = React.memo(function ChatResponse({
           // A headline is 24 px above what follows: the tabs, or the answer under its own 16 px.
           // A room's note under the question (`beforeTabs`) sets none of its own: it stands where the answer would,
           // 24 px down and 16 on a wide row, as a copy's row has it (`copyRow`); its own 24 px is the gap under it.
-          marginBottom: wideRow && !chipsUnderQuestion
+          // A room's question is its asker's bubble: what answers it (the agent's line, the level, the text, the tabs)
+          // sits 12 under it, as close as a reply.
+          marginBottom: ext.headline && !chipsUnderQuestion
+            ? 'var(--space-3)'
+            : wideRow && !chipsUnderQuestion
             ? noteUnderQuestion
               ? 'var(--space-4)'
               : 0
@@ -1848,6 +1883,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           mentions={appliedNodes}
           withheldSources={withheldSources}
           onOpenNode={handleNodePreview}
+          extraActions={ext.questionActions}
         />
         {/* Under the question, when it was sent; an extension may draw its own line instead (a room's byline has it). */}
         {ext.questionMeta !== undefined ? (
@@ -1890,7 +1926,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           </div>
         ) : (
           // With no tabs over it, on a wide row the answer starts 16px under the question (`.answer-lead-tight`).
-          renderTabContent(wideRow && !ext.beforeTabs ? { leadTight: true } : undefined)
+          renderTabContent(ext.headline ? { flush: true } : wideRow && !ext.beforeTabs ? { leadTight: true } : undefined)
         )
       )}
 

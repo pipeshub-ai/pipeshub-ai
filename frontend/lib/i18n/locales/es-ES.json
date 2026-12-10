@@ -966,6 +966,7 @@
     "record": "registro"
   },
   "chat": {
+    "waitingForUpload": "Esperando a que termine la carga…",
     "promptLibrary": {
       "title": "Biblioteca de prompts",
       "newTitle": "Nuevo prompt",
@@ -1097,6 +1098,8 @@
     "recents": "Recientes",
     "sharedChats": "Chats compartidos",
     "sharedBy": "Compartido por {{name}}",
+    "sharedReadOnly": "Este chat se compartió contigo. Puedes leerlo, pero no responder.",
+    "sharedReadOnlyBy": "{{name}} compartió este chat contigo. Puedes leerlo, pero no responder.",
     "noSharedChats": "No hay chats compartidos",
     "yourChats": "Tus chats",
     "noChatsFound": "No se encontraron chats",
@@ -5918,6 +5921,13 @@
         "offForEveryone": "Un administrador los ha desactivado para todos.",
         "everyoneLabel": "Ofrecer la demostración a todo el mundo",
         "everyoneDescription": "Al desactivarla, la demostración desaparece de las respuestas, las búsquedas y los registros de todo el mundo, y las cuentas de ejemplo dejan de poder iniciar sesión. No se elimina nada."
+      },
+      "chatPanel": {
+        "description": "Abre junto a cada chat el panel con las fuentes, citas y resultados de cada respuesta. Puedes seguir abriéndolo o cerrándolo en cualquier chat.",
+        "failed": "No se pudo guardar este ajuste. Inténtalo de nuevo.",
+        "label": "Mostrar el panel Contexto de forma predeterminada",
+        "loadFailed": "No se pudo cargar este ajuste.",
+        "title": "Chat"
       }
     },
     "services": {
@@ -7206,8 +7216,8 @@
     "svcAcctAckKnowledge": "Entiendo qué conocimiento aplica, que la búsqueda usa mis permisos como la persona que guardó este agente y que los usuarios de mi organización pueden ver respuestas basadas en contenido al que yo podría acceder en esas fuentes.",
     "svcAcctAckToolsets": "Entiendo que los conjuntos usan las credenciales guardadas para este agente (el icono de llave en la paleta) y que quien usa el agente no ejecuta los conjuntos con su propio inicio de sesión personal.",
     "svcAcctAckOrg": "Entiendo que este agente estará disponible para todas las personas de mi organización.",
-    "svcAcctCheckboxHintConvert": "Seleccione las tres casillas para convertir.",
-    "svcAcctCheckboxHintCreate": "Seleccione las tres casillas para crear.",
+    "svcAcctCheckboxHintConvert": "Seleccione todas las casillas para convertir.",
+    "svcAcctCheckboxHintCreate": "Seleccione todas las casillas para crear.",
     "toolsetCredentialsTitle": "Credenciales del conjunto de herramientas del agente",
     "toolsetCredentialsBadge": "Agente de servicio",
     "toolsetCredentialsDesc": "Las credenciales se aplican solo a este agente. Todas las invocaciones de este conjunto de herramientas a través del agente usan estas credenciales.",
@@ -10276,6 +10286,7 @@
       "decided": "Decidido por usted",
       "answered": "Su respuesta: {{answer}}",
       "skipped": "Omitida (envió un mensaje nuevo)",
+      "answeredWithheld": "Respondida",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "Denegado por ti, porque «{{reason}}»",
       "approvedWithChanges": "Aprobado con tus cambios"
