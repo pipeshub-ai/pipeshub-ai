@@ -9,6 +9,8 @@ that reached the candidates, and the best passage of every answerable query. It 
 no relevant candidate (their relevant passages removed) would lose every passage to the floor: the share of
 "nothing relevant" it can see.
 
+Development tool only: it is not part of a deployment. ``--write`` rewrites ``evidence_floors.json`` in the source tree.
+
 Run from backend/python (it reads the model from the Hugging Face cache):
 
     python -m app.scripts.calibrate_rerank_floor --data scifact.json --docs-npy D.npy --queries-npy Q.npy --language en
