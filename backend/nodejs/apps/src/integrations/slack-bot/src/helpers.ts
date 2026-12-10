@@ -891,6 +891,13 @@ export async function sendUserFacingSlackErrorMessage(
   if (!typedMessage.channel) {
     return;
   }
+  if (await isRepeatedSlackDelivery(errorOrMessage)) {
+    // Another delivery of this same message already started its turn, which answers in the thread.
+    console.info(
+      'Slack message delivered again; its first delivery answers it',
+    );
+    return;
+  }
 
   const errorMessage = await resolveSlackErrorMessageAsync(errorOrMessage);
   const threadId = resolveThreadId(typedMessage);
@@ -905,6 +912,38 @@ export async function sendUserFacingSlackErrorMessage(
   } catch (sendError) {
     console.error("Failed to send Slack user-facing error message:", sendError);
   }
+}
+
+/**
+ * The server refused the send because this Slack message's turn was already admitted with other inputs: Slack
+ * delivered the message again (another replica took the retry) and the retry uploaded its files again or read a
+ * thread that has moved on. The first delivery answers, so the retry must not post an error. A stream body is read
+ * once and left as text for whoever reads the error next (empty when the read failed).
+ */
+export async function isRepeatedSlackDelivery(
+  error: unknown,
+): Promise<boolean> {
+  if (!axios.isAxiosError(error) || error.response?.status !== 409)
+    return false;
+  const response = error.response;
+  let text: string | null = null;
+  if (typeof response.data === 'string') text = response.data;
+  else if (Buffer.isBuffer(response.data))
+    text = response.data.toString('utf8');
+  else if (isReadableStreamLike(response.data)) {
+    try {
+      text = await readStreamToText(response.data);
+      response.data = text;
+    } catch {
+      // A failed stream never settles another read: the error reply reads no body and says the default words.
+      response.data = '';
+      return false;
+    }
+  } else if (response.data && typeof response.data === 'object')
+    text = JSON.stringify(response.data);
+  return (
+    text !== null && /"code"\s*:\s*"[A-Z_]*IDEMPOTENCY_CONFLICT"/.test(text)
+  );
 }
 
 export function describeSlackFile(file: SlackFile): string {
@@ -1979,7 +2018,29 @@ export async function fetchPriorThread(
   // and the cursor are what say the page is the whole thread, not its length.
   const hasMore =
     page.has_more === true || isSet(page.response_metadata?.next_cursor);
-  return { messages: messages.slice(0, -1), complete: !hasMore };
+  // The thread before the message being answered, by its time, not its place: a reply posted after it (the bot's own
+  // answer, on a Slack retry) must not change what the turn is asked with.
+  return {
+    messages: messages.filter((m) => slackTsBefore(m.ts, typedMessage.ts)),
+    complete: !hasMore,
+  };
+}
+
+/** Whether Slack timestamp `a` ("seconds.micros") is earlier than `b`; compared exactly, never as floats. */
+export function slackTsBefore(
+  a: string | undefined,
+  b: string | undefined,
+): boolean {
+  const parse = (ts: string | undefined): [bigint, bigint] | null => {
+    const m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(ts ?? '');
+    return m
+      ? [BigInt(m[1] ?? '0'), BigInt((m[2] ?? '').padEnd(6, '0'))]
+      : null;
+  };
+  const x = parse(a);
+  const y = parse(b);
+  if (x === null || y === null) return false;
+  return x[0] < y[0] || (x[0] === y[0] && x[1] < y[1]);
 }
 
 export async function fetchPriorThreadMessages(
