@@ -646,7 +646,7 @@ class TestReadyWithFailedFiles:
         _set(world, {"COMPLETED": 1, "FAILED": n})
         st = _get(world)
         assert st["state"] == "ready" and st["note"].startswith(f"{n} file(s) could not be indexed")
-        assert "GET" in st["note"] and "partial" not in st["note"]
+        assert "GET" in st["note"] and "earlier copy" in st["note"] and "partial" not in st["note"]
 
     @pytest.mark.parametrize("graph_state", ["never_built", "building", "waiting_on_indexing", "retrying", "stale", "unknown"])
     def test_never_ready_while_the_code_graph_is_not_built_even_with_failures(self, world, monkeypatch, graph_state):

@@ -315,7 +315,8 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
     if state == "ready" and counts["failed"]:
         # FAILED is an outcome (retries happen before it; only "Reindex failed" reopens it), so it cannot hold the
         # repository short of ready: the note says what is missing.
-        out["note"] = (f"{counts['failed']} file(s) could not be indexed and cannot be searched; the rest is ready. "
+        out["note"] = (f"{counts['failed']} file(s) could not be indexed: one never indexed cannot be searched, one that failed a "
+                       "re-index serves its earlier copy. "
                        f"GET /local-repos/{{repoKey}} lists up to {FAILED_FILES_SHOWN} in failedFiles with the reason.")
     if failed_files and counts["failed"]:
         # Only on the one repo's GET: the read is not served by an index on every store, so the list and the PUT answers,

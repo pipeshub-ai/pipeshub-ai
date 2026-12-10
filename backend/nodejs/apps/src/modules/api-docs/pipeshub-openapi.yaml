@@ -32091,7 +32091,7 @@ components:
           enum: [empty, syncing, indexing, ready, failed, stuck]
         note:
           type: string
-          description: Present when the state is `ready` and `indexing.failed` is not zero; says how many files failed to index and cannot be searched.
+          description: Present when the state is `ready` and `indexing.failed` is not zero; says how many files failed to index. A failed file that was never indexed cannot be searched; one that failed a re-index stays searchable with its earlier copy.
         failedFiles:
           type: array
           maxItems: 50
@@ -79125,7 +79125,7 @@ paths:
         - Local Repositories
       summary: Get a local repository and its indexing status
       description: |
-        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready` (searchable; when some files failed to index, `note` says how many and `indexing.failed` and `failedFiles` list them), `failed` or `stuck` (the commit is
+        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready` (searchable; when some files failed to index, `note` says so, `indexing.failed` counts every one and `failedFiles` lists at most 50 with their reasons), `failed` or `stuck` (the commit is
         more than two minutes old and no sync is running; commit again). Polling also restarts a sync that was
         coalesced with a newer commit.
       operationId: getLocalRepo
