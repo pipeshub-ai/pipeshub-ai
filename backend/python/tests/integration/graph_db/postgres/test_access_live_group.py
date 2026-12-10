@@ -21,14 +21,14 @@ from .test_kg_derivation import ctx, edge
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def marks_have_aged(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every marked edge of the app is marked at transaction id 3 when a reap pass begins: every transaction open at its mark has ended.
+    """Opt-in (``usefixtures``): every marked edge of the app is marked at transaction id 3 when a reap pass begins, as if every transaction open at its mark had ended.
 
     The reaper removes a marked edge only once ``pg_snapshot_xmin(pg_current_snapshot())`` has passed the mark, and that horizon is the oldest transaction id open
     on the whole cluster. An autovacuum worker holds one while it analyzes a table (``pg_stat_activity.backend_xid`` of ``autovacuum: VACUUM ANALYZE graph.nodes_h00``
     was seen), so a test that counts on a second pass removing what the first marked failed whenever one was open. What these tests check is what a grant keeps,
-    which writer waits for which lock and what the next pass removes; the horizon is not left to whatever else runs on the cluster. A mark a writer's transaction
+    which writer waits for which lock and what the next pass removes; the horizon is not left to whatever else runs on the cluster. A test of the horizon rule itself does not use it. A mark a writer's transaction
     holds a lock on is left as it is (SKIP LOCKED): the pass that waits for that writer decides on it."""
     real = PostgresGraphProvider.reap_stale_external_app_relations
 
@@ -71,6 +71,7 @@ async def test_a_membership_whose_group_no_longer_exists_grants_nothing(pg_db, m
     assert set(checked.node_ids) == {"r1"}
 
 
+@pytest.mark.usefixtures("marks_have_aged")
 @pytest.mark.parametrize("member", ["groups", "roles", "teams"])
 async def test_the_collaborator_reaper_keeps_only_whom_an_existing_group_still_grants(pg_db, member) -> None:
     """External collaborators of app1: x1 held by a grant of g (a node), x2 by one of gone (none), x3 by a grant of its own; x0 an ordinary member with
@@ -274,6 +275,7 @@ async def test_a_reindex_grant_written_while_the_reaper_runs_ends_with_the_membe
         assert await _app_edges(pg_db, org) == {"x2": True}
 
 
+@pytest.mark.usefixtures("marks_have_aged")
 async def test_a_person_granted_while_the_reaper_runs_is_not_deleted(pg_db) -> None:
     """A person held on the App only by its flagged membership. A writer takes the person (upsert_person_by_email, as the processor's principal lookup
     does for a grant) and grants it a record while the reaper runs. The reaper may drop the membership, never the person the committed grant comes from."""
@@ -297,6 +299,24 @@ async def _x2_flagged(p, org: str) -> None:
     await p.batch_upsert_nodes([{"_key": "x2", "orgId": org, "email": "x2@example.com"}], "users")
     await p.batch_create_edges([edge("x2", "users", "app1", "apps", isExternalUser=True, syncState="COMPLETED", lastSyncUpdate=1)], "userAppRelation")
     await p.reap_stale_external_app_relations("app1")      # the reaper's first pass marks x2 (no grant yet): the next pass, a test's, sweeps it
+
+
+async def test_a_mark_made_while_another_transaction_is_open_is_not_swept_before_it_ends(pg_db) -> None:
+    """The horizon rule, with no aging: a session holds a transaction id from before the mark, so the horizon has not passed the mark and the pass removes nothing."""
+    p, org = PostgresGraphProvider(logging.getLogger("live-group"), pg_db), new_org()
+    with ctx(org):
+        con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
+            await con.execute("BEGIN")
+            await con.fetchval("SELECT pg_current_xact_id()::text")
+            await _x2_flagged(p, org)      # the first pass marks x2 while that transaction is open
+            for _ in range(3):
+                assert await p.reap_stale_external_app_relations("app1") == 0
+                assert "x2" in await _app_edges(pg_db, org)
+        finally:
+            await con.execute("ROLLBACK")
+            await con.close()
+
 
 
 async def reap_twice(p, app_id: str = "app1") -> int:
@@ -669,6 +689,7 @@ async def test_a_direct_grant_on_a_record_without_a_connector_keeps_no_membershi
         assert await p.lock_external_app_memberships([("users", "x2", "records", "r1")]) == [("users", "x2", "app1")]
 
 
+@pytest.mark.usefixtures("marks_have_aged")
 @pytest.mark.parametrize("locked", [True, False], ids=["under_the_app_lock", "lock_free"])
 async def test_a_writer_open_at_the_sweep_keeps_its_membership_only_under_the_app_lock(pg_db, monkeypatch, locked) -> None:
     """x2's membership was marked by the reaper's first pass (no grant then). A writer opens after the mark, grants x2 r1 and stays open while the
@@ -705,6 +726,7 @@ async def test_a_writer_open_at_the_sweep_keeps_its_membership_only_under_the_ap
         assert ("x2" in await _app_edges(pg_db, org)) is locked
 
 
+@pytest.mark.usefixtures("marks_have_aged")
 async def test_a_grant_queued_behind_the_sweep_loses_the_membership_until_the_next_membership_step(pg_db, caplog) -> None:
     """The residual window of the two-pass reaper (design-6715-v2, section 2, option D), explained rather than silent. x2 was marked by the first
     pass and nothing wrote its membership since. The sweep removes it holding app1's lock; a grant to x2 queued behind it then commits without the
@@ -739,6 +761,7 @@ async def test_a_grant_queued_behind_the_sweep_loses_the_membership_until_the_ne
         assert await _app_edges(pg_db, org) == {"x2": True}
 
 
+@pytest.mark.usefixtures("marks_have_aged")
 async def test_a_membership_written_after_the_mark_is_not_swept(pg_db) -> None:
     """x2 was marked by the first pass; its sync's membership step writes it again: the write clears the mark, so the next pass keeps it (and
     marks it again, no grant keeping it), and the one after removes it."""
@@ -752,6 +775,7 @@ async def test_a_membership_written_after_the_mark_is_not_swept(pg_db) -> None:
         assert "x2" not in await _app_edges(pg_db, org)
 
 
+@pytest.mark.usefixtures("marks_have_aged")
 async def test_a_trashed_grant_s_collaborator_loses_the_app_and_its_org_wide_records_and_gets_both_back_on_restore(pg_db) -> None:
     """x2, a user of the org (it belongs to the Organization), is an external collaborator of app1 through its one grant, on r1. Its flagged
     membership is what lets app1's org-wide grant (on r-org) reach it: app membership is not inert (design-6715-v2, section 3). r1 goes to the

@@ -9,6 +9,7 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_P
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from typing import TYPE_CHECKING
 
@@ -456,7 +457,7 @@ async def marked_long_ago(pg_db, w: World) -> None:
         AND to_coll = 'apps' AND to_id = $2 AND doc ? 'reapMarkXid'""", w.org, APP), write=True)
 
 
-async def test_an_external_collaborator_keeps_the_app_only_while_a_grant_holds_it(w: World, pg_db, foreign_xid: str) -> None:
+async def test_an_external_collaborator_keeps_the_app_only_while_a_grant_holds_it(w: World, pg_db, foreign_xid: str, caplog: pytest.LogCaptureFixture) -> None:
     await w.nodes("users", {"_key": "ext", "userId": "uid-ext"}, {"_key": "ext2"}, {"_key": "member"}, {"_key": "idle_member"}, {"_key": "ext3"}, {"_key": "ext4"}, {"_key": "ext5"}, {"_key": "ext6"})
     await w.nodes("groups", {"_key": "g4", "connectorId": APP}, {"_key": "g5", "connectorId": APP}, {"_key": "g6", "connectorId": APP})
     await w.nodes("person", {"_key": "pers", "email": "p@x.io"}, {"_key": "pers_kept", "email": "k@x.io"}, {"_key": "pers_busy", "email": "b@x.io"})
@@ -486,7 +487,11 @@ async def test_an_external_collaborator_keeps_the_app_only_while_a_grant_holds_i
     assert await p.reap_stale_external_app_relations(APP) == 0                                      # the first pass marks, removes nothing
     if foreign_xid == "another-transaction-open":      # the horizon rule: a mark made while an older transaction is open is not passed, so the next pass removes nothing
         before = {e["from_id"] for e in await p.get_edges_to_node(f"apps/{APP}", "userAppRelation")}
+        caplog.set_level(logging.WARNING)
+        caplog.clear()
         assert await p.reap_stale_external_app_relations(APP) == 0
+        # A pass that failed also answers 0 and leaves the edges (it logs graph.provider.failed): it would pass this case without the horizon deciding.
+        assert not [r for r in caplog.records if r.getMessage() == "graph.provider.failed"]
         assert {e["from_id"] for e in await p.get_edges_to_node(f"apps/{APP}", "userAppRelation")} == before
     await marked_long_ago(pg_db, w)
     assert await p.reap_stale_external_app_relations(APP) == 1                                      # the second: the one person left with nothing
