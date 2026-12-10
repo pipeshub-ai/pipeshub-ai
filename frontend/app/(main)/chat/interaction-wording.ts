@@ -206,6 +206,45 @@ export function interactionTitle(
   return t('interaction.title', { what });
 }
 
+/**
+ * Where the call sends, said on its card as "Goes to …" (the legacy approval card's line), masked and display-safe;
+ * undefined when the card has no such line: no destination, a web read (its reason line names the address), or a
+ * card whose title is its destination (the upload hold, a clone or a push).
+ */
+export function goesTo(approval: Pick<PendingApproval, 'toolName' | 'reason'>): string | undefined {
+  const where = masked(approval.reason?.destination)?.trim();
+  if (!where) return undefined;
+  const bare = bareTool(approval.toolName);
+  if (isWebTool(bare) || isSiteUpload(approval) || REPOSITORY_TITLES[bare] !== undefined) return undefined;
+  return where;
+}
+
+/** The card's title once "Goes to …" says the destination: the same words without it ("Create issue in Jira?"). */
+export function titleWithoutDestination(
+  t: TFunction,
+  approval: Pick<PendingApproval, 'toolName' | 'displayName' | 'reason'>,
+): string {
+  if (goesTo(approval) === undefined || !approval.reason) return interactionTitle(t, approval);
+  return interactionTitle(t, { ...approval, reason: { ...approval.reason, destination: undefined } });
+}
+
+// Verbs whose effect cannot be taken back, as a whole word of the tool's own name (`jira_delete_issue`,
+// `purge_cache`): "remove", "archive" or "close" can be undone, so they are not here.
+const UNDOABLE_NEVER: ReadonlySet<string> = new Set(['delete', 'destroy', 'purge', 'erase', 'wipe', 'truncate']);
+
+/**
+ * The legacy card's "Can't be undone": a delete. The harness card has no risk class from the server, so it is the
+ * calls whose effect is a delete by what they are: PipesHub's own schedule delete and memory forget, and a tool whose
+ * own name says delete, destroy, purge, erase, wipe or truncate.
+ */
+export function cannotBeUndone(approval: Pick<PendingApproval, 'toolName'>): boolean {
+  if (scheduleToolOf(approval) === 'delete' || isForgetMemory(approval)) return true;
+  return bareTool(approval.toolName)
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .some((word) => UNDOABLE_NEVER.has(word));
+}
+
 /** "Codex wants to:", or "The code task wants to:" when the engine is not named (an older server). */
 export function childAttribution(t: TFunction, approval: Pick<PendingApproval, 'childEngine' | 'childRole'>): string {
   const engine = approval.childEngine;

@@ -1140,7 +1140,8 @@ class IdentityMixin(PgBase):
         rows = await self._id_rows("""/* pipeshub:graph.get_knowledge_base */ SELECT kb.doc, (SELECT coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'name', f.doc->'recordName',
               'createdAtTimestamp', f.doc->'createdAtTimestamp', 'updatedAtTimestamp', f.doc->'updatedAtTimestamp', 'webUrl', f.doc->'webUrl', 'mimeType', f.doc->'mimeType')
               ORDER BY f.doc->>'recordName', f.id), '[]'::jsonb) FROM graph.edges b JOIN graph.nodes f ON f.org_id = b.org_id AND f.coll = 'records' AND f.id = b.from_id
-              WHERE b.org_id = kb.org_id AND b.coll = 'belongsTo' AND b.from_coll = 'records' AND b.to_id = kb.id AND f.doc->>'mimeType' = ANY($3::text[])) AS folders
+              WHERE b.org_id = kb.org_id AND b.coll = 'belongsTo' AND b.from_coll = 'records' AND b.to_id = kb.id AND f.doc->>'mimeType' = ANY($3::text[])
+                AND coalesce((f.doc->>'isDeleted')::boolean, false) = false) AS folders
             FROM graph.nodes kb WHERE kb.org_id = $1 AND kb.coll = 'apps' AND kb.id = $2 AND kb.doc->>'type' = $4""", [current_org_id(), kb_id, FOLDER_MIME_TYPES, _KB], transaction)
         if not rows or not role:
             return None

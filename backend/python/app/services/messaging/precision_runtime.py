@@ -66,6 +66,7 @@ def build_precision_verdict(config_service, collection_registry, vector_db_servi
         for entry in await collection_registry.list_managed_collections(fresh=True):
             for org in org_ids:
                 standing = await guard.standing_for_read(entry.name, org)
+                # An index that names no model was built by the legacy default (embedder_fingerprint).
                 found.append(IndexState(entry.name, entry.embedding_model or DEFAULT_EMBEDDING_MODEL, standing.precision))
         return found
 

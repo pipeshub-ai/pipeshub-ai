@@ -208,6 +208,7 @@ describe('MCP access policy', () => {
       mcpServerExports.createMCPServer = sinon.stub().callsFake((opts: any) => {
         const tools: Record<string, unknown> = {
           pipeshub_search: { title: 'Semantic search', remove() {} },
+          pipeshub_agents: { title: 'Agents', remove() {} },
           ...(opts.scopes ? {} : { pipeshub_upload: { annotations: { title: 'Upload' }, remove() {} } }),
         }
         // Kept as the SDK keeps it: the catalog reads a tool's description, schema and hints from it.
@@ -242,6 +243,17 @@ describe('MCP access policy', () => {
       expect(entities.scopes).to.deep.equal(['semantic:read'])
       expect(entities.arguments.find((a) => a.name === 'action')).to.include({ type: 'enum', required: true })
       expect(entities.description).to.not.equal('')
+    })
+
+    it('lists agent:read and conversation:chat for pipeshub_agents, which the package mounts only with chat', async () => {
+      const original = oauthScopesExports.requiredOAuthScopes
+      oauthScopesExports.requiredOAuthScopes = (tool: string) => ({ pipeshub_agents: ['agent:read'] } as Record<string, string[]>)[tool]
+      try {
+        const tools = await McpToolCatalog.list()
+        expect(tools.find((t) => t.name === 'pipeshub_agents')!.scopes).to.deep.equal(['agent:read', 'conversation:chat'])
+      } finally {
+        oauthScopesExports.requiredOAuthScopes = original
+      }
     })
 
     it("takes a package tool's scopes from the package", async () => {

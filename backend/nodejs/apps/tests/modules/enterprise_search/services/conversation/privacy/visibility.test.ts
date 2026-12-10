@@ -6,6 +6,7 @@ import {
   fullOK,
   hiddenRowFor,
   hiddenView,
+  consentedView,
   includableRows,
   memberSinceOf,
   pubVersion,
@@ -299,10 +300,10 @@ describe('the reader check: who may see an answer', () => {
         const a = answer('Dana: R says revenue grew.', {}, { direct: { records: [R] } })
         const w = world([a], { fail: true })
         const carol = await readerView(reader(CAROL), session, [a], { deps: w.deps, member: true, perRecordView })
-        expect((carol.rows[0] as { content: string }).content).to.equal("We couldn't confirm your access. Try again.")
+        expect((carol.rows[0] as { content: string }).content).to.equal("We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.")
       })
 
-      it('an agent the check cannot settle is the asker\'s still; a check that ran and found her access gone still hides it', async () => {
+      it('an agent the check cannot settle is the asker\'s still; a check that ran and found her access gone leaves her own to the per-record view, as on main', async () => {
         const agentAnswer = answer('Via the agent.', {}, { direct: { agents: [{ key: 'agent-1', kind: 'config' }] } })
         const w = world([agentAnswer])
         w.deps.canUseAgent = async () => undefined
@@ -310,14 +311,16 @@ describe('the reader check: who may see an answer', () => {
         expect((await verdictsFor(CAROL, [agentAnswer], w)).get(String(agentAnswer._id))?.verdict).to.equal('unchecked')
         const lost = answer('R3 says.', {}, { direct: { records: ['rec-R3'] } })
         const w2 = world([lost])
-        expect((await verdictsFor(DANA, [lost], w2)).get(String(lost._id))).to.include({ verdict: 'hidden', reason: 'sources' })
+        expect((await verdictsFor(DANA, [lost], w2)).get(String(lost._id))).to.include({ verdict: 'visible', basis: 'asker' })
+        expect((await verdictsFor(CAROL, [lost], w2)).get(String(lost._id))).to.include({ verdict: 'hidden', reason: 'sources' })
       })
 
-      it('a denial settled beside what could not be checked still hides it from her', async () => {
+      it('a denial settled beside what could not be checked hides it from others; her own goes to the per-record view', async () => {
         const a = answer('R and R3.', {}, { direct: { records: [R, 'rec-R3'] } })
         const w = world([a])
         w.deps.readable = async (_who, ids) => ({ readable: new Set(), asked: new Set(ids.filter((id) => id === 'rec-R3')), deleted: new Set(), failed: true, validUntil: Date.now() + 5000 })
-        expect((await verdictsFor(DANA, [a], w)).get(String(a._id))).to.include({ verdict: 'hidden', reason: 'sources' })
+        expect((await verdictsFor(DANA, [a], w)).get(String(a._id))).to.include({ verdict: 'visible', basis: 'asker' })
+        expect((await verdictsFor(CAROL, [a], w)).get(String(a._id))).to.include({ verdict: 'hidden', reason: 'sources' })
       })
 
       it("her own answer still goes through the per-record view, which decides as it did before labels", async () => {
@@ -330,7 +333,7 @@ describe('the reader check: who may see an answer', () => {
         }
         const dana = await readerView(reader(DANA), session, [a], { deps: w.deps, member: true, perRecordView: marking, perRecordFor: unlabelledAnswers })
         expect(seen).to.have.length(1)
-        expect((dana.rows[0] as { content: string }).content).to.equal("We couldn't confirm your access. Try again.")
+        expect((dana.rows[0] as { content: string }).content).to.equal("We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.")
       })
 
       it("her model is given her own answer while the check can't run", async () => {
@@ -447,11 +450,12 @@ describe('the reader check: who may see an answer', () => {
       expect((await verdictsFor(CAROL, [later], w)).get(String(later._id))?.verdict).to.equal('visible')
     })
 
-    it("its asker loses it too when the answer that wrote the file is hidden from them: the model was given that file", async () => {
+    it("hidden from others when the answer that wrote the file is hidden from them, never from its own asker", async () => {
       const wrote = answer('Only Carol may read this.', { runId: 'run-wrote' }, { direct: { personal: [CAROL] } }, CAROL)
       const later = answer('Built on the file.', { runId: 'run-later' }, { parents: [fileParent('run-wrote')] }, DANA)
       const w = world([wrote, later])
-      expect((await verdictsFor(DANA, [later], w)).get(String(later._id))).to.include({ verdict: 'hidden', reason: 'parent' })
+      expect((await verdictsFor(BOB, [later], w)).get(String(later._id))).to.include({ verdict: 'hidden', reason: 'parent' })
+      expect((await verdictsFor(DANA, [later], w)).get(String(later._id))).to.include({ verdict: 'visible', basis: 'asker' })
     })
 
     it('after a regenerate or an edit, the file is judged at the version its run wrote, archived on the row', async () => {
@@ -648,7 +652,6 @@ describe('the reader check: who may see an answer', () => {
       const view = (await readerView(reader(who), session, [row], { deps: w.deps, member: true, perRecordView })).rows[0] as Record<string, unknown>
       return { content: view.content, reason: (view.answerHidden as { reason?: unknown } | undefined)?.reason }
     }
-    const LOST = { content: 'This answer used content you can no longer access.', reason: 'no_longer_accessible' }
     const GONE = { content: "You can't see this answer. A source it used was deleted.", reason: 'deleted' }
 
     it('its asker still reads it, by its label', async () => {
@@ -659,16 +662,18 @@ describe('the reader check: who may see an answer', () => {
       expect((await told(DANA, a, w)).content).to.equal(a.content)
     })
 
-    it('its asker who left the project, which is still there, no longer reads it, as one who lost a record it used', async () => {
+    it('its asker who left the project, which is still there, still reads it: no label hides an answer from its asker', async () => {
       const a = given()
       const w = projectWorld([a], { left: [DANA] })
-      expect((await verdictsFor(DANA, [a], w)).get(String(a._id))).to.include({ verdict: 'hidden', reason: 'sources' })
-      expect(await told(DANA, a, w)).to.deep.equal(LOST)
-      // The same as an answer whose record she can no longer open.
+      expect((await verdictsFor(DANA, [a], w)).get(String(a._id))).to.include({ verdict: 'visible', basis: 'asker' })
+      expect((await told(DANA, a, w)).content).to.equal(a.content)
+      // The same for an answer whose record she can no longer open: the per-record view decides it, as on main (here
+      // one that lets everything through).
       const r = answer('R says.', {}, { direct: { records: [R] } })
       const lostR = world([r])
       lostR.deps.readable = async (_who, ids) => ({ readable: new Set(), asked: new Set(ids), deleted: new Set(), failed: false, validUntil: Date.now() + 30_000 })
-      expect(await told(DANA, r, lostR)).to.deep.equal(LOST)
+      expect((await told(DANA, r, lostR)).content).to.equal(r.content)
+      expect(await told(CAROL, r, lostR)).to.deep.include({ reason: 'no_access' })
       // Carol, still in it, reads it.
       expect((await verdictsFor(CAROL, [a], w)).get(String(a._id))?.verdict).to.equal('visible')
     })
@@ -692,7 +697,9 @@ describe('the reader check: who may see an answer', () => {
       const lost = given({ direct: { projects: [PROJECT], records: [R] } })
       const gone = projectWorld([lost], DELETED)
       gone.deps.readable = async (_who, ids) => ({ readable: new Set(), asked: new Set(ids), deleted: new Set(), failed: false, validUntil: Date.now() + 30_000 })
-      expect((await verdictsFor(DANA, [lost], gone)).get(String(lost._id))).to.include({ verdict: 'hidden', reason: 'sources' })
+      // Her own: the per-record view decides it, as on main.
+      expect((await verdictsFor(DANA, [lost], gone)).get(String(lost._id))).to.include({ verdict: 'visible', basis: 'asker' })
+      expect((await verdictsFor(IVY, [lost], gone)).get(String(lost._id))).to.include({ verdict: 'hidden', reason: 'sources' })
     })
 
     it('her follow-ups built on it stay hers; what anyone else built on it is no longer theirs', async () => {
@@ -710,10 +717,13 @@ describe('the reader check: who may see an answer', () => {
       const carol = await verdictsFor(CAROL, [t1, t2, c1, c2], w)
       expect(carol.get(String(t1._id))).to.include({ verdict: 'hidden', reason: 'deleted' })
       expect(carol.get(String(t2._id))).to.include({ verdict: 'hidden', reason: 'parent' })
-      // Her own, as with a record of Dana's that was deleted: she didn't ask what it was built on.
-      expect(carol.get(String(c1._id))).to.include({ verdict: 'hidden', reason: 'parent' })
-      expect(carol.get(String(c2._id))).to.include({ verdict: 'hidden', reason: 'parent' })
-      expect(await told(CAROL, c1, w)).to.deep.equal(LOST)
+      // Her own: an answer is never hidden from its own asker, whatever it was built on.
+      expect(carol.get(String(c1._id))).to.include({ verdict: 'visible', basis: 'asker' })
+      expect(carol.get(String(c2._id))).to.include({ verdict: 'visible', basis: 'asker' })
+      expect((await told(CAROL, c1, w)).content).to.equal(c1.content)
+      // Bob, who asked neither, reads neither.
+      const bob = await verdictsFor(BOB, [c1, c2], w)
+      for (const r of [c1, c2]) expect(bob.get(String(r._id))?.verdict).to.equal('hidden')
     })
 
     it('reaches her own follow-up questions, and nobody else’s', async () => {
@@ -1377,15 +1387,19 @@ describe('the reader check: who may see an answer', () => {
       })
     })
 
-    it("a card goes with its turn's answer when that answer is hidden from its own asker", async () => {
+    it("a card goes with its turn's answer: hidden from others with it, and its asker's with it", async () => {
       const q = question('What does R3 say?')
       const card = { _id: nextId(), sessionId: ROOM, messageType: 'tool_call', requestedBy: DANA, content: 'card' }
-      // A check that ran and found Dana's access to R3 gone: her answer hides from her, and its card with it.
+      // A check that ran and found access to R3 gone: the answer hides from Carol, and its card with it. Dana's own
+      // goes to the per-record view (as on main), its card with it.
       const a = answer('R3 says.', {}, { direct: { records: ['rec-R3'] } })
       const w = world([q, card, a])
+      const carol = await verdictsFor(CAROL, [q, card, a], w)
+      expect(carol.get(String(a._id))?.verdict).to.equal('hidden')
+      expect(carol.get(card._id)?.verdict).to.equal('hidden')
       const dana = await verdictsFor(DANA, [q, card, a], w)
-      expect(dana.get(String(a._id))?.verdict).to.equal('hidden')
-      expect(dana.get(card._id)?.verdict).to.equal('hidden')
+      expect(dana.get(String(a._id))?.verdict).to.equal('visible')
+      expect(dana.get(card._id)?.verdict).to.equal('visible')
     })
   })
 
@@ -1581,7 +1595,7 @@ describe('the reader check: who may see an answer', () => {
       const after = await read(stopped)
       expect(JSON.stringify(after)).to.not.include(CANARY)
       // Not his answer: he is told it used what he can't open, as anyone it is not shared with.
-      expect(after).to.deep.include({ content: "You can't see this answer. It used sources you can't open." })
+      expect(after).to.deep.include({ content: "You can't see this answer. It used content you don't have access to." })
     })
 
     it("a chat audience epoch that cannot be read stores and serves nothing", async () => {
@@ -2096,6 +2110,16 @@ describe('the reader check: who may see an answer', () => {
       expect(view.content).to.equal('')
     })
 
+    it('keeps how sure the model was only on an answer shared with the reader, never on one hidden from them', () => {
+      const sure = answer('R says revenue grew 12%.', { confidence: 'Very High' }, { direct: { records: [R] } })
+      expect(hiddenView(sure)).to.not.have.property('confidence')
+      const shared = consentedView(sure, { sharedText: (text) => text })
+      expect(shared).to.include({ sharedWithYou: true, confidence: 'Very High' })
+      // Only the level's word: anything else stored there is not passed on.
+      const odd = answer('R says revenue grew 12%.', { confidence: { level: 'High', why: 'R' } }, { direct: { records: [R] } })
+      expect(consentedView(odd, { sharedText: (text) => text })).to.not.have.property('confidence')
+    })
+
     it("a person's own failed run hides from them as an answer does", () => {
       const failed = { ...answer('Error quoting R.'), messageType: 'error', errorCode: 'X' }
       const shown = hiddenRowFor(failed, { verdict: 'hidden', reason: 'sources' })
@@ -2174,12 +2198,11 @@ describe('the reader check: who may see an answer', () => {
       expect((await read(DANA, row, w)).row).to.include({ messageType: 'error', content: WORDS, errorCode: HELD.errorCode }).and.not.have.property('reasonWithheld')
     })
 
-    it("the asker's own, once she can't open what it read, hides from her as an answer does", async () => {
+    it("the asker's own, once she can't open what it read, is still hers: no label hides it from her", async () => {
       const row = failed({ requestedBy: BOB }, { direct: { records: [R] } })
-      const own = (await read(BOB, row, world([row]))).row
-      expect(own).to.include({ messageType: 'bot_response', content: 'This answer used content you can no longer access.' })
-      expect(own.answerHidden).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
-      expect(JSON.stringify(own)).to.not.include(CANARY)
+      const own = await read(BOB, row, world([row]))
+      expect(own.row).to.include({ messageType: 'error', content: WORDS, errorCode: HELD.errorCode }).and.not.have.property('answerHidden')
+      expect(own.verdict).to.include({ verdict: 'visible', basis: 'asker' })
     })
 
     it('one from before labels, hidden by its turn, says so too, and counts as not shown', async () => {
@@ -2220,7 +2243,7 @@ describe('the reader check: who may see an answer', () => {
       const row = failed()
       const thread: ReaderSession = { ...session, _id: 'cccccccccccccccccccccccc', agentRoomId: ROOM, agentKey: 'sales' }
       const bob = (await read(BOB, { ...row, sessionId: thread._id }, world([{ ...row, sessionId: thread._id }]), thread)).row
-      expect(bob).to.include({ messageType: 'bot_response', content: "You can't see this answer. It used sources you can't open." })
+      expect(bob).to.include({ messageType: 'bot_response', content: "You can't see this answer. It used content you don't have access to." })
       expect(bob).to.have.property('answerHidden')
       expect(bob).to.not.have.property('reasonWithheld')
       expect(JSON.stringify(bob)).to.not.include(CANARY)
@@ -2228,7 +2251,7 @@ describe('the reader check: who may see an answer', () => {
   })
 
   describe("what a reader is told of someone else's hidden answer: one class, never which source, tool or answer", () => {
-    const U3 = "You can't see this answer. It used sources you can't open."
+    const U3 = "You can't see this answer. It used content you don't have access to."
     const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
     const told = async (who: string, row: ReaderRow, w: World, at: ReaderSession = session) => {
       const view = (await readerView(reader(who), at, [row], { deps: w.deps, member: true, perRecordView })).rows[0] as Record<string, unknown>
@@ -2345,7 +2368,7 @@ describe('the reader check: who may see an answer', () => {
       const a = answer('No label.', {}, null)
       const w = world([a])
       expect(await viewOf(BOB, a, w)).to.deep.include({
-        content: "You can't see this answer. It used sources you can't open.",
+        content: "You can't see this answer. It used content you don't have access to.",
         answerHidden: { redacted: true, reason: 'no_access' },
       })
     })
@@ -2368,7 +2391,7 @@ describe('the reader check: who may see an answer', () => {
       const w = world([q, a])
       const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
       const bob = await readerView(reader(BOB), session, [q, a], { deps: w.deps, member: true, perRecordView })
-      expect(bob.rows[1]).to.deep.include({ content: "You can't see this answer. It used sources you can't open.", answerHidden: { redacted: true, reason: 'no_access' } })
+      expect(bob.rows[1]).to.deep.include({ content: "You can't see this answer. It used content you don't have access to.", answerHidden: { redacted: true, reason: 'no_access' } })
       expect(JSON.stringify(bob.rows[1])).to.not.include('R-step')
       const carol = await readerView(reader(CAROL), session, [q, a], { deps: w.deps, member: true, perRecordView })
       expect(JSON.stringify(carol.rows[1])).to.include('R says.')
@@ -2479,12 +2502,15 @@ describe('the reader check: who may see an answer', () => {
       expect(rows[0]).to.include({ content: 'Hello.', _ref: a._id })
     })
 
-    it("an answer Dana lost access to goes empty to her own model", async () => {
+    it("an answer Dana lost access to: no label keeps it from her own model, as main's history filter alone decides", async () => {
+      // Every caller runs main's history filter (`historyForModel`) first: it empties what cites a record she lost.
       const a = answer('R2 says.', {}, { direct: { records: [R2] } })
       const w = world([a])
       w.deps.readable = async (_who, ids) => ({ readable: new Set(), asked: new Set(ids), deleted: new Set(), failed: false, validUntil: Date.now() + 1000 })
       const rows = await includableRows(reader(DANA), session, [a], { deps: w.deps })
-      expect(rows[0]).to.include({ content: '' })
+      expect(rows[0]).to.include({ content: 'R2 says.' })
+      const bobs = await includableRows(reader(BOB), session, [a], { deps: w.deps })
+      expect(bobs[0]).to.include({ content: '' })
     })
 
     it("another person's quoted excerpt never reaches the sender's model", async () => {
@@ -2653,7 +2679,8 @@ describe('the reader check: who may see an answer', () => {
       const w = legacyWorld([old, fresh])
       expect(await verdict(CAROL, fresh, w, thread)).to.equal('visible')
       const strangers = legacyWorld([old, fresh], { chats: async () => new Map([[ROOM, { ...session, sharedWith: [] }]]) })
-      expect(await verdict(CAROL, fresh, strangers, thread), 'no share row of hers in the room').to.equal('hidden')
+      // With no share row of hers in the room the old answer is not hers to read, but what she asked stays hers.
+      expect(await verdict(CAROL, fresh, strangers, thread), 'no share row of hers in the room').to.equal('visible')
     })
 
     it('fails closed: a turn, a chat or a record check that cannot be read leaves the answer unchecked', async () => {
@@ -2670,7 +2697,8 @@ describe('the reader check: who may see an answer', () => {
       }))).to.equal('unchecked')
       // Carol's own answer in her thread: a check that cannot answer leaves it hers, as the per-record view shows it.
       expect(await verdict(CAROL, inThread, failing({ chats: async () => { throw new Error('store down') } }), thread)).to.equal('visible')
-      expect(await verdict(CAROL, inThread, failing({ chats: async () => new Map() }), thread), 'the room is gone').to.equal('hidden')
+      // The room is gone: still hers, as she asked it.
+      expect(await verdict(CAROL, inThread, failing({ chats: async () => new Map() }), thread), 'the room is gone').to.equal('visible')
     })
 
     it('a turn the store has not read by the read’s deadline leaves the answer unchecked, at the deadline', async () => {
@@ -2683,7 +2711,8 @@ describe('the reader check: who may see an answer', () => {
 
     it('never through the old view: a row written under the rules, a full parent, or one labelled since', async () => {
       const late = legacy('Late: written by an older build after the room took on the rules.', [], { createdAt: T2 })
-      const onLate = builtOn(late)
+      // Ivy's, read by Carol: no label hides an answer from its own asker.
+      const onLate = builtOn(late, IVY)
       const roomStamped: ReaderSession = { ...session, privacyStampedAt: T1 }
       const stamped = legacyWorld([late, onLate])
       expect(await verdict(CAROL, onLate, stamped, roomStamped)).to.equal('hidden')
@@ -2756,12 +2785,13 @@ describe('the reader check: who may see an answer', () => {
       expect(JSON.stringify(sent)).to.not.include("Bob's file")
     })
 
-    it('a shared copy the sender may no longer see (removed) goes the same way', async () => {
+    it('a shared copy the sender may no longer see (removed) reaches their model in no form; its sharer\'s, withheld', async () => {
       const copy = answer("Bob's file says the launch moved.", { messageType: 'shared_answer', authorUserId: BOB, removedAt: T2 }, { direct: { records: [BOBS_FILE] } }, BOB)
       const w = bobsWorld([copy])
 
-      const [sent] = formatPreviousConversations((await includableRows(reader(DANA), session, [copy], { deps: w.deps })) as never)
+      expect(formatPreviousConversations((await includableRows(reader(DANA), session, [copy], { deps: w.deps })) as never)).to.deep.equal([])
 
+      const [sent] = formatPreviousConversations((await includableRows(reader(BOB), session, [copy], { deps: w.deps })) as never)
       expect(sent).to.include({ role: 'shared_answer', content: '', _withheld: true })
       expect(sent).to.not.have.any.keys('_ref', '_ver', '_pub')
     })

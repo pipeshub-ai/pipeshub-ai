@@ -21,6 +21,7 @@ from app.services.llm_gateway.rate_bucket import (
     RepackNeeded,
     Ticket,
 )
+from tests.support.write_batch import write_batch
 
 pytestmark = pytest.mark.usefixtures("bound_org")
 
@@ -123,7 +124,7 @@ async def test_a_batch_between_target_and_limit_is_split_until_it_fits() -> None
             patch.object(type(vs), "_precision_guard"), \
             patch("app.modules.transformers.vectorstore._RecordPresence"):
         fence = type("F", (), {"token": "t", "point_id": staticmethod(lambda base: base)})()
-        await vs._embed_and_upsert_documents(docs, "rec-1", "col", _Present(), fence, sparse=[None] * n)
+        await write_batch(vs, docs, "rec-1", "col", _Present(), fence, sparse=[None] * n)
     sys.setrecursionlimit(old)
     assert bucket.admits <= 4, bucket.admits
 

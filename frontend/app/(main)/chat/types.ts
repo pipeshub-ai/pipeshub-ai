@@ -717,6 +717,12 @@ export interface SSEApprovalRequestedEvent {
   /** When it was asked (ISO): the steps' header says since when it waits (WP-97). */
   requestedAt?: string;
   /**
+   * When the ask stops waiting (ISO), the harness interaction's optional `expiresAt`: the card counts down to it, as
+   * the legacy card does. The projection sends none yet (a run waits for the deployment's person-wait window, then
+   * pauses), so a card without it shows no countdown.
+   */
+  expiresAt?: string;
+  /**
    * `schedule_update` / `schedule_delete` (ADR-SCH-03 D5): the schedule's current values as the worker read them
    * before asking, `{id, name, ask, when, notify, status, revision}`; unchecked until `scheduleChangeOf`.
    */
@@ -1781,6 +1787,8 @@ export interface ConversationMessage {
    * asker only.
    */
   errorCode?: string;
+  /** With errorCode: the provider's own reason, shown after the code's words (a rejected key, a used-up budget). */
+  errorDetail?: string;
   /** With errorCode `mcp_tool_withdrawn`: the labels of the servers the words name (WP-84). */
   errorServers?: string[];
   /** An answer a limit cut short (BUDGETEND): the spending limit, the turn limit or the working time. */
@@ -2061,6 +2069,8 @@ export interface AvailableLlmModel {
   modelFriendlyName: string;
   /** The model's own effort, used when the request sets no reasoningEffort and the agent has no default. Absent when nothing valid is stored; a legacy `none` is shown as Low. */
   defaultReasoningEffort?: ReasoningEffort;
+  /** `local`: a self-hosted model. It thinks only when an effort is chosen; with none, thinking is off. */
+  locality?: 'local';
 }
 
 /**
@@ -2106,6 +2116,8 @@ export interface FailedLoad {
   at: number;
   /** The next one is under way. `isInitialized` stays as it is, so what is drawn stays drawn. */
   trying?: boolean;
+  /** The last one was the server saying it is busy (429): it is tried again, and the network is not to blame. */
+  busy?: boolean;
 }
 
 /**
@@ -2312,6 +2324,8 @@ export interface ChatSlot {
   durable?: boolean;
   /** From GET conversation detail `access.accessLevel`: `write` for someone it was shared with for editing. */
   accessLevel?: string;
+  /** From GET conversation detail `sharedBy`: who shared the chat with the viewer, by display name; `null` when not known. */
+  sharedByName?: string | null;
   /**
    * Who the conversation is shared with: from the loaded detail, or from the
    * last share/unshare answer. `null` when not known.

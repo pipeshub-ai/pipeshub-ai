@@ -185,6 +185,8 @@ export interface CompleteTurnOptions {
   /** Present for a follow-up turn: stamps the answer and fences its write on the lease. */
   run?: TurnRun;
   answer?: TurnAnswerHooks;
+  /** Aborts the AI call once the client stops waiting, so its run does not go on unread. */
+  signal?: AbortSignal;
 }
 
 export interface CompletedTurn {
@@ -243,6 +245,7 @@ export const completeTurn = async (
       // An LLM run is not idempotent: a retried request would answer twice
       // and repeat any tool side effects.
       maxAttempts: 1,
+      signal: options.signal,
       // Aborting the call also stops the run: the AI service checks for a gone client between frames.
       timeoutMs: nonStreamingRunDeadlineMs(),
     }).execute();

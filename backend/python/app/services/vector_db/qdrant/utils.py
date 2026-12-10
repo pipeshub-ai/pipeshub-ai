@@ -133,6 +133,29 @@ def dense_search_params(quantization: Optional[DenseQuantization] = None) -> Sea
     )
 
 
+
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        low, n = n & 0x7F, n >> 7
+        if n:
+            out.append(low | 0x80)
+        else:
+            out.append(low)
+            return bytes(out)
+
+
+def _length_delimited(field: int, body: bytes) -> bytes:
+    return _varint((field << 3) | 2) + _varint(len(body)) + body
+
+
+_DENSE_DATA_FIELD = grpc.DenseVector.DESCRIPTOR.fields_by_name["data"].number
+_VECTOR_DENSE_FIELD = grpc.Vector.DESCRIPTOR.fields_by_name["dense"].number
+_NAMED_VECTORS_FIELD = grpc.NamedVectors.DESCRIPTOR.fields_by_name["vectors"].number
+_VECTORS_VECTORS_FIELD = grpc.Vectors.DESCRIPTOR.fields_by_name["vectors"].number
+_POINT_VECTORS_FIELD = grpc.PointStruct.DESCRIPTOR.fields_by_name["vectors"].number
+_DENSE_KEY = _length_delimited(1, b"dense")  # the map entry's key (field 1)
+
 class QdrantUtils:
     # ------------------------------------------------------------------
     # Filter builders
@@ -307,6 +330,19 @@ class QdrantUtils:
         out: list[grpc.PointStruct] = []
         for group in QdrantUtils._group_points(points):
             for p in group:
+                if isinstance(p.dense_vector, np.ndarray) and p.dense_vector.ndim == 1:  # any other shape takes the list path, which refuses it
+                    # A float32 row is already the packed bytes the wire carries: parse them once instead of turning the row into a
+                    # list of Python floats for the message to copy back into the same bytes.
+                    point = grpc.PointStruct(
+                        id=RestToGrpc.convert_extended_point_id(p.id), payload=RestToGrpc.convert_payload(p.payload),
+                    )
+                    point.MergeFromString(QdrantUtils._dense_point_bytes(p.dense_vector))
+                    if p.sparse_vector is not None:
+                        point.vectors.vectors.vectors["sparse"].CopyFrom(
+                            grpc.Vector(sparse=grpc.SparseVector(indices=p.sparse_vector.indices, values=p.sparse_vector.values))
+                        )
+                    out.append(point)
+                    continue
                 named: dict[str, grpc.Vector] = {}
                 if p.dense_vector is not None:
                     named["dense"] = grpc.Vector(dense=grpc.DenseVector(data=QdrantUtils._dense_list(p.dense_vector)))
@@ -322,6 +358,27 @@ class QdrantUtils:
                     )
                 )
         return out
+
+    @staticmethod
+    def _dense_point_bytes(row: "np.ndarray") -> bytes:
+        """The bytes a ``PointStruct`` that holds only this dense vector serialises to (the row's float32 values, little endian).
+
+        ``PointStruct.vectors`` > ``Vectors.vectors`` > ``NamedVectors.vectors["dense"]`` (a map entry: key 1, value 2) >
+        ``Vector.dense`` > ``DenseVector.data``. The field numbers are read from the message descriptors, never written as literals.
+        """
+        raw = row.astype("<f4", copy=False).tobytes()
+        top = raw[3::4]  # the most significant byte of each float
+        if b"\x7f" in top or b"\xff" in top:
+            # Only an infinity or a NaN has an all-ones exponent, which puts 0x7f or 0xff here. A signalling NaN turns into a quiet one on
+            # its way through a Python float, so it does here, and the bytes are the same for both paths. (No array call on the common
+            # path: they release the interpreter lock, and the contention costs more than the check.)
+            bits = np.frombuffer(raw, dtype="<u4").copy()
+            nan = (bits & 0x7F800000 == 0x7F800000) & (bits & 0x007FFFFF != 0)
+            bits[nan] |= 0x00400000
+            raw = bits.tobytes()
+        data = _length_delimited(_DENSE_DATA_FIELD, raw)
+        entry = _DENSE_KEY + _length_delimited(2, _length_delimited(_VECTOR_DENSE_FIELD, data))
+        return _length_delimited(_POINT_VECTORS_FIELD, _length_delimited(_VECTORS_VECTORS_FIELD, _length_delimited(_NAMED_VECTORS_FIELD, entry)))
 
     # ------------------------------------------------------------------
     # Search request conversion

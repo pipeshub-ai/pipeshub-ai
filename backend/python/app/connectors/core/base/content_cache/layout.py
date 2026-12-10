@@ -1,7 +1,8 @@
 """Directory layout of the content cache. The only place that names cache paths.
 
 ``<cache>/<org>/<connector>/`` holds, per repository: ``listing/`` (versioned listing dirs plus the
-``listing.current`` pointer), ``content.git``, ``staging/<uuid>/`` and an ``owner.json`` per working dir.
+``listing.current`` pointer), ``content.git``, ``history.git`` (commits and trees, for file dates), ``staging/<uuid>/``
+and an ``owner.json`` per working dir.
 """
 
 from __future__ import annotations
@@ -51,6 +52,10 @@ def listing_pointer(cache: Path, key: RepoKey) -> Path:
 
 def content_dir(cache: Path, key: RepoKey) -> Path:
     return repo_dir(cache, key) / "content.git"
+
+
+def history_dir(cache: Path, key: RepoKey) -> Path:
+    return repo_dir(cache, key) / "history.git"
 
 
 def staging_dir(cache: Path, key: RepoKey, uuid: str) -> Path:

@@ -323,7 +323,8 @@ class RegistryToolPort:
             slots=slots,
             answer=answer,
             confidence=confidence,
-            error_code=(known_code(result.error_code) or "failed") if result.is_error else None,
+            # A hook's refusal is no failure: nothing ran, and its step is shown blocked (legacy's TOOL_BLOCKED).
+            error_code=(known_code(result.error_code) or "failed") if result.is_error and not result.denied else None,
             retry_after_s=result.retry_after_s if result.is_error else None,
             meta=(
                 cast("dict[str, JsonValue]", result.artifact_meta.model_dump(mode="json"))

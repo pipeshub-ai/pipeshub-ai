@@ -110,7 +110,6 @@ from app.connectors.services.reindex_force import (
     user_forced_intent_id,
     user_forced_reindex,
 )
-from app.connectors.services.vector_cleanup_events import build_soft_delete_events
 from app.exceptions.graph_db_exceptions import (
     GraphMemoryLimitError,
     RecordSchemaNarrowError,
@@ -2921,7 +2920,7 @@ class DataSourceEntitiesProcessor:
     def _reindexes_on_restore(record: Record, existing_record: Record) -> bool:
         """Whether a record a sync brings back from the trash is indexed again.
 
-        It is even when unchanged, since the delete took its vectors. A
+        It is even when unchanged: an item trashed before the trash kept vectors has none. A
         manual-only item that was never indexed stays so. Decided before the
         restore's write from the status the upsert would otherwise store. A
         stub is never indexed, so it is not queued even when the trashed copy
@@ -2958,7 +2957,8 @@ class DataSourceEntitiesProcessor:
         """What a save does with a stored record that is in the trash: None leaves it there, else whether the restore re-indexes it.
 
         A user's delete holds until the purge even though the source still has the item. An item the connector deleted and
-        the source has again comes back, but only on a path that publishes an index event: its vectors went with the delete.
+        the source has again comes back, but only on a path that publishes an index event: an item trashed before the trash
+        kept vectors has none.
         """
         if not publishes_event or existing_record.delete_source != DeleteSource.CONNECTOR:
             return None
@@ -3815,7 +3815,7 @@ class DataSourceEntitiesProcessor:
             # A user's delete holds until the purge even though the source still
             # has the item. An item the connector deleted and the source has
             # again comes back, but only on a path that publishes an index event:
-            # its vectors went with the delete.
+            # an item trashed before the trash kept vectors has none.
             reindex_restored = self._trash_outcome(record, existing_record, publishes_event=publishes_event)
             if reindex_restored is None:
                 self.logger.info(
@@ -5833,8 +5833,8 @@ class DataSourceEntitiesProcessor:
 
         Every record the action reaches shares one ``deleteBatchId``, so a
         restore brings back exactly that set. Nodes, edges, permissions and
-        files stay. After the transaction commits, ``softDeleteRecords`` events
-        (chunked) ask indexing to remove the vectors, and only the vectors.
+        files stay, and so do the vectors: search drops trashed records through
+        the access check, and the purge removes the vectors with the rest.
         """
         batch_id = str(uuid.uuid4())
         async with self._delete_transaction() as tx_store:
@@ -5852,23 +5852,13 @@ class DataSourceEntitiesProcessor:
         result["deleted_records"] = result.get("soft_deleted_records", [])
         result["softDeleted"] = True
         _count_deleted(result)
-        unpublished = await self._finish_soft_delete(
+        await self._finish_soft_delete(
             connector_id=connector_id,
             org_id=result.get("org_id"),
             marked=len(result["deleted_records"]),
             record_ids=[r["record_id"] for r in result["deleted_records"] if r.get("record_id")],
-            virtual_record_ids=result.get("virtual_record_ids", []),
-            batch_id=batch_id,
             delete_source=delete_source,
         )
-        if unpublished:
-            # The hard path's key, so callers read one shape whichever path ran.
-            failed = set(unpublished)
-            result["vectorCleanupPending"] = True
-            result["vectorCleanupFailedRecordIds"] = [
-                r["record_id"] for r in result["deleted_records"] if r.get("virtual_record_id") in failed
-            ]
-            result["vectorCleanupFailedVirtualRecordIds"] = unpublished
         return result
 
     async def _finish_soft_delete(
@@ -5878,68 +5868,14 @@ class DataSourceEntitiesProcessor:
         org_id: str | None,
         marked: int,
         record_ids: list[str],
-        virtual_record_ids: list[str],
-        batch_id: str,
         delete_source: DeleteSource,
-    ) -> list[str]:
-        """After the trash transaction commits: count it, refresh the search caches, publish the vector cleanup."""
-        source = DeleteSource(delete_source).value
-        record_soft_deleted(source, marked)
+    ) -> None:
+        """After the trash transaction commits: count it and refresh the search caches."""
+        record_soft_deleted(DeleteSource(delete_source).value, marked)
         if marked:
             await notify_kb_records_changed(connector_id, org_id)
             await self._access_changed([connector_id], org_id)
         await self._publish_record_titles(deletes=[(rid, connector_id) for rid in record_ids])
-        return await self._publish_soft_delete_events(
-            org_id=org_id or self.org_id,
-            connector_id=connector_id,
-            virtual_record_ids=virtual_record_ids,
-            batch_id=batch_id,
-            delete_source=source,
-        )
-
-    async def _publish_soft_delete_events(
-        self,
-        *,
-        org_id: str | None,
-        connector_id: str | None,
-        virtual_record_ids: list[str],
-        batch_id: str,
-        delete_source: str,
-    ) -> list[str]:
-        """Publish the vectors-only cleanup; return the ids whose event did not go out.
-
-        The records are already in the trash, so a failure here cannot be undone
-        by raising: their points stay until the purge's own vector pass.
-        """
-        unpublished: list[str] = []
-        for event in build_soft_delete_events(
-            org_id=org_id,
-            connector_id=connector_id,
-            virtual_record_ids=virtual_record_ids,
-            batch_id=batch_id,
-            delete_source=delete_source,
-        ):
-            ids = event["payload"]["virtualRecordIds"]
-            async def publish(event: dict = event) -> None:
-                if await self.messaging_producer.send_message("record-events", event, key=batch_id) is False:
-                    raise RuntimeError("the message broker did not accept the event")
-
-            try:
-                await retry_async(
-                    publish,
-                    logger=self.logger,
-                    description=f"publish softDeleteRecords for batch {batch_id}",
-                )
-            except Exception as e:
-                self.logger.error(
-                    "Giving up publishing softDeleteRecords for batch %s (%d virtual record(s)); "
-                    "their vectors stay until the purge: %s",
-                    batch_id,
-                    len(ids),
-                    e,
-                )
-                unpublished.extend(ids)
-        return unpublished
 
     @staticmethod
     def _reindex_event_payload(
@@ -6273,6 +6209,9 @@ class DataSourceEntitiesProcessor:
                         record_group.access_only = bool(existing_record_group.access_only or record_group.access_only)
                         if id(record_group) in gated_groups:
                             record_group.access_rule = existing_record_group.access_rule
+                            # The kept grants were written for the kept model: a group granted to fewer people
+                            # than its subtree must not start opening that subtree.
+                            record_group.permission_model = existing_record_group.permission_model
                         self.logger.debug(f"Updating existing record group with id: {record_group.id}")
                         # Ensure update timestamp is fresh for the edge
                         record_group.updated_at = get_epoch_timestamp_in_ms()
@@ -7766,7 +7705,6 @@ class DataSourceEntitiesProcessor:
         connector_id: str,
         status_filters: list[str] | None,
         limit: int | None = None,
-        offset: int = 0,
         record_group_id: str | None = None,
         is_placeholder: bool | None = None,
         after_key: str | None = None,
@@ -7784,7 +7722,6 @@ class DataSourceEntitiesProcessor:
                 connector_id=connector_id,
                 status_filters=status_filters,
                 limit=limit,
-                offset=offset,
                 record_group_id=record_group_id,
                 is_placeholder=is_placeholder,
                 after_key=after_key,
@@ -9254,18 +9191,22 @@ class DataSourceEntitiesProcessor:
             )
 
     @retry_on_deadlock()
-    async def remove_user_access_to_connector(self, connector_id: str, user_email: str) -> int:
+    async def remove_user_access_to_connector(
+        self, connector_id: str, user_email: str, *, also: Iterable[str] = (),
+    ) -> int:
         """Take away everything the user was granted directly on this connector's content and groups, for a
-        person the source no longer lets in. Returns how many grants were removed (0 for an unknown user)."""
+        person the source no longer lets in, and from the users ``also`` names (graph node ids): other PipesHub
+        users with the address, which a grant naming it may have reached. Returns how many grants were removed."""
         if await self.skips_permission_writes(connector_id):
             return 0
-        async with self.data_store_provider.transaction() as tx_store:
+        removed = 0
+        # Dropped even when a later removal fails: one that committed on its own (Neo4j without explicit
+        # transactions) has already taken access away.
+        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
             user = await tx_store.get_user_by_email(user_email, raise_on_error=True, org_id=self.org_id)
-            if not user:
-                return 0
-            removed = await tx_store.remove_user_access_to_connector(connector_id, user.id)
-        if removed:
-            await self._access_changed([connector_id])
+            targets = [user.id] if user else []
+            for user_id in [*targets, *sorted(set(also) - set(targets))]:
+                removed += await tx_store.remove_user_access_to_connector(connector_id, user_id)
         return removed
 
     async def get_user_granted_records(self, connector_id: str, user_node_id: str) -> list[dict[str, Any]]:
@@ -9380,7 +9321,6 @@ class DataSourceEntitiesProcessor:
         connector_id: str,
         status_filters: list[str] | None,
         limit: int | None = None,
-        offset: int = 0,
         record_group_id: str | None = None,
         is_placeholder: bool | None = None,
         after_key: str | None = None,
@@ -9393,7 +9333,6 @@ class DataSourceEntitiesProcessor:
                 connector_id=connector_id,
                 status_filters=status_filters,
                 limit=limit,
-                offset=offset,
                 record_group_id=record_group_id,
                 is_placeholder=is_placeholder,
                 after_key=after_key,

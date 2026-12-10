@@ -163,6 +163,18 @@ async def test_r4_call_tool_runs_the_named_tool_as_its_own_call() -> None:
     assert "create_issue" not in {t.name for t in port.calls[-1].tools or []}, "never added to the list"
 
 
+async def test_r4_a_call_tool_wrapped_in_a_call_tool_runs_the_inner_tool_as_its_own_call() -> None:
+    """Live (lazy disclosure): ``call_tool(name="call_tool", arguments={name, arguments})`` was refused, and the model
+    repeated it and gave up. The inner tool now runs, with its own effect path, and the step is named after it."""
+    world = _world()
+    wrapped = {"name": CALL_TOOL, "arguments": {"name": "create_issue", "arguments": {"title": "t"}}}
+    _, port = scripted(reply("", (CALL_TOOL, wrapped)), reply("done"))
+    assert (await world.run(world.kernel(port, shaper=GrowingShaper(world)))).status == "completed"
+    assert [name for name, _ in world.tools.executed] == ["create_issue"]
+    assert len(world.events("tool.intent")) == 1
+    assert len(world.saas.effects_for("create_issue")) == 1
+
+
 async def test_r4_a_malformed_call_tool_gets_its_own_refusal() -> None:
     world = _world()
     _, port = scripted(reply("", (CALL_TOOL, {"arguments": {"q": "a"}})), reply("done"))

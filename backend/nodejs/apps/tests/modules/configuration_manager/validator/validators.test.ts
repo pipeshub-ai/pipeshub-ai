@@ -361,6 +361,27 @@ describe('configuration_manager/validator/validators', () => {
     })
   })
 
+  describe('configurationSchema Bedrock endpoint_url', () => {
+    it('is optional and nullable: absent, null and blank all validate', () => {
+      for (const value of [undefined, null, '', 'https://vpce-0a1.bedrock-runtime.eu-west-1.vpce.amazonaws.com']) {
+        const result = configurationSchema.safeParse(
+          value === undefined ? { region: 'eu-west-1' } : { region: 'eu-west-1', endpoint_url: value },
+        );
+        expect(result.success, String(value)).to.be.true;
+      }
+    });
+
+    it('trims surrounding whitespace', () => {
+      const result = configurationSchema.safeParse({ endpoint_url: '  https://vpce.example.internal ' });
+      expect(result.success).to.be.true;
+      if (result.success) expect(result.data.endpoint_url).to.equal('https://vpce.example.internal');
+    });
+
+    it('rejects a non-string value', () => {
+      expect(configurationSchema.safeParse({ endpoint_url: 5 }).success).to.be.false;
+    });
+  });
+
   describe('configurationSchema region and location', () => {
     it('accepts region names and blanks', () => {
       for (const value of ['us-gov-west-1', 'europe-west4', 'global', '']) {
