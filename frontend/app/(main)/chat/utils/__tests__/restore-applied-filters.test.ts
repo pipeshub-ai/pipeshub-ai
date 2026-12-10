@@ -242,6 +242,24 @@ describe('restoreAppliedFilters: an agent chat with no scope of its own', () => 
     }
   });
 
+  it('reads a limited collection sent under apps as kb too, adding no other collection or folder', () => {
+    useChatStore.setState({
+      agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['K2'], records: ['F'] },
+      agentKnowledgeCollectionRows: [
+        { id: 'F', name: 'Specs', nodeType: 'folder', source: { id: 'K1', label: 'Wiki', kind: 'KB' } },
+        { id: 'K2', name: 'Handbook' },
+      ],
+    });
+    try {
+      const sent = { apps: [{ id: 'K1' }] } as unknown as AppliedFilters;
+      restoreAppliedFilters(sent, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: ['K1'] });
+      expect(resendScope(sent, true)).toEqual({ apps: [], kb: ['K1'] });
+    } finally {
+      useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] }, agentKnowledgeCollectionRows: [] });
+    }
+  });
+
   it('keeps a newer question sent with every source off as none; only an older row reopens on the agent\'s', () => {
     restoreAppliedFilters({ apps: [], kb: [] }, true);
     expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: [] });

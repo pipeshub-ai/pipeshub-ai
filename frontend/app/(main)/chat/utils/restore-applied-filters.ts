@@ -64,7 +64,8 @@ export function scopeOf(
     const store = useChatStore.getState();
     const defaults = store.agentKnowledgeDefaults;
     // The agent's collections sent under `apps` are its `kb`, as the server moves them first: `kb` was then given.
-    const collections = new Set(defaults.kb);
+    // A collection limited to some folders or records is listed as those nodes, under its own id (`source`).
+    const collections = new Set([...defaults.kb, ...store.agentKnowledgeCollectionRows.map((row) => row.source?.id ?? row.id)]);
     const moved = lists.apps.filter((id) => collections.has(id));
     if (moved.length > 0) {
       lists.apps = lists.apps.filter((id) => !collections.has(id));
