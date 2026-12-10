@@ -337,28 +337,36 @@ class NamedEntityGraphWriter:
     ) -> None:
         """One transaction: the record's mention edges (``new_tos`` with their ``properties``) and value rows."""
         record_from = f"{CollectionNames.RECORDS.value}/{record_id}"
-        # A real transaction even where NEO4J_EXPLICIT_TRANSACTIONS is false: the value rows are written before the mention
-        # edges are read, so as auto-commits a failed read or edge write would leave new values with the old edges.
-        # shortcut: NEO4J_CREATE_TRANSACTIONS=false still auto-commits each statement; split the edge read from its writes if
-        # that kill switch is run on purpose.
+        # A real transaction even where NEO4J_EXPLICIT_TRANSACTIONS is false (Neo4j opens one on request unless
+        # NEO4J_CREATE_TRANSACTIONS is false too).
         async with self._store.transaction(explicit=True) as tx:
             # First, so it holds even where a "transaction" is a series of auto-commits
             # (Neo4j without explicit transactions): a normal write drops any pending
             # retry, and a retry's write goes on only while its retry is still the one
             # it read. A claimed write that then fails is queued again by the caller.
             await claim.take(self._graph, record_id, tx.txn)
-            # Before the mention edges: on Neo4j a new or deleted edge locks its shared entity node until commit.
-            await self._graph.replace_named_entity_values(record_id, values, tx.txn)
-            await EdgeReconciler(self._logger).reconcile(
-                tx,
-                record_id=record_id,
-                record_from=record_from,
-                edge_collection=_EDGE,
-                new_tos=new_tos,
-                label="named entity",
-                edge_properties=properties,
-                update_existing=True,
-            )
+
+            async def link() -> None:
+                await EdgeReconciler(self._logger).reconcile(
+                    tx,
+                    record_id=record_id,
+                    record_from=record_from,
+                    edge_collection=_EDGE,
+                    new_tos=new_tos,
+                    label="named entity",
+                    edge_properties=properties,
+                    update_existing=True,
+                )
+
+            if getattr(tx, "explicit", True) is False:
+                # Each statement commits alone: read the mention edges before the values change, so a failed read leaves both
+                # as they were. shortcut: a failed edge write still leaves part of the edges with the old values, as before.
+                await link()
+                await self._graph.replace_named_entity_values(record_id, values, tx.txn)
+            else:
+                # Before the mention edges: on Neo4j a new or deleted edge locks its shared entity node until commit.
+                await self._graph.replace_named_entity_values(record_id, values, tx.txn)
+                await link()
 
 
 def _embeddable(

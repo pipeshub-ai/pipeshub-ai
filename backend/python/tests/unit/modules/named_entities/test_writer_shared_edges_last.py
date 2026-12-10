@@ -76,9 +76,11 @@ class _EdgeReadDown(Exception):
 
 class _AutoCommitGraph:
     """Neo4j with NEO4J_EXPLICIT_TRANSACTIONS=false: a block's writes commit one by one unless it asked for a real transaction,
-    whose writes land only when the block ends without an error. The mention-edge read fails every time."""
+    whose writes land only when the block ends without an error. With NEO4J_CREATE_TRANSACTIONS=false too (``honour_explicit``
+    False) the request is not honoured and the store says so (``tx.explicit``). The mention-edge read fails every time."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, honour_explicit: bool = True) -> None:
+        self._honour_explicit = honour_explicit
         self.committed: dict[str, object] = {"values": "old values", "edges": "old edges"}
         self.provider = MagicMock()
         self.provider.create_named_entities_if_absent = AsyncMock()
@@ -97,9 +99,10 @@ class _AutoCommitGraph:
     @asynccontextmanager
     async def transaction(self, explicit: bool | None = None) -> "AsyncIterator[MagicMock]":
         txn = f"txn-{len(self._pending)}"
-        if explicit:
+        real = bool(explicit) and self._honour_explicit
+        if real:
             self._pending[txn] = {}
-        tx = MagicMock(txn=txn)
+        tx = MagicMock(txn=txn, explicit=real)
         tx.get_edges_from_node_with_target_name = AsyncMock(side_effect=_EdgeReadDown("the graph went away"))
         tx.batch_create_edges = AsyncMock(side_effect=lambda edges, *_a, **_k: self._write(txn, "edges", edges))
         tx.batch_delete_edges = AsyncMock(return_value=0)
@@ -108,13 +111,23 @@ class _AutoCommitGraph:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_edge_read_without_explicit_transactions_changes_neither_values_nor_edges(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("honour_explicit", "values_writes"),
+    [
+        (True, write_retry.WRITE_ATTEMPTS),     # a real transaction: every attempt writes the values, none lands
+        (False, 0),                             # NEO4J_CREATE_TRANSACTIONS=false too: the failed read comes before the values
+    ],
+    ids=["explicit_transactions_off", "create_transactions_off_too"],
+)
+async def test_a_failed_edge_read_without_explicit_transactions_changes_neither_values_nor_edges(
+    monkeypatch, honour_explicit: bool, values_writes: int,
+) -> None:
     monkeypatch.setattr(write_retry, "_backoff", AsyncMock())
-    graph = _AutoCommitGraph()
+    graph = _AutoCommitGraph(honour_explicit=honour_explicit)
     writer = NamedEntityGraphWriter(graph.provider, graph, logging.getLogger("test"))
 
     with pytest.raises(_EdgeReadDown):
         await writer.write("org-1", "rec-1", [_resolved("Linux", "k-linux")])
 
     assert graph.committed == {"values": "old values", "edges": "old edges"}
-    assert graph.provider.replace_named_entity_values.await_count == write_retry.WRITE_ATTEMPTS      # every attempt wrote, none landed
+    assert graph.provider.replace_named_entity_values.await_count == values_writes
