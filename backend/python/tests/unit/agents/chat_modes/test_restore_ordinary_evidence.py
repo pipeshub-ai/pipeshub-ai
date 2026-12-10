@@ -35,13 +35,13 @@ class _Goal(SimpleNamespace):
         return f"Summarize the plan.\n\n{self.attachment_text}"
 
 
-def _restore(share: int) -> tuple[SimpleNamespace, _Goal, list[Any]]:
+def _restore(share: int, shown_before: tuple[int, ...] = (5,)) -> tuple[SimpleNamespace, _Goal, list[Any]]:
     words = "Action item with an owner, a due date and evidence. "
     units = [_unit("a", i, f"A{i}: " + words * 6) for i in range(6)] + [_unit("b", 0, "B0: " + words * 6)]
     records = {"vr-a": _record("a", 40), "vr-b": _record("b", 1)}
     mapper = CitationRefMapper()
     # What the read turn had shown before the read failed: the plan's last passage only.
-    before = passages_from_units([units[5]], records, mapper, max_tokens=None)
+    before = passages_from_units([units[i] for i in shown_before], records, mapper, max_tokens=None)
     shown = _evidence_message([], before, "")
     goal = _Goal(attachment_text=shown)
     prefetch = PrefetchResult(
@@ -86,3 +86,21 @@ def test_the_note_counts_the_first_record_still_shown_in_part() -> None:
     context = SimpleNamespace(tool_state={"final_results": units, "virtual_record_id_to_result": records})
     _note_lead_coverage(context, passages, mapper)  # type: ignore[arg-type]
     assert context.tool_state[PARTIAL_COVERAGE_STATE_KEY] == (2, 40)
+
+
+def test_no_id_is_kept_for_a_passage_the_restore_leaves_out() -> None:
+    context, _, before = _restore(300)
+    mapper = context.tool_state["citation_ref_mapper"]
+    shown = {p.ref for p in context.tool_state[SHOWN_STATE_KEY]}
+    assert set(mapper.ref_to_url) <= shown, "every id on the turn's mapper is a passage the message shows"
+
+
+def test_a_passage_shown_before_and_kept_is_charged_once() -> None:
+    # The passage shown before the read is also among the ordinary ones: it is charged once, with the rest.
+    # Shown before: the plan's first passage (also ordinary) and the other record's (not ordinary).
+    share = 300
+    context, _, before = _restore(share, shown_before=(0, 6))
+    passages = context.tool_state[SHOWN_STATE_KEY]
+    assert {p.ref for p in before} <= {p.ref for p in passages}
+    assert len({p.ref for p in passages}) == len(passages)
+    assert sum(p.tokens for p in passages) <= share

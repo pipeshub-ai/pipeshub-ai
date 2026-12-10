@@ -25,6 +25,7 @@ No FastAPI types here: `query_info`/`user_info` are plain dicts.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import re
 from dataclasses import dataclass
@@ -1048,19 +1049,29 @@ def _restore_ordinary_evidence(context: AgentContext, goal: Goal, fallback: dict
     state = context.tool_state
     before: list[ShownPassage] = state.get(SHOWN_STATE_KEY) or []
     mapper = state.get("citation_ref_mapper") or fallback["mapper"]
+    # Planned on a copy: an id is minted only for a passage the restore keeps, so the answer cannot cite one it
+    # never shows.
+    plan = mapper.copy()
     ordinary = passages_from_units(
-        fallback["units"], fallback["records"], mapper, max_tokens=fallback["share"],
+        fallback["units"], fallback["records"], plan, max_tokens=fallback["share"],
         first_max_tokens=fallback["share"], trim_first=True,
     )
     shown_before = {p.ref for p in before}
+    # The passages already shown stay (their ids are in the message) and are charged first, each once; new ones
+    # fill only what is left of the ordinary share, so the restored evidence never grows past it.
+    room = fallback["share"] - sum(p.tokens for p in before) if fallback["share"] is not None else None
+    admitted: list[ShownPassage] = []
+    for passage in ordinary:
+        if passage.ref in shown_before:
+            admitted.append(passage)
+            continue
+        if room is not None:
+            if passage.tokens > room:
+                continue
+            room -= passage.tokens
+        admitted.append(dataclasses.replace(passage, ref=mapper.get_or_create_ref(plan.ref_to_url[passage.ref])))
+    ordinary = admitted
     kept_before = [p for p in before if p.ref not in {o.ref for o in ordinary}]
-    # The passages already shown stay (their ids are in the message); new ones fill only what is left of the
-    # ordinary share, so the restored evidence never grows past it.
-    room = fallback["share"] - sum(p.tokens for p in kept_before) if fallback["share"] is not None else None
-    ordinary = [
-        p for p in ordinary
-        if p.ref in shown_before or room is None or (room := room - p.tokens) >= 0
-    ]
     passages = [*ordinary, *kept_before]
     newly_shown = [p for p in ordinary if p.ref not in shown_before]
     _record_shown(context, fallback["prefetch"], fallback["units"], newly_shown, mapper)
