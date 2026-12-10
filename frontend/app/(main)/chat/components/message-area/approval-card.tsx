@@ -484,18 +484,23 @@ export function ApprovalCard({
   const shownTexts = useMemo(
     () => [
       title,
+      // "Goes to" shows where the call sends (an approved edit's new place, which the title no longer carries).
+      destination ?? '',
       safeText(approval.reason?.destination ?? ''),
       ...(reason?.sources ?? []).map((source) => source.title ?? ''),
       ...(argsHidden ? [] : previewPayload(approval.args, Number.MAX_SAFE_INTEGER).map((field) => `${field.label} ${field.full}`)),
     ],
-    [title, approval.reason?.destination, reason, argsHidden, approval.args],
+    [title, destination, approval.reason?.destination, reason, argsHidden, approval.args],
   );
 
   // "Needs your approval" is said to someone who can decide; the countdown, when the ask has a deadline.
   const decides = open && (canApprove || canDeny);
+  // A deadline that has passed says so, never "under a minute"; the server's own expiry then settles the card.
   const expires = Number.isNaN(expiresAt)
     ? null
-    : minutesLeft <= 1
+    : minutesLeft === 0
+      ? t('approvalCard.expired')
+      : minutesLeft <= 1
       ? t('chat.toolApproval.expiresSoon')
       : t('chat.toolApproval.expiresIn', { count: minutesLeft });
 

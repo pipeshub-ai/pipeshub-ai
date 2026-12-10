@@ -7,7 +7,7 @@
  */
 import React from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { i18n } from '@/lib/i18n';
 import { ApprovalCard } from '../approval-card';
@@ -101,6 +101,37 @@ describe('the harness approval card, in the legacy card’s look', () => {
     cleanup();
     renderCard();
     expect(screen.getByTestId('approval-needs-you').textContent).toBe('Needs your approval');
+  });
+
+  it('LOOK-8: a deadline that passes while the card waits says "Expired", never "under a minute"', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T10:00:00Z'));
+    renderCard({ approval: jira({ expiresAt: '2026-12-10T10:00:30Z' }) });
+    expect(screen.getByTestId('approval-needs-you').textContent).toBe('Needs your approval · expires in under a minute');
+    act(() => {
+      vi.advanceTimersByTime(31_000);
+    });
+    expect(screen.getByTestId('approval-needs-you').textContent).toBe('Needs your approval · Expired');
+    cleanup();
+    renderCard({ approval: jira({ expiresAt: '2026-12-10T09:00:00Z' }) });
+    expect(screen.getByTestId('approval-needs-you').textContent).toBe('Needs your approval · Expired');
+  });
+
+  it('SEC-1: an approved edit that moved the call to a lookalike host still raises the note, from the "Goes to" line', () => {
+    renderCard({
+      approval: jira({
+        toolName: 'gmail__send_email',
+        displayName: 'Gmail · send_email',
+        args: JSON.stringify({ to: 'all-staff@acme.com', text: 'hi' }),
+        editedArgs: JSON.stringify({ to: 'ceo@p\u0456peshub.com', text: 'hi' }),
+        status: 'approved',
+        reason: { ...flow, destination: 'all-staff@acme.com' },
+      }),
+      active: false,
+    });
+    expect(screen.getByTestId('approval-goes-to').textContent).toContain('xn--ppeshub-rog.com');
+    expect(screen.getByTestId('interaction-heading').textContent).not.toContain('peshub');
+    expect(screen.getByTestId('approval-text-check-host').textContent).toContain('xn--ppeshub-rog.com mixes alphabets');
   });
 
   it('LOOK-4: a delete says it can’t be undone and its Allow is red; a create says nothing of the kind', () => {
