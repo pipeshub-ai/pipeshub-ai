@@ -2001,6 +2001,9 @@ def _reasoning_effort_kwargs(
             # adds adaptive thinking for models with "xhigh" (4.7+), so effort alone
             # leaves it off. `display` is left out: "summarized" is already the 4.6 default.
             return {"reasoning_effort": effort, "thinking": {"type": "adaptive"}}
+        if parsed is not None and (parsed[1], parsed[2] or 0) < (4, 6) and parsed != ("opus", 4, 5):
+            # `output_config.effort` starts at Opus 4.5 and Claude 4.6; Sonnet/Haiku 4.5 and older 400 on it.
+            return {}
 
     openai_custom_endpoint = _is_openai_custom_endpoint(provider, base_url)
     needs_responses_api = effort != "none" and not openai_custom_endpoint and (

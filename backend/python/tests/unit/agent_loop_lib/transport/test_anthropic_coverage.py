@@ -754,3 +754,15 @@ class TestConfiguredEffort:
         _, kwargs = transport._client.messages.create.call_args
         assert "output_config" not in kwargs
         assert "thinking" not in kwargs
+
+    @pytest.mark.parametrize(("model", "sent"), [("claude-opus-4-5", True), ("claude-haiku-4-5", False)])
+    async def test_effort_only_for_models_that_take_it(self, model: str, sent: bool) -> None:
+        from app.utils.aimodels import get_generator_model
+
+        config = {"isReasoning": True, "configuration": {"apiKey": "k", "model": model}}
+        transport = AnthropicTransport.from_langchain_model(get_generator_model("anthropic", config, model, "high"), model_name=model)
+        transport._client.messages.create = AsyncMock(return_value=_response())
+
+        await transport.complete([UserMessage(content="hi")])
+        _, kwargs = transport._client.messages.create.call_args
+        assert ("output_config" in kwargs) is sent

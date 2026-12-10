@@ -212,18 +212,20 @@ class TestReasoningEffortKwargs:
         assert result == {"reasoning_effort": "low"}
 
     @pytest.mark.parametrize(
-        ("model", "thinking", "temperature"),
+        ("model", "thinking", "temperature", "output_config"),
         [
             # langchain adds no thinking for 4.6, so it is sent explicitly
-            ("claude-sonnet-4-6", {"type": "adaptive"}, None),
-            ("claude-opus-4-6", {"type": "adaptive"}, None),
+            ("claude-sonnet-4-6", {"type": "adaptive"}, None, {"effort": "high"}),
+            ("claude-opus-4-6", {"type": "adaptive"}, None, {"effort": "high"}),
             # 4.5 and older 400 on adaptive; 5.x thinks by default
-            ("claude-haiku-4-5", None, 0.2),
-            ("claude-sonnet-4-5", None, 0.2),
-            ("claude-sonnet-5-5", None, None),
+            ("claude-opus-4-5", None, 0.2, {"effort": "high"}),
+            # Sonnet/Haiku 4.5 400 on `output_config.effort`
+            ("claude-haiku-4-5", None, 0.2, None),
+            ("claude-sonnet-4-5", None, 0.2, None),
+            ("claude-sonnet-5-5", None, None, {"effort": "high"}),
         ],
     )
-    def test_anthropic_request_payload_thinking(self, model, thinking, temperature) -> None:
+    def test_anthropic_request_payload_thinking(self, model, thinking, temperature, output_config) -> None:
         from langchain_core.messages import HumanMessage
 
         config = {"isReasoning": True, "configuration": {"apiKey": "k", "model": model}}
@@ -231,7 +233,7 @@ class TestReasoningEffortKwargs:
         payload = llm._get_request_payload([HumanMessage("hi")])
         assert payload.get("thinking") == thinking
         assert payload.get("temperature") == temperature
-        assert payload["output_config"] == {"effort": "high"}
+        assert payload.get("output_config") == output_config
 
     def test_claude_46_effort_off_sends_no_thinking(self) -> None:
         config = {"isReasoning": True, "allowDisabledReasoning": True}
@@ -1557,7 +1559,7 @@ class TestGetGeneratorModel:
     @patch("langchain_anthropic.ChatAnthropic")
     def test_anthropic_reasoning_effort_passed_when_reasoning_capable(self, mock_cls):
         mock_cls.return_value = MagicMock()
-        config = self._base_config("claude-4.5-sonnet")
+        config = self._base_config("claude-opus-4-5")
         config["isReasoning"] = True
         get_generator_model(LLMProvider.ANTHROPIC.value, config, reasoning_effort="medium")
         call_kwargs = mock_cls.call_args.kwargs
