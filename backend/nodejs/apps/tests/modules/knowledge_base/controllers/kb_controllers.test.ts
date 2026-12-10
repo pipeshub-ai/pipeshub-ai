@@ -399,6 +399,34 @@ describe('Knowledge Base Controller', () => {
         }
       })
     })
+
+    it('answers 502 when the connector refuses a credential Node minted, not the caller\'s 401', async () => {
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 401,
+        data: { detail: 'Invalid token' },
+      })
+      const next = createMockNext()
+
+      await getKnowledgeHubNodes(createMockAppConfig(), { credential: 'service' })(
+        createMockRequest(),
+        createMockResponse(),
+        next,
+      )
+
+      expect(next.firstCall.args[0].statusCode).to.equal(502)
+    })
+
+    it("relays a 401 to the caller's own credential", async () => {
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 401,
+        data: { detail: 'Invalid token' },
+      })
+      const next = createMockNext()
+
+      await getKnowledgeHubNodes(createMockAppConfig())(createMockRequest(), createMockResponse(), next)
+
+      expect(next.firstCall.args[0].statusCode).to.equal(401)
+    })
   })
 
   // -----------------------------------------------------------------------

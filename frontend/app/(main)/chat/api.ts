@@ -5,6 +5,7 @@ import { blobToDataUrl } from '@/lib/utils/blob-to-data-url';
 import { CHAT_STREAM_ERROR_MESSAGES, readableServerMessage, StreamDroppedError, StreamError } from '@/lib/api/stream-errors';
 import { detailToast } from '@/lib/api/api-error';
 import { CONVERSATION_MESSAGES_PAGE_SIZE } from './constants';
+import { knowledgeHubBrowseRoute, type KnowledgeHubViewer } from '@/app/(main)/knowledge-base/knowledge-hub-viewer';
 import { PROJECT_ID_UNASSIGNED } from './project-types';
 import {
   Conversation,
@@ -1675,16 +1676,20 @@ export const ChatApi = {
       cursor?: string | null;
       limit?: number;
       origins?: 'COLLECTION' | 'CONNECTOR';
+      /** List as someone else; see knowledge-hub-viewer. */
+      viewer?: KnowledgeHubViewer | null;
     },
     // A caller with its own fallback for a failed listing says so, and no error toast shows.
     options?: { suppressErrorToast?: boolean },
   ): Promise<ListCollectionsForChatResult> {
     const limit = params?.limit ?? 100;
+    const route = knowledgeHubBrowseRoute(params?.viewer);
     const { data } = await apiClient.get<KnowledgeHubNodesResponse>(
-      '/api/v1/knowledgeBase/knowledge-hub/nodes',
+      `${route.base}/knowledge-hub/nodes`,
       {
         ...(options?.suppressErrorToast ? { suppressErrorToast: true } : {}),
         params: {
+          ...route.params,
           // Only a cursor the server issued is ever sent back; one it did not
           // issue is a 400.
           ...(params?.cursor ? { cursor: params.cursor } : {}),

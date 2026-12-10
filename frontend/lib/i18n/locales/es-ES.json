@@ -6675,6 +6675,7 @@
         "revokeSuccessTitle": "Token revocado",
         "revokeErrorTitle": "No se ha podido revocar el token",
         "mintErrorTitle": "No se ha podido crear el token",
+        "closeWhileMinting": "Se está creando el token. Podrá cerrar esto cuando se muestre.",
         "loadErrorTitle": "No se han podido cargar los tokens",
         "copyNowTitle": "Copie este token ahora",
         "copyNowBody": "Esta es la única vez que se muestra. Solo se almacena su hash, así que no se puede recuperar.",
@@ -8239,7 +8240,16 @@
       "thisApp": "esta aplicación",
       "help": "Los usuarios que conecten esta aplicación solo pueden buscar y leer lo que elijas aquí, y nunca más de lo que ellos mismos pueden ver.",
       "everything": "Todo lo que cada usuario puede ver",
-      "everythingHint": "Incluye las fuentes que se añadan después."
+      "everythingHint": "Incluye las fuentes que se añadan después.",
+      "clientCredentials": {
+        "title": "Permisos granulares para cuentas de servicio",
+        "description": "Limita una aplicación que usa client_credentials a las fuentes, espacios, carpetas y archivos que elijas.",
+        "kept_one": "Esta aplicación tiene un límite anterior: puede ver {{count}} elemento elegido. No recibe tokens de client_credentials hasta que quites el límite.",
+        "kept_many": "Esta aplicación tiene un límite anterior: puede ver {{count}} de elementos elegidos. No recibe tokens de client_credentials hasta que quites el límite.",
+        "kept_other": "Esta aplicación tiene un límite anterior: puede ver {{count}} elementos elegidos. No recibe tokens de client_credentials hasta que quites el límite.",
+        "remove": "Quitar el límite",
+        "removeToSave": "Quita el límite de conocimiento en la pestaña Permisos granulares para usar client_credentials."
+      }
     },
     "appLimited_one": "{{appName}} solo puede ver {{count}} elemento elegido por su creador, y solo si tú puedes verlo.",
     "appLimited_many": "{{appName}} solo puede ver {{count}} elementos elegidos por su creador, y solo los que tú puedes ver.",

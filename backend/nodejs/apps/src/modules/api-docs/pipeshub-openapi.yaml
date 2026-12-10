@@ -35773,6 +35773,11 @@ paths:
               `refresh_token` that another refresh presenting it at the same time rotated first
               ("Refresh token has already been used"); only one of them gets a new pair.
             - `unauthorized_client` - the app does not have the grant
+            - `unauthorized_client` - a `client_credentials` grant for an app that still stores a
+              `knowledgeLimit`, which `client_credentials` tokens do not carry ("This application has a
+              knowledge limit, which client_credentials tokens cannot carry. ..."). Remove the limit from
+              the app to get a token. Also a stored limit that names nothing or cannot be read ("This
+              application's knowledge limit could not be read. ..."), in place of a token without a limit.
             - `invalid_scope` - a requested scope is not allowed for the app, or the token would carry
               no scope at all ("A token must carry at least one scope"). A `client_credentials` grant
               drops `openid`, `profile`, `email` and `offline_access`, so it needs at least one other
@@ -36541,7 +36546,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the application allows client_credentials and the caller is not an organisation administrator
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the application allows client_credentials and the caller is not an organisation administrator, or the application allows client_credentials and sets a `knowledgeLimit` (`An application that uses client_credentials cannot be given a knowledge limit. ...`)
           content:
             application/json:
               schema:
@@ -36754,6 +36759,15 @@ paths:
             client_credentials. ...`), or the bound one is disabled (`That service account is disabled.
             Enable it before pointing an application at it.`).
 
+            The update adds `client_credentials`, does not send `knowledgeLimit`, and the stored limit
+            cannot be read: a list that is not a list of ids, or no id in any list (a missing or
+            null list alone reads as empty) (`HTTP_BAD_REQUEST`, `This application's knowledge limit could not
+            be read. Remove the limit in the same save that allows client_credentials.`). Any other
+            update to such an app is saved. One that sends `knowledgeLimit: null` removes the stored
+            limit and revokes every token the app issued. A new non-empty limit replaces it the same
+            way on an app without `client_credentials`; on an app that allows `client_credentials`
+            after the update it is refused with `403` (below), and nothing is saved or revoked.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -36766,7 +36780,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator. An app the caller did not create is 404, not 403, for an org admin too.
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator, or the app allows `client_credentials` after the update and the update sets a new or different `knowledgeLimit` or adds the grant to an app and keeps a limit on it (`An application that uses client_credentials cannot be given a knowledge limit. ...`; an app that already had the grant keeps its limit unchanged and may remove it with `null`; an update that adds the grant may also remove the limit with `null`). An app the caller did not create is 404, not 403, for an org admin too.
           content:
             application/json:
               schema:
@@ -36782,9 +36796,9 @@ paths:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '409':
           description: >-
-            The request changes `knowledgeLimit`, and the app's limit changed after this
-            request read it (another edit saved first). Nothing was saved. Reload the app
-            and save again.
+            The request sends `knowledgeLimit` or `allowedGrantTypes`, and the app's limit, or
+            whether it allows `client_credentials`, changed after this request read it (another
+            edit saved first). Nothing was saved. Reload the app and save again.
           content:
             application/json:
               schema:

@@ -44,6 +44,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.containers.connector import ConnectorAppContainer
+from app.edition import KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
 from app.models.entities import RecordType
 from app.modules.retrieval.selection_scope import names_below_apps
 from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS, author_people
@@ -251,7 +252,7 @@ def _serialized(result: object) -> object:
         500: {"model": KnowledgeHubErrorResponse},
         503: {"model": KnowledgeHubErrorResponse},
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ, service_scopes=KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES))],
 )
 async def get_knowledge_hub_root_nodes(
     request: Request,
@@ -315,7 +316,7 @@ async def get_knowledge_hub_root_nodes(
         500: {"model": KnowledgeHubErrorResponse},
         503: {"model": KnowledgeHubErrorResponse},
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ, service_scopes=KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES))],
 )
 async def get_knowledge_hub_children_nodes(
     request: Request,
