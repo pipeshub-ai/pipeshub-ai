@@ -6958,6 +6958,7 @@
           "not_found": "That code request wasn't found. Send a new code.",
           "already_licensed": "This installation or email already has a paid license.",
           "development_used": "This email or this installation has already had a development key. Development keys are one-time and are not renewed.",
+          "paid_install": "This installation has had a paid subscription, so it counts as a production installation and can't get a development key. Buy Business to keep using it, or get a development key on a separate test installation.",
           "email_not_verified": "Confirm your email again. The check lasts an hour.",
           "seats_in_use": "More people already hold a seat than that. Choose a larger number, or remove people first.",
           "payment_failed": "The card was declined, so nothing changed. Update it in Manage subscription.",
