@@ -8402,7 +8402,7 @@
       "revoked": "Das Element, das Sie angesehen haben, ist nicht mehr verfügbar.",
       "partial": "Einige Verknüpfungsgruppen konnten nicht geladen werden. Versuchen Sie es erneut."
     },
-    "title": "Code-Graph",
+    "title": "Wissensgraph",
     "ui": {
       "back": "Zurück",
       "forward": "Vor",
@@ -8432,7 +8432,7 @@
       "emptyPrompt": "Suchen Sie oben nach einer Funktion, Methode oder Klasse, um zu sehen, was sie aufruft und von wem sie aufgerufen wird.",
       "disclosure": "Zeigt nur, worauf Sie Zugriff haben.",
       "legendInferred": "Gestrichelt: abgeleitete Verknüpfung",
-      "disabled": "Der Code-Graph ist nicht aktiviert.",
+      "disabled": "Der Wissensgraph ist nicht aktiviert.",
       "search": {
         "repo": "Repository",
         "repoPlaceholder": "Repository wählen",

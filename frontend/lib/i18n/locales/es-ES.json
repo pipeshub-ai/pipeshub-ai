@@ -8499,7 +8499,7 @@
       "revoked": "El elemento que estabas viendo ya no está disponible.",
       "partial": "Algunos grupos de enlaces no se pudieron cargar. Inténtalo de nuevo."
     },
-    "title": "Grafo de código",
+    "title": "Grafo de conocimiento",
     "ui": {
       "back": "Atrás",
       "forward": "Adelante",
@@ -8529,7 +8529,7 @@
       "emptyPrompt": "Busca arriba una función, método o clase para ver qué la llama y a qué llama.",
       "disclosure": "Solo muestra lo que puedes consultar.",
       "legendInferred": "Discontinua: enlace inferido",
-      "disabled": "El grafo de código no está habilitado.",
+      "disabled": "El grafo de conocimiento no está habilitado.",
       "search": {
         "repo": "Repositorio",
         "repoPlaceholder": "Elige un repositorio",

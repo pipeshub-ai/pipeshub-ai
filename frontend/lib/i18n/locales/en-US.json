@@ -8466,7 +8466,7 @@
       "revoked": "The item you were looking at is no longer available.",
       "partial": "Some link groups couldn't load. Try again."
     },
-    "title": "Code graph",
+    "title": "Knowledge graph",
     "ui": {
       "back": "Back",
       "forward": "Forward",
@@ -8496,7 +8496,7 @@
       "emptyPrompt": "Search for a function, method or class above to see what calls it and what it calls.",
       "disclosure": "Shows only what you can access.",
       "legendInferred": "Dashed: inferred link",
-      "disabled": "The code graph isn't enabled.",
+      "disabled": "The knowledge graph isn't enabled.",
       "search": {
         "repo": "Repository",
         "repoPlaceholder": "Choose a repository",

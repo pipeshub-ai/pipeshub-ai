@@ -8596,7 +8596,7 @@
       "revoked": "Položka, kterou jste si prohlíželi, již není dostupná.",
       "partial": "Některé skupiny vazeb se nepodařilo načíst. Zkuste to znovu."
     },
-    "title": "Graf kódu",
+    "title": "Znalostní graf",
     "ui": {
       "back": "Zpět",
       "forward": "Vpřed",
@@ -8626,7 +8626,7 @@
       "emptyPrompt": "Vyhledejte nahoře funkci, metodu nebo třídu a uvidíte, co ji volá a co volá ona.",
       "disclosure": "Zobrazuje jen to, k čemu máte přístup.",
       "legendInferred": "Přerušovaná čára: odvozená vazba",
-      "disabled": "Graf kódu není povolen.",
+      "disabled": "Znalostní graf není povolen.",
       "search": {
         "repo": "Repozitář",
         "repoPlaceholder": "Vyberte repozitář",
