@@ -552,7 +552,7 @@ describe('Knowledge base routes over HTTP: browsing and changing records', () =>
 
     for (const [why, status, detail] of [
       ['a reader', 403, 'You need edit access to this collection to see and restore its deleted items. Ask the collection\'s owner for edit access.'],
-      ['the trash turned off', 403, 'The trash is turned off in this workspace. Ask an admin to turn on "Move Deleted Records to the Trash" in Labs, then try again.'],
+      ['a collection, whose deletes are permanent', 403, 'Deleting from a collection is permanent, so a collection has no deleted items to list.'],
       ['someone outside the collection', 404, 'Knowledge base not found'],
     ] as const) {
       it(`passes on the ${status} for ${why} in the connector service's words, with none of the list`, async () => {

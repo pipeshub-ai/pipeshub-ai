@@ -443,19 +443,6 @@ class RecordEventHandler(BaseEventService):
             )
         except RuntimeError:
             self._producer_loop = None
-        sink = getattr(event_processor, "sink_orchestrator", None) or getattr(
-            getattr(event_processor, "processor", None), "sink_orchestrator", None
-        )
-        if producer is not None and sink is not None:
-            sink.trash_cleanup_publisher = self._publish_record_events
-
-    async def _publish_record_events(self, events: list[dict]) -> bool:
-        """Publish whole record events (``eventType``, ``timestamp``, ``payload``); True when the broker took every one."""
-        acked = await run_on_loop(
-            self._producer_loop,
-            self.producer.send_messages(Topic.RECORD_EVENTS.value, [(None, event) for event in events]),
-        )
-        return all(acked)
 
     def _start_event(
         self, event_data: dict, spool_handle: SpoolHandle | None
@@ -2614,6 +2601,7 @@ class RecordEventHandler(BaseEventService):
                 return
 
             if event_type == EventTypes.SOFT_DELETE_RECORDS.value:
+                # Nothing publishes this any more (the trash keeps vectors until the purge); kept for queued events.
                 # Records moved to the trash: their vectors go, through the same
                 # duplicate-safe check as a hard delete, and nothing else. The
                 # mapping row, stored content, uploaded file and Mongo document
