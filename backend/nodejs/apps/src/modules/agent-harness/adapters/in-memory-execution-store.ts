@@ -494,6 +494,7 @@ export class InMemoryExecutionStore
       },
       command.harnessMajor,
       waiting,
+      command.pinnedHistory !== undefined,
     );
     if (input.compact !== undefined) this.compactRequests.delete(sessionScope);
     const run = rootRunDocument(command, {

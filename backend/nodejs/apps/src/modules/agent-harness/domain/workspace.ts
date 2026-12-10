@@ -408,34 +408,54 @@ export interface WorkspacePrincipal {
   sessionId: string;
   actorId: string;
   sessionRole?: TurnRole;
+  /** A run's requirements: one whose host pinned its history (`PINNED_HISTORY_FEATURE`) works in its own. */
+  requires?: { features?: readonly string[] } | null;
 }
+
+/** `PINNED_HISTORY_FEATURE` (`run-spec.ts`), named here so this module stays free of the spec's imports. */
+const PINNED_HISTORY = 'pinned_history';
+
+/** The person's own workspace beside the session's (`ws:{sessionId}:p:{actorId}`). */
+const ownWorkspaceId = (principal: WorkspacePrincipal): string =>
+  `${sessionWorkspaceId(principal.sessionId)}${PRINCIPAL}${principal.actorId}`;
+
+/**
+ * Whether the principal's root runs work in a workspace of their own: a collaborator's, and a run whose host pinned
+ * its history (a group chat turn), the owner's too. The session's is its first owner's: after the chat's owner
+ * changed it holds files fetched under the previous owner's access, which today's loop (no session workspace) shows
+ * nobody (F3).
+ */
+const worksInOwn = (principal: WorkspacePrincipal): boolean =>
+  principal.sessionRole === 'collaborator' ||
+  (principal.requires?.features ?? []).includes(PINNED_HISTORY);
 
 /**
  * The workspace one principal's root runs of a session write (OWD-16;
  * Python: `principal_workspace_id`): the session's own for its owner, and one
- * of their own beside it for a collaborator, so files fetched under two
- * people's access never mix.
+ * of their own beside it for a collaborator or a pinned run, so files fetched
+ * under two people's access never mix.
  */
 export const principalWorkspaceId = (principal: WorkspacePrincipal): string =>
-  principal.sessionRole === 'collaborator'
-    ? `${sessionWorkspaceId(principal.sessionId)}${PRINCIPAL}${principal.actorId}`
+  worksInOwn(principal)
+    ? ownWorkspaceId(principal)
     : sessionWorkspaceId(principal.sessionId);
 
 /**
  * Whether the workspace is the principal's own or one under it, such as a
- * fork (Python: `workspace_of_principal`). The owner's tree is the session's,
- * less every collaborator's.
+ * fork (Python: `workspace_of_principal`). A person's own workspace beside the
+ * session's is theirs whatever their role; the owner's tree is also the
+ * session's, less every other person's, except for a pinned run.
  */
 export const workspaceOfPrincipal = (
   principal: WorkspacePrincipal,
   workspaceId: string,
 ): boolean => {
-  const root = principalWorkspaceId(principal);
+  const own = ownWorkspaceId(principal);
+  if (workspaceId === own || workspaceId.startsWith(`${own}:`)) return true;
+  if (worksInOwn(principal)) return false;
+  const root = sessionWorkspaceId(principal.sessionId);
   if (workspaceId !== root && !workspaceId.startsWith(`${root}:`)) return false;
-  return (
-    principal.sessionRole === 'collaborator' ||
-    !workspaceId.startsWith(`${root}${PRINCIPAL}`)
-  );
+  return !workspaceId.startsWith(`${root}${PRINCIPAL}`);
 };
 
 /** The principal workspace a workspace or any of its forks belongs to (Python: `fork_root`). */
@@ -461,12 +481,10 @@ export function workspaceWritableBy(
   workspaceId: string,
 ): boolean {
   if (run.parent === undefined || run.parent === null) return true;
-  const root = principalWorkspaceId(run);
-  if (workspaceId === root) return false;
-  return (
-    !workspaceId.startsWith(`${root}${FORK}`) ||
-    workspaceId === childForkOf(root, run.runId)
-  );
+  // A principal's own workspace (no fork in its id) is never a child's; a fork only when it is this child's, of
+  // whichever of its principal's workspaces its parent worked in (a pinned parent's is its own, `principalWorkspaceId`).
+  if (!workspaceId.includes(FORK)) return false;
+  return workspaceId === childForkOf(workspaceId, run.runId);
 }
 
 /** The cipher binds org, key and purpose; this binds the manifest's identity. */

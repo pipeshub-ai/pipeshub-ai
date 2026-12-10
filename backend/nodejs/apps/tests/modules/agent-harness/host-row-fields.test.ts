@@ -21,7 +21,10 @@ import type { HarnessRun } from '../../../src/modules/agent-harness/domain/execu
 import { pinsHistory } from '../../../src/modules/agent-harness/domain/admission';
 import { workerRun } from '../../../src/modules/agent-harness/domain/steering';
 import { PINNED_HISTORY_FEATURE } from '../../../src/modules/agent-harness/domain/run-spec';
-import type { TurnLabel } from '../../../src/modules/agent-harness/domain/turn-labels';
+import { parseTurnLabel, type TurnLabel } from '../../../src/modules/agent-harness/domain/turn-labels';
+import { foreignAnswers, forkTranscript, type ForkSourceMessage } from '../../../src/modules/agent-harness/domain/session-forks';
+import { SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
+import { InMemoryRecordReadAccess } from '../../../src/modules/agent-harness/adapters/in-memory-record-access';
 import type { ExecutionStore } from '../../../src/modules/agent-harness/ports/execution-store';
 import type { RunTranscript } from '../../../src/modules/agent-harness/ports/conversation-writer';
 import { PgHarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/pg';
@@ -45,6 +48,8 @@ const labelOf = (...ids: string[]): TurnLabel => ({
 });
 
 const HOST = { requestedBy: HOST_ID, origin: 'host' };
+/** The harness label an answer of a pinned turn stores: unknown (the host labels what it pinned). */
+const UNKNOWN = { complete: false, sources: [] };
 
 const runOf = (extra: Partial<HarnessRun> = {}): HarnessRun =>
   ({
@@ -80,6 +85,7 @@ describe('the fields a host stores on the rows of a turn it pinned (hostRowField
       ...HOST,
       inReplyTo: QUESTION_ID,
       runId: 'run-1',
+      label: UNKNOWN,
     });
     // The host's own fields never name another question or run.
     const claiming = runOf({ turnRows: { answer: { inReplyTo: 'other', runId: 'other' } } });
@@ -88,11 +94,12 @@ describe('the fields a host stores on the rows of a turn it pinned (hostRowField
     expect(hostRowFields(runOf({ turnRows: { basis: { b: 1 } } }), { messageType: 'error' })).to.deep.equal({
       inReplyTo: QUESTION_ID,
       runId: 'run-1',
+      label: UNKNOWN,
     });
   });
 
-  it('the maker is asked for an answer and a failure only, with the run, its label and the row; its fields win', () => {
-    const maker = sinon.spy<HostAnswerFieldsMaker>(() => ({ origin: 'made', inReplyTo: 'made', extra: 1 }));
+  it('the maker is asked for an answer and a failure only, with the run, its label and the row; its fields win, but the stored harness label', () => {
+    const maker = sinon.spy<HostAnswerFieldsMaker>(() => ({ origin: 'made', inReplyTo: 'made', extra: 1, label: labelOf() }));
     setHostAnswerFields(maker);
     const run = hosted();
     const label = labelOf('r1');
@@ -103,6 +110,8 @@ describe('the fields a host stores on the rows of a turn it pinned (hostRowField
       inReplyTo: 'made',
       runId: 'run-1',
       extra: 1,
+      // A maker never makes the stored harness label read complete.
+      label: UNKNOWN,
     });
     expect(maker.calledOnce).to.equal(true);
     expect(maker.firstCall.args[0]).to.deep.equal({ run, label, row });
@@ -125,6 +134,7 @@ describe('the fields a host stores on the rows of a turn it pinned (hostRowField
       ...HOST,
       inReplyTo: QUESTION_ID,
       runId: 'run-1',
+      label: UNKNOWN,
     });
   });
 
@@ -228,13 +238,46 @@ describe('the PostgreSQL conversation writer, for a run with its host\'s fields'
   const failure: RunTranscript = { kind: 'failure', code: 'quarantined', message: 'It kept failing.' };
   const byType = (type: string) => stored.filter((row) => row['messageType'] === type);
 
-  it('the answer carries the host\'s fields and the maker\'s, after the run\'s own', async () => {
-    setHostAnswerFields(({ label }) => ({ labelled: label !== undefined }));
+  it('the answer carries the host\'s fields and the maker\'s, after the run\'s own; its harness label is stored unknown', async () => {
+    const seen: Array<TurnLabel | undefined> = [];
+    setHostAnswerFields(({ label }) => {
+      seen.push(label);
+      return { labelled: label !== undefined };
+    });
     expect(await writer.saveRunTranscript(hosted(), answer(), TX)).to.equal(true);
     const [row] = byType('bot_response');
     expect(row).to.include({ ...HOST, inReplyTo: QUESTION_ID, runId: 'run-1', labelled: true, content: 'Twenty days.' });
-    expect(row).to.have.deep.property('label', labelOf('r1'));
+    // The host's maker labels the answer from the run's own work and what it pinned ...
+    expect(seen).to.deep.equal([labelOf('r1')]);
+    // ... while the stored harness label, which counts no pinned history, never reads as complete.
+    expect((row['label'] as TurnLabel).complete).to.equal(false);
     expect(row).to.not.have.property('basis');
+  });
+
+  it('"Continue privately": another member\'s pinned answer built on an earlier one, with no tools, is a stub in their copy', async () => {
+    // Alice (the owner) asks about a record only she reads; then "say that in one line", which runs no tool: its own
+    // label is complete and names nothing, and only the host's label says it was built on the first answer.
+    const ALICE = OWNER;
+    const CAROL = 'f'.repeat(24);
+    await writer.saveRunTranscript(hosted({ runId: 'run-1' }), { ...answer(), label: labelOf('hr-comp') }, TX);
+    await writer.saveRunTranscript(
+      hosted({ runId: 'run-2' }),
+      { kind: 'answer', completion: { answer: 'Salaries: 210k, 180k.', citations: [], confidence: 'High' }, questions: [], label: { complete: true, sources: [] } },
+      TX,
+    );
+    const answers = byType('bot_response');
+    const messages: ForkSourceMessage[] = answers.flatMap((row, i) => [
+      { messageType: 'user_query', content: `Q${i + 1}`, senderId: null, label: null, citations: [], fields: {} },
+      { messageType: 'bot_response', content: String(row['content']), senderId: null, label: parseTurnLabel(row['label']), citations: [], fields: {} },
+    ] as unknown as ForkSourceMessage[]);
+    const records = new InMemoryRecordReadAccess().grant('Bearer carol', 'hr-comp-public');
+    const passing = await new SharedCitationService(records).passingTurns(
+      { authorization: 'Bearer carol', orgId: ORG, sessionId: SESSION, surface: 'conversation' },
+      foreignAnswers(messages, CAROL, ALICE),
+    );
+    const copy = forkTranscript(messages, CAROL, ALICE, passing);
+    expect(copy.map((m) => m.content)).to.not.include('Salaries: 210k, 180k.');
+    expect(copy.every((m) => m.foreignTurn)).to.equal(true);
   });
 
   it('the failure in the answer\'s place carries them too', async () => {

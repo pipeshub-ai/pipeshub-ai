@@ -1,5 +1,5 @@
 import type { HarnessRun } from '../domain/execution';
-import type { TurnLabel } from '../domain/turn-labels';
+import { joinLabels, type TurnLabel } from '../domain/turn-labels';
 
 /** What a host's maker is given for one row a pinned turn's run writes. */
 export interface HostAnswerInput {
@@ -38,11 +38,10 @@ export function hostRowFields(
   label?: TurnLabel,
 ): Record<string, unknown> {
   if (run.turnRows === undefined) return {};
+  const answer =
+    row['messageType'] === 'bot_response' || row['messageType'] === 'error';
   let made: Record<string, unknown> = {};
-  if (
-    maker !== undefined &&
-    (row['messageType'] === 'bot_response' || row['messageType'] === 'error')
-  ) {
+  if (maker !== undefined && answer) {
     try {
       made = maker({ run, label, row });
     } catch {
@@ -54,5 +53,10 @@ export function hostRowFields(
     inReplyTo: run.userMessageKey,
     runId: run.runId,
     ...made,
+    // The run's label counts its own work only: the earlier turns its host pinned are labelled by the host (the maker,
+    // above). A reader of the harness label alone (a private copy, memory, a later run's history) would take the
+    // answer for one built on nothing, so the row stores it unknown: such a reader stubs it, as it does a row the
+    // harness never labelled.
+    ...(answer ? { label: joinLabels([label ?? null, null]) } : {}),
   };
 }

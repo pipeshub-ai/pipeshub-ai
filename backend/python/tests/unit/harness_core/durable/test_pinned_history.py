@@ -184,3 +184,42 @@ async def test_a_summary_the_pinned_run_wrote_is_used() -> None:
     pinned = TranscriptRenderer(world.content, cast("Any", None), run_id="run-2", pinned=())
     _, compactions, _ = await journal_context(pinned, _session(compacted_at=7), "run-2")
     assert len(compactions) == 1
+
+
+def _imported_session() -> SessionState:
+    return SessionState(
+        stream_id=SESSION,
+        seq=2,
+        entries=[SessionEntry(seq=1, run_id="run-1", role="imported", text_ref=inline_ref(json.dumps(LEGACY).encode()))],
+    )
+
+
+async def test_a_resumed_pinned_run_primes_its_pinned_turns_and_never_the_session_s_imported_history() -> None:
+    seen: list[list[dict[str, Any]]] = []
+
+    class _Recorder(PlainImportedHistory):
+        async def messages(self, transcript: bytes) -> list[Message]:
+            seen.append(cast("list[dict[str, Any]]", json.loads(transcript)))
+            return await super().messages(transcript)
+
+    world = World()
+    renderer = TranscriptRenderer(world.content, cast("Any", None), _Recorder(), None, "run-2", pinned=tuple(PINNED))
+    await renderer.prime(_imported_session())
+    # A resume (approval, card answer, worker restart) seeds the product's citation refs from what the model is given:
+    # the pinned turns, never rows of the conversation the asker may not see.
+    assert seen == [PINNED]
+    assert IMPORTED_SECRET not in json.dumps(seen)
+
+
+async def test_a_resumed_run_with_no_pin_still_primes_the_imported_history() -> None:
+    seen: list[list[dict[str, Any]]] = []
+
+    class _Recorder(PlainImportedHistory):
+        async def messages(self, transcript: bytes) -> list[Message]:
+            seen.append(cast("list[dict[str, Any]]", json.loads(transcript)))
+            return await super().messages(transcript)
+
+    world = World()
+    renderer = TranscriptRenderer(world.content, cast("Any", None), _Recorder(), None, "run-2")
+    await renderer.prime(_imported_session())
+    assert seen == [LEGACY]

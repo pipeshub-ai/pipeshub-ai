@@ -162,6 +162,45 @@ describe('OWD-16 per-principal workspaces in a shared conversation', () => {
     }
   });
 
+  describe('F3: a group chat turn whose history the host pinned', () => {
+    // The chat's owner changed (u1 to u3): the session's workspace holds what u1's runs fetched under u1's access.
+    const pinned = { ...run('run-pinned', 'u3', 'owner'), requires: { foldVersion: 1, features: ['pinned_history'] } } as HarnessRun;
+    const NEW_OWNERS = 'ws:s1:p:u3';
+
+    beforeEach(() => runs.set(`org-1/${pinned.runId}`, pinned));
+
+    it("works in its asker's own workspace, the owner's too, as the worker names it", () => {
+      expect(principalWorkspaceId(pinned)).to.equal(NEW_OWNERS);
+      expect(principalWorkspaceId({ ...pinned, sessionRole: 'collaborator' })).to.equal(NEW_OWNERS);
+    });
+
+    it("never reads or writes the session's workspace, which today's loop (no session workspace) shows nobody", async () => {
+      await commit(owner, OWNER_WS);
+      expect(await workspaceCode(commit(pinned, OWNER_WS, 1))).to.equal('WORKSPACE_FORBIDDEN');
+      expect(await workspaceCode(commit(pinned, childForkId('s1', 'c9')))).to.equal('WORKSPACE_FORBIDDEN');
+      expect((await commit(pinned, NEW_OWNERS)).revision).to.equal(1);
+    });
+
+    it("its child forks the asker's own workspace and writes only that fork", async () => {
+      const child = childRunDocument(
+        pinned,
+        { childRunId: 'c2', invocationId: 'inv-2', requestHash: 'sha256:y', input: { query: 'q' } as never } as never,
+        1_000,
+        { digest: (_org: string, key: string) => key },
+      );
+      const running = { ...child, status: 'running', workerId: 'worker-1', attemptId: 'attempt-c2', fence: 1 } as HarnessRun;
+      runs.set('org-1/c2', running);
+      await commit(pinned, NEW_OWNERS);
+      const forkId = childForkOf(principalWorkspaceId(pinned), 'c2');
+      expect(forkId).to.equal('ws:s1:p:u3:fork:c2');
+      await service.fork(claims(pinned), NEW_OWNERS, { atRevision: 1, forkId });
+      expect((await commit(running, forkId, 1)).revision).to.equal(2);
+      for (const other of [NEW_OWNERS, OWNER_WS, MINE]) {
+        expect(await workspaceCode(commit(running, other, 1)), other).to.equal('WORKSPACE_FORBIDDEN');
+      }
+    });
+  });
+
   it("OWD-16: the owner's ids are unchanged, and match the worker's (harness_core.workspace.forks)", () => {
     expect(principalWorkspaceId({ sessionId: 's1', actorId: 'u1' })).to.equal('ws:s1');
     expect(principalWorkspaceId({ sessionId: 's1', actorId: 'u1', sessionRole: 'owner' })).to.equal('ws:s1');
@@ -175,6 +214,9 @@ describe('OWD-16 per-principal workspaces in a shared conversation', () => {
       ['ws:s1:p:u3', false, false],
       ['ws:s1:p:u2x', false, false],
       ['ws:s2', false, false],
+      // The owner's own beside the session's: a pinned turn of theirs worked there.
+      ['ws:s1:p:u1', true, false],
+      ['ws:s1:p:u1:fork:c1', true, false],
     ];
     for (const [workspaceId, ownerReaches, collaboratorReaches] of cases) {
       expect(workspaceOfPrincipal({ sessionId: 's1', actorId: 'u1' }, workspaceId), workspaceId).to.equal(ownerReaches);

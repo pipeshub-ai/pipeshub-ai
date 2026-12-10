@@ -522,6 +522,7 @@ export class MongoRunAdmissionStore
             input,
             command.harnessMajor,
             sessionCounter.compactRequest,
+            command.pinnedHistory !== undefined,
           );
           if (input.compact !== undefined) {
             await AgentEventCounterModel.updateOne(

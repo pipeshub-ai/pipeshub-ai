@@ -540,6 +540,7 @@ export class PgRunAdmissionStore
         input,
         command.harnessMajor,
         sessionCounter.compactRequest,
+        command.pinnedHistory !== undefined,
       );
       if (input.compact !== undefined) {
         await setCompactRequest(k, command.orgId, sessionId, null);

@@ -206,7 +206,14 @@ class TranscriptRenderer:
 
     async def prime(self, session: SessionState) -> None:
         """Renders the session's imported histories now, for the side effects a
-        product's rendering has (the citation refs of their attachments)."""
+        product's rendering has (the citation refs of their attachments).
+
+        A run whose host pinned its earlier turns primes those instead: its model is
+        given only them, so a resume seeds no ref from a row the asker may not see,
+        and its refs come in the same order as on its first attempt."""
+        if self.pinned is not None:
+            _ = await self.pinned_history()
+            return
         for entry in session.entries:
             if entry.role == "imported" and entry.text_ref is not None:
                 _ = await self.imported(entry.text_ref)
