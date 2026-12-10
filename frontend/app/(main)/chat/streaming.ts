@@ -2870,7 +2870,8 @@ export async function streamRegenerateForSlot(
           modelFriendlyName: resolvedModel.modelFriendlyName || resolvedModel.modelName || resolvedModel.modelKey,
           chatMode: agentApiChatMode,
           tools: regenTools,
-          filters: originalFilters ?? buildAssistantApiFilters(store.settings.filters),
+          // A question stored with no scope ran on the agent's own sources.
+          filters: originalFilters ?? { ...store.agentKnowledgeDefaults },
           agentCapabilities: scopedCaps,
           ...(agentRegenReasoningEffort ? { reasoningEffort: agentRegenReasoningEffort } : {}),
           ...chatHarnessField(turnHarnessChoice(useChatStore.getState().slots[slotId], store.settings.queryMode, true)),

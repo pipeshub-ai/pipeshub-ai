@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters } from '@/chat/types';
-import { appliedFiltersFromNodes, filtersFromAppliedFilters, replayComposerFilters, restoreAppliedFilters } from '../restore-applied-filters';
+import { appliedFiltersFromNodes, filtersFromAppliedFilters, replayComposerFilters, resentIds, restoreAppliedFilters } from '../restore-applied-filters';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 
 const node = (id: string, name: string, nodeType: string, connector: string) => ({ id, name, nodeType, connector });
@@ -193,6 +193,20 @@ describe('restoreAppliedFilters: an agent chat with no scope of its own', () => 
       // A selection below app level is the whole scope: a list left out is none, as the server reads it.
       restoreAppliedFilters({ records: [{ id: 'r-1' }] } as unknown as AppliedFilters, true);
       expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: [], records: ['r-1'] });
+    } finally {
+      useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] } });
+    }
+  });
+
+  it("resends a list an agent question left out as the agent's own (Regenerate, Try again, Ask again), not as none", () => {
+    useChatStore.setState({ agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['kb-9'] } });
+    try {
+      const partial = { kb: [{ id: 'kb-1' }] } as unknown as AppliedFilters;
+      expect(resentIds(partial, 'apps', true)).toEqual(['jira-1']);
+      expect(resentIds(partial, 'kb', true)).toEqual(['kb-1']);
+      expect(resentIds({ apps: [], kb: [] }, 'apps', true)).toEqual([]);
+      expect(resentIds(partial, 'apps', false)).toEqual([]);
+      expect(resentIds({ records: [{ id: 'r-1' }] } as unknown as AppliedFilters, 'apps', true)).toEqual([]);
     } finally {
       useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] } });
     }

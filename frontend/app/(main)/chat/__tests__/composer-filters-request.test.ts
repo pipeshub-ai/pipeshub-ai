@@ -138,6 +138,19 @@ describe('buildStreamChatRequestForSlot with composer filters', () => {
     expect(request?.appliedFilters?.people?.[0].ids).toEqual(['u-priya']);
   });
 
+  it("Try again in an agent chat resends a list the question left out as the agent's own sources of that kind", () => {
+    window.history.replaceState(null, '', '/chat?agentId=agent-1');
+    const slotId = useChatStore.getState().createSlot('conv-1');
+    useChatStore.getState().updateSlot(slotId, { threadAgentId: 'agent-1' });
+    useChatStore.setState({ agentKnowledgeDefaults: { apps: ['conn-jira'], kb: ['kb-9'] } });
+    const request = buildStreamChatRequestForSlot(slotId, 'q', {
+      role: 'user',
+      content: [{ type: 'text', text: 'q' }],
+      metadata: { custom: { resendFilters: { kb: [{ id: 'kb-1' }] } } },
+    });
+    expect(request?.filters).toMatchObject({ apps: ['conn-jira'], kb: ['kb-1'] });
+  });
+
   it('web search sends no composer filters', () => {
     resetStore('web-search');
     const slotId = useChatStore.getState().createSlot('conv-1');
@@ -158,7 +171,7 @@ describe('streamRegenerateForSlot with the turn\'s composer filters', () => {
   const model = { modelKey: 'k', modelName: 'm', modelFriendlyName: 'M' };
   const people = [{ roles: ['author' as const], ids: ['u-priya'] }];
 
-  async function regenerate(agentId: string | null) {
+  async function regenerate(agentId: string | null, filters: Record<string, unknown> | null = { apps: [], kb: [], people }) {
     const assistant = vi.spyOn(ChatApi, 'streamRegenerate').mockResolvedValue(undefined);
     const agent = vi.spyOn(ChatApi, 'streamAgentRegenerate').mockResolvedValue(undefined);
     try {
@@ -168,7 +181,7 @@ describe('streamRegenerateForSlot with the turn\'s composer filters', () => {
         slotId,
         'msg-1',
         model,
-        { apps: [], kb: [], people },
+        (filters ?? undefined) as never,
         { query: 'edited' },
       );
       return (agentId ? agent.mock.calls[0][4] : assistant.mock.calls[0][3]) as Record<string, unknown>;
@@ -188,6 +201,13 @@ describe('streamRegenerateForSlot with the turn\'s composer filters', () => {
   it('an agent regenerate re-asks with people', async () => {
     const request = await regenerate('agent-1');
     expect(request.filters).toEqual({ apps: [], kb: [], people });
+  });
+
+  it("an agent regenerate of a question stored with no scope runs on the agent's own sources, not on none", async () => {
+    useChatStore.setState({ agentKnowledgeDefaults: { apps: ['conn-jira'], kb: ['kb-9'] } });
+    useChatStore.getState().setFilters({ apps: [], kb: [] });
+    const request = await regenerate('agent-1', null);
+    expect(request.filters).toEqual({ apps: ['conn-jira'], kb: ['kb-9'] });
   });
 });
 

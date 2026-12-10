@@ -39,6 +39,12 @@ function restorable(applied: AppliedFilters): AppliedFilters {
 export const usesAgentOwn = (applied: Partial<AppliedFilters>, bucket: 'apps' | 'kb'): boolean =>
   applied[bucket] == null && !BELOW_APP_KEYS.some((key) => (applied[key] ?? []).length > 0);
 
+/** A stored question's apps or collections as they are sent again (Ask again, Regenerate, Try again). */
+export const resentIds = (applied: Partial<AppliedFilters>, bucket: 'apps' | 'kb', forAgent: boolean): string[] =>
+  forAgent && usesAgentOwn(applied, bucket)
+    ? [...useChatStore.getState().agentKnowledgeDefaults[bucket]]
+    : (applied[bucket] ?? []).map((node) => node.id);
+
 /**
  * The selection a stored message carried, as chat filters. Collections that an
  * older message stored under `kb` come back under `apps`, where they are sent now.

@@ -79,6 +79,7 @@ import { chatExtension } from '@/config';
 import type { HistoryLoadOptions, RowCustom } from './chat-extension';
 import { parseUnavailableTools } from './unavailable-tools';
 import { ANSWER_FAILED } from './stream-error';
+import { resentIds } from './utils/restore-applied-filters';
 
 /** Non-empty query required by the chat API when the user sends attachments only (matches Slack bot). */
 export const ATTACHMENT_ONLY_STREAM_QUERY = 'See below attached file(s).';
@@ -378,8 +379,8 @@ export function buildStreamChatRequestForSlot(
   const idsOf = (nodes: AppliedFilterNode[] | undefined) => (nodes ?? []).map((node) => node.id);
   const placeFilters: ChatKnowledgeFilters = resent
     ? {
-        apps: idsOf(resent.apps),
-        kb: idsOf(resent.kb),
+        apps: resentIds(resent, 'apps', isAgent),
+        kb: resentIds(resent, 'kb', isAgent),
         ...(resent.recordGroups?.length ? { recordGroups: idsOf(resent.recordGroups) } : {}),
         ...(resent.records?.length ? { records: idsOf(resent.records) } : {}),
         ...(resent.recordsExact?.length ? { recordsExact: idsOf(resent.recordsExact) } : {}),
