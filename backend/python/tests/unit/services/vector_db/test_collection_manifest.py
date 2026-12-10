@@ -8,12 +8,14 @@ forever to a caller about to drop collections.
 """
 
 import asyncio
+import copy
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.services.vector_db.collection_manifest import (
     MANIFEST_CONFIG_KEY,
+    MANIFEST_ENTRY_PREFIX,
     CollectionManifestStore,
     ManagedCollection,
     ManifestConflictError,
@@ -21,7 +23,7 @@ from app.services.vector_db.collection_manifest import (
 
 
 class FakeKV:
-    """A shared config store, so two manifest stores can race over one key."""
+    """A shared config store, so two manifest stores (two processes) can race over it."""
 
     def __init__(self) -> None:
         self.data: dict = {}
@@ -30,7 +32,7 @@ class FakeKV:
         self.down = False
 
     def as_config_service(self):
-        async def get_config(key, default=None, raise_on_error=False):
+        async def get_config(key, default=None, raise_on_error=False, use_cache=True):
             self.reads += 1
             if self.down:
                 # What ConfigurationService.get_config does with a store
@@ -44,12 +46,46 @@ class FakeKV:
             self.writes += 1
             # Deep-copy through the boundary the way a real KV round trip would,
             # so a store cannot accidentally share a mutable dict with another.
-            self.data[key] = {k: dict(v) for k, v in value.items()}
+            self.data[key] = copy.deepcopy(value)
+
+        async def create_config_if_absent(key, value):
+            if self.down:
+                raise RuntimeError("KV store unreachable")
+            if key in self.data:
+                return False
+            self.writes += 1
+            self.data[key] = copy.deepcopy(value)
+            return True
+
+        async def delete_config(key):
+            self.writes += 1
+            return self.data.pop(key, None) is not None
+
+        async def list_keys_in_directory(directory):
+            if self.down:
+                raise RuntimeError("KV store unreachable")
+            return [key for key in self.data if key.startswith(directory)]
 
         svc = MagicMock()
         svc.get_config = AsyncMock(side_effect=get_config)
         svc.set_config = AsyncMock(side_effect=set_config)
+        svc.create_config_if_absent = AsyncMock(side_effect=create_config_if_absent)
+        svc.delete_config = AsyncMock(side_effect=delete_config)
+        svc.list_keys_in_directory = AsyncMock(side_effect=list_keys_in_directory)
         return svc
+
+    def names(self) -> set[str]:
+        """The collections stored, as a fresh process reads them."""
+        legacy = self.data.get(MANIFEST_CONFIG_KEY)
+        names = set(legacy) if isinstance(legacy, dict) else set()
+        for key, value in self.data.items():
+            if key.startswith(MANIFEST_ENTRY_PREFIX):
+                name = key[len(MANIFEST_ENTRY_PREFIX):]
+                if value == {"forgotten": True}:
+                    names.discard(name)
+                else:
+                    names.add(name)
+        return names
 
 
 def _entry(name: str, dimension: int = 1024, ctype: str = "records") -> ManagedCollection:
@@ -162,6 +198,93 @@ class TestConcurrentWriters:
         await a.forget("a_records")
 
         assert [e.name for e in await _store(kv).list()] == ["b_records"]
+
+
+class TestProcessesInterleaved:
+    """Two processes each read, then write. With the whole manifest as one value, the second write was built from a
+    read taken before the first landed, and erased it: the guard then saw no model on a collection holding vectors."""
+
+    @staticmethod
+    def _between_read_and_write(kv: FakeKV, other) -> None:  # noqa: ANN001
+        """Run ``other`` (the second process's whole update) right after the first process's next manifest read."""
+        svc = kv.as_config_service()
+        real = svc.get_config.side_effect
+        pending = [other]
+
+        async def get_config(key, default=None, raise_on_error=False, use_cache=True):  # noqa: ANN202
+            value = await real(key, default, raise_on_error, use_cache)
+            if pending and key == MANIFEST_CONFIG_KEY:
+                await pending.pop()()
+            return value
+
+        svc.get_config = AsyncMock(side_effect=get_config)
+        return svc
+
+    @pytest.mark.asyncio
+    async def test_records_of_two_collections_that_interleave_both_survive(self):
+        kv = FakeKV()
+        second = _store(kv)
+        svc = self._between_read_and_write(kv, lambda: second.record(_entry("slack_records")))
+        await CollectionManifestStore(svc, MagicMock()).record(_entry("drive_records"))
+        assert kv.names() == {"drive_records", "slack_records"}
+
+    @pytest.mark.asyncio
+    async def test_a_forget_that_interleaves_with_a_record_of_another_collection_stays_forgotten(self):
+        kv = FakeKV()
+        await _store(kv).record(_entry("old_records"))
+        second = _store(kv)
+        svc = self._between_read_and_write(kv, lambda: second.forget("old_records"))
+        await CollectionManifestStore(svc, MagicMock()).record(_entry("new_records"))
+        assert kv.names() == {"new_records"}
+
+    @pytest.mark.asyncio
+    async def test_a_relabel_that_interleaves_with_a_record_of_another_collection_is_kept(self):
+        kv = FakeKV()
+        await _store(kv).record(_entry("records"))
+        second = _store(kv)
+        relabelled = ManagedCollection("records", "records", 1024, "single", embedding_model="BAAI/bge-m3")
+        svc = self._between_read_and_write(kv, lambda: second.record(relabelled))
+        await CollectionManifestStore(svc, MagicMock()).record(_entry("entities", ctype="entities"))
+        assert (await _store(kv).get("records", fresh=True)).embedding_model == "BAAI/bge-m3"
+
+    @pytest.mark.asyncio
+    async def test_two_processes_that_name_one_new_collection_for_two_types_cannot_both_win(self):
+        kv = FakeKV()
+        second = _store(kv)
+        svc = self._between_read_and_write(kv, lambda: second.record(_entry("shared", ctype="entities")))
+        with pytest.raises(ManifestConflictError):
+            await CollectionManifestStore(svc, MagicMock()).record(_entry("shared", ctype="records"))
+        assert (await _store(kv).get("shared", fresh=True)).collection_type == "entities"
+
+    @pytest.mark.asyncio
+    async def test_an_entry_that_keeps_being_created_elsewhere_fails_the_write(self):
+        kv = FakeKV()
+        svc = kv.as_config_service()
+        svc.create_config_if_absent = AsyncMock(return_value=False)  # another process always gets there first, then it vanishes
+        with pytest.raises(RuntimeError, match="kept changing"):
+            await CollectionManifestStore(svc, MagicMock()).record(_entry("c"))
+        assert svc.create_config_if_absent.await_count == 3
+
+
+class TestEarlierWholeMapValue:
+    """What an earlier release stored is read, and never written again."""
+
+    @pytest.mark.asyncio
+    async def test_its_entries_are_listed_updated_and_forgotten_without_rewriting_it(self):
+        kv = FakeKV()
+        kv.data[MANIFEST_CONFIG_KEY] = {
+            "a": {"name": "a", "collection_type": "records", "embedding_dimension": 1024, "strategy_name": "single"},
+            "b": {"name": "b", "collection_type": "records", "embedding_dimension": 1024, "strategy_name": "single"},
+        }
+        before = copy.deepcopy(kv.data[MANIFEST_CONFIG_KEY])
+        store = _store(kv)
+        assert {e.name for e in await store.list()} == {"a", "b"}
+        await store.record(_entry("a", dimension=768))
+        await store.forget("b")
+        assert kv.data[MANIFEST_CONFIG_KEY] == before
+        assert [(e.name, e.embedding_dimension) for e in await _store(kv).list(fresh=True, strict=True)] == [("a", 768)]
+        await store.record(_entry("b"))  # recorded again after it was forgotten
+        assert kv.names() == {"a", "b"}
 
 
 class TestFreshness:
@@ -341,7 +464,7 @@ class TestReadModifyWriteNeverClobbers:
             await _store(kv).record(_entry("c"))
 
         assert kv.writes == writes_before, "record wrote after a read it could not make"
-        assert set(kv.data[MANIFEST_CONFIG_KEY]) == {"a", "b"}
+        assert kv.names() == {"a", "b"}
 
     @pytest.mark.asyncio
     async def test_forget_over_an_unreadable_store_raises_instead_of_reporting_success(self):
@@ -351,7 +474,7 @@ class TestReadModifyWriteNeverClobbers:
         with pytest.raises(RuntimeError):
             await _store(kv).forget("a")
 
-        assert set(kv.data[MANIFEST_CONFIG_KEY]) == {"a", "b"}
+        assert kv.names() == {"a", "b"}
 
     @pytest.mark.asyncio
     async def test_a_rejected_write_raises_and_does_not_claim_the_new_state(self):
@@ -362,10 +485,11 @@ class TestReadModifyWriteNeverClobbers:
         svc.set_config = AsyncMock(return_value=False)
         store = CollectionManifestStore(svc, MagicMock())
 
+        await store.record(_entry("c"))  # the first entry is created, not written over
         with pytest.raises(RuntimeError, match="Could not save the collection manifest"):
-            await store.record(_entry("c"))
+            await store.record(_entry("c", dimension=768))
 
-        assert "c" not in [e.name for e in await store.list()], "cache claims a write that failed"
+        assert (await store.get("c")).embedding_dimension == 1024, "cache claims a write that failed"
 
     @pytest.mark.asyncio
     async def test_record_still_repairs_malformed_content(self):
@@ -378,4 +502,5 @@ class TestReadModifyWriteNeverClobbers:
 
         await _store(kv).record(_entry("c"))
 
-        assert set(kv.data[MANIFEST_CONFIG_KEY]) == {"c"}
+        assert kv.names() == {"c"}
+        assert [e.name for e in await _store(kv).list(fresh=True, strict=True)] == ["c"]
