@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.modules.code_graph.connectors import is_repo_file_without_points
 from app.modules.indexing.record_republish import forced_reindex_event
 from app.modules.indexing.vrid_guard import guard_virtual_record
 from app.modules.pipeline.parse_now import is_folder_record
@@ -117,6 +118,9 @@ def _candidate(record: dict[str, Any], indexed_before_ms: int) -> bool:
         and not record.get(PENDING_VIRTUAL_RECORD_ID)
         and not record.get("isPlaceholder")
         and not is_folder_record(record)
+        # Indexed to no points on purpose.
+        and not is_repo_file_without_points(
+            record.get("connectorName"), record.get("recordType"), record.get("recordName"), record.get("externalRecordId"))
         and isinstance(indexed_at, (int, float))
         and indexed_at < indexed_before_ms
     )

@@ -67,10 +67,11 @@ def _for_generation(node: object) -> object:
             return {**node, **_OPAQUE_OBJECT}
         out = {k: _for_generation(v) for k, v in node.items()}
         if _names_free_keys(out):
-            # The reserved key is rejected outside the schemas (canonical_json, validate_contract), so it is excluded
-            # on top of any key rule the schema has of its own (mcp[].pins in run-spec names only a length).
-            own = out.get("propertyNames")
-            out["propertyNames"] = _NO_RESERVED_KEY if own is None else {"allOf": [own, _NO_RESERVED_KEY]}
+            # The reserved key is rejected outside the schemas (canonical_json, validate_contract), so it is
+            # excluded here too, alongside any key rule the schema has of its own (run-spec's `mcp.pins`).
+            out["propertyNames"] = (
+                {"allOf": [out["propertyNames"], _NO_RESERVED_KEY]} if "propertyNames" in out else _NO_RESERVED_KEY
+            )
         pattern = out.get("pattern")
         if isinstance(pattern, str) and pattern.endswith("$"):
             out["pattern"] = pattern[:-1] + r"\Z"
@@ -120,6 +121,17 @@ def test_generated_instances_validate_in_pydantic_and_zod(schema: ContractSchema
     assert [r["canonical"].encode("utf-8") for r in results] == items
 
 
+def test_generation_never_offers_the_reserved_key_where_a_schema_has_its_own_key_rule() -> None:
+    # run-spec's `mcp.pins` limits its keys' length; generation kept that rule and dropped the reserved-key one.
+    keys = Draft202012Validator(
+        _for_generation({"type": "object", "propertyNames": {"minLength": 1}, "additionalProperties": {"type": "string"}})
+    )
+
+    assert not keys.is_valid({RESERVED_KEY: "x"})
+    assert not keys.is_valid({"": "x"})
+    assert keys.is_valid({"a": "x"})
+
+
 def _free_key_objects(node: object) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     stack = [node]
@@ -136,18 +148,13 @@ def _free_key_objects(node: object) -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize("schema", instance_schemas(), ids=str)
 def test_generation_never_names_a_key_canonical_json_refuses(schema: ContractSchema) -> None:
-    # The generator once kept a schema's own propertyNames (run-spec's mcp[].pins) without the reserved key's exclusion
-    # and, now and then, generated {"__proto__": ...}, which canonical_json refuses.
+    # Every object generation can give a key it does not name refuses the key canonical_json refuses.
     objects = _free_key_objects(_for_generation(bundle(schema)))
     admitted = [o for o in objects if Draft202012Validator(o["propertyNames"]).is_valid(RESERVED_KEY)]
     assert admitted == []
 
 
-def test_a_schemas_own_key_rule_keeps_the_reserved_key_out() -> None:
-    node = _for_generation({"type": "object", "propertyNames": {"minLength": 1}, "additionalProperties": {"type": "string"}})
-    assert isinstance(node, dict)
-    names = Draft202012Validator(node["propertyNames"])
-    assert names.is_valid("pin") and not names.is_valid(RESERVED_KEY) and not names.is_valid("")
+def test_generation_never_offers_the_reserved_key_where_only_patterns_or_a_union_type_name_the_keys() -> None:
     pattern_only = _for_generation({"type": "object", "additionalProperties": False, "patternProperties": {"^_": {}}})
     assert isinstance(pattern_only, dict)
     assert not Draft202012Validator(pattern_only["propertyNames"]).is_valid(RESERVED_KEY)

@@ -75,6 +75,10 @@ from app.models.blocks import (
     SemanticMetadata,
 )
 from app.models.entities import Record
+from app.modules.code_graph.connectors import (
+    is_repo_doc_file,
+    is_repo_file_without_points,
+)
 from app.modules.indexing import keep_old_copy, rekey_metrics
 from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.embed_resume import (
@@ -533,12 +537,13 @@ def _server_counts(
 async def _model_window(embeddings: object) -> _Window | None:
     """The window of the local embedding model, or None for any other provider.
 
+    Resolved under every policy: a repository's docs take B whatever ``EMBED_POINT_POLICY`` says.
     shortcut: hosted providers expose neither a limit nor a tokenizer, so they
     use the ceiling (``PIPESHUB_EMBED_TOKEN_LIMIT``, default 8191) counted with
     cl100k; set that variable for a hosted model with a smaller window.
     """
     ask = getattr(embeddings, "max_input_tokens", None)
-    if _point_policy() not in _BLOCK_POLICIES or not inspect.iscoroutinefunction(ask):
+    if not inspect.iscoroutinefunction(ask):
         return None
     limit = await ask()
     if not isinstance(limit, int) or limit <= 0:
@@ -1152,6 +1157,7 @@ def _build_text_documents(
     window: _Window | None = None,
     headings: Mapping[int, str] | None = None,
     packed: Counter | None = None,
+    policy: str | None = None,
 ) -> List[Document]:
     """Sentence-split each text block into embeddable Documents.
 
@@ -1163,13 +1169,14 @@ def _build_text_documents(
     written (``_min_alnum_for_sentence_point``), and a code block (a diff, a
     fenced snippet) is cut into whole lines up to 256 tokens instead of
     sentences, each piece led by ``headings[block.index]``.
-    ``packed`` counts the blocks packed either way.
+    ``packed`` counts the blocks packed either way. ``policy`` overrides
+    ``EMBED_POINT_POLICY`` for this record.
 
     CPU-bound (regex/rule-based sentence segmentation); callers run it on
     ``_RECORD_CPU`` to keep the event loop responsive.
     """
     documents: List[Document] = []
-    policy = _point_policy()
+    policy = policy or _point_policy()
     # Links stay in the stored block for citations; only the embedded
     # text loses their targets.
     block_texts = [anchor_text_only(b.data or "") for b in text_blocks]
@@ -1659,6 +1666,7 @@ def _process_text_blocks(
     window: _Window | None = None,
     headings: Mapping[int, str] | None = None,
     packed: Counter | None = None,
+    policy: str | None = None,
 ) -> List[Document]:
     """Detect language and build embeddable Documents for a record's text blocks.
 
@@ -1666,7 +1674,7 @@ def _process_text_blocks(
     ``_RECORD_CPU`` call (see call site in ``index_documents``).
     """
     language = _detect_record_language(text_blocks)
-    return _build_text_documents(text_blocks, virtual_record_id, org_id, language, window, headings, packed)
+    return _build_text_documents(text_blocks, virtual_record_id, org_id, language, window, headings, packed, policy)
 
 
 def _storage_reconcile_enabled() -> bool:
@@ -1773,7 +1781,7 @@ def _throttle_in_chain(gateway: EmbeddingGateway, exc: BaseException) -> BaseExc
 
 
 class VectorStore(Transformer):
-    # The embedding model's input window, once known; None until then and under policy A.
+    # The embedding model's input window, once known; None until then and for a hosted model.
     model_window: _Window | None = None
     # Releases an abandoned virtual record (points, stored content, mapping row); bound by the sink orchestrator.
     release_abandoned_virtual_record: Callable[[str, str], Awaitable[Any]] | None = None
@@ -2083,8 +2091,8 @@ class VectorStore(Transformer):
                     # The moved points were written from payloads read moments earlier: membership is re-applied from the graph, and
                     # a record deleted meanwhile is released, as after any other write of points.
                     with stage("vector.cleanup"):
-                        await self._cleanup_orphaned_embeddings_if_needed(record_id, virtual_record_id, org_id, record)
-                        await self._resync_membership_after_write(virtual_record_id, record_id)
+                        if not await self._cleanup_orphaned_embeddings_if_needed(record_id, virtual_record_id, org_id, record):
+                            await self._resync_membership_after_write(virtual_record_id, record_id, record_checked=True)
                     await self._sweep_stray_points(record, record.block_containers)
                     return True
             if log is not None and not rekey_ids and recorded is not None:
@@ -2746,6 +2754,7 @@ class VectorStore(Transformer):
         record_id: str | None = None,
         *,
         coverage: WriteCoverage | None = None,
+        record_checked: bool = False,
     ) -> None:
         """Re-apply membership from graph once the points for this VRID exist.
 
@@ -2772,9 +2781,12 @@ class VectorStore(Transformer):
         ``coverage`` says what the caller's write covered (see ``WriteCoverage``). A first write that covered every chunk, by a run
         that holds an open token, may skip the recomputation when nothing changed (see ``membership_seq``); every other call
         recomputes membership as before.
+
+        ``record_checked`` says the caller read the record after its last write and found it there
+        (``_cleanup_orphaned_embeddings_if_needed``, which raises when its read fails), so it is not read again.
         """
         try:
-            if record_id and await self._record_is_gone(record_id):
+            if record_id and not record_checked and await self._record_is_gone(record_id):
                 self.logger.warning(
                     "Record %s disappeared while it was being indexed; "
                     "reconciling virtual record %s so its points are not orphaned",
@@ -2862,23 +2874,26 @@ class VectorStore(Transformer):
                 virtual_record_id=virtual_record_id, record_id=record_id,
             )
 
-    async def _record_is_gone(self, record_id: str) -> bool:
-        """True only when the graph positively reports the record as absent.
+    async def _record_is_gone(self, record_id: str) -> bool | None:
+        """True only when the graph positively reports the record as absent; False when it is there.
 
-        A lookup failure returns False: not knowing is not the same as knowing it
-        is gone, and the caller uses this to decide whether deleting is allowed.
+        A lookup failure returns None, which is falsy: not knowing is not the same
+        as knowing it is gone, and the caller uses this to decide whether deleting
+        is allowed.
         """
         try:
+            # Without raise_on_error a provider answers a failed read with None, which would read as a deletion.
             return (
                 await self.graph_provider.get_document(
-                    record_id, CollectionNames.RECORDS.value
+                    record_id, CollectionNames.RECORDS.value, raise_on_error=True
                 )
             ) is None
         except Exception as e:
-            self.logger.warning(
-                "Could not confirm whether record %s still exists: %s", record_id, e
+            log_failure(
+                self.logger, "membership.record_check_failed", e,
+                level=logging.WARNING, include_error_text=False, record_id=record_id,
             )
-            return False
+            return None
 
     async def _bind_membership(
         self, virtual_record_id: str, record: Optional["Record"] = None, org_id: str | None = None
@@ -3136,13 +3151,23 @@ class VectorStore(Transformer):
         virtual_record_id: str,
         org_id: str,
         record: Optional["Record"] = None,
-    ) -> None:
-        """Release the virtual record when the record was deleted while it was indexed."""
-        record_doc = await self.graph_provider.get_document(
-            record_id, CollectionNames.RECORDS.value
-        )
+    ) -> bool:
+        """Release the virtual record when the record was deleted while it was indexed. True when it was released.
+
+        A failed read raises: an outage is not a deletion, and going on would only meet the same outage at the next graph
+        step. The job fails as retryable and its retry checks again.
+        """
+        try:
+            record_doc = await self.graph_provider.get_document(
+                record_id, CollectionNames.RECORDS.value, raise_on_error=True
+            )
+        except Exception as e:
+            # An IndexingError is retried wherever this runs; some callers (the re-key move) sit outside index_documents' wrapper.
+            raise IndexingError(
+                "Could not read the record after its points were written", details={"record_id": record_id},
+            ) from e
         if record_doc is not None:
-            return
+            return False
 
         self.logger.info(
             f"Record {record_id} not found in org {org_id}; "
@@ -3153,6 +3178,7 @@ class VectorStore(Transformer):
         # record on another VRID is no reason to keep them; that kept them forever.
         await _require_lease("the release of an orphaned virtual record")
         await self._release_abandoned(org_id, virtual_record_id)
+        return True
 
     async def _release_abandoned(self, org_id: str, virtual_record_id: str) -> None:
         """Release a copy whose record is gone through the one release owner: points, stored content, then the mapping row."""
@@ -4686,6 +4712,14 @@ class VectorStore(Transformer):
                 self.logger.info("Added code documents for embedding")
 
             # ── Text blocks ──
+            repo_record = (getattr(record, "connector_name", None), getattr(record, "record_type", None))
+            if text_blocks and is_repo_file_without_points(
+                    *repo_record, getattr(record, "record_name", None), getattr(record, "external_record_id", None)):
+                if is_reconciliation or not is_fresh_vrid(virtual_record_id):
+                    # Points an earlier index wrote for them go too.
+                    await self.delete_blocks_by_ids(
+                        {b.id for b in text_blocks}, virtual_record_id, collection_name, org_id=org_id)
+                text_blocks = []
             if text_blocks:
                 try:
                     code_text = [b for b in text_blocks if _is_code_text(b)]
@@ -4701,6 +4735,8 @@ class VectorStore(Transformer):
                             lambda: _process_text_blocks(
                                 text_blocks, virtual_record_id, org_id,
                                 self.model_window, headings, packed,
+                                # A repo's docs as one point a block: their sentence points crowded its code out of search.
+                                "B" if is_repo_doc_file(*repo_record) else None,
                             ),
                             _TEXT_PROCESSING_TIMEOUT_S,
                             _RECORD_CPU,
@@ -5006,10 +5042,8 @@ class VectorStore(Transformer):
             )
 
             with stage("vector.cleanup"):
-                await self._cleanup_orphaned_embeddings_if_needed(
-                    record_id, virtual_record_id, org_id, record
-                )
-                await self._resync_membership_after_write(virtual_record_id, record_id, coverage=coverage)
+                if not await self._cleanup_orphaned_embeddings_if_needed(record_id, virtual_record_id, org_id, record):
+                    await self._resync_membership_after_write(virtual_record_id, record_id, coverage=coverage, record_checked=True)
             return True
 
         except (IndexingError, VectorStoreError, DocumentProcessingError, EmbeddingError, NonRetryableError, RecordBusy):

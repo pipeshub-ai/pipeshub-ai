@@ -14,6 +14,7 @@ from tests.support.log_capture import (
     assert_not_logged_mock,
     assert_text_free,
     failure_line,
+    logged_line,
 )
 
 EMAIL = "alice.liddell@example.test"
@@ -174,6 +175,33 @@ class TestAssertTextFree:
     def test_nothing_captured_fails(self, caplog_debug) -> None:
         with pytest.raises(AssertionError, match="no log records"):
             assert_text_free(caplog_debug.records, EMAIL)
+
+
+class TestLoggedLine:
+    def test_returns_the_one_line_at_the_level_holding_every_value(self, caplog_debug) -> None:
+        log.debug("x.fetch failure=auth blobs=1")
+        log.info("x.fetch failure=auth blobs=2")
+        log.info("x.other", extra={"failure": "AUTH"})
+        line = logged_line(caplog_debug.records, logging.INFO, "x.fetch", "failure=auth ")
+        assert line.getMessage() == "x.fetch failure=auth blobs=2"
+
+    def test_a_value_in_a_field_counts(self, caplog_debug) -> None:
+        log.info("x.fetch", extra={"connector_id": "c-9"})
+        assert logged_line(caplog_debug.records, logging.INFO, "x.fetch", "c-9").getMessage() == "x.fetch"
+
+    @pytest.mark.parametrize("emit", [
+        lambda: log.info("x.fetch failure=authority"),  # not the value with its trailing space
+        lambda: log.warning("x.fetch failure=auth "),  # another level
+        lambda: (log.info("x.fetch failure=auth "), log.info("x.fetch failure=auth ")),  # not one
+    ])
+    def test_no_line_or_more_than_one_fails(self, caplog_debug, emit) -> None:
+        emit()
+        with pytest.raises(AssertionError, match="expected one INFO line"):
+            logged_line(caplog_debug.records, logging.INFO, "x.fetch", "failure=auth ")
+
+    def test_nothing_captured_fails(self, caplog_debug) -> None:
+        with pytest.raises(AssertionError, match="no log records"):
+            logged_line(caplog_debug.records, logging.INFO, "x.fetch")
 
 
 class TestFailureLine:

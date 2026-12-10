@@ -40,6 +40,7 @@ from uuid import uuid4
 
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
+from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.registry.auth_builder import AuthBuilder
 from app.connectors.core.registry.tool_builder import (
@@ -48,6 +49,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetCategory,
 )
 from app.telemetry.modules import code_graph_metrics
+from app.utils.error_class import log_failure
 from app.utils.record_access import knowledge_user_id_of
 
 from .diff_impact import impact_of_diff_impl
@@ -877,7 +879,34 @@ class CodeGraph:
             and not result.get("truncated")
         ):
             self._state.setdefault("full_records_fetched", set()).add(record_id)
+        if record_id and "error" not in result:
+            await self._cite_read(result, record_id, path)
         return self._to_output(as_untrusted(result))
+
+    async def _cite_read(self, result: dict[str, Any], record_id: str, path: str | None) -> None:
+        """Give a read a Citation ID, as knowledge tools give what they show.
+
+        The citation opens the file's record and quotes the path and lines read;
+        a re-read of the same file keeps its one Citation ID.
+        shortcut: record-level, not the line-anchored `web_url`; add a code-span
+        citation kind in citations.py if line-precise links are wanted.
+        """
+        if "blocks" in result and not result["blocks"]:
+            return  # the read showed nothing (e.g. a range past the file's end): nothing to cite
+        shown_path = result.get("file_path") or path or ""
+        spans = [b for b in result.get("blocks") or [] if isinstance(b, dict)] or [result]
+        starts = [b["start_line"] for b in spans if isinstance(b.get("start_line"), int)]
+        ends = [b["end_line"] for b in spans if isinstance(b.get("end_line"), int)]
+        facts = f"{shown_path} L{min(starts)}-{max(ends)}" if starts and ends else shown_path
+        try:
+            refs = await cite_listed_records(self._state, self._graph_provider, self._org_id, {record_id: facts})
+        except Exception as exc:  # the citation is extra: never lose the read over it
+            log_failure(self._log, "code_graph.read_code.cite_failed", exc, record_id=record_id, include_error_text=False)
+            return
+        if ref := refs.get(record_id):
+            label = re.sub(r"[\[\]()]", "_", shown_path)  # a path can't rewrite the suggested link
+            result["cite"] = ref
+            result["cite_note"] = f"Cite what this read shows as [{label}]({ref})."
 
     @tool(
         path="/tools/codegraph/find_symbol_path",
