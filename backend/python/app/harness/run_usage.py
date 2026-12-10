@@ -1,8 +1,8 @@
-"""What a run's model spend is recorded and checked as beyond its ledger account: an extension point, ``RunUsage``.
+"""What a run's model spend is recorded and checked as beyond its ledger account: an extension point, ``RunUsagePort``.
 
 The run's budget ledger (``MeteredTransport``) bounds the run by its own budget. A build that also records every
 model call of the run where the rest of the product's usage is recorded, or checks a balance the person or the org
-draws on before the run spends, supplies ``RunUsage`` (``edition_services.harness_edition``). The assembler asks it in the attempt's own task, after the
+draws on before the run spends, supplies ``RunUsagePort`` (``edition_services.harness_edition``). The assembler asks it in the attempt's own task, after the
 run's model is built and before the run's first model call (``begin``), and ends what it began when the attempt
 closes (``RunUsageScope.end``). A worker process that runs attempts starts it before it claims any (``start``) and
 stops it on shutdown (``stop``).
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 
 class RunUsageScope:
-    """What ``RunUsage.begin`` began for one attempt."""
+    """What ``RunUsagePort.begin`` began for one attempt."""
 
     async def end(self) -> None:
         """The attempt has ended (or failed to build): settle what was begun. Called once; never raises."""
@@ -32,8 +32,11 @@ class RunUsageScope:
 NO_RUN_USAGE_SCOPE: Final = RunUsageScope()
 
 
-class RunUsage:
-    """Records and checks a run's model spend beyond its ledger account. This class is the no-op default."""
+class RunUsagePort:
+    """Records and checks a run's model spend beyond its ledger account. This class is the no-op default.
+
+    Not ``harness_core``'s ``RunUsage``, the token counts ``Agent.usage`` accumulates over one run.
+    """
 
     async def start(self, config_service: object) -> None:
         """A worker process is about to claim runs. Never raises."""
@@ -48,12 +51,15 @@ class RunUsage:
         return NO_RUN_USAGE_SCOPE
 
 
-NO_RUN_USAGE: Final = RunUsage()
+NO_RUN_USAGE: Final = RunUsagePort()
 
 
-def run_usage() -> RunUsage:
-    """The ``RunUsage`` supplied to the harness; ``NO_RUN_USAGE`` in this build."""
-    return edition_services.harness_edition().port(RunUsage, NO_RUN_USAGE)
+def run_usage() -> RunUsagePort:
+    """The ``RunUsagePort`` supplied to the harness; ``NO_RUN_USAGE`` in this build."""
+    return edition_services.harness_edition().port(RunUsagePort, NO_RUN_USAGE)
 
 
-__all__ = ["NO_RUN_USAGE", "NO_RUN_USAGE_SCOPE", "RunUsage", "RunUsageScope", "run_usage"]
+# shortcut: the old name, still imported (and used as the port key) by builds that supply this port; drop once they import RunUsagePort.
+RunUsage = RunUsagePort
+
+__all__ = ["NO_RUN_USAGE", "NO_RUN_USAGE_SCOPE", "RunUsagePort", "RunUsageScope", "run_usage"]

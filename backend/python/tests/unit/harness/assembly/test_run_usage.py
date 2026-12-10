@@ -1,4 +1,4 @@
-"""RunUsage: the assembler asks the port at each attempt's start and ends it with the attempt."""
+"""RunUsagePort: the assembler asks the port at each attempt's start and ends it with the attempt."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.harness.run_usage import (
     NO_RUN_USAGE,
     NO_RUN_USAGE_SCOPE,
-    RunUsage,
+    RunUsagePort,
     RunUsageScope,
     run_usage,
 )
@@ -46,7 +46,7 @@ class _Scope(RunUsageScope):
         self.ended += 1
 
 
-class _Recorder(RunUsage):
+class _Recorder(RunUsagePort):
     def __init__(self, refuse: bool = False) -> None:
         self.refuse = refuse
         self.begun: list[tuple[RunContext, ResolvedModel]] = []
@@ -74,7 +74,7 @@ async def _build(services: w.Services, **spec: object) -> AssembledRuntime:
 
 
 def test_the_harness_reads_a_run_usage() -> None:
-    assert isinstance(run_usage(), RunUsage)
+    assert isinstance(run_usage(), RunUsagePort)
 
 
 async def test_the_default_does_nothing() -> None:
@@ -128,3 +128,10 @@ async def test_an_attempt_that_fails_after_its_tools_load_ends_its_usage_once(
         _ = await _build(w.Services(), tool_ids=[JIRA_SEARCH])
     assert len(recorder.begun) == 1
     assert recorder.scope.ended == 1
+
+
+def test_the_old_name_is_the_same_port() -> None:
+    """A build that supplies the port under its old name keys the same port the harness reads."""
+    from app.harness.run_usage import RunUsage
+
+    assert RunUsage is RunUsagePort
