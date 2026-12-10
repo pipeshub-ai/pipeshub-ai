@@ -241,7 +241,8 @@ async def await_with_retry(
     """``fn`` with up to ``max_retries`` attempts. With ``throttle_window_s``, a provider throttle (429) is instead
     retried until that many seconds have been slept on throttles, and never so late that the next attempt runs into the
     time the request's deadline keeps for the vector search after it: a search's one query vector waits out a quota that a bulk indexing run is draining,
-    rather than failing after a few seconds. Other failures keep their own ``max_retries`` budget."""
+    rather than failing after a few seconds. Other failures keep their own ``max_retries`` budget; with a window they also
+    stop before a wait that would leave the search too little time."""
     total_attempts = max(1, max_retries)
     attempt = 0
     failures = 0  # failures other than a throttle retried in the window: the max_retries budget
@@ -263,13 +264,8 @@ async def await_with_retry(
                 # Not the provider's Retry-After: on a key with a limit the 429 has paused indexing for that long,
                 # so the quota it frees goes to this query's next attempt.
                 left = throttle_window_s - throttle_slept
-                if (deadline_left := seconds_left()) is not None:
-                    # Fit the wait and the next attempt before the time the vector search needs after this embed (as
-                    # search_retry fits its budget), so a retry that succeeds still leaves the search room to run.
-                    next_attempt = max(time.monotonic() - started, _MIN_NEXT_ATTEMPT_SECONDS)
-                    left = min(
-                        left, deadline_left - DEADLINE_RESERVE_SECONDS - MIN_DEADLINE_BUDGET_SECONDS - next_attempt
-                    )
+                if (room := _wait_room(started)) is not None:
+                    left = min(left, room)
                 if left <= 0:
                     raise
                 delay = min(retry_delay_seconds(attempt), left)
@@ -279,6 +275,9 @@ async def await_with_retry(
                 if failures >= total_attempts:
                     raise
                 delay = retry_delay_seconds(failures)
+                # On the query path a transient wait, like a throttle wait, must still leave the search its reserve.
+                if throttle_window_s is not None and (room := _wait_room(started)) is not None and delay > room:
+                    raise
             logger.warning(
                 "embedding.retry",
                 extra={
@@ -292,6 +291,16 @@ async def await_with_retry(
                 },
             )
             await asyncio.sleep(delay)
+
+
+def _wait_room(started: float) -> float | None:
+    """Seconds a retry wait may take and still fit the next attempt before the time the vector search needs after this
+    embed (as search_retry fits its budget), so a retry that succeeds leaves the search room to run. None without a
+    request deadline."""
+    if (deadline_left := seconds_left()) is None:
+        return None
+    next_attempt = max(time.monotonic() - started, _MIN_NEXT_ATTEMPT_SECONDS)
+    return deadline_left - DEADLINE_RESERVE_SECONDS - MIN_DEADLINE_BUDGET_SECONDS - next_attempt
 
 
 def _is_throttle(exc: BaseException) -> bool:
