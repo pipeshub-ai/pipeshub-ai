@@ -129,16 +129,31 @@ class TestBackendWrites:
                 release.wait(5)
             return allowed
 
+        import app.telemetry.event_buffer as event_buffer_module
+
+        withdrawing = threading.Event()
+        withdraw = event_buffer_module.set_collection_consent
+
+        def signalled_withdraw(given: bool) -> None:
+            withdrawing.set()  # the switch-off has started: it now waits for the paused write's lock
+            withdraw(given)
+
         monkeypatch.setattr(flag, "telemetry_collecting", paused_after_the_check)
+        monkeypatch.setattr(event_buffer_module, "set_collection_consent", signalled_withdraw)
         writer = threading.Thread(target=counter.inc, name="writer")
-        writer.start()
-        assert checked.wait(5)
-        off = threading.Thread(target=lambda: (EventBuffer().switch_off(), backend.reset()))
-        off.start()
-        off.join(0.2)  # give the switch-off its chance to run ahead of the write
-        release.set()
-        writer.join(5)
-        off.join(5)
+        off = threading.Thread(target=lambda: (EventBuffer().switch_off(), backend.reset()), name="off")
+        try:
+            writer.start()
+            assert checked.wait(5)
+            assert flag._Consent.lock.locked()  # the paused write holds the lock across its check and its write
+            off.start()
+            assert withdrawing.wait(5)
+            assert off.is_alive() and flag._Consent.lock.locked()  # the switch-off waits for the write, it cannot pass it
+        finally:
+            release.set()
+            writer.join(5)
+            off.join(5)
+        assert not writer.is_alive() and not off.is_alive()
         assert "c_race_total 0.0" in backend.serialize()
         assert telemetry_collecting() is False
 

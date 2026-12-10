@@ -185,7 +185,9 @@ def _supplies_org(fn: ast.AST, value: ast.expr) -> bool:
     result, or a name the function assigns such a value to, fills with ``name.update(org_id=...)`` or
     ``name["org_id"] = ...``. ``**{}`` or ``**{"raise_on_error": True}`` passes no organisation."""
     if isinstance(value, ast.Dict):
-        return any(isinstance(k, ast.Constant) and k.value == "org_id" for k in value.keys)
+        # ``{"org_id": None}`` is ``org_id=None``: the unscoped lookup, spelled out.
+        return any(isinstance(k, ast.Constant) and k.value == "org_id" and not (isinstance(v, ast.Constant) and v.value is None)
+                   for k, v in zip(value.keys, value.values))
     if isinstance(value, ast.IfExp):
         return _supplies_org(fn, value.body) or _supplies_org(fn, value.orelse)
     if isinstance(value, ast.Call):
@@ -324,6 +326,7 @@ class TestEveryCallerWithTheOrgPassesIt:
             "async def f(p, user_id, org_id):\n    return await p.get_user_by_user_id(user_id, **{})\n",
             "async def f(p, user_id, org_id):\n    scope = {}\n    return await p.get_user_by_user_id(user_id, **scope)\n",
             "async def f(p, user_id, org_id):\n    return await p.get_user_by_user_id(user_id, **{'raise_on_error': True})\n",
+            "async def f(p, user_id, org_id):\n    return await p.get_user_by_user_id(user_id, **{'org_id': None})\n",
             "async def f(p, user_id, org_id):\n    read = {'raise_on_error': True} if org_id else {}\n    return await p.get_user_by_user_id(user_id, **read)\n",
             "async def f(self):\n    return await self.data_entities_processor.get_user_by_user_id(self.uid)\n",
             "async def f(self, uid):\n    return await self.get_user_by_user_id(uid) if current_org_id() else None\n",
@@ -341,6 +344,7 @@ class TestEveryCallerWithTheOrgPassesIt:
             "empty-spread",
             "empty-spread-name",
             "non-org-spread",
+            "org-none-spread",
             "non-org-spread-name",
             "entities-processor",
             "bound-org",

@@ -17385,6 +17385,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         edge_collections = [e.get('collection') for e in edge_definitions if e.get('collection')]
         if not edge_collections:
             raise Exception(f"Graph '{graph_name}' has no edge collections defined")
+        if graph_name == GraphNames.KNOWLEDGE_GRAPH.value:
+            # The edge collections a build adds (``ADDED_EDGE_COLLECTIONS``) join the same nodes without being edge
+            # definitions of the graph: every cleanup that walks this list removes their edges as well.
+            edge_collections += [c for c in ADDED_EDGE_COLLECTIONS if c not in edge_collections]
         self._edge_collections_by_graph[graph_name] = edge_collections
         return edge_collections
 

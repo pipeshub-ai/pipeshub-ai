@@ -1412,6 +1412,27 @@ class TestEnsureSchema:
         client.create_collection.assert_any_call("extraEdge", edge=True, schema=schema)
 
     @pytest.mark.asyncio
+    async def test_a_node_delete_removes_its_edges_in_the_added_edge_collections(self, connected_provider, monkeypatch) -> None:
+        """An added edge collection is no edge definition of the knowledge graph, yet a node's edges in it go with the
+        node: the cleanup list and the delete's transaction include it."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {"extraEdge": {"rule": {}}})
+        connected_provider._edge_collections_by_graph = {}
+        client = connected_provider.http_client
+        client.get_graph = AsyncMock(return_value={"graph": {"edgeDefinitions": [{"collection": "permission"}]}})
+        client.execute_aql = AsyncMock(return_value=[])
+        connected_provider.begin_transaction = AsyncMock(return_value="txn-1")
+        connected_provider.commit_transaction = AsyncMock()
+        connected_provider.delete_nodes = AsyncMock()
+
+        await connected_provider.delete_nodes_and_edges(["u1"], "users")
+
+        assert await connected_provider._edge_collections_of_graph("knowledgeGraph") == ["permission", "extraEdge"]
+        assert "extraEdge" in connected_provider.begin_transaction.await_args.kwargs["write"]
+        assert "REMOVE k IN `extraEdge`" in client.execute_aql.await_args_list[0].args[0]
+
+    @pytest.mark.asyncio
     async def test_an_apps_schema_not_applied_fails_the_ensure(self, connected_provider) -> None:
         """Every write to an app document is checked against the live schema; a sync whose start is refused does not run."""
         from app.config.constants.arangodb import CollectionNames
