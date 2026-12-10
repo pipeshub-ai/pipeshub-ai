@@ -191,6 +191,17 @@ describe('MCP code-graph tools', () => {
     expect(meta.next).to.include("lines='12-20'")
   })
 
+  it('keeps a blank last row of a requested range', async () => {
+    // def f():\n    x = 1\n\n    return x\n read at lines 2-3: the range reader joins rows with no terminator.
+    fetchStub.resolves(jsonResponse(200, {
+      file_path: 'a.py', lines: '2-3', truncated: false,
+      blocks: [{ qualified_name: 'function:f', kind: 'function', start_line: 2, end_line: 3, code: '    x = 1\n' }],
+    }))
+    const text: string = (await register().get('pipeshub_code_read')!.handler(
+      { repo: 'x/y', file_path: 'a.py', lines: '2-3' })).content[0].text
+    expect(text).to.include('function:f lines 2-3:\n2\t    x = 1\n3\t\n\n{')
+  })
+
   it('numbers a symbol read and each whole-file block from its own start line', async () => {
     fetchStub.resolves(jsonResponse(200, {
       file_path: 'a.py', qualified_name: 'method:C.m', start_line: 98, end_line: 100,
