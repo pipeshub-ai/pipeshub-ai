@@ -176,6 +176,21 @@ export class PgJournalRecordIndex implements JournalRecordIndex<Tx> {
     });
   }
 
+  async markRewritten(
+    orgId: string,
+    runId: string,
+    fromSeq: number,
+  ): Promise<void> {
+    await orgOrJobsUnit(undefined, orgId, REASON, { write: true }, (k) =>
+      k.query(
+        `/* pipeshub:harness.session_events_mark_rewritten */ UPDATE harness.session_events
+            SET doc = doc || jsonb_build_object('rev', COALESCE((doc->>'rev')::int, 0) + 1)
+          WHERE org_id = $1 AND run_id = $2 AND seq >= $3`,
+        [orgId, runId, fromSeq],
+      ),
+    );
+  }
+
   async dropPayloads(
     tx: Tx,
     orgId: string,

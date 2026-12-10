@@ -157,6 +157,18 @@ export class MongoJournalRecordIndex implements JournalRecordIndex<Tx> {
     return written.matchedCount === 1;
   }
 
+  async markRewritten(
+    orgId: string,
+    runId: string,
+    fromSeq: number,
+  ): Promise<void> {
+    await SessionEventModel.collection.updateMany(
+      { orgId, runId, seq: { $gte: fromSeq } },
+      { $inc: { rev: 1 } },
+      MAJORITY_WRITE,
+    );
+  }
+
   async dropPayloads(
     txHandle: Tx | ClientSession,
     orgId: string,

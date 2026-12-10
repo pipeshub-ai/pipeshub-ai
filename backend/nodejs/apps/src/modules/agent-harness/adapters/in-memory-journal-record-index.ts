@@ -119,6 +119,14 @@ export class InMemoryJournalRecordIndex implements JournalRecordIndex {
     return this.journal.replaceContent(orgId, event, was, next);
   }
 
+  async markRewritten(
+    orgId: string,
+    runId: string,
+    fromSeq: number,
+  ): Promise<void> {
+    this.journal.bumpRevision(orgId, runId, fromSeq);
+  }
+
   async dropPayloads(
     _tx: unknown,
     orgId: string,

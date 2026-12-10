@@ -154,6 +154,21 @@ describe('RunJournalReader', () => {
     expect(w.reads.filter(([runId]) => runId === 'run-2'), 'run-2 is still held: one read of its last event').to.deep.equal([['run-2', 0, 1]]);
   });
 
+  it('a run whose rewritten events moved its last event\'s rev is read again, on any Node', async () => {
+    const w = new World();
+    const reader = w.reader();
+    await w.append('run-1', [outcome('c1', { body: CANARY }), turnStarted(1)]);
+    await reader.read(ORG, 'run-1');
+    const stored = (w.store as unknown as { streams: Map<string, JournalEvent[]> }).streams;
+    for (const events of stored.values())
+      for (const event of events) if (event.type === 'tool.outcome') event.data = { ...event.data, receipt: { body: 'gone' } };
+    // What a redaction on another Node does after its rewrite (JournalRecordIndex.markRewritten).
+    w.store.bumpRevision(ORG, 'run-1', 1);
+    const again = await reader.read(ORG, 'run-1');
+    expect(JSON.stringify(again)).to.not.include(CANARY);
+    expect(again).to.deep.equal(await w.whole('run-1'));
+  });
+
   it('a read from a cursor returns the events after it', async () => {
     const w = new World();
     const reader = w.reader();

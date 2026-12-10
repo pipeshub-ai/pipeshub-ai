@@ -280,8 +280,12 @@ export class RunJournalReader {
       }
       const full = page.length === this.pageSize;
       if (anchor !== undefined) {
-        if (page[0]?.seq !== anchor.seq) {
-          // The last event held is not in the store (a journal restored in place): read the run again.
+        if (
+          page[0]?.seq !== anchor.seq ||
+          (page[0].rev ?? 0) !== (anchor.rev ?? 0)
+        ) {
+          // The last event held is not in the store (a journal restored in place), or a deleted record's text left
+          // the run since it was read (its events were rewritten under the same seqs): read the run again.
           this.release(run);
           anchor = undefined;
           after = 0;

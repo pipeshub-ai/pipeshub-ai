@@ -257,6 +257,10 @@ export function describeJournalRecordRedactionContract<Tx>(
       expect(deltas[0]?.knownRecordNames).to.deep.equal([{ id: GONE, name: '' }, { id: KEPT, name: 'Kept' }]);
       expect(deltas[1]?.finalResults).to.deep.equal([{ metadata: { recordId: GONE }, trimmed: true }]);
 
+      // Every event of the rewritten run from its first rewritten one on says so, so a reader holding it reads it again.
+      expect((await raw()).filter((e) => e.runId === 'run-1').every((e) => (e.rev ?? 0) >= 1)).to.equal(true);
+      expect((await raw()).filter((e) => e.runId === 'run-2').every((e) => e.rev === undefined)).to.equal(true);
+
       const answer = events.find((e) => e.type === 'x.pipeshub.answer.finalized')?.data as Record<string, any>;
       expect(answer.answer).to.equal('The answer [1] [2]');
       expect(answer.citations[0]).to.include({ content: '', chunkIndex: 1 });

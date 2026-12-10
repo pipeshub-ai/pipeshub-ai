@@ -867,8 +867,9 @@ When a knowledge record is deleted, the journal keeps no text of it; the rest of
    the last seq that named its record), so a stopped call, or an append that raced it, is found again by its
    redelivery or by the `conversationRecordRedaction` sweep, which also lists the index's record ids and redacts those
    the graph no longer holds. A rewrite is idempotent; one that finds the event changed rolls its transaction back and
-   reads it again, and a call that keeps losing fails, to be retried, with its rows kept. This Node's run journal reader
-   lets go of the rewritten runs; another Node's lets go of a run once it is idle (`RUN_JOURNAL_IDLE_MS`). A session
+   reads it again, and a call that keeps losing fails, to be retried, with its rows kept. A rewrite moves `rev` on its run's events
+   from the first one rewritten; a run journal reader re-reads its last held event on every read, so a reader on any
+   Node that holds a rewritten event reads the run again (the redacting Node's lets go of it at once). A session
    backup leaves the index out and its streams unmarked, so a restored journal is indexed again.
 4. **Integrity.** The envelope (ids, seq, type, writer) and its seal context are unchanged, so the sealing store
    opens the event and the claim-check verifies. The audit chain is left as it is: it holds digests, never content.

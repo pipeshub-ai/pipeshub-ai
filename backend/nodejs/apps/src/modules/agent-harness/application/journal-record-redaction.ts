@@ -116,15 +116,29 @@ export class JournalRecordRedaction<Tx> {
     let events = 0;
     const rewrittenRuns = new Set<string>();
     for (const [streamId, { deleted, runs }] of streams) {
+      /**
+       * Each run's first event this call or an earlier one that stopped may have rewritten: its readers are told even
+       * when this call finds the rewrite done already.
+       */
+      const rewrittenFrom = new Map<string, number>();
       const through = await this.eachEvent(orgId, streamId, async (event) => {
         const naming = RECORD_NAMING_EVENTS.has(event.type);
         const inScope = runs.has(event.runId ?? '');
         if (!naming && !(inScope && TOOL_RESULT_EVENTS.has(event.type))) return;
-        if (await this.rewrite(event, deleted, inScope)) {
-          events += 1;
-          if (event.runId !== undefined) rewrittenRuns.add(event.runId);
-        }
+        const rewritten = await this.rewrite(event, deleted, inScope);
+        if (rewritten) events += 1;
+        if (
+          event.runId !== undefined &&
+          !rewrittenFrom.has(event.runId) &&
+          (rewritten || inScope)
+        )
+          rewrittenFrom.set(event.runId, event.seq);
       });
+      // Before the refs go: a call that stops here is redone, and moves the runs again.
+      for (const [runId, fromSeq] of rewrittenFrom) {
+        await this.deps.index.markRewritten(orgId, runId, fromSeq);
+        rewrittenRuns.add(runId);
+      }
       await this.deps.index.forget(orgId, streamId, [...deleted], through);
     }
     if (rewrittenRuns.size > 0)
