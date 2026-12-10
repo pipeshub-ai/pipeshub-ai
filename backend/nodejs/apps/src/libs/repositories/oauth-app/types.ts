@@ -154,7 +154,9 @@ export interface UpdateOwnedOptions {
    * `overKnowledgeLimit`, nothing is saved and a ConflictError is thrown.
    */
   overClientCredentials?: boolean;
-  /** With `overKnowledgeLimit` or `overClientCredentials`: a stale save is skipped silently (a rollback must not overwrite a later edit). */
+  /** Save only while the stored scopes are exactly these, in this order; otherwise as with `overKnowledgeLimit`. */
+  overAllowedScopes?: string[];
+  /** With any `over…` option: a stale save is skipped silently (a rollback must not overwrite a later edit). */
   ignoreStale?: boolean;
 }
 

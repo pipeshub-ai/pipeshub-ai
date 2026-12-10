@@ -101,6 +101,8 @@ describe('updating the scopes of an OAuth app', () => {
 
     expect(app.allowedScopes).to.deep.equal(['conversation:chat', 'kb:read']);
     expect(app.save.calledTwice).to.equal(true);
+    // Only over the scopes this request saved: a later edit to them stands.
+    expect(app.$where).to.deep.equal({ allowedScopes: ['kb:read'] });
   });
 });
 
@@ -260,8 +262,9 @@ describe('updating what an OAuth app can see', () => {
 
     expect(app.$where).to.deep.equal({
       'knowledgeLimit.apps': ['app-1'],
-      'knowledgeLimit.recordGroups': [],
+      'knowledgeLimit.recordGroups': { $in: [null, []] },
       'knowledgeLimit.records': ['folder-1'],
+      allowedGrantTypes: { $ne: 'client_credentials' },
     });
   });
 
@@ -270,7 +273,10 @@ describe('updating what an OAuth app can see', () => {
 
     await service.updateApp(appId, orgId, userId, true, { knowledgeLimit: limit });
 
-    expect(app.$where).to.deep.equal({ knowledgeLimit: null });
+    expect(app.$where).to.deep.equal({
+      knowledgeLimit: null,
+      allowedGrantTypes: { $ne: 'client_credentials' },
+    });
   });
 
   it('refuses with a conflict, and revokes nothing more, when the limit changed since it was read', async () => {
@@ -336,11 +342,12 @@ describe('updating what an OAuth app can see', () => {
       expect((error as Error).message).to.equal('mongo down');
     }
 
+    // The rollback puts back only the limit, the one field this request changed.
     expect(filters).to.deep.equal([
-      { knowledgeLimit: null },
+      { knowledgeLimit: null, allowedGrantTypes: { $ne: 'client_credentials' } },
       {
         'knowledgeLimit.apps': ['app-1'],
-        'knowledgeLimit.recordGroups': [],
+        'knowledgeLimit.recordGroups': { $in: [null, []] },
         'knowledgeLimit.records': ['folder-1'],
       },
     ]);

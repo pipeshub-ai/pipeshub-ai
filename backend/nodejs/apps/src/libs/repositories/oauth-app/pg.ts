@@ -354,6 +354,9 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
       if (opts?.overClientCredentials !== undefined) {
         stale += ` AND COALESCE('client_credentials' = ANY(allowed_grant_types), false) = ${p.add(opts.overClientCredentials)}::boolean`;
       }
+      if (opts?.overAllowedScopes !== undefined) {
+        stale += ` AND allowed_scopes = ${p.add(opts.overAllowedScopes)}::text[]`;
+      }
       const { rows } = await k.query<AppRow>(
         fill(
           `/* pipeshub:oauth.app_update_owned */ UPDATE oauth.apps SET @{M0} WHERE @{M1}@{M2} RETURNING @{M3}`,

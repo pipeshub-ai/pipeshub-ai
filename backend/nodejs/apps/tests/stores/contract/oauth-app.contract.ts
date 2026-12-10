@@ -239,6 +239,23 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       expect(removed).to.not.have.property('knowledgeLimit');
     });
 
+    it('updateOwned over scopes that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { name: 'Lost' }, { overAllowedScopes: ['kb:read'] });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      await repo.updateOwned(org, me, app._id, { name: 'Skipped' }, { overAllowedScopes: ['kb:read'], ignoreStale: true });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal(app.name);
+      await repo.updateOwned(org, me, app._id, { allowedScopes: ['kb:read'] }, { overAllowedScopes: app.allowedScopes });
+      expect((await repo.findOwned(org, me, app._id))?.allowedScopes).to.deep.equal(['kb:read']);
+    });
+
     it('updateOwned over a client_credentials grant that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
       const org = fx.newId();
       const me = fx.newId();

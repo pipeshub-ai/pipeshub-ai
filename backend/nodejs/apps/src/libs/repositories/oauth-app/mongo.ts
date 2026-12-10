@@ -172,6 +172,9 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
         ? OAuthGrantType.CLIENT_CREDENTIALS
         : { $ne: OAuthGrantType.CLIENT_CREDENTIALS };
     }
+    if (opts?.overAllowedScopes !== undefined) {
+      over.allowedScopes = opts.overAllowedScopes;
+    }
     if (Object.keys(over).length > 0) {
       app.$where = over;
     }

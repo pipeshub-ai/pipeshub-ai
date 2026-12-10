@@ -300,6 +300,22 @@ describe('OAuthAppService - knowledge limit on client_credentials apps', () => {
         })
       }
 
+      // Putting back only the limit would leave client_credentials with it.
+      it('puts the grant back with the limit when revoking fails', async () => {
+        const app = storedApp([OAuthGrantType.AUTHORIZATION_CODE], malformed)
+        revokeAll().rejects(new Error('down'))
+
+        const error = await update(app, {
+          allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE, OAuthGrantType.CLIENT_CREDENTIALS],
+          knowledgeLimit: null,
+        })
+
+        expect((error as Error).message).to.equal('down')
+        expect(app.allowedGrantTypes).to.deep.equal([OAuthGrantType.AUTHORIZATION_CODE])
+        expect(app.knowledgeLimit).to.equal(malformed)
+        expect(app.save.callCount).to.equal(3)
+      })
+
       it('gains client_credentials when the same save removes it', async () => {
         const app = storedApp([OAuthGrantType.AUTHORIZATION_CODE], malformed)
 

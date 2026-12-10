@@ -740,6 +740,8 @@ export class OAuthAppService {
     }
 
     const previousScopes = [...app.allowedScopes];
+    const previousGrantTypes = [...app.allowedGrantTypes];
+    const previousStoredLimit = app.knowledgeLimit;
     // Nothing validated the stored limit. One that cannot be read (a list
     // missing, not ids, or naming nothing) is compared with nothing: the
     // tokens issued under it may carry anything, so replacing or removing it
@@ -850,7 +852,7 @@ export class OAuthAppService {
       patch,
       judged
         ? {
-            overKnowledgeLimit: app.knowledgeLimit ?? null,
+            overKnowledgeLimit: previousStoredLimit ?? null,
             overClientCredentials: hadClientCredentials,
           }
         : undefined,
@@ -870,25 +872,39 @@ export class OAuthAppService {
       try {
         await this.oauthTokenService.revokeAllTokensForApp(updated.clientId);
       } catch (error) {
-        // Put back only over the limit this request saved: an edit that
-        // landed since stands, and was judged against what is stored.
-        await repo.updateOwned(
-          orgId,
-          userId,
-          appId,
-          {
-            allowedScopes: previousScopes,
-            knowledgeLimit: previousUnreadable
-              ? app.knowledgeLimit
-              : previousLimit,
-          },
-          {
-            ...(data.knowledgeLimit !== undefined && {
+        // Put back only what this request changed, each field only while it
+        // still holds what this request saved: an edit that landed since
+        // stands, and was judged against what is stored.
+        if (patch.allowedScopes !== undefined) {
+          await repo.updateOwned(
+            orgId,
+            userId,
+            appId,
+            { allowedScopes: previousScopes },
+            { overAllowedScopes: updated.allowedScopes, ignoreStale: true },
+          );
+        }
+        if (hasClientCredentials !== hadClientCredentials) {
+          await repo.updateOwned(
+            orgId,
+            userId,
+            appId,
+            { allowedGrantTypes: previousGrantTypes },
+            { overClientCredentials: hasClientCredentials, ignoreStale: true },
+          );
+        }
+        if (data.knowledgeLimit !== undefined) {
+          await repo.updateOwned(
+            orgId,
+            userId,
+            appId,
+            { knowledgeLimit: previousStoredLimit },
+            {
               overKnowledgeLimit: updated.knowledgeLimit ?? null,
-            }),
-            ignoreStale: true,
-          },
-        );
+              ignoreStale: true,
+            },
+          );
+        }
         throw error;
       }
       this.logger.info('OAuth app access changed; tokens revoked', {

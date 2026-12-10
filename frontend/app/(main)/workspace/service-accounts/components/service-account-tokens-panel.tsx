@@ -115,9 +115,12 @@ export function ServiceAccountTokensPanel({
   // revoke that ends in a later one neither shows its result nor reloads the
   // list: it would show one account's token, or its list, under another's.
   const session = useRef(0);
+  // The account the open panel shows; none while closed. A refresh made for
+  // another account (one an earlier session handed out) starts and applies nothing.
+  const shownAccountId = useRef<string | undefined>(undefined);
 
   const refresh = useCallback(async () => {
-    if (!account) return;
+    if (!account || shownAccountId.current !== account.id) return;
     const request = ++listRequest.current;
     setIsLoading(true);
     try {
@@ -125,7 +128,7 @@ export function ServiceAccountTokensPanel({
         ServiceTokensApi.list(account.id),
         ServiceTokensApi.getScopes(),
       ]);
-      if (request !== listRequest.current) return;
+      if (request !== listRequest.current || shownAccountId.current !== account.id) return;
       setTokens(tokenList.tokens ?? []);
       setAvailableScopes(scopeList.scopes ?? []);
     } catch (err: unknown) {
@@ -136,8 +139,15 @@ export function ServiceAccountTokensPanel({
     }
   }, [account, addToast, t]);
 
+  // Keyed on the id, not the account object: a new object for the same
+  // account must not drop a mint still on its way.
+  const sessionAccountId = open ? account?.id : undefined;
   useEffect(() => {
     session.current += 1;
+    shownAccountId.current = sessionAccountId;
+  }, [open, sessionAccountId]);
+
+  useEffect(() => {
     if (!open) {
       // Reopened for another account, the previous account's rows would show
       // under its title, and reach the row extras with its id, until the list loads.
