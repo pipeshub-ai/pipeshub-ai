@@ -714,10 +714,10 @@ class TestIncludeByFolderPendingOwner:
                 raise RuntimeError("store down")
             await save(key, data)
 
-        monkeypatch.setattr(checkpoints, "update_sync_point", refusing_owners)
-        connector = await eve_picked(box_api, db, checkpoints)
-        assert len(pending_notices(connector)) == 1 and EVE not in (await connector._read_browsed_owners()).values()
-        monkeypatch.undo()
+        with monkeypatch.context() as patch:  # only this patch: the fixtures' own stay for the runs after
+            patch.setattr(checkpoints, "update_sync_point", refusing_owners)
+            connector = await eve_picked(box_api, db, checkpoints)
+            assert len(pending_notices(connector)) == 1 and EVE not in (await connector._read_browsed_owners()).values()
         connector.notify = AsyncMock()
 
         await connector.run_sync()

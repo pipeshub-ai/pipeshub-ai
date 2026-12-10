@@ -10,13 +10,14 @@ import asyncio
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 from box_behaviour_fakes import (
     CONNECTOR_ID,
+    SERVICE_ACCOUNT_ID,
     FakeBoxApi,
     FakeBoxRecordsDb,
-    SERVICE_ACCOUNT_ID,
     FakeCheckpointStore,
     ready_connector,
 )
@@ -790,6 +791,21 @@ async def test_a_folder_the_service_account_owns_is_offered_but_its_owner_is_not
 
     assert "900" in [o.id for o in got.options]
     assert "900" not in await connector._read_browsed_owners()
+
+
+async def test_while_the_service_account_is_unknown_no_owner_is_kept(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Box does not say who the service account is: an owner offered may be it, so the listing keeps none (only a
+    shortcut), and still answers."""
+    world.add_folder("900", "App files", owner=SERVICE_ACCOUNT_ID)
+    connector = await _connector(db, checkpoints)
+    monkeypatch.setattr(connector.data_source, "service_account_id", AsyncMock(return_value=None))
+
+    got = await connector.get_filter_options(FOLDERS, search="App files", limit=50)
+
+    assert "900" in [o.id for o in got.options]
+    assert await connector._read_browsed_owners() == {}
 
 
 async def test_a_folder_offered_again_is_kept_as_the_most_recent(
