@@ -145,6 +145,10 @@ export function ServiceAccountTokensPanel({
   useEffect(() => {
     session.current += 1;
     shownAccountId.current = sessionAccountId;
+    // A request from the previous session no longer clears these when it
+    // settles, so they would otherwise stay on, and keep the panel from closing.
+    setIsMinting(false);
+    setIsRevoking(false);
   }, [open, sessionAccountId]);
 
   useEffect(() => {
@@ -309,11 +313,13 @@ export function ServiceAccountTokensPanel({
       title={account ? account.fullName : t('workspace.serviceAccounts.tokens.title')}
       icon={<MaterialIcon name="key" size={18} />}
       hideFooter
-      // A token's value is shown once, in this panel: closing it while the
-      // token is created would drop the value with no way to read it again.
+      // A token's value is shown once, in this panel: closing it, or moving
+      // by keyboard to another account's tokens, while the token is created
+      // would drop the value with no way to read it again.
       closeBlockedReason={
         isMinting ? t('workspace.serviceAccounts.tokens.closeWhileMinting') : undefined
       }
+      trapFocus={isMinting}
     >
       <Flex direction="column" gap="4">
         {account && (
