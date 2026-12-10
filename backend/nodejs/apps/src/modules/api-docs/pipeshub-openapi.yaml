@@ -13976,8 +13976,8 @@ components:
         names, and it is absent when the request sent no `filters` either (in an agent chat:
         the agent's own knowledge). A list the request left out stays absent (in an agent
         chat: the agent's own sources of that kind, unless the scope selects record groups,
-        folders or records, which are then the whole scope); an empty list stays empty (none
-        of that kind). Its nodes may hold only `id`; such a node is accepted back on a later
+        folders or records: then a left-out `apps` or `kb` is none of that kind, and the
+        lists sent are kept); an empty list stays empty (none of that kind). Its nodes may hold only `id`; such a node is accepted back on a later
         request.
       properties:
         apps:
@@ -14681,8 +14681,8 @@ components:
             to force no knowledge sources for this turn.
             Omitted, or `null`, the turn searches the agent's own knowledge and nothing
             else; a list left out of `filters` is all of the agent's sources of that kind,
-            unless `filters` selects record groups, folders or records, which are then the
-            whole scope.
+            unless `filters` selects record groups, folders or records: then a left-out
+            `apps` or `kb` is none of that kind, and the lists sent are kept.
             Other ids the agent was not given are dropped, with one exception: in `kb`, a
             hidden collection of the same organization (a project's file collection) is kept
             when the caller holds a role on it. This holds for an agent that is not a service
