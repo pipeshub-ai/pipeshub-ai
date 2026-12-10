@@ -1019,10 +1019,13 @@ export function ChatInput({
     const slot = s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
     return !slot || (!slot.convId && slot.messages.length === 0 && !slot.isStreaming);
   });
+  // A new agent chat's first turn runs on the harness when the agent needs it, or when the org's harness is on and
+  // the person's switch is: the client then sends no `harness` field and the server routes the turn there. Never in
+  // a project, which the server keeps on the classic loop (`project_scope`).
   const firstTurnOnHarness =
     newChatNoMessage &&
     (isAgentChat
-      ? agentNeedsHarness
+      ? agentNeedsHarness || (harnessOffered && newHarness && projectScope === null)
       : chatHarnessField({
           queryMode: settings.queryMode,
           scopedAgent: false,
