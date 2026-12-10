@@ -48,3 +48,35 @@ async def test_pg2_a_run_with_no_plan_gate_offers_no_submit_plan() -> None:
     names = await _shaped_tools([])
     assert names, "the run's own tools are offered"
     assert SUBMIT_PLAN not in names
+
+
+async def _capped_tools(monkeypatch: pytest.MonkeyPatch, cap: int, offered: list) -> list[str]:  # type: ignore[type-arg]
+    """The shaped tools with one request's limit at ``cap``, both where the run's own tools are cut and where the
+    shaper adds the kernel's beside them."""
+    from harness_core.kernel.agent import tool_loop
+
+    from app.harness.assembly import loop
+
+    monkeypatch.setattr(tool_loop, "MAX_TOOLS_PER_REQUEST", cap)
+    monkeypatch.setattr(loop, "MAX_TOOLS_PER_REQUEST", cap, raising=False)
+    return await _shaped_tools(offered)
+
+
+async def test_pg3_submit_plan_fits_when_the_run_s_tools_already_fill_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    own = await _shaped_tools([])
+    names = await _capped_tools(monkeypatch, len(own), [PLAN_SCHEMA])
+    assert SUBMIT_PLAN in names
+    assert len(names) <= len(own), "one request never carries more tools than the provider takes"
+
+
+async def test_pg4_submit_plan_and_code_task_both_fit_at_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.harness.assembly.code_task import CODE_TASK
+
+    own = await _shaped_tools([])
+    code_task = PLAN_SCHEMA.model_copy(update={"name": CODE_TASK})
+    names = await _capped_tools(monkeypatch, len(own), [PLAN_SCHEMA, code_task])
+    assert SUBMIT_PLAN in names
+    assert CODE_TASK in names
+    assert len(names) <= len(own)
