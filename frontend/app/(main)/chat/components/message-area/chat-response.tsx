@@ -106,7 +106,7 @@ import type { ChatResponseLayout, ChatResponseParts } from '../../chat-extension
 import { withoutFailedTurn, type MessagePair, type RetryTurn } from './message-pairs';
 import { useCommandStore } from '@/lib/store/command-store';
 import { useChatStore } from '../../store';
-import { resentIds } from '../../utils/restore-applied-filters';
+import { resendScope } from '../../utils/restore-applied-filters';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { debugLog } from '../../debug-logger';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -482,13 +482,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     if (appliedFilters) {
       request.appliedFilters = appliedFilters;
       // A list the question left out ran on the agent's own sources of that kind, as reopening the chat restores it.
-      request.filters = buildAssistantApiFilters({
-        apps: resentIds(appliedFilters, 'apps', Boolean(request.agentId)),
-        kb: resentIds(appliedFilters, 'kb', Boolean(request.agentId)),
-        recordGroups: (appliedFilters.recordGroups ?? []).map((g) => g.id),
-        records: (appliedFilters.records ?? []).map((r) => r.id),
-        recordsExact: (appliedFilters.recordsExact ?? []).map((r) => r.id),
-      });
+      request.filters = buildAssistantApiFilters(resendScope(appliedFilters, Boolean(request.agentId)));
     } else {
       // An unscoped question stays unscoped, whatever the composer holds now. In an agent chat that
       // is the agent's own sources (a question sent through the API without a scope); empty lists

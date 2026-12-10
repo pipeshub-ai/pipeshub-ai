@@ -49,7 +49,8 @@ import {
 import type { GetAgentResult } from '@/app/(main)/agents/types';
 import { useAgentDetail } from '@/chat/hooks/use-agent-detail';
 import { showErrorToast } from '@/lib/api/error-toast';
-import { buildExternalStoreConfig, loadHistoricalMessages } from '@/chat/runtime';
+import { buildExternalStoreConfig, isAskUserQuestionResumeQuery, loadHistoricalMessages } from '@/chat/runtime';
+import { isToolApprovalResumeQuery } from '@/chat/tool-approval';
 import { debugLog } from '@/chat/debug-logger';
 import { useCommandStore } from '@/lib/store/command-store';
 import { useNotificationStore } from '@/app/(main)/notifications/store';
@@ -234,6 +235,15 @@ const CHAT_PANEL_MIN_PX = CHAT_MIN_WIDTH_PX;
 const CHAT_PANEL_DEFAULT_PX = 420;
 /** What the job panel reads in the embed, whose frame URL is not the chat's. */
 const NO_URL_PARAMS = new URLSearchParams();
+
+/** A question that opens a turn: a card's reply (`User selections:`, `Tool approval:`) carries on the turn before it. */
+const opensTurn = (text: string | undefined): boolean => !isAskUserQuestionResumeQuery(text) && !isToolApprovalResumeQuery(text);
+
+/** The text of a cached user row. */
+const rowText = (msg: { content?: unknown }): string | undefined => {
+  const part = Array.isArray(msg.content) ? (msg.content as Array<{ type?: string; text?: string }>).find((p) => p.type === 'text') : null;
+  return typeof msg.content === 'string' ? msg.content : part?.text;
+};
 
 function ChatContent() {
   const searchParams = useSearchParams();
@@ -550,6 +560,7 @@ function ChatContent() {
             const latest = [...existing.slot.messages].reverse().find(
               (msg) =>
                 msg.role === 'user' &&
+                opensTurn(rowText(msg)) &&
                 chatExtension.history.restoresFiltersOf(msg.metadata?.custom ?? {}, { isOwner: existing.slot.isOwner === true })
             );
             const af = (
@@ -712,6 +723,7 @@ function ChatContent() {
             .find(
               (msg) =>
                 msg.role === 'user' &&
+                opensTurn(rowText(msg)) &&
                 chatExtension.history.restoresFiltersOf(msg.metadata?.custom ?? {}, { isOwner: cachedSlot.isOwner === true })
             );
           const af = (lastWithFilters?.metadata as { custom?: { appliedFilters?: AppliedFilters } } | undefined)
@@ -883,7 +895,10 @@ function ChatContent() {
         const forAgentChat = Boolean(historyAndShareAgentId);
         const latest = [...messages]
           .reverse()
-          .find((msg) => msg.messageType === 'user_query' && chatExtension.history.restoresFiltersOf(msg, { isOwner }));
+          .find(
+            (msg) =>
+              msg.messageType === 'user_query' && opensTurn(msg.content) && chatExtension.history.restoresFiltersOf(msg, { isOwner })
+          );
 
         if (latest) restoreAppliedFilters(latest.appliedFilters, forAgentChat, projectId);
         replayComposerFilters(activeSlotId, messages, (msg) => chatExtension.history.restoresFiltersOf(msg, { isOwner }));

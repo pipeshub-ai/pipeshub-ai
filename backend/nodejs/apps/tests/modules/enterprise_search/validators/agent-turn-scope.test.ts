@@ -44,6 +44,13 @@ describe('agent turns: a scope that is not given runs on the agent\'s own source
         expect(storedScopeOf(body)).to.equal(undefined)
       })
 
+      it('still refuses a null unknown key, `where` and `people`', () => {
+        for (const filters of [{ typo: null }, { where: null }, { people: null }]) {
+          const parsed = route.schema.safeParse({ params: route.params, body: { query: 'q', chatMode: 'quick', filters } })
+          expect(parsed.success, JSON.stringify(filters)).to.equal(false)
+        }
+      })
+
       it('takes a null list as not given, and keeps the lists that were sent', () => {
         expect(parsedBody(route, { query: 'q', chatMode: 'quick', filters: { kb: null } }).filters).to.deep.equal({})
         expect(parsedBody(route, { query: 'q', chatMode: 'quick', filters: { apps: null, kb: null } }).filters).to.deep.equal({})

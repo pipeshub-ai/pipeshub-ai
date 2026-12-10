@@ -39,11 +39,45 @@ function restorable(applied: AppliedFilters): AppliedFilters {
 export const usesAgentOwn = (applied: Partial<AppliedFilters>, bucket: 'apps' | 'kb'): boolean =>
   applied[bucket] == null && !BELOW_APP_KEYS.some((key) => (applied[key] ?? []).length > 0);
 
-/** A stored question's apps or collections as they are sent again (Ask again, Regenerate, Try again). */
-export const resentIds = (applied: Partial<AppliedFilters>, bucket: 'apps' | 'kb', forAgent: boolean): string[] =>
-  forAgent && usesAgentOwn(applied, bucket)
-    ? [...useChatStore.getState().agentKnowledgeDefaults[bucket]]
-    : (applied[bucket] ?? []).map((node) => node.id);
+type SelectionKey = (typeof BUCKETS)[number];
+
+/**
+ * A stored question's scope as chat filters, from the ids `idsOf` gives for each list. In an agent chat a list the
+ * question left out (`usesAgentOwn`) is the agent's own sources of that kind, as the server searched them: its whole
+ * apps (or collections), and the nodes a source of that kind is limited to.
+ */
+export function scopeOf(
+  applied: Partial<AppliedFilters>,
+  idsOf: (bucket: SelectionKey) => string[],
+  forAgent: boolean
+): ChatKnowledgeFilters {
+  const lists = Object.fromEntries(BUCKETS.map((bucket) => [bucket, idsOf(bucket)])) as Record<SelectionKey, string[]>;
+  if (forAgent) {
+    const store = useChatStore.getState();
+    const defaults = store.agentKnowledgeDefaults;
+    for (const bucket of ['apps', 'kb'] as const) {
+      if (!usesAgentOwn(applied, bucket)) continue;
+      lists[bucket] = [...defaults[bucket]];
+      // A limited source is listed as the nodes it is limited to, with the source it belongs to.
+      const rows = bucket === 'apps' ? store.agentChatConnectors : store.agentKnowledgeCollectionRows;
+      const limited = new Set(rows.filter((row) => row.source).map((row) => row.id));
+      for (const key of ['recordGroups', 'records'] as const) {
+        lists[key] = [...new Set([...lists[key], ...(defaults[key] ?? []).filter((id) => limited.has(id))])];
+      }
+    }
+  }
+  return {
+    apps: lists.apps,
+    kb: lists.kb,
+    ...(lists.recordGroups.length ? { recordGroups: lists.recordGroups } : {}),
+    ...(lists.records.length ? { records: lists.records } : {}),
+    ...(lists.recordsExact.length ? { recordsExact: lists.recordsExact } : {}),
+  };
+}
+
+/** A stored question's scope as it is sent again (Ask again, Regenerate, Try again). */
+export const resendScope = (applied: Partial<AppliedFilters>, forAgent: boolean): ChatKnowledgeFilters =>
+  scopeOf(applied, (bucket) => (applied[bucket] ?? []).map((node) => node.id), forAgent);
 
 /**
  * The selection a stored message carried, as chat filters. Collections that an
@@ -80,25 +114,19 @@ export function restoreAppliedFilters(
   const kept = restorable(applied);
   // A node the viewer cannot read (no id) still counts: the chat was narrowed, only not to anything they can see.
   const narrowed = BUCKETS.some((bucket) => (applied[bucket] ?? []).some((node) => node?.mentioned !== true));
-  // Rows stored before carried both lists; a list left out is the agent's own sources of that kind (below).
-  if (forAgentChat && !narrowed && applied.apps != null && applied.kb != null) {
-    // Every list empty. Questions sent through the API without filters were stored this way before
-    // a missing scope was stored as none, so an agent chat reopens on the agent's own sources. The
-    // cost: a chat in which someone switched every source off reopens with them on again.
+  // Every list empty, on a row stored before a missing list was kept absent: those rows hold the lists below app
+  // level too, which the web app never sends empty. Questions sent through the API without filters were stored
+  // this way, so an agent chat reopens on the agent's own sources. The cost: an older chat in which someone
+  // switched every source off reopens with them on again. A newer row's empty lists stay a choice of none.
+  const legacyRow = applied.apps != null && applied.kb != null && BELOW_APP_KEYS.some((key) => applied[key] != null);
+  // Only sources named with @ in that question: the chat itself was not narrowed.
+  const namedOnly = BUCKETS.some((bucket) => (applied[bucket] ?? []).length > 0);
+  if (forAgentChat && !narrowed && (legacyRow || namedOnly)) {
     store.setAgentKnowledgeScope(null);
     return;
   }
   if (forAgentChat || projectId) {
-    const ids = (bucket: (typeof BUCKETS)[number]) => (kept[bucket] ?? []).map((node) => node.id);
-    const own = (bucket: 'apps' | 'kb') =>
-      forAgentChat && usesAgentOwn(applied, bucket) ? [...store.agentKnowledgeDefaults[bucket]] : ids(bucket);
-    const scope: ChatKnowledgeFilters = {
-      apps: own('apps'),
-      kb: own('kb'),
-      ...(ids('recordGroups').length ? { recordGroups: ids('recordGroups') } : {}),
-      ...(ids('records').length ? { records: ids('records') } : {}),
-      ...(ids('recordsExact').length ? { recordsExact: ids('recordsExact') } : {}),
-    };
+    const scope = scopeOf(applied, (bucket) => (kept[bucket] ?? []).map((node) => node.id), forAgentChat);
     if (forAgentChat) store.setAgentKnowledgeScope(scope);
     else if (projectId) store.restoreProjectKnowledgeScope(projectId, scope);
   } else {

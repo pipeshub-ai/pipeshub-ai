@@ -314,19 +314,30 @@ export const REQUEST_FILTER_KEYS = Object.keys(filtersShape).filter(
  * records (with everything under them) and single records — plus `entityFilters`. Classification
  * names (departments, topics...) are internal-only for now. A key outside this list is refused with the allowed list.
  */
+/** Keys whose `null` means "not given". */
+const NULL_AS_ABSENT = new Set([
+  'apps',
+  'kb',
+  'recordGroups',
+  'records',
+  'recordsExact',
+  'entityFilters',
+]);
+
 /**
  * `null` means "not given": JSON clients and generated SDKs send an unset field as null. A null
  * `filters`, or a null source list in it, is dropped before the schema reads it, so the request runs
  * as if the field were left out (in an agent chat: the agent's own sources). An empty list keeps its
- * meaning: nothing of that kind. A null `people` is still refused, as the query service refuses it
- * (tests/contract/people-filter-cases.json).
+ * meaning: nothing of that kind. Any other key keeps its null, so the schema still refuses it: a null
+ * `people` (as the query service does, tests/contract/people-filter-cases.json), `where`, or a key
+ * outside the list.
  */
 const withoutNulls = (value: unknown): unknown => {
   if (value === null) return undefined;
   if (typeof value !== 'object' || Array.isArray(value)) return value;
   return Object.fromEntries(
     Object.entries(value as Record<string, unknown>).filter(
-      ([k, v]) => v !== null || k === 'people',
+      ([k, v]) => v !== null || !NULL_AS_ABSENT.has(k),
     ),
   );
 };

@@ -18,7 +18,7 @@ import { bareToolFullName } from '@/chat/tool-groups';
 import { UniversalAgentResourcesPanel } from '@/chat/components/chat-panel/expansion-panels/universal-agent-resources-panel';
 import { MessageActionIndicator, QuotedExcerptChip } from '@/chat/components/chat-panel/expansion-panels/message-actions';
 import { formatQuotedSelection, parseQuotedSelection } from '@/chat/utils/quoted-selection';
-import { resentIds } from '@/chat/utils/restore-applied-filters';
+import { resendScope } from '@/chat/utils/restore-applied-filters';
 import {
   ModelSelectorPanel,
   getAppliedReasoningEffortLabel,
@@ -212,18 +212,12 @@ const sameFiles = (a: AttachmentRef[], b: AttachmentRef[]): boolean =>
 
 /**
  * A past answer's scope in the form the stream request takes, with the question's Author. In an agent chat a list
- * the question left out is the agent's own sources of that kind (`resentIds`).
+ * the question left out is the agent's own sources of that kind (`resendScope`).
  */
 const appliedFiltersToApi = (af: AppliedFilters | undefined, forAgent: boolean) =>
   af
     ? {
-        ...buildAssistantApiFilters({
-          apps: resentIds(af, 'apps', forAgent),
-          kb: resentIds(af, 'kb', forAgent),
-          recordGroups: (af.recordGroups ?? []).map((g) => g.id),
-          records: (af.records ?? []).map((r) => r.id),
-          recordsExact: (af.recordsExact ?? []).map((r) => r.id),
-        }),
+        ...buildAssistantApiFilters(resendScope(af, forAgent)),
         ...turnComposerScope(af)?.filters,
       }
     : undefined;

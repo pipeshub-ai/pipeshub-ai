@@ -13975,8 +13975,10 @@ components:
         request sent none, it holds the ids the turn was narrowed to in `filters`, without
         names, and it is absent when the request sent no `filters` either (in an agent chat:
         the agent's own knowledge). A list the request left out stays absent (in an agent
-        chat: the agent's own sources of that kind); an empty list stays empty (none of that
-        kind). Its nodes may hold only `id`; such a node is accepted back on a later request.
+        chat: the agent's own sources of that kind, unless the scope selects record groups,
+        folders or records, which are then the whole scope); an empty list stays empty (none
+        of that kind). Its nodes may hold only `id`; such a node is accepted back on a later
+        request.
       properties:
         apps:
           type: array

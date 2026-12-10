@@ -808,6 +808,11 @@ describe('Chat page — opening a conversation', () => {
       expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
     });
 
+    it("a card's reply sent with no scope keeps the scope of the question it answers", async () => {
+      await open({ content: 'User selections: Hosts' });
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: ['kb-1'] });
+    });
+
     it('its own narrowing when it had one, ids only included', async () => {
       await open({ appliedFilters: { apps: [], kb: [{ id: 'kb-2' } as never] } });
       expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: ['kb-2'] });

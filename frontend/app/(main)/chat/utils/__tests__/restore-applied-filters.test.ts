@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters } from '@/chat/types';
-import { appliedFiltersFromNodes, filtersFromAppliedFilters, replayComposerFilters, resentIds, restoreAppliedFilters } from '../restore-applied-filters';
+import { appliedFiltersFromNodes, filtersFromAppliedFilters, replayComposerFilters, resendScope, restoreAppliedFilters } from '../restore-applied-filters';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 
 const node = (id: string, name: string, nodeType: string, connector: string) => ({ id, name, nodeType, connector });
@@ -202,14 +202,39 @@ describe('restoreAppliedFilters: an agent chat with no scope of its own', () => 
     useChatStore.setState({ agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['kb-9'] } });
     try {
       const partial = { kb: [{ id: 'kb-1' }] } as unknown as AppliedFilters;
-      expect(resentIds(partial, 'apps', true)).toEqual(['jira-1']);
-      expect(resentIds(partial, 'kb', true)).toEqual(['kb-1']);
-      expect(resentIds({ apps: [], kb: [] }, 'apps', true)).toEqual([]);
-      expect(resentIds(partial, 'apps', false)).toEqual([]);
-      expect(resentIds({ records: [{ id: 'r-1' }] } as unknown as AppliedFilters, 'apps', true)).toEqual([]);
+      expect(resendScope(partial, true)).toEqual({ apps: ['jira-1'], kb: ['kb-1'] });
+      expect(resendScope({ apps: [], kb: [] }, true)).toEqual({ apps: [], kb: [] });
+      expect(resendScope(partial, false)).toEqual({ apps: [], kb: ['kb-1'] });
+      expect(resendScope({ records: [{ id: 'r-1' }] } as unknown as AppliedFilters, true)).toEqual({ apps: [], kb: [], records: ['r-1'] });
     } finally {
       useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] } });
     }
+  });
+
+  it("inherits a left-out list with the nodes its limited sources are searched as, and only those of that kind", () => {
+    useChatStore.setState({
+      agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['kb-9'], recordGroups: ['kb-folder'], records: ['drive-r1'] },
+      agentChatConnectors: [{ id: 'drive-r1', label: 'Plan.docx', connectorKind: 'DRIVE', source: { id: 'drive-1', label: 'Drive', kind: 'DRIVE' } }],
+      agentKnowledgeCollectionRows: [{ id: 'kb-folder', name: 'Specs', nodeType: 'folder', source: { id: 'kb-7', label: 'Wiki', kind: 'KB' } }],
+    });
+    try {
+      restoreAppliedFilters({ kb: [{ id: 'kb-1' }] } as unknown as AppliedFilters, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: ['jira-1'], kb: ['kb-1'], records: ['drive-r1'] });
+      expect(resendScope({ apps: [{ id: 'jira-1' }] } as unknown as AppliedFilters, true)).toEqual({
+        apps: ['jira-1'],
+        kb: ['kb-9'],
+        recordGroups: ['kb-folder'],
+      });
+    } finally {
+      useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] }, agentChatConnectors: [], agentKnowledgeCollectionRows: [] });
+    }
+  });
+
+  it('keeps a newer question sent with every source off as none; only an older row reopens on the agent\'s', () => {
+    restoreAppliedFilters({ apps: [], kb: [] }, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: [] });
+    restoreAppliedFilters({ apps: [], kb: [], recordGroups: [], records: [] }, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
   });
 
   it('keeps a shared chat narrowed to sources the viewer cannot read narrowed, not widened to the agent\'s', () => {
