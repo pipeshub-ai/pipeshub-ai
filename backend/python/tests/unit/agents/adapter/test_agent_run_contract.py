@@ -167,6 +167,8 @@ class TestWrapUpNote:
         assert "last tool round" in wrap_up[-1].step_footer
         assert "plain text, without calling tools" in wrap_up[-1].step_footer
         assert "still produce your best version of it" in wrap_up[-1].step_footer
+        # Labelled unfinished only where it is, not wholesale (a finished, checked deliverable is not "partial").
+        assert "if any of it is unfinished or unchecked, say which part" in wrap_up[-1].step_footer
         assert not any(
             isinstance(m, UserMessage) and m.injected for m in wrap_up
         ), "no injected user message"

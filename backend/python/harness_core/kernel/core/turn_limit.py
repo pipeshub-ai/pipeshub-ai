@@ -61,7 +61,8 @@ _HOW_TO_CONTINUE: dict[CutShort, str] = {
 # as leave to refuse, and the reply carries no patch at all (SWE-bench audit).
 DELIVER_ANYWAY = (
     "If the request asks for something to be produced (a code change, diff, file, list, ...), still produce your "
-    "best version of it from what you have, marked as unverified or partial; do not withhold it."
+    "best version of it from what you have, and do not withhold it; if any of it is unfinished or unchecked, say "
+    "which part."
 )
 
 
