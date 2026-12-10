@@ -113,9 +113,30 @@ def _named(graph: Repos, **names: str) -> Repos:
     return graph
 
 
-async def test_a_github_style_name_suggests_the_readable_repo_it_means() -> None:
+@pytest.mark.parametrize("name", ["acme/shop", "Acme-Shop", "shop", "GitHub:acme/shop"])
+async def test_a_github_style_name_finds_the_one_readable_repo_it_folds_to(name: str) -> None:
+    repo = await resolve_code_repo(_named(Repos(), **{"acme/shop": "acme__shop"}), ORG, USER, name)
+    assert (repo.name, repo.group_id) == ("acme__shop", "g-shop-code")
+
+
+async def test_a_folded_name_that_picks_two_readable_repos_picks_neither() -> None:
+    graph = _named(Repos(mirror=True), **{"acme/shop": "acme__shop"})
+    next(g for g in graph.groups if g["_key"] == "m-shop")["groupName"] = "acme-shop"
     with pytest.raises(RepoNotFoundError) as exc:
-        await resolve_code_repo(_named(Repos(), **{"acme/shop": "acme__shop"}), ORG, USER, "acme/shop")
+        await resolve_code_repo(graph, ORG, USER, "acme/shop")
+    assert "acme__shop" in str(exc.value) and "acme-shop" in str(exc.value)
+
+
+async def test_a_folded_name_skips_the_unreadable_twin() -> None:
+    graph = _named(Repos(deny={"rec-mirror"}, mirror=True), **{"acme/shop": "acme__shop"})
+    next(g for g in graph.groups if g["_key"] == "m-shop")["groupName"] = "acme-shop"
+    repo = await resolve_code_repo(graph, ORG, USER, "acme/shop")
+    assert repo.group_id == "g-shop-code"
+
+
+async def test_a_github_style_typo_suggests_the_readable_repo_it_means() -> None:
+    with pytest.raises(RepoNotFoundError) as exc:
+        await resolve_code_repo(_named(Repos(), **{"acme/shop": "acme__shop"}), ORG, USER, "acme/shopp")
     assert "Did you mean 'acme__shop'?" in str(exc.value)
 
 
@@ -129,7 +150,7 @@ async def test_an_unreadable_repo_is_never_suggested() -> None:
 
 async def test_a_connector_qualified_name_suggests_like_the_bare_name() -> None:
     with pytest.raises(RepoNotFoundError) as exc:
-        await resolve_code_repo(_named(Repos(), **{"acme/shop": "acme__shop"}), ORG, USER, "GitHub:acme/shop")
+        await resolve_code_repo(_named(Repos(), **{"acme/shop": "acme__shop"}), ORG, USER, "GitHub:acme/shopp")
     assert "Did you mean 'acme__shop'?" in str(exc.value)
 
 
@@ -150,7 +171,7 @@ async def test_suggestions_check_access_on_a_bounded_number_of_repos() -> None:
 
     graph.sample_record_ids_in_group = counting
     with pytest.raises(RepoNotFoundError):
-        await resolve_code_repo(graph, ORG, USER, "acme/shop")
+        await resolve_code_repo(graph, ORG, USER, "acme/shopp")
     assert len(checked) <= repos._SUGGESTION_POOL
 
 
@@ -470,7 +491,7 @@ async def test_a_connected_apps_limit_hides_every_repo_outside_it(monkeypatch, b
 
 async def test_the_route_suggests_only_readable_repos_inside_the_limit(monkeypatch, blobs) -> None:
     graph = _named(Repos(), **{"acme/shop": "acme__shop", "acme/admin": "acme__admin"})
-    res = _client(graph).post("/api/v1/code-graph/read", json={"repo": "acme/shop", "file_path": MAIN})
+    res = _client(graph).post("/api/v1/code-graph/read", json={"repo": "acme/shopp", "file_path": MAIN})
     assert res.status_code == 404
     assert "Did you mean 'acme__shop'?" in res.json()["error"]
     _limit_admits(monkeypatch, "g-shop-code")
@@ -478,6 +499,16 @@ async def test_the_route_suggests_only_readable_repos_inside_the_limit(monkeypat
         "/api/v1/code-graph/read", json={"repo": "acme/admin", "file_path": MAIN})
     assert hidden.status_code == 404
     assert "acme__admin" not in hidden.json()["error"]
+
+
+async def test_a_folded_twin_outside_the_limit_does_not_make_the_name_ambiguous(monkeypatch, blobs) -> None:
+    graph = _named(Repos(mirror=True), **{"acme/shop": "acme__shop"})
+    next(g for g in graph.groups if g["_key"] == "m-shop")["groupName"] = "acme-shop"
+    body = {"repo": "acme/shop", "file_path": MAIN}
+    assert _client(graph).post("/api/v1/code-graph/read", json=body).status_code == 404
+    _limit_admits(monkeypatch, "g-shop-code")
+    res = _client(graph, user=LIMITED).post("/api/v1/code-graph/read", json=body)
+    assert res.status_code == 200, res.text
 
 
 async def test_a_limit_too_large_to_check_is_a_422_not_an_outage(monkeypatch) -> None:

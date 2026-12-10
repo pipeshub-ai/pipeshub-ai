@@ -103,6 +103,7 @@ from app.connectors.core.base.content_cache.types import (
     StoredRow,
 )
 from app.connectors.sources.github_teams.constants import CODE_FILE_MAX_SIZE_BYTES
+from app.connectors.sources.github_teams.git_history import CommitHistory
 from app.connectors.sources.github_teams.git_source import (
     FetchStopped,
     GitFetchRunner,
@@ -301,6 +302,7 @@ class GitSync:
         self._ledger: RssLedger | None = None
         self._last_paths: dict[RepoKey, int] = {}
         self.stats = SyncStats()
+        self.history = CommitHistory(self)  # file dates for the commit-date backfill, from history.git
 
     # -- availability -------------------------------------------------------------------------------------------------
     async def enabled(self) -> bool:
@@ -584,6 +586,9 @@ class GitSync:
                     size, files = await asyncio.to_thread(_tree_stats, version)
                     need = Need(disk_bytes=size, inodes=files)
         self._own, self._need = own, need
+        # the commit-date histories are the first to go when space runs short: listings and content need it more
+        if key is not None and await self.history.yield_space(key, lambda: self._measure().disk_bytes):
+            self._own = await asyncio.to_thread(_tree_stats, self.cache_root)
 
     def _measure(self, *, sample: bool = False) -> Budget:
         """The budget of the moment (no tree walk: the footprint is refreshed between chunks by ``_refresh_own``).

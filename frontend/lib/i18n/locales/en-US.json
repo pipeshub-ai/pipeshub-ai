@@ -4191,10 +4191,10 @@
         "dismiss": "Dismiss",
         "failed": "Your choice could not be saved. Try again.",
         "changes": {
-          "asks": "Before sending company content outside your organization (a Slack post, an email, a new issue), the agent asks the user first.",
+          "asks": "Once the agent has read your organization's data in a chat, it asks the person for approval before anything leaves your organization, such as a Slack post, an email or a new issue.",
           "steering": "A message sent while the agent works joins the running task, and Stop keeps the answer written so far.",
           "screens": "New settings pages: Approvals and Memories, and for admins Unknown effects.",
-          "legacy": "Plan-and-execute, Universal Agent Mode and project chats run as before; there the agent does not send company content outside after reading it, and says so."
+          "legacy": "Plan-and-execute, Universal Agent Mode and project chats stay on the classic chat. They can't ask for approval, so once the agent has read your organization's data there, it doesn't send anything outside your organization, and it tells the person why."
         }
       },
       "conflict": {
@@ -6893,7 +6893,7 @@
         "planMonthly": "Monthly",
         "continue": "Continue",
         "devTitle": "Free Business development key",
-        "devDescription": "For development and testing: up to 10 users for a year, not for production use. We email you a code to confirm your address. Get it again from the same address to renew it for another year.",
+        "devDescription": "For development and testing: up to 10 users for six months, not for production use. We email you a code to confirm your address. It is a one-time key and is not renewed: to keep using Business after it ends, buy a license.",
         "getDevKey": "Get a free development key",
         "devInstalled": "Development key installed",
         "processing": "Your bank payment is being processed. We'll email your key when it clears; select Check again then.",
@@ -6924,7 +6924,7 @@
           "code_expired": "This code has expired. Send a new one.",
           "not_found": "That code request wasn't found. Send a new code.",
           "already_licensed": "This installation or email already has a paid license.",
-          "development_used": "A development key already belongs to this email on another installation, or to another email on this one.",
+          "development_used": "This email or this installation has already had a development key. Development keys are one-time and are not renewed.",
           "email_not_verified": "Confirm your email again. The check lasts an hour.",
           "seats_in_use": "More people already hold a seat than that. Choose a larger number, or remove people first.",
           "payment_failed": "The card was declined, so nothing changed. Update it in Manage subscription.",
@@ -7983,7 +7983,7 @@
       "titleTo": "{{action}} to {{destination}}?",
       "titleIn": "{{action}} in {{app}}?",
       "titleAction": "{{action}}?",
-      "whyPrivate": "Earlier in this conversation the agent read private content, so it asks before it sends anything outside your organization, such as a message, an email or a file written to another app. Nothing is sent until you decide.",
+      "whyPrivate": "Earlier in this conversation the agent read your organization's data, so it asks before it sends anything outside your organization, such as a message, an email or a file written to another app. Nothing is sent until you decide.",
       "whyUnknown": "Earlier in this conversation the agent used a result from a connected app or an outside tool whose origin cannot be checked, so it asks before it sends anything outside your organization, such as a message, an email or a file written to another app. Nothing is sent until you decide.",
       "willSend": "What will be sent",
       "nothingToSend": "No content, only the action itself.",
@@ -10172,8 +10172,8 @@
     "why": {
       "flowReadUnknown_one": "This sends words to {{destination}}. An earlier step used a result from a connected app or an outside tool whose origin cannot be checked, so we ask before anything leaves your organization.",
       "flowReadUnknown_other": "These send words to {{destination}}. An earlier step used a result from a connected app or an outside tool whose origin cannot be checked, so we ask before anything leaves your organization.",
-      "flowReadPrivate_one": "This sends words to {{destination}}. Earlier in this conversation the agent read private content, so we ask before anything leaves your organization.",
-      "flowReadPrivate_other": "These send words to {{destination}}. Earlier in this conversation the agent read private content, so we ask before anything leaves your organization.",
+      "flowReadPrivate_one": "This sends words to {{destination}}. Earlier in this conversation the agent read your organization's data, so we ask before anything leaves your organization.",
+      "flowReadPrivate_other": "These send words to {{destination}}. Earlier in this conversation the agent read your organization's data, so we ask before anything leaves your organization.",
       "siteUpload": "This conversation read private data, so requests to {{destination}} wait for you: a link or an upload can carry what it read. Package installs keep working meanwhile."
     },
     "paused": "Paused, waiting for you",

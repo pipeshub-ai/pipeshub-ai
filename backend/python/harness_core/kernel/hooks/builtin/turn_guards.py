@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from harness_core.kernel.core.finish_moves import finish_move
 from harness_core.kernel.core.messages import ToolMessage
+from harness_core.kernel.core.turn_limit import DELIVER_ANYWAY
 from harness_core.kernel.hooks.builtin.budget_guard import require_budget
 from harness_core.kernel.hooks.events import HookEvent
 from harness_core.kernel.hooks.middleware.context import ModelCallContext, TurnContext
@@ -82,7 +83,9 @@ DEADLINE_WARNING_TURNS_LEFT = 2
 def deadline_note(scope: TurnScope | None) -> str:
     """The wrap-up line added to the latest tool result's loop footer,
     naming only a way to finish this run actually has."""
-    return f"\n[loop: last tool round: {finish_move(scope)}; say which parts you could not confirm]"
+    return (
+        f"\n[loop: last tool round: {finish_move(scope)}; say which parts you could not confirm. {DELIVER_ANYWAY}]"
+    )
 
 
 def warn_before_deadline(warn_at_turns_left: int = DEADLINE_WARNING_TURNS_LEFT):

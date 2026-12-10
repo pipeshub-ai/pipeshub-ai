@@ -11,6 +11,9 @@ sync's critical path:
 - The full-sync backlog is filled here, in a background task scheduled after
   each sync. It is naturally resumable: only records still missing both dates
   are queried, so cancellation (a new sync starting) just pauses progress.
+  With more undated files than one GraphQL batch, their dates are read from
+  the repository's own history first (``git_history.py``: one blobless fetch
+  and one ``git log`` walk, no API call); the API dates what that leaves.
 - Folders get no API calls at all — git has no folder dates, so a folder's
   dates are derived from its files: created = earliest child created,
   updated = latest child updated.
@@ -40,12 +43,13 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.sync.run_context import set_run_sync_id
 from app.models.entities import RecordType
 from app.sources.external.github.github_async import GhObject
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_redaction import redact_urls_in_text
 
-from .models import path_from_external_id
+from .models import GitHubLiterals, path_from_external_id
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
@@ -66,6 +70,15 @@ class _GraphqlFailure:
     too_heavy: bool
     retry_after_seconds: int | None
     detail: str
+
+
+@dataclass
+class _AliasBatch:
+    """How many paths one commit-date query may ask about, per pass: a size GitHub could not answer is not tried again for
+    the rest of one backfill (it calls ``_fetch_commit_dates`` once per ``_BATCH_SIZE`` paths)."""
+
+    newest: int = _GRAPHQL_ALIAS_BATCH
+    oldest: int = _GRAPHQL_ALIAS_BATCH
 
 
 class BackfillRateLimitedError(Exception):
@@ -107,6 +120,9 @@ class TimestampBackfill:
 
     async def _run(self) -> None:
         c = self.c
+        # The task is created inside run_sync and would inherit its run id, under which ds_call waits a rate limit out for
+        # up to an hour; the backfill stops at a limit instead and the next sync resumes it.
+        set_run_sync_id(None)
         try:
             await c.runtime.refresh_token_if_needed()
             repos = await c.projects._resolve_repos_with_filters()
@@ -170,22 +186,61 @@ class TimestampBackfill:
                 path_to_record_ids.setdefault(path, []).append(record_id)
 
         file_paths = list(path_to_record_ids.keys())
+        history = c.repos.git.history
+        if not file_paths:
+            await history.discard(repo)
+            return
+        from_history, head_sha = await self._dates_from_history(repo, file_paths)
+        dated = [path for path in file_paths if path in from_history]
+        left = 0
+        for offset in range(0, len(dated), _BATCH_SIZE):
+            left += await self._apply_dates(repo, dated[offset:offset + _BATCH_SIZE], from_history, path_to_record_ids)
+        if from_history and not left:
+            history.mark_walked(repo, head_sha)  # only once its dates are written: a cut-short write walks again
+        undated = [path for path in file_paths if path not in from_history]
         owner, name = repo.owner.login, repo.name
         ref = c.repos.branch_for(repo)
-        for offset in range(0, len(file_paths), _BATCH_SIZE):
+        alias_batch = _AliasBatch()
+        for offset in range(0, len(undated), _BATCH_SIZE):
             await c.runtime.refresh_token_if_needed()
-            batch_paths = file_paths[offset:offset + _BATCH_SIZE]
-            dates_by_path, failure = await self._fetch_commit_dates(owner, name, batch_paths, ref)
-            patches = []
-            for file_path in batch_paths:
-                created_ms, updated_ms = dates_by_path.get(file_path, (None, None))
-                if created_ms is None and updated_ms is None:
-                    continue
-                for record_id in path_to_record_ids[file_path]:
-                    patches.append(_date_patch(record_id, created_ms, updated_ms))
-            await self._apply_patches(patches, CollectionNames.RECORDS.value, context=repo.full_name)
+            batch_paths = undated[offset:offset + _BATCH_SIZE]
+            dates_by_path, failure = await self._fetch_commit_dates(owner, name, batch_paths, ref, alias_batch)
+            left += await self._apply_dates(repo, batch_paths, dates_by_path, path_to_record_ids)
             if failure is not None:
                 raise BackfillRateLimitedError(failure)
+        if not left:
+            await history.discard(repo)
+
+    async def _dates_from_history(
+        self, repo: GhObject, paths: list[str],
+    ) -> tuple[dict[str, tuple[int, int]], str]:
+        """Dates from the repository's own history at the synced commit, and that commit, when more paths are undated than
+        one GraphQL batch holds (fewer cost less over the API than a history fetch). Empty when it cannot be used: the API
+        dates them."""
+        if len(paths) <= _BATCH_SIZE:
+            return {}, ""
+        checkpoint = await self.c.repos._get_checkpoint(repo.id)
+        head_sha = checkpoint.get(GitHubLiterals.LAST_COMMIT_SHA.value) if checkpoint else None
+        if not isinstance(head_sha, str):
+            return {}, ""  # no synced commit (withheld after errors): never a branch name, which may have moved past the records
+        return await self.c.repos.git.history.commit_dates(repo, head_sha, paths) or {}, head_sha
+
+    async def _apply_dates(
+        self, repo: GhObject, paths: list[str], dates_by_path: dict[str, Any], path_to_record_ids: dict[str, list[str]],
+    ) -> int:
+        """Writes the dates of ``paths`` found in ``dates_by_path``; returns how many paths are still undated (no date, or a
+        write that failed)."""
+        patches = []
+        undated = 0
+        for file_path in paths:
+            created_ms, updated_ms = dates_by_path.get(file_path, (None, None))
+            if created_ms is None and updated_ms is None:
+                undated += 1
+                continue
+            patches.extend(_date_patch(record_id, created_ms, updated_ms) for record_id in path_to_record_ids[file_path])
+        if not await self._apply_patches(patches, CollectionNames.RECORDS.value, context=repo.full_name):
+            return len(paths)
+        return undated
 
     async def _backfill_folder_timestamps(self, repo: GhObject, external_group_id: str) -> None:
         """Derive folder dates from their children — zero API calls.
@@ -256,18 +311,20 @@ class TimestampBackfill:
         )
         return [n for n in nodes if not n.get("isDeleted")]
 
-    async def _apply_patches(self, patches: list[dict[str, Any]], collection: str, *, context: str) -> None:
+    async def _apply_patches(self, patches: list[dict[str, Any]], collection: str, *, context: str) -> bool:
         """Write property patches via ``batch_update_nodes`` (partial merge,
         never creates) — only the named keys can change, so nothing on the
-        stored record is at risk."""
+        stored record is at risk. False when the write failed."""
         if not patches:
-            return
+            return True
         try:
             await self.c.data_entities_processor.batch_update_nodes(patches, collection)
         except Exception as e:
             self.logger.warning(
                 "Failed to patch %s node(s) in %s for %s: %s", len(patches), collection, context, e,
             )
+            return False
+        return True
 
     async def fetch_commit_dates(
         self, owner: str, name: str, paths: list[str], ref: str | None = None,
@@ -296,22 +353,23 @@ class TimestampBackfill:
         return results
 
     async def _fetch_commit_dates(
-        self, owner: str, name: str, paths: list[str], ref: str | None = None,
+        self, owner: str, name: str, paths: list[str], ref: str | None = None, alias_batch: _AliasBatch | None = None,
     ) -> tuple[dict[str, tuple[int | None, int | None]], _GraphqlFailure | None]:
         """The dates, and the rate limit that stopped the fetch early, if any.
 
         A chunk GitHub could not answer in time is split in half and asked
-        again, and the smaller size is kept for the chunks after it. A chunk
+        again, and the smaller size is kept for the chunks after it, and in
+        ``alias_batch`` for the caller's next call (a fresh one: the full size). A chunk
         that still fails at ``_GRAPHQL_MIN_ALIAS_BATCH``, or fails for any
         reason other than a rate limit or a timeout, falls back to REST. A rate
         limit stops here, without REST: those requests come from the core quota.
         """
         results: dict[str, tuple[int | None, int | None]] = {}
-        size = _GRAPHQL_ALIAS_BATCH
+        sizes = alias_batch or _AliasBatch()
         remaining = list(paths)
         while remaining:
-            chunk, rest = remaining[:size], remaining[size:]
-            chunk_dates, failure = await self._fetch_dates_graphql(owner, name, chunk, ref)
+            chunk, rest = remaining[:sizes.newest], remaining[sizes.newest:]
+            chunk_dates, failure = await self._fetch_dates_graphql(owner, name, chunk, ref, sizes)
             results.update(chunk_dates)
             if failure is None:
                 remaining = rest
@@ -324,10 +382,10 @@ class TimestampBackfill:
                 )
                 return results, failure
             if failure.too_heavy and len(chunk) > _GRAPHQL_MIN_ALIAS_BATCH:
-                size = max(_GRAPHQL_MIN_ALIAS_BATCH, len(chunk) // 2)
+                sizes.newest = max(_GRAPHQL_MIN_ALIAS_BATCH, len(chunk) // 2)
                 self.logger.info(
                     "GraphQL commit-date batch of %s paths too heavy for %s/%s (%s); retrying in batches of %s.",
-                    len(chunk), owner, name, failure.detail, size,
+                    len(chunk), owner, name, failure.detail, sizes.newest,
                 )
                 continue
             self.logger.warning(
@@ -346,7 +404,7 @@ class TimestampBackfill:
         return results, None
 
     async def _fetch_dates_graphql(
-        self, owner: str, name: str, paths: list[str], ref: str | None = None,
+        self, owner: str, name: str, paths: list[str], ref: str | None = None, alias_batch: _AliasBatch | None = None,
     ) -> tuple[dict[str, tuple[int | None, int | None]], _GraphqlFailure | None]:
         """Batched dates for up to ``_GRAPHQL_ALIAS_BATCH`` paths.
 
@@ -393,7 +451,7 @@ class TimestampBackfill:
             if anchor_oid:
                 pending_oldest.append((i, path, f"{anchor_oid} {total - 2}"))
 
-        oldest, failure = await self._fetch_oldest_dates(pending_oldest, variables)
+        oldest, failure = await self._fetch_oldest_dates(pending_oldest, variables, alias_batch or _AliasBatch())
         for i, path, _cursor in pending_oldest:
             if i not in oldest:
                 # Its oldest commit was never read (a rate limit, or a query
@@ -408,15 +466,14 @@ class TimestampBackfill:
         return results, failure
 
     async def _fetch_oldest_dates(
-        self, pending: list[tuple[int, str, str]], variables: dict[str, str],
+        self, pending: list[tuple[int, str, str]], variables: dict[str, str], alias_batch: _AliasBatch,
     ) -> tuple[dict[int, int | None], _GraphqlFailure | None]:
         """Pass 2: ``{alias index: oldest commit ms or None}``, and a rate limit that stopped it."""
         c = self.c
         found: dict[int, int | None] = {}
-        size = max(1, len(pending))
         remaining = list(pending)
         while remaining:
-            chunk, rest = remaining[:size], remaining[size:]
+            chunk, rest = remaining[:alias_batch.oldest], remaining[alias_batch.oldest:]
             fields = " ".join(
                 f"p{i}: history(first: 1, path: {json.dumps(path)}, after: {json.dumps(cursor)}) "
                 "{ nodes { authoredDate } }"
@@ -429,7 +486,7 @@ class TimestampBackfill:
                 if failure.rate_limited:
                     return found, failure
                 if failure.too_heavy and len(chunk) > _GRAPHQL_MIN_ALIAS_BATCH:
-                    size = max(_GRAPHQL_MIN_ALIAS_BATCH, len(chunk) // 2)
+                    alias_batch.oldest = max(_GRAPHQL_MIN_ALIAS_BATCH, len(chunk) // 2)
                     continue
                 # A failed read is not an empty one: these paths stay out of
                 # `found`, so they stay undated and a later run asks again,
