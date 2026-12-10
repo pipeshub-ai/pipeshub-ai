@@ -101,6 +101,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('events/events.py', 'keyword', 'exc.reason'): 1,
     ('events/events.py', 'keyword', 'refusal'): 1,
     ('events/events.py', 'subscript', 'reason'): 1,
+    ('events/processor.py', 'dict', 'reason'): 1,  # a picture read with the local OCR: EMPTY with why, a final state
     ('events/processor.py', 'keyword', "'code_file_skipped'"): 1,
     ('events/processor.py', 'keyword', 'reason'): 1,
     ('events/processor.py', 'subscript', "''"): 1,

@@ -423,17 +423,32 @@ async def _build_text_blocks(file_content: bytes) -> BlocksContainer:
     return await parser.parse_to_blocks(decode_text(file_content).strip())
 
 
+async def _private_ai_mode(config_service: ConfigurationService, org_id: str | None) -> bool:
+    """Whether ``org_id`` runs a Private AI mode, for how a spreadsheet attachment is read. A mode that cannot be
+    read reads the attachment as before: nothing is sent anywhere on either path."""
+    from app.ai_mode.runtime import shared_resolver
+
+    try:
+        return (await shared_resolver(config_service).resolve_for_chat(org_id or "")).private
+    except Exception:  # the cloud reading is the safe default here
+        logger.info("chat.attachment.ai_mode_unread")
+        return False
+
+
 async def _build_excel_blocks(
     file_content: bytes,
     file_name: str,
     config_service: ConfigurationService,
+    *,
+    private: bool = False,
 ) -> BlocksContainer:
-    """Parse an XLSX file into blocks without LLM enrichment (chat upload path)."""
+    """Parse an XLSX file into blocks without LLM enrichment (chat upload path). ``private``: a Private AI mode
+    reads each sheet by its layout and its cells as shown, as indexing does."""
     from app.modules.parsers.excel.excel_parser import ExcelParser
 
     parser = ExcelParser(logger=logger, config_service=config_service)
     await asyncio.to_thread(parser.load_workbook_from_binary, file_content)
-    return await parser.create_blocks_lightweight(max_rows=_CHAT_ATTACHMENT_MAX_TABLE_ROWS)
+    return await parser.create_blocks_lightweight(max_rows=_CHAT_ATTACHMENT_MAX_TABLE_ROWS, private=private)
 
 
 async def _build_csv_blocks(
@@ -441,6 +456,8 @@ async def _build_csv_blocks(
     file_name: str,
     config_service: ConfigurationService,
     mime_type: str,
+    *,
+    private: bool = False,
 ) -> BlocksContainer:
     """Parse a CSV/TSV file into blocks without LLM enrichment, capped at max rows."""
     from app.modules.parsers.csv.csv_parser import CSVParser
@@ -451,7 +468,7 @@ async def _build_csv_blocks(
         delimiter = "\t"
     parser = CSVParser(config_service=config_service, delimiter=delimiter)
     return await parser.parse_to_blocks_lightweight(
-        file_content, max_rows=_CHAT_ATTACHMENT_MAX_TABLE_ROWS
+        file_content, max_rows=_CHAT_ATTACHMENT_MAX_TABLE_ROWS, private=private,
     )
 
 
@@ -1257,7 +1274,10 @@ async def _upload_chat_attachments(
                 parse_mode = "docling"
             elif is_spreadsheet:
                 try:
-                    block_containers = await _build_excel_blocks(file_binary, item.fileName, config_service)
+                    block_containers = await _build_excel_blocks(
+                        file_binary, item.fileName, config_service,
+                        private=await _private_ai_mode(config_service, org_id),
+                    )
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "excel_lightweight"
                 except (ParseWorkerError, TimeoutError, BrokenProcessPool, MemoryError) as e:
@@ -1287,7 +1307,8 @@ async def _upload_chat_attachments(
             elif is_delimited:
                 try:
                     block_containers = await _build_csv_blocks(
-                        file_binary, item.fileName, config_service, item.mimeType
+                        file_binary, item.fileName, config_service, item.mimeType,
+                        private=await _private_ai_mode(config_service, org_id),
                     )
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "csv_lightweight"
