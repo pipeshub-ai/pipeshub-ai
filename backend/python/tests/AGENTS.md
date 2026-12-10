@@ -56,6 +56,8 @@ flowchart LR
 
 **Undo a test's own patches with `monkeypatch.context()`, not `monkeypatch.undo()`.** Autouse fixtures, in `conftest.py` and in the test's own module, patch through the same `monkeypatch` the test gets, so `undo()` also drops their patches: after it, a scope back-fill reached the real membership token store with nothing registered and failed (`test_scope_rewrite_stores.py`, held-up writer).
 
+**Never give an `anyio`-marked test an async fixture.** `pytest.ini` sets `asyncio_mode = auto`, so pytest-asyncio and anyio can both run an async fixture, and which one does depends on the order the plugins are registered. That order is the order of the `dist-info` folders in `site-packages`, which differs between machines. When pytest-asyncio wins, the fixture runs on a different event loop from the test, and a server the fixture started (such as `git_sync_rig`'s host) never answers. Use plain pytest-asyncio (no `anyio` mark) for a test with an async fixture.
+
 **Wait on an event, never a fixed sleep.** Use `until(...)` or `done_without_waiting(...)` from `support/eventually.py`, a done callback or an `asyncio.Event`.
 
 **Run the repo-wide checks before a pull request.** `unit/core/test_org_context_guards.py` scans every file under `app/` and fails when a per-file count rises, so a change anywhere can trip it. Record an intended change with `ORG_CONTEXT_UPDATE_BASELINE=1` and review the diff of `org_context_baseline.json`. `unit/schema/` checks that the graph schemas agree across backends and that the stored record schema gains no field.
