@@ -771,14 +771,22 @@ _APP_SWAP_HEADROOM_MB=6144
 # A setting as the launch will read it, for code that runs before .env is written and sourced over the shell's
 # variables: the saved .env's value (the wizard keeps it), else the PIPESHUB_ENV_EXTRA file's (appended to a new .env,
 # and refused there for a key the installer writes), else the shell's.
+# A key written with no value (KEY=) is set to empty there and wins as such: the caller applies its own default.
 launch_env_val() {
-  local v
-  v="$(_unquote "$(_saved_env_val "$1")")"
-  if [[ -z "$v" && -n "${PIPESHUB_ENV_EXTRA:-}" && -f "$PIPESHUB_ENV_EXTRA" ]]; then
-    # Through env_assignments: a line inside a multi-line quoted value is part of that value, not a setting.
-    v="$(_unquote "$(env_assignments "$PIPESHUB_ENV_EXTRA" | grep -E "^$1=" | tail -1 | cut -d= -f2- || true)")"
+  local line
+  if [[ -f "${ENV_FILE:-}" ]] && grep -qE "^$1=" "$ENV_FILE"; then
+    _unquote "$(_saved_env_val "$1")"
+    return 0
   fi
-  printf '%s' "${v:-${!1:-}}"
+  if [[ -n "${PIPESHUB_ENV_EXTRA:-}" && -f "$PIPESHUB_ENV_EXTRA" ]]; then
+    # Through env_assignments: a line inside a multi-line quoted value is part of that value, not a setting.
+    line="$(env_assignments "$PIPESHUB_ENV_EXTRA" | grep -E "^$1=" | tail -1 || true)"
+    if [[ -n "$line" ]]; then
+      _unquote "${line#*=}"
+      return 0
+    fi
+  fi
+  printf '%s' "${!1:-}"
 }
 
 # The bundled local model server's memory limit in MB when it runs on this host (profile local-ai, as opt_in_profiles

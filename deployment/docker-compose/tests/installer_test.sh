@@ -3618,7 +3618,7 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   _saved_env_val() { :; }
   _unquote() { printf '%s' "$1"; }
   ai_mode_floor() { printf '%s' "${FLOOR:-}"; }
-  IS_MACOS=false; IS_WINDOWS=false; CLI_AI_MODE=""; CLI_MODEL_URL=""; unset LOCAL_LLM_MEMORY_LIMIT LOCAL_LLM_MODEL_FILE
+  IS_MACOS=false; IS_WINDOWS=false; CLI_AI_MODE=""; CLI_MODEL_URL=""; unset LOCAL_LLM_MEMORY_LIMIT LOCAL_LLM_MODEL_FILE ENV_FILE PIPESHUB_ENV_EXTRA
   rec() { recommended_app_memory_mb 2>/dev/null; }
   for pair in 8192:6144 16384:12288 32768:28672 65536:32768; do
     out="$(FLOOR=""; TOTAL_RAM_MB="${pair%%:*}"; rec)"
@@ -3633,8 +3633,14 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=0; rec)"
   check_exact "cpu mode with no model limit still leaves out what the model holds" "$out" "22528"
   # A saved .env is sourced over the shell's variables before launch: its model, limit and URL are the ones that run.
-  saved() { _saved_env_val() { case "$1" in LOCAL_LLM_MEMORY_LIMIT) echo "${S_LIMIT:-}" ;; LOCAL_LLM_MODEL_FILE) echo "${S_MODEL:-}" ;;
-    PIPESHUB_LOCAL_LLM_URL) echo "${S_URL:-}" ;; esac; }; }
+  # The saved .env as a file, read by the installer's own _saved_env_val: a key given as empty is written as KEY=.
+  saved() {
+    ENV_FILE="$TMP_ROOT/saved-$BASHPID.env"; : > "$ENV_FILE"
+    [[ -n "${S_LIMIT+x}" ]] && echo "LOCAL_LLM_MEMORY_LIMIT=$S_LIMIT" >> "$ENV_FILE"
+    [[ -n "${S_MODEL+x}" ]] && echo "LOCAL_LLM_MODEL_FILE=$S_MODEL" >> "$ENV_FILE"
+    [[ -n "${S_URL+x}" ]] && echo "PIPESHUB_LOCAL_LLM_URL=$S_URL" >> "$ENV_FILE"
+    eval "$(grep -E '^_saved_env_val\(\) \{' "$INNER_INSTALLER")"
+  }
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G; S_LIMIT=20G; saved; rec)"
   check_exact "a saved LOCAL_LLM_MEMORY_LIMIT wins over an exported one" "$out" "8192"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_LIMIT=0; S_MODEL=gemma-4-26B_q4_0-it.gguf; saved; rec)"
@@ -3654,6 +3660,8 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   check_exact "a limit after a value with an escaped quote in PIPESHUB_ENV_EXTRA is the one sized for" "$out" "8192"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra"; S_LIMIT=8G; saved; rec)"
   check_exact "a saved LOCAL_LLM_MEMORY_LIMIT wins over PIPESHUB_ENV_EXTRA" "$out" "20480"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G; S_LIMIT=; saved; rec)"
+  check_exact "a LOCAL_LLM_MEMORY_LIMIT saved as empty is the default 12G, not an exported one" "$out" "16384"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_URL=http://local-llm:8080/v1/; saved; rec)"
   check_exact "a saved bundled URL with a trailing slash is the local model" "$out" "16384"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; CLI_MODEL_URL=http://local-llm:8080/v1/; rec)"
