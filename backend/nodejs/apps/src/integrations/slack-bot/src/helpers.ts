@@ -918,7 +918,7 @@ export async function sendUserFacingSlackErrorMessage(
  * The server refused the send because this Slack message's turn was already admitted with other inputs: Slack
  * delivered the message again (another replica took the retry) and the retry uploaded its files again or read a
  * thread that has moved on. The first delivery answers, so the retry must not post an error. A stream body is read
- * once and left as text for whoever reads the error next.
+ * once and left as text for whoever reads the error next (empty when the read failed).
  */
 export async function isRepeatedSlackDelivery(
   error: unknown,
@@ -935,6 +935,8 @@ export async function isRepeatedSlackDelivery(
       text = await readStreamToText(response.data);
       response.data = text;
     } catch {
+      // A failed stream never settles another read: the error reply reads no body and says the default words.
+      response.data = '';
       return false;
     }
   } else if (response.data && typeof response.data === 'object')

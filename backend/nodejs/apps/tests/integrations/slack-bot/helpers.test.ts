@@ -1165,6 +1165,22 @@ describe('slack-bot/helpers', () => {
         await sendUserFacingSlackErrorMessage(client, msg, axiosError(409, '{"error":{"code":"OTHER","message":"Nope"}}'));
         expect(postMessage.calledOnce).to.equal(true);
       });
+
+      it('a 409 whose body fails mid-read is no repeated delivery, and the error reply still posts', async () => {
+        const failing = new Readable({
+          read() {
+            this.destroy(new Error('socket hang up'));
+          },
+        });
+        const postMessage = sinon.stub().resolves({ ok: true });
+        const client = { chat: { postMessage } } as unknown as TypedSlackClient;
+        const msg = { channel: 'C1', ts: '1.000001' } as SlackMessagePayload;
+        // The failed stream never settles a second read: the reply must not wait on it.
+        const sent = sendUserFacingSlackErrorMessage(client, msg, axiosError(409, failing)).then(() => 'sent');
+        const stuck = new Promise((resolve) => setTimeout(() => resolve('stuck'), 2000));
+        expect(await Promise.race([sent, stuck])).to.equal('sent');
+        expect(postMessage.calledOnce).to.equal(true);
+      });
     });
 
     describe('slackMessageTime', () => {
