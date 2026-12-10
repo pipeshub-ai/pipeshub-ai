@@ -64,8 +64,20 @@ def test_every_id_in_the_text_is_one_it_returns_as_shown() -> None:
         text, emitted = _render(*matches)
         shown = {m.id for m in matches if m.id in text}
         assert shown == set(emitted), size
+        assert len(text.encode("utf-8")) <= views._MAX_RESPONSE_BYTES + len(views._TRUNCATION_LINE.encode("utf-8")) + 1
         assert all(name not in text for m, name in zip(matches, names) if m.id not in emitted), size
 
+
+def test_a_cut_inside_an_earlier_match_keeps_the_byte_cap() -> None:
+    """The cap cuts inside the first match's long summary, after its name: the next match shows nothing, and the
+    text stays within the cap rather than restoring the first match whole."""
+    first = _match("rec-a", "Login bug", block=True)
+    first.context_block = f"{first.context_block}\nSummary: " + "s" * 30_000
+    text, emitted = _render(first, _match("rec-b", "Crash", block=True))
+    assert emitted == ["rec-a"]
+    assert "rec-b" not in text
+    assert len(text.encode("utf-8")) <= views._MAX_RESPONSE_BYTES + len(views._TRUNCATION_LINE.encode("utf-8")) + 1
+    assert text.endswith(views._TRUNCATION_LINE)
 
 def test_an_uncut_lookup_is_unchanged() -> None:
     text, emitted = _render(_match("rec-a", "Login bug", block=True), _match("rec-b", "Crash", block=False))
