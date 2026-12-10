@@ -2761,8 +2761,9 @@ class _ClaimedRun:
                 continue
             raw = calls.get(inv.call_id) or ToolCall(id=inv.call_id, name=inv.name)
             call = self.tool_lists.unwrap(raw)
-            if raw.name == CALL_TOOL and call.name != CALL_TOOL and isinstance(raw.arguments.get("name"), str):
-                self._called_as[inv.invocation_id] = str(raw.arguments["name"])
+            if raw.name == CALL_TOOL and call.name != CALL_TOOL:
+                # The name the model meant: through a call_tool wrapped in another, the inner one's.
+                self._called_as[inv.invocation_id] = call.name
             if call.name in renamed:
                 call = call.model_copy(update={"name": renamed[call.name]})
             if message.truncated and inv.state == "pending":
