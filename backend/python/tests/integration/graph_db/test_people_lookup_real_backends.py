@@ -15,16 +15,21 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from tests.integration.graph_db import people_lookup_support as cases
 from app.modules.retrieval import people_lookup
-from app.modules.retrieval.people_lookup import lookup_readable_people, lookup_recent_people
+from app.modules.retrieval.people_lookup import (
+    lookup_readable_people,
+    lookup_recent_people,
+)
+from tests.integration.graph_db import people_lookup_support as cases
+from tests.integration.graph_db import (
+    test_record_query_real_backends as record_query_world,
+)
 from tests.integration.graph_db.test_people_filter_real_backends import (
     _clear_arango,
     _clear_neo4j,
     _open_arango,
     _open_neo4j,
 )
-from tests.integration.graph_db import test_record_query_real_backends as record_query_world
 from tests.integration.graph_db.test_record_query_real_backends import (
     FOREIGN_PEOPLE,
     Graph,
@@ -77,10 +82,10 @@ class Store:
 async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Store]:
     if request.param == "neo4j":
         provider = await _open_neo4j(monkeypatch)
-        clear = lambda w: _clear_neo4j(provider, w)  # noqa: E731
+        clear = lambda w: _clear_neo4j(provider, w)
     else:
         provider = await _open_arango()
-        clear = lambda w: _clear_arango(provider, w)  # noqa: E731
+        clear = lambda w: _clear_arango(provider, w)
     opened = Store(provider, clear)
     try:
         yield opened
@@ -313,7 +318,7 @@ async def _set_props(g: Graph, ids: list[str], props: dict[str, int | None]) -> 
             {"ids": ids, "p": props})
 
 
-async def _read_pages(g: Graph, size: int, between=None) -> list:  # noqa: ANN001
+async def _read_pages(g: Graph, size: int, between=None) -> list:
     """Every keyset page of the org's records until a short page; ``between(page_no)`` runs between pages."""
     out: list = []
     after: tuple[int, str] | None = None

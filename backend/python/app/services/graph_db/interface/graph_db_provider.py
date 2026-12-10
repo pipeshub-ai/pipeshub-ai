@@ -83,7 +83,7 @@ class WaitingRecordPage(list):
     another org than the connector's walk (a record whose ``orgId`` is not that of its connector's owner: a data inconsistency the sweep reports and does not
     send). A store whose read cannot see another org's rows reports 0."""
 
-    def __init__(self, rows: Any = (), *, rows_read: int | None = None, last_key: str | None = None, foreign_org_rows: int = 0, last_clock: float | None = None, unmarked: list[str] | None = None) -> None:  # noqa: ANN401
+    def __init__(self, rows: Any = (), *, rows_read: int | None = None, last_key: str | None = None, foreign_org_rows: int = 0, last_clock: float | None = None, unmarked: list[str] | None = None) -> None:
         super().__init__(rows)
         self.rows_read = len(self) if rows_read is None else rows_read
         self.last_key = last_key if last_key is not None else (self[-1].get("_key") if self else None)
@@ -624,7 +624,10 @@ if TYPE_CHECKING:
     from app.modules.retrieval.record_query.pushdown import Pushdown
     from app.services.graph_db.common.full_sync_unlink import FullSyncRemovalPlan
     from app.services.graph_db.common.record_filter_spec import RecordFilterSpec
-    from app.services.graph_db.common.record_query_rows import CandidateKey, RecordCandidates
+    from app.services.graph_db.common.record_query_rows import (
+        CandidateKey,
+        RecordCandidates,
+    )
     from app.services.graph_db.common.utils import (
         EntityCandidateRows,
         PermittedEntityRows,
@@ -926,7 +929,7 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def get_all_agents(self, user_id: str, org_id: str, page: int | None=None, limit: int | None=None, search: str | None=None,
-                             sort_by: str | None=None, sort_order: str | None=None, is_deleted: bool=False,  # noqa: FBT001, FBT002 - positional, as the stores take it
+                             sort_by: str | None=None, sort_order: str | None=None, is_deleted: bool=False,
                              transaction: str | None=None, *, raise_on_error: bool = False) -> list[dict] | dict[str, Any]:
         """The agents the user reaches (own grant or the org's share), searched, sorted and paged (``{agents, totalItems}`` with ``page`` and ``limit``). A failed read answers ``[]`` unless ``raise_on_error``, which raises the store's error."""
         pass
@@ -1018,7 +1021,7 @@ class IGraphDBProvider(ABC):
         """Roll back a database transaction."""
         pass
 
-    def opens_explicit_transaction(self, explicit: bool | None) -> bool:  # noqa: FBT001
+    def opens_explicit_transaction(self, explicit: bool | None) -> bool:
         """Whether ``begin_transaction(explicit=...)`` yields a real,
         all-or-nothing transaction. True unless the caller asked for False;
         Neo4j also consults its own setting."""
