@@ -153,11 +153,20 @@ def _starts_section(lines: list[str], i: int, body: list[str], declared_old: int
         old, new = _counts(body)
         return old >= declared_old and new >= declared_new
     # A file header with no hunk under it (an empty file section): it ends the hunk, and _drop_empty_files removes it.
-    # Not while the hunk still owes both lines: then the pair is "-- x" replaced by "++ x" (git applies it so).
-    old, new = _counts(body)
-    if old < declared_old and new < declared_new:
+    if not (names and (following is None or following.startswith(("--- ", "diff --git ")) or not _is_body_line(following))):
         return False
-    return names and (following is None or following.startswith(("--- ", "diff --git ")) or not _is_body_line(following))
+    # Not a pair without git's a/ b/ prefixes while the hunk still owes both lines: then it is "-- x" replaced by
+    # "++ x" (git applies it so). Counted only here, so a hunk of many such pairs stays linear.
+    if not _git_header(line[4:], lines[i + 1][4:]):
+        old, new = _counts(body)
+        if old < declared_old and new < declared_new:
+            return False
+    return True
+
+
+def _git_header(old: str, new: str) -> bool:
+    old, new = old.split("\t")[0].strip(), new.split("\t")[0].strip()
+    return "/dev/null" in (old, new) or (old.startswith("a/") and new.startswith("b/"))
 
 
 def _names_a_file(old: str, new: str) -> bool:

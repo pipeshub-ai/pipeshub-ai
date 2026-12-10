@@ -8,6 +8,7 @@ import subprocess
 
 import pytest
 
+from app.utils import diff_blocks
 from app.utils.diff_blocks import ends_inside_open_fence, repair_diff_blocks
 
 
@@ -197,6 +198,25 @@ class TestTextAfterTheLastHunk:
         diff = "--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n--- x\n+++ x\n"
         assert repair_diff_blocks(_block(diff)) == _block(diff)
         assert _applies(tmp_path, {"f.txt": "-- x\n"}, diff)
+
+    @needs_git
+    def test_an_empty_git_file_section_under_an_over_counted_hunk_is_still_dropped(self, tmp_path) -> None:
+        # a/ b/ prefixes make the pair a real header even while the hunk is short of its declared lines.
+        diff = "--- a/f.py\n+++ b/f.py\n@@ -1,2 +1,2 @@\n-old\n+new\n--- a/empty.py\n+++ b/empty.py\n"
+        out = repair_diff_blocks(_block(diff))
+        assert "empty.py" not in out
+        assert _applies(tmp_path, {"f.py": "old\n"}, _patch(out))
+
+    def test_header_like_pairs_naming_no_file_never_recount_the_hunk(self, monkeypatch) -> None:
+        # Each recount scans the hunk so far; doing it per pair made a hunk of such pairs quadratic.
+        n = 200
+        body = "".join(f"--- x{k}\n+++ y{k}\n" for k in range(n))
+        diff = f"--- a/f\n+++ b/f\n@@ -1,{n} +1,{n} @@\n" + body
+        calls = []
+        real = diff_blocks._counts
+        monkeypatch.setattr(diff_blocks, "_counts", lambda body: calls.append(1) or real(body))
+        assert repair_diff_blocks(_block(diff)) == _block(diff)
+        assert len(calls) < n
 
     @needs_git
     def test_a_lone_rule_after_a_header_over_counted_by_two_is_not_counted(self, tmp_path) -> None:
