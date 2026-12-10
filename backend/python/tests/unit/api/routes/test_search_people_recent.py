@@ -460,8 +460,8 @@ async def test_a_slow_store_past_the_deadline_is_undecided(monkeypatch: pytest.M
     graph = graph_of(world)
     real = graph.get_records_people_summary.side_effect
 
-    async def slow(*a, **k):  # noqa: ANN202
-        await asyncio.sleep(0.5)
+    async def slow(*a: object, **k: object) -> list:
+        await asyncio.Event().wait()  # never set: only the deadline ends this wait
         return await real(*a, **k)
 
     graph.get_records_people_summary = AsyncMock(side_effect=slow)

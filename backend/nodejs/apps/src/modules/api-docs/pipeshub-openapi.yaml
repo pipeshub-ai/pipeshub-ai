@@ -101470,11 +101470,14 @@ paths:
         caller cannot read both give an empty list. With `connectorIds`, only records
         in those apps or collections count.
 
-        An empty `q` lists the caller first, marked `isCurrentUser`, then up to `limit`
-        other people linked by that role to the records the caller can read that changed
-        most recently (the newest 500 of them), newest first. Each is a person the same
-        call returns for their exact email, and the order uses only records the caller
-        can read. Names match by prefix from 3 characters; 2 characters match a whole name only; an exact name
+        An empty `q` lists the caller first, marked `isCurrentUser`, then other people
+        linked by that role to the records the caller can read that changed most recently
+        (the newest 500 of them), newest first. `limit` counts the whole result, the
+        caller included, so `limit=1` returns the caller alone. A person with an email is
+        one the same call returns for that exact email; a person without one is listed by
+        name only. The order uses only records the caller can read. When the database
+        in use cannot list recent records (PostgreSQL today), an empty `q` returns the
+        caller alone. Names match by prefix from 3 characters; 2 characters match a whole name only; an exact name
         or email is preferred over a prefix. The lookup reads the people the name
         matches, never every record the caller can read, under a time limit: a name
         that cannot be checked in time answers 503, and more of the name narrows it.
