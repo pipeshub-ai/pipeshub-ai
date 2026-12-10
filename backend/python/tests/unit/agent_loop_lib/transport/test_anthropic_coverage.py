@@ -718,3 +718,39 @@ class TestEmptyAssistantTurn:
         )
         assert [m["role"] for m in formatted] == ["user", "user"]
         assert all({"type": "text", "text": ""} not in m["content"] for m in formatted if isinstance(m["content"], list))
+
+
+class TestConfiguredEffort:
+    """The effort a configured ChatAnthropic would send as `output_config.effort` reaches the direct request too."""
+
+    @staticmethod
+    def _from(**llm_kwargs: str | dict[str, str]) -> AnthropicTransport:
+        from langchain_anthropic import ChatAnthropic
+
+        llm = ChatAnthropic(model="claude-sonnet-4-6", api_key="sk-test", max_tokens=4096, **llm_kwargs)
+        transport = AnthropicTransport.from_langchain_model(llm, model_name="claude-sonnet-4-6")
+        transport._client.messages.create = AsyncMock(return_value=_response())
+        stream = _FakeMessageStream(["hi"], _response())
+        transport._client.messages.stream = MagicMock(return_value=stream)
+        return transport
+
+    async def test_4_6_low_effort_goes_out_with_adaptive_thinking(self) -> None:
+        transport = self._from(reasoning_effort="low", thinking={"type": "adaptive"})
+
+        await transport.complete([UserMessage(content="hi")])
+        _, kwargs = transport._client.messages.create.call_args
+        assert kwargs["thinking"] == {"type": "adaptive"}
+        assert kwargs["output_config"] == {"effort": "low"}
+
+        async for _ in transport.stream([UserMessage(content="hi")]):
+            pass
+        _, kwargs = transport._client.messages.stream.call_args
+        assert kwargs["output_config"] == {"effort": "low"}
+
+    async def test_reasoning_off_sends_no_output_config(self) -> None:
+        transport = self._from()
+
+        await transport.complete([UserMessage(content="hi")])
+        _, kwargs = transport._client.messages.create.call_args
+        assert "output_config" not in kwargs
+        assert "thinking" not in kwargs
