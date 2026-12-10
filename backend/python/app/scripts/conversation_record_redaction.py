@@ -2,7 +2,7 @@
 
     python -m app.scripts.conversation_record_redaction [--org ORG] [--dry-run] [--max-batches N]
 
-Runs the ``conversationRecordRedaction`` janitor task's batches from the first org (or only ``--org``) to the end and
+Runs the ``conversationRecordRedaction`` janitor task's batches (the delete intents left, then the sweep) from the first org (or only ``--org``) to the end and
 prints the totals as one JSON line. It keeps no cursor of its own, so it can be stopped and run again: a second run
 finds nothing left. Exit code 1 when a batch failed (Node or the graph could not answer); nothing of that batch was
 redacted.
@@ -54,11 +54,15 @@ async def sweep(
 ) -> dict[str, Any]:
     """The task's batches until it is done, ``org`` is done or a batch fails; the totals and whether it finished."""
     from app.core.org_context import system
+    from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
     totals: dict[str, Any] = {"processed": 0, "redacted": 0, "skipped": 0, "failed": 0, "finished": False}
     cursor: dict[str, Any] = {"org": org} if org else {}
     for _ in range(max_batches):
-        ctx = SimpleNamespace(graph_provider=graph, raw_config_service=config, cursor=cursor, dry_run=dry_run, logger=logger)
+        ctx = SimpleNamespace(
+            graph_provider=graph, raw_config_service=config, cursor=cursor, dry_run=dry_run, logger=logger,
+            now_ms=get_epoch_timestamp_in_ms(),
+        )
         try:
             with system("conversation_record_redaction"):
                 result = await task.run_batch(ctx)  # type: ignore[arg-type]

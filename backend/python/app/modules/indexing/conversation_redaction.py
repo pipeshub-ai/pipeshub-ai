@@ -5,10 +5,9 @@ tool results of the answer's activity transcript. Once a record is deleted none 
 ``/conversations/internal/records/redact`` keeps each citation's id, place and record id and removes the rest, and
 empties the tool results of every answer that cited or read the record, forks' copies included.
 
-A record delete (``deleteRecord``) asks for its own record. A connector or knowledge base delete sends no per-record
-event, so it publishes ``redactConversationRecords`` with the ids it listed before its graph delete; only the ids the
-graph no longer holds are redacted, so a delete that stopped part way or was reverted leaves its live records' answers
-alone. A failed call raises, so the broker redelivers; the route is idempotent.
+A record delete (``deleteRecord``) asks for its own record and raises on a failure, so the broker redelivers. A
+connector or knowledge base delete records its ids before its graph cascade and settles them after it
+(``app.connectors.services.conversation_redaction_intents``). The route is idempotent.
 """
 
 from __future__ import annotations

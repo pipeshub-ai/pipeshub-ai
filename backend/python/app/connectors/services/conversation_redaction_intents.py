@@ -1,0 +1,122 @@
+"""The records a connector or knowledge base delete removes, kept until their text has left the org's conversations.
+
+A connector or knowledge base delete removes its records with one graph cascade and names none of them afterwards, so
+the ids are listed before it (``connector_record_ids``) and recorded here first: a delete whose ids cannot be
+recorded does not start. Once the cascade returned, whatever its outcome, the intent is armed and settled at once:
+the ids the graph no longer holds are redacted through Node (``redact_record_text``), and the intent goes. Ids the
+graph still holds (a delete that stopped part way or was reverted) are dropped with it: the delete that removes them
+lists them again. An intent that could not be settled stays and the ``conversationRecordRedaction`` janitor task
+settles it, an unarmed one once it is a day old (its delete died before it returned).
+
+Under the janitor's own key-value directory, which the connectors service writes on every store.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from app.config.configuration_service import delete_config_confirmed
+from app.core.org_context import for_org
+from app.modules.indexing.conversation_redaction import (
+    gone_record_ids,
+    redact_record_text,
+)
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from logging import Logger
+
+    from app.config.configuration_service import ConfigurationService
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.services.janitor.node_call import NodeTransport
+
+DIRECTORY = "/services/janitor/conversationRecordRedaction/pending/"
+# Record ids in one entry: well inside every key-value store's value limit.
+CHUNK = 5000
+# An entry never armed is settled once this old: its delete died before the cascade returned.
+STALE_MS = 24 * 3600 * 1000
+
+
+class RedactionIntentError(RuntimeError):
+    """The key-value store did not record the intent; the delete must not start."""
+
+
+async def record_redaction_intent(
+    config_service: ConfigurationService, *, org_id: str, connector_id: str, record_ids: Sequence[str],
+) -> list[str]:
+    """Record the ids before the graph delete; the entries' keys. Raises ``RedactionIntentError`` when one is not
+    stored."""
+    ids = list(dict.fromkeys(r for r in record_ids if isinstance(r, str) and r))
+    keys: list[str] = []
+    now = get_epoch_timestamp_in_ms()
+    for i in range(0, len(ids), CHUNK):
+        key = f"{DIRECTORY}{org_id}/{connector_id}/{uuid4().hex}"
+        entry = {"orgId": org_id, "connectorId": connector_id, "recordIds": ids[i:i + CHUNK], "requestedAt": now, "armed": False}
+        if not await config_service.set_config(key, entry):
+            raise RedactionIntentError("could not record the records whose conversation text the delete removes")
+        keys.append(key)
+    return keys
+
+
+async def settle_entry(
+    config_service: ConfigurationService, graph: IGraphDBProvider, key: str, entry: dict[str, Any],
+    transport: NodeTransport | None = None,
+) -> None:
+    """Redact the entry's ids the graph no longer holds, then remove it. Raises when the graph, Node or the store could
+    not answer; the entry then stays for a retry (every step is idempotent)."""
+    org_id = entry.get("orgId")
+    ids = entry.get("recordIds")
+    if isinstance(org_id, str) and org_id and isinstance(ids, list):
+        with for_org(org_id, job="conversation_redaction"):
+            gone = await gone_record_ids(graph, ids)
+            if gone:
+                await redact_record_text(config_service, org_id, gone, transport)
+    if not await delete_config_confirmed(config_service, key):
+        raise RedactionIntentError("a settled redaction intent was not removed")
+
+
+async def settle_after_delete(
+    config_service: ConfigurationService, graph: IGraphDBProvider, logger: Logger, keys: Sequence[str],
+) -> None:
+    """Arm and settle the delete's entries once its cascade returned. Never raises: an entry not settled stays, armed
+    where that write went through, for the janitor task."""
+    for key in keys:
+        try:
+            entry = await config_service.get_config(key, use_cache=False, raise_on_error=True)
+            if not isinstance(entry, dict):
+                continue
+            entry = {**entry, "armed": True}
+            await config_service.set_config(key, entry)
+            await settle_entry(config_service, graph, key, entry)
+        except Exception as exc:
+            logger.warning("conversation_redaction.intent_left", extra={"error_type": type(exc).__name__})
+
+
+async def due_entries(
+    config_service: ConfigurationService, *, now_ms: int, limit: int,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Up to ``limit`` entries to settle: armed ones, and unarmed ones a day old. Raises when the store cannot answer."""
+    due: list[tuple[str, dict[str, Any]]] = []
+    for key in sorted(await config_service.list_keys_in_directory(DIRECTORY)):
+        entry = await config_service.get_config(key, use_cache=False, raise_on_error=True)
+        if not isinstance(entry, dict):
+            continue
+        requested = entry.get("requestedAt")
+        stale = isinstance(requested, int) and now_ms - requested >= STALE_MS
+        if entry.get("armed") is True or stale:
+            due.append((key, entry))
+            if len(due) >= limit:
+                break
+    return due
+
+
+__all__ = [
+    "DIRECTORY",
+    "RedactionIntentError",
+    "due_entries",
+    "record_redaction_intent",
+    "settle_after_delete",
+    "settle_entry",
+]

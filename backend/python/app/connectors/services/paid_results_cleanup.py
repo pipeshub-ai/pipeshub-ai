@@ -4,7 +4,7 @@ A record delete purges its own paid results (``deleteRecord``), but a connector 
 records in the graph and sends connector-scoped events that name no record, and the storage release does not cover
 ``paid-results/``. So the ids are read before the graph delete and purged after it. Results are only stored while
 ``PAID_CACHE_WRITE`` is on; with it off nothing is purged. The org purge removes whatever this misses. The same ids
-name the records whose text the org's conversations must lose (``publish_conversation_redaction``).
+name the records whose text the org's conversations must lose (``conversation_redaction_intents``).
 
 The same listing removes each record's replay set from Redis (``replay_set.forget_records``), which the graph delete
 does not reach either. It runs before the graph delete, since nothing can list the records after it; a delete that
@@ -36,9 +36,11 @@ PAGE_SIZE = 1000
 
 async def connector_record_ids(
     graph: IGraphDBProvider, config_service: ConfigurationService, logger: Logger, org_id: str, connector_id: str,
+    *, raise_on_error: bool = False,
 ) -> list[str]:
     """Every record id of the connector, trashed ones included. Removes the listed records' replay sets on the way.
-    Never raises: a failed listing answers the ids read so far."""
+    A failed listing answers the ids read so far, or raises with ``raise_on_error``: a delete that must know every id
+    (their conversation text goes with them) does not start on a partial list."""
     ids: list[str] = []
     after: str | None = None
     redis = await _replay_redis(config_service, logger)
@@ -66,6 +68,8 @@ async def connector_record_ids(
     except Exception as exc:
         # The org purge removes the stored results; the replay sets live out their TTL.
         logger.warning("connector_delete.records_not_listed", extra={"connector_id": connector_id, "error_type": type(exc).__name__})
+        if raise_on_error:
+            raise
         return ids
     finally:
         await _close(redis)

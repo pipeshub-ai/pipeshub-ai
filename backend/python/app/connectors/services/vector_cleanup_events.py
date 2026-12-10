@@ -42,7 +42,7 @@ The fallback list is chunked because it is unbounded: one uuid4 costs 39 bytes
 of JSON and Kafka's default request cap is 1 MiB, so a large connector used to
 exceed it, fail the publish, and silently leave every embedding behind.
 """
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from logging import Logger
 from typing import Any
 
@@ -148,38 +148,6 @@ def build_soft_delete_events(
         )
         for index, chunk in enumerate(chunks)
     ]
-
-
-def build_conversation_redaction_events(*, org_id: str, record_ids: Sequence[str] | None) -> list[dict[str, Any]]:
-    """``redactConversationRecords`` events for the records a connector or knowledge base delete listed before its
-    graph delete. The consumer redacts only the ids the graph no longer holds, so they can be published whatever
-    the delete's outcome (``app.modules.indexing.conversation_redaction``)."""
-    ids = _unique_non_empty(record_ids)
-    chunks = _chunks(ids, MAX_VIRTUAL_RECORD_IDS_PER_EVENT)
-    return [
-        _event(
-            EventTypes.REDACT_CONVERSATION_RECORDS.value,
-            {"orgId": org_id, "recordIds": chunk, "chunkIndex": index, "chunkCount": len(chunks)},
-        )
-        for index, chunk in enumerate(chunks)
-    ]
-
-
-async def publish_conversation_redaction(
-    publish: Callable[[dict[str, Any]], Awaitable[Any]],
-    logger: Logger,
-    *,
-    org_id: str,
-    record_ids: Sequence[str] | None,
-    subject: str,
-) -> None:
-    """Publish ``build_conversation_redaction_events``; a failed publish is logged, never raised (the graph delete
-    already ran)."""
-    for event in build_conversation_redaction_events(org_id=org_id, record_ids=record_ids):
-        try:
-            await publish(event)
-        except Exception as e:
-            log_cleanup_publish_failure(logger, event, subject, e)
 
 
 STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED = "uploadAbandoned"
@@ -331,15 +299,6 @@ def log_cleanup_publish_failure(
             f"{len(documents)} uploaded file(s) stay in storage"
         )
         logger.debug("Unpublished storage document ids for %s: %s", subject, documents)
-        return
-    if event_type == EventTypes.REDACT_CONVERSATION_RECORDS.value:
-        records = payload.get("recordIds") or []
-        # The broker's error text stays out: it can name hosts and payloads. The sweep redacts these records later.
-        logger.error(
-            "conversation_redaction.publish_failed",
-            extra={"subject": subject, "error_type": type(error).__name__, "records": len(records)},
-        )
-        logger.debug("Unpublished record ids for %s: %s", subject, records)
         return
     if event_type == EventTypes.DELETE_CONNECTOR_ENTITIES.value:
         where, detail = "entity cleanup", "entity points of this connector"

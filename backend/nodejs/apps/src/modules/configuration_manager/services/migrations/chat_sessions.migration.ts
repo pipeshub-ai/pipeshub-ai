@@ -1,4 +1,4 @@
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { configPaths } from '../../paths/paths';
@@ -7,8 +7,17 @@ import { AgentConversation } from '../../../enterprise_search/schema/agent.conve
 import { ChatSession } from '../../../enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../enterprise_search/schema/chat.session.message.schema';
 import { partsWithoutToolResults } from '../../../../libs/repositories/conversation/record-redaction';
+import { withoutToolResultsOf } from '../../../../libs/repositories/conversation/mongo';
+import Citation from '../../../enterprise_search/schema/citation.schema';
 
 type LegacyModel = Model<any>;
+
+/** A legacy message as the copy reads it. */
+interface CopiedMessage {
+  _id: Types.ObjectId;
+  parts?: unknown;
+  citations?: Array<{ citationId?: Types.ObjectId }>;
+}
 
 const DEFAULT_BATCH_SIZE = 10;
 /** Bounded sample used for the pre-flight schema-drift key audit. */
@@ -32,37 +41,68 @@ interface CollectionSpec {
 }
 
 /**
- * A deleted record's redaction may have cleared tool results from the legacy chat after this copy read it
- * (`redactRecordText` clears the legacy chat, then the copies it finds): the copy is cleared the same way. Read after
- * the copy is written, so either this read sees the redaction or the redaction's pass over the copies sees the copy.
+ * Whether a deleted record's redaction reached this legacy chat: it marked a citation the chat names (it finished, as
+ * when this is a retry after a copy whose check failed), or it cleared tool results from the chat after this copy read
+ * it (it is running). Read after the copy is written, so either this sees the redaction or the redaction's pass over
+ * the copies (`redactRecordText`, which clears the legacy chat before it, and marks the citations after it) sees the copy.
  */
-async function followLegacyRedaction(
+async function redactionReached(
   legacy: LegacyModel,
-  legacyDoc: { _id: unknown },
-  copied: Array<{ _id: unknown; parts?: unknown }>,
-): Promise<void> {
+  legacyId: unknown,
+  copied: Array<CopiedMessage>,
+): Promise<boolean> {
+  const cited = copied.flatMap((m) =>
+    (m.citations ?? []).flatMap((c) =>
+      c.citationId === undefined ? [] : [c.citationId],
+    ),
+  );
+  if (
+    cited.length > 0 &&
+    (await Citation.exists({
+      _id: { $in: cited },
+      'metadata.recordDeleted': true,
+    })) !== null
+  )
+    return true;
   const holding = copied.filter(
     (m) => partsWithoutToolResults(m.parts) !== null,
   );
-  if (holding.length === 0) return;
+  if (holding.length === 0) return false;
   const now = (await legacy.collection.findOne(
-    { _id: legacyDoc._id as never },
+    { _id: legacyId as never },
     { projection: { 'messages._id': 1, 'messages.parts': 1 } },
   )) as { messages?: Array<{ _id?: unknown; parts?: unknown }> } | null;
-  if (now === null) return;
+  if (now === null) return false;
   const current = new Map(
     (now.messages ?? []).map((m) => [String(m._id), m.parts] as const),
   );
-  for (const m of holding) {
+  return holding.some((m) => {
     const id = String(m._id);
-    if (!current.has(id) || partsWithoutToolResults(current.get(id)) !== null)
-      continue;
-    // row-writer-exempt: a copied row loses the tool results a deleted record's redaction already took from its source
-    await ChatSessionMessage.collection.updateOne(
-      { _id: m._id as never },
-      { $set: { parts: partsWithoutToolResults(m.parts) } },
-    );
-  }
+    return current.has(id) && partsWithoutToolResults(current.get(id)) === null;
+  });
+}
+
+/**
+ * A legacy chat the redaction reached loses the tool results of its copied rows, by the redaction's rule for rows
+ * without `sourcesRead`; each row is cleared over the parts it holds now, so an answer regenerated since keeps its own.
+ */
+async function followLegacyRedaction(
+  legacy: LegacyModel,
+  legacyDoc: { _id: Types.ObjectId; orgId: Types.ObjectId },
+  copied: Array<CopiedMessage>,
+): Promise<void> {
+  if (!(await redactionReached(legacy, legacyDoc._id, copied))) return;
+  const rows = await ChatSessionMessage.find(
+    {
+      _id: { $in: copied.map((m) => m._id) },
+      orgId: legacyDoc.orgId,
+      sourcesRead: { $exists: false },
+      'parts.0': { $exists: true },
+    },
+    { _id: 1, parts: 1 },
+  ).lean();
+  for (const row of rows)
+    await withoutToolResultsOf(row._id, legacyDoc.orgId, row.parts);
 }
 
 /**
@@ -361,8 +401,8 @@ export class ChatSessionsMigration {
       });
       await followLegacyRedaction(
         spec.legacyModel,
-        doc as { _id: unknown },
-        messages as Array<{ _id: unknown; parts?: unknown }>,
+        doc as { _id: Types.ObjectId; orgId: Types.ObjectId },
+        messages as CopiedMessage[],
       );
 
       // Verify against actually stored rows rather than the bulkWrite

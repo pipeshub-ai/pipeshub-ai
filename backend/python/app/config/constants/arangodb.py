@@ -828,8 +828,6 @@ class EventTypes(Enum):
     BUILD_CODE_EDGES = "buildCodeEdges"
     # A record that stays but is no longer indexed: its vectors, entity point and stored content go.
     DEINDEX_RECORD = "deindexRecord"
-    # Deleted records' text in stored conversations (citations, tool results): removed through the Node API.
-    REDACT_CONVERSATION_RECORDS = "redactConversationRecords"
 
 
 class AccountType(Enum):

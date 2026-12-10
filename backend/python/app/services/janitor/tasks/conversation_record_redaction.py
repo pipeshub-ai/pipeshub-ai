@@ -1,18 +1,21 @@
 """``conversationRecordRedaction``: conversations keep no text of a record the graph no longer holds.
 
-A record delete removes its text from the org's conversations and agent journal as it happens (``deleteRecord``, and
-the ``redactConversationRecords`` events of a connector or knowledge base delete). This sweep is the backstop for what
-that missed: records deleted before it existed, events lost between a graph delete and their publish, a connector
-listing that failed, a fork that copied a citation while its record's redaction ran, and a run that wrote a record's
-text into its journal after the record's redaction. Per org, Node lists a page of the records it still holds text of
-(``/conversations/internal/records/cited``), in three phases: those its unredacted citations name, those the journal
-streams begun before the journal's record index name (Node indexes a batch of those streams per call), and those the
-record index names. The ones the graph does not hold are redacted through the same route a delete uses
-(``app.modules.indexing.conversation_redaction``).
+A record delete removes its text from the org's conversations and agent journal as it happens: ``deleteRecord``
+inline, and a connector or knowledge base delete through the intent it records before its graph cascade
+(``app.connectors.services.conversation_redaction_intents``). Each batch first settles the intents a delete could not
+settle itself, which name their records whatever the graph holds now.
 
-It fails closed: a graph read or a Node call that fails stops the batch with nothing redacted and the cursor where it
-was. An org whose graph holds no record at all is skipped, not redacted: that is a graph not filled yet (a store being
-moved or restored), not every record deleted.
+Then it sweeps for what no delete named: records deleted before this existed, a fork that copied a citation while
+its record's redaction ran, and a run that wrote a record's text into its journal after the record's redaction. Per
+org, Node lists a page of the records it still holds text of (``/conversations/internal/records/cited``), in three
+phases: those its unredacted citations name, those the journal streams begun before the journal's record index name
+(Node indexes a batch of those streams per call), and those the record index names. The ones the graph does not hold
+are redacted through the same route a delete uses (``app.modules.indexing.conversation_redaction``).
+
+It fails closed: a graph read or a Node call that fails raises, so the runner keeps the cursor and retries, with nothing
+redacted. In the sweep, an org whose graph holds no record at all is skipped, not redacted: that is a graph not filled
+yet (a store being moved or restored), not every record deleted. A delete's own records are never left to this guard:
+its intent names them.
 """
 
 from __future__ import annotations
@@ -21,6 +24,10 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import TokenScopes
+from app.connectors.services.conversation_redaction_intents import (
+    due_entries,
+    settle_entry,
+)
 from app.core.org_context import for_org
 from app.modules.indexing.conversation_redaction import (
     gone_record_ids,
@@ -38,6 +45,8 @@ NAME = "conversationRecordRedaction"
 CITED_PATH = "/api/v1/conversations/internal/records/cited"
 # Citations Node reads for one page; it answers the distinct record ids among them.
 PAGE = 1000
+# Delete intents settled per batch, before the sweep's page.
+INTENTS_PER_BATCH = 20
 # The `source` of each page Node lists, in the order they are walked.
 _PHASES = ("citations", "journalIndex", "journal")
 _RECORDS = CollectionNames.RECORDS.value
@@ -64,12 +73,25 @@ class ConversationRecordRedactionTask:
         graph = ctx.graph_provider
         if graph is None:
             raise RuntimeError("the graph provider is not ready")
+        result = BatchResult()
+        # A delete's intent first: a failure raises, and the entry stays for the next attempt.
+        due = await due_entries(ctx.raw_config_service, now_ms=ctx.now_ms, limit=INTENTS_PER_BATCH)
+        for key, entry in due:
+            if ctx.dry_run:
+                result.deleted += len(entry.get("recordIds") or [])
+                continue
+            await settle_entry(ctx.raw_config_service, graph, key, entry, self._transport)
+            result.deleted += len(entry.get("recordIds") or [])
+        if len(due) >= INTENTS_PER_BATCH and not ctx.dry_run:
+            result.cursor = dict(ctx.cursor)
+            result.more = True
+            return result
         orgs = await org_ids(graph)
         where = position(ctx.cursor, orgs, _PHASES)
         if where is None:
-            return BatchResult(cursor={})
+            result.cursor = {}
+            return result
         org, phase, after = where
-        result = BatchResult()
         # A failure raises: the runner keeps the cursor and retries with its backoff. Nothing was redacted, since Node
         # redacts a call's citations last.
         with for_org(org, job=f"janitor.{NAME}"):

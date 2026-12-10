@@ -34,7 +34,6 @@ CLEANUP_EVENT_TYPES = frozenset({
     EventTypes.DELETE_CONNECTOR_ENTITIES.value,
     EventTypes.SOFT_DELETE_RECORDS.value,
     EventTypes.DELETE_STORED_DOCUMENTS.value,
-    EventTypes.REDACT_CONVERSATION_RECORDS.value,
 })
 
 _BASE = Topic.RECORD_EVENTS.value
