@@ -728,12 +728,14 @@ sourceable_env_value() {
 
 # The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
 # value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
+# Inside double quotes \" and \\ are escapes, so an escaped quote does not end the value; single quotes have none.
 env_assignments() {
   awk '
-    q != "" { if (index($0, q)) q = ""; next }
+    function closes(s, c) { if (c == "\"") { gsub(/\\\\/, "", s); gsub(/\\"/, "", s) } return index(s, c) }
+    q != "" { if (closes($0, q)) q = ""; next }
     { sub(/^export[ \t]+/, "") }
     /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
-      if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) q = c }' "$1"
+      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) q = c }' "$1"
 }
 
 # Keys the installer manages but leaves out of a rewritten .env on purpose (written only when set, or dropped):

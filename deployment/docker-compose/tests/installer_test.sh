@@ -3645,6 +3645,13 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   printf "NOTE='first\nLOCAL_LLM_MEMORY_LIMIT=8G\nlast'\n" > "$TMP_ROOT/env-extra-multiline"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=20G; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra-multiline"; rec)"
   check_exact "a line inside a multi-line PIPESHUB_ENV_EXTRA value is not a setting" "$out" "8192"
+  # An escaped quote does not end a double-quoted value; a single-quoted one has no escapes.
+  printf '%s\n' 'NOTE="first' '\"' "FAKE='payload" 'last"' 'LOCAL_LLM_MEMORY_LIMIT=20G' 'A="x \\"' "C='a\\'" 'D=2' \
+    > "$TMP_ROOT/env-extra-escaped"
+  check_exact "env_assignments reads past an escaped quote, not into the payload" \
+    "$(env_assignments "$TMP_ROOT/env-extra-escaped" | cut -d= -f1 | tr '\n' ' ')" "NOTE LOCAL_LLM_MEMORY_LIMIT A C D "
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra-escaped"; rec)"
+  check_exact "a limit after a value with an escaped quote in PIPESHUB_ENV_EXTRA is the one sized for" "$out" "8192"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra"; S_LIMIT=8G; saved; rec)"
   check_exact "a saved LOCAL_LLM_MEMORY_LIMIT wins over PIPESHUB_ENV_EXTRA" "$out" "20480"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_URL=http://local-llm:8080/v1/; saved; rec)"
