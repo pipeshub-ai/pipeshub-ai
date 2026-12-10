@@ -23,15 +23,16 @@ const BASELINE = path.resolve(__dirname, 'mongo-driver-helpers-baseline.json');
 const HELPERS = path.join(SRC, 'libs/repositories/mongo');
 
 /** The files listed in a `mongo-driver-helpers-baseline.json` under any of `dirs` (a missing directory lists none). */
-export function extraBaseline(dirs: string[]): string[] {
+export function extraBaseline(dirs: string[], committed: string = BASELINE): string[] {
   const out = new Set<string>();
+  const self = fs.existsSync(committed) ? fs.realpathSync(committed) : path.resolve(committed);
   const visit = (dir: string): void => {
     if (!fs.existsSync(dir)) return;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) visit(full);
       // The committed baseline is never its own extra record, even when its directory is listed.
-      else if (entry.name === path.basename(BASELINE) && path.resolve(full) !== BASELINE) for (const f of JSON.parse(fs.readFileSync(full, 'utf8')) as string[]) out.add(f);
+      else if (entry.name === path.basename(BASELINE) && fs.realpathSync(full) !== self) for (const f of JSON.parse(fs.readFileSync(full, 'utf8')) as string[]) out.add(f);
     }
   };
   for (const dir of dirs) visit(dir);
@@ -139,10 +140,14 @@ describe('repository seam ratchet: Mongo driver helpers outside the repositories
       expect(extraBaseline([dir])).to.deep.equal(['x/a.ts', 'x/b.ts']);
       expect(extraBaseline([path.join(dir, 'missing')])).to.deep.equal([]);
       expect(extraBaseline([])).to.deep.equal([]);
-      // Listing the committed baseline's own directory does not read the committed file back as an extra record
-      // (a downstream baseline kept under that directory may still add its own entries).
-      const committed: string[] = JSON.parse(fs.readFileSync(BASELINE, 'utf8'));
-      expect(extraBaseline([path.dirname(BASELINE)]).filter((f) => committed.includes(f))).to.deep.equal([]);
+      // The committed file is never read back as an extra record, also through a symlinked directory.
+      const own = path.join(dir, 'own');
+      fs.mkdirSync(own);
+      fs.writeFileSync(path.join(own, path.basename(BASELINE)), JSON.stringify(['x/own.ts']));
+      fs.symlinkSync(own, path.join(dir, 'own-link'));
+      const committed = path.join(own, path.basename(BASELINE));
+      expect(extraBaseline([own, path.join(dir, 'own-link')], committed)).to.deep.equal([]);
+      expect(extraBaseline([dir], committed)).to.deep.equal(['x/a.ts', 'x/b.ts']);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
