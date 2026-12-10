@@ -8674,7 +8674,13 @@
       "hideDetails": "Skrýt podrobnosti",
       "showDetails": "Zobrazit podrobnosti",
       "backHint": "Uzel, který jste otevřeli před tímto",
-      "forwardHint": "Uzel, který jste otevřeli po tomto"
+      "forwardHint": "Uzel, který jste otevřeli po tomto",
+      "collapse": "Sbalit",
+      "includeTestsShort": "Testy",
+      "nodeMenu": "nabídka uzlu",
+      "rightClick": "Pravé tlačítko",
+      "zoomTo": "Přiblížit uzel",
+      "loadMore": "Načíst další"
     },
     "capped": "Obrázek ukazuje jen část tohoto zobrazení. Tabulka uvádí vše.",
     "crowded": "Toto zobrazení se zaplňuje. Zúžte ho filtry.",
@@ -8827,7 +8833,9 @@
       "finding": "Hledání výchozího bodu tohoto repozitáře…",
       "noStart": "V tomto repozitáři zatím nelze nic otevřít.",
       "optionalSearch": "Pokud už název znáte, můžete ho vyhledat.",
-      "directions": "Obě ukazuje obojí. Používá ho ukazuje jen kód, který používá toto. Používá ukazuje jen to, co používá toto. Zpět a vpřed procházejí již otevřené uzly."
+      "directions": "Obě ukazuje obojí. Používá ho ukazuje jen kód, který používá toto. Používá ukazuje jen to, co používá toto. Zpět a vpřed procházejí již otevřené uzly.",
+      "searchTitle": "Najít kód",
+      "startTitle": "Nebo začněte od repozitáře"
     },
     "path": {
       "start": "Najít propojení",
@@ -8866,7 +8874,14 @@
       "links": "Vazby",
       "folder": "složka",
       "file": "soubor",
-      "emptyNode": "Zatím tu nic není."
+      "emptyNode": "Zatím tu nic není.",
+      "connector": {
+        "KB": "kolekce"
+      },
+      "kind": {
+        "record_group": "skupina"
+      },
+      "retry": "Zkusit znovu"
     }
   },
   "accessNotice": {

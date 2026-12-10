@@ -18,7 +18,12 @@ from fastapi.routing import APIRoute
 
 from app.agents.actions.code_graph.ops import RecordAccess
 from app.api.connection_limit import groups_outside_limit, ids_outside_connection
-from app.api.middlewares.auth import deny_service_tokens, is_request_admin, require_scopes
+from app.api.middlewares.auth import (
+    connection_limit,
+    deny_service_tokens,
+    is_request_admin,
+    require_scopes,
+)
 from app.api.routes.code_graph import (
     _caller,  # the code-graph routes' own reading of the caller
     _target,  # and of the repo a request names, with its connected-app limit
@@ -84,10 +89,14 @@ async def _service(request: Request, body: _Body):
     await require_scopes(service.scope_for(body.source))(request)
     access = RecordAccess(graph_provider, org_id, user_id)
     if body.source == "knowledge":
+        # Without a connected app's limit there is nothing to narrow, so no group is read for it.
+        limited = connection_limit(request.state.user) is not None
         policy: VisibilityPolicy | KnowledgeVisibilityPolicy = KnowledgeVisibilityPolicy(
             graph_provider, org_id, user_id, is_org_admin=admin,
             outside_limit=lambda ids: ids_outside_connection(request, graph_provider, org_id, user_id, ids),
-            groups_outside=lambda groups: groups_outside_limit(request, graph_provider, org_id, user_id, groups),
+            groups_outside=(
+                lambda groups: groups_outside_limit(request, graph_provider, org_id, user_id, groups)
+            ) if limited else None,
         )
     else:
         policy = VisibilityPolicy(

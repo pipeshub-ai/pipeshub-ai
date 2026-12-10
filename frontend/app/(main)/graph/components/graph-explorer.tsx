@@ -167,7 +167,9 @@ export function GraphExplorer() {
   useEffect(() => () => useGraphStore.getState().reset(), []);
   const tier = caps ? chooseTier(caps) : 'canvas';
   const quality = useMemo(() => (caps ? qualityFor(caps, tier, store.qualityStep) : null), [caps, tier, store.qualityStep]);
-  const tableOnly = Boolean(quality?.tableOnly) || tableView;
+  // A canvas that cannot start (no WebGL2) leaves the table.
+  const [drawFailed, setDrawFailed] = useState(false);
+  const tableOnly = Boolean(quality?.tableOnly) || drawFailed || tableView;
   const hasNodes = Object.keys(model.nodes).length > 0;
 
   // The link is the starting state: ids and filters only. Applied once per mount, then the store leads. A mount that
@@ -184,10 +186,10 @@ export function GraphExplorer() {
     if (source === 'code') store.setFilters({ direction: url.direction, edgeTypes: url.edgeTypes, includeTests: url.includeTests });
     const entry = parseGraphEntry(params);
     const nodeOk = nodeFitsSource(source, url.node);
-    entryPending.current = Boolean((url.node && nodeOk) || (entry && source === 'code'));
+    entryPending.current = Boolean((url.node && nodeOk) || entry);
     if (url.node && !nodeOk) useGraphStore.getState().clearFocus();
     if (nodeOk && url.node) void controller.open(url.node);
-    else if (entry && source === 'code') void controller.openAddress({ source: 'code', ...entry, includeTests: url.includeTests });
+    else if (entry) void controller.openAddress({ source, ...entry, includeTests: url.includeTests });
     return () => {
       started.current = false;
     };
@@ -243,7 +245,7 @@ export function GraphExplorer() {
     if (url.node && nodeFitsSource(nextSource, url.node)) void controller.open(url.node);
     else {
       useGraphStore.getState().clearFocus();
-      if (entry && nextSource === 'code') void controller.openAddress({ source: 'code', ...entry, includeTests: url.includeTests });
+      if (entry) void controller.openAddress({ source: nextSource, ...entry, includeTests: url.includeTests });
     }
   }, [search]);
   const urlNode = parseGraphUrl(params).node;
@@ -272,7 +274,7 @@ export function GraphExplorer() {
   // The canvas engine lives while the canvas is on screen. The canvas element is always there (the
   // empty prompt sits over it), so the engine is ready before the first node arrives.
   useEffect(() => {
-    if (!host.current || !quality || quality.tableOnly || tableView) return;
+    if (!host.current || !quality || quality.tableOnly || drawFailed || tableView) return;
     const e = createSigmaEngine(appearance, { labels: engineLabels });
     engine.current = e;
     setFindGraph(e.graph ?? null);
@@ -330,7 +332,8 @@ export function GraphExplorer() {
         e.setFocus(useGraphStore.getState().node);
         e.select(useGraphStore.getState().selection);
         e.selectEdge(useGraphStore.getState().edgeSelection);
-      });
+      })
+      .catch(() => { if (alive) setDrawFailed(true); });
     return () => {
       alive = false;
       e.destroy();
@@ -409,6 +412,11 @@ export function GraphExplorer() {
       } else if (event.key === '/' && !typing && !event.metaKey && !event.ctrlKey) {
         event.preventDefault();
         setSearchFocus((n) => n + 1);
+      } else if (event.altKey && !typing && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        // The desktop window has no history keys of its own; in a browser this replaces the same default.
+        event.preventDefault();
+        if (event.key === 'ArrowLeft') window.history.back();
+        else window.history.forward();
       } else if (plain && !typing && (event.key === 'f' || event.key === 'F')) {
         engine.current?.reveal();
       } else if (plain && !typing && (event.key === '+' || event.key === '=')) {
@@ -549,7 +557,7 @@ export function GraphExplorer() {
     hardCap: quality?.hardCap,
     includeTests: store.graphSource === 'code' ? store.includeTests : undefined,
     lastAdded,
-    tableOnly: Boolean(quality?.tableOnly),
+    tableOnly: Boolean(quality?.tableOnly) || drawFailed,
   });
   const noticeKey = notices.map((n) => n.key).join('|');
   // A message on the start page (an item that is not available) is the only thing telling the person why they are back there: it stays.
@@ -651,7 +659,8 @@ export function GraphExplorer() {
                 tabs.current[now.graphSource] = { view: controller.takeView(), store: keepOf(now) };
                 now.setGraphSource(nextSource);
                 const kept = tabs.current[nextSource];
-                if (kept) {
+                // While access cannot be checked nothing kept is drawn back.
+                if (kept && now.verify !== 'blank') {
                   useGraphStore.setState(kept.store);
                   controller.restoreView(kept.view);
                   return;
@@ -670,7 +679,7 @@ export function GraphExplorer() {
             includeTests={store.includeTests}
             hasGraph={hasNodes}
             tableView={tableView}
-            tableOnly={Boolean(quality?.tableOnly)}
+            tableOnly={Boolean(quality?.tableOnly) || drawFailed}
             compact={narrow}
             onDirection={(direction: Direction) => void controller.applyFilters({ direction })}
             onIncludeTests={(includeTests) => void controller.applyFilters({ includeTests })}

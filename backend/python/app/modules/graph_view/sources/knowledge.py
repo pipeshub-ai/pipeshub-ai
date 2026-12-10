@@ -7,15 +7,15 @@ names and aliases are not copied onto the node. Team members come from
 from __future__ import annotations
 
 import hashlib
-import logging
 from collections import Counter
+from itertools import zip_longest
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES
 from app.config.constants.service import OAuthScopes
 
 from ..models import Candidates, GraphEdge, GraphNode
-from ..policy_knowledge import KNOWLEDGE_EDGE_TYPES, parse_knowledge_id
+from ..policy_knowledge import KNOWLEDGE_EDGE_TYPES, all_teams, parse_knowledge_id
 
 if TYPE_CHECKING:
     from app.agents.actions.code_graph.ops import RecordAccess
@@ -24,10 +24,10 @@ if TYPE_CHECKING:
     from ..models import ExpandQuery, ResolveRequest
     from ..policy_knowledge import KnowledgeVisibilityPolicy
 
-logger = logging.getLogger(__name__)
-
 _MEMBERSHIP = "memberOf"
 _DEFAULT_SKIP = frozenset({_MEMBERSHIP})
+# The most record relations a store read keeps per record and direction.
+_RELATION_CAP = 200
 
 
 def _edge_id(src: str, dst: str, kind: str) -> str:
@@ -51,6 +51,8 @@ class KnowledgeSource:
         self._org_id = org_id
         self._user_id = user_id
         self._names: dict[str, str] = {}
+        self._listing_cut = False
+        self._teams: list[dict] | None = None
 
     async def expand(self, q: ExpandQuery, access: RecordAccess) -> Candidates:
         del access  # the policy admits anchors; this read does not decide
@@ -63,10 +65,14 @@ class KnowledgeSource:
         key = await self._user_key()
         caller_anchor = self._caller_anchor(q.anchors, key)
         raw = await self._graph.knowledge_view_edges(org_id=self._org_id, anchors=q.anchors)
-        teams, _total = await self._graph.get_user_teams(
-            key, org_id=self._org_id, is_org_admin=await self._admin(q), include_service_accounts=False, limit=500,
+        teams = await self._team_rows(key)
+        # The store returns relations in no set order; pages need one. Listing rows keep the listing's order.
+        rows = sorted(raw, key=lambda r: (r["type"], r["fromKind"], str(r["fromId"]), r["toKind"], str(r["toId"])))
+        relations = Counter(
+            (r[f"{side}Id"], side) for r in raw if r["toKind"] == "record" for side in ("from", "to")
+            if _nid("record", r[f"{side}Id"]) in q.anchors
         )
-        rows = list(raw)
+        capped = any(n >= _RELATION_CAP for n in relations.values())
         rows.extend(self._membership_rows(q.anchors, key, teams))
         rows.extend(await self._app_rows(q.anchors, key))
         rows.extend(await self._container_rows(q.anchors, key, q.rows or 50))
@@ -77,13 +83,8 @@ class KnowledgeSource:
         wanted = sorted({i for k, i in ends if k in {"record", "record_group"}})
         self._names = dict((await self._graph.check_access(key, self._org_id, node_ids=wanted)).names) if wanted else {}
 
-        nodes: dict[str, GraphNode] = {}
         edges: dict[str, GraphEdge] = {}
-        for anchor in q.anchors:
-            parsed = parse_knowledge_id(anchor)
-            if parsed:
-                nodes.setdefault(anchor, await self._node(parsed[0], parsed[1], rows, key))
-        ordered = []
+        ends_of: dict[str, tuple[str, str]] = {}
         for row in rows:
             if row["type"] not in policy_edges and row["type"] != _MEMBERSHIP:
                 continue
@@ -110,15 +111,22 @@ class KnowledgeSource:
             if eid in edges:
                 continue
             edges[eid] = GraphEdge(id=eid, from_=src, to=dst, type=row["type"])
-            ordered.append(edges[eid])
-            for kind, ident, nid in ((row["fromKind"], row["fromId"], src), (row["toKind"], row["toId"], dst)):
-                nodes.setdefault(nid, await self._node(kind, ident, rows, key))
+            ends_of[src] = (row["fromKind"], row["fromId"])
+            ends_of[dst] = (row["toKind"], row["toId"])
 
-        ordered.sort(key=lambda e: (e.type, e.from_, e.to, e.id))
-        truncated = len(ordered) > q.rows
+        page = list(edges.values())
+        truncated = bool(q.rows) and len(page) > q.rows
+        if q.rows:
+            page = page[:q.rows]
+        # Only the endpoints that are returned are read, each once.
+        wanted_nodes = {a: parsed for a in q.anchors if (parsed := parse_knowledge_id(a))}
+        for edge in page:
+            for nid in (edge.from_, edge.to):
+                wanted_nodes.setdefault(nid, ends_of[nid])
+        nodes = [await self._node(kind, ident, rows, key) for kind, ident in wanted_nodes.values()]
         return Candidates(
-            nodes=list(nodes.values()), edges=ordered[:q.rows] if q.rows else ordered,
-            anchors=list(q.anchors), truncated=truncated, graph_status="ready",
+            nodes=nodes, edges=page, anchors=list(q.anchors), truncated=truncated,
+            incomplete=capped or self._listing_cut, graph_status="ready",
         )
 
     def _caller_anchor(self, anchors: list[str], key: str) -> str | None:
@@ -137,7 +145,9 @@ class KnowledgeSource:
         for team in teams:
             tid = team["id"]
             team_nid = _nid("team", tid)
-            if caller in anchor_set or _nid("user", key) in anchor_set or team_nid in anchor_set:
+            # An org admin can open a team without being in it; only a real member gets the membership edge.
+            joined = any(member.get("id") == key for member in team.get("members") or [])
+            if joined and (caller in anchor_set or _nid("user", key) in anchor_set or team_nid in anchor_set):
                 parsed = parse_knowledge_id(caller)
                 rows.append({"fromKind": "user", "fromId": parsed[1] if parsed else key, "toKind": "team", "toId": tid, "type": _MEMBERSHIP})
             if team_nid in anchor_set:
@@ -185,17 +195,21 @@ class KnowledgeSource:
         return rows
 
     async def _container_rows(self, anchors: list[str], key: str, limit: int) -> list[dict]:
-        """What the browse listing says about an opened node: its own name and parent, and what is filed directly in it."""
-        rows: list[dict] = []
+        """What the browse listing says about an opened node: its own name and parent, and what is filed directly in it.
+
+        A listing that fails raises: an unread folder must not look empty.
+        """
+        per_anchor: list[list[dict]] = []
         for anchor in anchors:
             parsed = parse_knowledge_id(anchor)
             if not parsed or parsed[0] not in {"app", "record_group", "record"}:
                 continue
-            try:
-                view = await self._navigator(key).navigate(node_id=parsed[1], limit=limit)
-            except Exception:  # a listing that fails leaves the node alone, never the whole expansion
-                logger.warning("knowledge graph: could not list %s", anchor, exc_info=True)
-                continue
+            view = await self._navigator(key).navigate(node_id=parsed[1], limit=limit)
+            pagination = getattr(view, "pagination", None)
+            if pagination is not None and pagination.has_next and pagination.limit < limit:
+                self._listing_cut = True  # the listing gave less than asked: its own page cap
+            rows: list[dict] = []
+            per_anchor.append(rows)
             current = getattr(view, "current", None)
             if current is not None and parsed[0] != "app":
                 # "self" is never drawn: it only carries the node's own name and whether it is a folder.
@@ -211,7 +225,8 @@ class KnowledgeSource:
                 rows.append({"fromKind": parsed[0], "fromId": parsed[1], "toKind": _kind_of(child.node_type),
                              "toId": child.id, "type": "PARENT_CHILD", "label": child.name,
                              "folder": child.node_type == "folder", "subType": getattr(child, "sub_type", None)})
-        return rows
+        # Taken in turn, so reading further down one listing does not move the rows already paged.
+        return [row for batch in zip_longest(*per_anchor) for row in batch if row is not None]
 
     def _navigator(self, key: str) -> Any:
         from app.agents.actions.knowledge_graph.navigator import GraphNavigator
@@ -229,12 +244,13 @@ class KnowledgeSource:
                 return name if name and name != ident else None
         return None
 
-    async def _admin(self, q: ExpandQuery) -> bool:
-        del q
-        return bool(getattr(self, "_is_admin", False))
+    async def _team_rows(self, key: str) -> list[dict]:
+        if self._teams is None:
+            self._teams = await all_teams(self._graph, key, self._org_id, is_org_admin=self._is_admin)
+        return self._teams
 
     async def _user_key(self) -> str:
-        user = await self._graph.get_user_by_user_id(user_id=self._user_id, org_id=self._org_id)
+        user = await self._graph.get_user_by_user_id(user_id=self._user_id, org_id=self._org_id, raise_on_error=True)
         return str((user or {}).get("_key") or "")
 
     async def _node(self, kind: str, ident: str, rows: list[dict], key: str) -> GraphNode:
@@ -286,10 +302,7 @@ class KnowledgeSource:
             if kind == "record" and described:
                 props["isFolder"] = any(row["folder"] for row in described)
         elif kind == "team":
-            teams, _n = await self._graph.get_user_teams(
-                key, org_id=self._org_id, is_org_admin=self._is_admin, include_service_accounts=False, limit=500,
-            )
-            match = next((t for t in teams if t["id"] == ident), None)
+            match = next((t for t in await self._team_rows(key) if t["id"] == ident), None)
             if match:
                 label = match.get("name") or ident
         if kind in {"record", "record_group", "app"}:
@@ -337,9 +350,7 @@ class KnowledgeSource:
         key = await self._user_key()
         grants = await self._graph.knowledge_grants(org_id=self._org_id, target=node_id)
         # The chain is the caller's own membership, never every team an admin can list.
-        teams, _n = await self._graph.get_user_teams(
-            key, org_id=self._org_id, is_org_admin=False, include_service_accounts=False, limit=500,
-        )
+        teams = await all_teams(self._graph, key, self._org_id, is_org_admin=False)
         mine = {t["id"] for t in teams}
         edges_raw = await self._graph.knowledge_view_edges(org_id=self._org_id, anchors=None)
         my_groups = {e["toId"] for e in edges_raw
@@ -403,9 +414,7 @@ class KnowledgeSource:
         catalog = await self._graph.knowledge_catalog(org_id=self._org_id)
         needle = query.casefold()
         readable = await self._readable_records()
-        teams, _n = await self._graph.get_user_teams(
-            key, org_id=self._org_id, is_org_admin=self._is_admin, include_service_accounts=False, limit=200,
-        )
+        teams = await self._team_rows(key)
         own_groups = set()
         edges = await self._graph.knowledge_view_edges(org_id=self._org_id, anchors=None)
         for edge in edges:
@@ -438,7 +447,8 @@ class KnowledgeSource:
                 continue
             nodes.append(GraphNode(id=_nid(kind, ident), kind=kind, label=label).model_dump(exclude_none=True))
         # What the caller may open in the browse listing, found by name.
-        view = await self._navigator(key).navigate(name_filter=query, limit=limit, everywhere=True)
+        # shortcut: five times the page, so hits a connected app's limit drops do not empty it; page on if one app can hide more.
+        view = await self._navigator(key).navigate(name_filter=query, limit=limit * 5, everywhere=True)
         for row in view.rows:
             kind = _kind_of(row.node_type)
             props = {"isFolder": True} if row.node_type == "folder" else {}
@@ -447,7 +457,7 @@ class KnowledgeSource:
             props = props or None
             nodes.append(GraphNode(id=_nid(kind, row.id), kind=kind, label=row.name, properties=props).model_dump(exclude_none=True))
         unique = {n["id"]: n for n in nodes}  # a team or record found twice is one hit
-        return {"nodes": list(unique.values())[:limit]}
+        return {"nodes": list(unique.values())}  # the service cuts to the limit after the policy
 
     _is_admin: bool = False
 

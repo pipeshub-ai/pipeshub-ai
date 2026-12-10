@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Flex, Link, Text } from '@radix-ui/themes';
+import { Button, Flex, Link, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { GraphApi } from '../api';
 
@@ -16,6 +16,7 @@ export function RelatedRecords({ recordId }: { recordId: string }) {
   const [state, setState] = useState<'wait' | 'ready' | 'error'>('wait');
   const [neighbours, setNeighbours] = useState<Neighbour[]>([]);
   const nodeId = `record:${recordId}`;
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -31,13 +32,17 @@ export function RelatedRecords({ recordId }: { recordId: string }) {
       })
       .catch(() => { if (live) setState('error'); });
     return () => { live = false; };
-  }, [nodeId]);
+  }, [nodeId, attempt]);
 
   return (
-    <Flex direction="column" gap="1" align="start">
+    // Capped and scrolled: long titles must not squeeze the document out of the preview.
+    <Flex direction="column" gap="1" align="start" style={{ maxHeight: '25vh', overflowY: 'auto', flexShrink: 0 }}>
       <Text size="1" weight="bold" color="gray">{t('graph.knowledge.related', { defaultValue: 'Related' })}</Text>
       {state === 'wait' ? <Text size="1" color="gray">{t('graph.knowledge.relatedLoading', { defaultValue: 'Looking up neighbours…' })}</Text> : null}
       {state === 'error' ? <Text size="1" color="red">{t('graph.knowledge.relatedFailed', { defaultValue: 'Neighbours could not be loaded.' })}</Text> : null}
+      {state === 'error' ? (
+        <Button size="1" variant="soft" onClick={() => setAttempt((n) => n + 1)}>{t('graph.knowledge.retry', { defaultValue: 'Try again' })}</Button>
+      ) : null}
       {state === 'ready' && neighbours.length === 0 ? (
         <Text size="1" color="gray">{t('graph.knowledge.relatedEmpty', { defaultValue: 'Nothing else you can read is one step away.' })}</Text>
       ) : null}

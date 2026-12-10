@@ -8480,7 +8480,13 @@
       "hideDetails": "Details ausblenden",
       "showDetails": "Details anzeigen",
       "backHint": "Der Knoten, den Sie vor diesem geöffnet haben",
-      "forwardHint": "Der Knoten, den Sie nach diesem geöffnet haben"
+      "forwardHint": "Der Knoten, den Sie nach diesem geöffnet haben",
+      "collapse": "Zuklappen",
+      "includeTestsShort": "Tests",
+      "nodeMenu": "Knotenmenü",
+      "rightClick": "Rechtsklick",
+      "zoomTo": "Auf Knoten zoomen",
+      "loadMore": "Mehr laden"
     },
     "capped": "Die Grafik zeigt nur einen Teil dieser Ansicht. Die Tabelle listet alles auf.",
     "crowded": "Diese Ansicht wird voll. Grenzen Sie sie mit Filtern ein.",
@@ -8633,7 +8639,9 @@
       "finding": "Der Startpunkt dieses Repositorys wird gesucht…",
       "noStart": "In diesem Repository kann noch nichts geöffnet werden.",
       "optionalSearch": "Wenn Sie bereits einen Namen kennen, können Sie danach suchen.",
-      "directions": "Beide zeigt beides. Verwendet von zeigt nur den Code, der dies verwendet. Verwendet zeigt nur den Code, den dies verwendet. Zurück und Vor gehen durch bereits geöffnete Knoten."
+      "directions": "Beide zeigt beides. Verwendet von zeigt nur den Code, der dies verwendet. Verwendet zeigt nur den Code, den dies verwendet. Zurück und Vor gehen durch bereits geöffnete Knoten.",
+      "searchTitle": "Code suchen",
+      "startTitle": "Oder mit einem Repository beginnen"
     },
     "path": {
       "start": "Verbindung finden",
@@ -8672,7 +8680,14 @@
       "links": "Verknüpfungen",
       "folder": "Ordner",
       "file": "Datei",
-      "emptyNode": "Hierin befindet sich noch nichts."
+      "emptyNode": "Hierin befindet sich noch nichts.",
+      "connector": {
+        "KB": "Sammlung"
+      },
+      "kind": {
+        "record_group": "Gruppe"
+      },
+      "retry": "Erneut versuchen"
     }
   },
   "accessNotice": {

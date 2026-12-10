@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { Badge, Button, Flex, Heading, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -116,7 +116,9 @@ export function DetailPanel(props: DetailPanelProps) {
 function Details({ model, selection, edgeSelection = null, focus = null, onOpen, onExpand, onShowMore, onOnly, onSelect, selectionGone = false, readLines, pathFrom = null, onStartPath, onPathTo, path = null, onWhy, knowledge = false }: DetailPanelProps) {
   const { t, i18n } = useTranslation();
   const [why, setWhy] = useState<{ id: string; label?: string; kind?: string }[] | null>(null);
-  useEffect(() => { setWhy(null); }, [selection]);
+  // An answer that arrives after the selection moved on belongs to another node.
+  const whyFor = useRef<NodeId | null>(null);
+  useEffect(() => { whyFor.current = null; setWhy(null); }, [selection]);
   const fmt = (n: number) => n.toLocaleString(i18n.language);
   const names = displayLabels(model.nodes, model.edges);
   const edge = edgeSelection ? model.edges[edgeSelection] : undefined;
@@ -199,7 +201,9 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
         {onWhy ? (
           <Button size="2" variant="soft" onClick={() => {
             setWhy(null);
-            void onWhy(node.id).then(setWhy).catch(() => setWhy(null));
+            whyFor.current = node.id;
+            const keep = (steps: Awaited<ReturnType<typeof onWhy>> | null) => { if (whyFor.current === node.id) setWhy(steps); };
+            void onWhy(node.id).then(keep).catch(() => keep(null));
           }}>
             {t('graph.knowledge.why', { defaultValue: 'Why can I see this?' })}
           </Button>

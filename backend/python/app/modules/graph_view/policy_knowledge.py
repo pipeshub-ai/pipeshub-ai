@@ -35,6 +35,22 @@ KNOWLEDGE_EDGE_TYPES = _RECORD_EDGES | _PEOPLE_EDGES | _TOPIC_EDGES | frozenset(
 })
 
 _BATCH = 1000
+_TEAM_PAGE = 200
+
+
+async def all_teams(graph: IGraphDBProvider, user_key: str, org_id: str, *, is_org_admin: bool) -> list[dict]:
+    """Every team ``get_user_teams`` lists for the caller, past its first page."""
+    rows: list[dict] = []
+    page = 1
+    while True:
+        batch, total = await graph.get_user_teams(
+            user_key, org_id=org_id, is_org_admin=is_org_admin, include_service_accounts=False,
+            page=page, limit=_TEAM_PAGE,
+        )
+        rows.extend(batch or [])
+        if not batch or len(rows) >= total:
+            return rows
+        page += 1
 
 
 def node_id(kind: str, key: str) -> NodeId:
@@ -87,17 +103,14 @@ class KnowledgeVisibilityPolicy:
 
     async def user_key(self) -> str:
         if self._user_key is None:
-            user = await self._graph.get_user_by_user_id(user_id=self._user_id, org_id=self._org_id)
+            # A failed read raises (the route answers 503); only a user who is really absent gets the empty key.
+            user = await self._graph.get_user_by_user_id(user_id=self._user_id, org_id=self._org_id, raise_on_error=True)
             self._user_key = str((user or {}).get("_key") or "")
         return self._user_key
 
     async def teams(self) -> list[dict]:
         if self._teams is None:
-            key = await self.user_key()
-            rows, _total = await self._graph.get_user_teams(
-                key, org_id=self._org_id, is_org_admin=self._admin, include_service_accounts=False, limit=200,
-            )
-            self._teams = list(rows or [])
+            self._teams = await all_teams(self._graph, await self.user_key(), self._org_id, is_org_admin=self._admin)
         return self._teams
 
     async def _own_app_ids(self) -> set[str]:
@@ -137,13 +150,19 @@ class KnowledgeVisibilityPolicy:
         if readable and self._outside_limit:
             readable -= await self._outside_limit(set(readable))
         if self._groups_outside:
-            groups = {pair[1]: "" for _nid, pair in parsed if pair[0] == "record_group" and pair[1] in readable}
+            groups = {}
+            for _nid, (kind, ident) in parsed:
+                if kind == "record_group" and ident in readable:
+                    group = await self._graph.get_record_group_by_id(ident)
+                    groups[ident] = str((group or {}).get("connectorId") or "")
             if groups:
                 readable -= await self._groups_outside(groups)
 
         team_rows = await self.teams()
         team_ids = {t["id"] for t in team_rows}
         own_apps = await self._own_app_ids()
+        if own_apps and self._outside_limit:
+            own_apps -= await self._outside_limit(set(own_apps))
         # Human members of a team the Teams page would list. Service accounts are already absent.
         co_members = {m["id"] for t in team_rows for m in t.get("members") or [] if m.get("id")}
 

@@ -400,13 +400,16 @@ def test_ben_expand_of_adas_record_matches_a_missing_id() -> None:
     assert hidden.headers["cache-control"] == "private, no-store"
 
 
-def test_admin_without_a_grant_gets_the_same_404_and_still_sees_teams() -> None:
+def test_admin_without_a_grant_gets_the_same_404_and_is_not_drawn_as_a_member_of_teams() -> None:
     graph = world()
     denied = expand(graph, "admin", ["record:R1"], role="admin")
     assert denied.status_code == 404 and denied.json()["detail"] == NOT_FOUND
-    teams = expand(graph, "admin", ["user:admin"], role="admin")
-    assert teams.status_code == 200, teams.text
-    assert "team:T1" in ids_of(teams) and "team:T2" in ids_of(teams)
+    mine = expand(graph, "admin", ["user:admin"], role="admin")
+    assert mine.status_code == 200, mine.text
+    assert "team:T1" not in ids_of(mine) and "team:T2" not in ids_of(mine)
+    opened = expand(graph, "admin", ["team:T2"], role="admin")
+    assert opened.status_code == 200, opened.text
+    assert not [e for e in opened.json()["edges"] if e["from"] == "user:admin"]
 
 
 def test_other_org_trash_and_hidden_children_stay_out() -> None:
@@ -706,3 +709,28 @@ def test_expand_follows_direction() -> None:
 def test_path_for_the_knowledge_graph_is_a_clear_400() -> None:
     res = client(world(), "ada").post("/api/v1/graph/path", json={"source": "knowledge", "fromId": "record:R1", "toId": "record:R2"})
     assert res.status_code == 400 and "knowledge graph" in res.json()["detail"]
+
+
+def test_a_failed_caller_lookup_is_503_and_not_an_empty_picture() -> None:
+    graph = world()
+
+    async def broken(user_id: str, **k: object) -> dict | None:
+        assert k.get("raise_on_error") is True
+        raise RuntimeError("store down")
+
+    graph.get_user_by_user_id = broken
+    assert expand(graph, "ada", ["record:R1"]).status_code == 503
+
+
+def test_teams_past_the_first_page_are_still_visible() -> None:
+    graph = world()
+    every = [{"id": f"P{i}", "name": f"P{i}", "members": []} for i in range(201)]
+
+    async def paged(user_key: str, *a: object, page: int = 1, limit: int = 100, **k: object) -> tuple[list[dict], int]:
+        return every[(page - 1) * limit:page * limit], len(every)
+
+    graph.get_user_teams = paged
+    res = client(graph, "admin", role="admin").post(
+        "/api/v1/graph/revalidate", json={"source": "knowledge", "nodeIds": ["team:P200"]})
+    assert res.json()["visible"] == ["team:P200"]
+

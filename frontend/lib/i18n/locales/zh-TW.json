@@ -8421,7 +8421,13 @@
       "hideDetails": "隱藏詳情",
       "showDetails": "顯示詳情",
       "backHint": "在此之前開啟的節點",
-      "forwardHint": "在此之後開啟的節點"
+      "forwardHint": "在此之後開啟的節點",
+      "collapse": "收合",
+      "includeTestsShort": "測試",
+      "nodeMenu": "節點選單",
+      "rightClick": "按右鍵",
+      "zoomTo": "縮放至節點",
+      "loadMore": "載入更多"
     },
     "capped": "圖中只顯示此檢視的一部分，表格列出全部內容。",
     "crowded": "此檢視越來越擁擠。請用篩選器縮小範圍。",
@@ -8574,7 +8580,9 @@
       "finding": "正在尋找此程式碼庫的起點…",
       "noStart": "此程式碼庫中暫時沒有可開啟的內容。",
       "optionalSearch": "如果已經知道名稱，可以直接搜尋。",
-      "directions": "「兩者」同時顯示兩個方向。「被誰使用」只顯示使用它的程式碼。「使用了」只顯示它使用的程式碼。後退和前進可在已開啟的節點之間切換。"
+      "directions": "「兩者」同時顯示兩個方向。「被誰使用」只顯示使用它的程式碼。「使用了」只顯示它使用的程式碼。後退和前進可在已開啟的節點之間切換。",
+      "searchTitle": "尋找程式碼",
+      "startTitle": "或從儲存庫開始"
     },
     "path": {
       "start": "查看連接方式",
@@ -8613,7 +8621,14 @@
       "links": "連結",
       "folder": "資料夾",
       "file": "檔案",
-      "emptyNode": "這裡面還沒有內容。"
+      "emptyNode": "這裡面還沒有內容。",
+      "connector": {
+        "KB": "集合"
+      },
+      "kind": {
+        "record_group": "群組"
+      },
+      "retry": "再試一次"
     }
   },
   "accessNotice": {

@@ -55,10 +55,11 @@ const resolveSchema = z.object({
       recordId: nodeId.optional(),
       filePath: z.string().min(1).max(2000).optional(),
       qualifiedName: z.string().min(1).max(2000).optional(),
+      virtualRecordId: nodeId.optional(),
       includeTests: z.boolean().optional(),
     })
-    .refine((b) => b.recordId || (b.repo && b.filePath), {
-      message: 'Give recordId, or repo and filePath.',
+    .refine((b) => b.recordId || b.virtualRecordId || (b.repo && b.filePath), {
+      message: 'Give recordId or virtualRecordId, or repo and filePath.',
     }),
 });
 

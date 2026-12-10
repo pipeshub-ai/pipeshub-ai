@@ -8421,7 +8421,13 @@
       "hideDetails": "隐藏详情",
       "showDetails": "显示详情",
       "backHint": "在此之前打开的节点",
-      "forwardHint": "在此之后打开的节点"
+      "forwardHint": "在此之后打开的节点",
+      "collapse": "收起",
+      "includeTestsShort": "测试",
+      "nodeMenu": "节点菜单",
+      "rightClick": "右键单击",
+      "zoomTo": "缩放到节点",
+      "loadMore": "加载更多"
     },
     "capped": "图中只显示此视图的一部分，表格列出全部内容。",
     "crowded": "此视图越来越拥挤。请用筛选器缩小范围。",
@@ -8574,7 +8580,9 @@
       "finding": "正在查找此代码库的起点…",
       "noStart": "此代码库中暂时没有可打开的内容。",
       "optionalSearch": "如果已经知道名称，可以直接搜索。",
-      "directions": "“两者”同时显示两个方向。“被谁使用”只显示使用它的代码。“使用了”只显示它使用的代码。后退和前进可在已打开的节点之间切换。"
+      "directions": "“两者”同时显示两个方向。“被谁使用”只显示使用它的代码。“使用了”只显示它使用的代码。后退和前进可在已打开的节点之间切换。",
+      "searchTitle": "查找代码",
+      "startTitle": "或从仓库开始"
     },
     "path": {
       "start": "查找连接方式",
@@ -8613,7 +8621,14 @@
       "links": "链接",
       "folder": "文件夹",
       "file": "文件",
-      "emptyNode": "这里面还没有内容。"
+      "emptyNode": "这里面还没有内容。",
+      "connector": {
+        "KB": "集合"
+      },
+      "kind": {
+        "record_group": "组"
+      },
+      "retry": "重试"
     }
   },
   "accessNotice": {

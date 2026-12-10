@@ -8577,7 +8577,13 @@
       "hideDetails": "Ocultar detalles",
       "showDetails": "Mostrar detalles",
       "backHint": "El nodo que abriste antes que este",
-      "forwardHint": "El nodo que abriste después de este"
+      "forwardHint": "El nodo que abriste después de este",
+      "collapse": "Contraer",
+      "includeTestsShort": "Pruebas",
+      "nodeMenu": "menú del nodo",
+      "rightClick": "Clic derecho",
+      "zoomTo": "Acercar al nodo",
+      "loadMore": "Cargar más"
     },
     "capped": "La imagen muestra solo una parte de esta vista. La tabla lo lista todo.",
     "crowded": "Esta vista se está llenando. Acótala con filtros.",
@@ -8730,7 +8736,9 @@
       "finding": "Buscando por dónde empieza este repositorio…",
       "noStart": "Todavía no se puede abrir nada de este repositorio.",
       "optionalSearch": "Si ya conoces un nombre, puedes buscarlo.",
-      "directions": "Ambos muestra las dos cosas. Usado por muestra solo el código que lo usa. Usa muestra solo el código que usa. Atrás y adelante recorren los nodos que ya abriste."
+      "directions": "Ambos muestra las dos cosas. Usado por muestra solo el código que lo usa. Usa muestra solo el código que usa. Atrás y adelante recorren los nodos que ya abriste.",
+      "searchTitle": "Buscar código",
+      "startTitle": "O empieza por un repositorio"
     },
     "path": {
       "start": "Ver cómo se conecta",
@@ -8769,7 +8777,14 @@
       "links": "Enlaces",
       "folder": "carpeta",
       "file": "archivo",
-      "emptyNode": "Todavía no hay nada aquí dentro."
+      "emptyNode": "Todavía no hay nada aquí dentro.",
+      "connector": {
+        "KB": "colección"
+      },
+      "kind": {
+        "record_group": "grupo"
+      },
+      "retry": "Reintentar"
     }
   },
   "accessNotice": {

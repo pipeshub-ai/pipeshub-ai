@@ -8545,7 +8545,12 @@
       "hideDetails": "Hide details",
       "showDetails": "Show details",
       "backHint": "The node you opened before this one",
-      "forwardHint": "The node you opened after this one"
+      "forwardHint": "The node you opened after this one",
+      "collapse": "Collapse",
+      "includeTestsShort": "Tests",
+      "nodeMenu": "node menu",
+      "rightClick": "Right click",
+      "zoomTo": "Zoom to node"
     },
     "capped": "The picture shows only part of this view. The table lists everything.",
     "crowded": "This view is getting crowded. Narrow it with filters.",
@@ -8698,7 +8703,9 @@
       "finding": "Finding where this repository starts…",
       "noStart": "Nothing in this repository can be opened yet.",
       "optionalSearch": "If you already know a name, you can search for it.",
-      "directions": "Both shows what this uses and what uses it. Used by shows only the code that uses it. Uses shows only the code it uses. The browser's Back and Forward return to nodes you have already centred."
+      "directions": "Both shows what this uses and what uses it. Used by shows only the code that uses it. Uses shows only the code it uses. The browser's Back and Forward return to nodes you have already centred.",
+      "searchTitle": "Find code",
+      "startTitle": "Or start from a repository"
     },
     "path": {
       "start": "Find how it connects",
@@ -8737,7 +8744,14 @@
       "links": "Links",
       "folder": "folder",
       "file": "file",
-      "emptyNode": "Nothing inside this yet."
+      "emptyNode": "Nothing inside this yet.",
+      "connector": {
+        "KB": "collection"
+      },
+      "kind": {
+        "record_group": "group"
+      },
+      "retry": "Try again"
     }
   },
   "accessNotice": {

@@ -116,6 +116,7 @@ export function FilePreviewSidebar({
         latestVersion={latestVersion}
         onVersionChange={onVersionChange}
         isSwitchingVersion={isSwitchingVersion}
+        relatedRecordId={relatedRecordId}
       />
     );
   }
