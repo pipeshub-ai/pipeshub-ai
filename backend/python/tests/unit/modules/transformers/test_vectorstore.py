@@ -308,7 +308,7 @@ class TestIndexRecordSummary:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("summary", ["\u200b", "\u2060\ufeff \u200d", " \u200b\n"])
-    async def test_a_summary_with_nothing_to_embed_leaves_the_old_summary_point_alone(self, summary):
+    async def test_a_summary_with_nothing_to_embed_leaves_the_old_summary_point_alone(self, summary) -> None:
         from app.models.blocks import SemanticMetadata
 
         vs = _make_vectorstore()
@@ -322,7 +322,7 @@ class TestIndexRecordSummary:
         vs._write_and_verify.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_a_summary_point_the_write_reports_missing_is_an_error_not_an_indexed_record(self):
+    async def test_a_summary_point_the_write_reports_missing_is_an_error_not_an_indexed_record(self) -> None:
         from app.exceptions.indexing_exceptions import IndexingError
         from app.models.blocks import SemanticMetadata
 
