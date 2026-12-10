@@ -94,6 +94,7 @@ from app.modules.indexing.embed_resume import (
     EmbedAttempt,
     current_attempt,
     digest_of,
+    fresh_vrid_token,
     is_fresh_vrid,
 )
 from app.modules.indexing.record_progress import carried_counters, current_progress
@@ -143,6 +144,7 @@ from app.services.messaging.precision_flip import FenceMoved, PrecisionFlip
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.services.spend_guard.retry_policy import RetryKind
+from app.services.vector_db import membership_seq
 from app.services.vector_db.collection_epoch import POINT_EPOCH, Fence
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_pin import IMAGE_TAG, CollectionPinStore
@@ -156,6 +158,8 @@ from app.services.vector_db.filters import OrgRequired, org_for_filter
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.membership import (
     STALE_SCOPE,
+    BoundMembership,
+    current_bound,
     mark_scope_stale,
     reset_membership_context,
     resolve_virtual_record_state,
@@ -1420,6 +1424,13 @@ class WriteCoverage:
     full: bool
 
 
+def _bump_unless_fresh(virtual_record_id: str | None) -> AbstractAsyncContextManager[None]:
+    """The bump of a run that writes points under a virtual record: not needed for one this run minted (its token was opened before
+    anything named it, and the run's own write is what that token stands for), and covered once per scope for any other."""
+    vrid = virtual_record_id or ""
+    return membership_seq.bump_before_write([] if not vrid or is_fresh_vrid(vrid) else [vrid])
+
+
 class _PointLog:
     """What this ``apply`` knows about the record's points, to be recorded in its reconciliation metadata (``pointedBlocks``).
 
@@ -1781,6 +1792,8 @@ class VectorStore(Transformer):
         self.logger = logger
         self.config_service = config_service
         self.graph_provider = graph_provider
+        # a refused membership bump leaves its mark in this graph; every process that can bump holds a vector store, so every one registers it
+        membership_seq.register(graph_provider, config_service)
         self.vector_db_service = vector_db_service
         self.collection_registry = collection_registry
         self._sweep_resume: dict[tuple[str, str, int], str] = {}
@@ -1868,7 +1881,11 @@ class VectorStore(Transformer):
 
     async def apply(self, ctx: TransformContext) -> bool | None:
         record = ctx.record
-        async with self._vrid_lease(f"index:{record.id}", record.org_id, record.virtual_record_id):
+        async with (
+            self._vrid_lease(f"index:{record.id}", record.org_id, record.virtual_record_id),
+            # first statement under the lease: a run under a virtual record it did not mint tells every fresh run of that record
+            _bump_unless_fresh(record.virtual_record_id),
+        ):
             log = _PointLog()
             token = _POINTED.set(log)
             try:
@@ -2501,21 +2518,23 @@ class VectorStore(Transformer):
             org_scope: contextlib.AbstractContextManager = contextlib.nullcontext()
         except MissingOrgContext:
             org_scope = for_org(org_id, job="index_record_summary") if org_id else contextlib.nullcontext()
+        # Written outside ``apply``, so its bump is sent here, before the first write, for the whole of the write and its resync.
         with org_scope:
-            tokens = await self._bind_membership(virtual_record_id, org_id=org_id)
-            # Written outside ``apply``, so it collects the epochs it wrote under itself and is checked once it is written.
-            own = _PointLog()
-            handle = _POINTED.set(own)
-            try:
-                await self._write_and_verify([summary_doc], record_id, collection_name)
-            finally:
-                _POINTED.reset(handle)
-                reset_membership_context(tokens)
-            if own.tokens:
-                await self.require_epochs_current({c: sorted(t) for c, t in own.tokens.items()})
-            # The membership and the stamp were read before the embedding: what changed meanwhile is applied now, as for the other points
-            await self._resync_membership_after_write(virtual_record_id, record_id)
-            await self._check_for_leaks(collection_name, org_id, virtual_record_id)
+            async with _bump_unless_fresh(virtual_record_id):
+                tokens = await self._bind_membership(virtual_record_id, org_id=org_id)
+                # Written outside ``apply``, so it collects the epochs it wrote under itself and is checked once it is written.
+                own = _PointLog()
+                handle = _POINTED.set(own)
+                try:
+                    await self._write_and_verify([summary_doc], record_id, collection_name)
+                finally:
+                    _POINTED.reset(handle)
+                    reset_membership_context(tokens)
+                if own.tokens:
+                    await self.require_epochs_current({c: sorted(t) for c, t in own.tokens.items()})
+                # The membership and the stamp were read before the embedding: what changed meanwhile is applied now, as for the other points
+                await self._resync_membership_after_write(virtual_record_id, record_id)
+                await self._check_for_leaks(collection_name, org_id, virtual_record_id)
         self.logger.debug("Indexed record summary for record %s", record_id)
 
     async def _collection_with_model(self, org_id: str, record: Optional["Record"]) -> str:
@@ -2562,16 +2581,18 @@ class VectorStore(Transformer):
         if not documents:
             return 0
         collection_name = await self._collection_with_model(org_id, record)
-        tokens = await self._bind_membership(virtual_record_id, org_id=org_id)
-        try:
-            missing = await self._write_and_verify(documents, record_id, collection_name)
-            stale = await self._drop_superseded_units(
-                documents, groups, await stored_now(), record_id, virtual_record_id, org_id, context, collection_name,
-            ) if stored_now else set()
-        finally:
-            reset_membership_context(tokens)
-        # What changed in the membership while the units were embedded is applied now, as for the other points.
-        await self._resync_membership_after_write(virtual_record_id, record_id)
+        # Written outside ``apply``: its bump is sent here, before the first write, for the whole of the write and its resync.
+        async with _bump_unless_fresh(virtual_record_id):
+            tokens = await self._bind_membership(virtual_record_id, org_id=org_id)
+            try:
+                missing = await self._write_and_verify(documents, record_id, collection_name)
+                stale = await self._drop_superseded_units(
+                    documents, groups, await stored_now(), record_id, virtual_record_id, org_id, context, collection_name,
+                ) if stored_now else set()
+            finally:
+                reset_membership_context(tokens)
+            # What changed in the membership while the units were embedded is applied now, as for the other points.
+            await self._resync_membership_after_write(virtual_record_id, record_id)
         await self._check_for_leaks(collection_name, org_id, virtual_record_id)
         if missing:
             # This write holds no lease, so nothing is sent again: the backfill counts the record failed, not as written.
@@ -2748,7 +2769,8 @@ class VectorStore(Transformer):
         wrote if that lookup ever came back empty for an unrelated reason — far
         more blast radius than the stale membership this method otherwise risks.
 
-        ``coverage`` says what the caller's write covered (see ``WriteCoverage``). It changes nothing yet: every call
+        ``coverage`` says what the caller's write covered (see ``WriteCoverage``). A first write that covered every chunk, by a run
+        that holds an open token, may skip the recomputation when nothing changed (see ``membership_seq``); every other call
         recomputes membership as before.
         """
         try:
@@ -2765,12 +2787,15 @@ class VectorStore(Transformer):
                 await self._release_abandoned(org_for_filter(), virtual_record_id)
                 return
 
+            expected = self._resync_expectation(virtual_record_id, coverage)
             await sync_vector_membership(
                 self.vector_db_service,
                 self.collection_locator,
                 self.graph_provider,
                 virtual_record_id,
                 self.logger,
+                expected=expected,
+                written_collection=coverage.collection if expected is not None and coverage is not None else None,
             )
         except LeaseLost:
             raise
@@ -2797,6 +2822,17 @@ class VectorStore(Transformer):
                 # A store outage is not a membership problem: a walk now would only fail every VRID of the connector on
                 # the same slow store, and spend the backfill's attempts. The stale marker is what is redone afterwards.
                 await self._request_membership_repair(record_id, virtual_record_id)
+
+    @staticmethod
+    def _resync_expectation(virtual_record_id: str, coverage: WriteCoverage | None) -> BoundMembership | None:
+        """What this run bound onto its points, when the resync after them may be skipped: the skip is on, the write covered every
+        chunk of the record, and the run holds the token it opened at the mint."""
+        if coverage is None or not coverage.full or not membership_seq.resync_skip_enabled():
+            return None
+        bound = current_bound()
+        if bound is None or bound.sync_token is None or not (coverage.vrid == virtual_record_id == bound.vrid):
+            return None
+        return bound
 
     async def _request_membership_repair(self, record_id: str | None, virtual_record_id: str) -> None:
         """Have the record's connector walked again by the vector membership backfill, which recomputes every VRID it
@@ -2876,12 +2912,26 @@ class VectorStore(Transformer):
         # Scope fields (permission model): written only while ACL_SCOPE_FIELDS is on. A failure never fails indexing; the
         # point is marked stale and the post-index resync or the back-fill recomputes it.
         scope = None
+        bound_org = getattr(record, "org_id", None) or org_id
         if scope_fields_enabled():
             # the summary point has no record in hand: its caller names the org, then the ambient one
             org_id = getattr(record, "org_id", None) or org_id or scope_org_id()
             scope = await scope_fields_for_state(self.graph_provider, state, org_id, self.logger) if org_id else STALE_SCOPE
+        opened = fresh_vrid_token(virtual_record_id)
+        bound = None if opened is None else BoundMembership(
+            vrid=virtual_record_id,
+            org_id=bound_org,
+            connector_ids=tuple(connector_ids),
+            record_group_ids=tuple(record_group_ids),
+            root_record_group_ids=tuple(root_record_group_ids),
+            complete=state.complete,
+            roots_resolved=state.roots_resolved,
+            scope=scope,
+            sync_token=opened[0],
+            refused_mark=opened[1],
+        )
         return set_membership_context(
-            connector_ids, record_group_ids, root_record_group_ids, scope
+            connector_ids, record_group_ids, root_record_group_ids, scope, bound
         )
 
     # ------------------------------------------------------------------

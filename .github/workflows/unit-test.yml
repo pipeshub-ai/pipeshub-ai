@@ -613,6 +613,7 @@ jobs:
           pytest tests/integration \
             --ignore=tests/integration/redis_cluster \
             --ignore=tests/integration/pg_runtime \
+            --ignore=tests/integration/coordination \
             --ignore=tests/integration/db \
             --ignore=tests/integration/pg_fault \
             --ignore=tests/integration/graph_db/postgres \

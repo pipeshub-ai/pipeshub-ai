@@ -186,6 +186,7 @@ from app.services.resource_governor import reader_tier
 from app.services.resource_governor.shape_estimate import is_text_reader
 from app.services.resource_governor.shape_scan import scan_spool
 from app.services.resource_governor.shape_scan import wanted as shape_scan_wanted
+from app.services.vector_db import membership_seq
 from app.services.vector_db.filters import OrgRequired, org_for_filter
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import (
@@ -3369,6 +3370,11 @@ class EventProcessor:
             leave_old_copy: Callable[[], Awaitable[None]] | None = None
             route_is_pdf_for_limit = dispatch is not None and dispatch.route is Route.PDF and not reads_as_code_file
             swap_new = False
+            # The page count is not known yet for a PDF the late check will measure: the record keeps the copy it names until then.
+            defer_isolation = _DEFER_ISOLATION and late_page_limit is not None and checkpoint is None and route_is_pdf_for_limit
+            # A first index may skip the membership resync after its write if no membership operation touches the vrid meanwhile: the
+            # token and the refused mark are taken here, before the first write that names the vrid. A deferred run opens nothing.
+            fresh_token = await membership_seq.open_first_index_token(virtual_record_id, deferred=defer_isolation) if first_index_vrid else None
             if swap_old_vrid and checkpoint is None and not rebuild_shared_vrid:
                 if virtual_record_id == swap_old_vrid and event_type in (
                     EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value
@@ -3415,7 +3421,7 @@ class EventProcessor:
                     if abandoned and abandoned != new_vrid:
                         await self._release_abandoned_vrid(org_id, abandoned)
 
-                if _DEFER_ISOLATION and late_page_limit is not None and checkpoint is None and route_is_pdf_for_limit:
+                if defer_isolation:
                     # The page count is not known yet: the record stays on the copy it names, untouched, until the late check lets the
                     # file through. A keep or a refusal then decides on the record exactly as the event found it, on any delivery.
                     leave_old_copy = _leave_old_copy
@@ -3450,7 +3456,11 @@ class EventProcessor:
                         "Failed to clear the embedding marker of record",
                         doc,
                     )
-            mark_fresh_vrid(virtual_record_id if first_index_vrid else None)
+            mark_fresh_vrid(
+                virtual_record_id if first_index_vrid else None,
+                token=fresh_token[0] if fresh_token else None,
+                mark=fresh_token[1] if fresh_token else None,
+            )
             stored_vrid = record.get("virtualRecordId")
             if keeps_stored_row_text(event_type, event_data, stored_vrid, org_id, store_only=store_only):
                 # Read only if a table asks.
