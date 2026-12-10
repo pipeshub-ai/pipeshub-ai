@@ -1,7 +1,7 @@
 'use client';
 
 import { asArray } from '@/lib/utils/safe';
-import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Box,
@@ -19,6 +19,8 @@ import { ConfirmationDialog, FormField, FormFieldTextField, WorkspaceRightPanel 
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { ServiceTokensApi } from '../api';
+import { ServiceTokenMintExtras, ServiceTokenRowExtras } from '@/config';
+import { NO_MINT_EXTRAS, type ServiceTokenMintExtrasValue } from './service-token-extras';
 import type {
   ServiceAccount,
   ServiceToken,
@@ -104,26 +106,60 @@ export function ServiceAccountTokensPanel({
   const [copied, setCopied] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ServiceToken | null>(null);
   const [isRevoking, setIsRevoking] = useState(false);
+  const [mintExtras, setMintExtras] = useState<ServiceTokenMintExtrasValue>(NO_MINT_EXTRAS);
+
+  // Each list request, and each close, takes the next number: a response to an
+  // older one (the previous account's, or one that outlived the panel) is dropped.
+  const listRequest = useRef(0);
+  // Each open, close or change of account starts a new session. A mint or
+  // revoke that ends in a later one neither shows its result nor reloads the
+  // list: it would show one account's token, or its list, under another's.
+  const session = useRef(0);
+  // The account the open panel shows; none while closed. A refresh made for
+  // another account (one an earlier session handed out) starts and applies nothing.
+  const shownAccountId = useRef<string | undefined>(undefined);
 
   const refresh = useCallback(async () => {
-    if (!account) return;
+    if (!account || shownAccountId.current !== account.id) return;
+    const request = ++listRequest.current;
     setIsLoading(true);
     try {
       const [tokenList, scopeList] = await Promise.all([
         ServiceTokensApi.list(account.id),
         ServiceTokensApi.getScopes(),
       ]);
+      if (request !== listRequest.current || shownAccountId.current !== account.id) return;
       setTokens(tokenList.tokens ?? []);
       setAvailableScopes(scopeList.scopes ?? []);
     } catch (err: unknown) {
+      if (request !== listRequest.current) return;
       toastApiFailure(err, t('workspace.serviceAccounts.tokens.loadErrorTitle'));
     } finally {
-      setIsLoading(false);
+      if (request === listRequest.current) setIsLoading(false);
     }
   }, [account, addToast, t]);
 
+  // Keyed on the id, not the account object: a new object for the same
+  // account must not drop a mint still on its way.
+  const sessionAccountId = open ? account?.id : undefined;
+  useEffect(() => {
+    session.current += 1;
+    shownAccountId.current = sessionAccountId;
+    // A request from the previous session no longer clears these when it
+    // settles, so they would otherwise stay on, and keep the panel from closing.
+    setIsMinting(false);
+    setIsRevoking(false);
+  }, [open, sessionAccountId]);
+
   useEffect(() => {
     if (!open) {
+      // Reopened for another account, the previous account's rows would show
+      // under its title, and reach the row extras with its id, until the list loads.
+      listRequest.current += 1;
+      setTokens([]);
+      setIsLoading(false);
+      setIsMinting(false);
+      setIsRevoking(false);
       setShowMintForm(false);
       setIssuedToken(null);
       setTokenName('');
@@ -132,6 +168,7 @@ export function ServiceAccountTokensPanel({
       setCustomDays('');
       setCopied(false);
       setRevokeTarget(null);
+      setMintExtras(NO_MINT_EXTRAS);
       return;
     }
     void refresh();
@@ -149,29 +186,34 @@ export function ServiceAccountTokensPanel({
 
   const handleMint = useCallback(async () => {
     if (!account || expiryDays === null) return;
+    const started = session.current;
     setIsMinting(true);
     try {
       const result = await ServiceTokensApi.create({
+        ...mintExtras.fields,
         serviceAccountId: account.id,
         name: tokenName.trim(),
         scopes: selectedScopes,
         expiryDays,
       });
+      if (started !== session.current) return;
       setIssuedToken(result.token.accessToken);
       setShowMintForm(false);
       setTokenName('');
       setSelectedScopes([]);
+      setMintExtras(NO_MINT_EXTRAS);
       void refresh();
     } catch (err: unknown) {
       toastApiFailure(err, t('workspace.serviceAccounts.tokens.mintErrorTitle'));
     } finally {
-      setIsMinting(false);
+      if (started === session.current) setIsMinting(false);
     }
-  }, [account, tokenName, selectedScopes, expiryDays, refresh, addToast, t]);
+  }, [account, tokenName, selectedScopes, expiryDays, mintExtras, refresh, addToast, t]);
 
   const handleRevoke = useCallback(
     async (token: ServiceToken) => {
       if (!account) return;
+      const started = session.current;
       setIsRevoking(true);
       try {
         await ServiceTokensApi.revoke(token.id, account.id);
@@ -180,12 +222,13 @@ export function ServiceAccountTokensPanel({
           title: t('workspace.serviceAccounts.tokens.revokeSuccessTitle'),
           duration: 3000,
         });
+        if (started !== session.current) return;
         setRevokeTarget(null);
         void refresh();
       } catch (err: unknown) {
         toastApiFailure(err, t('workspace.serviceAccounts.tokens.revokeErrorTitle'));
       } finally {
-        setIsRevoking(false);
+        if (started === session.current) setIsRevoking(false);
       }
     },
     [account, addToast, t, refresh]
@@ -254,7 +297,7 @@ export function ServiceAccountTokensPanel({
   }, [availableScopeNames]);
 
   const canMint =
-    tokenName.trim().length > 0 && selectedScopes.length > 0 && expiryDays !== null;
+    tokenName.trim().length > 0 && selectedScopes.length > 0 && expiryDays !== null && mintExtras.ready;
   const customDaysInvalid = expiryChoice === 'custom' && customDays.trim() !== '' && expiryDays === null;
   const customDaysMessageId = useId();
 
@@ -270,6 +313,13 @@ export function ServiceAccountTokensPanel({
       title={account ? account.fullName : t('workspace.serviceAccounts.tokens.title')}
       icon={<MaterialIcon name="key" size={18} />}
       hideFooter
+      // A token's value is shown once, in this panel: closing it, or moving
+      // by keyboard to another account's tokens, while the token is created
+      // would drop the value with no way to read it again.
+      closeBlockedReason={
+        isMinting ? t('workspace.serviceAccounts.tokens.closeWhileMinting') : undefined
+      }
+      trapFocus={isMinting}
     >
       <Flex direction="column" gap="4">
         {account && (
@@ -515,6 +565,8 @@ export function ServiceAccountTokensPanel({
               )}
             </FormField>
 
+            {account && <ServiceTokenMintExtras serviceAccountId={account.id} onChange={setMintExtras} />}
+
             <Flex gap="2" justify="end">
               <Button
                 size="2"
@@ -561,8 +613,7 @@ export function ServiceAccountTokensPanel({
             return (
               <Flex
                 key={token.id}
-                align="center"
-                justify="between"
+                direction="column"
                 gap="3"
                 style={{
                   border: '1px solid var(--olive-3)',
@@ -570,6 +621,7 @@ export function ServiceAccountTokensPanel({
                   padding: 'var(--space-3)',
                 }}
               >
+              <Flex align="center" justify="between" gap="3">
                 <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
                   <Flex align="center" gap="2">
                     <Text size="2" weight="medium">
@@ -608,6 +660,17 @@ export function ServiceAccountTokensPanel({
                 >
                   <MaterialIcon name="delete" size={16} />
                 </IconButton>
+              </Flex>
+              {account && (
+                <ServiceTokenRowExtras
+                  serviceAccountId={account.id}
+                  token={token}
+                  onTokenChange={(updated) =>
+                    setTokens((current) => current.map((item) => (item.id === updated.id ? updated : item)))
+                  }
+                  onRefresh={() => void refresh()}
+                />
+              )}
               </Flex>
             );
           })}

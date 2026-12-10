@@ -22,6 +22,8 @@ export interface OAuthAppFixture {
   setCreatedAt(id: string, at: Date): Promise<void>;
   /** Makes a row look stored by an older release (no owner format). */
   clearOwnerFormat(id: string): Promise<void>;
+  /** Stores a knowledge limit as given, past the store's own defaults. */
+  setRawKnowledgeLimit(id: string, limit: unknown): Promise<void>;
 }
 
 export function describeOAuthAppContract(fx: OAuthAppFixture): void {
@@ -217,6 +219,131 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       await repo.updateOwned(org, me, app._id, { name: 'Skipped' }, { ...stale, ignoreStale: true });
       expect((await repo.findOwned(org, me, app._id))?.name).to.equal('First');
       await repo.updateOwned(org, me, app._id, { name: 'Saved' }, { overKnowledgeLimit: limit });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
+    });
+
+    // A row written before every write filled in all three lists.
+    it('updateOwned over a knowledge limit stored with a list missing saves over the limit as read', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      await fx.setRawKnowledgeLimit(app._id, { apps: ['a1'] });
+      const read = await repo.findOwned(org, me, app._id);
+      const removed = await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { knowledgeLimit: undefined },
+        { overKnowledgeLimit: read?.knowledgeLimit ?? null },
+      );
+      expect(removed).to.not.have.property('knowledgeLimit');
+    });
+
+    // A limit nothing validated, with a list stored as null.
+    it('updateOwned over a knowledge limit stored with a null list saves over the limit as read', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      await fx.setRawKnowledgeLimit(app._id, { apps: ['a1'], recordGroups: null });
+      const read = await repo.findOwned(org, me, app._id);
+      const removed = await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { knowledgeLimit: undefined },
+        { overKnowledgeLimit: read?.knowledgeLimit ?? null },
+      );
+      expect(removed).to.not.have.property('knowledgeLimit');
+    });
+
+    it('updateOwned over scopes that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { name: 'Lost' }, { overAllowedScopes: ['kb:read'] });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      await repo.updateOwned(org, me, app._id, { name: 'Skipped' }, { overAllowedScopes: ['kb:read'], ignoreStale: true });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal(app.name);
+      await repo.updateOwned(org, me, app._id, { allowedScopes: ['kb:read'] }, { overAllowedScopes: app.allowedScopes });
+      expect((await repo.findOwned(org, me, app._id))?.allowedScopes).to.deep.equal(['kb:read']);
+    });
+
+    it('updateOwned over a client_credentials grant that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { name: 'Lost' }, { overClientCredentials: true });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      await repo.updateOwned(org, me, app._id, { name: 'Skipped' }, { overClientCredentials: true, ignoreStale: true });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal(app.name);
+      const granted = await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { allowedGrantTypes: [...app.allowedGrantTypes, OAuthGrantType.CLIENT_CREDENTIALS] },
+        { overClientCredentials: false, overKnowledgeLimit: null },
+      );
+      expect(granted?.allowedGrantTypes).to.include(OAuthGrantType.CLIENT_CREDENTIALS);
+      await repo.updateOwned(org, me, app._id, { name: 'Saved' }, { overClientCredentials: true });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
+    });
+
+    it('updateOwned over grant types that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      const other = [...app.allowedGrantTypes, OAuthGrantType.REFRESH_TOKEN];
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { name: 'Lost' }, { overAllowedGrantTypes: other });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { name: 'Skipped' },
+        { overAllowedGrantTypes: other, overClientCredentials: false, ignoreStale: true },
+      );
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal(app.name);
+      await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { name: 'Saved' },
+        { overAllowedGrantTypes: app.allowedGrantTypes, overClientCredentials: false },
+      );
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
+    });
+
+    it('updateOwned over a service account binding that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const svc = fx.newId();
+      const app = await repo.create({ ...mk(org, me), tokenIdentityUserId: svc });
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { name: 'Lost' }, { overTokenIdentityUserId: null });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      await repo.updateOwned(org, me, app._id, { name: 'Skipped' }, { overTokenIdentityUserId: fx.newId(), ignoreStale: true });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal(app.name);
+      await repo.updateOwned(org, me, app._id, { tokenIdentityUserId: undefined }, { overTokenIdentityUserId: svc });
+      await repo.updateOwned(org, me, app._id, { name: 'Saved' }, { overTokenIdentityUserId: null });
       expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
     });
 

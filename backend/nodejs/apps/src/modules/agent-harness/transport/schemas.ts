@@ -3,7 +3,10 @@ import { engineProfileNarrowingSchema } from '../contracts/generated/core/engine
 import { contract } from '../contracts/zod-contract';
 import { z } from 'zod';
 import { PRIORITY_CLASSES } from '../domain/priority-class';
-import { requestFiltersSchema } from '../../../libs/validators/request-filters';
+import {
+  appliedFiltersSchema,
+  requestFiltersSchema,
+} from '../../../libs/validators/request-filters';
 import { keywordSearchBudgetSchema } from '../../../libs/validators/keyword-search-budget';
 import { RELEASE_DEFAULTS } from '../contracts/generated/core/policy-data';
 import { MAX_LEASE_DURATION_MS } from '../domain/authority';
@@ -1157,7 +1160,8 @@ export const runInputSchema = z
     recordIds: z.array(z.string().min(1).max(512)).max(500).default([]),
     // The keys a chat turn accepts (#4492): unknown, internal-only and mistyped filters are refused.
     filters: requestFiltersSchema.default({}),
-    appliedFilters: z.record(z.string(), z.unknown()).optional(),
+    // The chips the message was asked with, held to the chat routes' shape and limits.
+    appliedFilters: appliedFiltersSchema.optional(),
     attachments: z.array(attachment).max(20).default([]),
     /** E1b: conversation artifacts an engine run starts from, under `in/`. */
     inputArtifacts: z.array(inputArtifact).max(20).optional(),

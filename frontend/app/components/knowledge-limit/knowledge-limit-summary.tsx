@@ -5,12 +5,12 @@ import { Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { limitSize, type KnowledgeLimit } from './knowledge-limit';
 
-/** "Can see: …" for a connected app in a list. */
-export function KnowledgeLimitSummary({ limit }: { limit?: KnowledgeLimit | null }) {
+/** "Can see: …" for a connected app in a list. `everything`: the wording for no limit, for a caller with its own. */
+export function KnowledgeLimitSummary({ limit, everything }: { limit?: KnowledgeLimit | null; everything?: string }) {
   const { t } = useTranslation();
   return (
     <Text size="1" style={{ color: 'var(--slate-11)' }}>
-      {limit ? t('knowledgeLimit.canSeeSome', { count: limitSize(limit) }) : t('knowledgeLimit.canSeeEverything')}
+      {limit ? t('knowledgeLimit.canSeeSome', { count: limitSize(limit) }) : (everything ?? t('knowledgeLimit.canSeeEverything'))}
     </Text>
   );
 }

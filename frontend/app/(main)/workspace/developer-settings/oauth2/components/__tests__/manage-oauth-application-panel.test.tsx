@@ -179,3 +179,30 @@ describe('ManageOAuthApplicationPanel redirect URI check on save', () => {
     expect(updateOAuthClient).not.toHaveBeenCalled();
   });
 });
+
+describe('ManageOAuthApplicationPanel knowledge limit on save', () => {
+  afterEach(() => {
+    cleanup();
+    updateOAuthClient.mockReset();
+    useUserStore.setState({ profile: null });
+  });
+
+  // A stored limit the API would now refuse must not block an edit to another field.
+  it('leaves an unchanged limit out of the update', async () => {
+    await openPanelFor(ME);
+    getOAuthClient.mockResolvedValue({
+      ...app(ME),
+      knowledgeLimit: { apps: ['app-1'], recordGroups: [], records: [] },
+    });
+    cleanup();
+    renderInTheme(
+      <ManageOAuthApplicationPanel open onOpenChange={() => {}} clientId="a1" onSaved={() => {}} />
+    );
+    fireEvent.change(await screen.findByDisplayValue('Payroll'), { target: { value: 'Payroll 2' } });
+    fireEvent.click(screen.getByRole('button', { name: text.manageApplication.saveChanges }));
+
+    await waitFor(() => expect(updateOAuthClient).toHaveBeenCalled());
+    expect(updateOAuthClient.mock.calls[0][1]).not.toHaveProperty('knowledgeLimit');
+    expect(updateOAuthClient.mock.calls[0][1]).toMatchObject({ name: 'Payroll 2' });
+  });
+});

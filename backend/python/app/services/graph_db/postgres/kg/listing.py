@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.services.graph_db.common.name_match import _REPLACEMENTS, name_query_key
+from app.services.graph_db.common.utils import kh_author_edges, kh_author_ids
 
 # sort field -> (column, whether it is text compared as bytes: the order of the code points)
 SORTS: dict[str, tuple[str, str]] = {"name": ("name_key", "name_sort"), "updatedAt": ("updated_ms", "updated_ms"), "createdAt": ("created_ms", "created_ms"), "sizeInBytes": ("size_bytes", "size_bytes")}
@@ -41,24 +42,47 @@ STATE = """/* pipeshub:kg.listing_state */ SELECT k.sk, s.code_epoch, s.backfill
 HOLDS = """/* pipeshub:kg.listing_holds */ SELECT EXISTS (SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND doc->>'connectorId' = $2)
     OR EXISTS (SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'recordGroups' AND doc->>'connectorId' = $2)"""
 
-# Rows a group that hides its children hides from a listing: what lies below it by the hierarchy (the primary parent and the non-primary links), and the members of it or of a group below it.
-# The hider itself is listed. Empty when no group of the connector hides.
-# Every step reads by a key (a lateral read per node, kept one by OFFSET 0), so the plan never joins against the whole organisation's rows or links.
-HIDDEN = """/* pipeshub:kg.listing_hidden */ WITH RECURSIVE hid AS (SELECT sk FROM kg.records WHERE org_id = $1 AND app_sk = $2 AND hide_children),
-  seed(sk) AS (
-    SELECT c.sk FROM hid h CROSS JOIN LATERAL (SELECT c.sk FROM kg.records c WHERE c.org_id = $1 AND c.parent_sk = h.sk OFFSET 0) c
-    UNION SELECT l.child_sk FROM hid h CROSS JOIN LATERAL (SELECT l.child_sk FROM kg.links l WHERE l.org_id = $1 AND l.parent_sk = h.sk AND l.kind = 1 OFFSET 0) l),
-  below(sk) AS (
-    SELECT sk FROM seed
-    UNION SELECT x.sk FROM below b CROSS JOIN LATERAL (
-      SELECT c.sk FROM kg.records c WHERE c.org_id = $1 AND c.parent_sk = b.sk
-      UNION ALL SELECT l.child_sk FROM kg.links l WHERE l.org_id = $1 AND l.parent_sk = b.sk AND l.kind = 1) x),
-  scope AS (SELECT sk FROM hid UNION SELECT sk FROM below)
-SELECT coalesce(array_agg(x.sk), '{}') AS sks FROM (
-  SELECT sk FROM below
-  UNION SELECT r.sk FROM scope s CROSS JOIN LATERAL (SELECT r.sk FROM kg.records r WHERE r.org_id = $1 AND r.group_sk = s.sk OFFSET 0) r
-  UNION SELECT l.child_sk FROM scope s CROSS JOIN LATERAL (SELECT l.child_sk FROM kg.links l WHERE l.org_id = $1 AND l.parent_sk = s.sk AND l.kind = 2 OFFSET 0) l) x"""
+def hidden_row(a: str, app: str) -> str:
+    """The row ``a`` (a ``kg.records`` row) is one a group of the connector ``app`` (an sk) that hides its children hides: such a hider lies above it by the hierarchy (the
+    primary parent and the hierarchy links), or a group it belongs to (its group, a membership link) is such a hider or lies below one. The hider itself is listed. Walked up
+    from the row itself, each ancestor once (a cycle ends the walk, and there is no depth bound: the rule is the same at any depth), so a statement that asks it carries and
+    counts no hidden rows: its cost is the row's ancestors, whatever the connector hides elsewhere. Every read is by a key and of the org ``$1``. The one rule of the listing,
+    the browse and the Author options."""
+    return (f"EXISTS (WITH RECURSIVE hz_up(sk) AS (SELECT {a}.parent_sk WHERE {a}.parent_sk IS NOT NULL "
+            f"UNION SELECT hz_l.parent_sk FROM kg.links hz_l WHERE hz_l.org_id = $1 AND hz_l.child_sk = {a}.sk AND hz_l.kind IN (1, 2) "
+            f"UNION SELECT {a}.group_sk WHERE {a}.group_sk IS NOT NULL "
+            "UNION SELECT hz_n.p FROM hz_up hz_u CROSS JOIN LATERAL ("
+            "SELECT hz_x.parent_sk AS p FROM kg.records hz_x WHERE hz_x.org_id = $1 AND hz_x.sk = hz_u.sk AND hz_x.parent_sk IS NOT NULL "
+            "UNION ALL SELECT hz_k.parent_sk FROM kg.links hz_k WHERE hz_k.org_id = $1 AND hz_k.child_sk = hz_u.sk AND hz_k.kind = 1) hz_n) "
+            f"SELECT 1 FROM hz_up JOIN kg.records hz_h ON hz_h.org_id = $1 AND hz_h.sk = hz_up.sk AND hz_h.hide_children AND hz_h.app_sk = {app})")
+
+
+def not_hidden(a: str, hider_app: str) -> str:
+    """The row ``a`` is not hidden (:func:`hidden_row`) by a group of the connector the parameter ``hider_app`` names: the listed connector's sk when it has a group that hides
+    its children that has a child or a member (``HIDES``), NULL when it has none (nothing is hidden, nothing is walked)."""
+    return f"NOT ({hider_app}::bigint IS NOT NULL AND {hidden_row(a, hider_app + '::bigint')})"
+
+
+# The rows among the sks ``$2`` a group of the connector ``$3`` that hides its children hides (``hidden_row``): a start, the chain-tops a browse places.
+HIDDEN_OF = "/* pipeshub:kg.listing_hidden_of */ SELECT r.sk FROM kg.records r WHERE r.org_id = $1 AND r.sk = ANY($2::bigint[]) AND " + hidden_row("r", "$3::bigint")
+
+
+# The live records of the connector ``$2`` with an Author-facet edge (types ``$4``) to one of the ids ``$3``, a user or a person node of the org, that are no folder,
+# placeholder or internal record and that no group of the connector hiding its children hides (``$5``: the connector when it has one, ``not_hidden``): read from the edges by their target (``edges_by_target``), so the cost is the
+# authors' edges, not the connector's rows. The listing admits these before it pages (``KhListingMixin._kh_author_scope``).
+AUTHOR_ROWS = """/* pipeshub:kg.listing_author_rows */ SELECT DISTINCT r.sk, r.id FROM graph.edges e
+    JOIN kg.records r ON r.org_id = e.org_id AND r.app_sk = $2 AND r.id = e.from_id
+    WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.to_id = ANY($3::text[]) AND e.from_coll = 'records' AND e.to_coll IN ('users', 'person')
+      AND e.ekey = ANY($4::text[]) AND r.kind = 3 AND NOT r.folder AND NOT r.placeholder AND """ + LIVE + """ AND """ + not_hidden("r", "$5") + """
+      AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = e.org_id AND n.coll = e.to_coll AND n.id = e.to_id)
+      AND NOT EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = r.org_id AND d.coll = 'records' AND d.id = r.id AND d.doc->'isInternal' = 'true'::jsonb)"""
 HAS_HIDER = "/* pipeshub:kg.listing_hiders */ SELECT EXISTS (SELECT 1 FROM kg.records WHERE org_id = $1 AND app_sk = $2 AND hide_children)"
+# Whether a group of the connector ``$2`` that hides its children hides anything: it has a child (the primary parent, a link) or a member (its group, a link). With none,
+# nothing is hidden (the rows a hider hides are below it or members of it or of a row below it) and the statements walk no row's ancestors. Its hiders by their own index,
+# each probed by a key: an existence, never a count, so what it reads is the same however much is hidden, and it decides how a statement reads, never what it answers.
+HIDES = """/* pipeshub:kg.listing_hides */ SELECT EXISTS (SELECT 1 FROM kg.records h WHERE h.org_id = $1 AND h.app_sk = $2 AND h.hide_children AND (
+    EXISTS (SELECT 1 FROM kg.records c WHERE c.org_id = $1 AND c.parent_sk = h.sk) OR EXISTS (SELECT 1 FROM kg.records m WHERE m.org_id = $1 AND m.group_sk = h.sk)
+    OR EXISTS (SELECT 1 FROM kg.links l WHERE l.org_id = $1 AND l.parent_sk = h.sk)))"""
 
 
 class Fallback(Exception):
@@ -224,6 +248,16 @@ def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> 
             out.append(f"r.size_bytes >= {p.add(int(sz['gte']))}::bigint")
         if sz.get("lte") is not None:
             out.append(f"r.size_bytes <= {p.add(int(sz['lte']))}::bigint")
+    if author_ids := kh_author_ids(filters):
+        # A record, not a placeholder or an internal record (the rule of every Author read), with an Author-facet edge to one of the ids, a user or a person
+        # node of the row's org: each probe reads the edges' primary key (org, coll, from_id, ...) and the node's, per row, in the window's order (OFFSET 0
+        # keeps it a probe). A flat listing reads its rows from ``AUTHOR_ROWS`` admitted first; this keeps every other read (browse, count) to the same rows.
+        out.append("(r.kind = 3 AND NOT r.folder AND NOT r.placeholder "
+                   "AND NOT EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = r.org_id AND d.coll = 'records' AND d.id = r.id AND d.doc->'isInternal' = 'true'::jsonb OFFSET 0) "
+                   "AND EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = r.org_id AND e.coll = 'entityRelations' "
+                   f"AND e.from_id = r.id AND e.from_coll = 'records' AND e.to_id = ANY({p.add(author_ids)}::text[]) AND e.to_coll IN ('users', 'person') "
+                   f"AND e.ekey = ANY({p.add(kh_author_edges())}::text[]) "
+                   "AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = e.org_id AND n.coll = e.to_coll AND n.id = e.to_id) OFFSET 0))")
     if filters.get("only_containers"):      # a flat listing gives a record no arrow, so its sidebar is the groups and the folders
         out.append(WITH_CHILDREN if browse else "(r.kind = 2 OR r.folder)")
     return "".join(f" AND {c}" for c in out)
@@ -396,11 +430,11 @@ def undecided_child(p: Params, unvouched: list[int], app_sk: int) -> str:
 
 def arrows_sql(admit: str, undecided: str = "false", sample: int = 200) -> str:
     """For each container among ``$2`` (sks): whether it lists something when opened (``lists``): some child by a hierarchy edge (the primary parent or a hierarchy link: what a browse
-    of the row lists; a granted record that only belongs to a group is the chain-top walk's, ``HELD``) that is live, not hidden (``$3``) and open to the viewer (``admit``, a condition on a row ``c`` with
+    of the row lists; a granted record that only belongs to a group is the chain-top walk's, ``HELD``) that is live, not hidden (``$3``: ``not_hidden``) and open to the viewer (``admit``, a condition on a row ``c`` with
     the columns of the listing's window), exactly, with no sample of the children; and whether it has a child, a placeholder included, that ``undecided`` (a condition on ``c``) says
     the classes do not decide among its first ``sample`` children, read in the order :func:`children_of_sql` samples them (``undecided``: the rows whose sample the access check
     has to be asked about; the probe and the sample are the same children)."""
-    live = "c.org_id = $1 AND c.kind IN (2, 3) AND NOT c.deleted AND NOT c.alien AND c.sk <> ALL($3::bigint[])"
+    live = "c.org_id = $1 AND c.kind IN (2, 3) AND NOT c.deleted AND NOT c.alien AND " + not_hidden("c", "$3")
     cols = "SELECT c.sk, c.id, c.placeholder, c.app_sk, c.r13, c.path IS NOT NULL AS has_path, c.class_id, c.fence_job IS NOT NULL AS fenced FROM kg.records c"
     def some(cond: str, limit: str = _FENCE, *, ordered: bool = False) -> str:      # the row's children first, the condition on them after (never a class read of the organisation)
         order = f' ORDER BY {name_prefix("c")}, c.id COLLATE "C"' if ordered else ""
@@ -415,14 +449,14 @@ BROWSE_START = f"""/* pipeshub:kg.browse_start */ SELECT {COLS}, a.id AS app_id 
     LEFT JOIN kg.node_keys a ON a.org_id = r.org_id AND a.sk = r.app_sk WHERE r.org_id = $1 AND r.coll = ANY('{{2,3}}'::smallint[]) AND r.id = $2 LIMIT 3"""
 BROWSE_UP = f"/* pipeshub:kg.browse_up */ SELECT {COLS} FROM kg.records r WHERE r.org_id = $1 AND r.sk = ANY($2::bigint[])"
 BROWSE_LIVE = "r.kind IN (2, 3) AND NOT r.deleted AND NOT r.alien"        # what a browse reads: placeholders too, for the way they hold to something readable
+_LIVE_CHILD = "c.org_id = $1 AND c.kind IN (2, 3) AND NOT c.deleted AND NOT c.alien AND " + not_hidden("c", "$4")
 LINKS_MAX = 5_000       # the linked children of one node a request reads (kg.links rows: a node's non-primary children); past it a browse is refused as too large
-# The live linked children of the start ``$2`` outside the hidden rows ``$4``, read once per request and handed to its statements: ``LINKS_MAX + 1`` at most (``$3``), counted
+# The live linked children of the start ``$2`` not hidden (``$4``: ``not_hidden``), read once per request and handed to its statements: ``LINKS_MAX + 1`` at most (``$3``), counted
 # among the children that qualify (a link to a deleted or hidden row takes nothing from the budget).
 LINKED_CHILDREN = ("/* pipeshub:kg.browse_linked */ SELECT c.sk AS child_sk FROM "
-                   + _linked("$2", "SELECT c.sk FROM kg.records c", "c.org_id = $1 AND c.kind IN (2, 3) AND NOT c.deleted AND NOT c.alien AND c.sk <> ALL($4::bigint[])", _limit("$3")) + " c")
-# The classes of the live children of the sks ``$2`` by a hierarchy edge outside the hidden rows ``$4`` (the children an arrow, a placeholder's walk and a count read of them), one row
+                   + _linked("$2", "SELECT c.sk FROM kg.records c", _LIVE_CHILD, _limit("$3")) + " c")
+# The classes of the live children of the sks ``$2`` by a hierarchy edge not hidden (``$4``: ``not_hidden``) (the children an arrow, a placeholder's walk and a count read of them), one row
 # per child, ``$3`` at most in all.
-_LIVE_CHILD = "c.org_id = $1 AND c.kind IN (2, 3) AND NOT c.deleted AND NOT c.alien AND c.sk <> ALL($4::bigint[])"
 CHILD_CLASSES = ("/* pipeshub:kg.browse_child_classes */ SELECT c.class_id FROM unnest($2::bigint[]) AS p(sk) CROSS JOIN LATERAL ("
                  f"(SELECT c.class_id FROM kg.records c WHERE {_LIVE_CHILD} AND c.parent_sk = p.sk) UNION ALL "
                  + _linked("p.sk", "SELECT c.class_id FROM kg.records c", _LIVE_CHILD) + ") c" + _limit("$3"))
@@ -556,11 +590,12 @@ def browse_once_sql(field_: str, sort_dir: str, direction: str, where: str, bran
 
 
 def children_of_sql(only: str = "", *, total: bool = False) -> str:
-    """The children of each of the sks ``$2`` by a hierarchy edge, at most ``$3`` of each, outside the hidden rows ``$4`` (``only``: a further condition on ``r``). With ``total``,
+    """The children of each of the sks ``$2`` by a hierarchy edge, at most ``$3`` of each, not hidden (``$4``: ``not_hidden``) (``only``: a further condition on ``r``). With ``total``,
     ``$5`` rows at most in all: the parents in the order of ``$2``, each one's children by the primary parent in the order of the children index, then its linked ones in key order
     (the read stops at the bound, so a cut is the same on every run)."""
-    live = f"r.org_id = $1 AND {BROWSE_LIVE} AND r.sk <> ALL($4::bigint[]){only}"
-    linked = live.replace("r.", "c.") + " AND c.parent_sk IS DISTINCT FROM l_parent"
+    live = f"r.org_id = $1 AND {BROWSE_LIVE} AND {not_hidden('r', '$4')}{only}"
+    linked = (f"c.org_id = $1 AND {BROWSE_LIVE.replace('r.', 'c.')} AND {not_hidden('c', '$4')}{only.replace('r.', 'c.')}"
+              " AND c.parent_sk IS DISTINCT FROM l_parent")
     return ("/* pipeshub:kg.browse_children_of */ SELECT p.sk AS parent, c.* FROM unnest($2::bigint[]) AS p(sk) CROSS JOIN LATERAL ("
             f"(SELECT {COLS} FROM kg.records r WHERE {live} AND r.parent_sk = p.sk ORDER BY {name_prefix()}, r.id COLLATE \"C\" LIMIT $3) "
             f"UNION ALL {_linked('p.sk', 'SELECT ' + COLS.replace('r.', 'c.') + ' FROM kg.records c', linked.replace('l_parent', 'p.sk'), _limit('$3'), ordered=True)}) c"

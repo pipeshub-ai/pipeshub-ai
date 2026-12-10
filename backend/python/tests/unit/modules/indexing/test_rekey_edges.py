@@ -75,8 +75,78 @@ async def test_a_move_that_writes_every_point_resyncs_membership_and_checks_for_
     store = make_store(db)
     await run(store, blob, _text_container(paras))
     assert store._embed_documents_with_retry.await_count == 0, "nothing was embedded: every block moved"
-    store._resync_membership_after_write.assert_awaited_once_with(VRID, RID)
+    store._resync_membership_after_write.assert_awaited_once_with(VRID, RID, record_checked=True)
     store._cleanup_orphaned_embeddings_if_needed.assert_awaited_once()
+
+
+async def test_a_move_reads_the_record_once_after_its_write(db) -> None:
+    # Main: the orphan check and the membership resync each read the record after the moved points were written (2).
+    from app.modules.transformers.vectorstore import VectorStore
+
+    paras = _paragraphs(20)
+    _, blob = await legacy_record(db, _text_container(paras))
+    store = make_store(db)
+    events: list[str] = []
+
+    async def get_document(_key: str, collection: str, *_args: object, **_kwargs: object) -> dict:
+        if collection == "records":
+            events.append("read")
+        return {"_key": RID}
+
+    upsert = db.upsert_points
+
+    async def counted_upsert(*args: object, **kwargs: object) -> None:
+        events.append("upsert")
+        await upsert(*args, **kwargs)
+
+    store.graph_provider.get_document = get_document
+    db.upsert_points = counted_upsert
+    store._cleanup_orphaned_embeddings_if_needed = VectorStore._cleanup_orphaned_embeddings_if_needed.__get__(store)
+    store._resync_membership_after_write = VectorStore._resync_membership_after_write.__get__(store)
+    sync = AsyncMock(side_effect=lambda *_a, **_k: events.append("sync"))
+    with patch("app.modules.transformers.vectorstore.sync_vector_membership", sync):
+        await run(store, blob, _text_container(paras))
+    sync.assert_awaited_once()
+    last_write = len(events) - 1 - events[::-1].index("upsert")
+    # Between the move's last write and the membership sync (the stray-point sweep after it reads for its own reason).
+    assert events[last_write + 1:events.index("sync")] == ["read"]
+
+
+async def test_a_failed_read_after_the_move_fails_the_job_as_retryable(db) -> None:
+    # The move's check runs outside index_documents' wrapper: a raw driver error (here the AttributeError a driver
+    # rebuild can raise) would reach the consumer unclassified and could end the record FAILED.
+    from app.exceptions.indexing_exceptions import IndexingError
+    from app.modules.transformers.vectorstore import VectorStore
+    from app.services.messaging.error_classifier import (
+        MessageErrorClassifier,
+        MessageErrorType,
+    )
+
+    paras = _paragraphs(20)
+    _, blob = await legacy_record(db, _text_container(paras))
+    store = make_store(db)
+    moved: list[bool] = []
+
+    async def get_document(_key: str, collection: str, *_args: object, **_kwargs: object) -> dict:
+        if collection == "records" and moved:
+            raise AttributeError("'NoneType' object has no attribute 'session'")
+        return {"_key": RID}
+
+    upsert = db.upsert_points
+
+    async def marked_upsert(*args: object, **kwargs: object) -> None:
+        moved.append(True)
+        await upsert(*args, **kwargs)
+
+    store.graph_provider.get_document = get_document
+    db.upsert_points = marked_upsert
+    store._cleanup_orphaned_embeddings_if_needed = VectorStore._cleanup_orphaned_embeddings_if_needed.__get__(store)
+    with pytest.raises(IndexingError) as raised:
+        await run(store, blob, _text_container(paras))
+    assert isinstance(raised.value.__cause__, AttributeError)
+    assert MessageErrorClassifier.classify_by_exception(raised.value) == MessageErrorType.TRANSIENT
+    store._resync_membership_after_write.assert_not_awaited()  # the resync runs on the retry
+    assert db.collections[COLL], "the moved points are kept"
 
 
 async def test_a_record_deleted_during_the_move_leaves_no_orphan_points(db) -> None:

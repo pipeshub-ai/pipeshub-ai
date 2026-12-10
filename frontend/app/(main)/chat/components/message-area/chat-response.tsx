@@ -13,6 +13,7 @@ import React, {
 import { Box, Button, Callout, Flex, Text } from '@radix-ui/themes';
 import { SelectedCollections } from '../selected-collections';
 import { AppliedFilters } from '../applied-filters';
+import { hasComposerApplied, withTurnComposerFilters } from '../../stores/composer-filters-store';
 import { ResponseTabs, responseTabIds } from './response-tabs';
 import { ConfidenceIndicator } from './confidence-indicator';
 import { SearchDegradedNote } from './search-degraded-note';
@@ -492,7 +493,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       request.filters = { apps: [], kb: [] };
     }
     if (attachments && attachments.length > 0) request.attachments = attachments;
-    void streamMessageForSlot(answerSlotId, question, request);
+    void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, appliedFilters));
   }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain]);
   const activeExpandedMessageId = useChatStore((s) =>
     answerSlotId ? s.slots[answerSlotId]?.activeExpandedMessageId ?? null : null
@@ -1675,7 +1676,8 @@ export const ChatResponse = React.memo(function ChatResponse({
   const appliedNodes = mentionedNodes(appliedFilters);
 
   // With the right column beside the chat, its Context tab lists the question's sources, so none sit under it.
-  const filterChips = !panelTakesTabs && (hasAnyFilter(appliedFilters) || Boolean(filterExtras));
+  const hasAppliedChips = hasAnyFilter(appliedFilters) || hasComposerApplied(appliedFilters);
+  const filterChips = !panelTakesTabs && (hasAppliedChips || Boolean(filterExtras));
   const showFilterChips = ext.showAppliedFilters !== false && filterChips;
   const chipsUnderQuestion = showFilterChips || Boolean(attachments?.length);
   // A room row's note drawn between its question and its answer: a shared answer's line about its steps and sources.
@@ -1690,7 +1692,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       )}
       {showFilterChips && filterExtras && (
         <Flex direction="column" gap="2" style={{ marginBottom: 'var(--space-3)' }}>
-          {appliedFilters && hasAnyFilter(appliedFilters) && (
+          {appliedFilters && hasAppliedChips && (
             <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
           )}
           <Flex align="center" gap="2" wrap="wrap">{filterExtras}</Flex>

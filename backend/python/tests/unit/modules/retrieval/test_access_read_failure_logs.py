@@ -184,7 +184,8 @@ async def test_an_unreadable_access_scope_answers_unavailable_with_one_text_free
         result = await service.search_with_filters(queries=["q"], user_id=USER_ID, org_id="o1")
 
     assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
-    _checked(log, "search.access_unreadable", "search_with_filters", error_class, level)
+    # The scope is computed apart from the search (``allowed_scope``): the failure is handled and logged there.
+    _checked(log, "search.access_unreadable", "allowed_scope", error_class, level)
     assert _warned(log.records) == ["search.access_unreadable"]
     _no_user_in_warnings(log)
 

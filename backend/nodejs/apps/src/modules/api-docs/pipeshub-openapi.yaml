@@ -1072,7 +1072,7 @@ components:
     LicenseStatus:
       type: object
       additionalProperties: false
-      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, upgradeGrace, seatLimit]
+      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit]
       properties:
         status:
           type: string
@@ -1096,6 +1096,9 @@ components:
         ignored:
           type: integer
           description: Installed files that do not count here (signature, trusted key, installation or web address).
+        hadPurchasedKey:
+          type: boolean
+          description: Whether any installed key that runs here, ended included, was bought. The billing service gives no development key to an installation that has paid.
         hadDevelopmentKey:
           type: boolean
           description: Whether any installed key that runs here, ended or not yet started included, is a development key. The billing service issues one only once per address and installation.
@@ -3650,8 +3653,14 @@ components:
           type: array
           maxItems: 500
           items: { type: string, maxLength: 512 }
-        filters: { type: object, additionalProperties: true }
-        appliedFilters: { type: object, additionalProperties: true }
+        filters:
+          allOf:
+            - $ref: '#/components/schemas/Filters'
+          description: >-
+            The chat turn's filters. `people` holds every knowledge search of the run, inside its
+            knowledge scope; a run that carries it waits for a server that applies it.
+        appliedFilters:
+          $ref: '#/components/schemas/AppliedFilters'
         attachments:
           type: array
           maxItems: 20
@@ -13036,6 +13045,34 @@ components:
           description: |
             Sharing status (e.g. `private`, `shared`, `team`, `workspace`) when
             applicable; otherwise `null`.
+        author:
+          nullable: true
+          type: object
+          description: Who wrote the record. Record rows only; `null` or absent for apps, groups and folders, and when no author is known.
+          allOf:
+            - $ref: '#/components/schemas/KnowledgeHubPersonRef'
+        lastModifiedBy:
+          nullable: true
+          type: object
+          description: Who last changed the record. Record rows only; `null` or absent otherwise.
+          allOf:
+            - $ref: '#/components/schemas/KnowledgeHubPersonRef'
+    KnowledgeHubPersonRef:
+      type: object
+      description: A person of your organisation shown on a record. The name is never the email.
+      required:
+        - id
+        - isCurrentUser
+      properties:
+        id:
+          type: string
+          description: User or person node id.
+        name:
+          type: string
+          nullable: true
+        isCurrentUser:
+          type: boolean
+          description: True when the person is you.
     KnowledgeHubNodesResponse:
       type: object
       description: |
@@ -13260,6 +13297,12 @@ components:
                 connectorIds:
                   type: array
                   nullable: true
+                  items:
+                    type: string
+                authorIds:
+                  type: array
+                  nullable: true
+                  description: The author ids the listing used (the cursor's, when one was sent), as sent, whether or not an id names anyone. Absent or `null` when none.
                   items:
                     type: string
                 indexingStatus:
@@ -13646,9 +13689,10 @@ components:
         them. A selected node that does not exist or that the caller cannot read contributes
         nothing; when nothing valid remains the turn searches nothing. `/search` answers 404
         for that; a chat turn is not failed, its search simply finds nothing.
-        At most 200 ids may be sent in one request, counted across all keys, and every id must
-        be a valid UUID. A key this schema does not list is refused with 400; the message names
-        the key and lists the allowed ones. A value of the wrong type is refused with 400 too.
+        At most 200 ids may be sent in one request, counted across all keys (the `ids` and
+        `emails` inside `people` count too), and every id in the lists above must be a valid UUID.
+        A key this schema does not list is refused with 400; the message names the key and lists
+        the allowed ones. A value of the wrong type is refused with 400 too.
 
         A selection that covers more than the configured number of nodes (50,000 by default),
         or that touches a source still being prepared for folder-level search, is refused:
@@ -13817,10 +13861,67 @@ components:
                   type: number
                 max:
                   type: number
+        people:
+          type: array
+          minItems: 1
+          maxItems: 5
+          x-pipeshub-stability: experimental
+          items:
+            $ref: '#/components/schemas/PeopleFilterClause'
+          description: |
+            **Experimental.** Narrows results to records linked to the people named, by the role
+            each clause lists. A record must satisfy every clause (AND across clauses); inside a
+            clause it matches by any of the roles to any of the people (OR). Send 1 to 5 clauses.
+            The `ids` and `emails` of every clause count toward the 200-id limit of the request.
+            An empty array, an empty clause, an unknown role or a value over a limit is refused
+            with 400 and names the field. The server sorts and de-duplicates each clause's lists
+            and lower-cases emails.
         where:
           description: Reserved for the typed filter tree that will replace `entityFilters`; any value is refused with 400.
           not: {}
           x-speakeasy-ignore: true
+    PeopleFilterClause:
+      type: object
+      additionalProperties: false
+      required: [roles]
+      description: |
+        One clause of `filters.people`. `roles` is required, and at least one of `ids`, `emails`
+        or `self: true` must be present. A clause with none of them, or with a key not listed
+        here, is refused with 400.
+      properties:
+        roles:
+          type: array
+          minItems: 1
+          maxItems: 12
+          description: |
+            The roles the people may hold on a record, with no repeats. The server trims and
+            lower-cases each role before checking it.
+          items:
+            type: string
+            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+        ids:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: Person ids (a user id or a person id). Duplicates are removed.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+        emails:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: Email addresses. The server trims and lower-cases them and removes duplicates.
+          items:
+            type: string
+            format: email
+            maxLength: 320
+        self:
+          type: boolean
+          description: |
+            `true` selects the caller. The server reads the caller from the access token; there is no
+            way to name another user here. `false` selects no one.
     AppliedFilterNode:
       type: object
       additionalProperties: false
@@ -13897,6 +13998,37 @@ components:
               - $ref: '#/components/schemas/AppliedFilterNode'
               - $ref: '#/components/schemas/RedactedSource'
           description: Applied record filter nodes selected alone
+        people:
+          type: array
+          maxItems: 5
+          description: |
+            The Author clauses the person picked, for display and replay. Never used for retrieval: the machine-readable
+            `filters.people` scopes the search. `labels` holds the display names the client chose, so a replayed chat shows
+            the same chips; the server does not read them to find a person.
+          items:
+            type: object
+            additionalProperties: false
+            required: [roles, ids, labels]
+            properties:
+              roles:
+                type: array
+                maxItems: 12
+                items:
+                  type: string
+                  enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+              ids:
+                type: array
+                maxItems: 20
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+              labels:
+                type: array
+                maxItems: 20
+                items:
+                  type: string
+                  maxLength: 200
     ChatAttachmentRef:
       type: object
       additionalProperties: false
@@ -17733,6 +17865,47 @@ components:
               nullable: true
             - type: integer
             - type: number
+        sourceCreatedAtTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source created the record (epoch ms). Null when the source gave no date; never the sync time. A Collections upload's is its upload time unless the file carried its own.
+        sourceLastModifiedTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source last changed the record (epoch ms). Null when the source gave no date; never the sync time.
+        location:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: The names of the folders above the record that the searcher may open, root first. Null when none can be shown or the calling app's limit does not cover the record's app whole.
+        author:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Who wrote the record (an AUTHORED_BY person). Null when none is recorded; absent when it could not be read.
+        lastModifiedBy:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Who last changed the record (a LAST_MODIFIED_BY person). Null when none is recorded; absent when it could not be read.
+    ResultPerson:
+      type: object
+      additionalProperties: false
+      description: A person named on a result, worked out for the reader. The name is the person's display name, never an email.
+      required: [id, name, isCurrentUser]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        isCurrentUser:
+          type: boolean
+          description: True only when this is the reader's own user.
     SemanticSearchTableRowHit:
       type: object
       additionalProperties: false
@@ -18502,6 +18675,34 @@ components:
           format: date-time
           nullable: true
           description: When the cited record was last updated at its source.
+        sourceCreatedAtTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source created the record (epoch ms). Null when the source gave no date; never the sync time. A Collections upload's is its upload time unless the file carried its own.
+        sourceLastModifiedTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source last changed the record (epoch ms). Null when the source gave no date; never the sync time.
+        location:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: The names of the folders above the record that the viewer may open, root first. Null when none can be shown or the calling app's limit does not cover the record's app whole.
+        author:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Added when the conversation is read, for the viewer and only for a record they can read; never stored. Who wrote the record (an AUTHORED_BY person). Null when none is recorded; absent when it could not be read.
+        lastModifiedBy:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Who last changed the record (a LAST_MODIFIED_BY person). Null when none is recorded; absent when it could not be read.
     PersistedSemanticSearchCitation:
       type: object
       additionalProperties: false
@@ -31468,6 +31669,20 @@ components:
                     type: string
         moreRecords:
           type: boolean
+    PersonOption:
+      type: object
+      description: A person the caller may pick in a people filter.
+      required: [id, name, isCurrentUser]
+      properties:
+        id:
+          type: string
+          description: The person's id, to send in `filters.people[].ids`.
+        name:
+          type: string
+          description: The person's name (a member's email when they have no name).
+        isCurrentUser:
+          type: boolean
+          description: True for the caller.
     EntityCapabilities:
       type: object
       description: Which entity lookups the caller is served; see `GET /search/entities/capabilities`.
@@ -35564,6 +35779,11 @@ paths:
               `refresh_token` that another refresh presenting it at the same time rotated first
               ("Refresh token has already been used"); only one of them gets a new pair.
             - `unauthorized_client` - the app does not have the grant
+            - `unauthorized_client` - a `client_credentials` grant for an app that still stores a
+              `knowledgeLimit`, which `client_credentials` tokens do not carry ("This application has a
+              knowledge limit, which client_credentials tokens cannot carry. ..."). Remove the limit from
+              the app to get a token. Also a stored limit that names nothing or cannot be read ("This
+              application's knowledge limit could not be read. ..."), in place of a token without a limit.
             - `invalid_scope` - a requested scope is not allowed for the app, or the token would carry
               no scope at all ("A token must carry at least one scope"). A `client_credentials` grant
               drops `openid`, `profile`, `email` and `offline_access`, so it needs at least one other
@@ -36332,7 +36552,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the application allows client_credentials and the caller is not an organisation administrator
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the application allows client_credentials and the caller is not an organisation administrator, or the application allows client_credentials and sets a `knowledgeLimit` (`An application that uses client_credentials cannot be given a knowledge limit. ...`)
           content:
             application/json:
               schema:
@@ -36545,6 +36765,15 @@ paths:
             client_credentials. ...`), or the bound one is disabled (`That service account is disabled.
             Enable it before pointing an application at it.`).
 
+            The update adds `client_credentials`, does not send `knowledgeLimit`, and the stored limit
+            cannot be read: a list that is not a list of ids, or no id in any list (a missing or
+            null list alone reads as empty) (`HTTP_BAD_REQUEST`, `This application's knowledge limit could not
+            be read. Remove the limit in the same save that allows client_credentials.`). Any other
+            update to such an app is saved. One that sends `knowledgeLimit: null` removes the stored
+            limit and revokes every token the app issued. A new non-empty limit replaces it the same
+            way on an app without `client_credentials`; on an app that allows `client_credentials`
+            after the update it is refused with `403` (below), and nothing is saved or revoked.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -36557,7 +36786,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator. An app the caller did not create is 404, not 403, for an org admin too.
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator, or the app allows `client_credentials` after the update and the update sets a new or different `knowledgeLimit` or adds the grant to an app and keeps a limit on it (`An application that uses client_credentials cannot be given a knowledge limit. ...`; an app that already had the grant keeps its limit unchanged and may remove it with `null`; an update that adds the grant may also remove the limit with `null`). An app the caller did not create is 404, not 403, for an org admin too.
           content:
             application/json:
               schema:
@@ -36573,9 +36802,9 @@ paths:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '409':
           description: >-
-            The request changes `knowledgeLimit`, and the app's limit changed after this
-            request read it (another edit saved first). Nothing was saved. Reload the app
-            and save again.
+            The request sends `knowledgeLimit` or `allowedGrantTypes`, and the app's limit, or
+            whether it allows `client_credentials`, changed after this request read it (another
+            edit saved first). Nothing was saved. Reload the app and save again.
           content:
             application/json:
               schema:
@@ -44737,7 +44966,7 @@ paths:
         '403':
           $ref: '#/components/responses/LicenseNotAdmin'
         '409':
-          description: "`reasonCode` `development_used` (this address or this installation has already had a development key, including a repeat from the same address on this installation once its key has ended) or `already_licensed` (a paid key is held)."
+          description: "`reasonCode` `development_used` (this address or this installation has already had a development key, including a repeat from the same address on this installation once its key has ended), `paid_install` (this installation has had a paid subscription, so it gets no development key even after it ends) or `already_licensed` (a paid key is held)."
           content:
             application/json:
               schema:
@@ -44748,6 +44977,63 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/plans:
+    get:
+      tags:
+        - Organizations
+      summary: Prices and the launch offer for the buy form
+      description: |
+        The billing service's list prices per user for each plan, and its launch offer while one runs, shown on the
+        licence page before buying. For display only: Stripe's page charges, and decides whether the offer applies.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: getLicensePlans
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      responses:
+        '200':
+          description: The plans and the offer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plans, launchOffer]
+                additionalProperties: false
+                properties:
+                  plans:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, unitAmount, currency]
+                      additionalProperties: false
+                      properties:
+                        id:
+                          type: string
+                          enum: [enterprise_monthly, enterprise_annual]
+                        unitAmount:
+                          type: integer
+                          description: Per user per billing period, in the currency's smallest unit (cents).
+                        currency:
+                          type: string
+                          description: Lowercase ISO 4217 code, such as usd.
+                  launchOffer:
+                    type: object
+                    nullable: true
+                    required: [percentOff, endsAt]
+                    additionalProperties: false
+                    description: Null when no offer runs.
+                    properties:
+                      percentOff: { type: number }
+                      endsAt: { type: string, format: date-time }
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
         '429':
           $ref: '#/components/responses/LicenseBillingRateLimited'
         '502':
@@ -54269,6 +54555,19 @@ paths:
           schema:
             type: string
           example: f3a4b5b6-5b6c-4e85-9097-3202cfe696fc
+        - name: authorIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, each made of letters, digits and `.`, `_`, `:` or `-`.
+            Lists the records with an author edge to any of them (OR). It combines with the other filters as AND,
+            turns on the flattened search like the other content filters, and rides in the cursor. Apps, record
+            groups and folders have no author, so none is listed. An id of another organisation, or one that does not
+            exist, lists nothing. More ids, or an id in another format, is answered `400`. Find the people to pass
+            with `GET /search/people` (`connectorIds` keeps it to the app or collection you list).
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
         - name: indexingStatus
           in: query
           required: false
@@ -54822,6 +55121,19 @@ paths:
           schema:
             type: string
           example: "f3a4b5b6-5b6c-4e85-9097-3202cfe696fc"
+        - name: authorIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, each made of letters, digits and `.`, `_`, `:` or `-`.
+            Lists the records with an author edge to any of them (OR). It combines with the other filters as AND,
+            turns on the flattened search like the other content filters, and rides in the cursor. Apps, record
+            groups and folders have no author, so none is listed. An id of another organisation, or one that does not
+            exist, lists nothing. More ids, or an id in another format, is answered `400`. Find the people to pass
+            with `GET /search/people` (`connectorIds` keeps it to the app or collection you list).
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
         - name: indexingStatus
           in: query
           required: false
@@ -100953,6 +101265,9 @@ paths:
         records whose name (or, for code, file path) matches a shell-style
         glob such as `*.py`. `filters.apps` or `filters.kb` ids the caller
         cannot reach are ignored; if none remain the result is empty.
+        Exact-text search does not apply `filters.people`:
+        a request with it returns no records, with `coverage.complete`
+        `false` and a `coverage.note` that says so.
 
         **Scopes:** a token with `semantic:read` or `semantic:write` may call
         this; it only reads.
@@ -101198,6 +101513,116 @@ paths:
           description: Unexpected server error.
         '503':
           description: Access could not be checked, or the AI search service could not be reached; try again.
+        '504':
+          description: The AI search service did not answer in time.
+
+  /search/people:
+    get:
+      tags:
+        - Semantic Search
+      summary: Find people to filter by
+      description: |
+        People to pick in an Author filter (or, with `role=editor`, a Last modified by
+        filter): those whose name starts with `q`, or whose email is `q`, and who are
+        linked by that role to a record the caller can read. With `agentKey`, only
+        records in that agent's knowledge count. The organisation directory is never
+        listed: a name that matches no one and a person linked only to records the
+        caller cannot read both give an empty list. With `connectorIds`, only records
+        in those apps or collections count.
+
+        An empty `q` lists only the caller, marked `isCurrentUser`. Names match by
+        prefix from 3 characters; 2 characters match a whole name only; an exact name
+        or email is preferred over a prefix. The lookup reads the people the name
+        matches, never every record the caller can read, under a time limit: a name
+        that cannot be checked in time answers 503, and more of the name narrows it.
+      operationId: searchPeople
+      security:
+        - bearerAuth: []
+        - oauth2: [semantic:read]
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: Empty, or 2 to 200 characters of a name, or a whole email.
+          schema:
+            type: string
+            maxLength: 200
+            default: ""
+        - name: agentKey
+          in: query
+          required: false
+          description: Count only records in this agent's knowledge. An agent the caller cannot use answers 404.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[A-Za-z0-9_\-:.]+$'
+        - name: role
+          in: query
+          required: false
+          description: "`author` (the default) or `editor` (last modified by)."
+          schema:
+            type: string
+            enum: [author, editor]
+            default: author
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 20
+            default: 20
+        - name: connectorIds
+          in: query
+          required: false
+          description: |
+            Comma-separated ids of apps or collections (at most 100). Only records in them count. It only
+            narrows: an id the caller cannot read adds nothing.
+          schema:
+            type: string
+            maxLength: 8000
+            pattern: '^[A-Za-z0-9_\-:.,]*$'
+      responses:
+        '200':
+          description: The people, the caller first, then by name.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 20
+                items:
+                  $ref: '#/components/schemas/PersonOption'
+        '400':
+          description: |
+            A parameter is out of range, or:
+            - `q` has 1 character: "Type at least 2 characters of a name or a whole email."
+            - the agent's knowledge is too large to search, as it is for a chat with that agent: "This agent's knowledge is too large to search."
+            - `connectorIds` names more than 100 sources: "Name at most 100 sources."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid bearer token.
+        '403':
+          description: |
+            The bearer token lacks the `semantic:read` or `semantic:write` scope, or the caller's account is removed,
+            switched off or a service account. Such a caller lists no one, not even themselves.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The agent does not exist or the caller cannot use it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error.
+        '503':
+          description: Access could not be checked in time, or the AI search service could not be reached. This is not an empty result; try again, or type more of the name.
         '504':
           description: The AI search service did not answer in time.
 

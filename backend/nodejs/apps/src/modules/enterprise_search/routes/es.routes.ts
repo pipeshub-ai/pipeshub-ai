@@ -48,6 +48,7 @@ import {
   recordsByPerson,
   recordsByValue,
   recordsByEntities,
+  searchPeople,
 } from '../controller/exact_search.controller';
 import multer from 'multer';
 import { createMulter } from '../../../libs/utils/multer.utils';
@@ -156,6 +157,7 @@ import {
   enterpriseSearchEntityRecordsSchema,
   enterpriseSearchCoMentionedSchema,
   enterpriseSearchRecordsByPersonSchema,
+  enterpriseSearchPeopleSchema,
   enterpriseSearchRecordsByValueSchema,
   enterpriseSearchRecordsByEntitiesSchema,
   enterpriseSearchSearchHistorySchema,
@@ -1096,6 +1098,18 @@ export function createSemanticSearchRouter(container: Container): Router {
       OAuthScopeNames.SEMANTIC_WRITE,
     ),
     entityCapabilities(appConfig),
+  );
+  // People to pick in a people filter. Registered above `/:searchId`, so `people` is never read as a search id.
+  router.get(
+    '/people',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- used as a method reference by every route in this file
+    authMiddleware.authenticate,
+    requireScopes(
+      OAuthScopeNames.SEMANTIC_READ,
+      OAuthScopeNames.SEMANTIC_WRITE,
+    ),
+    ValidationMiddleware.validate(enterpriseSearchPeopleSchema),
+    searchPeople(appConfig),
   );
   entityRoute(
     '/entities/records',

@@ -25,6 +25,7 @@ COVERED = {
 }
 EXCLUDED = {
     "edges:CollectionNames.INTER_CATEGORY_RELATIONS.value": "links taxonomy nodes to each other, not a record to anything",
+    "edges:plan.collection": "GraphDBTransformer._apply_edges writes the _EdgePlans: each collection is listed as reconcile: or edges:",
 }
 
 
@@ -38,12 +39,14 @@ def _signatures() -> set[str]:
                 name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
                 args = [ast.unparse(a) for a in node.args]
                 keywords = {k.arg: ast.unparse(k.value) for k in node.keywords if k.arg}
-                if name == "_reconcile_edges" and len(args) >= 4 and "." in args[3]:
+                if name in {"_reconcile_edges", "_plan_edges"} and len(args) >= 4 and "." in args[3]:
                     found.add(f"reconcile:{args[3]}")
                 elif name == "reconcile" and "edge_collection" in keywords:
                     found.add(f"reconcile:{keywords['edge_collection']}")
                 elif name == "batch_create_edges" and len(args) >= 2 and "." in args[1]:
                     found.add(f"edges:{args[1]}")
+                elif name == "_EdgePlan" and args and "." in args[0]:
+                    found.add(f"edges:{args[0]}")
                 elif name == "delete_record_entity_relations" and len(args) >= 3:
                     found.add(f"entity_relations:{args[1]}:{args[2]}")
                 elif name in {"batch_create_entity_relations", "replace_record_entity_relations"}:

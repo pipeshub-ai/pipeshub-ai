@@ -9,6 +9,7 @@ const view = (status: LicenseStatus, type?: string): LicenseStatusView => ({
   permissionSync: null,
   ignored: 0,
   hadDevelopmentKey: false,
+  hadPurchasedKey: false,
   upgradeGrace: null,
 });
 

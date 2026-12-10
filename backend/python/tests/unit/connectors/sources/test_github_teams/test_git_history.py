@@ -38,14 +38,6 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Iterator
     from pathlib import Path
 
-pytestmark = pytest.mark.anyio
-
-
-@pytest.fixture()
-def anyio_backend() -> str:
-    return "asyncio"
-
-
 # -- the parser --------------------------------------------------------------------------------------------------------
 def test_paths_are_read_by_position_so_a_hostile_name_stays_a_name() -> None:
     """One commit changing a file named like a header and one starting with a line feed; a merge (empty token before its
