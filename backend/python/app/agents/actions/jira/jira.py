@@ -2554,11 +2554,15 @@ class Jira:
         max_results: Optional[int] = None
     ) -> tuple[bool, str]:
         """Get issues from a project with configurable time range"""
+        if days is not None and days < 1:
+            return False, json.dumps({"error": (
+                f"days must be 1 or more (got {days}). Leave it out to get issues of any age."
+            )})
         try:
             # The project clause bounds the query; a date limit applies only when asked for,
             # so older issues stay reachable.
             escaped_project_key = project_key.replace('"', '\\"')
-            time_clause = f" AND updated >= -{days}d" if days else ""
+            time_clause = f" AND updated >= -{days}d" if days is not None else ""
             jql = f'project = "{escaped_project_key}"{time_clause} ORDER BY updated DESC'
 
             # Use enhanced search endpoint (standard search has been removed - 410 Gone)

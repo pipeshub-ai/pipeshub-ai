@@ -7641,11 +7641,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/jira@c.339fa226186e",
+      "ref": "toolset:pipeshub/jira@c.88d6f28c6835",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "jira",
-      "version": "c.339fa226186e",
+      "version": "c.88d6f28c6835",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -8227,7 +8227,7 @@
                 {
                   "name": "days",
                   "type": "integer",
-                  "description": "Days to look back (default 30)",
+                  "description": "Only issues updated in the last N days (default: no date limit)",
                   "required": false
                 },
                 {
@@ -8241,7 +8241,7 @@
             "effect": "read",
             "sink": null,
             "provider": "connector",
-            "digest": "sha256:36dadaf4e6d8b04889ec055dde1965efa1dd1d2ace288f67dd6a5eda863e25e9"
+            "digest": "sha256:b1847af1e59ba68001e45f91a8ebf6f1e49e82487f6819a465175feb82c07d2d"
           },
           {
             "name": "get_issue",
@@ -8269,7 +8269,7 @@
                 {
                   "name": "jql",
                   "type": "string",
-                  "description": "JQL query string with time filter",
+                  "description": "JQL query string",
                   "required": true
                 },
                 {
@@ -8283,7 +8283,7 @@
             "effect": "read",
             "sink": null,
             "provider": "connector",
-            "digest": "sha256:2db4aeda8dab23140791c124aa36d6d0cc6194dd1cd21c64a5788a7d1ada3169"
+            "digest": "sha256:4cb8fc244c8d36e19150aef122f6e36800c57803f49751d792c519ba1dc4a832"
           },
           {
             "name": "add_comment",
@@ -8427,7 +8427,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:f67f21f3971525e4b178a9aa62fd2847e2e6ccff9623b70603bd6fab065b302a",
+      "descriptorSetDigest": "sha256:ad3f0783549a83ce11fad99532bb5661fd34cadd705672cdffaa0ec315b7d416",
       "deprecated": false,
       "createdAt": 0
     },

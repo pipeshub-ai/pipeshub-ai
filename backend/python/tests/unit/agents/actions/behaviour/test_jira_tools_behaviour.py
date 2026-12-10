@@ -444,6 +444,14 @@ class TestSearchPaging:
         assert ok is True
         assert api.calls("POST", SEARCH)[0].body["jql"] == 'project = "PA" ORDER BY updated DESC'
 
+    @pytest.mark.parametrize("days", [0, -3])
+    async def test_project_issues_reject_a_day_count_below_one(self, jira, api, days) -> None:
+        ok, data = result(await jira.get_issues("PA", days=days))
+
+        assert ok is False
+        assert "days must be 1 or more" in data["error"]
+        assert api.calls("POST", SEARCH) == []
+
 
 class TestSearchUsers:
     async def test_more_matches_than_shown_are_reported(self, jira, api) -> None:
