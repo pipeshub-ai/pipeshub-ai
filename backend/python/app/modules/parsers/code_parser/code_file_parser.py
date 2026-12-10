@@ -103,6 +103,17 @@ def _forward_declaration(sym: ParsedSymbol) -> bool:
     return sym.kind in _DECLARABLE_TYPES and DECLARATION in sym.modifiers
 
 
+def _never_the_binding(sym: ParsedSymbol) -> bool:
+    """A Python definition that is not what its name ends up bound to: an `@overload` stub, or a property's
+    `@x.setter`/`@x.deleter` (the getter is the property)."""
+    for decorator in sym.decorators:
+        path = decorator.lstrip("@").split("(", 1)[0].strip()
+        last = path.rsplit(".", 1)[-1]
+        if last == "overload" or ("." in path and last in ("setter", "deleter")):
+            return True
+    return False
+
+
 def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
 
@@ -256,7 +267,7 @@ class CodeFileParser:
 
     # ------------------------------------------------------------------
 
-    def _qualified_names(self, symbols: list[ParsedSymbol]) -> list[str]:
+    def _qualified_names(self, symbols: list[ParsedSymbol], language: str | None = None) -> list[str]:
         """Stable identity per symbol, unique within the file.
 
         A file may legitimately define the same name twice -- a conditional `def`
@@ -265,25 +276,33 @@ class CodeFileParser:
         and taking every edge attached to either with it. Repeats are suffixed
         rather than allowed to collide.
         """
-        used: dict[str, int] = {}
-        out: list[str] = [""] * len(symbols)
+        qnames = [qualified_name_for(sym.kind, sym.name, sym.parent_chain, start_line=sym.start_line,
+                                     end_line=sym.end_line, content=sym.text) for sym in symbols]
         # A C++ forward declaration (`class Conn;` above `class Conn {...}`) is numbered after the definitions, so the
         # definition keeps the plain name its out-of-line methods (`Conn::open`) are named under.
         order = sorted(range(len(symbols)), key=lambda i: _forward_declaration(symbols[i]))
+        plain: dict[str, int] = {}
+        if language == "python":
+            # Python binds a name to its last definition, so that one is the plain name callers reach: past
+            # `@overload` stubs to the implementation, and a property's getter, not its setter.
+            for i, qname in enumerate(qnames):
+                if qname not in plain or not _never_the_binding(symbols[i]):
+                    plain[qname] = i
+        used: dict[str, int] = {}
+        out: list[str] = [""] * len(symbols)
         for i in order:
-            sym = symbols[i]
-            qname = qualified_name_for(
-                sym.kind, sym.name, sym.parent_chain,
-                start_line=sym.start_line, end_line=sym.end_line, content=sym.text,
-            )
-            seen = used.get(qname, 0) + 1
+            qname = qnames[i]
+            if plain.setdefault(qname, i) == i:
+                out[i] = qname
+                continue
+            seen = used.get(qname, 1) + 1
             used[qname] = seen
-            out[i] = qname if seen == 1 else f"{qname}#{seen}"
+            out[i] = f"{qname}#{seen}"
         return out
 
     def _to_container(self, parsed: ParsedFile, file_path: str, record_name: str) -> BlocksContainer:
         symbols = parsed.symbols
-        qualified_names = self._qualified_names(symbols)
+        qualified_names = self._qualified_names(symbols, parsed.language)
 
         # Pending facts reference symbols by list index; blocks and groups are
         # numbered in separate spaces, so keep an index -> (is_group, idx) map.

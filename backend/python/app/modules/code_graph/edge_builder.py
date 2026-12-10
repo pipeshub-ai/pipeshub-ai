@@ -68,7 +68,7 @@ _BLOCK_SCAN_FIELDS = [
     "_key", "recordId", "name", "kind", "qualifiedName", "language",
     "isBlockGroup", "parentBlockId", "pendingEdges", "typeTable", "referencedNames", "modifiers", "macroTable",
     "typeParamCount",
-    "startLine", "externalRefs", "isAccessor",
+    "startLine", "externalRefs", "isAccessor", "parserVersion",
 ]
 
 _INDIRECT = RecordRelations.INDIRECT_CALL.value
@@ -536,7 +536,7 @@ class _Builder:
         # up one file's definitions instead of filtering every same-named block.
         self._by_record_name: dict[tuple[str, str], list[str]] = {}
         for block_id, row in index.rows.items():
-            if row.name:
+            if row.name and block_id not in index.shadowed:
                 self._by_record_name.setdefault((row.record_id, row.name), []).append(block_id)
 
     def track_unloaded(self, reresolve: set[str], types_loaded: set[str]) -> None:
@@ -1145,7 +1145,7 @@ class _Builder:
     def _resolve_within_record(self, record_id: str, name: str) -> str | None:
         for block_id in self.index.blocks_by_record.get(record_id, ()):
             row = self.index.rows.get(block_id)
-            if row and row.name == name:
+            if row and row.name == name and block_id not in self.index.shadowed:
                 return block_id
         return None
 
@@ -2364,7 +2364,8 @@ class _Builder:
             record = self.index.record_by_file.get(file_path)
             self._top_level_memo[key] = next(
                 (candidate for candidate in self.index.blocks_by_record.get(record, ())
-                 if (row := self.index.rows.get(candidate)) and row.name == name and not row.parent_block_id),
+                 if (row := self.index.rows.get(candidate)) and row.name == name and not row.parent_block_id
+                 and candidate not in self.index.shadowed),
                 None)
         return self._top_level_memo[key]
 
@@ -2734,13 +2735,21 @@ class _Builder:
         """
         if not prefix:
             return None
-        target_file = self.imports.resolve(prefix, from_file, family)
+        # `from django.db import models; class A(models.Model)`: the prefix is a module the file bound.
+        bound = self.module_bindings.get(from_file, {}).get(prefix)
+        target_file = (bound if bound and not _is_external(bound)
+                       else self.imports.resolve(prefix, from_file, family))
         if target_file:
             target_file = self.imports.walk_barrel_chain(target_file, self.re_exports)
             narrowed = [
                 cid for cid in candidates
                 if self.index.file_by_block.get(cid) == target_file
             ]
+            if not narrowed and candidates:
+                # `models.Model`: the package `__init__` imports it from its defining module, as a
+                # module-qualified call follows it (`_resolve_module_qualified_call`).
+                hit = self._defined_or_reexported(target_file, self.index.rows[candidates[0]].name or "")
+                narrowed = [hit] if hit in candidates else []
         else:
             parent_name = prefix.rsplit(".", 1)[-1]
             narrowed = [

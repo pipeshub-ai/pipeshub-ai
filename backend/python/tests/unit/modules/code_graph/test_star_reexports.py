@@ -135,3 +135,48 @@ async def test_a_direct_star_import_brings_only_the_literal_all_else_the_public_
     await _build(graph)
     assert _targets(graph, CALLS, "app/user.py") == {"lib/with_all.py::function:pub",
                                                     "lib/without_all.py::function:open_fn"}
+
+
+INHERITS = RecordRelations.INHERITS.value
+
+BASE = b'''
+class Model:
+    pass
+
+
+class Field:
+    pass
+'''
+
+INIT_WITH_BASE = b'''
+from pkg.models.base import Model
+from pkg.models.fields import *  # noqa
+'''
+
+SUBCLASSES = b'''
+from pkg import models
+
+
+class Article(models.Model):
+    pass
+
+
+class Stamp(models.DateTimeField):
+    pass
+'''
+
+
+async def test_a_base_class_through_a_reexport_is_the_defining_class(graph, index_file) -> None:
+    # django: 1,750 `models.Model` subclasses had no INHERITS, and a second `class Field` elsewhere
+    # took the edge by bare name.
+    await index_file("recP", "pkg/__init__.py", b'"""pkg."""\n', "python")
+    await index_file("recI", "pkg/models/__init__.py", INIT_WITH_BASE, "python")
+    await index_file("recB", "pkg/models/base.py", BASE, "python")
+    await index_file("recF", "pkg/models/fields.py", FIELDS, "python")
+    await index_file("recO", "other/model.py", b"class Model:\n    pass\n", "python")
+    await index_file("recS", "app/subclasses.py", SUBCLASSES, "python")
+    await _build(graph)
+    targets = _targets(graph, INHERITS, "app/subclasses.py")
+    assert "pkg/models/base.py::class:Model" in targets
+    assert "pkg/models/fields.py::class:DateTimeField" in targets
+    assert "other/model.py::class:Model" not in targets
