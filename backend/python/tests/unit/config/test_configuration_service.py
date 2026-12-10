@@ -1587,3 +1587,15 @@ class TestComponentSubscription:
         store.subscribe_changes.assert_awaited_once_with(
             svc._invalidation_callback, keys=frozenset({"/services/agentHarness/components/sandboxBroker"})
         )
+
+
+class TestSetConfigLogging:
+    async def test_a_write_logs_at_debug_only(self, caplog) -> None:
+        """a caller that writes a key per organisation every pass does not write two INFO lines each time."""
+        store = AsyncMock()
+        store.create_key = AsyncMock(return_value=True)
+        service = _build_service(store)
+        caplog.set_level(logging.DEBUG, logger="test-config")
+        assert await service.set_config("/services/test/key", {"a": 1}, keep_in_cache=False)
+        assert [r for r in caplog.records if "set_config" in r.getMessage() or "Set config" in r.getMessage()]
+        assert not [r for r in caplog.records if r.levelno >= logging.INFO]

@@ -86,3 +86,22 @@ async def test_a_summary_write_with_nothing_leaked_completes() -> None:
     store._build_record_summary_document = lambda *a, **k: Document(page_content="summary", metadata=dict(_DOC_META))
     await store.index_record_summary("rec-1", VRID, ORG, semantic_metadata=None)
     assert [p["embedPrecision"] for p in db.points] == [INT8]
+
+
+@pytest.mark.asyncio
+async def test_class_units_a_write_could_not_complete_fail_the_record_after_its_membership_is_resynced(monkeypatch) -> None:
+    from app.exceptions.indexing_exceptions import IndexingError
+
+    db = _FakeDb()
+    store = _store(db, INT8)
+    monkeypatch.setattr(
+        "app.modules.transformers.vectorstore.code_documents_for_record",
+        lambda *a, **k: [Document(page_content="unit", metadata=dict(_DOC_META))],
+    )
+    store._write_and_verify = AsyncMock(return_value={"a-missing-point"})  # the unowned write could not complete it
+    store._resync_membership_after_write = AsyncMock()
+    store._check_for_leaks = AsyncMock()
+    with pytest.raises(IndexingError, match="1 of 1 are missing"):
+        await store.index_class_units("rec-1", VRID, ORG, BlocksContainer(blocks=[], block_groups=[]))
+    store._resync_membership_after_write.assert_awaited_once()
+    store._check_for_leaks.assert_awaited_once()

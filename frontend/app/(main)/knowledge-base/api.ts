@@ -913,6 +913,9 @@ export const KnowledgeBaseApi = {
     const params: Record<string, string | number> = {};
     if (options?.convertTo) {
       params.convertTo = options.convertTo;
+    } else {
+      // A preview: a scanned PDF comes with its OCR text layer when one is kept. Downloads use streamDownloadRecord.
+      params.textLayer = 'true';
     }
     if (options?.version !== undefined) {
       params.version = options.version;

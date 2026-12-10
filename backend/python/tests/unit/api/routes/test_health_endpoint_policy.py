@@ -221,3 +221,47 @@ class TestEndpointOnlyCheck:
         response = await health.model_endpoint_check([_config("https://typo.example/v1")])
         assert response.status_code == 400
         assert "does not resolve" in _body(response)["message"]
+
+
+class TestBedrockEndpointUrl:
+    """Bedrock's private runtime endpoint is held to the same policy as any other model endpoint."""
+
+    @staticmethod
+    def _bedrock(endpoint_url: str) -> dict:
+        return {
+            "provider": "bedrock",
+            "configuration": {
+                "model": "anthropic.claude-3-haiku-20240307-v1:0",
+                "region": "eu-west-1",
+                "awsAccessKeyId": "AK",
+                "awsAccessSecretKey": "SK",
+                "endpoint_url": endpoint_url,
+            },
+        }
+
+    @pytest.fixture
+    def resolves_private(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(aimodels, "_resolved_addresses", lambda _host: [ipaddress.ip_address("10.0.0.5")])
+
+    async def test_a_name_that_resolves_to_a_private_address_is_refused_in_blocked_mode(
+        self, blocked_mode: None, resolves_private: None
+    ) -> None:
+        config = self._bedrock("https://vpce-0a1.bedrock-runtime.example")
+        with patch.object(health, "perform_llm_health_check", new_callable=AsyncMock) as perform:
+            response = await health.health_check(_request(), "llm", config)
+        assert response.status_code == 400
+        assert "private or internal address" in _body(response)["message"]
+        perform.assert_not_called()
+        response = await health.model_endpoint_check([config])
+        assert response.status_code == 400
+
+    async def test_a_private_endpoint_is_accepted_when_private_addresses_are_allowed(
+        self, default_mode: None, resolves_private: None
+    ) -> None:
+        response = await health.model_endpoint_check([self._bedrock("https://vpce-0a1.bedrock-runtime.example")])
+        assert response.status_code == 200
+
+    async def test_a_metadata_endpoint_is_refused_in_every_mode(self, default_mode: None) -> None:
+        response = await health.model_endpoint_check([self._bedrock("http://169.254.169.254/")])
+        assert response.status_code == 400
+        assert "never allowed" in _body(response)["message"]

@@ -33,6 +33,26 @@ if TYPE_CHECKING:
 __all__ = ["PinnedSkillManager"]
 
 
+def _refusal(name: str, exc: SkillBundleError) -> RegistryError:
+    """What the model reads when a pinned skill cannot be served: files that cannot be read now (storage down, a file
+    that no longer matches its hash) may come back, a withdrawn or changed skill does not."""
+    from app.agents.agent_loop.skills.bundle_source import SkillFilesUnreadable
+
+    if isinstance(exc, SkillFilesUnreadable):
+        from app.agents.agent_loop.skills.resource_blobs import skill_files_refusal_text
+
+        return RegistryError(skill_files_refusal_text(name, exc.__cause__))
+    return RegistryError(f"Skill {name!r} is no longer available to this run")
+
+
+def _text_or_bytes(content: bytes) -> str | bytes:
+    """A pinned file as the store hands it out: text when it is UTF-8, else its bytes (a template, an image)."""
+    try:
+        return content.decode("utf-8")
+    except UnicodeDecodeError:
+        return content
+
+
 class PinnedSkillManager:
     def __init__(self, manager: Any, pins: PinnedSkills, digests: Mapping[str, str]) -> None:  # noqa: ANN401 - a SkillManager or its scoped wrapper
         self._manager = manager
@@ -43,28 +63,41 @@ class PinnedSkillManager:
     def __getattr__(self, item: str) -> Any:  # noqa: ANN401 - transparent delegation
         return getattr(self._manager, item)
 
-    async def _pinned(self, name: str) -> tuple[Skill, dict[str, str]] | None:
+    async def _pinned(self, name: str) -> tuple[Skill, dict[str, str | bytes]] | None:
         digest = self._digests.get(name)
         if digest is None:
             return None
         try:
             files = await self._pins.files(name, digest)
         except SkillBundleError as exc:
-            raise RegistryError(f"Skill {name!r} is no longer available to this run") from exc
-        texts = {path: content.decode("utf-8") for path, content in files.items()}
-        skill = parse_skill_md(texts.pop(SKILL_ENTRYPOINT, ""), expected_name=name)
+            raise _refusal(name, exc) from exc
+        texts = {path: _text_or_bytes(content) for path, content in files.items()}
+        entry = texts.pop(SKILL_ENTRYPOINT, "")
+        skill = parse_skill_md(entry if isinstance(entry, str) else "", expected_name=name)
         return skill.model_copy(update={"resources": _resource_listing(texts)}), texts
+
+    async def _pinned_skill(self, name: str) -> Skill | None:
+        """`_pinned`'s skill alone, from SKILL.md and the file paths: the files themselves are not downloaded."""
+        digest = self._digests.get(name)
+        if digest is None:
+            return None
+        try:
+            head = await self._pins.head(name, digest)
+        except SkillBundleError as exc:
+            raise _refusal(name, exc) from exc
+        skill = parse_skill_md(head.skill_md.decode("utf-8", errors="replace"), expected_name=name)
+        return skill.model_copy(update={"resources": _resource_listing(head.paths)})
 
     async def prime(self) -> None:
         """The pinned metadata the catalog shows this attempt; a skill that no longer holds keeps today's entry,
-        since the attempt's item load refuses it anyway."""
+        since the attempt's item load refuses it anyway. Reads metadata, not the skills' files."""
         for name in self._digests:
             try:
-                pinned = await self._pinned(name)
+                pinned = await self._pinned_skill(name)
             except RegistryError:
                 continue
             if pinned is not None:
-                self._shown[name] = pinned[0].metadata
+                self._shown[name] = pinned.metadata
 
     def _show(self, metadata: SkillMetadata) -> SkillMetadata:
         return self._shown.get(metadata.name, metadata)
@@ -80,14 +113,14 @@ class PinnedSkillManager:
         return [m.model_copy(update={"skill": self._show(m.skill)}) for m in matches]
 
     async def activate_skill(self, name: str, session_id: str | None = None) -> Skill:
-        pinned = await self._pinned(name)
+        pinned = await self._pinned_skill(name)
         if pinned is None:
             return await self._manager.activate_skill(name, session_id)
         if session_id is not None:
             await self._manager.record_activation(name, session_id)
-        return pinned[0]
+        return pinned
 
-    async def load_resource(self, name: str, path: str) -> str:
+    async def load_resource(self, name: str, path: str) -> str | bytes:
         pinned = await self._pinned(name)
         if pinned is None:
             return await self._manager.load_resource(name, path)
@@ -96,6 +129,6 @@ class PinnedSkillManager:
             raise RegistryError(f"Resource {path!r} not found for skill {name!r}")
         return content
 
-    async def get_resources(self, name: str) -> dict[str, str]:
+    async def get_resources(self, name: str) -> dict[str, str | bytes]:
         pinned = await self._pinned(name)
         return pinned[1] if pinned is not None else await self._manager.get_resources(name)

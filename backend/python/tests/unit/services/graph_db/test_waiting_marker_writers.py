@@ -54,6 +54,7 @@ ARANGO_MARKING = {
     "update_node", "update_node_if_unchanged", "update_node_if_match", "batch_update_nodes", "batch_upsert_nodes", "update_node_fields_if_match",
     "update_node_fields_if", "update_nodes_fields_if_match", "update_nodes_if", "update_record_fields_for_ids", "restore_records", "_upsert_record_nodes",
     "_upsert_record_nodes_releasing_trash", "_upsert_record_base_docs", "_promote_queued_copies", "ensure_nodes", "create_node_if_absent",
+    "settle_owed_copy",
 }
 
 
@@ -91,6 +92,7 @@ STATUS_TEXT_WITHOUT_MARKING = {
     "backfill_indexed_copy_flags": "writes hasIndexedCopy from the status; the status itself is not written",
     "mark_waiting_records": "the backfill: it writes waitingMarker itself, with the queue time, for records still waiting",
     "update_queued_duplicates_status": "builds the rows and hands them to _promote_queued_copies, which marks",
+    "remove_orphan_owed_markers": "removes the owed markers of a copy that is not COMPLETED; the status is read as a fence and not written",
 }
 
 

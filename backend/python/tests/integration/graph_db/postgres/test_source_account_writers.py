@@ -227,3 +227,25 @@ async def test_an_address_change_moves_the_directory_link(setup: Setup) -> None:
     await setup.write()
     await scenario.an_address_change_moves_the_directory_link(setup.w.p, setup.processor.config_service, setup.w.org, APP, setup.emails,
                                                               setup.users, "uid-cal")
+
+
+async def test_two_live_accounts_of_one_address_keep_their_grants(setup: Setup) -> None:
+    """Users whose addresses differ only in case, with two live accounts listed for that address: no run removes their grants."""
+    await scenario.two_live_accounts_of_one_address_keep_their_grants(*await _with_twin(setup))
+
+async def _with_twin(setup: Setup) -> tuple:
+    setup.users["dup-twin"] = "u-dup-twin"
+    await setup.w.nodes("users", {"_key": "u-dup-twin", "userId": "uid-dup-twin", "email": setup.emails["dup"].upper(), "isActive": True})
+    await setup.w.edge("belongsTo", ("users", "u-dup-twin"), ("organizations", setup.w.org), entityType="ORGANIZATION")
+
+    async def allowed(user_key: str, node_id: str) -> bool:
+        return bool(await setup.w.allowed(user_key, node_id))
+    return (setup.processor, setup.w.p, APP, setup.w.org, setup.emails, setup.users, allowed)
+
+
+async def test_an_old_account_gone_with_two_live_accounts_listed_is_a_change_of_hands(setup: Setup) -> None:
+    await scenario.an_old_account_gone_with_two_live_accounts_listed(*await _with_twin(setup))
+
+
+async def test_a_shared_address_split_over_pages_is_no_change_of_hands(setup: Setup) -> None:
+    await scenario.a_shared_address_split_over_pages_is_no_change_of_hands(*await _with_twin(setup))

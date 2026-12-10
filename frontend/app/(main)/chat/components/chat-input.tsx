@@ -53,6 +53,7 @@ import {
   ctxKeyFromAgent,
   getEffectiveModel,
   isModelReasoningCapable,
+  isModelLocal,
   getModelDefaultReasoningEffort,
   projectCapabilitiesKey,
 } from '@/chat/store';
@@ -761,6 +762,8 @@ export function ChatInput({
   // toolbar shows what's actually applied without opening the panel, the same
   // way Claude's model picker shows "Sonnet 5 · High" inline.
   const activeModelSupportsReasoning = isModelReasoningCapable(modelCtxKey, displayModel);
+  // A self-hosted model with no effort chosen does not think: the chip names no level.
+  const activeModelIsLocal = isModelLocal(modelCtxKey, displayModel);
   const reasoningEffortOverride = settings.reasoningEffort[modelCtxKey] ?? null;
   const agentDefault = useChatStore((s) => s.settings.agentDefaultReasoningEffort[modelCtxKey] ?? null);
   const reasoningEffortLabel = activeModelSupportsReasoning
@@ -768,18 +771,17 @@ export function ChatInput({
         picked: reasoningEffortOverride,
         agentDefault,
         modelDefault: getModelDefaultReasoningEffort(modelCtxKey, displayModel),
+        local: activeModelIsLocal,
       })
     : null;
   // The chip names the level the chat actually runs with ("High"), never "Default (High)".
-  const reasoningEffortLevelLabel = activeModelSupportsReasoning
-    ? getReasoningEffortLabel(
-        t,
-        reasoningEffortOverride ??
-          agentDefault ??
-          getModelDefaultReasoningEffort(modelCtxKey, displayModel) ??
-          DEFAULT_REASONING_EFFORT,
-      )
+  const appliedReasoningEffort = activeModelSupportsReasoning
+    ? (reasoningEffortOverride ??
+      agentDefault ??
+      getModelDefaultReasoningEffort(modelCtxKey, displayModel) ??
+      (activeModelIsLocal ? null : DEFAULT_REASONING_EFFORT))
     : null;
+  const reasoningEffortLevelLabel = appliedReasoningEffort ? getReasoningEffortLabel(t, appliedReasoningEffort) : null;
   const modelProviderLabel = useMemo(() => {
     const raw = displayModel?.modelProvider?.trim();
     if (!raw) return null;

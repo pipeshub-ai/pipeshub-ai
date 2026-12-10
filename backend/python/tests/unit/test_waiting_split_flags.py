@@ -39,10 +39,9 @@ def test_the_deferral_flag_is_written_by_the_deferral_the_claim_and_the_clearing
     }
 
 
-def test_the_upload_flag_is_written_by_a_restore_and_a_push_only() -> None:
+def test_the_upload_flag_is_written_by_a_push_only() -> None:
     assert _files_naming("strandRepublish", "STRAND_REPUBLISH_FIELD", "strand_republish") == {
         "services/graph_db/common/utils.py",              # the name
-        "connectors/sources/localKB/handlers/kb_service.py",   # a restore
         "connectors/sources/localKB/push/service.py",     # a push (create and a new content version)
         "models/entities.py",                             # the record's field, written only when set
         "schema/arango/documents.py",
@@ -74,9 +73,7 @@ def test_the_record_model_writes_the_upload_flag_only_when_it_is_set() -> None:
     assert STRAND_REPUBLISH_FIELD == "strandRepublish"
 
 
-def test_the_restore_and_both_push_actions_stamp_the_upload_flag_where_they_make_the_upload_eligible() -> None:
-    restore = (APP / "connectors/sources/localKB/handlers/kb_service.py").read_text()
-    assert "RESTORED_AT_FIELD: now,\n                # The upload the stranded sweep may re-send: its seek is keyed on this.\n                STRAND_REPUBLISH_FIELD: True," in restore
+def test_both_push_actions_stamp_the_upload_flag_where_they_make_the_upload_eligible() -> None:
     push = (APP / "connectors/sources/localKB/push/service.py").read_text()
     assert "indexing_status=ProgressStatus.NOT_STARTED.value, strand_republish=True" in push           # a create
     assert "record.strand_republish = True\n            record.indexing_status = ProgressStatus.NOT_STARTED.value" in push   # a new content version

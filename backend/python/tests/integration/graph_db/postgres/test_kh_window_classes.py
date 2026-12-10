@@ -373,6 +373,7 @@ async def test_the_window_settings_are_put_back_when_a_window_read_fails(pg_db, 
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 300, readable=3)
     monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
+    monkeypatch.setattr(kh_listing, "WINDOW_AHEAD", 50)      # a statement per window: the second window is the second read
     real = kh_listing.HeldProfile.fetch
     calls: list[int] = []
 

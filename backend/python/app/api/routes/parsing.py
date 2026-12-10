@@ -41,8 +41,10 @@ from app.exceptions.indexing_exceptions import (
 )
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.parsers.encryption import raise_if_password_protected_office
+from app.modules.parsers.parse_pool import ParseAbandonedError
 from app.modules.pipeline.fingerprint import content_revision
 from app.services.docling.client import DoclingNotServing
+from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
 from app.services.model_identity.propagation import scope_from_claims
 from app.services.model_identity.workload import Workload
 from app.services.paid_cache import access as paid_cache_access
@@ -151,7 +153,7 @@ _ORG_SHARE = OrgShare(max_org_share())
 
 # Why parse requests were refused with a 429, cumulative since start, per tier. No caller is
 # recorded. Counted on the request path, read from the health endpoint's thread.
-_REJECTION_REASONS = ("gate_timeout", "over_share", "memory_excess", "lane_timeout")
+_REJECTION_REASONS = ("gate_timeout", "over_share", "memory_excess", "lane_timeout", "parse_pool")
 _rejected_lock = threading.Lock()
 _rejected: dict[str, dict[str, int]] = {
     tier.value: dict.fromkeys(_REJECTION_REASONS, 0) for tier in ParseTier
@@ -416,7 +418,7 @@ async def _parse_file(
           "error": null
         }
     """
-    service_token_org(claims, org_id)
+    token_org = service_token_org(claims, org_id)
     registry = _get_registry(request)
 
     # Resolve provider enum if supplied
@@ -446,7 +448,8 @@ async def _parse_file(
     if not extension and "." in record_name:
         extension = record_name.rsplit(".", 1)[-1]
 
-    config: dict = {"extension": extension}
+    # The org from the verified token: the OCR parser decides by its AI mode.
+    config: dict = {"extension": extension, "org_id": token_org}
     if skip_table_enrichment:
         config["skip_table_enrichment"] = True
     if file_path:
@@ -742,6 +745,24 @@ async def _parse_file(
                         "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
                         "message": "Docling is not serving; retry later",
                         "details": {"requestId": message_id, "reason": DOCLING_UNAVAILABLE_REASON},
+                    },
+                },
+            )
+        except (ParseAdmissionTimeout, ParseAbandonedError):
+            # A parse or page-OCR job waited out its slot in the service's parse pool, or the pool is shutting down: the
+            # service is at capacity, not broken. Not a 5xx, which the caller retries and counts against its breaker; and
+            # after ``DoclingNotServing``, a ``RequeueWithoutAttempt`` too, which keeps its own 424.
+            logger.warning("Parse deferred: provider=%s, the parse pool had no slot", provider_enum.value)
+            _count_rejection(tier, "parse_pool")
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": str(PARSE_BACKPRESSURE_RETRY_AFTER_SECONDS)},
+                content={
+                    "success": False,
+                    "error": {
+                        "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
+                        "message": "Parsing service is at capacity; retry later.",
+                        "details": {"tier": tier.value, "reason": "parse_pool"},
                     },
                 },
             )
