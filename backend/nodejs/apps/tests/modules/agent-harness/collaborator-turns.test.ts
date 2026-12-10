@@ -57,7 +57,7 @@ describe('approvals in a shared session, two users (SS2 AP-1, AP-2)', () => {
   let resolved: Array<{ by: string; decision: string }>;
   let alicesRun: HarnessRun;
 
-  const send = async (actorId: string, sessionId?: string): Promise<HarnessRun> => {
+  const send = async (actorId: string, sessionId?: string, pinnedHistory?: Array<Record<string, unknown>>): Promise<HarnessRun> => {
     const outcome = await new RunAdmissionService({
       store,
       rollout: fixedRollout(() => ({ ...HARNESS_ENABLED, harnessMajor: 2 })),
@@ -67,6 +67,7 @@ describe('approvals in a shared session, two users (SS2 AP-1, AP-2)', () => {
       orgId: ORG,
       actorId,
       ...(sessionId !== undefined ? { sessionId } : {}),
+      ...(pinnedHistory !== undefined ? { pinnedHistory } : {}),
       idempotencyKey: randomUUID(),
       deadlineMs: 9_000,
       input: {
@@ -138,6 +139,24 @@ describe('approvals in a shared session, two users (SS2 AP-1, AP-2)', () => {
       { by: `p_${bob}`, decision: 'approved' },
       { by: `p_${approver}`, decision: 'approved' },
     ]);
+  });
+
+  it("AP-3: Bob's group chat turn (its history pinned): only Bob decides; to anyone else, the owner, an org admin or an approver, it is no run", async () => {
+    // Today's loop shows a group turn's card to its asker alone, and nobody else can answer it.
+    await store.failRun(ORG, alicesRun.runId, 'ended', []);
+    const bobsTurn = await send(bob, alicesRun.sessionId, [{ role: 'user_query', content: 'an earlier question' }]);
+    for (const [who, decision] of [
+      [alice, 'denied'],
+      [alice, 'approved'],
+      [carol, 'denied'],
+      [approver, 'approved'],
+      [approver, 'denied'],
+    ] as Array<[string, PersonDecision]>) {
+      expect(await decide(bobsTurn, who, decision), `${who === alice ? 'owner' : who === carol ? 'reader' : 'approver'} ${decision}`).to.match(/NotFound/);
+    }
+    expect(resolved).to.deep.equal([]);
+    expect(await decide(bobsTurn, bob, 'approved')).to.equal('ok');
+    expect(resolved).to.deep.equal([{ by: `p_${bob}`, decision: 'approved' }]);
   });
 
   it("AP-2: Alice's run: Bob, a collaborator, may neither approve nor deny", async () => {
