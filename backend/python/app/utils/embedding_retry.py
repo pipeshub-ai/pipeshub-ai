@@ -18,6 +18,12 @@ from typing import TYPE_CHECKING, TypeVar
 import openai
 from google.genai import errors as genai_errors
 
+from app.services.vector_db.search_retry import (
+    DEADLINE_RESERVE_SECONDS,
+    MIN_DEADLINE_BUDGET_SECONDS,
+)
+from app.utils.request_deadline import seconds_left
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
@@ -173,13 +179,9 @@ def signal_backpressure_if_rate_limited(
     # Imported here: the gateway module imports this one. Any provider's throttle counts (an OpenAI error, a Cohere or Voyage
     # error with a 429 status, a botocore throttle), and its Retry-After is read the one way every wait is: finite,
     # non-negative and at most an hour (``parse_retry_after`` of the wire module).
-    from app.services.llm_gateway.embedding_gateway import (
-        EmbeddingGateway,
-        retry_after_of,
-    )
-    from app.services.spend_guard.retry_policy import RetryKind
+    from app.services.llm_gateway.embedding_gateway import retry_after_of
 
-    if EmbeddingGateway.retry_kind(exc) is not RetryKind.THROTTLE:
+    if not _is_throttle(exc):
         return
     retry_after = retry_after_of(exc)
     if retry_after is not None:
@@ -230,31 +232,62 @@ async def await_with_retry(
     operation: str,
     service_name: str,
     backpressure_coordinator: "BackpressureCoordinator | None" = None,
+    throttle_window_s: float | None = None,
 ) -> T:
-    last_exc: BaseException | None = None
+    """``fn`` with up to ``max_retries`` attempts. With ``throttle_window_s``, a provider throttle (429) is instead
+    retried until that many seconds have been slept on throttles, and never into the time the request's deadline keeps
+    for the vector search after it: a search's one query vector waits out a quota that a bulk indexing run is draining,
+    rather than failing after a few seconds. Other failures keep their own ``max_retries`` budget."""
     total_attempts = max(1, max_retries)
-    for attempt in range(1, total_attempts + 1):
+    attempt = 0
+    failures = 0  # failures other than a throttle retried in the window: the max_retries budget
+    throttle_slept = 0.0
+    while True:
+        attempt += 1
         try:
             return await fn()
         except Exception as exc:
-            last_exc = exc
             signal_backpressure_if_rate_limited(
                 exc, service_name=service_name, coordinator=backpressure_coordinator
             )
-            if not is_retriable_embedding_error(exc) or attempt >= total_attempts:
+            # Any provider's 429 (OpenAI, Gemini, Cohere, Voyage, Bedrock), even one is_retriable_embedding_error misses.
+            throttled = throttle_window_s is not None and _is_throttle(exc)
+            if not throttled and not is_retriable_embedding_error(exc):
                 raise
-            delay = retry_delay_seconds(attempt)
+            if throttled:
+                # Not the provider's Retry-After: on a key with a limit the 429 has paused indexing for that long,
+                # so the quota it frees goes to this query's next attempt.
+                left = throttle_window_s - throttle_slept
+                if (deadline_left := seconds_left()) is not None:
+                    # Leave the vector search the time it needs after this embed (as search_retry fits its budget).
+                    left = min(left, deadline_left - DEADLINE_RESERVE_SECONDS - MIN_DEADLINE_BUDGET_SECONDS)
+                if left <= 0:
+                    raise
+                delay = min(retry_delay_seconds(attempt), left)
+                throttle_slept += delay
+            else:
+                failures += 1
+                if failures >= total_attempts:
+                    raise
+                delay = retry_delay_seconds(failures)
             logger.warning(
-                "Embedding %s %s failed (attempt %d/%d): %s; retrying in %.1fs",
-                service_name,
-                operation,
-                attempt,
-                total_attempts,
-                type(exc).__name__,
-                delay,
-                extra={"error_type": type(exc).__name__},
+                "embedding.retry",
+                extra={
+                    "service_name": service_name,
+                    "operation": operation,
+                    "attempt": attempt,
+                    "max_attempts": None if throttled else total_attempts,
+                    "throttle_window_s": throttle_window_s,
+                    "delay_s": delay,
+                    "error_type": type(exc).__name__,
+                },
             )
             await asyncio.sleep(delay)
-    if last_exc is not None:
-        raise last_exc
-    raise RuntimeError(f"Embedding {service_name} {operation} failed without exception")
+
+
+def _is_throttle(exc: BaseException) -> bool:
+    # Imported here: the gateway module imports this one.
+    from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
+    from app.services.spend_guard.retry_policy import RetryKind
+
+    return EmbeddingGateway.retry_kind(exc) is RetryKind.THROTTLE

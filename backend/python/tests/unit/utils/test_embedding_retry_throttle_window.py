@@ -1,0 +1,151 @@
+"""``await_with_retry``'s throttle window: a search's query embedding keeps retrying a 429 while an indexing run holds
+the provider key at its quota, for a bounded time, instead of giving up after three quick attempts."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import openai
+import pytest
+
+from app.services.vector_db.search_retry import (
+    DEADLINE_RESERVE_SECONDS,
+    MIN_DEADLINE_BUDGET_SECONDS,
+)
+from app.utils import embedding_retry, request_deadline
+from app.utils.embedding_retry import await_with_retry
+from app.utils.request_deadline import deadline_after
+
+
+def _error(status: int) -> openai.APIStatusError:
+    response = httpx.Response(status, request=httpx.Request("POST", "http://p/v1/embeddings"))
+    cls = openai.RateLimitError if status == 429 else openai.InternalServerError
+    return cls("refused", response=response, body=None)
+
+
+class _Flaky:
+    def __init__(self, failures: int, error: Exception) -> None:
+        self.failures, self.error, self.calls = failures, error, 0
+
+    async def __call__(self) -> list[float]:
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise self.error
+        return [0.1]
+
+
+async def _run(fn: _Flaky, window: float | None) -> tuple[object, list[float]]:
+    sleep = AsyncMock()
+    with patch.object(embedding_retry.asyncio, "sleep", sleep):
+        try:
+            result: object = await await_with_retry(
+                fn, max_retries=3, operation="aembed_query", service_name="retrieval", throttle_window_s=window,
+            )
+        except Exception as exc:
+            result = exc
+    return result, [c.args[0] for c in sleep.await_args_list]
+
+
+async def test_a_throttle_outlasting_three_attempts_is_waited_out_within_the_window() -> None:
+    fn = _Flaky(4, _error(429))
+
+    result, slept = await _run(fn, 20.0)
+
+    assert result == [0.1]
+    assert fn.calls == 5
+    assert slept == [2.0, 4.0, 8.0, 6.0]  # backoff as before, the last wait cut to what is left of the window
+
+
+async def test_a_throttle_that_never_lifts_stops_at_the_window() -> None:
+    fn = _Flaky(10**6, _error(429))
+
+    result, slept = await _run(fn, 20.0)
+
+    assert isinstance(result, openai.RateLimitError)
+    assert sum(slept) == 20.0
+
+
+_SEARCH_RESERVE = DEADLINE_RESERVE_SECONDS + MIN_DEADLINE_BUDGET_SECONDS
+
+
+async def test_the_request_deadline_cuts_the_window_short() -> None:
+    """The window stops early enough that the vector search after the embed still has its reserve."""
+    fn = _Flaky(10**6, _error(429))
+    now = [1000.0]
+    slept: list[float] = []
+    left_at_last_attempt: list[float | None] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    async def attempt() -> list[float]:
+        left_at_last_attempt[:] = [request_deadline.seconds_left()]
+        return await fn()
+
+    with patch.object(request_deadline.time, "monotonic", lambda: now[0]), \
+            patch.object(embedding_retry.asyncio, "sleep", sleep), deadline_after(_SEARCH_RESERVE + 3.0), \
+            pytest.raises(openai.RateLimitError):
+        await await_with_retry(
+            attempt, max_retries=3, operation="aembed_query", service_name="retrieval", throttle_window_s=20.0,
+        )
+
+    assert slept == [2.0, 1.0]
+    assert left_at_last_attempt == [pytest.approx(_SEARCH_RESERVE)]
+
+
+async def test_a_deadline_inside_the_search_reserve_retries_no_throttle() -> None:
+    fn = _Flaky(10**6, _error(429))
+    sleep = AsyncMock()
+
+    with patch.object(embedding_retry.asyncio, "sleep", sleep), deadline_after(_SEARCH_RESERVE - 0.5), \
+            pytest.raises(openai.RateLimitError):
+        await await_with_retry(
+            fn, max_retries=3, operation="aembed_query", service_name="retrieval", throttle_window_s=20.0,
+        )
+
+    assert fn.calls == 1 and not sleep.await_args_list
+
+
+class _ProviderThrottle(Exception):
+    """A Cohere / Voyage / Bedrock style 429: not an OpenAI or google-genai error, only a ``status_code``."""
+
+    status_code = 429
+
+
+async def test_a_non_openai_429_gets_the_window() -> None:
+    fn = _Flaky(4, _ProviderThrottle("slow down"))
+
+    result, slept = await _run(fn, 20.0)
+
+    assert result == [0.1]
+    assert fn.calls == 5
+    assert slept == [2.0, 4.0, 8.0, 6.0]
+
+
+async def test_a_non_openai_429_without_a_window_is_raised_as_before() -> None:
+    fn = _Flaky(10**6, _ProviderThrottle("slow down"))
+
+    result, slept = await _run(fn, None)
+
+    assert isinstance(result, _ProviderThrottle) and fn.calls == 1 and slept == []
+
+
+async def test_a_transient_failure_keeps_its_three_attempts() -> None:
+    fn = _Flaky(10**6, _error(503))
+
+    result, _ = await _run(fn, 20.0)
+
+    assert isinstance(result, openai.InternalServerError)
+    assert fn.calls == 3
+
+
+@pytest.mark.parametrize("error", [_error(429), _error(503)])
+async def test_without_a_window_every_failure_keeps_three_attempts(error: Exception) -> None:
+    fn = _Flaky(10**6, error)
+
+    _, slept = await _run(fn, None)
+
+    assert fn.calls == 3
+    assert slept == [2.0, 4.0]
