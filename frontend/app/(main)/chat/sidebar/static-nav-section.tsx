@@ -30,7 +30,7 @@ interface NavItem {
   beta?: boolean;
 }
 
-const GRAPH_NAV_ITEM: NavItem = { icon: 'hub', labelKey: 'graph.title', route: '/graph/', beta: true };
+const GRAPH_NAV_ITEM: NavItem = { icon: 'hub', labelKey: 'graph.title', route: '/graph/?tab=knowledge', beta: true };
 
 /** Primary navigation items — labels resolved via i18n */
 const MAIN_NAV_ITEMS: NavItem[] = [

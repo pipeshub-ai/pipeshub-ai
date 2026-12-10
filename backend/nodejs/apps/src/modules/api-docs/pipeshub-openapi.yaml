@@ -99099,7 +99099,7 @@ paths:
               type: object
               required: [source, nodeIds]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 nodeIds: { type: array, minItems: 1, maxItems: 20, items: { type: string, minLength: 1, maxLength: 200 } }
                 direction: { type: string, enum: [inbound, outbound, any], default: any }
                 edgeTypes:
@@ -99168,7 +99168,7 @@ paths:
               type: object
               required: [source]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 repo: { type: string, maxLength: 300, description: 'owner/name, name, or <connector>:owner/name' }
                 recordId: { type: string, minLength: 1, maxLength: 200 }
                 filePath: { type: string, minLength: 1, maxLength: 2000 }
@@ -99309,7 +99309,7 @@ paths:
               type: object
               required: [source, nodeIds]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 nodeIds: { type: array, minItems: 1, maxItems: 5000, items: { type: string, minLength: 1, maxLength: 200 } }
                 includeTests: { type: boolean, default: false }
       responses:

@@ -18,20 +18,24 @@ from fastapi.routing import APIRoute
 
 from app.agents.actions.code_graph.ops import RecordAccess
 from app.api.connection_limit import groups_outside_limit, ids_outside_connection
-from app.api.middlewares.auth import deny_service_tokens, require_scopes
+from app.api.middlewares.auth import deny_service_tokens, is_request_admin, require_scopes
 from app.api.routes.code_graph import (
     _caller,  # the code-graph routes' own reading of the caller
     _target,  # and of the repo a request names, with its connected-app limit
 )
 from app.modules.graph_view.models import (  # noqa: TC001 -- FastAPI reads the annotations at runtime
+    AccessPathRequest,
     ExpandRequest,
     PathRequest,
+    KnowledgeSearchRequest,
     ResolveRequest,
     RevalidateRequest,
 )
 from app.modules.graph_view.policy import VisibilityPolicy
+from app.modules.graph_view.policy_knowledge import KnowledgeVisibilityPolicy
 from app.modules.graph_view.service import NOT_FOUND, GraphViewError, GraphViewService
 from app.modules.graph_view.sources.code import CodeSource
+from app.modules.graph_view.sources.knowledge import KnowledgeSource, bind_admin
 from app.telemetry.modules import graph_view_metrics
 
 if TYPE_CHECKING:
@@ -66,23 +70,41 @@ class _NoStoreRoute(APIRoute):
 
 router = APIRouter(prefix="/graph", route_class=_NoStoreRoute, dependencies=[Depends(deny_service_tokens)])
 
+_Body = ExpandRequest | PathRequest | ResolveRequest | RevalidateRequest | AccessPathRequest | KnowledgeSearchRequest
 
-async def _run(
-    request: Request, operation: str, body: ExpandRequest | PathRequest | ResolveRequest | RevalidateRequest,
-    call: Callable[[GraphViewService, RecordAccess, VisibilityPolicy], Awaitable[dict[str, Any]]],
-) -> JSONResponse:
-    started, outcome, items = time.perf_counter(), "ok", {}
-    try:
-        graph_provider = await request.app.container.graph_provider()
-        org_id, user_id = _caller(request)
-        service = GraphViewService({"code": CodeSource(graph_provider, org_id, user_id)})
-        await require_scopes(service.scope_for(body.source))(request)
-        access = RecordAccess(graph_provider, org_id, user_id)
-        policy = VisibilityPolicy(
-            graph_provider, org_id, access, include_tests=body.includeTests,
+
+async def _service(request: Request, body: _Body):
+    graph_provider = await request.app.container.graph_provider()
+    org_id, user_id = _caller(request)
+    admin = is_request_admin(request)
+    service = GraphViewService({
+        "code": CodeSource(graph_provider, org_id, user_id),
+        "knowledge": bind_admin(KnowledgeSource(graph_provider, org_id, user_id), admin),
+    })
+    await require_scopes(service.scope_for(body.source))(request)
+    access = RecordAccess(graph_provider, org_id, user_id)
+    if body.source == "knowledge":
+        policy: VisibilityPolicy | KnowledgeVisibilityPolicy = KnowledgeVisibilityPolicy(
+            graph_provider, org_id, user_id, is_org_admin=admin,
             outside_limit=lambda ids: ids_outside_connection(request, graph_provider, org_id, user_id, ids),
             groups_outside=lambda groups: groups_outside_limit(request, graph_provider, org_id, user_id, groups),
         )
+    else:
+        policy = VisibilityPolicy(
+            graph_provider, org_id, access, include_tests=getattr(body, "includeTests", False),
+            outside_limit=lambda ids: ids_outside_connection(request, graph_provider, org_id, user_id, ids),
+            groups_outside=lambda groups: groups_outside_limit(request, graph_provider, org_id, user_id, groups),
+        )
+    return service, access, policy
+
+
+async def _run(
+    request: Request, operation: str, body: _Body,
+    call: Callable[..., Awaitable[dict[str, Any]]],
+) -> JSONResponse:
+    started, outcome, items = time.perf_counter(), "ok", {}
+    try:
+        service, access, policy = await _service(request, body)
         payload = await call(service, access, policy)
         items = {"nodes": len(payload.get("nodes", ())), "edges": len(payload.get("edges", ())),
                  "ids": len(payload.get("visible", ()))}
@@ -121,6 +143,8 @@ def _matching_repos(body: bytes) -> str:
 @router.post("/resolve")
 async def resolve(request: Request, body: ResolveRequest) -> JSONResponse:
     async def call(service: GraphViewService, access: RecordAccess, policy: VisibilityPolicy) -> dict[str, Any]:
+        if body.source == "knowledge":
+            return await service.resolve(body, "", "", access=access, policy=policy)
         graph_provider = await request.app.container.graph_provider()
         org_id, user_id = _caller(request)
         repo = await _target(request, graph_provider, org_id, user_id, body.repo, body.recordId)
@@ -142,3 +166,13 @@ async def path(request: Request, body: PathRequest) -> JSONResponse:
 @router.post("/revalidate")
 async def revalidate(request: Request, body: RevalidateRequest) -> JSONResponse:
     return await _run(request, "revalidate", body, lambda s, access, policy: s.revalidate(body, policy=policy))
+
+
+@router.post("/access-path")
+async def access_path(request: Request, body: AccessPathRequest) -> JSONResponse:
+    return await _run(request, "access_path", body, lambda s, access, policy: s.access_path(body, policy=policy))
+
+
+@router.post("/search")
+async def search(request: Request, body: KnowledgeSearchRequest) -> JSONResponse:
+    return await _run(request, "search", body, lambda s, access, policy: s.search(body, policy=policy))

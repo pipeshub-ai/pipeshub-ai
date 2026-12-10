@@ -267,6 +267,7 @@ class GraphNavigator:
         node_types: list[str] | None = None,
         app_names: dict[str, str] | None = None,
         cursor: str | None = None,
+        everywhere: bool = False,
     ) -> NavigationView:
         """Build a NavigationView for the given node.
 
@@ -369,8 +370,9 @@ class GraphNavigator:
             record_group_ids=record_group_ids,
             created_at=created_at,
             updated_at=updated_at,
-            flattened=depth > 1,
-            depth=depth,
+            # everywhere: a name search over everything the caller may open, at any depth
+            flattened=depth > 1 or everywhere,
+            depth=None if everywhere else depth,
             include_typed_records=True,
             node_types=node_types,
             include=["breadcrumbs"] if crumbs_wanted else None,

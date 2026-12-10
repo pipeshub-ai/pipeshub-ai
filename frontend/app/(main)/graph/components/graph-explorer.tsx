@@ -1,28 +1,38 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Box, Button, Callout, Flex, Heading, Spinner, Text } from '@radix-ui/themes';
+import { Box, Button, Callout, Card, Flex, IconButton, Kbd, SegmentedControl, Spinner, Text, Tooltip } from '@radix-ui/themes';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { BetaBadge } from '@/app/components/ui/beta-badge';
+import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { useThemeAppearance } from '@/app/components/theme-provider';
+import { FindBar, type Match } from '@/app/(main)/data-explorer/components/find-bar';
+import { FoldButton } from '@/app/(main)/data-explorer/components/fold-button';
+import type { ExplorerGraph } from '@/app/(main)/data-explorer/engine/model';
 import { GraphApi } from '../api';
 import { ExplorerController } from '../controller';
 import { probeCapabilities } from '../engine/capabilities';
-import { createCytoscapeEngine } from '../engine/cytoscape-engine';
+import { drawnKind, nodeColour } from '../engine/colours';
+import { createSigmaEngine } from '../engine/sigma-engine';
 import type { EngineLabels } from '../engine/model-diff';
 import { Revalidator, type VerifyState } from '../engine/revalidate';
 import { chooseTier, FrameMeter, qualityFor, type Capabilities } from '../engine/tiers';
 import type { GraphEngine } from '../engine/types';
-import { enabledFamilies, FAMILY_HUE, familyOf, groupTitleKey, linkWordKey, onlyFamily, toggleFamily, type Family, type Side } from '../model/families';
+import { enabledFamilies, FAMILY_HUE, familyOf, groupTitleKey, kindWord, linkWord, onlyFamily, toggleFamily, type Family, type Side } from '../model/families';
 import { groupsOf } from '../model/graph-model';
 import { displayLabels } from '../model/labels';
 import { emptyStateKey, noticesFor, type NoticeAction } from '../status';
 import { useGraphStore } from '../store';
-import { parseGraphEntry, parseGraphUrl, parseRepoScope, parseTrailPosition, serializeGraphUrl } from '../url-params';
-import type { Direction, NodeId } from '../types';
+import { nodeFitsSource, parseGraphEntry, parseGraphTab, parseGraphUrl, parseRepoScope, parseTrailPosition, serializeGraphUrl } from '../url-params';
+import type { Direction, GraphSource, NodeId } from '../types';
+import { CanvasLegend } from './canvas-legend';
 import { DetailPanel } from './detail-panel';
 import { FamilyChips } from './family-chips';
+import { FollowCard, useMoreText } from './follow-card';
 import { Notices } from './notices';
+import { CodeStart } from './code-start';
+import { KnowledgeStart } from './knowledge-start';
 import { SearchBox } from './search-box';
 import { TableTwin } from './table-twin';
 import { Toolbar } from './toolbar';
@@ -30,8 +40,26 @@ import { Toolbar } from './toolbar';
 /** A spinner appears only if the wait is longer than this, so quick answers do not flicker. */
 const SPINNER_DELAY_MS = 200;
 
+/** How long an address this page wrote may be waited for before it counts as dropped. */
+const WRITE_TTL_MS = 3000;
+
 /** Below this width two columns of names cannot be read: the page opens on the list, the graph a tap away. */
 const NARROW = '(max-width: 599px)';
+
+/** Below this width the details panel would leave the picture no room: it floats over it instead, closed until asked for. */
+const COMPACT = '(max-width: 899px)';
+
+/** What a tab keeps of itself while the other tab has the page: its picture and where it stood. */
+const keepOf = (s: ReturnType<typeof useGraphStore.getState>) => ({
+  node: s.node,
+  selection: s.selection,
+  edgeSelection: s.edgeSelection,
+  trail: s.trail,
+  trailIndex: s.trailIndex,
+  direction: s.direction,
+  edgeTypes: s.edgeTypes,
+  includeTests: s.includeTests,
+});
 
 /**
  * The explorer. It wires the pieces and holds no rule of its own: the controller decides
@@ -39,6 +67,7 @@ const NARROW = '(max-width: 599px)';
  */
 export function GraphExplorer() {
   const { t, i18n } = useTranslation();
+  const { appearance } = useThemeAppearance();
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
@@ -55,25 +84,61 @@ export function GraphExplorer() {
   /** Bumped when a followed Back or Forward has finished, so the address is looked at again once `following` is clear. */
   const [followed, setFollowed] = useState(0);
   const [announcement, setAnnouncement] = useState('');
+  /** The drawn graph (for the find bar) and a counter bumped each time the engine has taken a model, so a find reads what is drawn. */
+  const [findGraph, setFindGraph] = useState<ExplorerGraph | null>(null);
+  const [synced, setSynced] = useState(0);
+  const moreText = useMoreText();
+  const [detailsOpen, setDetailsOpen] = useState(true);
+  const [compact, setCompact] = useState(false);
+  /** Each tab's picture and place, kept while the other tab is showing, so switching back finds it as it was. */
+  const tabs = useRef<Partial<Record<GraphSource, { view: ReturnType<ExplorerController['takeView']>; store: ReturnType<typeof keepOf> }>>>({});
+  const [pickedRepo, setPickedRepo] = useState<string | null>(null);
   const main = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  /** The Hide and Show details buttons are two elements, one at a time: focus follows the one that takes over. */
+  const toggleWrap = useRef<HTMLSpanElement>(null);
+  const findInput = useRef<HTMLInputElement>(null);
+  const refocusToggle = useRef(false);
   /** A link named where to start and it has not resolved yet: its parameters stay in the address bar until it does. */
   const entryPending = useRef(false);
   /** The place on the trail the address named after Back or Forward, until the view has moved there. */
   const following = useRef<string | null>(null);
   /** The addresses this page wrote that the router has not shown back yet. The router applies a write a moment later,
-   * and that late arrival must never read as a Back or Forward. */
-  const written = useRef<string[]>([]);
+   * and that late arrival must never read as a Back or Forward. A write the router dropped (it changed nothing) would
+   * otherwise wait here for ever and swallow the next real Back or Forward to that address, so an entry expires. */
+  const written = useRef<{ search: string; at: number }[]>([]);
+  const pendingWrites = () => {
+    written.current = written.current.filter((w) => Date.now() - w.at < WRITE_TTL_MS);
+    return written.current.map((w) => w.search);
+  };
   /** The browser landed on an entry and the page followed it: the entry already is the visit, so its address is corrected in place, never pushed. */
   const fromBrowser = useRef(false);
   const repoScope = useMemo(() => parseRepoScope(params), []);
   const host = useRef<HTMLDivElement>(null);
   const canvasBox = useRef<HTMLDivElement>(null);
   const engine = useRef<GraphEngine | null>(null);
+  const getEngine = useCallback(() => engine.current, []);
   const meter = useRef(new FrameMeter());
 
   useEffect(() => setCaps(probeCapabilities()), []);
+  const [narrow, setNarrow] = useState(false);
   useEffect(() => {
-    if (typeof window.matchMedia === 'function' && window.matchMedia(NARROW).matches) setTableView(true);
+    if (typeof window.matchMedia !== 'function') return undefined;
+    const query = window.matchMedia(NARROW);
+    if (query.matches) setTableView(true);
+    const apply = () => setNarrow(query.matches);
+    apply();
+    query.addEventListener?.('change', apply);
+    return () => query.removeEventListener?.('change', apply);
+  }, []);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return undefined;
+    const query = window.matchMedia(COMPACT);
+    const apply = () => setCompact(query.matches);
+    apply();
+    if (query.matches) setDetailsOpen(false);
+    query.addEventListener?.('change', apply);
+    return () => query.removeEventListener?.('change', apply);
   }, []);
   // The picture's own words, read at draw time; a language change rebuilds the canvas so drawn words change too.
   const tRef = useRef(t);
@@ -90,7 +155,7 @@ export function GraphExplorer() {
     return {
       head: (g) => tRef.current('graph.ui.groupHead', { title: tRef.current(groupTitleKey(g.family, g.side)), count: count(g.total, g.exact) }),
       more: () => tRef.current('graph.ui.moreRow'),
-      verb: (e) => tRef.current(linkWordKey(e.type, 'out')),
+      verb: (e) => linkWord(tRef.current, e.type, 'out'),
     };
   }, []);
   // Leaving the page leaves nothing behind for the next visit: no trail, selection or verify state.
@@ -104,14 +169,20 @@ export function GraphExplorer() {
   // is replayed (React Strict Mode runs the effects, their cleanup and the effects again in development) applies it
   // again, because the cleanup above reset the store.
   const started = useRef(false);
+  const skipTabFollow = useRef(true);
   useEffect(() => {
     started.current = true;
     const url = parseGraphUrl(params);
-    store.setFilters({ direction: url.direction, edgeTypes: url.edgeTypes, includeTests: url.includeTests });
+    const source = parseGraphTab(params);
+    useGraphStore.getState().setGraphSource(source);
+    // The knowledge graph has no filters: a link that carries code ones must not apply them.
+    if (source === 'code') store.setFilters({ direction: url.direction, edgeTypes: url.edgeTypes, includeTests: url.includeTests });
     const entry = parseGraphEntry(params);
-    entryPending.current = Boolean(url.node || entry);
-    if (url.node) void controller.open(url.node);
-    else if (entry) void controller.openAddress({ source: 'code', ...entry, includeTests: url.includeTests });
+    const nodeOk = nodeFitsSource(source, url.node);
+    entryPending.current = Boolean((url.node && nodeOk) || (entry && source === 'code'));
+    if (url.node && !nodeOk) useGraphStore.getState().clearFocus();
+    if (nodeOk && url.node) void controller.open(url.node);
+    else if (entry && source === 'code') void controller.openAddress({ source: 'code', ...entry, includeTests: url.includeTests });
     return () => {
       started.current = false;
     };
@@ -121,10 +192,12 @@ export function GraphExplorer() {
     // What the store holds now, not what this render saw: the first run comes in the same pass that applied the
     // filters of the link, and must not write the defaults over them.
     const now = useGraphStore.getState();
-    const next = serializeGraphUrl(
+    const writtenParams = serializeGraphUrl(
       { node: now.node, direction: now.direction, edgeTypes: now.edgeTypes, includeTests: now.includeTests },
       now.trailIndex,
-    ).toString();
+    );
+    if (now.graphSource === 'knowledge') writtenParams.set('tab', 'knowledge');
+    const next = writtenParams.toString();
     if (now.node) entryPending.current = false;
     // A link that has not resolved (or that failed for a reason a retry or reload can fix) keeps its address.
     if (entryPending.current) {
@@ -137,7 +210,7 @@ export function GraphExplorer() {
     fromBrowser.current = false;
     if (next === params.toString()) return;
     const url = next ? `${pathname}?${next}` : pathname;
-    written.current.push(next);
+    written.current.push({ search: next, at: Date.now() });
     const shown = parseGraphUrl(params).node;
     const shownAt = parseTrailPosition(params);
     // Moving to another place on the trail from the page is a step the browser's Back can undo; the first centre, a
@@ -145,21 +218,40 @@ export function GraphExplorer() {
     const moved = now.node !== shown || (shownAt !== undefined && shownAt !== now.trailIndex);
     if (shown && now.node && moved && !followedBrowser) router.push(url, { scroll: false });
     else router.replace(url, { scroll: false });
-  }, [store.node, store.trailIndex, store.direction, store.edgeTypes, store.includeTests, failure, moving, followed]);
+  }, [store.node, store.trailIndex, store.direction, store.edgeTypes, store.includeTests, store.graphSource, failure, moving, followed]);
 
   // The browser's Back and Forward change the address: follow it to the place on the trail it names.
   const search = params.toString();
+  useEffect(() => {
+    if (skipTabFollow.current) {
+      skipTabFollow.current = false;
+      return;
+    }
+    if (pendingWrites().includes(search)) return;
+    const nextSource = parseGraphTab(params);
+    if (nextSource === useGraphStore.getState().graphSource) return;
+    useGraphStore.getState().setGraphSource(nextSource);
+    if (nextSource === 'knowledge') useGraphStore.getState().setFilters({ direction: 'any', edgeTypes: [], includeTests: false });
+    controller.clear();
+    const url = parseGraphUrl(params);
+    const entry = parseGraphEntry(params);
+    if (url.node && nodeFitsSource(nextSource, url.node)) void controller.open(url.node);
+    else {
+      useGraphStore.getState().clearFocus();
+      if (entry && nextSource === 'code') void controller.openAddress({ source: 'code', ...entry, includeTests: url.includeTests });
+    }
+  }, [search]);
   const urlNode = parseGraphUrl(params).node;
   const urlAt = parseTrailPosition(params);
   useEffect(() => {
     const now = useGraphStore.getState();
     // Our own write arriving is not a navigation (and neither is any write before it).
-    const arrived = written.current.lastIndexOf(search);
+    const arrived = pendingWrites().lastIndexOf(search);
     if (arrived >= 0) {
       written.current.splice(0, arrived + 1);
       return;
     }
-    if (!started.current || entryPending.current || !urlNode) return;
+    if (!started.current || entryPending.current || !urlNode || !nodeFitsSource(now.graphSource, urlNode)) return;
     const move = `${urlNode}@${urlAt}`;
     if (following.current === move) return; // already on its way
     // The view matching the address means nothing while an earlier move is still loading: it is about to leave it.
@@ -176,8 +268,9 @@ export function GraphExplorer() {
   // empty prompt sits over it), so the engine is ready before the first node arrives.
   useEffect(() => {
     if (!host.current || !quality || quality.tableOnly || tableView) return;
-    const e = createCytoscapeEngine({ labels: engineLabels });
+    const e = createSigmaEngine(appearance, { labels: engineLabels });
     engine.current = e;
+    setFindGraph(e.graph ?? null);
     let alive = true;
     void e
       .mount(host.current, quality, {
@@ -186,6 +279,8 @@ export function GraphExplorer() {
           controller.acknowledgeSelection();
         },
         onExpand: (id) => void controller.expand([id]),
+        // A double click expands, or takes back what expanding it brought: nothing is read to take it back.
+        onToggle: (id) => void controller.toggle(id),
         onSelectEdge: (id) => {
           useGraphStore.getState().selectEdge(id);
           controller.acknowledgeSelection();
@@ -204,14 +299,13 @@ export function GraphExplorer() {
           );
         },
         onHover: (id, point) => {
-          // Placed inside the picture here, where its size can be read, so the card is never cut off at an edge.
-          const box = canvasBox.current;
+          // The card places itself (and follows the node); this is only where the pointer was.
           setHover(
             id && point
               ? {
                   id,
-                  x: Math.max(0, Math.min(point.x + 12, (box?.clientWidth ?? 9999) - 332)),
-                  y: Math.max(0, Math.min(point.y + 12, (box?.clientHeight ?? 9999) - 64)),
+                  x: point.x,
+                  y: point.y,
                 }
               : null,
           );
@@ -231,13 +325,15 @@ export function GraphExplorer() {
       alive = false;
       e.destroy();
       engine.current = null;
+      setFindGraph(null);
     };
-    // The engine is rebuilt when the canvas appears or goes, or the language changes (the diff keeps drawn words);
+    // The engine is rebuilt when the canvas appears or goes, the theme or the language changes (the diff keeps drawn words);
     // quality changes go through setQuality.
-  }, [Boolean(quality), tableOnly, i18n.language]);
+  }, [Boolean(quality), tableOnly, appearance, i18n.language]);
 
   useEffect(() => {
     engine.current?.setModel(model);
+    if (engine.current?.graph) setSynced((n) => n + 1);
   }, [model]);
   useEffect(() => {
     if (quality) engine.current?.setQuality(quality);
@@ -263,7 +359,7 @@ export function GraphExplorer() {
     const revalidator = new Revalidator({
       getIds: controller.ids,
       call: async (ids, signal) =>
-        (await GraphApi.revalidate({ source: 'code', nodeIds: ids, includeTests: useGraphStore.getState().includeTests }, signal)).visible,
+        (await GraphApi.revalidate({ source: useGraphStore.getState().graphSource, nodeIds: ids, includeTests: useGraphStore.getState().includeTests }, signal)).visible,
       onResult: (asked, visible) => controller.revoke(asked, visible),
       onState: (state: VerifyState) => {
         useGraphStore.getState().setVerify(state);
@@ -290,9 +386,26 @@ export function GraphExplorer() {
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? '');
       // A menu, list or dialog that handled the key (Escape closing the repository list) has had its say.
       if (event.defaultPrevented || target?.closest?.('[role=listbox],[role=menu],[role=dialog]')) return;
-      if (event.key === '/' && !typing && !event.metaKey && !event.ctrlKey) {
+      const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && findInput.current) {
+        // The page's own find cannot see a canvas: Ctrl (Cmd) F finds in the graph while it is drawn.
+        event.preventDefault();
+        findInput.current.focus();
+        findInput.current.select();
+      } else if (event.key === '/' && !typing && !event.metaKey && !event.ctrlKey) {
         event.preventDefault();
         setSearchFocus((n) => n + 1);
+      } else if (plain && !typing && (event.key === 'f' || event.key === 'F')) {
+        engine.current?.reveal();
+      } else if (plain && !typing && (event.key === '+' || event.key === '=')) {
+        engine.current?.zoom?.(1);
+      } else if (plain && !typing && event.key === '-') {
+        engine.current?.zoom?.(-1);
+      } else if (plain && !typing && event.key === ']') {
+        setDetailsOpen((open) => !open);
+      } else if (plain && event.key === 'Enter' && (target === document.body || target?.classList?.contains('graph-explorer')) && useGraphStore.getState().selection) {
+        // Enter on the picture expands the selection; on a button it is that button's own.
+        void controller.expand([useGraphStore.getState().selection!]);
       } else if (event.key === 'Escape' && !typing) {
         useGraphStore.getState().select(null);
         useGraphStore.getState().selectEdge(null);
@@ -301,7 +414,13 @@ export function GraphExplorer() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [controller]);
+
+  useEffect(() => {
+    if (!refocusToggle.current) return;
+    refocusToggle.current = false;
+    toggleWrap.current?.querySelector('button')?.focus({ preventScroll: true });
+  }, [detailsOpen]);
 
   useEffect(() => {
     if (!loading) {
@@ -336,7 +455,16 @@ export function GraphExplorer() {
     controller.acknowledgeSelection();
   }, [controller, store]);
 
-  const open = useCallback((id: NodeId) => void controller.open(id), [controller]);
+  // The control that asked (Center here) goes once the node is the centre: keep focus in the explorer, not on the page.
+  const open = useCallback(
+    (id: NodeId) =>
+      void controller.open(id).then(() =>
+        requestAnimationFrame(() => {
+          if (document.activeElement === document.body || document.activeElement === null) (panel.current ?? main.current)?.focus({ preventScroll: true });
+        }),
+      ),
+    [controller],
+  );
   const expand = useCallback((id: NodeId) => void controller.expand([id]), [controller]);
   const showMore = useCallback((key: string) => void controller.showMore(key), [controller]);
   const toggle = useCallback((family: Family) => void controller.applyFilters({ edgeTypes: toggleFamily(useGraphStore.getState().edgeTypes, family) }), [controller]);
@@ -363,7 +491,7 @@ export function GraphExplorer() {
       const { pathFrom: from, pathFromName } = useGraphStore.getState();
       useGraphStore.getState().setPathFrom(null);
       // The names as they read now, for a result that keeps a view without one of the ends.
-      const labels = displayLabels(controller.getSnapshot().model.nodes);
+      const labels = displayLabels(controller.getSnapshot().model.nodes, controller.getSnapshot().model.edges);
       if (from) void controller.findPath(from, id, { from: labels[from] ?? pathFromName ?? undefined, to: labels[id] });
     },
     [controller],
@@ -372,12 +500,29 @@ export function GraphExplorer() {
     useGraphStore.getState().select(id);
     controller.acknowledgeSelection();
   }, [controller]);
+  const onFound = useCallback((found: { nodes: string[]; edges: string[] } | null) => engine.current?.setFound?.(found), []);
+  const onGo = useCallback(
+    (match: Match) => {
+      if (match.kind === 'node') {
+        useGraphStore.getState().select(match.id);
+        controller.acknowledgeSelection();
+        engine.current?.reveal(match.id);
+      } else {
+        useGraphStore.getState().selectEdge(match.id);
+        controller.acknowledgeSelection();
+        const edge = controller.getSnapshot().model.edges[match.id];
+        if (edge) engine.current?.reveal(edge.from);
+      }
+    },
+    [controller],
+  );
   const onAction = (action: NoticeAction) => {
     if (action === 'retry') void controller.retry();
     else store.restoreQuality();
   };
 
   const empty = emptyStateKey(model.status);
+  const [dismissedNotice, setDismissedNotice] = useState<string | null>(null);
   const notices = noticesFor({
     status: empty ? 'ready' : model.status,
     incomplete: model.incomplete,
@@ -388,166 +533,352 @@ export function GraphExplorer() {
     nodeCount: Object.keys(model.nodes).length,
     softCap: quality?.softCap,
     hardCap: quality?.hardCap,
-    includeTests: store.includeTests,
+    includeTests: store.graphSource === 'code' ? store.includeTests : undefined,
     lastAdded,
     tableOnly: Boolean(quality?.tableOnly),
   });
+  const noticeKey = notices.map((n) => n.key).join('|');
+  // A message on the start page (an item that is not available) is the only thing telling the person why they are back there: it stays.
+  useEffect(() => {
+    if (!hasNodes || !notices.some((n) => n.level === 'info')) return undefined;
+    const timer = setTimeout(() => setDismissedNotice(noticeKey), 4000);
+    return () => clearTimeout(timer);
+  }, [noticeKey, hasNodes]);
+  const visibleNotices = dismissedNotice === noticeKey && hasNodes ? notices.filter((n) => n.level === 'error') : notices;
   const hovered = hover ? model.nodes[hover.id] : undefined;
   const hoveredEdge = hoverEdge ? model.edges[hoverEdge.id] : undefined;
-  const names = useMemo(() => displayLabels(model.nodes), [model.nodes]);
+  const names = useMemo(() => displayLabels(model.nodes, model.edges), [model.nodes, model.edges]);
   const centreGroups = useMemo(() => (model.centre ? groupsOf(model, model.centre) : []), [model]);
   // A filter naming no type the explorer knows reads as the default set, as the controller reads it.
   const shownFamilies = enabledFamilies(store.edgeTypes).length ? enabledFamilies(store.edgeTypes) : enabledFamilies([]);
 
+  const showStart = !hasNodes && !loading;
+  const openNode = store.node ? model.nodes[store.node] : undefined;
+  const emptyContainer = Boolean(openNode)
+    && (['app', 'record_group'].includes(openNode?.kind ?? '') || openNode?.properties?.isFolder === true)
+    && !Object.values(model.edges).some((e) => e.type === 'PARENT_CHILD' && e.from === store.node);
+  const nodeRepo = store.node && model.nodes[store.node]?.properties?.repo;
+  const activeRepo = (typeof nodeRepo === 'string' && nodeRepo) || pickedRepo || repoScope;
+  const pickCode = ({ repo, filePath, qualifiedName }: { repo: string; filePath: string; qualifiedName?: string }) => {
+    setPickedRepo(repo);
+    const address = { source: 'code' as const, repo, filePath, ...(qualifiedName ? { qualifiedName } : {}), includeTests: store.includeTests };
+    // While a path is being looked for, the symbol picked is its other end.
+    if (store.pathFrom) {
+      const from = store.pathFrom;
+      const fromName = names[from] ?? store.pathFromName ?? undefined;
+      store.setPathFrom(null);
+      return void controller.findPathToAddress(from, address, { from: fromName });
+    }
+    return void controller.openAddress(address);
+  };
+
+  const tools = !tableOnly && hasNodes;
+  const edgeCount = Object.keys(model.edges).length;
+  const detailsLabel = t(detailsOpen ? 'graph.ui.hideDetails' : 'graph.ui.showDetails', { defaultValue: detailsOpen ? 'Hide details' : 'Show details' });
+  const helpLines = [
+    ...(store.graphSource === 'code' ? [t('graph.code.directions', { defaultValue: 'Both shows what this calls and what calls it. Callers shows only the code that uses it. Callees shows only the code it uses. Back and forward step through nodes you have already opened.' })] : []),
+    t('graph.ui.disclosure'),
+  ];
+
   return (
-    <Flex ref={main} tabIndex={-1} className="graph-explorer" direction="column" gap="3" p="4" style={{ height: '100%', minHeight: 0, minWidth: 0, outline: 'none' }}>
+    <Flex ref={main} tabIndex={-1} className="graph-explorer" direction="column" gap="0" style={{ height: '100%', minHeight: 0, minWidth: 0, outline: 'none', background: 'var(--color-background)' }}>
       <div role="status" aria-live="polite" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
         {announcement}
       </div>
-      <Flex align="center" gap="2">
-        <Heading as="h1" size="4">{t('graph.title')}</Heading>
-        <BetaBadge />
-      </Flex>
-      <SearchBox
-        includeTests={store.includeTests}
-        initialRepo={repoScope}
-        focusSignal={searchFocus}
-        onPick={({ repo, filePath, qualifiedName }) => {
-          const address = { source: 'code' as const, repo, filePath, qualifiedName, includeTests: store.includeTests };
-          // While a path is being looked for, the symbol picked is its other end.
-          if (store.pathFrom) {
-            const from = store.pathFrom;
-            const fromName = names[from] ?? store.pathFromName ?? undefined;
-            store.setPathFrom(null);
-            void controller.findPathToAddress(from, address, { from: fromName });
-          } else void controller.openAddress(address);
-        }}
-      />
-      <Toolbar
-        direction={store.direction}
-        includeTests={store.includeTests}
-        canBack={store.trailIndex > 0}
-        canForward={store.trailIndex < store.trail.length - 1}
-        hasGraph={hasNodes}
-        tableView={tableView}
-        tableOnly={Boolean(quality?.tableOnly)}
-        onDirection={(direction: Direction) => void controller.applyFilters({ direction })}
-        onIncludeTests={(includeTests) => void controller.applyFilters({ includeTests })}
-        onBack={() => void controller.go(-1)}
-        onForward={() => void controller.go(1)}
-        onFit={() => engine.current?.reveal()}
-        onToggleView={() => setTableView((v) => !v)}
-      />
-      <FamilyChips enabled={shownFamilies} groups={centreGroups} disabled={loading && !hasNodes} onToggle={toggle} />
-      {store.pathFrom ? (
-        <Callout.Root size="1" color="blue">
-          <Flex gap="3" align="center" wrap="wrap">
-            <Callout.Text>{t('graph.path.picking', { name: names[store.pathFrom] ?? store.pathFromName ?? '' })}</Callout.Text>
-            <Button size="1" variant="soft" onClick={() => store.setPathFrom(null)}>{t('graph.path.cancel')}</Button>
+      {/* One header bar, as the data explorer has: the tabs, then the controls in groups, then help. */}
+      <Flex align="center" justify="between" gap={narrow ? '2' : '3'} px={narrow ? '3' : '4'} py="2" wrap="wrap" style={{ borderBottom: '1px solid var(--gray-a4)' }}>
+        {/* On a phone the left group steps aside (display: contents): the tabs share the first row with the help, the controls take a row of their own. */}
+        <Flex align="center" gap="3" wrap="wrap" style={narrow ? { display: 'contents' } : { minWidth: 0 }}>
+          <Flex align="center" gap="2" style={narrow ? { flex: '1 1 0', minWidth: 0, order: 0 } : undefined}>
+            {narrow ? null : <MaterialIcon name="hub" size={20} color="var(--accent-11)" />}
+            <SegmentedControl.Root
+              size="2"
+              style={{ flexShrink: 0, ...(narrow ? { flex: 1 } : {}) }}
+              value={store.graphSource}
+              onValueChange={(value) => {
+                const nextSource = value === 'knowledge' ? 'knowledge' : 'code';
+                const now = useGraphStore.getState();
+                if (nextSource === now.graphSource) return;
+                tabs.current[now.graphSource] = { view: controller.takeView(), store: keepOf(now) };
+                now.setGraphSource(nextSource);
+                const kept = tabs.current[nextSource];
+                if (kept) {
+                  useGraphStore.setState(kept.store);
+                  controller.restoreView(kept.view);
+                  return;
+                }
+                if (nextSource === 'knowledge') now.setFilters({ direction: 'any', edgeTypes: [], includeTests: false });
+                if (!nodeFitsSource(nextSource, now.node)) now.clearFocus();
+                controller.clear();
+              }}
+            >
+              <SegmentedControl.Item value="knowledge">{t('graph.knowledge.tab', { defaultValue: 'Knowledge' })}</SegmentedControl.Item>
+              <SegmentedControl.Item value="code">{t('graph.knowledge.codeTab', { defaultValue: 'Code' })}</SegmentedControl.Item>
+            </SegmentedControl.Root>
           </Flex>
-        </Callout.Root>
+          <Toolbar
+            direction={store.direction}
+            includeTests={store.includeTests}
+            canBack={store.trailIndex > 0}
+            canForward={store.trailIndex < store.trail.length - 1}
+            hasGraph={hasNodes}
+            tableView={tableView}
+            tableOnly={Boolean(quality?.tableOnly)}
+            compact={narrow}
+            onDirection={(direction: Direction) => void controller.applyFilters({ direction })}
+            onIncludeTests={(includeTests) => void controller.applyFilters({ includeTests })}
+            onBack={() => void controller.go(-1)}
+            onForward={() => void controller.go(1)}
+            onFit={() => engine.current?.reveal()}
+            onToggleView={() => setTableView((v) => !v)}
+            codeControls={store.graphSource === 'code' && hasNodes}
+          />
+        </Flex>
+        <Flex align="center" gap="1" style={narrow ? { order: 1 } : undefined}>
+          {compact && !detailsOpen ? (
+            <Tooltip content={detailsLabel}>
+              <IconButton size="2" variant="ghost" color="gray" aria-label={detailsLabel} aria-pressed={detailsOpen} onClick={() => setDetailsOpen((v) => !v)}>
+                <MaterialIcon name={detailsOpen ? 'right_panel_close' : 'right_panel_open'} size={18} />
+              </IconButton>
+            </Tooltip>
+          ) : null}
+          <Tooltip content={<Flex direction="column" gap="1" style={{ maxWidth: 320 }}>{helpLines.map((line) => <Text key={line} size="1">{line}</Text>)}</Flex>}>
+            <IconButton size="2" variant="ghost" color="gray" aria-label={t('graph.ui.help')}>
+              <MaterialIcon name="info" size={18} />
+            </IconButton>
+          </Tooltip>
+        </Flex>
+      </Flex>
+      {store.graphSource === 'code' && hasNodes ? (
+        <Flex align="center" gap={narrow ? '2' : '3'} px={narrow ? '3' : '4'} py="2" wrap="wrap" style={{ borderBottom: '1px solid var(--gray-a4)' }}>
+          <Box style={{ flex: narrow ? '1 1 100%' : '1 1 360px', minWidth: 0 }}>
+            <SearchBox includeTests={store.includeTests} initialRepo={repoScope} pinnedRepo={activeRepo} focusSignal={searchFocus} onPick={pickCode} />
+          </Box>
+          <FamilyChips enabled={shownFamilies} groups={centreGroups} disabled={loading && !hasNodes} onToggle={toggle} compact={narrow} />
+        </Flex>
       ) : null}
-      <Flex gap="3" style={{ flex: 1, minHeight: 0 }} direction={{ initial: 'column', md: 'row' }}>
-        <Box ref={canvasBox} style={{ position: 'relative', flex: 1, minHeight: 'max(420px, 55dvh)', minWidth: 0, overflow: tableOnly ? 'auto' : 'hidden' }} aria-busy={loading}>
+      {store.pathFrom ? (
+        <Box px="4" pt="2">
+          <Callout.Root size="1" color="blue">
+            <Flex gap="3" align="center" wrap="wrap">
+              <Callout.Text>{t('graph.path.picking', { name: names[store.pathFrom] ?? store.pathFromName ?? '' })}</Callout.Text>
+              <Button size="1" variant="soft" onClick={() => store.setPathFrom(null)}>{t('graph.path.cancel')}</Button>
+            </Flex>
+          </Callout.Root>
+        </Box>
+      ) : null}
+      <Flex style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+        <Box ref={canvasBox} aria-label={t('graph.ui.canvas', { defaultValue: 'Graph' })} style={{ position: 'relative', flex: 1, minHeight: 0, minWidth: 0, overflow: tableOnly ? 'auto' : 'hidden', background: 'var(--color-background)' }} aria-busy={loading}>
 
           {/* Over the picture's top edge, so a message appearing or going never moves the picture under the pointer. */}
-          <div style={tableOnly ? { position: 'sticky', top: 0, zIndex: 3 } : { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 3, pointerEvents: notices.length ? 'auto' : 'none' }}>
-            <Notices notices={notices} onAction={onAction} />
-          </div>
+          {/* Above the start page (zIndex 4), so a failed first load can be read and retried. */}
+          {/* On the start page the notices sit above its content instead (below), so they never cover it. */}
+          {showStart ? null : (
+            <div style={tableOnly ? { position: 'sticky', top: 0, zIndex: 5, pointerEvents: 'none' } : { position: 'absolute', top: tools ? 64 : 8, left: 12, right: 64, zIndex: 5, pointerEvents: 'none' }}>
+              <div style={{ pointerEvents: 'auto', maxWidth: 420 }}>
+                <Notices notices={visibleNotices} onAction={onAction} />
+              </div>
+            </div>
+          )}
           {tableOnly ? (
-            <TableTwin model={model} selection={store.selection} focus={model.centre ?? store.node} onSelect={select} onOpen={open} onExpand={expand} onShowMore={showMore} onSelectEdge={selectEdge} />
+            <TableTwin model={model} selection={store.selection} focus={model.centre ?? store.node} onSelect={select} onOpen={open} onExpand={expand} onShowMore={showMore} onSelectEdge={selectEdge} knowledge={store.graphSource === 'knowledge'} compact={narrow} />
           ) : (
             <>
               {/* The picture is for the eyes; this line is for everything else, and points at the way in. */}
               <span style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
                 {t('graph.ui.canvasHint')}
               </span>
-              <div ref={host} style={{ position: 'absolute', inset: 0 }} aria-hidden="true" />
+              <div
+                ref={host}
+                style={{ position: 'absolute', inset: 0, backgroundImage: 'radial-gradient(var(--gray-a4) 1px, transparent 1px)', backgroundSize: '22px 22px' }}
+                aria-hidden="true"
+              />
             </>
           )}
-          {empty || (!hasNodes && !loading && !store.node && !failure) ? (
-            <Flex align="center" justify="center" p="4" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', background: empty ? 'var(--color-background)' : undefined }}>
-              <Text color="gray" align="center">{t(empty ?? 'graph.ui.emptyPrompt')}</Text>
+          {showStart && store.graphSource === 'knowledge' ? (
+            <Flex direction="column" gap="3" p="4" style={{ position: 'absolute', inset: 0, zIndex: 4, overflow: 'auto', background: 'var(--color-background)' }}>
+              {visibleNotices.length ? (
+                <div style={{ maxWidth: 640, width: '100%', margin: '0 auto' }}>
+                  <Notices notices={visibleNotices} onAction={onAction} />
+                </div>
+              ) : null}
+              <KnowledgeStart
+                onOpen={(id) => void controller.open(id)}
+                onSearch={(query) => GraphApi.knowledgeSearch(query)}
+                onApps={async () => (await GraphApi.expand({ source: 'knowledge', nodeIds: ['user:me'], limit: 100 })).nodes.filter((n) => n.kind === 'app')}
+              />
             </Flex>
           ) : null}
-          {waiting ? (
-            <Flex align="center" gap="2" style={{ position: 'absolute', top: 8, left: 8 }} role="status">
-              <Spinner size="2" />
-              <Text size="1" color="gray">{t('graph.ui.loading')}</Text>
+          {showStart && store.graphSource === 'code' ? (
+            <Flex direction="column" gap="3" p="4" style={{ position: 'absolute', inset: 0, zIndex: 4, overflow: 'auto', background: 'var(--color-background)' }}>
+              {visibleNotices.length ? (
+                <div style={{ maxWidth: 640, width: '100%', margin: '0 auto' }}>
+                  <Notices notices={visibleNotices} onAction={onAction} />
+                </div>
+              ) : null}
+              <CodeStart includeTests={store.includeTests} initialRepo={repoScope} onPick={pickCode} />
             </Flex>
           ) : null}
-          {hovered && hover && !tableOnly ? (
-            <Box
-              role="tooltip"
-              style={{
-                position: 'absolute',
-                left: hover.x,
-                top: hover.y,
-                pointerEvents: 'none',
-                background: 'var(--color-panel-solid)',
-                border: '1px solid var(--gray-6)',
-                borderRadius: 'var(--radius-2)',
-                padding: '4px 8px',
-                maxWidth: 320,
-                zIndex: 2,
-              }}
-            >
-              <Text size="2" weight="bold" as="div">{names[hovered.id] ?? hovered.id}</Text>
-              <Text size="1" color="gray" as="div">
-                {hovered.kind ?? ''} {hovered.file ?? ''}
-                {hovered.line ? `:${hovered.line}` : ''}
-              </Text>
+          {empty && hasNodes ? (
+            <Flex direction="column" align="center" justify="center" gap="2" p="4" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', textAlign: 'center' }}>
+              <MaterialIcon name="scatter_plot" size={40} color="var(--gray-11)" />
+              <Text size="3" color="gray" align="center">{t(empty)}</Text>
+            </Flex>
+          ) : null}
+          {store.graphSource === 'knowledge' && !loading && !failure && emptyContainer ? (
+            <Flex justify="center" p="4" style={{ position: 'absolute', left: 0, right: 0, bottom: 56, pointerEvents: 'none' }}>
+              <Text color="gray" align="center">{t('graph.knowledge.emptyNode')}</Text>
+            </Flex>
+          ) : null}
+          {loading ? (
+            <Flex align="center" justify="center" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2 }}>
+              <LottieLoader variant="loader" size={56} showLabel label={t('graph.ui.loading', { defaultValue: 'Loading the graph…' })} />
+            </Flex>
+          ) : null}
+
+          {tools && findGraph ? (
+            <Box style={{ position: 'absolute', left: 12, top: 12, right: 64, zIndex: 3 }}>
+              <FindBar ref={findInput} graph={findGraph} version={synced} onFound={onFound} onGo={onGo} />
             </Box>
           ) : null}
+          {tools ? (
+            <Card size="1" style={{ position: 'absolute', right: 12, top: 12, padding: 4, zIndex: 3 }}>
+              <Flex direction="column" gap="1">
+                <CanvasTool icon="add" label={t('dataExplorer.canvas.zoomIn')} onClick={() => engine.current?.zoom?.(1)} />
+                <CanvasTool icon="remove" label={t('dataExplorer.canvas.zoomOut')} onClick={() => engine.current?.zoom?.(-1)} />
+                <CanvasTool icon="bubble_chart" label={t('dataExplorer.canvas.relayout')} onClick={() => engine.current?.relayout?.()} />
+              </Flex>
+            </Card>
+          ) : null}
+          {tools ? (
+            <Flex align="end" justify="between" gap="2" wrap="wrap" style={{ position: 'absolute', left: 12, right: 12, bottom: 12, pointerEvents: 'none', zIndex: 3 }}>
+              <CanvasLegend model={model} />
+              <Card size="1" style={{ pointerEvents: 'auto' }}>
+                <Flex align="center" gap="3">
+                  {loading ? <Spinner size="1" /> : null}
+                  <Text size="1" color="gray" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    {t('dataExplorer.canvas.counts', { nodes: nodeCount.toLocaleString(i18n.language), edges: edgeCount.toLocaleString(i18n.language) })}
+                  </Text>
+                  <Tooltip content={<Flex direction="column" gap="1">
+                    <Text size="1"><Kbd>2×click</Kbd> {t('dataExplorer.canvas.keys.toggle')}</Text>
+                    <Text size="1"><Kbd>Enter</Kbd> {t('dataExplorer.canvas.keys.expand')}</Text>
+                    <Text size="1"><Kbd>F</Kbd> {t('dataExplorer.canvas.keys.fit')}</Text>
+                    <Text size="1"><Kbd>Ctrl F</Kbd> {t('dataExplorer.canvas.keys.find')}</Text>
+                    <Text size="1"><Kbd>]</Kbd> {t('graph.ui.hideDetails')}</Text>
+                    <Text size="1"><Kbd>Esc</Kbd> {t('dataExplorer.canvas.keys.clear')}</Text>
+                  </Flex>}>
+                    <IconButton size="1" variant="ghost" color="gray" aria-label={t('dataExplorer.canvas.keys.title')}>
+                      <MaterialIcon name="keyboard" size={14} />
+                    </IconButton>
+                  </Tooltip>
+                </Flex>
+              </Card>
+            </Flex>
+          ) : null}
+
+          {/* Tied to the node: both follow it through a drag, the zoom and a layout settling. */}
+          {hovered && hover && !tableOnly ? (
+            <FollowCard id={hovered.id} getEngine={getEngine} from={{ x: hover.x, y: hover.y }} role="tooltip">
+              <Flex direction="column" gap="1">
+                <Flex align="center" gap="2">
+                  <span aria-hidden="true" style={{ width: 9, height: 9, borderRadius: '50%', background: nodeColour(drawnKind(hovered)), flexShrink: 0 }} />
+                  <Text size="1" color="gray">{kindWord(t, hovered) ?? ''}</Text>
+                </Flex>
+                <Text size="2" weight="medium" style={{ overflowWrap: 'anywhere' }}>{names[hovered.id] ?? hovered.id}</Text>
+                {hovered.file ? (
+                  <Text size="1" color="gray" style={{ fontFamily: 'var(--code-font-family)', overflowWrap: 'anywhere' }}>
+                    {hovered.file}{hovered.line ? `:${hovered.line}` : ''}
+                  </Text>
+                ) : null}
+                {groupsOf(model, hovered.id).filter((g) => g.more).map((g) => (
+                  <Text key={`${g.side}${g.family}`} size="1" color="gray">{moreText(g)}</Text>
+                ))}
+              </Flex>
+            </FollowCard>
+          ) : null}
           {hoveredEdge && hoverEdge && !tableOnly && model.nodes[hoveredEdge.from] && model.nodes[hoveredEdge.to] ? (
-            <Box
+            <Card
+              size="1"
               role="tooltip"
-              style={{
-                position: 'absolute',
-                left: hoverEdge.x,
-                top: hoverEdge.y,
-                pointerEvents: 'none',
-                background: 'var(--color-panel-solid)',
-                border: '1px solid var(--gray-6)',
-                borderRadius: 'var(--radius-2)',
-                padding: '4px 8px',
-                maxWidth: 360,
-                zIndex: 2,
-              }}
+              style={{ position: 'absolute', left: hoverEdge.x, top: hoverEdge.y, pointerEvents: 'none', maxWidth: 360, zIndex: 4, boxShadow: 'var(--shadow-3)', padding: '8px 10px' }}
             >
               <Text size="2" as="div">
                 {names[hoveredEdge.from]}{' '}
-                <Text weight="bold" color={FAMILY_HUE[familyOf(hoveredEdge.type) ?? 'calls'] as 'violet'}>{t(linkWordKey(hoveredEdge.type, 'out'))}</Text>{' '}
+                <Text weight="bold" color={FAMILY_HUE[familyOf(hoveredEdge.type) ?? 'calls'] as 'violet'}>{linkWord(t, hoveredEdge.type, 'out')}</Text>{' '}
                 {names[hoveredEdge.to]}
               </Text>
-              <Text size="1" color="gray" as="div">
-                {t(`graph.confidence.${hoveredEdge.confidence === 'EXTRACTED' || hoveredEdge.confidence === 'INFERRED' ? hoveredEdge.confidence : 'none'}`)}
-                {hoveredEdge.line ? ` · ${t('graph.ui.line', { n: hoveredEdge.line })}` : ''}
-              </Text>
-            </Box>
+              {store.graphSource === 'code' ? (
+                <Text size="1" color="gray" as="div">
+                  {t(`graph.confidence.${hoveredEdge.confidence === 'EXTRACTED' || hoveredEdge.confidence === 'INFERRED' ? hoveredEdge.confidence : 'none'}`)}
+                  {hoveredEdge.line ? ` · ${t('graph.ui.line', { n: hoveredEdge.line })}` : ''}
+                </Text>
+              ) : null}
+            </Card>
           ) : null}
         </Box>
-        <Box style={{ width: 'min(100%, 340px)' }}>
-          <DetailPanel
-            model={model}
-            selection={store.selection}
-            edgeSelection={store.edgeSelection}
-            focus={model.centre ?? store.node}
-            selectionGone={selectionGone && store.selection === null && failure !== 'revoked'}
-            onOpen={open}
-            onExpand={expand}
-            onShowMore={showMore}
-            onOnly={only}
-            onSelect={selectNode}
-            readLines={readLines}
-            pathFrom={store.pathFrom}
-            onStartPath={(id) => store.setPathFrom(id, names[id])}
-            onPathTo={pathTo}
-            path={path}
-            onClosePath={() => void controller.closePath()}
-          />
-        </Box>
+        {detailsOpen ? (
+          <Flex
+            ref={panel}
+            tabIndex={-1}
+            direction="column"
+            style={{
+              outline: 'none', width: compact ? 'min(360px, 100%)' : 340, flexShrink: 0, borderLeft: '1px solid var(--gray-a4)', background: 'var(--color-panel-solid)', minHeight: 0,
+              ...(compact ? { position: 'absolute', top: 0, right: 0, bottom: 0, zIndex: 6, boxShadow: 'var(--shadow-5)' } : {}),
+            }}
+          >
+            <Flex align="center" justify="between" gap="2" px="3" py="2" style={{ borderBottom: '1px solid var(--gray-a4)' }}>
+              <Text size="2" weight="medium">{t('graph.ui.details')}</Text>
+              <span ref={toggleWrap} style={{ display: 'inline-flex' }}>
+                <FoldButton side="right" open label={t('graph.ui.hideDetails', { defaultValue: 'Hide details' })} onClick={() => { refocusToggle.current = true; setDetailsOpen(false); }} />
+              </span>
+            </Flex>
+            <Flex direction="column" gap="2" p="3" style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
+              <DetailPanel
+                model={model}
+                selection={store.selection}
+                edgeSelection={store.edgeSelection}
+                focus={model.centre ?? store.node}
+                selectionGone={selectionGone && store.selection === null && failure !== 'revoked'}
+                onOpen={open}
+                onExpand={expand}
+                onShowMore={showMore}
+                onOnly={only}
+                onSelect={selectNode}
+                readLines={readLines}
+                pathFrom={store.pathFrom}
+                knowledge={store.graphSource === 'knowledge'}
+                // The knowledge graph has no path between two items to find.
+                onStartPath={store.graphSource === 'code' ? (id) => store.setPathFrom(id, names[id]) : undefined}
+                onPathTo={pathTo}
+                path={path}
+                onClosePath={() => void controller.closePath()}
+                onWhy={store.graphSource === 'knowledge' ? async (id) => (await GraphApi.accessPath(id)).nodes : undefined}
+              />
+            </Flex>
+          </Flex>
+        ) : !compact ? (
+          <Flex direction="column" align="center" gap="2" py="2" style={{ width: 40, flexShrink: 0, borderLeft: '1px solid var(--gray-a4)', background: 'var(--color-panel-solid)' }}>
+            <span ref={toggleWrap} style={{ display: 'inline-flex' }}>
+              <Tooltip content={<>{t('graph.ui.showDetails', { defaultValue: 'Show details' })} <Kbd>]</Kbd></>} side="left">
+                <IconButton size="2" variant="ghost" color="gray" aria-label={t('graph.ui.showDetails', { defaultValue: 'Show details' })} onClick={() => { refocusToggle.current = true; setDetailsOpen(true); }}>
+                  <MaterialIcon name="right_panel_open" size={18} />
+                </IconButton>
+              </Tooltip>
+            </span>
+            {store.selection || store.edgeSelection ? <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--accent-9)' }} /> : null}
+          </Flex>
+        ) : null}
       </Flex>
     </Flex>
+  );
+}
+
+function CanvasTool({ icon, label, onClick }: { icon: string; label: string; onClick: () => void }) {
+  return (
+    <Tooltip content={label} side="left">
+      <IconButton size="2" variant="ghost" color="gray" aria-label={label} onClick={onClick}>
+        <MaterialIcon name={icon} size={18} />
+      </IconButton>
+    </Tooltip>
   );
 }

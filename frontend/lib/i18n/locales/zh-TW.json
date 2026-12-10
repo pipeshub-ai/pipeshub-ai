@@ -8377,8 +8377,15 @@
       "relationshipsHint": "點選一項，只顯示這些連結。",
       "familiesLabel": "顯示的連結",
       "moreRow": "顯示更多",
+      "moreCount": "還有 {{n}} 個",
+      "help": "關於此檢視",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "圖",
+      "hideDetails": "隱藏詳情",
+      "showDetails": "顯示詳情",
+      "backHint": "在此之前開啟的節點",
+      "forwardHint": "在此之後開啟的節點"
     },
     "capped": "圖中只顯示此檢視的一部分，表格列出全部內容。",
     "crowded": "此檢視越來越擁擠。請用篩選器縮小範圍。",
@@ -8466,6 +8473,58 @@
       "CONTAINS": {
         "out": "包含",
         "in": "位於"
+      },
+      "PARENT_CHILD": {
+        "out": "包含",
+        "in": "位於其中"
+      },
+      "userAppRelation": {
+        "out": "可存取",
+        "in": "被存取於"
+      },
+      "memberOf": {
+        "out": "屬於",
+        "in": "成員"
+      },
+      "mentionsEntity": {
+        "out": "提及",
+        "in": "被提及於"
+      },
+      "belongsToTopic": {
+        "out": "屬於主題",
+        "in": "主題涵蓋"
+      },
+      "belongsToCategory": {
+        "out": "屬於分類",
+        "in": "分類涵蓋"
+      },
+      "belongsToLanguage": {
+        "out": "屬於語言",
+        "in": "語言涵蓋"
+      },
+      "belongsToDepartment": {
+        "out": "屬於部門",
+        "in": "部門涵蓋"
+      },
+      "ATTACHMENT": {
+        "out": "有附件",
+        "in": "附於"
+      },
+      "SIBLING": {
+        "out": "同級於",
+        "in": "同級於"
+      },
+      "LINKED_TO": {
+        "out": "連結到",
+        "in": "被連結自"
+      },
+      "CREATED_BY": {
+        "out": "建立者",
+        "in": "建立了"
+      },
+      "AUTHORED_BY": {
+        "out": "作者",
+        "in": "撰寫了"
       }
     },
     "code": {
@@ -8473,7 +8532,13 @@
       "loading": "正在載入程式碼…",
       "failed": "無法載入程式碼。",
       "open": "在程式碼庫中開啟",
-      "atLine": "第 {{n}} 行的程式碼"
+      "atLine": "第 {{n}} 行的程式碼",
+      "lead": "無需知道名稱。開啟下方的起點，圖譜會從那裡開始繪製。",
+      "noRepos": "尚未同步任何程式碼庫。請連接程式碼庫，等待同步完成後再回到這裡。",
+      "finding": "正在尋找此程式碼庫的起點…",
+      "noStart": "此程式碼庫中暫時沒有可開啟的內容。",
+      "optionalSearch": "如果已經知道名稱，可以直接搜尋。",
+      "directions": "「兩者」同時顯示兩個方向。「被誰使用」只顯示使用它的程式碼。「使用了」只顯示它使用的程式碼。後退和前進可在已開啟的節點之間切換。"
     },
     "path": {
       "start": "查看連接方式",
@@ -8486,6 +8551,33 @@
       "none": "在你可以看到的程式碼中，沒有 6 步以內的路徑連接這兩者。",
       "limited": "搜尋在檢查完所有連結之前就停止了，在已檢查的範圍內沒有找到路徑。兩者仍可能在更遠處相連。",
       "back": "返回圖"
+    },
+    "knowledge": {
+      "why": "為什麼我能看到這個？",
+      "step": "步驟",
+      "tab": "知識",
+      "codeTab": "程式碼",
+      "lead": "從你自己或搜尋開始，圖會一步步擴展。",
+      "search": "搜尋記錄、人員、主題",
+      "finding": "尋找中…",
+      "find": "尋找",
+      "me": "我",
+      "apps": "從應用程式開始",
+      "none": "沒有你可以查看的相符項目。",
+      "searchFailed": "無法完成搜尋。",
+      "related": "相關",
+      "relatedLoading": "正在尋找相鄰項目…",
+      "relatedFailed": "無法載入相鄰項目。",
+      "relatedEmpty": "一步之內沒有其他你可以查看的內容。",
+      "open": "在圖中開啟",
+      "group": {
+        "in": "入鏈",
+        "out": "出鏈"
+      },
+      "links": "連結",
+      "folder": "資料夾",
+      "file": "檔案",
+      "emptyNode": "這裡面還沒有內容。"
     }
   },
   "accessNotice": {

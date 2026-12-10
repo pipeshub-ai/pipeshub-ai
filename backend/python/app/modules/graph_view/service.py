@@ -18,15 +18,16 @@ from .models import (
     Anchor,
     Candidates,
     ExpandQuery,
+    AccessPathRequest,
     ExpandRequest,
     ExpandResponse,
     GraphNode,
+    KnowledgeSearchRequest,
     Page,
     PathRequest,
     ResolveRequest,
     RevalidateRequest,
 )
-from .policy import ALLOWED_EDGE_TYPES
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -78,8 +79,9 @@ class GraphViewService:
         return self._sources[source].scope
 
     async def expand(self, req: ExpandRequest, *, access: RecordAccess, policy: VisibilityPolicy) -> dict:
-        if set(req.edgeTypes or ()) - ALLOWED_EDGE_TYPES:
-            raise GraphViewError(400, f"Unknown edgeTypes. Valid: {', '.join(sorted(ALLOWED_EDGE_TYPES))}")
+        allowed = policy.allowed_edge_types
+        if set(req.edgeTypes or ()) - allowed:
+            raise GraphViewError(400, f"Unknown edgeTypes. Valid: {', '.join(sorted(allowed))}")
         offset = decode_cursor(req.cursor)
         ids = list(dict.fromkeys(req.nodeIds))
         shown = await policy.visible(ids)
@@ -125,6 +127,8 @@ class GraphViewService:
         Every node and edge passes the policy, as an expand's do; a path that loses a hop to it is no path,
         because showing the rest would show that something hidden joins them.
         """
+        if req.source == "knowledge":
+            raise GraphViewError(400, "Paths are not available for the knowledge graph.")
         ends = [req.fromId, req.toId]
         shown = await policy.visible(ends)
         if any(i not in shown for i in ends):
@@ -142,6 +146,26 @@ class GraphViewService:
             "nodes": [n.model_dump(exclude_none=True) for n in kept.nodes],
             "edges": [e.model_dump(by_alias=True, exclude_none=True) for e in kept.edges],
         }
+
+    async def access_path(self, req: AccessPathRequest, *, policy: VisibilityPolicy) -> dict:
+        if req.nodeId not in await policy.visible([req.nodeId]):
+            raise GraphViewError(404, NOT_FOUND)
+        build = getattr(self._sources[req.source], "access_path", None)
+        if build is None:
+            raise GraphViewError(404, NOT_FOUND)
+        payload = await build(req.nodeId)
+        shown = await policy.visible([n["id"] for n in payload.get("nodes") or []])
+        payload["nodes"] = [n for n in payload.get("nodes") or [] if n["id"] in shown]
+        payload["edges"] = [e for e in payload.get("edges") or [] if e.get("from") in shown and e.get("to") in shown]
+        return payload
+
+    async def search(self, req: KnowledgeSearchRequest, *, policy: VisibilityPolicy) -> dict:
+        find = getattr(self._sources[req.source], "search", None)
+        if find is None:
+            raise GraphViewError(404, NOT_FOUND)
+        found = await find(req.query, req.limit)
+        shown = await policy.visible([n["id"] for n in found.get("nodes") or []])
+        return {"nodes": [n for n in found.get("nodes") or [] if n["id"] in shown]}
 
     async def revalidate(self, req: RevalidateRequest, *, policy: VisibilityPolicy) -> dict:
         ids = list(dict.fromkeys(req.nodeIds))

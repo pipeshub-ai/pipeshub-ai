@@ -8615,8 +8615,15 @@
       "relationshipsHint": "Kliknutím na jeden zobrazíte jen tyto vazby.",
       "familiesLabel": "Zobrazené vazby",
       "moreRow": "Zobrazit další",
+      "moreCount": "+{{n}} dalších",
+      "help": "O tomto zobrazení",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "Graf",
+      "hideDetails": "Skrýt podrobnosti",
+      "showDetails": "Zobrazit podrobnosti",
+      "backHint": "Uzel, který jste otevřeli před tímto",
+      "forwardHint": "Uzel, který jste otevřeli po tomto"
     },
     "capped": "Obrázek ukazuje jen část tohoto zobrazení. Tabulka uvádí vše.",
     "crowded": "Toto zobrazení se zaplňuje. Zúžte ho filtry.",
@@ -8704,6 +8711,58 @@
       "CONTAINS": {
         "out": "obsahuje",
         "in": "uvnitř"
+      },
+      "PARENT_CHILD": {
+        "out": "obsahuje",
+        "in": "uvnitř"
+      },
+      "userAppRelation": {
+        "out": "má přístup k",
+        "in": "přístupné pro"
+      },
+      "memberOf": {
+        "out": "člen skupiny",
+        "in": "má člena"
+      },
+      "mentionsEntity": {
+        "out": "zmiňuje",
+        "in": "zmiňováno v"
+      },
+      "belongsToTopic": {
+        "out": "patří k tématu",
+        "in": "téma pro"
+      },
+      "belongsToCategory": {
+        "out": "patří do kategorie",
+        "in": "kategorie pro"
+      },
+      "belongsToLanguage": {
+        "out": "patří k jazyku",
+        "in": "jazyk pro"
+      },
+      "belongsToDepartment": {
+        "out": "patří k oddělení",
+        "in": "oddělení pro"
+      },
+      "ATTACHMENT": {
+        "out": "má přílohu",
+        "in": "příloha k"
+      },
+      "SIBLING": {
+        "out": "sourozenec",
+        "in": "sourozenec"
+      },
+      "LINKED_TO": {
+        "out": "propojeno s",
+        "in": "propojeno z"
+      },
+      "CREATED_BY": {
+        "out": "vytvořil",
+        "in": "autor vytvoření"
+      },
+      "AUTHORED_BY": {
+        "out": "napsal",
+        "in": "autor"
       }
     },
     "code": {
@@ -8711,7 +8770,13 @@
       "loading": "Načítání kódu…",
       "failed": "Kód se nepodařilo načíst.",
       "open": "Otevřít v repozitáři",
-      "atLine": "Kód na řádku {{n}}"
+      "atLine": "Kód na řádku {{n}}",
+      "lead": "Nemusíte znát žádný název. Otevřete níže výchozí bod a graf se vykreslí od něj.",
+      "noRepos": "Zatím není synchronizován žádný repozitář. Připojte repozitář s kódem, počkejte na synchronizaci a vraťte se sem.",
+      "finding": "Hledání výchozího bodu tohoto repozitáře…",
+      "noStart": "V tomto repozitáři zatím nelze nic otevřít.",
+      "optionalSearch": "Pokud už název znáte, můžete ho vyhledat.",
+      "directions": "Obě ukazuje obojí. Používá ho ukazuje jen kód, který používá toto. Používá ukazuje jen to, co používá toto. Zpět a vpřed procházejí již otevřené uzly."
     },
     "path": {
       "start": "Najít propojení",
@@ -8724,6 +8789,33 @@
       "none": "V kódu, který vidíte, tyto dva nespojuje žádná cesta do 6 kroků.",
       "limited": "Hledání skončilo dřív, než prošlo všechna propojení, a v prověřené části cestu nenašlo. Oba symboly mohou být propojeny i dál.",
       "back": "Zpět na graf"
+    },
+    "knowledge": {
+      "why": "Proč to vidím?",
+      "step": "Krok",
+      "tab": "Znalosti",
+      "codeTab": "Kód",
+      "lead": "Začněte u sebe nebo vyhledáváním. Obraz se rozrůstá krok za krokem.",
+      "search": "Hledat záznamy, osoby, témata",
+      "finding": "Hledání…",
+      "find": "Najít",
+      "me": "Já",
+      "apps": "Začít v aplikaci",
+      "none": "Nic, co smíte číst, neodpovídá.",
+      "searchFailed": "Hledání se nepodařilo dokončit.",
+      "related": "Související",
+      "relatedLoading": "Vyhledávání sousedů…",
+      "relatedFailed": "Sousedy se nepodařilo načíst.",
+      "relatedEmpty": "Nic dalšího, co smíte číst, není na jeden krok.",
+      "open": "Otevřít v grafu",
+      "group": {
+        "in": "Příchozí vazby",
+        "out": "Odchozí vazby"
+      },
+      "links": "Vazby",
+      "folder": "složka",
+      "file": "soubor",
+      "emptyNode": "Zatím tu nic není."
     }
   },
   "accessNotice": {

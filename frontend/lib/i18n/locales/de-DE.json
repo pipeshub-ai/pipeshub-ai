@@ -8431,8 +8431,15 @@
       "relationshipsHint": "Klicken Sie eine an, um nur diese Verknüpfungen zu zeigen.",
       "familiesLabel": "Angezeigte Verknüpfungen",
       "moreRow": "Mehr anzeigen",
+      "moreCount": "+{{n}} weitere",
+      "help": "Über diese Ansicht",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "Graph",
+      "hideDetails": "Details ausblenden",
+      "showDetails": "Details anzeigen",
+      "backHint": "Der Knoten, den Sie vor diesem geöffnet haben",
+      "forwardHint": "Der Knoten, den Sie nach diesem geöffnet haben"
     },
     "capped": "Die Grafik zeigt nur einen Teil dieser Ansicht. Die Tabelle listet alles auf.",
     "crowded": "Diese Ansicht wird voll. Grenzen Sie sie mit Filtern ein.",
@@ -8520,6 +8527,58 @@
       "CONTAINS": {
         "out": "enthält",
         "in": "in"
+      },
+      "PARENT_CHILD": {
+        "out": "enthält",
+        "in": "in"
+      },
+      "userAppRelation": {
+        "out": "hat Zugriff auf",
+        "in": "genutzt von"
+      },
+      "memberOf": {
+        "out": "Mitglied von",
+        "in": "hat Mitglied"
+      },
+      "mentionsEntity": {
+        "out": "erwähnt",
+        "in": "erwähnt von"
+      },
+      "belongsToTopic": {
+        "out": "gehört zum Thema",
+        "in": "Thema von"
+      },
+      "belongsToCategory": {
+        "out": "gehört zur Kategorie",
+        "in": "Kategorie von"
+      },
+      "belongsToLanguage": {
+        "out": "gehört zur Sprache",
+        "in": "Sprache von"
+      },
+      "belongsToDepartment": {
+        "out": "gehört zur Abteilung",
+        "in": "Abteilung von"
+      },
+      "ATTACHMENT": {
+        "out": "hat Anhang",
+        "in": "angehängt an"
+      },
+      "SIBLING": {
+        "out": "Geschwister von",
+        "in": "Geschwister von"
+      },
+      "LINKED_TO": {
+        "out": "verknüpft mit",
+        "in": "verknüpft von"
+      },
+      "CREATED_BY": {
+        "out": "erstellt von",
+        "in": "Ersteller von"
+      },
+      "AUTHORED_BY": {
+        "out": "verfasst von",
+        "in": "Autor von"
       }
     },
     "code": {
@@ -8527,7 +8586,13 @@
       "loading": "Code wird geladen…",
       "failed": "Der Code konnte nicht geladen werden.",
       "open": "Im Repository öffnen",
-      "atLine": "Der Code in Zeile {{n}}"
+      "atLine": "Der Code in Zeile {{n}}",
+      "lead": "Sie müssen keinen Namen kennen. Öffnen Sie unten einen Startpunkt, und der Graph wird von dort aus gezeichnet.",
+      "noRepos": "Es ist noch kein Repository synchronisiert. Verbinden Sie ein Code-Repository, warten Sie auf die Synchronisierung und kehren Sie dann hierher zurück.",
+      "finding": "Der Startpunkt dieses Repositorys wird gesucht…",
+      "noStart": "In diesem Repository kann noch nichts geöffnet werden.",
+      "optionalSearch": "Wenn Sie bereits einen Namen kennen, können Sie danach suchen.",
+      "directions": "Beide zeigt beides. Verwendet von zeigt nur den Code, der dies verwendet. Verwendet zeigt nur den Code, den dies verwendet. Zurück und Vor gehen durch bereits geöffnete Knoten."
     },
     "path": {
       "start": "Verbindung finden",
@@ -8540,6 +8605,33 @@
       "none": "Kein Pfad mit bis zu 6 Schritten verbindet diese beiden im Code, den Sie sehen können.",
       "limited": "Die Suche hat aufgehört, bevor sie jede Verbindung prüfen konnte, und im geprüften Teil keinen Pfad gefunden. Die beiden können weiter außen trotzdem verbunden sein.",
       "back": "Zurück zum Graphen"
+    },
+    "knowledge": {
+      "why": "Warum kann ich das sehen?",
+      "step": "Schritt",
+      "tab": "Wissen",
+      "codeTab": "Code",
+      "lead": "Beginnen Sie bei sich selbst oder mit einer Suche. Das Bild wächst Schritt für Schritt.",
+      "search": "Datensätze, Personen, Themen suchen",
+      "finding": "Suche läuft…",
+      "find": "Suchen",
+      "me": "Ich",
+      "apps": "Mit einer App beginnen",
+      "none": "Nichts, was Sie lesen dürfen, passt dazu.",
+      "searchFailed": "Die Suche konnte nicht abgeschlossen werden.",
+      "related": "Verwandt",
+      "relatedLoading": "Nachbarn werden gesucht…",
+      "relatedFailed": "Die Nachbarn konnten nicht geladen werden.",
+      "relatedEmpty": "Nichts weiter, was Sie lesen dürfen, ist einen Schritt entfernt.",
+      "open": "Im Graph öffnen",
+      "group": {
+        "in": "Eingehende Verknüpfungen",
+        "out": "Ausgehende Verknüpfungen"
+      },
+      "links": "Verknüpfungen",
+      "folder": "Ordner",
+      "file": "Datei",
+      "emptyNode": "Hierin befindet sich noch nichts."
     }
   },
   "accessNotice": {

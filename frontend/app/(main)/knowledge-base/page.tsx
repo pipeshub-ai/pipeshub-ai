@@ -3539,6 +3539,7 @@ function KnowledgeBasePageContent() {
           error={previewShown.value.error}
           recordDetails={previewShown.value.recordDetails}
           onChat={handlePreviewChat}
+          relatedRecordId={previewShown.value?.id}
           onToggleFullscreen={() => setPreviewMode('fullscreen')}
           onOpenChange={(open) => {
             if (!open) {
@@ -3567,6 +3568,7 @@ function KnowledgeBasePageContent() {
           error={previewFile.error}
           recordDetails={previewFile.recordDetails}
           onChat={handlePreviewChat}
+          relatedRecordId={previewShown.value?.id}
           onExitFullscreen={() => setPreviewMode('sidebar')}
           onClose={() => {
             releasePreviewLease();

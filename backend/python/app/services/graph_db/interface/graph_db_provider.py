@@ -8978,6 +8978,49 @@ class IGraphDBProvider(ABC):
     async def kh_scope_restamp_stale(self, org_id: str) -> list:
         return []
 
+    async def knowledge_view_edges(self, *, org_id: str, anchors: list[str] | None = None) -> list[dict[str, Any]]:
+        """Record-link and mention hops. Team membership is asked separately."""
+        from app.config.constants.arangodb import RecordRelations
+
+        record_ids: list[str] = []
+        for nid in anchors or []:
+            kind, _, key = str(nid).partition(":")
+            if kind == "record" and key:
+                record_ids.append(key)
+        if not record_ids:
+            return []
+        batch = await self.get_node_relations_batch(
+            record_ids, [item.value for item in RecordRelations], limit_per_direction=200,
+        )
+        edges: list[dict[str, Any]] = []
+        for rid, sides in (batch or {}).items():
+            for edge in (sides or {}).get("parents") or []:
+                other = edge.get("record_id") or edge.get("id")
+                if other:
+                    edges.append({"fromKind": "record", "fromId": rid, "toKind": "record", "toId": str(other),
+                                  "type": edge.get("relationType") or "RELATED", "org": org_id})
+            for edge in (sides or {}).get("children") or []:
+                other = edge.get("record_id") or edge.get("id")
+                if other:
+                    edges.append({"fromKind": "record", "fromId": str(other), "toKind": "record", "toId": rid,
+                                  "type": edge.get("relationType") or "RELATED", "org": org_id})
+        mentions = await self.get_named_entity_mentions_from_records(org_id, record_ids)
+        for row in mentions or []:
+            if row.get("recordId") and row.get("entityId"):
+                edges.append({
+                    "fromKind": "record", "fromId": row["recordId"], "toKind": "named_entity", "toId": row["entityId"],
+                    "type": "mentionsEntity", "extractedNames": list(row.get("extractedNames") or []), "org": org_id,
+                })
+        return edges
+
+    async def knowledge_grants(self, *, org_id: str, target: str) -> list[dict[str, Any]]:
+        del org_id, target
+        return []
+
+    async def knowledge_catalog(self, *, org_id: str) -> list[dict[str, Any]]:
+        del org_id
+        return []
+
     async def check_access(
         self,
         user_key: str,

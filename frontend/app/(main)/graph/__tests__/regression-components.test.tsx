@@ -25,7 +25,7 @@ const fakeEngine = {
     engineCalls.push('destroy');
   }),
 };
-vi.mock('../engine/cytoscape-engine', () => ({ createCytoscapeEngine: () => fakeEngine }));
+vi.mock('../engine/sigma-engine', () => ({ createSigmaEngine: () => fakeEngine }));
 vi.mock('../engine/capabilities', () => ({
   probeCapabilities: () => ({ hasWebgl2: false, renderer: '', devicePixelRatio: 1, reducedMotion: false }),
 }));
@@ -417,6 +417,42 @@ describe('the explorer does not take focus when the page loads', () => {
 });
 
 
+describe('browser Back and Forward', () => {
+  it('moves the view and leaves the address on the entry it landed on, Back then Forward', async () => {
+    expand.mockImplementation(async (request: { nodeIds: string[] }) => answerFor(request.nodeIds[0]));
+    search = 'node=block%3Aa&at=0';
+    const view = ui(<GraphExplorer />);
+    const go = async (next: string) => {
+      search = next;
+      view.rerender(<Theme><GraphExplorer /></Theme>);
+      await act(async () => undefined);
+      await act(async () => undefined);
+    };
+    await act(async () => undefined);
+    await act(async () => undefined);
+    await go('node=block%3Ab&at=1'); // a new entry the page did not write: a new step
+    expect(useGraphStore.getState().node).toBe('block:b');
+    await go('node=block%3Aa&at=0'); // Back
+    expect([useGraphStore.getState().node, useGraphStore.getState().trailIndex]).toEqual(['block:a', 0]);
+    await go('node=block%3Ab&at=1'); // Forward
+    expect([useGraphStore.getState().node, useGraphStore.getState().trailIndex]).toEqual(['block:b', 1]);
+    expect(pushSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('an address with invalid parameters', () => {
+  it.each([
+    ['code', 'dir=bogus&types=%27%3B&at=999', '/graph'],
+    ['knowledge', 'tab=knowledge&node=block%3Aabc&at=999&dir=bogus', '/graph?tab=knowledge'],
+  ])('is cleaned on load (%s)', async (_name, query, expected) => {
+    search = query;
+    ui(<GraphExplorer />);
+    await act(async () => undefined);
+    await act(async () => undefined);
+    expect(replaceSpy).toHaveBeenCalledWith(expected, { scroll: false });
+  });
+});
+
 describe('the address filters survive the first pass and a replayed mount', () => {
   it('keeps the filters of an address that names no node, writing nothing over them', async () => {
     search = 'dir=inbound&tests=1';
@@ -448,8 +484,7 @@ describe('the address filters survive the first pass and a replayed mount', () =
 });
 
 describe('the legend is the filter', () => {
-  it('draws each kind of link in its own hue, greys out a hidden one, and edges the kinds in the drawing\'s colours', async () => {
-    const { KIND_COLOUR } = await import('../engine/colours');
+  it('draws each kind of link in its own hue and greys out a hidden one', async () => {
     const { FamilyChips } = await import('../components/family-chips');
     const { container } = ui(<FamilyChips enabled={['calls', 'types', 'imports']} groups={[]} onToggle={vi.fn()} />);
     const marks = [...container.querySelectorAll('span[aria-hidden=true]')].map((d) => (d as HTMLElement).style.cssText);
@@ -457,13 +492,11 @@ describe('the legend is the filter', () => {
     expect(marks[1]).toContain('var(--orange-10)');
     expect(marks[2]).toContain('var(--blue-10)');
     expect(marks[3]).toContain('var(--gray-10)'); // members: hidden by default
-    // jsdom writes a colour back in its own notation, so the expected ones go through the same round trip.
-    const asWritten = (c: string) => {
-      const probe = document.createElement('span');
-      probe.style.borderColor = c;
-      return probe.style.borderColor;
-    };
-    expect(marks.some((m) => m.includes(asWritten(KIND_COLOUR.class)))).toBe(true);
-    expect(marks.some((m) => m.includes(asWritten(KIND_COLOUR.function)))).toBe(true);
+  });
+
+  it('colours the kinds of node apart, from the data explorer palette', async () => {
+    const { nodeColour } = await import('../engine/colours');
+    const kinds = ['function', 'method', 'class', 'interface', 'file', 'folder'];
+    expect(new Set(kinds.map(nodeColour)).size).toBe(kinds.length);
   });
 });

@@ -1,3 +1,5 @@
+import type { TFunction } from 'i18next';
+
 // The kinds of link the explorer tells apart, in one place: the canvas, the chips, the details panel and the
 // table all read these, so a colour, a word or a grouping cannot drift between them.
 
@@ -73,7 +75,85 @@ export const onlyFamily = (family: Family): string[] => [...FAMILY_TYPES[family]
 /** i18n key for how a link reads from one end: `out` "calls", `in` "called by". */
 export const linkWordKey = (type: string, side: Side): string => `graph.link.${type}.${side}`;
 
+/** How a link reads from one end. A type with no string of its own reads as its name in words (`belongsToTopic` becomes "belongs to topic"), never as a key. */
+export const linkWord = (t: TFunction, type: string, side: Side): string =>
+  t(linkWordKey(type, side), { defaultValue: type.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').toLowerCase() });
+
 /** i18n key for a group's heading: "Called by", "Calls", "Subtypes and overrides", … */
 export const groupTitleKey = (family: Family, side: Side): string => `graph.group.${side}.${family}`;
 
 export const familyLabelKey = (family: Family): string => `graph.family.${family}`;
+
+/** What a node is, for colour and words: a knowledge record is a `folder` (the server flags it) or a `file`; any other node keeps its kind. */
+export const nodeKind = (node: { kind?: string; properties?: Record<string, string | number | boolean> }): string | undefined =>
+  node.kind === 'record' ? (node.properties?.isFolder === true || node.properties?.isFolder === 'true' ? 'folder' : 'file') : node.kind;
+
+type KindLike = Parameters<typeof nodeKind>[0];
+
+/** What a knowledge item is in its own system, as the server named it (`CONFLUENCE_SPACES`, `TICKET`), or nothing when it did not say. */
+export const subTypeOf = (node: KindLike): string | undefined => {
+  const sub = node.properties?.subType;
+  return (node.kind === 'record' || node.kind === 'record_group' || node.kind === 'app') && typeof sub === 'string' && sub.trim() ? sub.trim() : undefined;
+};
+
+/** A system's own words for its things, so a person reads "Confluence space" or "ticket", never "record_group". */
+const TYPE_WORDS: Record<string, string> = {
+  // Containers (record groups).
+  CONFLUENCE_SPACES: 'Confluence space', SLACK_CHANNEL: 'Slack channel', SLACK_THREAD: 'Slack thread', KB: 'collection',
+  NOTION_WORKSPACE: 'Notion workspace', DRIVE: 'drive', PROJECT: 'project', SHAREPOINT_SITE: 'SharePoint site',
+  SHAREPOINT_SUBSITE: 'SharePoint subsite', USER_GROUP: 'user group', SERVICENOWKB: 'ServiceNow knowledge base',
+  SERVICENOW_CATEGORY: 'ServiceNow category', BUCKET: 'bucket', FILE_SHARE: 'file share', REPOSITORY: 'repository',
+  MAILBOX: 'mailbox', GROUP_MAILBOX: 'group mailbox', WEB: 'website', SHELF: 'shelf', BOOK: 'book', CHAPTER: 'chapter',
+  DRUPAL_WIKI_SPACE: 'Drupal wiki space', RSS_FEED: 'RSS feed', SALESFORCE_FILE: 'Salesforce file', SALESFORCE_ORG: 'Salesforce org',
+  SQL_DATABASE: 'database', SQL_NAMESPACE: 'schema', STAGE: 'stage',
+  // Items (records).
+  FILE: 'file', CODE_FILE: 'code file', ATTACHMENT: 'attachment', WEBPAGE: 'web page', WEBPAGE_COMMENT: 'page comment',
+  DATABASE: 'database', DATASOURCE: 'data source', MESSAGE: 'message', MAIL: 'email', GROUP_MAIL: 'group email',
+  TICKET: 'ticket', COMMENT: 'comment', INLINE_COMMENT: 'inline comment', CONFLUENCE_PAGE: 'Confluence page',
+  CONFLUENCE_BLOGPOST: 'Confluence blog post', SHAREPOINT_PAGE: 'SharePoint page', SHAREPOINT_LIST: 'SharePoint list',
+  SHAREPOINT_LIST_ITEM: 'SharePoint list item', SHAREPOINT_DOCUMENT_LIBRARY: 'SharePoint library', LINK: 'link',
+  RELEASE: 'release', ITERATION: 'sprint', PULL_REQUEST: 'pull request', MEETING: 'meeting', PRODUCT: 'product',
+  DEAL: 'deal', CASE: 'case', TASK: 'task', ARTIFACT: 'artifact',
+};
+
+/** Connector names as their makers write them, for the app a connector is installed as. */
+const BRANDS: Record<string, string> = {
+  GITHUB: 'GitHub', GITLAB: 'GitLab', CONFLUENCE: 'Confluence', JIRA: 'Jira', SLACK: 'Slack', NOTION: 'Notion',
+  SHAREPOINT: 'SharePoint', ONEDRIVE: 'OneDrive', GOOGLE_DRIVE: 'Google Drive', GMAIL: 'Gmail', OUTLOOK: 'Outlook',
+  SERVICENOW: 'ServiceNow', ZENDESK: 'Zendesk', SALESFORCE: 'Salesforce', LINEAR: 'Linear', DROPBOX: 'Dropbox', BOX: 'Box',
+};
+
+const spoken = (raw: string): string => raw.trim().replace(/[_\s-]+/g, ' ').toLowerCase();
+
+/** One item's type in words: "Confluence space", "ticket", "web page"; a type not listed reads as its name in words, never as a key. */
+export const typeWord = (t: TFunction, kind: string | undefined, sub: string): string => {
+  const key = sub.trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (kind === 'app') {
+    // An app of the built-in collections says so; a connector keeps its name ("GitHub Teams connector"), the maker's way of writing it first.
+    if (key === 'KB') return t('graph.knowledge.connector.KB', { defaultValue: 'collection' });
+    const [first, ...rest] = sub.trim().split(/[\s_-]+/);
+    const head = BRANDS[first.toUpperCase()] ?? first.replace(/^./, (c) => c.toUpperCase());
+    const tail = rest.map((w) => (w === w.toUpperCase() ? w.charAt(0) + w.slice(1).toLowerCase() : w));
+    return t(`graph.knowledge.connector.${key}`, { defaultValue: `${[BRANDS[key] ?? head, ...(BRANDS[key] ? [] : tail)].join(' ')} connector` });
+  }
+  return t(`graph.knowledge.type.${key}`, { defaultValue: TYPE_WORDS[key] ?? spoken(sub) });
+};
+
+/** What colours a node and groups it in the legend: its kind, or for a knowledge item its type (a ticket is not drawn as a page). */
+export const kindKey = (node: KindLike): string | undefined => {
+  const base = nodeKind(node);
+  const sub = subTypeOf(node);
+  if (!sub || base === 'folder' || node.kind === 'app') return base;
+  const key = sub.toUpperCase();
+  return key === 'FILE' ? base : `${node.kind}:${key}`;
+};
+
+/** The kind as a person reads it: a folder stays a folder, a knowledge item says what it is in its system, and a code node shows as the server names it. */
+export const kindWord = (t: TFunction, node: KindLike): string | undefined => {
+  const kind = nodeKind(node);
+  if (kind === 'folder') return t('graph.knowledge.folder');
+  const sub = subTypeOf(node);
+  if (sub) return typeWord(t, node.kind, sub);
+  if (kind === 'record_group') return t('graph.knowledge.kind.record_group', { defaultValue: 'group' });
+  return kind === 'file' ? t('graph.knowledge.file') : kind;
+};

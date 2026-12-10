@@ -8523,8 +8523,15 @@
       "relationshipsHint": "Haz clic en una para mostrar solo esos enlaces.",
       "familiesLabel": "Enlaces mostrados",
       "moreRow": "Mostrar más",
+      "moreCount": "+{{n}} más",
+      "help": "Acerca de esta vista",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "Grafo",
+      "hideDetails": "Ocultar detalles",
+      "showDetails": "Mostrar detalles",
+      "backHint": "El nodo que abriste antes que este",
+      "forwardHint": "El nodo que abriste después de este"
     },
     "capped": "La imagen muestra solo una parte de esta vista. La tabla lo lista todo.",
     "crowded": "Esta vista se está llenando. Acótala con filtros.",
@@ -8612,6 +8619,58 @@
       "CONTAINS": {
         "out": "contiene",
         "in": "dentro de"
+      },
+      "PARENT_CHILD": {
+        "out": "contiene",
+        "in": "dentro de"
+      },
+      "userAppRelation": {
+        "out": "tiene acceso a",
+        "in": "accedido por"
+      },
+      "memberOf": {
+        "out": "miembro de",
+        "in": "tiene como miembro"
+      },
+      "mentionsEntity": {
+        "out": "menciona",
+        "in": "mencionado por"
+      },
+      "belongsToTopic": {
+        "out": "pertenece al tema",
+        "in": "tema de"
+      },
+      "belongsToCategory": {
+        "out": "pertenece a la categoría",
+        "in": "categoría de"
+      },
+      "belongsToLanguage": {
+        "out": "pertenece al idioma",
+        "in": "idioma de"
+      },
+      "belongsToDepartment": {
+        "out": "pertenece al departamento",
+        "in": "departamento de"
+      },
+      "ATTACHMENT": {
+        "out": "tiene adjunto",
+        "in": "adjunto de"
+      },
+      "SIBLING": {
+        "out": "hermano de",
+        "in": "hermano de"
+      },
+      "LINKED_TO": {
+        "out": "enlazado con",
+        "in": "enlazado desde"
+      },
+      "CREATED_BY": {
+        "out": "creado por",
+        "in": "creador de"
+      },
+      "AUTHORED_BY": {
+        "out": "escrito por",
+        "in": "autor de"
       }
     },
     "code": {
@@ -8619,7 +8678,13 @@
       "loading": "Cargando el código…",
       "failed": "No se pudo cargar el código.",
       "open": "Abrir en el repositorio",
-      "atLine": "El código en la línea {{n}}"
+      "atLine": "El código en la línea {{n}}",
+      "lead": "No necesitas saber ningún nombre. Abre un punto de partida de abajo y el grafo se dibuja desde ahí.",
+      "noRepos": "Aún no hay ningún repositorio sincronizado. Conecta un repositorio de código, espera a que se sincronice y vuelve aquí.",
+      "finding": "Buscando por dónde empieza este repositorio…",
+      "noStart": "Todavía no se puede abrir nada de este repositorio.",
+      "optionalSearch": "Si ya conoces un nombre, puedes buscarlo.",
+      "directions": "Ambos muestra las dos cosas. Usado por muestra solo el código que lo usa. Usa muestra solo el código que usa. Atrás y adelante recorren los nodos que ya abriste."
     },
     "path": {
       "start": "Ver cómo se conecta",
@@ -8632,6 +8697,33 @@
       "none": "Ningún camino de hasta 6 pasos une estos dos en el código que puedes ver.",
       "limited": "La búsqueda se detuvo antes de revisar todos los enlaces y no encontró ningún camino en lo que revisó. Puede que los dos estén unidos más allá.",
       "back": "Volver al grafo"
+    },
+    "knowledge": {
+      "why": "¿Por qué puedo ver esto?",
+      "step": "Paso",
+      "tab": "Conocimiento",
+      "codeTab": "Código",
+      "lead": "Empieza por ti o con una búsqueda. La imagen crece paso a paso.",
+      "search": "Buscar registros, personas, temas",
+      "finding": "Buscando…",
+      "find": "Buscar",
+      "me": "Yo",
+      "apps": "Empezar desde una app",
+      "none": "No hay coincidencias que puedas leer.",
+      "searchFailed": "No se pudo completar la búsqueda.",
+      "related": "Relacionado",
+      "relatedLoading": "Buscando elementos vecinos…",
+      "relatedFailed": "No se pudieron cargar los elementos vecinos.",
+      "relatedEmpty": "No hay nada más que puedas leer a un paso de distancia.",
+      "open": "Abrir en el grafo",
+      "group": {
+        "in": "Enlaces entrantes",
+        "out": "Enlaces salientes"
+      },
+      "links": "Enlaces",
+      "folder": "carpeta",
+      "file": "archivo",
+      "emptyNode": "Todavía no hay nada aquí dentro."
     }
   },
   "accessNotice": {

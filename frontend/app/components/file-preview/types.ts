@@ -132,6 +132,9 @@ export interface FilePreviewProps {
    */
   onChat?: () => void;
 
+  /** The record's id, when this preview is a knowledge record. Shows its one-hop relations. */
+  relatedRecordId?: string;
+
   /** Loading state */
   isLoading?: boolean;
 

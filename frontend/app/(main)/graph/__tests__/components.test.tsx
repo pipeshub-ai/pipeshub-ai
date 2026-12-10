@@ -153,7 +153,8 @@ describe('DetailPanel', () => {
     expect(screen.getByRole('button', { name: /^Calls/ }).textContent).toContain('1');
     fireEvent.click(types);
     expect(a.onOnly).toHaveBeenCalledWith('block:main', 'in', 'types');
-    fireEvent.click(screen.getByRole('button', { name: en.graph.ui.moreRow }));
+    // Paging a group is the panel's "Load more", as in the data explorer's inspector.
+    fireEvent.click(screen.getByRole('button', { name: en.graph.ui.loadMore }));
     expect(a.onShowMore).toHaveBeenCalledWith(IN_TYPES);
   });
 
