@@ -17,8 +17,10 @@ import {
 import type { AppConfig } from '../../tokens_manager/config/config';
 import {
   messageActor,
+  newReadable,
   redactConversationFor,
   redactMessagesFor,
+  withShownProvenance,
   viewerOf,
   type Readable,
   type ViewerMessage,
@@ -750,6 +752,8 @@ export const redactRunConversationFor = async (
   const { userId, orgId } = viewer;
   // As a fetch judges them: the reader check over the per-record view, so another person's answer after one hidden from
   // the watcher is hidden too, and their failed run says only that it failed.
+  // One settled read for the check and the provenance pass after it.
+  const settled = newReadable();
   const { rows } = await readerView(
     { userId, orgId, member: true },
     conversation as ReaderSession,
@@ -758,10 +762,12 @@ export const redactRunConversationFor = async (
       member: true,
       appConfig,
       ownerId: owner,
+      known: settled,
       perRecordView: async <R extends object>(list: R[], known: Readable) =>
         (await redactMessagesFor(
           appConfig,
-          { userId, orgId },
+          // The viewer as given: their connection limit too, which the provenance of what they read is narrowed by.
+          viewer,
           list as unknown as ViewerMessage[],
           ownerOf,
           {
@@ -770,6 +776,7 @@ export const redactRunConversationFor = async (
               opts.ownAnswer !== undefined && m.runId === opts.ownAnswer,
             ...(opts.citationsDecided && { citationsDecided: () => true }),
             checkFailed: opts.checkFailed,
+            provenance: true,
           },
         )) as unknown as R[],
     },
@@ -778,7 +785,7 @@ export const redactRunConversationFor = async (
     ...(owner === viewer.userId
       ? conversation
       : { ...withoutOwnerOnlyFields(conversation), sharedWith: undefined }),
-    messages: rows,
+    messages: await withShownProvenance(appConfig, viewer, rows, settled),
   };
 };
 

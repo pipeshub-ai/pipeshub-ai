@@ -3650,8 +3650,14 @@ components:
           type: array
           maxItems: 500
           items: { type: string, maxLength: 512 }
-        filters: { type: object, additionalProperties: true }
-        appliedFilters: { type: object, additionalProperties: true }
+        filters:
+          allOf:
+            - $ref: '#/components/schemas/Filters'
+          description: >-
+            The chat turn's filters. `people` holds every knowledge search of the run, inside its
+            knowledge scope; a run that carries it waits for a server that applies it.
+        appliedFilters:
+          $ref: '#/components/schemas/AppliedFilters'
         attachments:
           type: array
           maxItems: 20
@@ -13036,6 +13042,34 @@ components:
           description: |
             Sharing status (e.g. `private`, `shared`, `team`, `workspace`) when
             applicable; otherwise `null`.
+        author:
+          nullable: true
+          type: object
+          description: Who wrote the record. Record rows only; `null` or absent for apps, groups and folders, and when no author is known.
+          allOf:
+            - $ref: '#/components/schemas/KnowledgeHubPersonRef'
+        lastModifiedBy:
+          nullable: true
+          type: object
+          description: Who last changed the record. Record rows only; `null` or absent otherwise.
+          allOf:
+            - $ref: '#/components/schemas/KnowledgeHubPersonRef'
+    KnowledgeHubPersonRef:
+      type: object
+      description: A person of your organisation shown on a record. The name is never the email.
+      required:
+        - id
+        - isCurrentUser
+      properties:
+        id:
+          type: string
+          description: User or person node id.
+        name:
+          type: string
+          nullable: true
+        isCurrentUser:
+          type: boolean
+          description: True when the person is you.
     KnowledgeHubNodesResponse:
       type: object
       description: |
@@ -13260,6 +13294,12 @@ components:
                 connectorIds:
                   type: array
                   nullable: true
+                  items:
+                    type: string
+                authorIds:
+                  type: array
+                  nullable: true
+                  description: The author ids the listing used (the cursor's, when one was sent), as sent, whether or not an id names anyone. Absent or `null` when none.
                   items:
                     type: string
                 indexingStatus:
@@ -13646,9 +13686,10 @@ components:
         them. A selected node that does not exist or that the caller cannot read contributes
         nothing; when nothing valid remains the turn searches nothing. `/search` answers 404
         for that; a chat turn is not failed, its search simply finds nothing.
-        At most 200 ids may be sent in one request, counted across all keys, and every id must
-        be a valid UUID. A key this schema does not list is refused with 400; the message names
-        the key and lists the allowed ones. A value of the wrong type is refused with 400 too.
+        At most 200 ids may be sent in one request, counted across all keys (the `ids` and
+        `emails` inside `people` count too), and every id in the lists above must be a valid UUID.
+        A key this schema does not list is refused with 400; the message names the key and lists
+        the allowed ones. A value of the wrong type is refused with 400 too.
 
         A selection that covers more than the configured number of nodes (50,000 by default),
         or that touches a source still being prepared for folder-level search, is refused:
@@ -13817,10 +13858,67 @@ components:
                   type: number
                 max:
                   type: number
+        people:
+          type: array
+          minItems: 1
+          maxItems: 5
+          x-pipeshub-stability: experimental
+          items:
+            $ref: '#/components/schemas/PeopleFilterClause'
+          description: |
+            **Experimental.** Narrows results to records linked to the people named, by the role
+            each clause lists. A record must satisfy every clause (AND across clauses); inside a
+            clause it matches by any of the roles to any of the people (OR). Send 1 to 5 clauses.
+            The `ids` and `emails` of every clause count toward the 200-id limit of the request.
+            An empty array, an empty clause, an unknown role or a value over a limit is refused
+            with 400 and names the field. The server sorts and de-duplicates each clause's lists
+            and lower-cases emails.
         where:
           description: Reserved for the typed filter tree that will replace `entityFilters`; any value is refused with 400.
           not: {}
           x-speakeasy-ignore: true
+    PeopleFilterClause:
+      type: object
+      additionalProperties: false
+      required: [roles]
+      description: |
+        One clause of `filters.people`. `roles` is required, and at least one of `ids`, `emails`
+        or `self: true` must be present. A clause with none of them, or with a key not listed
+        here, is refused with 400.
+      properties:
+        roles:
+          type: array
+          minItems: 1
+          maxItems: 12
+          description: |
+            The roles the people may hold on a record, with no repeats. The server trims and
+            lower-cases each role before checking it.
+          items:
+            type: string
+            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+        ids:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: Person ids (a user id or a person id). Duplicates are removed.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+        emails:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: Email addresses. The server trims and lower-cases them and removes duplicates.
+          items:
+            type: string
+            format: email
+            maxLength: 320
+        self:
+          type: boolean
+          description: |
+            `true` selects the caller. The server reads the caller from the access token; there is no
+            way to name another user here. `false` selects no one.
     AppliedFilterNode:
       type: object
       additionalProperties: false
@@ -13897,6 +13995,37 @@ components:
               - $ref: '#/components/schemas/AppliedFilterNode'
               - $ref: '#/components/schemas/RedactedSource'
           description: Applied record filter nodes selected alone
+        people:
+          type: array
+          maxItems: 5
+          description: |
+            The Author clauses the person picked, for display and replay. Never used for retrieval: the machine-readable
+            `filters.people` scopes the search. `labels` holds the display names the client chose, so a replayed chat shows
+            the same chips; the server does not read them to find a person.
+          items:
+            type: object
+            additionalProperties: false
+            required: [roles, ids, labels]
+            properties:
+              roles:
+                type: array
+                maxItems: 12
+                items:
+                  type: string
+                  enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+              ids:
+                type: array
+                maxItems: 20
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+              labels:
+                type: array
+                maxItems: 20
+                items:
+                  type: string
+                  maxLength: 200
     ChatAttachmentRef:
       type: object
       additionalProperties: false
@@ -17733,6 +17862,47 @@ components:
               nullable: true
             - type: integer
             - type: number
+        sourceCreatedAtTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source created the record (epoch ms). Null when the source gave no date; never the sync time. A Collections upload's is its upload time unless the file carried its own.
+        sourceLastModifiedTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source last changed the record (epoch ms). Null when the source gave no date; never the sync time.
+        location:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: The names of the folders above the record that the searcher may open, root first. Null when none can be shown or the calling app's limit does not cover the record's app whole.
+        author:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Who wrote the record (an AUTHORED_BY person). Null when none is recorded; absent when it could not be read.
+        lastModifiedBy:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Who last changed the record (a LAST_MODIFIED_BY person). Null when none is recorded; absent when it could not be read.
+    ResultPerson:
+      type: object
+      additionalProperties: false
+      description: A person named on a result, worked out for the reader. The name is the person's display name, never an email.
+      required: [id, name, isCurrentUser]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        isCurrentUser:
+          type: boolean
+          description: True only when this is the reader's own user.
     SemanticSearchTableRowHit:
       type: object
       additionalProperties: false
@@ -18502,6 +18672,34 @@ components:
           format: date-time
           nullable: true
           description: When the cited record was last updated at its source.
+        sourceCreatedAtTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source created the record (epoch ms). Null when the source gave no date; never the sync time. A Collections upload's is its upload time unless the file carried its own.
+        sourceLastModifiedTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source last changed the record (epoch ms). Null when the source gave no date; never the sync time.
+        location:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: The names of the folders above the record that the viewer may open, root first. Null when none can be shown or the calling app's limit does not cover the record's app whole.
+        author:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Added when the conversation is read, for the viewer and only for a record they can read; never stored. Who wrote the record (an AUTHORED_BY person). Null when none is recorded; absent when it could not be read.
+        lastModifiedBy:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Who last changed the record (a LAST_MODIFIED_BY person). Null when none is recorded; absent when it could not be read.
     PersistedSemanticSearchCitation:
       type: object
       additionalProperties: false
@@ -31468,6 +31666,20 @@ components:
                     type: string
         moreRecords:
           type: boolean
+    PersonOption:
+      type: object
+      description: A person the caller may pick in a people filter.
+      required: [id, name, isCurrentUser]
+      properties:
+        id:
+          type: string
+          description: The person's id, to send in `filters.people[].ids`.
+        name:
+          type: string
+          description: The person's name (a member's email when they have no name).
+        isCurrentUser:
+          type: boolean
+          description: True for the caller.
     EntityCapabilities:
       type: object
       description: Which entity lookups the caller is served; see `GET /search/entities/capabilities`.
@@ -54266,6 +54478,19 @@ paths:
           schema:
             type: string
           example: f3a4b5b6-5b6c-4e85-9097-3202cfe696fc
+        - name: authorIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, each made of letters, digits and `.`, `_`, `:` or `-`.
+            Lists the records with an author edge to any of them (OR). It combines with the other filters as AND,
+            turns on the flattened search like the other content filters, and rides in the cursor. Apps, record
+            groups and folders have no author, so none is listed. An id of another organisation, or one that does not
+            exist, lists nothing. More ids, or an id in another format, is answered `400`. Find the people to pass
+            with `GET /search/people` (`connectorIds` keeps it to the app or collection you list).
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
         - name: indexingStatus
           in: query
           required: false
@@ -54819,6 +55044,19 @@ paths:
           schema:
             type: string
           example: "f3a4b5b6-5b6c-4e85-9097-3202cfe696fc"
+        - name: authorIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, each made of letters, digits and `.`, `_`, `:` or `-`.
+            Lists the records with an author edge to any of them (OR). It combines with the other filters as AND,
+            turns on the flattened search like the other content filters, and rides in the cursor. Apps, record
+            groups and folders have no author, so none is listed. An id of another organisation, or one that does not
+            exist, lists nothing. More ids, or an id in another format, is answered `400`. Find the people to pass
+            with `GET /search/people` (`connectorIds` keeps it to the app or collection you list).
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
         - name: indexingStatus
           in: query
           required: false
@@ -100950,6 +101188,9 @@ paths:
         records whose name (or, for code, file path) matches a shell-style
         glob such as `*.py`. `filters.apps` or `filters.kb` ids the caller
         cannot reach are ignored; if none remain the result is empty.
+        Exact-text search does not apply `filters.people`:
+        a request with it returns no records, with `coverage.complete`
+        `false` and a `coverage.note` that says so.
 
         **Scopes:** a token with `semantic:read` or `semantic:write` may call
         this; it only reads.
@@ -101195,6 +101436,116 @@ paths:
           description: Unexpected server error.
         '503':
           description: Access could not be checked, or the AI search service could not be reached; try again.
+        '504':
+          description: The AI search service did not answer in time.
+
+  /search/people:
+    get:
+      tags:
+        - Semantic Search
+      summary: Find people to filter by
+      description: |
+        People to pick in an Author filter (or, with `role=editor`, a Last modified by
+        filter): those whose name starts with `q`, or whose email is `q`, and who are
+        linked by that role to a record the caller can read. With `agentKey`, only
+        records in that agent's knowledge count. The organisation directory is never
+        listed: a name that matches no one and a person linked only to records the
+        caller cannot read both give an empty list. With `connectorIds`, only records
+        in those apps or collections count.
+
+        An empty `q` lists only the caller, marked `isCurrentUser`. Names match by
+        prefix from 3 characters; 2 characters match a whole name only; an exact name
+        or email is preferred over a prefix. The lookup reads the people the name
+        matches, never every record the caller can read, under a time limit: a name
+        that cannot be checked in time answers 503, and more of the name narrows it.
+      operationId: searchPeople
+      security:
+        - bearerAuth: []
+        - oauth2: [semantic:read]
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: Empty, or 2 to 200 characters of a name, or a whole email.
+          schema:
+            type: string
+            maxLength: 200
+            default: ""
+        - name: agentKey
+          in: query
+          required: false
+          description: Count only records in this agent's knowledge. An agent the caller cannot use answers 404.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[A-Za-z0-9_\-:.]+$'
+        - name: role
+          in: query
+          required: false
+          description: "`author` (the default) or `editor` (last modified by)."
+          schema:
+            type: string
+            enum: [author, editor]
+            default: author
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 20
+            default: 20
+        - name: connectorIds
+          in: query
+          required: false
+          description: |
+            Comma-separated ids of apps or collections (at most 100). Only records in them count. It only
+            narrows: an id the caller cannot read adds nothing.
+          schema:
+            type: string
+            maxLength: 8000
+            pattern: '^[A-Za-z0-9_\-:.,]*$'
+      responses:
+        '200':
+          description: The people, the caller first, then by name.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 20
+                items:
+                  $ref: '#/components/schemas/PersonOption'
+        '400':
+          description: |
+            A parameter is out of range, or:
+            - `q` has 1 character: "Type at least 2 characters of a name or a whole email."
+            - the agent's knowledge is too large to search, as it is for a chat with that agent: "This agent's knowledge is too large to search."
+            - `connectorIds` names more than 100 sources: "Name at most 100 sources."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid bearer token.
+        '403':
+          description: |
+            The bearer token lacks the `semantic:read` or `semantic:write` scope, or the caller's account is removed,
+            switched off or a service account. Such a caller lists no one, not even themselves.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The agent does not exist or the caller cannot use it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error.
+        '503':
+          description: Access could not be checked in time, or the AI search service could not be reached. This is not an empty result; try again, or type more of the name.
         '504':
           description: The AI search service did not answer in time.
 

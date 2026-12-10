@@ -40,6 +40,8 @@ import {
   AttachmentRef,
   DurableAgentRunHandle,
   type ChatKnowledgeFilters,
+  type PeopleFilterClause,
+  type PersonOption,
   CHAT_ATTACHMENT_UPLOAD_TIMEOUT_MS,
 } from './types';
 import { hasAnyFilter } from './utils/tree-selection';
@@ -440,13 +442,28 @@ function sanitizeFilters(filters: Partial<ChatKnowledgeFilters> | null | undefin
   const recordGroups = sanitizeFilterIds(filters?.recordGroups);
   const records = sanitizeFilterIds(filters?.records);
   const recordsExact = sanitizeFilterIds(filters?.recordsExact);
+  const people = sanitizePeopleClauses(filters?.people);
   return {
     apps: sanitizeFilterIds(filters?.apps),
     kb: sanitizeFilterIds(filters?.kb),
     ...(recordGroups.length > 0 ? { recordGroups } : {}),
     ...(records.length > 0 ? { records } : {}),
     ...(recordsExact.length > 0 ? { recordsExact } : {}),
+    ...(people.length > 0 ? { people } : {}),
   };
+}
+
+/** The server refuses an empty clause with 400, so a clause with no ids is left out. */
+function sanitizePeopleClauses(clauses: PeopleFilterClause[] | undefined): PeopleFilterClause[] {
+  return (clauses ?? [])
+    // At most 20 ids per clause, as the server allows (the composer caps the picker there too).
+    .map((c) => ({ roles: [...new Set(c?.roles ?? [])], ids: [...new Set(sanitizeFilterIds(c?.ids))].slice(0, 20) }))
+    .filter((c) => c.roles.length > 0 && c.ids.length > 0);
+}
+
+/** Has the composer narrowed the turn by anything: a place or a person. */
+function hasAnyTurnFilter(filters: ChatKnowledgeFilters): boolean {
+  return hasAnyFilter(filters) || Boolean(filters.people?.length);
 }
 
 /**
@@ -461,7 +478,12 @@ function buildFiltersPayload(
   filters: Partial<ChatKnowledgeFilters> | null | undefined,
 ): Record<string, unknown> {
   const valid = sanitizeFilters(filters);
-  return hasAnyFilter(valid) ? { filters: valid } : {};
+  if (!hasAnyTurnFilter(valid)) return {};
+  if (hasAnyFilter(valid)) return { filters: valid };
+  // People with no place picked: empty `apps`/`kb` would read as "no source" (the universal agent then
+  // searches nothing), so they are left out and the turn keeps every source, as with no filter at all.
+  const { apps: _apps, kb: _kb, ...rest } = valid;
+  return { filters: rest };
 }
 
 /**
@@ -1357,6 +1379,37 @@ export const ChatApi = {
    * Search across knowledge bases and connectors.
    * Endpoint: POST /api/v1/search
    */
+  /**
+   * People the composer's Author picker offers: only authors of records the caller can read (inside
+   * the agent's knowledge when `agentKey` is set), never the org directory. An empty `q` returns the
+   * caller only. Errors reach the picker, which says so.
+   */
+  async searchPeople(
+    params: { q: string; agentKey?: string | null; role?: 'author' | 'editor' },
+    signal?: AbortSignal,
+  ): Promise<PersonOption[]> {
+    const { data } = await apiClient.get<unknown>('/api/v1/search/people', {
+      params: {
+        q: params.q,
+        ...(params.agentKey ? { agentKey: params.agentKey } : {}),
+        ...(params.role && params.role !== 'author' ? { role: params.role } : {}),
+        limit: 20,
+      },
+      signal,
+      suppressErrorToast: true,
+    });
+    const rows = Array.isArray(data)
+      ? data
+      : Array.isArray((data as { people?: unknown } | null)?.people)
+        ? (data as { people: unknown[] }).people
+        : [];
+    return rows.flatMap((row) => {
+      const r = row as Partial<PersonOption> | null;
+      if (!r || typeof r.id !== 'string' || !r.id || typeof r.name !== 'string') return [];
+      return [{ id: r.id, name: r.name, isCurrentUser: r.isCurrentUser === true }];
+    });
+  },
+
   async search(request: SearchRequest, signal?: AbortSignal): Promise<SearchResponse> {
     const { data } = await apiClient.post<SearchResponse>(
       '/api/v1/search',

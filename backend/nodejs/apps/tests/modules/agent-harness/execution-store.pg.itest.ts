@@ -733,6 +733,7 @@ for (const bin of pgBins()) {
             const parent = await r.claim(run, 'worker-p', 30_000);
             const spawned = await new ChildRunService({
               runs: b.executionStore,
+              inputs: b.inputs,
               children: b.childRuns!,
               journals: new JournalService(b.payloads, testCipher()),
             }).spawn(

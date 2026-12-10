@@ -33,6 +33,8 @@ import {
   pointMessageAtCopies,
 } from './fork-artifacts';
 import { detachCopiedRuns } from './copied-runs';
+import { messageActor } from './viewer-redaction';
+import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import {
   harnessVersionOf,
   pinForkExecutor,
@@ -200,6 +202,26 @@ export function stubCollaboratorTurn(
     citations: [],
     foreignTurn: true,
   } as unknown as IMessage;
+}
+
+/**
+ * The copy of a message holds the people filter only when the forker is who sent it: the ids and names the
+ * sender chose are theirs (the rule a viewer is shown, `appliedFiltersFor`). `owner` is the source's initiator.
+ */
+export function withPeopleOfSenderOnly(
+  message: IMessage,
+  owner: string,
+  forkerId: string,
+): IMessage {
+  if (message.appliedFilters === undefined) return message;
+  const kept = appliedFiltersFor(
+    message.appliedFilters,
+    messageActor(message, owner),
+    forkerId,
+  );
+  return kept === message.appliedFilters
+    ? message
+    : { ...message, appliedFilters: kept };
 }
 
 /** A stored id as text: a string as is, an ObjectId as its hex. */
@@ -528,15 +550,20 @@ export async function copySessionUpToMessage(
     idOfValue(source.initiator) ?? idOfValue(source.userId),
     userId,
   );
+  const ownerId = idOfValue(source.initiator) ?? idOfValue(source.userId) ?? '';
   const append = async (rows: object[]): Promise<void> => {
     if (rows.length === 0) return;
     const copied = rows.map((row) =>
       pointMessageAtCopies(
         withExpiredApprovals(
-          stubCollaboratorTurn(
-            detachCopiedRuns(
-              stripMessageForCopy(row as unknown as Record<string, unknown>),
+          withPeopleOfSenderOnly(
+            stubCollaboratorTurn(
+              detachCopiedRuns(
+                stripMessageForCopy(row as unknown as Record<string, unknown>),
+              ),
+              userId,
             ),
+            ownerId,
             userId,
           ),
         ),
@@ -847,13 +874,21 @@ const compareCopyOf =
   (row: MessageRow): NewMessage => {
     const dto = row.dto as unknown as ReaderRow;
     // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
-    const theirs =
-      rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId) !== userId;
-    return copyOf(
+    const asker = rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId);
+    const theirs = asker !== userId;
+    const shown =
       theirs && answersACard(dto)
         ? { ...row, dto: withheldCardAnswer(row.dto) }
-        : row,
-    );
+        : row;
+    // The people another person filtered by are theirs: the copy would read as the caller's own filter.
+    return copyOf({
+      ...shown,
+      dto: withPeopleOfSenderOnly(
+        shown.dto as unknown as IMessage,
+        asker ?? '',
+        userId,
+      ) as unknown as typeof shown.dto,
+    });
   };
 
 export interface CompareBranchResult {

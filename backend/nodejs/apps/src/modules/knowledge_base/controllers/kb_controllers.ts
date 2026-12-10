@@ -219,6 +219,7 @@ export const getKnowledgeHubNodes =
         recordTypes: 'record_types',
         origins: 'origins',
         connectorIds: 'connector_ids',
+        authorIds: 'author_ids',
         kbIds: 'kb_ids',
         indexingStatus: 'indexing_status',
         createdAt: 'created_at',

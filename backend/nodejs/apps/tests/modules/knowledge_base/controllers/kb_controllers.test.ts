@@ -41,6 +41,7 @@ import {
   getRecordBuffer,
   moveRecord,
 } from '../../../../src/modules/knowledge_base/controllers/kb_controllers'
+import { knowledgeHubNodesSchema } from '../../../../src/modules/knowledge_base/validators/validators'
 import {
   getConnectorStats,
   reindexConnector,
@@ -308,6 +309,30 @@ describe('Knowledge Base Controller', () => {
       expect(execStub.calledOnce).to.be.true
       expect(execStub.firstCall.args[0]).to.include('/api/v1/knowledge-hub/nodes')
       expect(execStub.firstCall.args[4]).to.deep.equal({ timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS })
+    })
+
+    it('authorIds forwarded, 21 ids refused', async () => {
+      const handler = getKnowledgeHubNodes(createMockAppConfig())
+      const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { items: [] },
+      })
+      const ids = Array.from({ length: 20 }, (_, i) => `person-${i}`)
+
+      await handler(createMockRequest({ query: { authorIds: ids.join(',') } }), createMockResponse(), createMockNext())
+
+      const forwarded = new URL(execStub.firstCall.args[0]).searchParams
+      expect(forwarded.get('author_ids')).to.equal(ids.join(','))
+      const parse = (authorIds: string) => knowledgeHubNodesSchema.safeParse({ query: { authorIds, view: 'all' } })
+      expect(parse(ids.join(',')).success).to.be.true
+      expect(parse(ids.join(',')).data?.query.view).to.equal('all')
+      const tooMany = parse([...ids, 'person-20'].join(','))
+      expect(tooMany.success).to.be.false
+      for (const bad of ['priya@example.com', 'a b', '../x', 'x/y', '-lead']) {
+        const refused = parse(`ok-1,${bad}`)
+        expect(refused.success, bad).to.be.false
+        expect(JSON.stringify(refused.error?.issues)).not.to.include(bad)
+      }
     })
 
     describe('with a read service', () => {

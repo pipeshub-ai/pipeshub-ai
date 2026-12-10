@@ -36,7 +36,7 @@ import {
   searchDegradedMeta,
 } from '../utils/utils';
 import { hydrateScopedRequestAsUser } from '../utils/scoped-request';
-import { viewerOf } from '../utils/viewer-redaction';
+import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
 import { withoutSourcesRead } from '../services/conversation/privacy/label';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
 import {
@@ -294,7 +294,11 @@ const nonStreamingTurn =
           .find((m) => m.messageType === 'bot_response')?._id;
         const conversation = await conversationForViewer(
           appConfig,
-          viewerOf(userId, orgId),
+          viewerOf(
+            userId,
+            orgId,
+            'user' in req ? connectionLimitOf(req.user) : undefined,
+          ),
           turn.conversation as Record<string, unknown> & {
             messages?: unknown;
           },

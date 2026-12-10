@@ -87,6 +87,48 @@ on:
       - 'backend/python/app/services/graph_db/graph_db_provider_factory.py'
       - 'backend/python/app/models/permission.py'
       - 'backend/python/tests/integration/graph_db/postgres/**'
+      # postgres/test_people_candidates.py runs the cases of graph_db/people_candidates_support.py on the oracle's world
+      - 'backend/python/tests/integration/graph_db/people_candidates_support.py'
+      - 'backend/python/tests/integration/graph_db/people_filter_support.py'
+      # postgres/test_people_lookup.py: the people a caller may pick in a people filter (GET /search/people)
+      - 'backend/python/tests/integration/graph_db/people_lookup_support.py'
+      - 'backend/python/app/modules/retrieval/people_lookup.py'
+      - 'backend/python/app/api/routes/entity_tools.py'
+      # postgres/test_agent_people.py resolves the knowledge tools' people argument on the store
+      - 'backend/python/tests/integration/graph_db/agent_people_support.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # postgres/test_records_matching.py: get_record_ids_matching held to the reference model
+      - 'backend/python/tests/integration/graph_db/records_matching_support.py'
+      # postgres/test_search_under_filters.py: the search scope's golden parity and search, grep and titles end to end
+      - 'backend/python/app/modules/retrieval/retrieval_service.py'
+      - 'backend/python/tests/integration/graph_db/search_under_filters_support.py'
+      - 'backend/python/tests/integration/graph_db/search_e2e_support.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
+      - 'backend/python/app/modules/retrieval/title_hits.py'
+      - 'backend/python/app/utils/pattern_match.py'
+      # postgres/test_restricted_page_search.py: a restricted page never crowds a readable one out of the search
+      - 'backend/python/tests/integration/graph_db/restricted_page_support.py'
+      - 'backend/python/tests/integration/graph_db/provenance_property_support.py'
+      - 'backend/python/tests/integration/graph_db/goldens/**'
+      - 'backend/python/tests/integration/graph_db/title_store_support.py'
+      # postgres/test_record_people_summary.py: a hit's Author and Last modified by, one query per response
+      - 'backend/python/tests/integration/graph_db/records_people_summary_support.py'
+      - 'backend/python/app/modules/retrieval/result_provenance.py'
+      # postgres/test_kh_author_filter.py: the Knowledge listing's Author filter and options, held to graph_db/kh_author_support.py
+      - 'backend/python/tests/integration/graph_db/kh_author_support.py'
+      - 'backend/python/app/connectors/sources/localKB/**'
+      - 'backend/python/app/modules/retrieval/allowed_scope.py'
+      # postgres/test_record_filter_{oracle,driver,review}.py run the record-filter engine and both its drivers, on cases shared
+      # with the Neo4j and ArangoDB suites, and the test-only membership kind
+      - 'backend/python/app/modules/retrieval/record_filter/**'
+      - 'backend/python/tests/integration/graph_db/record_filter_*_support.py'
+      - 'backend/python/tests/support/membership_kind.py'
+      - 'backend/python/app/harness/knowledge/read_gate.py'
+      - 'backend/python/app/modules/retrieval/people_filter.py'
+      - 'backend/python/tests/unit/modules/retrieval/people_*.py'
+      - 'backend/python/app/modules/retrieval/person_roles.py'
+      - 'backend/python/app/modules/retrieval/entity_permissions.py'
       - 'backend/python/tests/integration/test_duplicate_copies_found_by_real_search_e2e.py'
       - 'backend/python/tests/integration/test_duplicate_handoff_window_e2e.py'
       - 'backend/python/tests/integration/test_duplicate_handoff_window_fuzz_e2e.py'
@@ -323,6 +365,8 @@ jobs:
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
           args=(tests/integration/graph_db/postgres -m integration -p no:cacheprovider -p pg_runtime_shards --pg-shard ${{ matrix.shard }})
+          # postgres/test_people_filter.py's generated worlds: 3 per pull request, 200 fresh ones each night.
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-graph.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --durations=30 --junitxml="$RUNNER_TEMP/py-graph-junit.xml"
 

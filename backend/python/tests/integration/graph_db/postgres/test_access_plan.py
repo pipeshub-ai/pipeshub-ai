@@ -232,7 +232,7 @@ async def test_the_walk_down_reads_each_child_by_its_key_on_every_edges_leaf_the
         # before this one left there, and only some of their states make the planner scan the leaf.
         await admin.execute("UPDATE pg_class SET reltuples = 3, relpages = greatest(pg_relation_size(oid) / 8192, 1) WHERE relnamespace = 'graph'::regnamespace AND relname ~ '^nodes_h[0-9]+$'")
         for o in orgs:
-            for sql, args, taken in ((CHILDREN, ("app", []), kids // 2), (CHILDREN_OPEN, (), kids)):
+            for sql, args, taken in ((CHILDREN, ("app", [], None), kids // 2), (CHILDREN_OPEN, (None,), kids)):
                 async def explain(tx: Tx, sql: str = sql, args: tuple = args, o: str = o) -> tuple[object, int]:
                     async with seeks(tx):
                         plan = await tx._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, o, ["recordGroups"], ["big"], ["PARENT_CHILD", "ATTACHMENT"], *args)
