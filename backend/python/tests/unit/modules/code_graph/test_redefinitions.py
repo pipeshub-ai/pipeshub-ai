@@ -111,3 +111,43 @@ def test_only_blocks_parsed_under_the_new_naming_are_shadowed() -> None:
     new = build_symbol_index(_raises_rows("2026.12.9"), {"recL": "app/lib.py"})
     assert new.shadowed == {"b2", "b3"} and new.candidates("raises") == ["b1"]
     assert build_symbol_index(_raises_rows("2026.12.10"), {"recL": "app/lib.py"}).shadowed == {"b2", "b3"}
+
+
+REDEFINED_CLASS = b'''
+class C:
+    def f(self):
+        return "old f"
+
+    def g(self):
+        return self.f()
+
+
+Old = C
+
+
+class C:
+    def f(self):
+        return "new f"
+
+    def f(self):
+        return "newer f"
+'''
+
+
+def test_a_method_is_shadowed_only_within_its_own_class_definition() -> None:
+    names = _names(REDEFINED_CLASS, "python")
+    assert "old f" in names["method:C#2.f"] and "old f" in names["class:C#2"]
+    assert "newer f" in names["method:C.f"] and "return \"new f\"" in names["method:C.f#2"]
+
+
+@pytest.mark.asyncio
+async def test_self_reaches_the_method_of_its_own_class_definition(graph, index_file) -> None:
+    await index_file("recC", "app/c.py", REDEFINED_CLASS, "python")
+    await _build(graph)
+    assert _targets(graph, CALLS, "app/c.py") == {"app/c.py::method:C#2.f"}
+
+
+def test_definitions_in_if_branches_stay_distinct_from_the_module_level_one() -> None:
+    src = b"if X:\n    def f():\n        return 1\nelse:\n    def f():\n        return 2\n\n\ndef f():\n    return 3\n"
+    names = _names(src, "python")
+    assert "return 3" in names["function:f"] and {"function:f#2", "function:f#3"} <= names.keys()

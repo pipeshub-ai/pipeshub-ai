@@ -278,26 +278,43 @@ class CodeFileParser:
         """
         qnames = [qualified_name_for(sym.kind, sym.name, sym.parent_chain, start_line=sym.start_line,
                                      end_line=sym.end_line, content=sym.text) for sym in symbols]
+        raw = list(qnames)
         # A C++ forward declaration (`class Conn;` above `class Conn {...}`) is numbered after the definitions, so the
         # definition keeps the plain name its out-of-line methods (`Conn::open`) are named under.
         order = sorted(range(len(symbols)), key=lambda i: _forward_declaration(symbols[i]))
-        plain: dict[str, int] = {}
+        levels = [order]
         if language == "python":
-            # Python binds a name to its last definition, so that one is the plain name callers reach: past
-            # `@overload` stubs to the implementation, and a property's getter, not its setter.
-            for i, qname in enumerate(qnames):
-                if qname not in plain or not _never_the_binding(symbols[i]):
-                    plain[qname] = i
+            # Named level by level of scope depth, each under its enclosing definition's final name: two `class C`
+            # definitions' methods are `C#2.f` and `C.f`, so only a later `f` in the same class definition
+            # shadows one. Definitions sharing a name share a depth, so each level picks its plain names whole.
+            depth = [len(sym.parent_chain) for sym in symbols]
+            levels = [[i for i in order if depth[i] == d] for d in sorted(set(depth))]
         used: dict[str, int] = {}
         out: list[str] = [""] * len(symbols)
-        for i in order:
-            qname = qnames[i]
-            if plain.setdefault(qname, i) == i:
-                out[i] = qname
-                continue
-            seen = used.get(qname, 1) + 1
-            used[qname] = seen
-            out[i] = f"{qname}#{seen}"
+        for level in levels:
+            plain: dict[str, int] = {}
+            if language == "python":
+                for i in level:
+                    kind, _, path = raw[i].partition(":")
+                    owner = symbols[i].parent  # the nearest enclosing definition: past `if`/`try` statements
+                    while owner is not None and not path.startswith(f"{raw[owner].partition(':')[2]}."):
+                        owner = symbols[owner].parent
+                    if owner is not None and out[owner] != raw[owner]:
+                        prefix = raw[owner].partition(":")[2]
+                        qnames[i] = f"{kind}:{out[owner].partition(':')[2]}{path[len(prefix):]}"
+                # Python binds a name to its last definition, so that one is the plain name callers reach: past
+                # `@overload` stubs to the implementation, and a property's getter, not its setter.
+                for i in level:
+                    if qnames[i] not in plain or not _never_the_binding(symbols[i]):
+                        plain[qnames[i]] = i
+            for i in level:
+                qname = qnames[i]
+                if plain.setdefault(qname, i) == i:
+                    out[i] = qname
+                    continue
+                seen = used.get(qname, 1) + 1
+                used[qname] = seen
+                out[i] = f"{qname}#{seen}"
         return out
 
     def _to_container(self, parsed: ParsedFile, file_path: str, record_name: str) -> BlocksContainer:

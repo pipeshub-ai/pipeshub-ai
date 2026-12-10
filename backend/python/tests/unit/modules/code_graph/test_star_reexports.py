@@ -180,3 +180,36 @@ async def test_a_base_class_through_a_reexport_is_the_defining_class(graph, inde
     assert "pkg/models/base.py::class:Model" in targets
     assert "pkg/models/fields.py::class:DateTimeField" in targets
     assert "other/model.py::class:Model" not in targets
+
+
+SCOPED_ALIAS_HELPER = b'''
+def helper():
+    import pkg2.models as m
+
+    class B(m.Model):
+        pass
+    return B
+'''
+
+SCOPED_ALIAS_CLASS = b'''
+class A(m.Model):
+    pass
+'''
+
+
+@pytest.mark.parametrize("helper_first", [True, False])
+@pytest.mark.parametrize("rec", ["recA", "recB", "recC", "recD"])
+async def test_a_base_through_an_alias_is_the_module_level_import(graph, index_file, rec, helper_first) -> None:
+    # A helper's local `import pkg2.models as m` binds `m` only inside it: the module-level class keeps pkg1's.
+    # The overwrite in the file-wide map depended on block-key order, hence several record ids and layouts.
+    parts = [b"import pkg1.models as m\n", SCOPED_ALIAS_HELPER, SCOPED_ALIAS_CLASS]
+    if not helper_first:
+        parts = [parts[0], parts[2], parts[1]]
+    for pkg in ("pkg1", "pkg2"):
+        await index_file(f"{pkg}i", f"{pkg}/__init__.py", b"", "python")
+        await index_file(f"{pkg}m", f"{pkg}/models.py", b"class Model:\n    pass\n", "python")
+    await index_file(rec, "app/user.py", b"\n".join(parts), "python")
+    await _build(graph)
+    assert _targets(graph, INHERITS, "app/user.py") == {"pkg1/models.py::class:Model", "pkg2/models.py::class:Model"}
+    a = next(e for e in graph.code_edges(INHERITS) if graph.blocks[e["_from"].split("/", 1)[1]]["name"] == "A")
+    assert graph.blocks[a["_to"].split("/", 1)[1]]["recordId"] == "pkg1m"
