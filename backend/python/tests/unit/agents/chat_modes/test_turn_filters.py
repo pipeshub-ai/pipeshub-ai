@@ -1,0 +1,248 @@
+"""A chat turn's people reach every search of the turn (TS-RET-13); a chat body's dates are not read, as on main.
+
+``filters.people`` rides in the turn's ``filters``. The chat and agent routes take no date fields (an unknown body
+field is ignored), so the turn has no ``time_range`` (``TURN_TIME_RANGE_KEY``) and its searches carry none.
+"""
+from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from starlette.datastructures import QueryParams
+
+from app.agents.actions.knowledge_graph.ops.search import execute_search
+from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
+from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_SUMMARIES_ENV_VAR
+from app.agents.chat_modes.prefetch import prefetch_retrieval
+from app.modules.agents.qna.chat_state import build_initial_state
+from app.modules.retrieval.turn_filters import (
+    TURN_TIME_RANGE_KEY,
+    TURN_TIME_RANGE_STATE_KEY,
+    intersect_time_ranges,
+    turn_time_range,
+)
+
+_PEOPLE = [{"roles": ["author"], "self": True}]
+_DATES = {"createdAfter": "2025-01-01", "createdBefore": "2025-03-31"}
+_TURN, _ = parse_time_range(created_after="2025-01-01", created_before="2025-03-31")
+
+
+@pytest.fixture(autouse=True)
+def _plain_ranked_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(TIMELINE_SUMMARIES_ENV_VAR, "false")
+
+
+async def _assistant_query_dict(**body: Any) -> dict[str, Any]:  # noqa: ANN401
+    """What the assistant route hands the chat loop for ``body``."""
+    from app.api.routes.chatbot import ChatQuery, _generate_chat_stream_via_agent_loop
+
+    request = MagicMock()
+    request.state.user = {"orgId": "org-1", "userId": "user-1", "email": "u@example.com"}
+    request.query_params = QueryParams({"sendUserInfo": "true"})
+    request.app.container.logger.return_value = MagicMock()
+
+    async def _fake_run_chat_stream(*_args: Any, **_kwargs: Any):  # noqa: ANN401, ANN202
+        yield "event: complete\ndata: {}\n\n"
+
+    from tests.support.ai_mode_config import cloud_mode
+
+    # The route reads the org's AI mode before it builds the model; these tests are about the turn dict, so cloud.
+    with cloud_mode(), patch(
+        "app.api.routes.chatbot.get_llm_for_chat",
+        new=AsyncMock(return_value=(MagicMock(), {"provider": "openai", "isMultimodal": False}, {})),
+    ), patch("app.api.routes.chatbot.run_chat_stream", side_effect=_fake_run_chat_stream) as run:
+        [_ async for _ in _generate_chat_stream_via_agent_loop(
+            request, ChatQuery(query="what did I send?", **body), AsyncMock(), MagicMock(), AsyncMock(),
+        )]
+    return run.call_args.args[0]
+
+
+def _empty_retrieval() -> AsyncMock:
+    retrieval = AsyncMock()
+    retrieval.search_with_filters = AsyncMock(
+        return_value={"status_code": 200, "searchResults": [], "virtual_to_record_map": {}},
+    )
+    return retrieval
+
+
+@pytest.mark.asyncio
+async def test_assistant_turn_people_reach_search() -> None:
+    """The assistant route keeps the turn's people in ``filters``; the state built from them gives a knowledge tool
+    search the people. Dates in the body are ignored, as on main."""
+    query_dict = await _assistant_query_dict(filters={"apps": ["app-1"], "people": _PEOPLE}, **_DATES)
+
+    assert query_dict["filters"]["people"] == _PEOPLE
+    assert query_dict.get(TURN_TIME_RANGE_KEY) is None
+
+    retrieval = _empty_retrieval()
+    state = build_initial_state(
+        query_dict, {"userId": "user-1", "orgId": "org-1"}, MagicMock(), logging.getLogger("test"), retrieval,
+        AsyncMock(), None, MagicMock(), "", "", {}, "react", has_sql_connector=False,
+    )
+    assert state.get(TURN_TIME_RANGE_STATE_KEY) is None
+    with patch("app.agents.actions.knowledge_graph.ops.search.run_pattern_match_with_llm_grep") as grep:
+        await execute_search(state, "what did I send?")
+
+    kwargs = retrieval.search_with_filters.await_args.kwargs
+    assert kwargs["filter_groups"]["people"] == _PEOPLE
+    assert "types" not in kwargs["filter_groups"]
+    assert kwargs.get("time_range") is None
+    assert kwargs["user_id"] == "user-1"
+    grep.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_assistant_turn_people_reach_the_tools_that_open_records_by_id() -> None:
+    """The turn's people also hold for ``fetch_record`` (and every tool reading ``turn_people``): the state built
+    from the route asks the record-filter engine with them, for the token user, and a record they did not write
+    reads as one that does not exist."""
+    from app.agents.actions.knowledge_graph.ops.fetch import _ids_outside_scope
+    from app.modules.retrieval.allowed_scope import frozen_scope
+
+    query_dict = await _assistant_query_dict(filters={"people": _PEOPLE})
+    retrieval = AsyncMock()
+    mine = {"v-mine": "rec-mine"}
+    retrieval.allowed_scope = AsyncMock(return_value=frozen_scope(checked=mine, accessible=mine, record_level=True))
+    state = build_initial_state(
+        query_dict, {"userId": "user-1", "orgId": "org-1"}, MagicMock(), logging.getLogger("test"), retrieval,
+        AsyncMock(), None, MagicMock(), "", "", {}, "react", has_sql_connector=False,
+    )
+    context = MagicMock()
+    context.tool_state, context.graph_provider = state, AsyncMock()
+    # Both ids are content files: the people decide each (a folder or a non-record would pass).
+    context.graph_provider.get_nodes_by_field_in = AsyncMock(
+        side_effect=lambda _coll, _field, ids, **_: [{"id": i, "isFile": True} for i in ids],
+    )
+    context.user_id, context.org_id = "user-1", "org-1"
+
+    assert await _ids_outside_scope(context, ["rec-mine", "rec-theirs"]) == ["rec-theirs"]
+    args, kwargs = retrieval.allowed_scope.await_args
+    assert args[2]["people"] == _PEOPLE
+    assert kwargs["people_self_user_id"] == "user-1"
+
+
+@pytest.mark.asyncio
+async def test_assistant_turn_without_dates_has_no_turn_range() -> None:
+    query_dict = await _assistant_query_dict(filters={"apps": ["app-1"]})
+    assert query_dict.get(TURN_TIME_RANGE_KEY) is None
+    assert "people" not in query_dict["filters"]
+
+
+@pytest.mark.asyncio
+async def test_the_prefetch_holds_the_turns_people_and_no_dates() -> None:
+    """The prefetch searches once, with the turn's people; body dates and ``strictDates`` are ignored, as on main."""
+    query_dict = await _assistant_query_dict(
+        filters={"apps": ["app-1"], "people": _PEOPLE}, strictDates=True, **_DATES,
+    )
+
+    from app.agents.chat_modes.setup import ChatSetup, start_prefetch
+
+    setup = ChatSetup(chat_state={}, query_info=query_dict, attachments=MagicMock(), ref_mapper=MagicMock(),
+                      blob_store=object())
+    context = SimpleNamespace(tool_state={}, org_id="org-1", user_id="user-1", user_info={"userId": "user-1"})
+    policy = SimpleNamespace(prefetch_retrieval=True)
+    started = AsyncMock(return_value=None)
+    with patch("app.agents.chat_modes.setup.prefetch_retrieval", started), \
+            patch("app.agents.chat_modes.setup.spawn_in_request", side_effect=lambda coro: coro), \
+            patch("app.agents.chat_modes.setup.admission_from_state", return_value=None):
+        await start_prefetch(  # type: ignore[misc]
+            setup, context, policy, retrieval_service=object(), graph_provider=object(),  # type: ignore[arg-type]
+            is_multimodal_llm=False, log=logging.getLogger("test"),
+        )
+    prefetch_kwargs = started.await_args.kwargs
+    assert prefetch_kwargs["time_range"] is None
+    assert prefetch_kwargs["filters"]["people"] == _PEOPLE
+
+    retrieval = AsyncMock()
+    retrieval.search_with_filters = AsyncMock(return_value={"status_code": 404, "message": "No accessible documents"})
+    await prefetch_retrieval(
+        query="what did I send?", org_id="org-1", user_id="user-1", retrieval_service=retrieval,
+        graph_provider=object(), blob_store=object(), filters=prefetch_kwargs["filters"], limit=10,  # type: ignore[arg-type]
+        is_multimodal_llm=False, previous_conversations=None, logger=logging.getLogger("test"),
+        time_range=prefetch_kwargs["time_range"],
+    )
+    retrieval.search_with_filters.assert_awaited_once()
+    kwargs = retrieval.search_with_filters.await_args.kwargs
+    assert kwargs.get("time_range") is None
+    assert kwargs["filter_groups"]["people"] == _PEOPLE
+
+
+@pytest.mark.asyncio
+async def test_the_prefetch_is_given_a_check_over_the_turns_state() -> None:
+    """The graph context the prefetch adds is limited by the turn's own state, graph and org."""
+    from app.agents.chat_modes.setup import ChatSetup, start_prefetch
+
+    setup = ChatSetup(chat_state={}, query_info={"query": "q", "filters": {"people": _PEOPLE}},
+                      attachments=MagicMock(), ref_mapper=MagicMock(), blob_store=object())
+    context = SimpleNamespace(tool_state={}, org_id="org-1", user_id="user-1", user_info={"userId": "user-1"})
+    graph = object()
+    started = AsyncMock(return_value=None)
+    gate = AsyncMock(return_value={"r1"})
+    with patch("app.agents.chat_modes.setup.prefetch_retrieval", started), \
+            patch("app.agents.chat_modes.setup.spawn_in_request", side_effect=lambda coro: coro), \
+            patch("app.agents.chat_modes.setup.admission_from_state", return_value=None), \
+            patch("app.agents.chat_modes.setup.ids_by_turn_people", gate):
+        await start_prefetch(  # type: ignore[misc]
+            setup, context, SimpleNamespace(prefetch_retrieval=True), retrieval_service=object(),  # type: ignore[arg-type]
+            graph_provider=graph, is_multimodal_llm=False, log=logging.getLogger("test"),
+        )
+        assert await started.await_args.kwargs["admit_ids"]({"r1", "r2"}) == {"r1"}
+
+    gate.assert_awaited_once_with(context.tool_state, graph, "org-1", {"r1", "r2"})
+
+
+def test_turn_time_range_reads_the_chat_dates() -> None:
+    assert turn_time_range("2025-01-01", "2025-03-31", None, None) == _TURN
+    assert turn_time_range(None, None, None, None) is None
+    with pytest.raises(ValueError, match="invalid turn dates"):
+        turn_time_range("not a date", None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("turn", "own", "expected"),
+    [
+        (None, None, None),
+        (None, {"source_created_after_ms": 5}, {"source_created_after_ms": 5}),
+        ({"source_created_after_ms": 5}, None, {"source_created_after_ms": 5}),
+        ({"source_created_after_ms": 5, "source_created_before_ms": 9},
+         {"source_created_after_ms": 1, "source_created_before_ms": 20, "dated_only": 1},
+         {"source_created_after_ms": 5, "source_created_before_ms": 9, "dated_only": 1}),
+        ({"source_updated_before_ms": 9}, {"source_updated_before_ms": 3}, {"source_updated_before_ms": 3}),
+    ],
+)
+def test_intersect_time_ranges_never_widens(turn, own, expected) -> None:
+    assert intersect_time_ranges(turn, own) == expected
+
+
+def test_agent_turn_route_carries_people_and_ignores_dates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent route keeps the turn's people inside the agent's sources; body dates are ignored, as on main."""
+    from tests.support.agent_routes import InMemoryGraph, as_user, make_client
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_loop(query_info: dict, user_info: dict, *_a: object, **_k: object):  # noqa: ANN202
+        calls.append(query_info)
+
+        async def gen():  # noqa: ANN202
+            yield "event: complete\ndata: {}\n\n"
+        return gen()
+
+    async def llm(*_a: object, **_k: object) -> tuple[object, dict, dict]:
+        return object(), {"isMultimodal": False, "provider": "openai"}, {}
+
+    monkeypatch.setattr("app.api.routes.agent.run_agent_loop_stream", fake_loop)
+    monkeypatch.setattr("app.api.routes.agent.get_llm_for_chat", llm)
+    graph = InMemoryGraph()
+    graph.add_agent("private", "alice")
+    client, _ = make_client(graph)
+    response = client.post(
+        "/api/v1/agent/private/chat/stream", headers=as_user("alice"),
+        json={"query": "hi", "filters": {"people": _PEOPLE}, **_DATES, "strictDates": True},
+    )
+    assert response.status_code == 200, response.text
+    (query_info,) = calls
+    assert query_info["filters"]["people"] == _PEOPLE
+    assert query_info.get(TURN_TIME_RANGE_KEY) is None

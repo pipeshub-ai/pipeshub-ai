@@ -23,6 +23,8 @@ export interface ConversationFixture {
   /** False on a store that refuses access-version bumps (PostgreSQL keeps none). */
   aclVersions: boolean;
   newId(): string;
+  /** Overwrites the stored appliedFilters of a session's messages past the store's write path, as an older release left them. */
+  storeRawAppliedFilters(sessionId: string, appliedFilters: Record<string, unknown>): Promise<void>;
   /** The chat's rev and the row's change stamp, read outside the repository: a quiet close must move neither. */
   stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number; updatedAt?: number }>;
 }
@@ -85,6 +87,38 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(rows[0]!.dto.seq).to.equal(1);
       expect(rows[0]!.dto.sessionId).to.equal(s._id);
       expect(rows[0]!.dto.content).to.equal('hi');
+    });
+
+    it('appliedFilters keep people with their labels, and read back identically', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const applied = {
+        people: [
+          { roles: ['author', 'editor'], ids: ['u1', 'u2'], labels: ['Priya Shah', 'Lee'] },
+          { roles: ['assignee'], ids: ['u3'], labels: ['Sam'] },
+        ],
+      };
+      const s = await open(org, user, {}, { ...userMsg('with filters'), appliedFilters: applied });
+      const rows = await repo.listMessages(s._id, { orgId: org });
+      expect(rows[0]!.dto.appliedFilters).to.deep.include(applied);
+      const bare = await open(org, user, {}, userMsg('no filters'));
+      const bareRows = await repo.listMessages(bare._id, { orgId: org });
+      const stored = (bareRows[0]!.dto.appliedFilters ?? {}) as Record<string, unknown>;
+      expect(stored).to.not.have.property('people');
+    });
+
+    it('appliedFilters stored before people existed read back with exactly the stored keys', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, {}, userMsg('old'));
+      const old = {
+        apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }],
+        kb: [],
+        recordGroups: [],
+        records: [],
+        recordsExact: [],
+      };
+      await fx.storeRawAppliedFilters(s._id, old);
+      const rows = await repo.listMessages(s._id, { orgId: org });
+      expect(rows[0]!.dto.appliedFilters).to.deep.equal(old);
     });
 
     it('a caller-allocated id opens one session: a second open under it is refused SessionExistsError and writes nothing', async () => {

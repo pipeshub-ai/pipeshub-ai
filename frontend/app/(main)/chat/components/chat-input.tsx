@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useComposerResizeAnimation } from '../hooks/use-composer-resize-animation';
@@ -39,6 +39,17 @@ import {
   hasNonDefaultSearchCapabilities,
 } from '@/chat/components/chat-panel';
 import { MobileQueryOptionsSheet } from '@/chat/components/chat-panel/expansion-panels/mobile-query-options-sheet';
+import { ComposerFiltersButton } from '@/chat/components/composer-filters/composer-filters-button';
+import { ComposerFiltersPanel, ComposerFiltersPopover } from '@/chat/components/composer-filters/composer-filters-popover';
+import { ComposerFiltersRow } from '@/chat/components/composer-filters/composer-filters-row';
+import { COMPOSER_PANEL_WIDTH } from '@/chat/components/composer-filters/constants';
+import { useComposerFilters, useNewChatStartsEmpty } from '@/chat/components/composer-filters/use-composer-filters';
+import {
+  composerFilterCount,
+  composerFiltersOffered,
+  turnComposerScope,
+  useComposerFiltersStore,
+} from '@/chat/stores/composer-filters-store';
 import {
   WebSearchSetupDialog,
 } from '@/chat/components/chat-panel/web-search-setup-dialog';
@@ -198,16 +209,19 @@ function chipForStoredFile(ref: AttachmentRef): UploadedFile {
 const sameFiles = (a: AttachmentRef[], b: AttachmentRef[]): boolean =>
   a.length === b.length && a.every((file) => b.some((other) => other.recordId === file.recordId));
 
-/** A past answer's scope in the form the stream request takes. */
+/** A past answer's scope in the form the stream request takes, with the question's Author. */
 const appliedFiltersToApi = (af: AppliedFilters | undefined) =>
   af
-    ? buildAssistantApiFilters({
-        apps: af.apps.map((a) => a.id),
-        kb: af.kb.map((k) => k.id),
-        recordGroups: (af.recordGroups ?? []).map((g) => g.id),
-        records: (af.records ?? []).map((r) => r.id),
-        recordsExact: (af.recordsExact ?? []).map((r) => r.id),
-      })
+    ? {
+        ...buildAssistantApiFilters({
+          apps: (af.apps ?? []).map((a) => a.id),
+          kb: (af.kb ?? []).map((k) => k.id),
+          recordGroups: (af.recordGroups ?? []).map((g) => g.id),
+          records: (af.records ?? []).map((r) => r.id),
+          recordsExact: (af.recordsExact ?? []).map((r) => r.id),
+        }),
+        ...turnComposerScope(af)?.filters,
+      }
     : undefined;
 
 /** Whether the reply holds a question card, whose answers Regenerate lets a person change before the re-run. */
@@ -405,6 +419,10 @@ export function ChatInput({
   const [isAgentResourcesPanelOpen, setIsAgentResourcesPanelOpen] = useState(false);
   const [isModelPanelOpen, setIsModelPanelOpen] = useState(false);
   const [isMobileOptionsOpen, setIsMobileOptionsOpen] = useState(false);
+  // Where the phone's options sheet and the compact overflow open: their root list or the filters.
+  const [mobileOptionsPanel, setMobileOptionsPanel] = useState<'root' | 'filters'>('root');
+  const [compactMenuView, setCompactMenuView] = useState<'root' | 'filters'>('root');
+  const [isComposerFiltersOpen, setIsComposerFiltersOpen] = useState(false);
   /** "+" menu — Attach files & Internal Search / Web Search capability toggles. */
   const [isPlusMenuOpen, setIsPlusMenuOpen] = useState(false);
   const [isMobilePlusMenuOpen, setIsMobilePlusMenuOpen] = useState(false);
@@ -889,6 +907,27 @@ export function ChatInput({
   // Once open, the Collections and All records dock is the chat composer: same surface, same toolbar, apps included.
   // Only its one-line resting state, its placeholder and the scope its question carries are its own.
   const showFullUI = variant === 'full' || isExpanded;
+  // "Answer only from" applies wherever the turn reads knowledge: not the widget, not web search, not the search
+  // view (its results page has its own filter row).
+  const showComposerFilters =
+    variant !== 'widget' &&
+    composerFiltersOffered({
+      isAgent: isAgentChat,
+      agentKnowledgeDefaults,
+      queryMode: settings.queryMode,
+      searchMode: settings.mode === 'search',
+    });
+  // A new chat's filters belong to its place, so the assistant's never reach an agent's or a project's.
+  const composerContextAgentId = isAgentChat ? (agentId ?? null) : null;
+  const composerContextProjectId = isProjectChat ? (projectScope?.projectId ?? null) : null;
+  useLayoutEffect(() => {
+    useComposerFiltersStore
+      .getState()
+      .setNewChatContext({ agentId: composerContextAgentId, projectId: composerContextProjectId });
+  }, [composerContextAgentId, composerContextProjectId]);
+  const { key: composerFiltersKey, filters: composerFilterState } = useComposerFilters();
+  useNewChatStartsEmpty(composerFiltersKey);
+  const composerFiltersSet = composerFilterCount(composerFilterState);
   const resolvedWidgetPlaceholder = widgetPlaceholder || resolvedPlaceholder;
 
   const isSearchMode = settings.mode === 'search' && !isAgentChat;
@@ -1676,6 +1715,7 @@ export function ChatInput({
     // An empty edit has no question to answer; stay in edit mode so the text can be fixed.
     if (isEdit && !nextQuery.trim()) return;
     const modelOverride = regenModelOverride ?? undefined;
+    // The question's Author goes with it again, as Ask again sends it (`appliedFiltersToApi`).
     const originalFilters = appliedFiltersToApi(af);
     // Only what changed is sent; an unchanged edit is a plain regenerate.
     const storedFiles = isEdit ? (activeMessageAction.attachments ?? []) : [];
@@ -2883,6 +2923,24 @@ export function ChatInput({
         borderRadius: 'var(--radius-1)',
       }}
     >
+      {/* Editing or regenerating resends the turn's own filters, so the composer's chips would not apply. */}
+      {showComposerFilters && !activeMessageAction && (
+        <ComposerFiltersRow
+          onOpenFilters={() => {
+            if (isMobile) {
+              setMobileOptionsPanel('filters');
+              setIsMobileOptionsOpen(true);
+            } else if (isCompactToolbar) {
+              setCompactMenuView('filters');
+              setIsCompactMenuOpen(true);
+            } else {
+              setIsComposerFiltersOpen(true);
+            }
+          }}
+          onEmptied={() => composerRef.current?.focus()}
+        />
+      )}
+
       {/* Uploaded Files Preview — inside the same bordered composer. Pastes ride on the chip rail instead. */}
       {uploadedNonPasteFiles.length > 0 && (
         <Flex
@@ -3537,7 +3595,10 @@ export function ChatInput({
                 variant="ghost"
                 color="gray"
                 size="2"
-                onClick={() => setIsMobileOptionsOpen(true)}
+                onClick={() => {
+                  setMobileOptionsPanel('root');
+                  setIsMobileOptionsOpen(true);
+                }}
                 style={{ margin: 0, ...touchTarget(touch), cursor: 'pointer' }}
               >
                 <MaterialIcon name="more_horiz" size={ICON_SIZES.PRIMARY} color={toolbarIconColor} />
@@ -3556,7 +3617,13 @@ export function ChatInput({
             </Flex>
           ) : isCompactToolbar ? (
             /* Compact desktop: overflow popover with all secondary controls */
-            <Popover.Root open={isCompactMenuOpen} onOpenChange={setIsCompactMenuOpen}>
+            <Popover.Root
+              open={isCompactMenuOpen}
+              onOpenChange={(open) => {
+                setIsCompactMenuOpen(open);
+                if (!open) setCompactMenuView('root');
+              }}
+            >
               <Popover.Trigger>
                 <IconButton
                   variant={isCompactMenuOpen ? 'soft' : 'ghost'}
@@ -3576,12 +3643,62 @@ export function ChatInput({
                   ...COMPOSER_POPOVER_FITS_VIEWPORT,
                   padding: 'var(--space-2)',
                   minWidth: '220px',
+                  ...(compactMenuView === 'filters'
+                    ? { width: `min(${COMPOSER_PANEL_WIDTH}, calc(100vw - var(--space-6)))`, padding: 'var(--space-3)' }
+                    : {}),
                   backgroundColor: 'var(--color-panel-solid)',
                   borderRadius: 'var(--radius-3)',
                   boxShadow: 'var(--shadow-4)',
                 }}
               >
+                {compactMenuView === 'filters' ? (
+                  <Flex direction="column" gap="2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      color="gray"
+                      size="1"
+                      onClick={() => setCompactMenuView('root')}
+                      style={{ alignSelf: 'flex-start', cursor: 'pointer', margin: 0 }}
+                    >
+                      <MaterialIcon name="chevron_left" size={16} color="currentColor" />
+                      {t('common.back')}
+                    </Button>
+                    <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} />
+                  </Flex>
+                ) : (
                 <Flex direction="column" gap="1">
+                  {/* Answer only from */}
+                  {showComposerFilters && !isRegenerateMode && (
+                    <Flex
+                      asChild
+                      align="center"
+                      gap="2"
+                      style={{
+                        padding: 'var(--space-2) var(--space-2)',
+                        borderRadius: 'var(--radius-2)',
+                        cursor: 'pointer',
+                        border: 'none',
+                        background: composerFiltersSet > 0 ? 'var(--olive-3)' : 'transparent',
+                        width: '100%',
+                        textAlign: 'left',
+                        font: 'inherit',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        data-testid="compact-composer-filters"
+                        onClick={() => setCompactMenuView('filters')}
+                      >
+                        <MaterialIcon name="filter_list" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
+                        <Text size="2" style={{ color: 'var(--slate-12)' }}>
+                          {composerFiltersSet > 0
+                            ? t('chat.composerFilters.buttonWithCount', { count: composerFiltersSet })
+                            : t('chat.composerFilters.button')}
+                        </Text>
+                      </button>
+                    </Flex>
+                  )}
 
                   {/* Collections / Connectors */}
                   {settings.queryMode !== 'web-search' && (
@@ -3714,6 +3831,7 @@ export function ChatInput({
                     </Flex>
                   )}
                 </Flex>
+                )}
               </Popover.Content>
             </Popover.Root>
           ) : (
@@ -3901,6 +4019,19 @@ export function ChatInput({
                     </IconButton>
                   </Tooltip>
                 ) : null}
+                {showComposerFilters && !isRegenerateMode && (
+                  <ComposerFiltersPopover
+                    open={isComposerFiltersOpen}
+                    onOpenChange={setIsComposerFiltersOpen}
+                    agentKey={isAgentChat ? agentId : null}
+                  >
+                    <ComposerFiltersButton
+                      iconColor={toolbarIconColor}
+                      active={isComposerFiltersOpen}
+                      style={{ ...composerIconButtonStyle, ...touchTarget(touch) }}
+                    />
+                  </ComposerFiltersPopover>
+                )}
                 <SpeechInputButton
                   tooltip={speechTooltip}
                   ariaLabel={speechTooltip}
@@ -4046,6 +4177,8 @@ export function ChatInput({
       agentId={agentId}
       selection={composerFilters}
       onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
+      showFilters={showComposerFilters && !isRegenerateMode}
+      initialPanel={mobileOptionsPanel}
     />
 
     <WebSearchSetupDialog

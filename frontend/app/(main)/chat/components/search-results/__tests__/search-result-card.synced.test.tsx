@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 import type { SearchResultItem } from '@/chat/types';
@@ -10,8 +10,16 @@ vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
 
 afterEach(() => cleanup());
 
+// Radix's tooltip measures its trigger; jsdom has no ResizeObserver.
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver;
+
 describe('SearchResultCard', () => {
-  it('says when the record last synced', () => {
+  // The sync time is not the record's date: it is said only in a tooltip, never on the card's line.
+  it('says when the record last synced, in a tooltip only', async () => {
     const item = {
       score: 0.9,
       citationType: 'vectordb|document',
@@ -28,12 +36,18 @@ describe('SearchResultCard', () => {
       },
     } as SearchResultItem;
 
-    render(
+    const { container } = render(
       <Theme>
         <SearchResultCard result={item} onOpenSource={vi.fn()} onPreview={vi.fn()} />
       </Theme>,
     );
 
-    expect(screen.getByText('Synced 3h ago')).toBeTruthy();
+    expect(container.textContent).not.toContain('Synced');
+    const place = container.querySelector('[data-provenance-place]') as HTMLElement;
+    expect(place).toBeTruthy();
+    await act(async () => {
+      fireEvent.focus(place);
+    });
+    expect((await screen.findByRole('tooltip')).textContent).toContain('Synced to PipesHub 3 hours ago.');
   });
 });

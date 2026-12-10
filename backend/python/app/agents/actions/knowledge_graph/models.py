@@ -81,6 +81,9 @@ class NavigationView(BaseModel):
     context_block: str | None = None
     # The node's source is still being prepared (its copy is not finished): nothing could be listed yet, which is not the same as no children.
     preparing: bool = False
+    # The rows were narrowed after the page was read (the turn's people): the page's totals and positions are not
+    # theirs, so they are not shown.
+    rows_filtered: bool = False
 
 
 class LookupMatch(BaseModel):

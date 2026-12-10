@@ -85,6 +85,9 @@ if TYPE_CHECKING:
 # `answers_only_history`: a spec pinning `x.pipeshub.history` (a chat others read): the session's earlier turns reach
 # the model as their questions and answers' text, never their tool calls, results or reference data. Every worker of
 # this build.
+# `turn_filters`: a run whose input carries the chat turn's `filters.people` / `filters.types` or its date bounds, which
+# every knowledge search of this worker's runs holds to. Never guarded: run without them its searches would widen.
+# Every worker of this build.
 # Each is a name of the contract's `WorkerFeature`, which Node reads too.
 PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "agent_code",
@@ -121,6 +124,7 @@ PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "session_roles",
     "trace_content",
     "trigger_context",
+    "turn_filters",
     "turn_labels",
     "vendor_signin",
     "workspace_forks",

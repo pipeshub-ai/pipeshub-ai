@@ -13,6 +13,7 @@ import React, {
 import { Box, Button, Callout, Flex, Text } from '@radix-ui/themes';
 import { SelectedCollections } from '../selected-collections';
 import { AppliedFilters } from '../applied-filters';
+import { hasComposerApplied, withTurnComposerFilters } from '../../stores/composer-filters-store';
 import { ResponseTabs, responseTabIds } from './response-tabs';
 import { ConfidenceIndicator } from './confidence-indicator';
 import { SearchDegradedNote } from './search-degraded-note';
@@ -144,7 +145,7 @@ import { emptyCitationMaps } from './response-tabs/citations';
 import { repairStreamingMarkdown } from '../../utils/repair-streaming-markdown';
 import { citedAnswer, type CitedAnswer } from '../../utils/cited-answer';
 import { extractAnswerMarkers } from '../../utils/parse-download-markers';
-import { isAskUserQuestionTool } from '../../utils/tool-display';
+import { isAskUserQuestionTool, isRefusedQuestion } from '../../utils/tool-display';
 import { hasAnyFilter } from '../../utils/tree-selection';
 import { mentionedNodes } from '../../utils/node-mentions';
 import { DownloadTasks } from './download-tasks';
@@ -492,7 +493,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       request.filters = { apps: [], kb: [] };
     }
     if (attachments && attachments.length > 0) request.attachments = attachments;
-    void streamMessageForSlot(answerSlotId, question, request);
+    void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, appliedFilters));
   }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain]);
   const activeExpandedMessageId = useChatStore((s) =>
     answerSlotId ? s.slots[answerSlotId]?.activeExpandedMessageId ?? null : null
@@ -746,8 +747,9 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
   const EMPTY_ANSWER_FALLBACK =
     "I wasn't able to generate a response. Please try rephrasing.";
+  // A question the run's rule refused showed no card (`isRefusedQuestion`).
   const hasAskToolPart = (isStreaming ? streamingParts : persistedParts)?.some(
-    (part) => part.type === 'tool_call' && isAskUserQuestionTool(part.toolName),
+    (part) => part.type === 'tool_call' && isAskUserQuestionTool(part.toolName) && !isRefusedQuestion(part),
   );
   const hasQuestionCard = Boolean(
     persistedAskUserQuestion || askQuestionMatchesRow || hasAskToolPart,
@@ -961,10 +963,10 @@ export const ChatResponse = React.memo(function ChatResponse({
       seq: group.items[0].seq ?? Number.MAX_SAFE_INTEGER,
     }));
     if (questionState) {
-      placed.push({ kind: 'question', key: 'question', anchor: questionAnchor(effectiveParts), open: questionState === 'pending', seq: -1 });
+      placed.push({ kind: 'question', key: 'question', anchor: questionAnchor(effectiveParts, questionPayload), open: questionState === 'pending', seq: -1 });
     }
     return orderInteractions(placed, (anchor) => rowOfAnchor.get(anchor));
-  }, [approvalGroups, questionState, effectiveParts, rowOfAnchor]);
+  }, [approvalGroups, questionState, questionPayload, effectiveParts, rowOfAnchor]);
   // BGUI-4: a job's ask the card over the message box holds is answered there; the transcript keeps a pointer to it,
   // so it is not this reply's call to action and the root run's own ask stays answerable at its row.
   const floated = useFloatedAsks();
@@ -1017,7 +1019,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   const agentDisplayName = useChatStore((s) => s.agentContextDisplayName);
   const agentVersion = useRunAgentVersion(messageRun, !isStreaming);
   const viewActivity = messageRun && !unanswered ? (
-    <Flex as="span" display="inline-flex" align="center" gap="2" wrap="wrap">
+    <Flex as="span" display="inline-flex" align="center" gap="2" wrap="nowrap">
       <RunVersionLabel agentName={agentDisplayName} version={agentVersion} />
       <ViewActivityButton run={messageRun} isMobile={isMobile} onClosePreview={clearPreview} />
     </Flex>
@@ -1674,7 +1676,8 @@ export const ChatResponse = React.memo(function ChatResponse({
   const appliedNodes = mentionedNodes(appliedFilters);
 
   // With the right column beside the chat, its Context tab lists the question's sources, so none sit under it.
-  const filterChips = !panelTakesTabs && (hasAnyFilter(appliedFilters) || Boolean(filterExtras));
+  const hasAppliedChips = hasAnyFilter(appliedFilters) || hasComposerApplied(appliedFilters);
+  const filterChips = !panelTakesTabs && (hasAppliedChips || Boolean(filterExtras));
   const showFilterChips = ext.showAppliedFilters !== false && filterChips;
   const chipsUnderQuestion = showFilterChips || Boolean(attachments?.length);
   // A room row's note drawn between its question and its answer: a shared answer's line about its steps and sources.
@@ -1689,7 +1692,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       )}
       {showFilterChips && filterExtras && (
         <Flex direction="column" gap="2" style={{ marginBottom: 'var(--space-3)' }}>
-          {appliedFilters && hasAnyFilter(appliedFilters) && (
+          {appliedFilters && hasAppliedChips && (
             <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
           )}
           <Flex align="center" gap="2" wrap="wrap">{filterExtras}</Flex>

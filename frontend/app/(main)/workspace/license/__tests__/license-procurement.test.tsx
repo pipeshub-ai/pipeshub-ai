@@ -69,6 +69,7 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   upcoming: null,
   permissionSync: null,
   ignored: 0,
+  hadDevelopmentKey: false,
   upgradeGrace: null,
   ...over,
 });
@@ -284,8 +285,22 @@ describe('License page: the development key', () => {
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Development key installed' }));
   });
 
-  it('is still offered with a development key in force, to renew it, but not with a purchased key in force', async () => {
-    api.getStatus.mockResolvedValue(view({ status: 'active', license: license({ type: 'development' }) }));
+  it('is not offered once a development key was installed here, nor with a purchased key in force', async () => {
+    // In force, ended, or ended behind a later purchase that has lapsed too: billing gives a development key once.
+    for (const current of [
+      view({ status: 'active', license: license({ type: 'development' }), hadDevelopmentKey: true }),
+      view({ status: 'expired', license: license({ type: 'development' }), hadDevelopmentKey: true }),
+      view({ status: 'expired', license: license({ type: 'pro' }), hadDevelopmentKey: true }),
+    ]) {
+      api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
+      api.getStatus.mockResolvedValue(current);
+      renderPage();
+      await screen.findAllByText('Buy Business');
+      expect(screen.queryByRole('button', { name: 'Get a free development key' })).toBeNull();
+      cleanup();
+    }
+    // A lapsed purchase on an install that never had one still gets the offer.
+    api.getStatus.mockResolvedValue(view({ status: 'expired', license: license({ type: 'pro' }) }));
     renderPage();
     expect(await screen.findByRole('button', { name: 'Get a free development key' })).toBeTruthy();
     cleanup();
@@ -307,7 +322,7 @@ describe('License page: the development key', () => {
     await screen.findByLabelText('6-digit code');
     type('6-digit code', '654321');
     click('Verify and install');
-    expect((await screen.findByRole('alert')).textContent).toMatch(/A development key already belongs/);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/already had a development key/);
   });
 });
 
