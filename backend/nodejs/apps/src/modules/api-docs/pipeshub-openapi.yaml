@@ -86553,6 +86553,9 @@ paths:
             Another save moved the model to a different endpoint or baseUrl while this request's health
             check ran, whether or not this request sends one. Nothing is stored; reload the model and
             enter the credentials again.
+            It is also the answer when a save that changes only the embedding model's rate limit finds that another
+            save changed which embedding model is active, or this model's default mark, since the model was read.
+            Nothing is stored; reload the model and try again.
           content:
             application/json:
               schema:

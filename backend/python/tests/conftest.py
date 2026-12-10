@@ -484,6 +484,22 @@ def _vrid_lease_binding_is_per_test() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _membership_seq_is_per_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The membership token store is chosen by the deployment's Redis mode, and the refused mark's graph is registered by the vector store
+    that is built. A test gets an in-memory store and no registered graph, so no test dials a Redis that is not there and none sees
+    another's mark."""
+    from app.services.vector_db import membership_seq
+    from tests.support.membership_seq import InMemoryMembershipSeq
+
+    store = InMemoryMembershipSeq()
+    monkeypatch.setattr(membership_seq, "membership_seq", lambda: store)
+    monkeypatch.setattr(membership_seq._wiring, "graph", None)
+    monkeypatch.setattr(membership_seq._wiring, "config_service", None)
+    monkeypatch.setattr(membership_seq._wiring, "no_writer_logged", False)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _scope_generation_is_per_test() -> Iterator[None]:
     """The scope generation a service resolves at start is process-wide (``scope_fields._resolved``). A test that runs a
     service's start-up with a stubbed configuration leaves it unavailable (-2), and every later test in that xdist worker
