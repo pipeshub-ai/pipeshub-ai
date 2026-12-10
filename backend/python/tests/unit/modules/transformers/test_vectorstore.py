@@ -338,7 +338,7 @@ class TestIndexRecordSummary:
         vs._write_and_verify.assert_not_awaited()
 
     @staticmethod
-    def _lagging_store(vs, *, polls: list[set[str]]):
+    def _lagging_store(vs, *, polls: list[set[str]]) -> None:
         """The store reports each poll's missing ids in turn (the last one for every later poll), as a replica that catches up or a lost write."""
         _store_everything_written(vs)
         vs._poll_until_stored = AsyncMock(side_effect=polls + [polls[-1]] * 5)
