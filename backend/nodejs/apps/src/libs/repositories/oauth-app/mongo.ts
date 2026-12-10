@@ -163,8 +163,17 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
       target[key] =
         ID_FIELDS.has(key) && typeof value === 'string' ? oid(value) : value;
     }
+    const over: Record<string, unknown> = {};
     if (opts && 'overKnowledgeLimit' in opts) {
-      app.$where = storedKnowledgeLimitFilter(opts.overKnowledgeLimit);
+      Object.assign(over, storedKnowledgeLimitFilter(opts.overKnowledgeLimit));
+    }
+    if (opts?.overClientCredentials !== undefined) {
+      over.allowedGrantTypes = opts.overClientCredentials
+        ? OAuthGrantType.CLIENT_CREDENTIALS
+        : { $ne: OAuthGrantType.CLIENT_CREDENTIALS };
+    }
+    if (Object.keys(over).length > 0) {
+      app.$where = over;
     }
     try {
       await app.save();

@@ -347,10 +347,13 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
       sets.push(`updated_at = ${p.add(new Date())}`);
       if (arrays) sets.push('version = version + 1');
       // saved only over the limit the caller read: the row is locked, so the comparison and the write cannot be split
-      const stale =
+      let stale =
         opts && 'overKnowledgeLimit' in opts
           ? ` AND knowledge_limit IS NOT DISTINCT FROM ${p.add(opts.overKnowledgeLimit === undefined || opts.overKnowledgeLimit === null ? null : JSON.stringify(opts.overKnowledgeLimit))}::jsonb`
           : '';
+      if (opts?.overClientCredentials !== undefined) {
+        stale += ` AND COALESCE('client_credentials' = ANY(allowed_grant_types), false) = ${p.add(opts.overClientCredentials)}::boolean`;
+      }
       const { rows } = await k.query<AppRow>(
         fill(
           `/* pipeshub:oauth.app_update_owned */ UPDATE oauth.apps SET @{M0} WHERE @{M1}@{M2} RETURNING @{M3}`,

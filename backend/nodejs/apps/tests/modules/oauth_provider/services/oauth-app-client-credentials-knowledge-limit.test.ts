@@ -4,6 +4,7 @@ import sinon from 'sinon'
 import { Types } from 'mongoose'
 import { OAuthAppService } from '../../../../src/modules/oauth_provider/services/oauth.app.service'
 import {
+  CLIENT_CREDENTIALS_GAIN_WITH_UNREADABLE_LIMIT_MESSAGE,
   CLIENT_CREDENTIALS_KNOWLEDGE_LIMIT_UNAVAILABLE_MESSAGE,
   clientCredentialsKnowledgeLimitDefault,
   setClientCredentialsKnowledgeLimit,
@@ -13,7 +14,7 @@ import {
   OAuthAppStatus,
   OAuthGrantType,
 } from '../../../../src/modules/oauth_provider/schema/oauth.app.schema'
-import { ForbiddenError } from '../../../../src/libs/errors/http.errors'
+import { BadRequestError, ForbiddenError } from '../../../../src/libs/errors/http.errors'
 import { UnauthorizedClientError } from '../../../../src/libs/errors/oauth.errors'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { createMockLogger } from '../../../helpers/mock-logger'
@@ -208,6 +209,93 @@ describe('OAuthAppService - knowledge limit on client_credentials apps', () => {
 
       expect(error).to.equal(undefined)
       expect(app.save.calledOnce).to.equal(true)
+    })
+
+    // Two edits from one snapshot: one adding the grant, one adding a limit.
+    it('saves a change to the grants or the limit only over the grant it read', async () => {
+      const app = storedApp([OAuthGrantType.AUTHORIZATION_CODE], limit) as ReturnType<typeof storedApp> & {
+        $where?: Record<string, unknown>
+      }
+
+      await update(app, { knowledgeLimit: otherLimit })
+
+      expect(app.$where).to.deep.include({
+        allowedGrantTypes: { $ne: OAuthGrantType.CLIENT_CREDENTIALS },
+        'knowledgeLimit.apps': limit.apps,
+      })
+    })
+
+    it('saves a rename without a guard', async () => {
+      const app = storedApp([OAuthGrantType.CLIENT_CREDENTIALS]) as ReturnType<typeof storedApp> & {
+        $where?: unknown
+      }
+
+      await update(app, { name: 'Renamed' })
+
+      expect(app.$where).to.equal(undefined)
+    })
+
+    describe('with a stored limit that cannot be read', () => {
+      const malformed = { apps: 'bad' } as unknown as typeof limit
+      const empty = { apps: [], recordGroups: [], records: [] }
+      const revokeAll = () => (service as any).oauthTokenService.revokeAllTokensForApp as sinon.SinonStub
+
+      it('still saves an edit that leaves the limit alone', async () => {
+        const app = storedApp([OAuthGrantType.CLIENT_CREDENTIALS], malformed)
+
+        const error = await update(app, { name: 'Renamed' })
+
+        expect(error).to.equal(undefined)
+        expect(app.save.calledOnce).to.equal(true)
+        expect(revokeAll().called).to.equal(false)
+      })
+
+      it('removes it, and revokes every token issued under it', async () => {
+        const app = storedApp([OAuthGrantType.CLIENT_CREDENTIALS], malformed)
+
+        const error = await update(app, { knowledgeLimit: null })
+
+        expect(error).to.equal(undefined)
+        expect(app.knowledgeLimit).to.equal(undefined)
+        expect(app.save.calledOnce).to.equal(true)
+        expect(revokeAll().calledOnceWith('cid')).to.equal(true)
+      })
+
+      it('replaces it on an authorization_code app, and revokes every token issued under it', async () => {
+        const app = storedApp([OAuthGrantType.AUTHORIZATION_CODE], malformed)
+
+        const error = await update(app, { knowledgeLimit: limit })
+
+        expect(error).to.equal(undefined)
+        expect(app.knowledgeLimit).to.deep.equal(limit)
+        expect(revokeAll().calledOnceWith('cid')).to.equal(true)
+      })
+
+      for (const [name, stored] of [['malformed', malformed], ['naming nothing', empty]] as const) {
+        it(`refuses to gain client_credentials while keeping one ${name}`, async () => {
+          const app = storedApp([OAuthGrantType.AUTHORIZATION_CODE], stored)
+
+          const error = await update(app, {
+            allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE, OAuthGrantType.CLIENT_CREDENTIALS],
+          })
+
+          expect(error).to.be.instanceOf(BadRequestError)
+          expect((error as Error).message).to.equal(CLIENT_CREDENTIALS_GAIN_WITH_UNREADABLE_LIMIT_MESSAGE)
+          expect(app.save.called).to.equal(false)
+        })
+      }
+
+      it('gains client_credentials when the same save removes it', async () => {
+        const app = storedApp([OAuthGrantType.AUTHORIZATION_CODE], malformed)
+
+        const error = await update(app, {
+          allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE, OAuthGrantType.CLIENT_CREDENTIALS],
+          knowledgeLimit: null,
+        })
+
+        expect(error).to.equal(undefined)
+        expect(app.save.calledOnce).to.equal(true)
+      })
     })
   })
 

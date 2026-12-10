@@ -220,6 +220,31 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
     });
 
+    it('updateOwned over a client_credentials grant that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { name: 'Lost' }, { overClientCredentials: true });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      await repo.updateOwned(org, me, app._id, { name: 'Skipped' }, { overClientCredentials: true, ignoreStale: true });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal(app.name);
+      const granted = await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { allowedGrantTypes: [...app.allowedGrantTypes, OAuthGrantType.CLIENT_CREDENTIALS] },
+        { overClientCredentials: false, overKnowledgeLimit: null },
+      );
+      expect(granted?.allowedGrantTypes).to.include(OAuthGrantType.CLIENT_CREDENTIALS);
+      await repo.updateOwned(org, me, app._id, { name: 'Saved' }, { overClientCredentials: true });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
+    });
+
     it('updateOwned clears a field given undefined, and the key is absent afterwards', async () => {
       const org = fx.newId();
       const me = fx.newId();

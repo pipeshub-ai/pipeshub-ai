@@ -1,14 +1,20 @@
 import { KnowledgeLimit } from './oauth.types';
 
-/** The stored limit as the plain object a token claim carries. */
+const listOf = (ids: unknown): string[] =>
+  Array.isArray(ids) ? [...(ids as string[])] : [];
+
+/** The stored limit as the plain object a token claim carries. A stored list
+ * nothing validated may be missing or not a list: it reads as empty here, so
+ * showing or copying a malformed limit does not throw. A decision about what
+ * the limit allows reads it with `readStoredKnowledgeLimit` instead. */
 export const toKnowledgeLimit = (
   stored: KnowledgeLimit | null | undefined,
 ): KnowledgeLimit | undefined =>
   stored
     ? {
-        apps: [...stored.apps],
-        recordGroups: [...stored.recordGroups],
-        records: [...stored.records],
+        apps: listOf(stored.apps),
+        recordGroups: listOf(stored.recordGroups),
+        records: listOf(stored.records),
       }
     : undefined;
 

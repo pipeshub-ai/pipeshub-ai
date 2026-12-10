@@ -36544,6 +36544,12 @@ paths:
             client_credentials. ...`), or the bound one is disabled (`That service account is disabled.
             Enable it before pointing an application at it.`).
 
+            The update adds `client_credentials`, does not send `knowledgeLimit`, and the stored limit
+            cannot be read (a list missing or not of ids, or no id at all) (`HTTP_BAD_REQUEST`, `This
+            application's knowledge limit could not be read. Remove the limit in the same save that allows
+            client_credentials.`). Any other update to such an app is saved; one that sends
+            `knowledgeLimit` replaces the stored limit and revokes every token the app issued.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -36572,9 +36578,9 @@ paths:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '409':
           description: >-
-            The request changes `knowledgeLimit`, and the app's limit changed after this
-            request read it (another edit saved first). Nothing was saved. Reload the app
-            and save again.
+            The request sends `knowledgeLimit` or `allowedGrantTypes`, and the app's limit, or
+            whether it allows `client_credentials`, changed after this request read it (another
+            edit saved first). Nothing was saved. Reload the app and save again.
           content:
             application/json:
               schema:

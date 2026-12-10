@@ -18,6 +18,10 @@ export const CLIENT_CREDENTIALS_UNREADABLE_LIMIT_MESSAGE =
   "This application's knowledge limit could not be read. Remove the limit " +
   'from the application, or save it again, to get a token.';
 
+export const CLIENT_CREDENTIALS_GAIN_WITH_UNREADABLE_LIMIT_MESSAGE =
+  "This application's knowledge limit could not be read. Remove the limit " +
+  'in the same save that allows client_credentials.';
+
 /** The account an application's client_credentials tokens act as, once saved. */
 export interface ClientCredentialsSaveContext {
   orgId: string;

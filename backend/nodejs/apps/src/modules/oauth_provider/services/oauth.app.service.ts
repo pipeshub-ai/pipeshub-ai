@@ -16,10 +16,14 @@ import {
 import { idOf, isValidId } from '../../../libs/repositories/ids';
 import {
   isKnowledgeLimitWithin,
+  readStoredKnowledgeLimit,
   sameKnowledgeLimit,
   toKnowledgeLimit,
 } from '../types/knowledge_limit';
-import { clientCredentialsKnowledgeLimit } from './client-credentials-knowledge-limit';
+import {
+  CLIENT_CREDENTIALS_GAIN_WITH_UNREADABLE_LIMIT_MESSAGE,
+  clientCredentialsKnowledgeLimit,
+} from './client-credentials-knowledge-limit';
 import {
   InvalidClientError,
   InvalidRedirectUriError,
@@ -736,7 +740,13 @@ export class OAuthAppService {
     }
 
     const previousScopes = [...app.allowedScopes];
-    const previousLimit = toKnowledgeLimit(app.knowledgeLimit);
+    // Nothing validated the stored limit. One that cannot be read (a list
+    // missing, not ids, or naming nothing) is compared with nothing: the
+    // tokens issued under it may carry anything, so replacing or removing it
+    // revokes them all below.
+    const storedLimit = readStoredKnowledgeLimit(app.knowledgeLimit);
+    const previousUnreadable = storedLimit === 'unreadable';
+    const previousLimit = previousUnreadable ? undefined : storedLimit;
 
     // Update fields
     const patch: OAuthAppPatch = {};
@@ -788,7 +798,14 @@ export class OAuthAppService {
     const hasClientCredentials = (
       data.allowedGrantTypes ?? app.allowedGrantTypes
     ).includes(OAuthGrantType.CLIENT_CREDENTIALS);
-    if (hasClientCredentials) {
+    const keepsUnreadableLimit =
+      previousUnreadable && data.knowledgeLimit === undefined;
+    if (keepsUnreadableLimit && hasClientCredentials && !hadClientCredentials) {
+      throw new BadRequestError(
+        CLIENT_CREDENTIALS_GAIN_WITH_UNREADABLE_LIMIT_MESSAGE,
+      );
+    }
+    if (hasClientCredentials && !keepsUnreadableLimit) {
       await clientCredentialsKnowledgeLimit().checkSave(
         newLimit,
         previousLimit,
@@ -801,9 +818,13 @@ export class OAuthAppService {
       );
     }
 
-    const limitNarrowed = !isKnowledgeLimitWithin(previousLimit, newLimit);
+    const limitNarrowed = previousUnreadable
+      ? data.knowledgeLimit !== undefined
+      : !isKnowledgeLimitWithin(previousLimit, newLimit);
     const limitWidened =
-      !limitNarrowed && !sameKnowledgeLimit(newLimit, previousLimit);
+      !previousUnreadable &&
+      !limitNarrowed &&
+      !sameKnowledgeLimit(newLimit, previousLimit);
     if (limitWidened) {
       // Refresh tokens stored before they kept the user's limit take the
       // app's on refresh. Revoked before the save, so a refresh that still
@@ -814,16 +835,23 @@ export class OAuthAppService {
       );
     }
 
-    // Saved only over the limit read above. Two edits from one snapshot are
-    // each judged against it, so without this the later save could pass as a
-    // widening while dropping what the earlier one added.
+    // Saved only over the limit and the grant read above. Two edits from one
+    // snapshot are each judged against it, so without this the later save
+    // could pass as a widening while dropping what the earlier one added, or
+    // one edit could add client_credentials while the other adds a limit. An
+    // unreadable limit cannot be matched, and it is replaced or kept whole.
+    const judged =
+      data.knowledgeLimit !== undefined || data.allowedGrantTypes !== undefined;
     const updated = await repo.updateOwned(
       orgId,
       userId,
       appId,
       patch,
-      data.knowledgeLimit !== undefined
-        ? { overKnowledgeLimit: previousLimit }
+      judged
+        ? {
+            ...(!previousUnreadable && { overKnowledgeLimit: previousLimit }),
+            overClientCredentials: hadClientCredentials,
+          }
         : undefined,
     );
     if (!updated) {
@@ -847,7 +875,12 @@ export class OAuthAppService {
           orgId,
           userId,
           appId,
-          { allowedScopes: previousScopes, knowledgeLimit: previousLimit },
+          {
+            allowedScopes: previousScopes,
+            knowledgeLimit: previousUnreadable
+              ? app.knowledgeLimit
+              : previousLimit,
+          },
           {
             ...(data.knowledgeLimit !== undefined && {
               overKnowledgeLimit: toKnowledgeLimit(updated.knowledgeLimit),

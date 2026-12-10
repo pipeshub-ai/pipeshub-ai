@@ -127,6 +127,9 @@ export function ServiceAccountTokensPanel({
 
   useEffect(() => {
     if (!open) {
+      // Reopened for another account, the previous account's rows would show
+      // under its title, and reach the row extras with its id, until the list loads.
+      setTokens([]);
       setShowMintForm(false);
       setIssuedToken(null);
       setTokenName('');

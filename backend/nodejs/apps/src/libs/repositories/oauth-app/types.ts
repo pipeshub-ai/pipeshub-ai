@@ -149,7 +149,12 @@ export interface UpdateOwnedOptions {
    * since the caller read it, nothing is saved and a ConflictError is thrown.
    */
   overKnowledgeLimit?: KnowledgeLimit | null;
-  /** With `overKnowledgeLimit`: a stale save is skipped silently (a rollback must not overwrite a later edit). */
+  /**
+   * Save only while the stored app does (`true`) or does not (`false`) allow `client_credentials`; otherwise, as with
+   * `overKnowledgeLimit`, nothing is saved and a ConflictError is thrown.
+   */
+  overClientCredentials?: boolean;
+  /** With `overKnowledgeLimit` or `overClientCredentials`: a stale save is skipped silently (a rollback must not overwrite a later edit). */
   ignoreStale?: boolean;
 }
 
