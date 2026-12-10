@@ -117,7 +117,7 @@ describe('the canvas is there before the first node, so search-first entry draws
     expect(fakeEngine.mount).toHaveBeenCalledTimes(1);
     expect(mountedInto).toBeInstanceOf(HTMLElement);
     expect(mountedInto?.isConnected).toBe(true);
-    expect(screen.getByText(en.graph.ui.emptyPrompt)).toBeTruthy();
+    expect(screen.getByText(en.graph.code.searchTitle)).toBeTruthy();
     // A node opens (as a search hit does): the same engine is handed the model, nothing is remounted.
     await act(async () => {
       resolve.mockResolvedValue({ nodeId: 'block:a' });

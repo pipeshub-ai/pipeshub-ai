@@ -18,7 +18,7 @@ describe('the node menu', () => {
     const spy = vi.fn();
     ui(<NodeMenu x={40} y={30} label="Level-A" items={items(spy)} onClose={vi.fn()} />);
     expect(screen.getByRole('menu', { name: 'Level-A' })).toBeTruthy();
-    expect(screen.getAllByRole('menuitem').map((el) => el.textContent)).toEqual(expect.arrayContaining(['Expand', 'Zoom to node']));
+    expect(screen.getByRole('menuitem', { name: 'Expand' })).toBeTruthy();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Zoom to node' }));
     expect(spy).toHaveBeenCalledWith('zoom');
   });
