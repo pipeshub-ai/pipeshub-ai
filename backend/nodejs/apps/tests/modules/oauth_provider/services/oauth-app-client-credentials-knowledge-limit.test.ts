@@ -1,7 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { Types } from 'mongoose'
+import mongoose, { Types } from 'mongoose'
 import { OAuthAppService } from '../../../../src/modules/oauth_provider/services/oauth.app.service'
 import {
   CLIENT_CREDENTIALS_GAIN_WITH_UNREADABLE_LIMIT_MESSAGE,
@@ -286,6 +286,133 @@ describe('OAuthAppService - knowledge limit on client_credentials apps', () => {
       expect(grantFilter).to.deep.equal({
         knowledgeLimit: null,
         allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE],
+      })
+    })
+
+    // Another edit lands while this one waits on revocation, and revocation
+    // then fails. The store below applies each save's guard the way MongoDB
+    // applies the filter, so what is left stored is what a real store keeps.
+    describe('when another edit lands while revoking fails', () => {
+      type Stored = Record<string, unknown>
+      const AUTH = OAuthGrantType.AUTHORIZATION_CODE
+      const CC = OAuthGrantType.CLIENT_CREDENTIALS
+      const REFRESH = OAuthGrantType.REFRESH_TOKEN
+
+      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+      const empty = (v: unknown) => v === undefined || v === null
+      const has = (v: unknown, item: unknown) => v === item || (Array.isArray(v) && v.includes(item))
+      function holds(value: unknown, cond: unknown): boolean {
+        if (cond === null) return empty(value)
+        if (Array.isArray(cond)) return same(value, cond)
+        if (cond instanceof Types.ObjectId) return String(value) === String(cond)
+        if (typeof cond !== 'object') return has(value, cond)
+        return Object.entries(cond as Stored).every(([op, arg]) => {
+          if (op === '$ne') return !has(value, arg)
+          if (op === '$eq') return same(value, arg)
+          if (op === '$all') return (arg as unknown[]).every((item) => has(value, item))
+          if (op === '$in') {
+            return (arg as unknown[]).some((item) =>
+              item === null ? empty(value) : Array.isArray(item) ? same(value, item) : has(value, item),
+            )
+          }
+          throw new Error(`no fake for ${op}`)
+        })
+      }
+      const at = (doc: Stored, path: string) =>
+        path.split('.').reduce<unknown>((v, key) => (v && typeof v === 'object' ? (v as Stored)[key] : undefined), doc)
+      const copy = (doc: Stored): Stored => ({
+        ...Object.fromEntries(Object.entries(doc).filter(([key]) => key !== 'save' && key !== '$where')),
+        allowedGrantTypes: [...(doc.allowedGrantTypes as string[])],
+        allowedScopes: [...(doc.allowedScopes as string[])],
+        knowledgeLimit: doc.knowledgeLimit === undefined ? undefined : JSON.parse(JSON.stringify(doc.knowledgeLimit)),
+      })
+
+      /** One stored app: each read is a fresh document whose save keeps its guard. */
+      function store(initial: ReturnType<typeof storedApp>) {
+        let stored = copy(initial)
+        sinon.stub(OAuthApp, 'findOne').callsFake((async () => ({
+          ...copy(stored),
+          async save(this: Stored) {
+            const filter = (this.$where ?? {}) as Stored
+            if (!Object.entries(filter).every(([path, cond]) => holds(at(stored, path), cond))) {
+              throw new mongoose.Error.DocumentNotFoundError({}, 'oauthApp', 0, {})
+            }
+            stored = copy(this)
+            return this
+          },
+        })) as any)
+        return {
+          now: () => stored,
+          edit: (patch: Stored) => {
+            stored = copy({ ...stored, ...patch })
+          },
+        }
+      }
+
+      function failRevokingAfter(edit: () => void) {
+        ;((service as any).oauthTokenService.revokeAllTokensForApp as sinon.SinonStub).callsFake(async () => {
+          edit()
+          throw new Error('down')
+        })
+      }
+
+      const run = (data: Record<string, unknown>) =>
+        refusal(() => service.updateApp(appId, orgId, userId, true, data as any))
+
+      it('keeps a limit removed while client_credentials was added since', async () => {
+        const malformed = { apps: 'bad' } as unknown as typeof limit
+        const db = store(storedApp([AUTH], malformed))
+        failRevokingAfter(() => db.edit({ allowedGrantTypes: [AUTH, CC] }))
+
+        const error = await run({ knowledgeLimit: null })
+
+        expect((error as Error).message).to.equal('down')
+        expect(db.now().allowedGrantTypes).to.deep.equal([AUTH, CC])
+        expect(db.now().knowledgeLimit).to.equal(undefined)
+      })
+
+      it('keeps a grant added since, and does not give client_credentials back over it', async () => {
+        const db = store(storedApp([AUTH, CC]))
+        failRevokingAfter(() => db.edit({ allowedGrantTypes: [AUTH, REFRESH] }))
+
+        const error = await run({ allowedGrantTypes: [AUTH], knowledgeLimit: limit })
+
+        expect((error as Error).message).to.equal('down')
+        expect(db.now().allowedGrantTypes).to.deep.equal([AUTH, REFRESH])
+        expect(db.now().knowledgeLimit).to.equal(undefined)
+      })
+
+      it('does not give client_credentials back to an app unbound since', async () => {
+        const db = store(storedApp([AUTH, CC]))
+        failRevokingAfter(() => db.edit({ tokenIdentityUserId: undefined }))
+
+        const error = await run({ allowedGrantTypes: [AUTH], knowledgeLimit: limit })
+
+        expect((error as Error).message).to.equal('down')
+        expect(db.now().allowedGrantTypes).to.deep.equal([AUTH])
+        expect(db.now().knowledgeLimit).to.equal(undefined)
+      })
+
+      it('does not give client_credentials back beside a limit set since', async () => {
+        const db = store(storedApp([AUTH, CC]))
+        failRevokingAfter(() => db.edit({ knowledgeLimit: otherLimit }))
+
+        const error = await run({ allowedGrantTypes: [AUTH], knowledgeLimit: limit })
+
+        expect((error as Error).message).to.equal('down')
+        expect(db.now().allowedGrantTypes).to.deep.equal([AUTH])
+        expect(db.now().knowledgeLimit).to.deep.equal(otherLimit)
+      })
+
+      it('puts back the grant and the limit when nothing landed since', async () => {
+        const db = store(storedApp([AUTH, CC]))
+        failRevokingAfter(() => undefined)
+
+        const error = await run({ allowedGrantTypes: [AUTH], knowledgeLimit: limit })
+
+        expect((error as Error).message).to.equal('down')
+        expect(db.now().allowedGrantTypes).to.deep.equal([AUTH, CC])
+        expect(db.now().knowledgeLimit).to.equal(undefined)
       })
     })
 
