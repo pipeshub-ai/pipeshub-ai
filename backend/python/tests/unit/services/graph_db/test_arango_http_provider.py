@@ -1417,10 +1417,11 @@ class TestEnsureSchema:
         node: the cleanup list and the delete's transaction include it."""
         import app.services.graph_db.arango.arango_http_provider as module
 
-        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {"extraEdge": {"rule": {}}})
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {"extraEdge": {"rule": {}}, "notYetCreated": {"rule": {}}})
         connected_provider._edge_collections_by_graph = {}
         client = connected_provider.http_client
         client.get_graph = AsyncMock(return_value={"graph": {"edgeDefinitions": [{"collection": "permission"}]}})
+        client.has_collection = AsyncMock(side_effect=lambda name: name != "notYetCreated")
         client.execute_aql = AsyncMock(return_value=[])
         connected_provider.begin_transaction = AsyncMock(return_value="txn-1")
         connected_provider.commit_transaction = AsyncMock()
@@ -1430,7 +1431,16 @@ class TestEnsureSchema:
 
         assert await connected_provider._edge_collections_of_graph("knowledgeGraph") == ["permission", "extraEdge"]
         assert "extraEdge" in connected_provider.begin_transaction.await_args.kwargs["write"]
+        # a collection not created yet is not named: the statement and its transaction would fail on it
+        assert "notYetCreated" not in connected_provider.begin_transaction.await_args.kwargs["write"]
         assert "REMOVE k IN `extraEdge`" in client.execute_aql.await_args_list[0].args[0]
+        assert "notYetCreated" not in client.execute_aql.await_args_list[0].args[0]
+        # the connector, recursive and trash deletes read the same list
+        assert "extraEdge" in await connected_provider._get_all_edge_collections()
+        assert "notYetCreated" not in await connected_provider._get_all_edge_collections()
+        # once created, it is named
+        client.has_collection = AsyncMock(return_value=True)
+        assert await connected_provider._edge_collections_of_graph("knowledgeGraph") == ["permission", "extraEdge", "notYetCreated"]
 
     @pytest.mark.asyncio
     async def test_an_apps_schema_not_applied_fails_the_ensure(self, connected_provider) -> None:

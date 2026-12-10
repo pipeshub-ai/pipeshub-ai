@@ -14852,7 +14852,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             raise Exception(f"Graph '{GraphNames.KNOWLEDGE_GRAPH.value}' has no edge collections defined")
 
         edge_collections = list(dict.fromkeys(
-            c for listed in edge_collections for c in self._logical_edge_collections(listed)
+            c for listed in await self._with_added_edge_collections(GraphNames.KNOWLEDGE_GRAPH.value, edge_collections)
+            for c in self._logical_edge_collections(listed)
         ))
         self.logger.debug(f"📊 Found {len(edge_collections)} edge collections from graph")
         return edge_collections
@@ -17374,7 +17375,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         cached = self._edge_collections_by_graph.get(graph_name)
         if cached:
-            return cached
+            return await self._with_added_edge_collections(graph_name, cached)
 
         graph_info = await self.http_client.get_graph(graph_name)
         if not graph_info:
@@ -17385,12 +17386,25 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         edge_collections = [e.get('collection') for e in edge_definitions if e.get('collection')]
         if not edge_collections:
             raise Exception(f"Graph '{graph_name}' has no edge collections defined")
-        if graph_name == GraphNames.KNOWLEDGE_GRAPH.value:
-            # The edge collections a build adds (``ADDED_EDGE_COLLECTIONS``) join the same nodes without being edge
-            # definitions of the graph: every cleanup that walks this list removes their edges as well.
-            edge_collections += [c for c in ADDED_EDGE_COLLECTIONS if c not in edge_collections]
         self._edge_collections_by_graph[graph_name] = edge_collections
-        return edge_collections
+        return await self._with_added_edge_collections(graph_name, edge_collections)
+
+    async def _existing_added_edge_collections(self) -> list[str]:
+        """The edge collections a build adds (``ADDED_EDGE_COLLECTIONS``) that exist. They join the knowledge graph's nodes
+        without being edge definitions of the graph, so every cleanup names them itself. One ``ensure_schema`` has not
+        created yet is left out: it holds no edge to remove, and naming it would fail the statement and its transaction.
+        A collection seen once is remembered; a missing one is looked for again on the next call."""
+        found: set[str] = self.__dict__.setdefault("_added_edge_collections_seen", set())
+        for name in ADDED_EDGE_COLLECTIONS:
+            if name not in found and await self.http_client.has_collection(name):
+                found.add(name)
+        return [name for name in ADDED_EDGE_COLLECTIONS if name in found]
+
+    async def _with_added_edge_collections(self, graph_name: str, edge_collections: list[str]) -> list[str]:
+        """``edge_collections`` and, for the knowledge graph, the added edge collections that exist."""
+        if graph_name != GraphNames.KNOWLEDGE_GRAPH.value or not ADDED_EDGE_COLLECTIONS:
+            return edge_collections
+        return [*edge_collections, *(c for c in await self._existing_added_edge_collections() if c not in edge_collections)]
 
     async def delete_nodes_and_edges(
         self,
