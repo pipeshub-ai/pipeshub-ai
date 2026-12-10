@@ -49,10 +49,28 @@ def _session_tools(tools: tuple[ToolSchema, ...]) -> tuple[ToolSchema, ...]:
     return tuple(s for s in tools if s.name not in RUN_TOOLS)
 
 
-def _with_run_tools(listed: tuple[ToolSchema, ...], run_tools: list[ToolSchema]) -> list[ToolSchema] | None:
+def _fit(tools: tuple[ToolSchema, ...], limit: int, kept: frozenset[str]) -> tuple[ToolSchema, ...]:
+    """``tools`` within ``limit``, in their order: the ``kept`` tools stay and the others are cut from the end, so
+    a host's own tool listed after its catalog (``code_task``) is never the one dropped."""
+    over = len(tools) - max(limit, 0)
+    if over <= 0:
+        return tools
+    out: list[ToolSchema] = []
+    for schema in reversed(tools):
+        if over > 0 and schema.name not in kept:
+            over -= 1
+            continue
+        out.append(schema)
+    return tuple(reversed(out))
+
+
+def _with_run_tools(
+    listed: tuple[ToolSchema, ...], run_tools: list[ToolSchema], kept: frozenset[str]
+) -> list[ToolSchema] | None:
     """The session's list and the run's gate tools within one request's limit: the gate tools always go (without
-    ``submit_plan`` a plan-gated run cannot act), so a list pinned full before is cut at its end to make room."""
-    return [*listed[: max(MAX_TOOLS_PER_REQUEST - len(run_tools), 0)], *run_tools] or None
+    ``submit_plan`` a plan-gated run cannot act), so a list pinned full before loses catalog tools, never the
+    host's ``kept`` ones, to make room."""
+    return [*_fit(listed, MAX_TOOLS_PER_REQUEST - len(run_tools), kept), *run_tools] or None
 
 class SessionToolLists:
     def __init__(
@@ -76,6 +94,7 @@ class SessionToolLists:
             return call
         offered = tuple(call.tools or ())
         run_tools = [s for s in offered if s.name in RUN_TOOLS]
+        kept = call.kept_tools | RUN_TOOLS
         if key in session.tool_lists:
             self._pinning.pop(key, None)
             pinned = await self._list(key, session)
@@ -83,13 +102,13 @@ class SessionToolLists:
                 return call
             pinned = _session_tools(pinned)
             self._held(key, _session_tools(offered), pinned)
-            return dataclasses.replace(call, tools=_with_run_tools(pinned, run_tools))
+            return dataclasses.replace(call, tools=_with_run_tools(pinned, run_tools, kept))
         # The list keeps room for the gate tools a later run of the session may add beside it.
-        session_tools = _session_tools(offered)[: MAX_TOOLS_PER_REQUEST - len(RUN_TOOLS)]
+        session_tools = _fit(_session_tools(offered), MAX_TOOLS_PER_REQUEST - len(RUN_TOOLS), kept)
         listed, event = self._pinning.get(key) or await self._pin(key, session_tools)
         if not any(e is event for e in events):
             events.append(event)
-        return dataclasses.replace(call, tools=_with_run_tools(listed, run_tools))
+        return dataclasses.replace(call, tools=_with_run_tools(listed, run_tools, kept))
 
     def unwrap(self, call: ToolCall) -> ToolCall:
         if call.name != CALL_TOOL or self._tools.describe(CALL_TOOL) is None:

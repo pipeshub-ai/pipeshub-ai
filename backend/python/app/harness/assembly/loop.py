@@ -855,6 +855,7 @@ class PipesHubTurnShaper:
             messages=messages,
             system_blocks=system_blocks,
             tool_list_key=self.tool_list_key(slots),
+            kept_tools=_KERNEL_TOOLS,
         )
 
     def _shown(self, turn: int, system: str, blocks: list[str] | None) -> dict[str, JsonValue]:
@@ -933,6 +934,7 @@ class PipesHubTurnShaper:
             keep_results=UNCLEARED_RESULT_TOOLS,
             result_footers={call_id: footer for call_id, footer in footers.items() if call_id and footer},
             tool_list_key=self.tool_list_key(slots),
+            kept_tools=_KERNEL_TOOLS,
             slots={PROMPT_SHOWN_SLOT: shown},
         )
 

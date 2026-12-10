@@ -65,14 +65,20 @@ class GrowingShaper:
     extra: list[str] = field(default_factory=list[str])
     # The run is held to "Approve plan first": its gate offers ``submit_plan`` beside the catalog.
     plan: bool = False
+    # A tool the host offers after its catalog and asks the list never to cut (PipesHub: ``code_task``).
+    host_tool: str | None = None
 
     async def shape(self, call: ModelCall, turn: int, state: RunState) -> ModelCall:
         found = [f"found_{i}" for i in range(len(state.invocations))]
         tools = [_schema(CALL_TOOL, CALL_TOOL_DESCRIPTION, CALL_TOOL_INPUT_SCHEMA), _schema("lookup")]
         tools += [_schema(n) for n in sorted({*found, *self.extra})]
+        kept: frozenset[str] = frozenset()
+        if self.host_tool:
+            tools.append(_schema(self.host_tool))
+            kept = frozenset({self.host_tool})
         if self.plan:
             tools.append(PLAN_SCHEMA)
-        return dataclasses.replace(call, tools=tools, tool_list_key=self.key)
+        return dataclasses.replace(call, tools=tools, tool_list_key=self.key, kept_tools=kept)
 
     async def enter(self, turn: int, state: RunState) -> None:
         return None
@@ -322,3 +328,46 @@ async def test_r4_a_list_pinned_full_before_still_fits_submit_plan(monkeypatch: 
     assert (await world.run(world.kernel(later, shaper=shaper), NEXT)).status == "completed"
     names = [t.name for t in later.calls[0].tools or []]
     assert names == [*first[:2], SUBMIT_PLAN]
+
+
+async def test_r4_a_new_list_cut_to_the_limit_keeps_the_hosts_own_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A first request over the limit is cut from the catalog, never the host's own tool listed after it: the chat
+    keeps ``code_task`` for every later request."""
+    from harness_core.kernel.durable import tool_lists
+
+    monkeypatch.setattr(tool_lists, "MAX_TOOLS_PER_REQUEST", 3, raising=False)
+    world = _world()
+    shaper = GrowingShaper(world, extra=["extra_tool"], host_tool="code_task")
+    _, port = scripted(reply("READY"))
+    assert (await world.run(world.kernel(port, shaper=shaper))).status == "completed"
+    names = [t.name for t in port.calls[0].tools or []]
+    assert "code_task" in names
+    assert len(names) <= 3
+
+    _admit_next(world)
+    _, later = scripted(reply("done"))
+    assert (await world.run(world.kernel(later, shaper=shaper), NEXT)).status == "completed"
+    assert "code_task" in [t.name for t in later.calls[0].tools or []]
+
+
+async def test_r4_a_full_list_ending_with_the_hosts_tool_keeps_it_beside_submit_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list pinned full with ``code_task`` last, for a plan-gated run: a catalog tool makes room for
+    ``submit_plan``, and ``code_task`` stays."""
+    from harness_core.kernel.durable import tool_lists
+
+    monkeypatch.setattr(tool_lists, "MAX_TOOLS_PER_REQUEST", 5, raising=False)
+    world = _world()
+    shaper = GrowingShaper(world, extra=["extra_tool"], host_tool="code_task")
+    _, port = scripted(reply("READY"))
+    assert (await world.run(world.kernel(port, shaper=shaper))).status == "completed"
+    first = [t.name for t in port.calls[0].tools or []]
+    assert first == [CALL_TOOL, "lookup", "extra_tool", "code_task"]
+
+    monkeypatch.setattr(tool_lists, "MAX_TOOLS_PER_REQUEST", 4, raising=False)
+    shaper.plan = True
+    _admit_next(world)
+    _, later = scripted(reply("planned"))
+    assert (await world.run(world.kernel(later, shaper=shaper), NEXT)).status == "completed"
+    assert [t.name for t in later.calls[0].tools or []] == [CALL_TOOL, "lookup", "code_task", SUBMIT_PLAN]
