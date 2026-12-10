@@ -9,6 +9,7 @@ import {
 } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
 import { logLevelFor } from '../../../libs/utils/error.middleware.utils';
+import { abortOnClientClose } from '../../../libs/utils/release-on-close';
 import {
   validateNoFormatSpecifiers,
   validateNoXSS,
@@ -263,6 +264,7 @@ const nonStreamingTurn =
         requestId,
         run,
         answer: turns.streamFor(req, deps).answer,
+        signal: abortOnClientClose(res),
       });
       outcome = outcomeForStatus(turn.conversation.status as string);
       // Release before replying: a client that sends again on seeing the answer must not meet our lease.
