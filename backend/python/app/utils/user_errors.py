@@ -63,6 +63,10 @@ PASSWORD_PROTECTED = (
     "then upload it again."
 )
 FILE_TOO_LARGE = "This file is too large to index. Split it into smaller files and upload them."
+# A connector refused to send the file for its size and gave no reason of its own: the file stays at its source.
+SOURCE_FILE_TOO_LARGE = (
+    "This file is over its connector's size limit, so its content is not indexed. It can still be found by its name."
+)
 PROCESSING_TIMED_OUT = (
     "This file took too long to process. Try Reindex; if it keeps failing, split it "
     "into smaller files and upload them."
