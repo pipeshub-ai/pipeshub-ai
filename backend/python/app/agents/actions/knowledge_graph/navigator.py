@@ -267,8 +267,9 @@ class GraphNavigator:
         node_types: list[str] | None = None,
         app_names: dict[str, str] | None = None,
         cursor: str | None = None,
-        everywhere: bool = False,
         author_ids: list[str] | None = None,
+        *,
+        everywhere: bool = False,
     ) -> NavigationView:
         """Build a NavigationView for the given node.
 

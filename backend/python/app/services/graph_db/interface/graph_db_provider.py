@@ -9062,12 +9062,13 @@ class IGraphDBProvider(ABC):
                     edges.append({"fromKind": "record", "fromId": str(other), "toKind": "record", "toId": rid,
                                   "type": edge.get("relationType") or "RELATED", "org": org_id})
         mentions = await self.get_named_entity_mentions_from_records(org_id, record_ids)
-        for row in mentions or []:
-            if row.get("recordId") and row.get("entityId"):
-                edges.append({
-                    "fromKind": "record", "fromId": row["recordId"], "toKind": "named_entity", "toId": row["entityId"],
-                    "type": "mentionsEntity", "extractedNames": list(row.get("extractedNames") or []), "org": org_id,
-                })
+        edges.extend(
+            {
+                "fromKind": "record", "fromId": row["recordId"], "toKind": "named_entity", "toId": row["entityId"],
+                "type": "mentionsEntity", "extractedNames": list(row.get("extractedNames") or []), "org": org_id,
+            }
+            for row in mentions or [] if row.get("recordId") and row.get("entityId")
+        )
         return edges
 
     async def knowledge_grants(self, *, org_id: str, target: str) -> list[dict[str, Any]]:

@@ -6,10 +6,10 @@ Hidden and missing share one 404. A failed check is 503, never an empty graph.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
+from types import SimpleNamespace as NS
 
 import pytest
-from dataclasses import dataclass, field
-
 from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 
@@ -114,7 +114,7 @@ class KWorld:
         return AccessCheck(node_ids=frozenset(shown), records_by_vrid=by_virtual, placeholder_ids=frozenset(placeholders),
                            names={i: self.spec.records[i].name for i in shown if i in self.spec.records})
 
-    async def get_knowledge_hub_node_access(self, node_id: str, user_key: str, org_id: str, folder_mime_types, **k: object):
+    async def get_knowledge_hub_node_access(self, node_id: str, user_key: str, org_id: str, folder_mime_types, **k: object) -> dict | None:
         if node_id not in (await self.check_access(user_key, org_id, node_ids=[node_id])).node_ids:
             return None
         rec = self.spec.records.get(node_id)
@@ -202,21 +202,21 @@ def client(graph: KWorld, user: str, *, role: str = "member", oauth: list[str] |
     return TestClient(app, raise_server_exceptions=False)
 
 
-def expand(graph: KWorld, user: str, ids: list[str], **body: object):
+def expand(graph: KWorld, user: str, ids: list[str], **body: object) -> Response:
     return client(graph, user, role=str(body.pop("role", "member"))).post(
         "/api/v1/graph/expand", json={"source": "knowledge", "nodeIds": ids, **body})
 
 
-def revalidate(graph: KWorld, user: str, ids: list[str], **body: object):
+def revalidate(graph: KWorld, user: str, ids: list[str], **body: object) -> Response:
     return client(graph, user).post("/api/v1/graph/revalidate", json={"source": "knowledge", "nodeIds": ids, **body})
 
 
-def access_path(graph: KWorld, user: str, nid: str, **body: object):
+def access_path(graph: KWorld, user: str, nid: str, **body: object) -> Response:
     return client(graph, user, role=str(body.pop("role", "member"))).post(
         "/api/v1/graph/access-path", json={"source": body.pop("source", "knowledge"), "nodeId": nid, **body})
 
 
-def search(graph: KWorld, user: str, query: str):
+def search(graph: KWorld, user: str, query: str) -> Response:
     return client(graph, user).post("/api/v1/graph/search", json={"source": "knowledge", "query": query})
 
 
@@ -348,27 +348,25 @@ def world() -> KWorld:
 
 
 @pytest.fixture(autouse=True)
-def _empty_browse(monkeypatch):
+def _empty_browse(monkeypatch) -> None:
     """The browse listing is a separate service; a test that needs it sets its own."""
-    from types import SimpleNamespace as NS
-
     from app.modules.graph_view.sources import knowledge as src
 
     class Nav:
-        async def navigate(self, node_id=None, limit=50, name_filter=None, everywhere=False):
+        async def navigate(self, node_id=None, limit=50, name_filter=None, everywhere=False) -> NS:
             return NS(rows=[])
 
     monkeypatch.setattr(src.KnowledgeSource, "_navigator", lambda self, key: Nav())
 
 
-def _browse(monkeypatch, **by_node):
+def _browse(monkeypatch, **by_node) -> list[dict]:
     """Make the browse listing answer ``by_node`` (node id -> view); ``seen`` records the calls."""
     from app.modules.graph_view.sources import knowledge as src
 
     seen: list[dict] = []
 
     class Nav:
-        async def navigate(self, node_id=None, limit=50, name_filter=None, everywhere=False):
+        async def navigate(self, node_id=None, limit=50, name_filter=None, everywhere=False) -> NS:
             seen.append({"node_id": node_id, "name_filter": name_filter})
             return by_node.get(node_id or "*")
 
@@ -435,7 +433,7 @@ def test_eve_sees_app_level_records_and_not_the_record_level_neighbour() -> None
 
 
 def test_a_connected_app_limit_removes_a_record_check_access_would_allow(monkeypatch) -> None:
-    async def outside(_request, _graph, _org, user, ids):
+    async def outside(_request, _graph, _org, user, ids) -> set[str]:
         return {"R2"} if user == "ada" else set()
 
     monkeypatch.setattr(routes, "ids_outside_connection", outside)
@@ -479,15 +477,13 @@ def test_an_app_opened_on_its_own_has_its_name_and_the_callers_link_to_it() -> N
 
 
 def test_an_opened_app_lists_what_is_filed_in_it_and_only_what_the_caller_may_read(monkeypatch) -> None:
-    from types import SimpleNamespace as NS
-
     from app.modules.graph_view.sources import knowledge as src
 
     rows = [NS(id="RA", name="alpha-shared", node_type="record"), NS(id="R6", name="hidden-r6", node_type="record"),
             NS(id="GB", name="Folder", node_type="recordGroup")]
 
     class Nav:
-        async def navigate(self, node_id, limit):
+        async def navigate(self, node_id, limit) -> NS:
             return NS(rows=rows if node_id == "A" else [])
 
     monkeypatch.setattr(src.KnowledgeSource, "_navigator", lambda self, key: Nav())
@@ -543,7 +539,7 @@ def test_an_unknown_edge_type_is_400_and_a_leaked_permission_edge_is_removed() -
 def test_access_path_is_only_the_callers_chain() -> None:
     ada = access_path(world(), "ada", "record:R1")
     assert ada.status_code == 200, ada.text
-    assert [n["id"] for n in ada.json()["nodes"]][0] == "user:ada"
+    assert ada.json()["nodes"][0]["id"] == "user:ada"
     assert ada.json()["nodes"][-1]["id"] == "record:R1"
     assert "team:T1" in {n["id"] for n in ada.json()["nodes"]}
     assert "user:sam" not in {n["id"] for n in ada.json()["nodes"]}
@@ -648,8 +644,6 @@ def test_an_admins_access_path_does_not_borrow_another_team() -> None:
 
 
 def test_an_opened_node_has_its_name_a_parent_link_and_a_folder_flag(monkeypatch) -> None:
-    from types import SimpleNamespace as NS
-
     _browse(monkeypatch, R5=NS(
         current=NS(id="R5", name="Eve notes", node_type="folder"),
         breadcrumbs=[NS(id="A", name="App connector", node_type="app"), NS(id="GB", name="Shared", node_type="recordGroup")],
@@ -670,8 +664,6 @@ def test_a_node_reached_by_an_edge_is_named_from_what_the_caller_may_read() -> N
 
 
 def test_search_finds_what_the_browse_listing_finds_by_name(monkeypatch) -> None:
-    from types import SimpleNamespace as NS
-
     seen = _browse(monkeypatch, **{"*": NS(rows=[NS(id="RA", name="alpha-shared", node_type="folder"),
                                                   NS(id="R6", name="alpha-hidden", node_type="record")])})
     res = search(world(), "eve", "alpha")

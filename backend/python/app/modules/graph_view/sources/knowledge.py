@@ -19,10 +19,10 @@ from ..policy_knowledge import KNOWLEDGE_EDGE_TYPES, all_teams, parse_knowledge_
 
 if TYPE_CHECKING:
     from app.agents.actions.code_graph.ops import RecordAccess
+    from app.agents.actions.knowledge_graph.navigator import GraphNavigator
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
     from ..models import ExpandQuery, ResolveRequest
-    from ..policy_knowledge import KnowledgeVisibilityPolicy
 
 _MEMBERSHIP = "memberOf"
 _DEFAULT_SKIP = frozenset({_MEMBERSHIP})
@@ -221,14 +221,14 @@ class KnowledgeSource:
                 rows.append({"fromKind": _kind_of(crumbs[-1].node_type), "fromId": crumbs[-1].id,
                              "toKind": parsed[0], "toId": parsed[1], "type": "PARENT_CHILD",
                              "fromSubType": getattr(crumbs[-1], "sub_type", None)})
-            for child in view.rows:
-                rows.append({"fromKind": parsed[0], "fromId": parsed[1], "toKind": _kind_of(child.node_type),
-                             "toId": child.id, "type": "PARENT_CHILD", "label": child.name,
-                             "folder": child.node_type == "folder", "subType": getattr(child, "sub_type", None)})
+            rows.extend({"fromKind": parsed[0], "fromId": parsed[1], "toKind": _kind_of(child.node_type),
+                         "toId": child.id, "type": "PARENT_CHILD", "label": child.name,
+                         "folder": child.node_type == "folder", "subType": getattr(child, "sub_type", None)}
+                        for child in view.rows)
         # Taken in turn, so reading further down one listing does not move the rows already paged.
         return [row for batch in zip_longest(*per_anchor) for row in batch if row is not None]
 
-    def _navigator(self, key: str) -> Any:
+    def _navigator(self, key: str) -> GraphNavigator:
         from app.agents.actions.knowledge_graph.navigator import GraphNavigator
 
         return GraphNavigator(graph_provider=self._graph, user_id=self._user_id, user_key=key, org_id=self._org_id)
@@ -422,10 +422,10 @@ class KnowledgeSource:
                 own_groups.add(edge["toId"])
         team_ids = {t["id"] for t in teams}
         member_ids = {m["id"] for t in teams for m in t.get("members") or [] if m.get("id")}
-        nodes = []
-        for team in teams:
-            if needle in str(team.get("name") or "").casefold():
-                nodes.append(GraphNode(id=_nid("team", team["id"]), kind="team", label=str(team["name"])).model_dump(exclude_none=True))
+        nodes = [
+            GraphNode(id=_nid("team", team["id"]), kind="team", label=str(team["name"])).model_dump(exclude_none=True)
+            for team in teams if needle in str(team.get("name") or "").casefold()
+        ]
         for row in catalog:
             kind, ident = row.get("kind"), row.get("id")
             label = str(row.get("label") or "")
@@ -462,6 +462,6 @@ class KnowledgeSource:
     _is_admin: bool = False
 
 
-def bind_admin(source: KnowledgeSource, is_admin: bool) -> KnowledgeSource:
+def bind_admin(source: KnowledgeSource, *, is_admin: bool) -> KnowledgeSource:
     source._is_admin = is_admin
     return source

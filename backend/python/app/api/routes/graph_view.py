@@ -28,11 +28,11 @@ from app.api.routes.code_graph import (
     _caller,  # the code-graph routes' own reading of the caller
     _target,  # and of the repo a request names, with its connected-app limit
 )
-from app.modules.graph_view.models import (  # noqa: TC001 -- FastAPI reads the annotations at runtime
+from app.modules.graph_view.models import (
     AccessPathRequest,
     ExpandRequest,
-    PathRequest,
     KnowledgeSearchRequest,
+    PathRequest,
     ResolveRequest,
     RevalidateRequest,
 )
@@ -78,13 +78,15 @@ router = APIRouter(prefix="/graph", route_class=_NoStoreRoute, dependencies=[Dep
 _Body = ExpandRequest | PathRequest | ResolveRequest | RevalidateRequest | AccessPathRequest | KnowledgeSearchRequest
 
 
-async def _service(request: Request, body: _Body):
+async def _service(
+    request: Request, body: _Body,
+) -> tuple[GraphViewService, RecordAccess, VisibilityPolicy | KnowledgeVisibilityPolicy]:
     graph_provider = await request.app.container.graph_provider()
     org_id, user_id = _caller(request)
     admin = is_request_admin(request)
     service = GraphViewService({
         "code": CodeSource(graph_provider, org_id, user_id),
-        "knowledge": bind_admin(KnowledgeSource(graph_provider, org_id, user_id), admin),
+        "knowledge": bind_admin(KnowledgeSource(graph_provider, org_id, user_id), is_admin=admin),
     })
     await require_scopes(service.scope_for(body.source))(request)
     access = RecordAccess(graph_provider, org_id, user_id)

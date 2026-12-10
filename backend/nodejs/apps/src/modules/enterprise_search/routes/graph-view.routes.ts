@@ -157,14 +157,22 @@ export function createGraphViewRouter(container: Container): Router {
   relay('/resolve', resolveSchema, 'Finding the graph node');
   relay('/path', pathSchema, 'Finding how two symbols connect');
   relay('/revalidate', revalidateSchema, 'Checking graph nodes');
-  relay('/access-path', z.object({ body: z.object({ source, nodeId }) }), 'Explaining why a node is visible');
-  relay('/search', z.object({
-    body: z.object({
-      source,
-      query: z.string().min(1).max(200),
-      limit: z.number().int().min(1).max(50).optional(),
+  relay(
+    '/access-path',
+    z.object({ body: z.object({ source, nodeId }) }),
+    'Explaining why a node is visible',
+  );
+  relay(
+    '/search',
+    z.object({
+      body: z.object({
+        source,
+        query: z.string().min(1).max(200),
+        limit: z.number().int().min(1).max(50).optional(),
+      }),
     }),
-  }), 'Searching the graph');
+    'Searching the graph',
+  );
 
   return router;
 }

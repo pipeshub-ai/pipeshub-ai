@@ -15,10 +15,10 @@ from typing import TYPE_CHECKING
 from .models import (
     COUNT_CAP,
     MAX_READ_ROWS,
+    AccessPathRequest,
     Anchor,
     Candidates,
     ExpandQuery,
-    AccessPathRequest,
     ExpandRequest,
     ExpandResponse,
     GraphNode,
