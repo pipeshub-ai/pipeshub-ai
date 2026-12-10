@@ -1316,6 +1316,7 @@
         "backend/python/tests/unit/harness/test_r46lane_fu3_worker_closes_sessions.py",
         "backend/python/tests/unit/harness/test_run_claimer.py",
         "backend/python/tests/unit/harness/test_wp118_claimer_org_context.py",
+        "backend/python/tests/unit/harness/test_claimer_announces_capabilities.py",
         "backend/python/tests/unit/harness/test_wp118_entry_point_org_context.py",
         "backend/python/tests/unit/harness/test_uxrb1_plan_conformance.py",
         "backend/python/tests/unit/harness/assembly/test_r49plan_default_chat_plan.py",
