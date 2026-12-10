@@ -23,21 +23,28 @@ import yaml
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "unit-test.yml"
 STEP = "Install LibreOffice"
 
-# apt-get: a network call (update, or a download) is logged and hangs; the final install (local files) succeeds.
+# apt-get: a network call (update, or a download) is logged and hangs; an install from the cached .debs alone is logged
+# and ends with CACHED_RC; the final install (local files) succeeds.
 APT_GET = """#!/bin/bash
 for a in "$@"; do
   [ "$a" = update ] && { echo update >> "$APT_LOG"; exec sleep 600; }
   [ "$a" = --download-only ] && { echo download >> "$APT_LOG"; exec sleep 600; }
+  [ "$a" = --no-download ] && { echo cached >> "$APT_LOG"; exit "${CACHED_RC:-1}"; }
 done
 exit 0
 """
+CACHE_STEPS = ("Restore the LibreOffice packages", "Save the LibreOffice packages")
 
 
-def _step() -> dict:
+def _job_and_step(name: str = STEP) -> tuple[dict, dict]:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    steps = [s for job in jobs.values() for s in job.get("steps", []) if s.get("name") == STEP]
-    assert len(steps) == 1, steps
-    return steps[0]
+    found = [(job, s) for job in jobs.values() for s in job.get("steps", []) if s.get("name") == name]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def _step(name: str = STEP) -> dict:
+    return _job_and_step(name)[1]
 
 
 def _shims(root: Path, *, lists: bool, mirror_list: bool) -> Path:
@@ -62,19 +69,24 @@ def _shims(root: Path, *, lists: bool, mirror_list: bool) -> Path:
 class LibreOfficeStepTest(unittest.TestCase):
     def _run(
         self, *, lists: bool, mirror_list: bool, attempt: int = 2, refresh: int = 1, network: int = 3,
+        cached: tuple[str, ...] = (), cached_rc: int = 1,
     ) -> tuple[float, subprocess.CompletedProcess, list[str]]:
         # Without GNU timeout (macOS) every bounded call fails at once and no retry path is exercised.
         if not shutil.which("timeout"):
             self.skipTest("needs GNU timeout, as on the Linux runner")
-        step = _step()
+        job, step = _job_and_step()
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = _shims(Path(tmp), lists=lists, mirror_list=mirror_list)
             log = Path(tmp) / "apt.log"
             log.touch()
-            env = {**os.environ, **{k: str(v) for k, v in step.get("env", {}).items()},
+            debs = Path(tmp) / "debs"  # what the restore step left
+            debs.mkdir()
+            for name in cached:
+                (debs / name).touch()
+            env = {**os.environ, **{k: str(v) for k, v in {**job.get("env", {}), **step.get("env", {})}.items()},
                    "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "ATTEMPT_SECONDS": str(attempt),
                    "REFRESH_SECONDS": str(refresh), "NETWORK_SECONDS": str(network), "KILL_AFTER_SECONDS": "1",
-                   "APT_LOG": str(log)}
+                   "APT_LOG": str(log), "LIBREOFFICE_DEBS": str(debs), "CACHED_RC": str(cached_rc)}
             t0 = time.monotonic()
             # GitHub runs a step's script with `bash -e`.
             done = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, timeout=120, check=False)
@@ -101,6 +113,35 @@ class LibreOfficeStepTest(unittest.TestCase):
         """No lists and a failed refresh from the runner's mirror: the retry from archive.ubuntu.com needs fresh lists."""
         _, done, calls = self._run(lists=False, mirror_list=True, attempt=1, refresh=1, network=6)
         self.assertEqual(calls, ["update", "download", "update", "download"], done.stdout)
+
+    def test_a_cache_with_every_package_installs_without_the_network(self) -> None:
+        _, done, calls = self._run(lists=True, mirror_list=True, cached=("libreoffice-core.deb",), cached_rc=0)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(calls, ["cached"], done.stdout)
+
+    def test_a_cache_missing_a_package_falls_back_to_the_bounded_download(self) -> None:
+        """apt stops before dpkg when a .deb is missing; the download that follows is the one the retries bound."""
+        _, done, calls = self._run(lists=True, mirror_list=False, cached=("libreoffice-core.deb",), cached_rc=100)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(calls[:2], ["cached", "download"], done.stdout)
+
+    def test_an_empty_cache_goes_straight_to_the_download(self) -> None:
+        _, _, calls = self._run(lists=True, mirror_list=False)
+        self.assertEqual(calls[0], "download")
+
+    def test_the_cache_key_names_the_package_list_and_the_runner_image(self) -> None:
+        """A changed package list or runner image is a new key; restore and save name the same files under the same key."""
+        job, install = _job_and_step()
+        restore, save = (_step(name)["with"] for name in CACHE_STEPS)
+        self.assertIn("LIBREOFFICE_PACKAGES", job["env"])
+        self.assertIn('"$LIBREOFFICE_PACKAGES"', install["run"])
+        for key in (restore["key"], save["key"]):
+            for part in ("${{ env.LIBREOFFICE_PACKAGES }}", "${{ env.ImageOS }}", "${{ env.ImageVersion }}"):
+                self.assertIn(part, key)
+        self.assertEqual(restore["key"], save["key"])
+        self.assertEqual(restore["path"], save["path"])
+        self.assertTrue(restore["key"].startswith(restore["restore-keys"]))
+        self.assertNotIn("ImageVersion", restore["restore-keys"])
 
     def test_the_worst_retry_sequence_leaves_the_last_download_some_budget(self) -> None:
         """Two refreshes and a download, each cut at its cap after its kill grace, must not spend the whole budget."""
