@@ -79,6 +79,10 @@ CALL_SITES: Final[dict[str, Site]] = {
     "api/routes/health.py::_probe_image_embedding": exempt(
         "image providers build their own SDK clients, which the embeddings wrapper does not wrap: nothing is charged to the key"
     ),
+    "utils/aimodels.py::_bedrock_embeddings_class._DocumentTypedBedrockEmbeddings.aembed_documents": exempt(
+        "the Bedrock client beneath the embeddings wrapper: the wrapper charges the key once for the whole call, "
+        "so the client's own per-text sends are not charged again"
+    ),
     "services/llm_gateway/embedding_gateway.py::EmbeddingGateway._query": debit("query", "the vector-size probe"),
 }
 

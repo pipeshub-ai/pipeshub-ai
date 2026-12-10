@@ -5,8 +5,9 @@ import logging
 import math
 import os
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 from uuid import uuid4
@@ -46,7 +47,7 @@ from app.core.org_context import (
     spawn_detached,
     system,
 )
-from app.core.org_jobs import all_org_ids
+from app.core.org_jobs import all_org_ids, for_each_org
 from app.edition import check_runtime_settings
 from app.edition_containers import IndexingAppContainer
 from app.edition_services import (
@@ -123,6 +124,8 @@ from app.modules.parsers.pdf.docling_processor import (
 from app.modules.parsers.pdf.pdf_rasterizer import (
     set_resource_governor as set_pdf_rasterizer_governor,
 )
+from app.modules.pipeline.followers import FOLLOWER_GROUP, FOLLOWER_TOPIC
+from app.modules.pipeline.place_store import ConfigPlaceStoreBase
 from app.services.base_client import open_circuits
 from app.services.distributed.interface import IDistributedLeaseManager
 from app.services.graph_db.common.record_visibility import (
@@ -130,7 +133,11 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
 )
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
-from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.graph_db.interface.graph_db_provider import (
+    EXTRACTION_WAITING_KINDS,
+    IGraphDBProvider,
+)
+from app.services.llm_gateway.embed_window import ProcessKeys
 from app.services.llm_gateway.fleet_breaker import FleetBreaker, load_install_secret
 from app.services.llm_gateway.fleet_hold import (
     TICK_SECONDS,
@@ -177,7 +184,17 @@ from app.services.parsing.remote_concurrency import remote_parse_concurrency
 from app.services.redis.connection_provider_factory import uses_pg_state
 from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
+from app.services.resource_governor.feedback import get_default_downstream_feedback
+from app.services.resource_governor.record_wiring import (
+    RecordMode,
+    RecordSources,
+    resolve_record_mode,
+)
 from app.services.resource_governor.shared_slots import shared_slots_directory
+from app.services.resource_governor.signals import (
+    get_default_lead_meter,
+    get_default_vector_write_stats,
+)
 from app.services.resource_governor.yield_signal import YieldSignal
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
@@ -830,6 +847,14 @@ async def recover_in_progress_records(
         # The counterpart for *live* connectors: a row whose event was lost or
         # never published is invisible to both the scan above and the sweep.
         # STRANDED_RECORD_REPUBLISH_AFTER_SECONDS=0 disables it.
+        try:
+            handoff_lost = (await _resolve_pipeline_runtime(app_container)).ingress.handoff_lost
+        except Exception as exc:  # no stage runtime (a test container): no hand-off walk
+            logger.warning("The lost-hand-off walk of the stranded sweep is off this pass: no stage runtime (%s)", type(exc).__name__)
+            handoff_lost = None
+        # The walk's share of the pass, and its place kept for the whole cluster.
+        walk_store = ConfigWalkStore(app_container.config_service(), logger)
+        walk_seconds = max(1.0, messaging_env.stale_recovery_interval_seconds) * HANDOFF_WALK_SHARE
         for org_id in org_ids:
             try:
                 with for_org(org_id, job="stranded_republish"):
@@ -844,9 +869,15 @@ async def recover_in_progress_records(
                         page_size=page_size,
                         read_backlog=read_backlog,
                         org_id=org_id,
+                        handoff_lost=handoff_lost,
+                        handoff_walk_store=walk_store,
+                        handoff_budget_seconds=walk_seconds,
                     )
             except Exception as exc:
                 _org_pass_failed(logger, "stranded_republish", org_id, exc)
+
+        # Copies attached while the live schema could not take the owed markers (a rolling update) carry none: once it can, mark them owed.
+        await _repair_unmarked_copies(app_container, graph_provider, logger, org_ids)
 
         # The Force reindex requests whose event was lost, whatever status their record is in: the status cannot say.
         for org_id in org_ids:
@@ -947,6 +978,10 @@ async def recover_in_progress_records(
             total_records += await _sweep_pipeline_stages(app_container, concurrency_manager, logger)
         except Exception as exc:
             logger.warning(f"Pipeline stage sweep skipped this pass: {exc}")
+        try:
+            total_records += await _sweep_follower_copies(app_container, graph_provider, logger)
+        except Exception as exc:
+            logger.warning(f"Follower copy sweep skipped this pass: {exc}")
         total_records += await _sweep_retired_revisions(
             app_container=app_container,
             graph_provider=graph_provider,
@@ -1158,6 +1193,26 @@ async def _sweep_pipeline_stages(
             report.republished, report.reclaimed, report.scanned,
         )
     return report.republished + report.reclaimed
+
+async def _sweep_follower_copies(
+    app_container: IndexingAppContainer, graph_provider: IGraphDBProvider, logger: logging.Logger
+) -> int:
+    """The copy sweep: duplicate copies still owing enrichment at their due time, one page per stage per org.
+    Each copy is visited at most once (see ``app.modules.pipeline.followers``)."""
+    try:
+        runtime = await _resolve_pipeline_runtime(app_container)
+    except Exception as exc:
+        logger.warning("Pipeline runtime unavailable for the follower copy sweep: %s", exc)
+        return 0
+    visits = 0
+
+    async def one_org(org_id: str) -> None:
+        nonlocal visits
+        visits += await runtime.follower_sweep.run_org(org_id)
+
+    await for_each_org(graph_provider, "follower_copy_sweep", one_org, logger)
+    return visits
+
 
 # Pages of virtualRecordToDocIdMapping one recovery tick retires revisions over.
 # Nothing here is urgent (the grace alone is a day), so a pass is spread over
@@ -1780,6 +1835,102 @@ STRANDED_REPUBLISH_BACKOFF_CAP_SECONDS = 24 * 3600.0
 STRANDED_QUEUE_CLOCK_ALLOWANCE_MS = 5 * 60 * 1000
 
 
+def _handoff_still_needed(
+    handoff_lost: Callable[[Mapping[str, Any]], Awaitable[bool]] | None, scanned: Mapping[str, Any]
+) -> Callable[[Mapping[str, Any]], Awaitable[bool]]:
+    """Read again under the record's lease: nobody sent it since the scan (its claim is as the scan saw it) and its hand-off is
+    still lost. Of several sweeps that scanned the same record, the first to hold the lease sends it and the rest find its claim."""
+    async def check(fresh: Mapping[str, Any]) -> bool:
+        if fresh.get("lastRepublishedAt") != scanned.get("lastRepublishedAt") or fresh.get("republishCount") != scanned.get("republishCount"):
+            return False
+        if handoff_lost is None:
+            return False
+        try:
+            return await handoff_lost(fresh)
+        except Exception:  # not read: not sent (the next walk asks again)
+            return False
+
+    return check
+
+
+#: The walk name of the indexed records whose stage hand-off may be lost.
+_HANDOFF_WALK = "HANDOFF_PENDING"
+#: The share of one recovery interval the lost-hand-off walk may spend (page reads, stage-state reads and sends together); what a pass
+#: reads follows from how fast the stores answer, measured as it goes.
+HANDOFF_WALK_SHARE = 0.25
+
+
+@dataclass
+class _HandoffWalk:
+    """One organisation's place in the lost-hand-off walk, and when its last cycle ended (epoch ms)."""
+
+    kind: int = 0
+    after_key: str | None = None
+    finished_at: float | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return {"kind": self.kind, "afterKey": self.after_key, "finishedAt": self.finished_at}
+
+    @classmethod
+    def from_json(cls, value: object) -> "_HandoffWalk":
+        if not isinstance(value, dict):
+            return cls()
+        kind, after_key, finished = value.get("kind"), value.get("afterKey"), value.get("finishedAt")
+        return cls(
+            kind=kind if isinstance(kind, int) and not isinstance(kind, bool) and 0 <= kind <= len(EXTRACTION_WAITING_KINDS) else 0,
+            after_key=after_key if isinstance(after_key, str) else None,
+            finished_at=float(finished) if isinstance(finished, (int, float)) and not isinstance(finished, bool) else None,
+        )
+
+
+class HandoffWalkStore(Protocol):
+    """Where the walk's place is kept: one place for the whole cluster (the pass runs under the cluster-wide recovery lease, so one
+    pod reads and writes it at a time), so a pod that takes the lease next goes on from where the last one stopped."""
+
+    async def load(self, org_id: str) -> _HandoffWalk: ...
+
+    async def save(self, org_id: str, walk: _HandoffWalk) -> None: ...
+
+
+#: The clock the walk's budget is measured on (a test replaces it).
+_walk_clock: Callable[[], float] = time.monotonic
+
+#: The in-process fallback and the default of tests: a process-local dict.
+_handoff_walks: dict[str, _HandoffWalk] = {}
+
+
+class _MemoryWalkStore:
+    """Keeps the places in ``places`` (the module's dict by default)."""
+
+    def __init__(self, places: dict[str, _HandoffWalk] | None = None) -> None:
+        self._places = _handoff_walks if places is None else places
+
+    async def load(self, org_id: str) -> _HandoffWalk:
+        # A copy, as a store that serialises gives: a place the pass does not save is not kept.
+        return replace(self._places.get(org_id, _HandoffWalk()))
+
+    async def save(self, org_id: str, walk: _HandoffWalk) -> None:
+        self._places[org_id] = replace(walk)
+
+
+class ConfigWalkStore(ConfigPlaceStoreBase[_HandoffWalk]):
+    """The walk's place in the cluster's key-value store (``KV_STORE_TYPE``: Redis, etcd or PostgreSQL), where the pods' coordination state lives."""
+
+    # Under ``state:``: the key-value access matrix lets the indexing service read and write that prefix (its coordination state), and no other
+    # it could use here without a migration of the matrix.
+    PREFIX = "state:indexing:lost_handoff_walk:"
+    WHAT = "lost-hand-off walk"
+
+    def _empty(self) -> _HandoffWalk:
+        return _HandoffWalk()
+
+    def _read(self, raw: object) -> _HandoffWalk:
+        return _HandoffWalk.from_json(raw)
+
+    def _write(self, place: _HandoffWalk) -> object:
+        return place.to_json()
+
+
 def _republishes_since_queued(record: dict[str, Any], enabled_at: object = None) -> int:
     """How many times the sweep has re-sent this record since it was last put in line.
 
@@ -2232,6 +2383,35 @@ def _parked_while_off_filters(connector_id: str) -> dict[str, str]:
     return {"connectorId": connector_id, "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF}
 
 
+async def _repair_unmarked_copies(
+    app_container: IndexingAppContainer, graph_provider: IGraphDBProvider, logger: logging.Logger, org_ids: Sequence[str]
+) -> None:
+    """The owed-copy repair (``modules/pipeline/owed_repair.py``) within its share of the recovery pass (``REPAIR_SHARE``); a failed repair
+    does not end the pass. A store whose schema cannot refuse the owed fields has nothing to repair and is not read."""
+    from app.modules.pipeline.owed_repair import (
+        REPAIR_SHARE,
+        ConfigPlaceStore,
+        repair_unmarked_copies,
+    )
+    from app.services.featureflag.platform_settings import named_entities_owed
+
+    if not graph_provider.has_owed_copy_schema_gate():
+        return
+    places = ConfigPlaceStore(app_container.config_service(), logger)
+    entities_owed = await named_entities_owed(app_container.config_service())
+    seconds = max(1.0, messaging_env.stale_recovery_interval_seconds) * REPAIR_SHARE
+    for org_id in org_ids:
+        try:
+            with for_org(org_id, job="owed_copy_repair"):
+                outcome = await repair_unmarked_copies(
+                    graph_provider, org_id, places, entities_owed=entities_owed, now_ms=get_epoch_timestamp_in_ms(), seconds=seconds
+                )
+            if outcome.marked:
+                logger.info("owed_copy_repair org=%s marked=%d scanned=%d done=%s", org_id, outcome.marked, outcome.scanned, outcome.done)
+        except Exception as exc:
+            _org_pass_failed(logger, "owed_copy_repair", org_id, exc)
+
+
 async def _republish_stranded_records(
     *,
     graph_provider: IGraphDBProvider,
@@ -2244,6 +2424,9 @@ async def _republish_stranded_records(
     read_backlog: Callable[[], Awaitable[LaneBacklog]] | None = None,
     unowned_connectors: Sequence[str] = (),
     owned_connectors: Sequence[str] | None = None,
+    handoff_lost: Callable[[Mapping[str, Any]], Awaitable[bool]] | None = None,
+    handoff_walk_store: HandoffWalkStore | None = None,
+    handoff_budget_seconds: float | None = None,
 ) -> int:
     """Re-publish records that have been waiting on an event that never came.
 
@@ -2281,6 +2464,14 @@ async def _republish_stranded_records(
     status here, as the others do, so the same age and back-off bound it, and
     its age also counts from the connector's enabledAtTimestamp, so nothing is
     sent from here while that re-queue may still be sending it.
+
+    Also walked (``handoff_lost`` given): INDEXED records (``indexingStatus`` COMPLETED) whose classification is still QUEUED, or
+    deferred to first use, and whose revision the stage runtime never recorded: the indexer stopped between the indexed write and
+    the hand-off to the stages (``StageIngress.handoff_lost``), and only running the record again dispatches them. Such a record is
+    aged from its ``lastIndexTimestamp``, backs off and is gated on its connector exactly as the others, with no count cap, and its
+    re-send count restarts when it is indexed again (a send before its indexing says nothing about this wait). The walk is a
+    keyset over the organisation's COMPLETED records in each of the two states, made once per ``after_seconds`` per organisation
+    (a lost hand-off cannot be younger than that). Copies of such a record only wait: they are settled when its stages end.
 
     It also ends the wait of a record the handler put back in line because its
     source rate-limited it (``retryNotBefore``, see
@@ -2348,8 +2539,8 @@ async def _republish_stranded_records(
 
     async def _still_parked_behind_a_twin(record: dict[str, Any], record_key: str) -> bool:
         """Whether something can still release this parked copy: another live record of its org
-        holding the same content whose processing is still ahead (``will_promote_queued_copies``:
-        in flight, or indexed with its enrichment still running), unless it is itself only QUEUED
+        holding the same content whose indexing is still ahead (``will_promote_queued_copies``:
+        indexing in flight; a twin that is indexed and still enriching has already released its copies), unless it is itself only QUEUED
         on an active connector, a copy like this one. A QUEUED one on a connector that is not
         active counts (off, or being deleted: a delete can be put back). Promotion runs once, so
         a finished or failed twin never releases the copy again; the copy is then sent like any
@@ -2357,9 +2548,6 @@ async def _republish_stranded_records(
         whose twin was deleted, say with its connector, is sent the same way, as are the copies
         left behind with it: the handler parks all but one behind that one. A failed read keeps
         it parked."""
-        enrichment_live_after_ms = get_epoch_timestamp_in_ms() - int(
-            messaging_env.stale_recovery_after_seconds * 1000
-        )
         try:
             holders = await graph_provider.get_records_by_virtual_record_id(
                 str(record["virtualRecordId"]), raise_on_error=True
@@ -2374,7 +2562,7 @@ async def _republish_stranded_records(
                 if twin.get("indexingStatus") == ProgressStatus.QUEUED.value:
                     if not await _is_active(str(twin.get("connectorId") or "")):
                         return True
-                elif will_promote_queued_copies(twin, enrichment_live_after_ms):
+                elif will_promote_queued_copies(twin):
                     return True
         except Exception as e:
             logger.warning("Could not look up the twins of parked record %s, so leaving it parked: %s", record_key, e)
@@ -2389,6 +2577,7 @@ async def _republish_stranded_records(
         *,
         claim: dict[str, Any],
         undo: dict[str, Any],
+        still_needed: Callable[[Mapping[str, Any]], Awaitable[bool]] | None = None,
     ) -> bool:
         """Send the record's event again under its lease; True once it is sent."""
         record_owner = f"stranded:{uuid4().hex}"
@@ -2419,6 +2608,8 @@ async def _republish_stranded_records(
                 return False
             if fresh is not None and is_deferred_until_later(fresh, get_epoch_timestamp_in_ms()):
                 return False
+            if still_needed is not None and (fresh is None or not await still_needed(fresh)):
+                return False  # the hand-off was recorded (or the record moved) while the scan waited
 
             # The marker is a durable claim written BEFORE the send, not
             # a receipt written after it. Written after, a Neo4j failure
@@ -2617,6 +2808,40 @@ async def _republish_stranded_records(
         async for rows in _pages_split(status_value, set()):
             yield rows
 
+    async def _pages_awaiting_handoff() -> AsyncGenerator[list[dict], None]:
+        """INDEXED records still waiting for classification (QUEUED; deferred to first use): a keyset page per set through
+        ``get_extraction_waiting_page`` (a seek of the set's own index, so a page costs a page). The walk spends
+        ``handoff_budget_seconds`` (the pass's share of the interval by default), measured as it goes over the page reads, the
+        stage-state reads and the sends together; it keeps its place in the cluster's store, so whichever pod takes the recovery
+        lease next goes on from there. A cycle over both sets ends the walk until ``after_seconds`` later (a lost hand-off cannot
+        be younger). Whether the hand-off is really lost (no stage state) is asked per record."""
+        if handoff_lost is None:
+            return
+        store = handoff_walk_store or _MemoryWalkStore()
+        walk = await store.load(org_id)
+        if walk.finished_at is not None and pass_started_ms - walk.finished_at < after_seconds * 1000:
+            return
+        if handoff_budget_seconds is not None:
+            budget = handoff_budget_seconds
+        else:
+            budget = messaging_env.stale_recovery_interval_seconds * HANDOFF_WALK_SHARE
+        started = _walk_clock()
+        while walk.kind < len(EXTRACTION_WAITING_KINDS):
+            page = await graph_provider.get_extraction_waiting_page(
+                org_id, EXTRACTION_WAITING_KINDS[walk.kind], walk.after_key, page_size,
+            )
+            if page:
+                walk.after_key = page[-1].get("_key") or page[-1].get("id") or walk.after_key
+                yield page
+            if len(page) < page_size:
+                walk.kind += 1
+                walk.after_key = None
+            if _walk_clock() - started >= budget:
+                await store.save(org_id, walk)
+                return  # the next pass goes on from here
+        walk.kind, walk.after_key, walk.finished_at = 0, None, pass_started_ms
+        await store.save(org_id, walk)
+
     # Per connector that is on: when it was last turned on.
     enabled_at: dict[str, object] = {}
 
@@ -2671,8 +2896,10 @@ async def _republish_stranded_records(
         (ProgressStatus.QUEUED.value, _pages_waiting(ProgressStatus.QUEUED.value)),
         (ProgressStatus.NOT_STARTED.value, _pages_waiting(ProgressStatus.NOT_STARTED.value)),
         (ProgressStatus.AUTO_INDEX_OFF.value, _pages_parked_while_off()),
+        (_HANDOFF_WALK, _pages_awaiting_handoff()),
     ):
         parked_while_off = status_value == ProgressStatus.AUTO_INDEX_OFF.value
+        awaiting_handoff = status_value == _HANDOFF_WALK
         async for page in pages:
             for record in page:
                 record_key = record.get("_key") or record.get("id")
@@ -2683,7 +2910,8 @@ async def _republish_stranded_records(
                 # reaching storage. A restored file's content is already there,
                 # and its restore was the only thing that would have queued it;
                 # so is a pushed record's (see republish_eligible).
-                eligible, restored_upload = republish_eligible(record, status_value)
+                # An indexed record has its file already, uploads included: only the hand-off check below decides.
+                eligible, restored_upload = (True, False) if awaiting_handoff else republish_eligible(record, status_value)
                 if (
                     not record_key
                     or not connector_id
@@ -2748,6 +2976,11 @@ async def _republish_stranded_records(
                 # would reach the consumer twice. Its own clocks are of the
                 # park, often hours older.
                 queued_at = record.get("queuedAtTimestamp")
+                if awaiting_handoff:
+                    # Aged from its indexed write: its queuedAtTimestamp is the indexing wait, long over.
+                    queued_at = record.get("lastIndexTimestamp")
+                    if not _is_clock(queued_at):
+                        continue
                 # Unset or malformed: one bad clock must not hide the others.
                 clocks = [
                     float(value)
@@ -2775,14 +3008,27 @@ async def _republish_stranded_records(
                 # whose twin is gone has nothing left to release it.
                 if (
                     not parked_while_off
+                    and not awaiting_handoff
                     and is_parked_duplicate(record, restored_upload=restored_upload)
                     and await _still_parked_behind_a_twin(record, record_key)
                 ):
                     continue
 
+                if awaiting_handoff:
+                    # A copy that still carries a stale deferral flag owes its enrichment and is settled with its twin: only waits.
+                    if record.get("classifyOwed") or record.get("entitiesOwed"):
+                        continue
+                    try:
+                        if not await handoff_lost(record):  # type: ignore[misc]
+                            continue
+                    except Exception as exc:  # one record's unreadable stage state must not end the organisation's walk
+                        logger.warning("Could not tell whether the hand-off of %s was lost: %s", record_key, type(exc).__name__)
+                        continue
                 considered += 1
                 republishes = _republishes_since_queued(
-                    record, enabled_at.get(connector_id) if parked_while_off else None
+                    record,
+                    record.get("lastIndexTimestamp") if awaiting_handoff
+                    else (enabled_at.get(connector_id) if parked_while_off else None),
                 )
                 if pass_started_ms - last_touched_at < _republish_wait_ms(after_seconds, republishes):
                     backed_off += 1
@@ -2827,6 +3073,7 @@ async def _republish_stranded_records(
                         "republishCount": republishes,
                         **({DEFERRAL_PENDING_FIELD: record.get(DEFERRAL_PENDING_FIELD)} if record.get(DEFERRAL_PENDING_FIELD) is not None else {}),
                     },
+                    still_needed=_handoff_still_needed(handoff_lost, record) if awaiting_handoff else None,
                 ):
                     republished += 1
                     logger.warning(
@@ -3127,6 +3374,16 @@ def _indexing_worker_count() -> int:
 _CELL_TICK_S = 5.0
 
 
+def _record_sources(env_index: int | None) -> RecordSources | None:
+    """The signals adaptive record concurrency reads, or ``None`` when this process runs static limits (see ``resolve_record_mode``)."""
+    if resolve_record_mode(env_index) is not RecordMode.ADAPTIVE:
+        return None
+    return RecordSources(
+        keys=ProcessKeys(), lead=get_default_lead_meter(), writes=get_default_vector_write_stats(),
+        feedback=get_default_downstream_feedback(),
+    )
+
+
 async def _publish_cell_stats(claim: CellClaim, governor: ResourceGovernor) -> None:
     """Write this cell's stats file every tick, so any worker can serve the merged ``/health``."""
     while True:
@@ -3304,12 +3561,15 @@ def _stage_group(stage_name: str) -> str:
     return f"pipeline_{stage_name}_group"
 
 
+
+
 def _indexing_groups(record_config: Any, priority_topic: str, registry: Any) -> dict[str, list[str]]:  # noqa: ANN401
     """Every indexing consumer group this process runs, whether its consumer has started yet or not."""
     return {
         record_config.group_id: list(record_config.topics),
         PRIORITY_GROUP: [priority_topic],
         **{_stage_group(name): [registry.topic_for(name)] for name in registry.names()},
+        FOLLOWER_GROUP: [FOLLOWER_TOPIC],
     }
 
 
@@ -3519,7 +3779,7 @@ async def start_kafka_consumers(
             record_event_handler.request_code_edge_builds_for_copies
         )
         registry = pipeline_runtime.registry
-        stage_topics = [registry.topic_for(name) for name in registry.names()]
+        stage_topics = [registry.topic_for(name) for name in registry.names()] + [FOLLOWER_TOPIC]
         # Before any stage consumer starts (they may start much later): an indexing membership entry covers these groups.
         expect_groups(_indexing_groups(record_consumer_config, priority_topic, registry))
         stage_producer = retry_producer
@@ -3573,6 +3833,33 @@ async def start_kafka_consumers(
                     started.append(entry)
                     await stage_consumer.start(pipeline_runtime.handler)  # type: ignore[arg-type]
                     logger.info("✅ Pipeline stage consumer started: %s", topic)
+                # The follower topic is not a registered stage. Its consumer admits through the SAME gates as
+                # the record consumer (the governor and the cluster lease pools the record consumer holds), not
+                # a pool of its own: records and followers together never exceed the record-side write concurrency.
+                follower_config = await MessagingUtils.create_consumer_config(
+                    app_container,
+                    "pipeline_followers_client",
+                    FOLLOWER_GROUP,
+                    [FOLLOWER_TOPIC],
+                    is_indexing=True,
+                )
+                follower_consumer = MessagingFactory.create_consumer(
+                    broker_type=broker_type,
+                    logger=logger,
+                    config=follower_config,
+                    consumer_type=ConsumerType.INDEXING,
+                    retry_manager=retry_manager,
+                    producer=stage_producer,
+                    concurrency_manager=concurrency_manager,
+                    governor=governor,
+                    backpressure_coordinator=get_default_backpressure_coordinator(),
+                    worker=worker,
+                )
+                follower_entry = (FOLLOWER_TOPIC, follower_consumer, None)
+                consumers.append(follower_entry)
+                started.append(follower_entry)
+                await follower_consumer.start(pipeline_runtime.followers)  # type: ignore[arg-type]
+                logger.info("Pipeline follower consumer started: %s", FOLLOWER_TOPIC)
             except Exception:
                 # Stopped and dropped, so a retry starts each stage once.
                 for entry in started:
@@ -3846,6 +4133,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # would brake the same parse a second time.
         yield_signal=YieldSignal.open_default(role="indexing governor"),
         remote_parse_slots=remote_parse_concurrency(),
+        record_sources=_record_sources(messaging_env.env_max_concurrent_indexing),
     )
     app.state.governor = governor
     app_container.resource_governor = governor

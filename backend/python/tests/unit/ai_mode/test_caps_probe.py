@@ -96,10 +96,12 @@ def test_the_budget_fits_the_slot_and_never_raises_the_answer_limit() -> None:
     assert small is not None
     start = STARTING_BUDGETS["cpu"]
     assert small.max_output_tokens == start.max_output_tokens
-    assert small.max_prompt_tokens == 4096 - 500 - probe_module.CONTEXT_MARGIN_TOKENS
+    # The thinking an asker may choose is reserved too, so a thinking call still fits the slot.
+    assert small.thinking_tokens == start.thinking_tokens == 256
+    assert small.max_prompt_tokens == 4096 - 500 - 256 - probe_module.CONTEXT_MARGIN_TOKENS
     tiny = budget_from_caps("cpu", EndpointCaps("llama_cpp", 1024, 2, None, None, 0))
     assert tiny is not None and tiny.max_output_tokens == 256
-    assert tiny.max_prompt_tokens + tiny.max_output_tokens <= 1024
+    assert tiny.max_prompt_tokens + tiny.max_output_tokens + (tiny.thinking_tokens or 0) <= 1024
     assert budget_from_caps("cpu", None) is None
     assert budget_from_caps("cpu", EndpointCaps("openai_compatible", None, None, None, None, 0)) is None
 
@@ -113,7 +115,7 @@ async def test_the_budget_probe_reads_stored_answers_and_refreshes_a_missing_one
     assert started == ["k1"]
     await CapsStore(config).put("http://llm:8080/v1", EndpointCaps("llama_cpp", 4096, 2, None, None, 1e12))
     budget = await budget_probe.probed("cpu", "k1")
-    assert budget is not None and budget.max_prompt_tokens == 4096 - 500 - probe_module.CONTEXT_MARGIN_TOKENS
+    assert budget is not None and budget.max_prompt_tokens == 4096 - 500 - 256 - probe_module.CONTEXT_MARGIN_TOKENS
     assert started == ["k1"]
 
 
@@ -232,6 +234,15 @@ async def test_the_probe_never_goes_through_an_environment_proxy(monkeypatch: py
     assert dialled == ["10.0.0.5"], f"the probe dialled {dialled}"
 
 
+@pytest.mark.parametrize("mode", ["cpu", "gpu_small", "gpu_large"])
+def test_a_thinking_call_fits_its_slot(mode: str) -> None:
+    for n_ctx in (1_024, 4_096, 8_192, 16_384, 32_768):
+        budget = budget_from_caps(mode, EndpointCaps("llama_cpp", n_ctx, 2, None, None, 0))
+        assert budget is not None and budget.max_prompt_tokens is not None and budget.max_output_tokens is not None
+        thinking = budget.thinking_tokens or 0
+        assert budget.max_prompt_tokens + budget.max_output_tokens + thinking <= n_ctx
+
+
 async def test_a_props_page_that_is_not_json_falls_back_to_the_model_list() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/props":
@@ -306,7 +317,11 @@ async def test_a_service_that_may_not_store_the_answer_probes_once_and_uses_it(
         await asyncio.gather(*[t for t in asyncio.all_tasks() if t.get_name() == "ai-mode-probe"])
     assert probes == ["http://llm:8080/v1"]
     assert budgets[0] is None  # the first call keeps the mode's starting budget while the probe runs
-    assert all(b is not None and b.max_prompt_tokens == 4096 - 500 - probe_module.CONTEXT_MARGIN_TOKENS for b in budgets[1:])
+    from app.ai_mode.budget import STARTING_BUDGETS
+
+    # The slot's context less the answer, the margin and the thinking reserve every call keeps.
+    expected = 4096 - 500 - probe_module.CONTEXT_MARGIN_TOKENS - (STARTING_BUDGETS["cpu"].thinking_tokens or 0)
+    assert all(b is not None and b.max_prompt_tokens == expected for b in budgets[1:])
     assert ENDPOINT_CAPS_KEY not in config.values
     assert [r.getMessage() for r in caplog.records].count("ai_mode.endpoint_caps_unstored") == 1
 

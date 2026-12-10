@@ -181,24 +181,27 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
   },
   {
     key: 'ENABLE_CHAT_COMPARE',
-    label: 'Enable Compare Models in Chat (Beta)',
+    label: 'Enable Compare Models in Chat',
     description:
       'Let users send one question to two configured models at once and choose the better answer. Disable to hide Compare models in chat and reject its requests.',
     defaultEnabled: false,
+    beta: true,
   },
   {
     key: 'ENABLE_PROMPT_LIBRARY',
-    label: 'Enable Prompt Library (Beta)',
+    label: 'Enable Prompt Library',
     description:
       'Let people save prompts and use them again from the chat box, and let admins publish their own to the organization. Disable to hide the prompt library button and reject its requests; saved prompts are kept.',
     defaultEnabled: false,
+    beta: true,
   },
   {
     key: 'ENABLE_SKILLS',
-    label: 'Enable Skills (Beta)',
+    label: 'Enable Skills',
     description:
       'Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them. Disable to hide Skills everywhere and stop agents from loading skill tools.',
     defaultEnabled: true,
+    beta: true,
   },
   {
     key: 'ENABLE_SOFT_DELETE',

@@ -62,6 +62,25 @@ its own row. Numeric keys are canonical: `$1,250` and `USD 1,250.00` are both
 `amount` filter matches either wording. A money value is not an entity node and
 cannot be an `entityFilters.entityIds` target.
 
+An entity of an embeddable, non-PII kind that is not merged into another node
+(`gets_vector_point`) also has a point in the `entities` vector collection,
+built by `EntityRecord.for_named_entity`. Like a taxonomy point, it carries the
+connectors and record groups of the records that mention it (`connectorIds`,
+`recordGroupIds`). Each record's write adds its own connector and group to
+what the point holds and never replaces its membership, on the index path and
+on the duplicate path alike; two indexing processes writing at once can still
+miss one, which is why connector cleanup checks the graph (below). Entity search uses them only to pick candidates
+for the user's connectors and groups; every hit is still checked against the
+graph, so membership never lets anyone see more. When a connector is deleted,
+a point it alone seems to reach is checked against the graph first
+(`get_taxonomy_entity_membership`, which counts the live records of the org
+with a `mentionsEntity` edge to the node): a point that other connectors'
+records still mention is rewritten without the deleted connector, not deleted.
+Points written before this release have no membership until their entity is
+written again by a record; until then only the org-wide search pass finds
+them. A record that mentions a spelling merged into another node does not add
+its connector to the survivor's point.
+
 ## How a record is extracted
 
 The indexing pipeline runs extraction at the same time as document

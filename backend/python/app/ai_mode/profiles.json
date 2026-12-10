@@ -41,16 +41,16 @@
       "requires": ["llm", "embedding"],
       "policy": {
         "locality": "local_only",
-        "builtAgents": true,
-        "agentChatMode": "agent",
-        "sideCalls": ["intent"],
+        "builtAgents": false,
+        "agentChatMode": "quick",
+        "sideCalls": [],
         "webSearchDefault": false,
         "indexing": {"classify": true, "imageDescription": false, "knowledge": false, "ner": false, "relations": false, "tableLlm": true},
-        "promptProfile": "compact_plus",
+        "promptProfile": "compact",
         "retrieval": {"rerankTopN": 50, "keepMax": 8, "sparseList": true},
         "rerankerClass": "gpu_base",
         "ocrClass": "gpu_local",
-        "reasoning": "low"
+        "reasoning": "off"
       }
     },
     "gpu_large": {
@@ -89,12 +89,12 @@
     "keepMax": {"type": "int", "min": 1, "max": 30, "liveness": "live", "modes": "private", "policy": "retrieval.keepMax", "consumer": "planned"},
     "promptProfile": {"type": "enum", "values": ["standard", "compact_plus", "compact"], "liveness": "live", "modes": "private", "policy": "promptProfile", "consumer": "planned"},
     "reasoning": {"type": "enum", "values": ["off", "low", "on"], "liveness": "live", "modes": "private", "policy": "reasoning", "consumer": "planned"},
-    "indexing.classify": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.classify", "consumer": "planned"},
-    "indexing.imageDescription": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.imageDescription", "consumer": "planned"},
-    "indexing.knowledge": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.knowledge", "consumer": "planned"},
-    "indexing.ner": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.ner", "consumer": "planned"},
+    "indexing.classify": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.classify", "consumer": "backend/python/app/modules/pipeline/ai_mode.py"},
+    "indexing.imageDescription": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.imageDescription", "consumer": "backend/python/app/modules/pipeline/ai_mode.py"},
+    "indexing.knowledge": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.knowledge", "consumer": "backend/python/app/modules/pipeline/ai_mode.py"},
+    "indexing.ner": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.ner", "consumer": "backend/python/app/modules/pipeline/ai_mode.py"},
     "indexing.relations": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.relations", "consumer": "planned"},
-    "indexing.tableLlm": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.tableLlm", "consumer": "planned"}
+    "indexing.tableLlm": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.tableLlm", "consumer": "backend/python/app/modules/pipeline/ai_mode.py"}
   },
   "repoint": {
     "targets": ["llm", "decision", "imageGeneration", "tts", "stt"],

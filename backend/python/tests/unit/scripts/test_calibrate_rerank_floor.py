@@ -2,7 +2,7 @@
 
 import pytest
 
-from scripts.calibrate_rerank_floor import floor_for_loss
+from app.scripts.calibrate_rerank_floor import floor_for_loss
 
 
 def test_the_floor_loses_at_most_the_allowed_share_of_queries() -> None:

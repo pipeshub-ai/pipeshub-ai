@@ -222,6 +222,7 @@ services:
       - WEB_CONNECTOR_ALLOWED_HOSTS=${WEB_CONNECTOR_ALLOWED_HOSTS:-}
       - CONNECTOR_EGRESS_IPS=${CONNECTOR_EGRESS_IPS:-}
       - PIPESHUB_BLOCK_PRIVATE_ADDRESSES=${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}
+      - PIPESHUB_WEB_FETCH_VIA_PROXY=${PIPESHUB_WEB_FETCH_VIA_PROXY:-}
       - PIPESHUB_PRIVATE_AI_MODES=${PIPESHUB_PRIVATE_AI_MODES:-false}
       # A Private AI mode the deployment is held to (cpu, gpu_small, gpu_large); unset: the admin's choice. install.sh
       # --ai-mode writes it. The bundled local model server (profile local-ai) and the key the app calls it with.
@@ -261,6 +262,9 @@ services:
 
       # Public endpoints
       - FRONTEND_PUBLIC_URL=${FRONTEND_PUBLIC_URL:-}
+      # The host port published below: the OAuth issuer and MCP resource a local install advertises use it, not the
+      # container's own port, so a copy on another port still sends sign-ins to itself.
+      - APP_PORT=${APP_PORT:-3000}
       - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-log}
       - INTERNAL_ROUTES_TRUSTED_CIDRS=${INTERNAL_ROUTES_TRUSTED_CIDRS:-}
 
@@ -559,6 +563,7 @@ services:
       - PDF_OCR_DETECTION_WORKERS=${PDF_OCR_DETECTION_WORKERS:-1}
       - ENABLE_PDFPLUMBER_PROCESSOR=${ENABLE_PDFPLUMBER_PROCESSOR:-false}
       - PDF_DOCLING_MAX_PAGES=${PDF_DOCLING_MAX_PAGES:-30}
+      - PDF_PAGE_OCR_MAX_PAGES=${PDF_PAGE_OCR_MAX_PAGES:-25}
       - PDF_DOCLING_TABLE_MODE=${PDF_DOCLING_TABLE_MODE:-accurate}
       # CONNECTOR_SYNC_MAX_CONCURRENT caps how many syncs run at once.
       - CONNECTOR_SYNC_MAX_CONCURRENT=${CONNECTOR_SYNC_MAX_CONCURRENT:-8}
@@ -1841,8 +1846,11 @@ services:
       - "-fa"
       - "on"
       - "--jinja"
+      # Thinking only when a request asks for it, capped by the request, and returned apart from the answer.
       - "--reasoning"
       - "off"
+      - "--reasoning-format"
+      - "deepseek"
       - "--no-kv-unified"
       - "--cache-reuse"
       - "0"

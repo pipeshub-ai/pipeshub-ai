@@ -82,6 +82,28 @@ def _probed_prompt() -> int:
     return probed.max_prompt_tokens
 
 
+async def test_the_chat_profile_reads_the_shared_resolver_and_the_probed_budget(world: ModeConfig) -> None:
+    from app.agents.chat_modes import private_mode
+
+    assert private_mode._resolver_for(world) is runtime.shared_resolver(world)
+    profile = await private_mode.chat_profile(world, "org-1")
+    assert profile.private
+    assert profile.budget.max_prompt_tokens == _probed_prompt()
+
+
+async def test_the_indexing_gate_reads_the_shared_resolver_and_the_probed_budget(world: ModeConfig) -> None:
+    from app.modules.pipeline import ai_mode
+
+    try:
+        gate = ai_mode.install_indexing_gate(world)  # type: ignore[arg-type]
+        assert gate.resolver is runtime.shared_resolver(world)
+        mode = await gate.mode_for("org-1")
+    finally:
+        ai_mode.reset_indexing_gate()
+    assert mode.private
+    assert mode.budget.max_prompt_tokens == _probed_prompt()
+
+
 async def test_retrieval_cuts_evidence_to_the_probed_budget(world: ModeConfig) -> None:
     from app.modules.retrieval.retrieval_service import RetrievalService
 
@@ -94,6 +116,13 @@ async def test_retrieval_cuts_evidence_to_the_probed_budget(world: ModeConfig) -
     assert probed is not None and probed.evidence_tokens is not None
     assert plan.evidence_tokens == min(STARTING_BUDGETS["cpu"].evidence_tokens or 0, probed.evidence_tokens)
     assert service._ai_mode_resolver is runtime.shared_resolver(world)
+
+
+def test_the_ocr_dispatch_and_the_parsing_service_take_the_shared_resolver() -> None:
+    """Both build the resolver at start-up from the process's configuration service (source check: starting either
+    service here would start its containers)."""
+    for module in (APP / "containers" / "utils" / "utils.py", APP / "parsing_main.py"):
+        assert "shared_resolver(config_service)" in module.read_text(encoding="utf-8"), module
 
 
 async def test_the_retrieval_plan_without_a_probe_keeps_the_starting_budget() -> None:

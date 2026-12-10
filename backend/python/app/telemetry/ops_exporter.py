@@ -45,6 +45,7 @@ from app.services.resource_governor.explain import (
     project,
 )
 from app.services.resource_governor.probe import memory_domain_id, read_pressure
+from app.services.vector_db.membership_seq import MARK_RESULTS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -114,6 +115,9 @@ _EPISODE_KINDS = frozenset(
 )
 _PRESSURE_REASON_VALUES = frozenset(r.value for r in PRESSURE_REASONS)
 _PARSE_POOLS = frozenset({"heavy_parse", "light_parse"})
+_RECORD_POOLS = frozenset({"index_heavy", "index_light"})
+# The operator reasons a record limit can carry (the controller's own reasons go through ``explain._RULE_REASON``).
+_RECORD_REASONS = frozenset({"none", "ramping", "memory_target", "memory_hard", "memory_soft", "downstream", "frozen"})
 _PARSE_OUTCOMES = frozenset({"ok", "failed", "retried", "abandoned_shutdown", "stale", "skipped"})
 _DOCUMENT_OUTCOMES = frozenset({"completed", "partial", "failed", "stale", "off", "sequential_fallback"})
 _FALLBACK_REASONS = frozenset({"deadline", "unavailable", "throttled"})
@@ -132,6 +136,13 @@ SERIES: dict[str, SeriesSpec] = {
     "pipeshub_governor_pool_in_use": _g(("service", "pool"), "sum", "Permits held in the pool."),
     "pipeshub_governor_pool_waiters": _g(("service", "pool"), "sum", "Acquires queued for a permit."),
     "pipeshub_governor_pool_braked": _g(("service", "pool"), "max", "1 while a pressure rule holds the pool down."),
+    "pipeshub_governor_record_limit": _g(
+        ("service", "pool"), "sum", "Records the adaptive record controller lets the index pool hold in flight.", allowed={"pool": _RECORD_POOLS}),
+    "pipeshub_governor_record_limit_reason": _g(
+        ("service", "pool", "reason"), "max", "1 for the reason the record controller gave the index pool's limit.",
+        allowed={"pool": _RECORD_POOLS, "reason": _RECORD_REASONS}),
+    "pipeshub_governor_record_lead_seconds": _g(
+        ("service",), "max", "Seconds from a record's admission to its first embedding batch (the lead the record controller waits out)."),
     "pipeshub_governor_brakes_total": _c(
         ("service", "pool", "reason"), "Times a pressure rule began to hold a pool down.",
         allowed={"reason": _PRESSURE_REASON_VALUES},
@@ -197,6 +208,12 @@ SERIES: dict[str, SeriesSpec] = {
     ),
     "pipeshub_load_evaluator_last_tick_timestamp_seconds": _g((), "max", "Last evaluator tick.", fleet=True),
     "pipeshub_load_clock_regressions_total": _c((), "Clock regressions the evaluator re-anchored.", fleet=True),
+    # The membership token (app/services/vector_db/membership_seq.py): what the post-write resync did, and the refused bumps behind the alert.
+    "pipeshub_membership_seq_bump_failed_total": _c((), "Membership token bumps the coordination store did not take."),
+    # only the result the alert reads: the series budget (MAX_SERIES) has two series of room, and the resync outcomes stay on the telemetry backend
+    "pipeshub_membership_refused_mark_total": _c(
+        ("result",), "Refused-mark writes that did not land after a refused bump.", allowed={"result": frozenset({"failed"})}
+    ),
     # The embedding rate limit, as the process sees it (the key is never a label).
     "pipeshub_embed_rate_limit_used_ratio": _g(
         ("service",), "max", "Share of the key's rate limit the process's embedding batches use, estimated for the fleet."),
@@ -223,6 +240,7 @@ CLOSED_LABELS: dict[str, frozenset[str]] = {
     "engine": frozenset({"docling", "cpu", "vlm"}),
     "outcome": frozenset({"ok", "failed", "retried", "abandoned_shutdown", "stale", "skipped", "completed",
                           "partial", "off", "sequential_fallback"}),
+    "result": MARK_RESULTS,
     "rule": frozenset({"A1", "A2", "A3", "A4"}),
     "edge": frozenset({"enter", "recover", "email", "reminder", "event"}),
     "state": frozenset({"strict", "compatible", "ok", "pending", "open", "suppressed", "unknown"}),
@@ -301,6 +319,13 @@ def embed_rate_metrics(service: str) -> dict[str, list[list[Any]]]:
     return out
 
 
+def membership_metrics() -> dict[str, list[list[Any]]]:
+    """The membership token counters of this process (resync outcomes, refused bumps, refused-mark writes); absent until one is counted."""
+    from app.services.vector_db.membership_seq import metrics_snapshot
+
+    return {name: rows for name, rows in metrics_snapshot().items() if name in SERIES}
+
+
 def derive_metrics(service: str, signal: Mapping[str, Any]) -> dict[str, list[list[Any]]]:
     """The gauge series one process's signal gives, as ``{name: [[label values, value], ...]}``."""
     out: dict[str, list[list[Any]]] = {}
@@ -317,6 +342,12 @@ def derive_metrics(service: str, signal: Mapping[str, Any]) -> dict[str, list[li
         put("pipeshub_governor_pool_in_use", (service, pool), row.get("inUse"))
         put("pipeshub_governor_pool_waiters", (service, pool), row.get("waiters"))
         put("pipeshub_governor_pool_braked", (service, pool), row.get("state") == "braked")
+    records = signal.get("records") or {}
+    for pool, row in (records.get("pools") or {}).items():
+        put("pipeshub_governor_record_limit", (service, pool), row.get("limit"))
+        for reason in sorted(_RECORD_REASONS):
+            put("pipeshub_governor_record_limit_reason", (service, pool, reason), 1.0 if row.get("reason") == reason else 0.0)
+    put("pipeshub_governor_record_lead_seconds", (service,), records.get("leadSeconds"))
     put("pipeshub_governor_oldest_not_started_seconds", (service,), (signal.get("waiting") or {}).get("oldestNotStartedS"))
     cpu, mem = signal.get("cpu") or {}, signal.get("mem") or {}
     put("pipeshub_cgroup_memory_pressure_ratio", (service,), mem.get("pressureRaw"))
@@ -331,6 +362,7 @@ def derive_metrics(service: str, signal: Mapping[str, Any]) -> dict[str, list[li
     put("pipeshub_cgroup_oom_kills_total", (service,), mem.get("oomKillsTotal"))
     put("pipeshub_draining", (service,), signal.get("draining"))
     out.update(embed_rate_metrics(service))
+    out.update(membership_metrics())
     return out
 
 
@@ -1257,6 +1289,22 @@ class OpsExporter:
         if server is not None:
             server.shutdown()
             server.server_close()
+
+
+def publish_counters_at_exit(service: str, metrics: Callable[[], dict[str, list[list[Any]]]]) -> bool:
+    """For a short-lived process with no exporter of its own (a command-line job that writes membership): when ``PIPESHUB_METRICS_ENABLED``
+    is on, write its counters as a snapshot and fold it into the container's carry at once, so the service's exporter counts them after
+    the job has gone. True when they were published."""
+    if os.environ.get("PIPESHUB_METRICS_ENABLED", "").strip().lower() not in ("1", "true", "yes", "on"):
+        return False
+    run_dir = Path(os.environ.get("PIPESHUB_RUN_DIR", DEFAULT_RUN_DIR))
+    writer = SnapshotWriter(run_dir, service, lambda: ({}, metrics()))
+    if not writer.write():
+        return False
+    writer.retire()
+    with contextlib.suppress(Exception):
+        SignalCollector(run_dir).retire(writer.path)
+    return True
 
 
 def exporter_from_env(governor: ResourceGovernor, service: str, identity: Callable[[], Mapping[str, Any]] | None = None) -> OpsExporter | None:

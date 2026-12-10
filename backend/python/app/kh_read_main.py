@@ -32,7 +32,7 @@ from app.connectors.sources.localKB.api.knowledge_hub_router import (  # noqa: E
     get_knowledge_hub_service,
     knowledge_hub_router,
 )
-from app.containers.connector import _kh_plan_keeper  # noqa: E402
+from app.containers.connector import _kh_plan_keeper, kh_warm_before_serving  # noqa: E402
 from app.edition import check_runtime_settings  # noqa: E402
 from app.edition_containers import ConnectorAppContainer  # noqa: E402
 from app.edition_services import configure_app  # noqa: E402
@@ -76,6 +76,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # The same permission caches the connectors service reads through, shared in Redis.
     await register_viewer_scope_version(config_service, logger)
     await register_permission_epochs(config_service, logger)
+    await kh_warm_before_serving(data_store.graph_provider, logger)
     plan_keeper = spawn_detached(_kh_plan_keeper(data_store.graph_provider, config_service, logger), name="kh_plan_keeper")
     logger.info("kh_read.ready")
     try:

@@ -537,24 +537,24 @@ def test_the_org_is_the_one_bound_for_the_request_not_a_claim_in_the_user_dict_a
     assert world.c.get("/api/v1/local-repos", headers={"x-test-unbound": "1"}).status_code == 401
 
 
-def test_gitignored_files_are_counted_as_left_out_and_never_awaited(world) -> None:
+def test_files_a_pushed_gitignore_matches_get_records_and_are_not_counted_as_left_out(world) -> None:
     from tests.unit.connectors.sources.local_folder.harness import FilterCollection, mod
     from tests.unit.connectors.sources.local_repo.test_connector import connector
 
     world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
-    # tracked files the repository's own .gitignore matches (it can match itself): pushed, never indexed
+    # tracked files the repository's own .gitignore matches (it can match itself): pushed, so indexed (the client applied the file before it pushed)
     put_files(world, **{".gitignore": ".gitignore\n*.local\n", "a.local": "x\n"})
     commit = world.c.post(f"/api/v1/local-repos/{KEY}/commit").json()
     sync, records = connector(key=KEY)
     records.org_id = "org1"
     with patch.object(mod, "load_connector_filters", AsyncMock(return_value=(FilterCollection(), FilterCollection()))):
         asyncio.run(sync.run_sync())
-    assert records.records == {}
+    assert sorted(records.records) == [".gitignore", "a.local"]
     world.registry.instances["c1"].update(lastSyncStartedAtTimestamp=commit["lastCommitAt"] + 1, lastSyncFinishedAtTimestamp=commit["lastCommitAt"] + 2, lastSyncOutcome="succeeded")
     world.stats["data"]["stats"] = {"total": 0, "indexingStatus": {}}
     status = world.c.get(f"/api/v1/local-repos/{KEY}").json()
-    # not "indexing" for records that will never exist, and the files are counted by reason
-    assert status["state"] == "ready" and status["indexing"]["excluded"] == {"gitignore": 2}
+    # a pushed .gitignore is not applied on the server: nothing is left out for it
+    assert "gitignore" not in status["indexing"].get("excluded", {})
 
 
 def test_a_repository_that_holds_only_credential_files_is_ready_and_counts_them_as_left_out(world):

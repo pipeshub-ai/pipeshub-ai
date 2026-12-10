@@ -679,6 +679,7 @@ def test_the_provider_validates_each_payload_before_converting_it() -> None:
 _AUDITED_CYPHER_WRITERS = frozenset({
     # notes on existing permission edges (principal ids), set and cleared: no field the record validator owns
     'restore_external_memberships', 'stash_external_memberships',
+    'remove_orphan_owed_markers', 'set_owed_due_time', 'settle_owed_copy', 'stage_state_followers_cas',
     '_move_stub_edges_query', '_record_group_link_cypher',
     '_replace_edges_to_cypher', '_require_unique_id', '_stash_connector_delete_handles',
     '_upsert_record_with_type_cypher', 'add_taxonomy_aliases', 'backfill_app_org_ids',
@@ -700,6 +701,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # lock_external_app_memberships: only the matchLock flag, set and removed in the same statement on the flagged user-app edges a grant keeps,
     # to take their write lock before the grant is written; no caller payload, nothing kept
     'lock_external_app_memberships', 'delete_nodes_if',
+    # _copy_relationships_of_type_fenced: copies the edges of one type from a record to another (the type, createdAtTimestamp and the spellings of the
+    # source's own edges; no caller payload), and, in the fenced form, sets a record's id to the value it already holds to take its write lock
+    '_copy_relationships_of_type_fenced',
     'ensure_taxonomy_hierarchy_edge', 'ensure_team_app_edge', 'heal_taxonomy_alias_nodes', 'increment_node_field',
     # the park-flag backfill: sets the internal parkedWhileOff on rows parked before the flag, no caller payload
     '_backfill_parked_flag',

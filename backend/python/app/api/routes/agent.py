@@ -38,6 +38,13 @@ from app.agents.agent_loop.turn_log import log_turn_end
 from app.agents.capability_sync import CapabilitySync
 from app.agents.chat_modes.custom_instructions import resolve_custom_instructions
 from app.agents.chat_modes.policy import AgentCapabilities, resolve_agent_policy
+from app.agents.chat_modes.private_mode import (
+    AGENTS_OFF_CODE,
+    AGENTS_OFF_MESSAGE,
+    ChatProfile,
+    budget_for_model,
+    chat_profile,
+)
 from app.agents.engine_settings import (
     AgentEngineSettings,
     EngineSettingsRefused,
@@ -3231,6 +3238,43 @@ async def _resolve_mcp_server_configs(
     )
 
 
+def refuse_agents_off_by_mode(profile: ChatProfile, agent_id: str) -> None:
+    """400 ``AI_MODE_AGENTS_OFF`` for a built agent's turn in an AI mode that turns agents off. The assistant
+    (``agentIdPlaceholder``) is not refused: `assistant_as_quick_search` serves it. A 400 whose ``detail.code`` names
+    the refusal is what Node relays to the web app, the REST API and MCP clients as that code (``ai-stream.ts``
+    ``refusalFrom``); a 403 reached them as ``internal_error``."""
+    if agent_id != UNIVERSAL_AGENT_ID and not profile.built_agents:
+        raise HTTPException(status_code=400, detail={"code": AGENTS_OFF_CODE, "message": AGENTS_OFF_MESSAGE})
+
+
+def assistant_as_quick_search(
+    request: Request,
+    body: dict[str, Any],
+    resolved: Any,  # noqa: ANN401 - the turn Node resolved, or None
+    *,
+    retrieval_service: Any,  # noqa: ANN401
+    graph_provider: Any,  # noqa: ANN401
+    config_service: ConfigurationService,
+    cancellation_registry: Any,  # noqa: ANN401
+) -> StreamingResponse:
+    """The assistant's agent-mode turn (the web chat's agent mode, the OpenAI-compatible API) as the quick search
+    `/chat/stream` runs, for an AI mode that serves agent chat that way."""
+    from app.api.routes.chatbot import ChatQuery as AssistantQuery
+    from app.api.routes.chatbot import _generate_chat_stream_via_agent_loop
+
+    # An agent-mode turn: the chat route runs it as a quick search (`private_mode_policy`), keeping the caller's
+    # capabilities and the workspace's agent instructions.
+    query = get_chat_extension().chat_query_model(AssistantQuery)(**{**body, "chatMode": "agent"})
+    stream = with_resolved_stages(resolved, _generate_chat_stream_via_agent_loop(
+        request=request, query_info=query, retrieval_service=retrieval_service, graph_provider=graph_provider,
+        config_service=config_service, cancellation_registry=cancellation_registry, resolved=resolved,
+    ))
+    return StreamingResponse(stream, media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache", "Connection": "keep-alive",
+        "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Cache-Control",
+    })
+
+
 @router.post(
     "/{agent_id}/chat/stream",
     dependencies=[
@@ -3272,6 +3316,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             request, agent_id=agent_id, conversation_id=chat_query.conversationId,
         )
         bind_resolved_stages(resolved)
+        mode_profile = await chat_profile(config_service, org_key, chat_query.modelKey)
+        refuse_agents_off_by_mode(mode_profile, agent_id)
         # Optional, and resolved here rather than in get_services: it costs a
         # vector-DB round trip, which the list/read/template routes never need.
         entity_vector_store = await load_entity_vector_store(
@@ -3290,6 +3336,13 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
         if chat_query.runId and await cancellation_registry.is_active(chat_query.runId):
             raise HTTPException(
                 status_code=409, detail=f"runId '{chat_query.runId}' is already active",
+            )
+        if agent_id == UNIVERSAL_AGENT_ID and mode_profile.agent_chat_as_quick:
+            # The quick turn skips the reads below, and with them this route's live-person check.
+            _require_live_person(await get_user_or_503(graph_provider, user_context["userId"]))
+            return assistant_as_quick_search(
+                request, body, resolved, retrieval_service=retrieval_service, graph_provider=graph_provider,
+                config_service=config_service, cancellation_registry=cancellation_registry,
             )
 
         record_event("agent_run", {
@@ -3471,7 +3524,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
 
                 # Get LLM for chat. Explicit per-request effort wins; otherwise fall back
                 # to the agent's configured default (if any).
-                effective_reasoning_effort = chat_query.reasoningEffort or agent.get("defaultReasoningEffort")
+                # In a Private mode, with no effort asked for, the mode's default applies (off on cpu and gpu_small),
+                # as on the chat route.
+                effective_reasoning_effort = mode_profile.reasoning_effort(
+                    chat_query.reasoningEffort or agent.get("defaultReasoningEffort"),
+                )
                 # Independent of each other, and both sit before the first streamed byte.
                 llm_result, system_prompts_config = await asyncio.gather(
                     get_llm_for_chat(
@@ -3493,6 +3550,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 llm = llm_result[0]
                 llm_config = llm_result[1]
                 is_multimodal_llm = llm_config.get("isMultimodal", False)
+                # The mode was budgeted for the requested model; the agent may run another (its own, or one named).
+                run_profile = mode_profile
+                run_model_key = llm_config.get("modelKey") or model_key
+                if run_model_key != chat_query.modelKey:
+                    run_profile = await budget_for_model(mode_profile, services["config_service"], run_model_key)
 
                 # Get and filter toolsets — gated on the `ENABLE_ACTIONS` platform flag:
                 # when disabled, this is forced empty so `PipesHubToolLoader` (which only
@@ -3910,6 +3972,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     stage_timer=timer,
                     cancellation_registry=cancellation_registry,
                     entity_vector_store=entity_vector_store,
+                    chat_profile=run_profile,
                 )
 
                 # Close the bridge with this generator so its producer task is
