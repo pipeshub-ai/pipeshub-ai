@@ -230,6 +230,18 @@ describe('restoreAppliedFilters: an agent chat with no scope of its own', () => 
     }
   });
 
+  it("reads the agent's collections sent under apps as its kb, so no other collection is added", () => {
+    useChatStore.setState({ agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['K1', 'K2'] } });
+    try {
+      const sent = { apps: [{ id: 'K1' }] } as unknown as AppliedFilters;
+      restoreAppliedFilters(sent, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: ['K1'] });
+      expect(resendScope(sent, true)).toEqual({ apps: [], kb: ['K1'] });
+    } finally {
+      useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] } });
+    }
+  });
+
   it('keeps a newer question sent with every source off as none; only an older row reopens on the agent\'s', () => {
     restoreAppliedFilters({ apps: [], kb: [] }, true);
     expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: [] });
@@ -270,6 +282,16 @@ describe('replayComposerFilters (TS-UIC-05)', () => {
       { messageType: 'bot_response' },
     ], everyone);
     expect(composer().get('s1').people).toEqual([{ id: 'u-priya', name: 'Priya Shah' }]);
+  });
+
+  it("a card's reply does not replace the filters of the question it answers", () => {
+    replayComposerFilters('s1', [
+      { messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['u-arjun'], labels: ['Arjun Rao'] }] } },
+      { messageType: 'bot_response' },
+      { messageType: 'user_query', content: 'User selections: Q3' },
+      { messageType: 'user_query', content: 'Tool approval: approve' },
+    ], everyone);
+    expect(composer().get('s1').people).toEqual([{ id: 'u-arjun', name: 'Arjun Rao' }]);
   });
 
   it('a latest question without filters replays none, even if an earlier one had them', () => {

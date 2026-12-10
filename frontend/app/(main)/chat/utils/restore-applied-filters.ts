@@ -2,6 +2,7 @@ import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
 import { BELOW_APP_KEYS, bucketFor, SELECTION_KEYS } from '@/chat/utils/tree-selection';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
+import { isToolApprovalResumeQuery } from '@/chat/tool-approval';
 
 const BUCKETS = SELECTION_KEYS;
 
@@ -42,6 +43,13 @@ export const usesAgentOwn = (applied: Partial<AppliedFilters>, bucket: 'apps' | 
 type SelectionKey = (typeof BUCKETS)[number];
 
 /**
+ * A question that opens a turn. A card's reply (`User selections:`, as `isAskUserQuestionResumeQuery` in `runtime.ts`
+ * reads it, or `Tool approval:`) carries on the turn before it, and never decides a chat's scope or filters.
+ */
+export const opensTurn = (text: unknown): boolean =>
+  typeof text !== 'string' || (!text.trimStart().startsWith('User selections:') && !isToolApprovalResumeQuery(text));
+
+/**
  * A stored question's scope as chat filters, from the ids `idsOf` gives for each list. In an agent chat a list the
  * question left out (`usesAgentOwn`) is the agent's own sources of that kind, as the server searched them: its whole
  * apps (or collections), and the nodes a source of that kind is limited to.
@@ -55,8 +63,15 @@ export function scopeOf(
   if (forAgent) {
     const store = useChatStore.getState();
     const defaults = store.agentKnowledgeDefaults;
+    // The agent's collections sent under `apps` are its `kb`, as the server moves them first: `kb` was then given.
+    const collections = new Set(defaults.kb);
+    const moved = lists.apps.filter((id) => collections.has(id));
+    if (moved.length > 0) {
+      lists.apps = lists.apps.filter((id) => !collections.has(id));
+      lists.kb = [...new Set([...lists.kb, ...moved])];
+    }
     for (const bucket of ['apps', 'kb'] as const) {
-      if (!usesAgentOwn(applied, bucket)) continue;
+      if (!usesAgentOwn(applied, bucket) || (bucket === 'kb' && moved.length > 0)) continue;
       lists[bucket] = [...defaults[bucket]];
       // A limited source is listed as the nodes it is limited to, with the source it belongs to.
       const rows = bucket === 'apps' ? store.agentChatConnectors : store.agentKnowledgeCollectionRows;
@@ -170,12 +185,16 @@ export function appliedFiltersFromNodes(nodes: AppliedFilterNode[]): AppliedFilt
  * shared chat is never replayed, nor does it clear the viewer's own filters (`isOwnQuestion`). A slot the person
  * already changed in this session is left as it is.
  */
-export function replayComposerFilters<M extends { _id?: string; messageType?: string; appliedFilters?: AppliedFilters | null }>(
+export function replayComposerFilters<
+  M extends { _id?: string; messageType?: string; content?: unknown; appliedFilters?: AppliedFilters | null },
+>(
   slotId: string,
   messages: ReadonlyArray<M>,
   isOwnQuestion: (message: M) => boolean,
 ): void {
-  const last = [...messages].reverse().find((msg) => msg.messageType === 'user_query' && isOwnQuestion(msg));
+  const last = [...messages]
+    .reverse()
+    .find((msg) => msg.messageType === 'user_query' && opensTurn(msg.content) && isOwnQuestion(msg));
   // The question's id lets a refetch (invalidateConversation) replay a newer question asked elsewhere.
   useComposerFiltersStore.getState().replay(slotId, last?.appliedFilters ?? null, last?._id ?? (last ? '' : undefined));
 }
@@ -185,11 +204,13 @@ export function replayComposerFilters<M extends { _id?: string; messageType?: st
  * refetch of the same question does not put back a filter the person removed since. Only a newer question, asked
  * elsewhere, replays. Like the replay, it looks only at the viewer's own questions (`isOwnQuestion`).
  */
-export function noteQuestionsSentHere<M extends { _id?: string; messageType?: string }>(
+export function noteQuestionsSentHere<M extends { _id?: string; messageType?: string; content?: unknown }>(
   slotId: string,
   messages: ReadonlyArray<M>,
   isOwnQuestion: (message: M) => boolean,
 ): void {
-  const last = [...messages].reverse().find((msg) => msg.messageType === 'user_query' && isOwnQuestion(msg));
+  const last = [...messages]
+    .reverse()
+    .find((msg) => msg.messageType === 'user_query' && opensTurn(msg.content) && isOwnQuestion(msg));
   if (last?._id) useComposerFiltersStore.getState().markReplayed(slotId, last._id);
 }

@@ -21,7 +21,7 @@ import {
   pickModelInfoFromConversationBundle,
 } from '@/chat/utils/apply-conversation-model-info';
 import { ChatSuggestion, type AppliedFilters } from '@/chat/types';
-import { appliedFiltersFromNodes, replayComposerFilters, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
+import { appliedFiltersFromNodes, opensTurn, replayComposerFilters, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
 import { mentionMeta } from '@/chat/utils/node-mentions';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 import { ChatApi } from '@/chat/api';
@@ -49,8 +49,7 @@ import {
 import type { GetAgentResult } from '@/app/(main)/agents/types';
 import { useAgentDetail } from '@/chat/hooks/use-agent-detail';
 import { showErrorToast } from '@/lib/api/error-toast';
-import { buildExternalStoreConfig, isAskUserQuestionResumeQuery, loadHistoricalMessages } from '@/chat/runtime';
-import { isToolApprovalResumeQuery } from '@/chat/tool-approval';
+import { buildExternalStoreConfig, loadHistoricalMessages } from '@/chat/runtime';
 import { debugLog } from '@/chat/debug-logger';
 import { useCommandStore } from '@/lib/store/command-store';
 import { useNotificationStore } from '@/app/(main)/notifications/store';
@@ -235,9 +234,6 @@ const CHAT_PANEL_MIN_PX = CHAT_MIN_WIDTH_PX;
 const CHAT_PANEL_DEFAULT_PX = 420;
 /** What the job panel reads in the embed, whose frame URL is not the chat's. */
 const NO_URL_PARAMS = new URLSearchParams();
-
-/** A question that opens a turn: a card's reply (`User selections:`, `Tool approval:`) carries on the turn before it. */
-const opensTurn = (text: string | undefined): boolean => !isAskUserQuestionResumeQuery(text) && !isToolApprovalResumeQuery(text);
 
 /** The text of a cached user row. */
 const rowText = (msg: { content?: unknown }): string | undefined => {
