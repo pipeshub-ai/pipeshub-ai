@@ -640,6 +640,11 @@ export interface ChatResponseExtension {
    * viewer's did ("You replied in the chat.").
    */
   repliedByOther?: string;
+  /**
+   * Someone else answered this row's question card, and what they picked is withheld from the viewer: the words that
+   * say so, naming them. Unset: "Answered".
+   */
+  answeredByOther?: string;
   /** Adjusts the request that answers a live question card. */
   decorateResumeRequest?(request: StreamChatRequest, pending: PendingAskUserQuestion): void;
   /** A whole row layout; `null` draws the default one. */

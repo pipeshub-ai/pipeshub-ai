@@ -10073,6 +10073,7 @@
       "decided": "您已決定",
       "answered": "您的回答：{{answer}}",
       "skipped": "已跳過（您發送了新消息）",
+      "answeredWithheld": "已回答",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "你已拒絕，理由：「{{reason}}」",
       "approvedWithChanges": "已依你的變更核准"

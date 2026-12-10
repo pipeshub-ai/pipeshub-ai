@@ -10132,6 +10132,7 @@
       "decided": "Von Ihnen entschieden",
       "answered": "Ihre Antwort: {{answer}}",
       "skipped": "Übersprungen (Sie haben eine neue Nachricht gesendet)",
+      "answeredWithheld": "Beantwortet",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "Von Ihnen abgelehnt, weil „{{reason}}“",
       "approvedWithChanges": "Mit Ihren Änderungen genehmigt"

@@ -10420,6 +10420,7 @@
       "decided": "Rozhodli jste vy",
       "answered": "Odpověděli jste: {{answer}}",
       "skipped": "Přeskočeno (odeslali jste novou zprávu)",
+      "answeredWithheld": "Zodpovězeno",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "Zamítnuto vámi, protože „{{reason}}“",
       "approvedWithChanges": "Schváleno s vašimi změnami"
