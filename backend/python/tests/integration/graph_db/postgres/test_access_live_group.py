@@ -6,16 +6,45 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 
+import asyncpg
 import pytest
 
 from app.connectors.core.base.data_store.graph_data_store import GraphTransactionStore
+from app.core.org_context import current_org_id
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
 from .pg_support import new_org
 from .test_kg_derivation import ctx, edge
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
+
+
+@pytest.fixture(autouse=True)
+def marks_have_aged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every marked edge of the app is marked at transaction id 3 when a reap pass begins: every transaction open at its mark has ended.
+
+    The reaper removes a marked edge only once ``pg_snapshot_xmin(pg_current_snapshot())`` has passed the mark, and that horizon is the oldest transaction id open
+    on the whole cluster. An autovacuum worker holds one while it analyzes a table (``pg_stat_activity.backend_xid`` of ``autovacuum: VACUUM ANALYZE graph.nodes_h00``
+    was seen), so a test that counts on a second pass removing what the first marked failed whenever one was open. What these tests check is what a grant keeps,
+    which writer waits for which lock and what the next pass removes; the horizon is not left to whatever else runs on the cluster. A mark a writer's transaction
+    holds a lock on is left as it is (SKIP LOCKED): the pass that waits for that writer decides on it."""
+    real = PostgresGraphProvider.reap_stale_external_app_relations
+
+    async def reap(self: PostgresGraphProvider, connector_id: str, transaction: str | None = None) -> int:
+        con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
+            await con.execute("""UPDATE graph.edges e SET doc = e.doc || '{"reapMarkXid": "3"}'::jsonb
+                FROM (SELECT org_id, coll, from_coll, from_id, to_coll, to_id FROM graph.edges WHERE org_id = $1 AND coll = 'userAppRelation' AND to_coll = 'apps'
+                      AND to_id = $2 AND doc ? 'reapMarkXid' FOR UPDATE SKIP LOCKED) k
+                WHERE e.org_id = k.org_id AND e.coll = k.coll AND e.from_coll = k.from_coll AND e.from_id = k.from_id AND e.to_coll = k.to_coll AND e.to_id = k.to_id""",
+                              current_org_id(), connector_id)
+        finally:
+            await con.close()
+        return await real(self, connector_id, transaction)
+
+    monkeypatch.setattr(PostgresGraphProvider, "reap_stale_external_app_relations", reap)
 
 
 def _perm(frm: str, fc: str, to: str, tc: str, t: str = "USER") -> dict:
