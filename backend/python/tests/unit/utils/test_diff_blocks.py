@@ -71,6 +71,10 @@ class TestRecount:
         diff = "--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n select 1;\n--- old\n+++ new\n"
         assert repair_diff_blocks(_block(diff)) == _block(diff)
 
+    def test_a_second_file_header_after_a_completed_hunk_starts_a_new_section(self) -> None:
+        diff = "--- a/f.py\n+++ b/f.py\n@@ -1 +1 @@\n-old\n+new\n--- a/g.py\n+++ b/g.py\n@@ -1 +1 @@\n-x\n+y\n"
+        assert repair_diff_blocks(_block(diff)) == _block(diff)
+
     def test_an_empty_file_section_after_a_hunk_is_dropped_not_absorbed(self) -> None:
         diff = "--- a/f.py\n+++ b/f.py\n@@ -1 +1 @@\n-old\n+new\n--- a/empty.py\n+++ b/empty.py\n"
         assert repair_diff_blocks(_block(diff)) == _block("--- a/f.py\n+++ b/f.py\n@@ -1 +1 @@\n-old\n+new\n")
@@ -186,6 +190,13 @@ class TestTextAfterTheLastHunk:
         out = repair_diff_blocks(_block(diff + "Confidence: high\n"))
         assert _patch(out) == diff
         assert _applies(tmp_path, {"s.sql": "select 1;\n--\n"}, _patch(out))
+
+    @needs_git
+    def test_a_counted_header_like_pair_at_the_end_of_the_block_is_kept(self, tmp_path) -> None:
+        # "-- x" replaced by "++ x" names a file on both sides, but the header still owes both lines.
+        diff = "--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n--- x\n+++ x\n"
+        assert repair_diff_blocks(_block(diff)) == _block(diff)
+        assert _applies(tmp_path, {"f.txt": "-- x\n"}, diff)
 
     @needs_git
     def test_a_lone_rule_after_a_header_over_counted_by_two_is_not_counted(self, tmp_path) -> None:

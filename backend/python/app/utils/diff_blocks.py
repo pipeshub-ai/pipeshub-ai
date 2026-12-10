@@ -153,6 +153,10 @@ def _starts_section(lines: list[str], i: int, body: list[str], declared_old: int
         old, new = _counts(body)
         return old >= declared_old and new >= declared_new
     # A file header with no hunk under it (an empty file section): it ends the hunk, and _drop_empty_files removes it.
+    # Not while the hunk still owes both lines: then the pair is "-- x" replaced by "++ x" (git applies it so).
+    old, new = _counts(body)
+    if old < declared_old and new < declared_new:
+        return False
     return names and (following is None or following.startswith(("--- ", "diff --git ")) or not _is_body_line(following))
 
 
