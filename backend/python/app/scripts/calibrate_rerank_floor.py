@@ -11,7 +11,7 @@ no relevant candidate (their relevant passages removed) would lose every passage
 
 Run from backend/python (it reads the model from the Hugging Face cache):
 
-    python -m scripts.calibrate_rerank_floor --data scifact.json --docs-npy D.npy --queries-npy Q.npy --language en
+    python -m app.scripts.calibrate_rerank_floor --data scifact.json --docs-npy D.npy --queries-npy Q.npy --language en
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import numpy as np
 
 from app.modules.reranker.local_model import CPU_RERANKER_MODEL, LocalReranker
 
-FLOORS = Path(__file__).resolve().parents[1] / "app/modules/retrieval/context/evidence_floors.json"
+FLOORS = Path(__file__).resolve().parents[1] / "modules/retrieval/context/evidence_floors.json"
 
 
 def floor_for_loss(relevant_scores: list[list[float]], max_loss: float) -> float:
