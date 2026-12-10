@@ -139,8 +139,10 @@ describe('repository seam ratchet: Mongo driver helpers outside the repositories
       expect(extraBaseline([dir])).to.deep.equal(['x/a.ts', 'x/b.ts']);
       expect(extraBaseline([path.join(dir, 'missing')])).to.deep.equal([]);
       expect(extraBaseline([])).to.deep.equal([]);
-      // Listing the committed baseline's own directory adds nothing.
-      expect(extraBaseline([path.dirname(BASELINE)])).to.deep.equal([]);
+      // Listing the committed baseline's own directory does not read the committed file back as an extra record
+      // (a downstream baseline kept under that directory may still add its own entries).
+      const committed: string[] = JSON.parse(fs.readFileSync(BASELINE, 'utf8'));
+      expect(extraBaseline([path.dirname(BASELINE)]).filter((f) => committed.includes(f))).to.deep.equal([]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
