@@ -22,7 +22,7 @@ from app.agents.actions.util.sign_in_rejected import (
     watching_sign_in,
 )
 from app.agents.agent_loop.mcp_liveness import toolset_liveness
-from app.agents.tools.factories.base import ToolsetAuthError
+from app.agents.tools.factories.base import ToolsetAuthError, ToolsetMisconfiguredError
 from app.agents.tools.factories.registry import ClientFactoryRegistry
 from app.harness.credentials.connect import connect_text
 from app.harness.credentials.read_through import record_digest
@@ -250,7 +250,7 @@ class ToolInstanceCreator:
                 # What the client was built from: a rejection withdraws the record only if it is still this one.
                 self._record_digests[cache_key] = record_digest(record)
                 self._log.debug("Cached client for %s (toolset: %s)", app_name, toolset_id)
-            except (ToolsetAuthError, CredentialRefused):
+            except (ToolsetAuthError, ToolsetMisconfiguredError, CredentialRefused):
                 raise
             except Exception as e:
                 # Raised `from e`: the tool loader logs it once (toolset.load_failed).

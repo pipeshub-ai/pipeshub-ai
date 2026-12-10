@@ -1,9 +1,12 @@
 """Unit tests for app.modules.retrieval.retrieval_service.RetrievalService."""
 
 import asyncio
+import contextlib
 import logging
 import time
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -85,7 +88,7 @@ def retrieval_service(
 def _admits(records_by_vrid: dict[str, str]) -> AsyncMock:
     """check_access as the search verifier asks it: by virtual record id."""
     return AsyncMock(side_effect=lambda _user_key, _org_id, *, node_ids=(), virtual_record_ids=(), **_kwargs: AccessCheck(
-        node_ids=frozenset(node_ids),
+        node_ids=frozenset(node_ids), node_ids_in_scope=frozenset(node_ids),
         records_by_vrid={v: records_by_vrid[v] for v in virtual_record_ids if v in records_by_vrid},
     ))
 
@@ -2226,6 +2229,7 @@ class TestSearchWithFilters:
     async def _knowledge_search_over_a_thread(
         self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
         *, passages: int, hit: int | list[int] | dict[int, float] | None, group_index: int | None = None,
+        filter_groups: dict | None = None,
     ) -> dict:
         """A match inside a long thread: the thread is expanded into every passage."""
         from app.models.blocks import GroupType
@@ -2276,6 +2280,7 @@ class TestSearchWithFilters:
                    new=AsyncMock(return_value=[unit])):
             return await retrieval_service.search_with_filters(
                 queries=["q"], user_id="u1", org_id="o1", limit=10, knowledge_search=True,
+                filter_groups=filter_groups,
             )
 
     @pytest.mark.asyncio
@@ -2321,6 +2326,74 @@ class TestSearchWithFilters:
         assert read.call_args.args[0] == {}  # the search's own filter groups
 
     @pytest.mark.asyncio
+    async def test_the_search_apis_links_keep_to_the_requests_people(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
+    ) -> None:
+        """Under a people filter the links named on a record keep to the scope the search itself computed:
+        a record of the people stays, folders stay, another author's record is left out."""
+        retrieval_service.publications = MagicMock(enabled=AsyncMock(return_value=False))
+        mock_graph_provider.record_filter_indexes_ready = AsyncMock(return_value=True)
+        mock_graph_provider.get_nodes_by_field_in = AsyncMock(return_value=[
+            {"id": "other", "isFile": True, "mimeType": "text/plain"},
+            {"id": "folder-1", "isFile": False, "mimeType": "application/vnd.folder"},
+        ])
+        resolve = TestPeopleAndTypeFilters._people_scope({"vr1"})
+        described = AsyncMock()
+        with _engine_with(resolve, readable={"vr1": "rec1"}), \
+             patch("app.modules.retrieval.retrieval_service.describe_search_records", new=described):
+            await self._knowledge_search_over_a_thread(
+                retrieval_service, mock_graph_provider, passages=4, hit=2, filter_groups={"people": _PEOPLE},
+            )
+
+        admit = described.await_args.kwargs["admit_ids"]
+        assert await admit({"rec1", "other", "folder-1"}) == {"rec1", "folder-1"}
+
+    @pytest.mark.asyncio
+    async def test_the_search_apis_links_are_unchanged_without_people(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
+    ) -> None:
+        described = AsyncMock()
+        with patch("app.modules.retrieval.retrieval_service.describe_search_records", new=described):
+            await self._knowledge_search_over_a_thread(retrieval_service, mock_graph_provider, passages=4, hit=2)
+
+        assert described.await_args.kwargs["admit_ids"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_people_scope_that_holds_no_check_names_no_link(self) -> None:
+        from app.exceptions.graph_db_exceptions import (
+            PermissionVerificationUnavailableError,
+        )
+        from app.modules.retrieval.allowed_scope import Scope
+        from app.modules.retrieval.retrieval_service import _links_admission
+
+        admit = _links_admission({"people": _PEOPLE}, Scope(checked=None), MagicMock(), "o1")
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await admit({"rec1"})
+        assert _links_admission({"people": []}, Scope(checked=None), MagicMock(), "o1") is None
+        assert _links_admission(None, Scope(checked=None), MagicMock(), "o1") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("people_filtered", "expected"), [(True, {"vr1": "rec1", "vr2": "rec2"}), (False, {"vr1": "rec1"})])
+    async def test_the_links_check_holds_the_people_scope_not_the_entity_narrowed_one(
+        self, people_filtered: bool, expected: dict[str, str],
+    ) -> None:
+        """``Scope.accessible`` is the people the request names, read by the user; ``Scope.checked`` is that narrowed
+        again by entity and id filters. A link is judged by the first when the request carries people."""
+        from app.modules.retrieval.allowed_scope import Scope
+        from app.modules.retrieval.retrieval_service import _links_admission
+
+        scope = Scope(
+            checked={"vr1": "rec1"}, accessible={"vr1": "rec1", "vr2": "rec2"}, people_filtered=people_filtered,
+        )
+        base = "app.agents.actions.knowledge_graph.ops.turn_people"
+        with patch(f"{base}.people_scope_of_checked", return_value="scope") as built, \
+             patch(f"{base}.ids_by_people_scope", new=AsyncMock(return_value={"rec2"})):
+            admit = _links_admission({"people": _PEOPLE}, scope, MagicMock(), "o1")
+            assert await admit({"rec2"}) == {"rec2"}
+
+        assert built.call_args.args[0] == expected
+
+    @pytest.mark.asyncio
     async def test_search_api_records_carry_status_and_links(
         self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock
     ) -> None:
@@ -2329,8 +2402,10 @@ class TestSearchWithFilters:
 
         async def describe(
             records: list, graph: object, org_id: str, *, user_id: str, connection_sources: object = None,
+            admit_ids: object = None,
         ) -> None:
             assert connection_sources is None  # the search carried no connection limit
+            assert admit_ids is None  # and no people
             for record in records:
                 record["statusSummary"] = f"seen by {user_id} in {org_id}"
 
@@ -3478,3 +3553,385 @@ async def test_a_refused_query_embedding_is_one_text_free_line(
     level = logging.ERROR if error_class == "misconfigured" else logging.WARNING
     failure_line(caplog.records, "search.failed", error_class, level, *SENTINELS)
     assert_text_free(caplog.records, *SENTINELS)
+
+
+# ============================================================================
+# people and type filters (filters.people, filters.types)
+# ============================================================================
+
+_ACCESSIBLE = {"vr1": "rec1", "vr2": "rec2", "vr3": "rec3"}
+_PEOPLE = [{"roles": ["author"], "emails": ["priya@example.com"]}]
+
+
+@contextlib.contextmanager
+def _engine_with(resolve: AsyncMock, readable: dict[str, str] | None = None) -> Iterator[list[dict[str, Any]]]:
+    """A people search through the record-filter engine (the only path under people), with the engine replaced by its
+    contract: ``resolve`` stands for the people lookup (``resolve_people_refs``: its kwargs are what the search asked,
+    its error what the lookup raises); the engine answers the readable matches, ``resolve.vids`` ∩ ``readable``, or too
+    broad when ``resolve.error`` is set. Yields the engine inputs the search built."""
+    from app.modules.retrieval import retrieval_service as rs
+    from app.modules.retrieval.record_filter.engine import RecordFilterTooBroad
+
+    readable = dict(_ACCESSIBLE) if readable is None else readable
+    inputs: list[dict[str, Any]] = []
+
+    async def engine_input(_graph: Any, **kw: Any) -> dict[str, Any]:  # noqa: ANN401
+        inputs.append(kw)
+        return kw
+
+    class FakeEngine:
+        def __init__(self, _graph: Any, inp: dict[str, Any], **_k: Any) -> None:  # noqa: ANN401
+            self.inp = inp
+
+        async def run(self) -> dict[str, str]:
+            if getattr(resolve, "error", None):
+                raise RecordFilterTooBroad()
+            vids = getattr(resolve, "vids", None) or frozenset()
+            bound = self.inp.get("caller_copies")
+            return {v: r for v, r in readable.items() if v in vids and (bound is None or r in bound)}
+
+    with patch.object(rs, "resolve_people_refs", resolve), patch.object(rs, "engine_input", engine_input), \
+            patch.object(rs, "Engine", FakeEngine):
+        yield inputs
+
+
+class TestPeopleAndTypeFilters:
+    """``filters.people`` narrows the vector search to an allow-list of the caller's readable records;
+    ``filters.types`` reaches the graph as structured conditions, never as a metadata term."""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, retrieval_service, mock_graph_provider) -> None:
+        retrieval_service.publications = MagicMock(enabled=AsyncMock(return_value=False))
+        retrieval_service._execute_parallel_searches = AsyncMock(return_value=[])
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = dict(_ACCESSIBLE)
+        # Every enumerated record is readable here: the reader check keeps the whole map.
+        mock_graph_provider.check_access = _admits(dict(_ACCESSIBLE))
+        # Containers the graph would serve: a search without people or types takes them.
+        from app.services.graph_db.interface.graph_db_provider import (
+            AccessibleContainers,
+        )
+
+        mock_graph_provider.get_accessible_containers = AsyncMock(
+            return_value=AccessibleContainers(app_ids=frozenset({"app-1"}), scope_connector_ids=frozenset({"app-1"}))
+        )
+        mock_graph_provider.record_filter_indexes_ready = AsyncMock(return_value=True)
+
+    @staticmethod
+    def _people_scope(vids, error=None) -> AsyncMock:
+        """The people lookup for ``_engine_with``: one person ref; the engine then matches ``vids`` (too broad with
+        ``error``)."""
+        resolve = AsyncMock(return_value=[{"userIds": ["u-priya"], "personIds": [], "outTypes": ["AUTHOR"], "inTypes": []}])
+        resolve.vids = frozenset(vids or ())
+        resolve.error = error
+        return resolve
+
+    @staticmethod
+    def _vector_ids(mock_vector_db_service) -> list[str]:
+        must = mock_vector_db_service.filter_collection.await_args.kwargs["must"]
+        return must["virtualRecordId"]
+
+    @pytest.mark.asyncio
+    async def test_people_scope_narrows_vector_filter(self, retrieval_service, mock_graph_provider, mock_vector_db_service) -> None:
+        resolve = self._people_scope({"vr2", "vr-unreadable"})
+        with _engine_with(resolve):
+            await retrieval_service.search_with_filters(
+                queries=["q"], user_id="u1", org_id="o1", filter_groups={"people": _PEOPLE, "apps": ["app-1"]},
+            )
+
+        # the allow-list is cut to what the caller reads: an id the scope names outside it never reaches the vector query
+        assert self._vector_ids(mock_vector_db_service) == ["vr2"]
+        assert mock_vector_db_service.filter_collection.await_args.kwargs["must"]["orgId"] == "o1"
+        kwargs = resolve.await_args.kwargs
+        assert kwargs["org_id"] == "o1"
+        assert kwargs["user_id"] == "u1"
+        assert kwargs["clauses"] == _PEOPLE
+        assert kwargs["clauses"] == _PEOPLE
+        retrieval_service._execute_parallel_searches.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_people_self_is_the_token_user_not_the_user_searched_as(self, retrieval_service, mock_vector_db_service) -> None:
+        """A service-account agent searches as its creator (``user_id``); ``self`` still names the caller."""
+        resolve = self._people_scope({"vr1"})
+        with _engine_with(resolve):
+            await retrieval_service.search_with_filters(
+                queries=["q"], user_id="creator", org_id="o1", caller_user_id="caller", filter_groups={"people": _PEOPLE},
+            )
+        assert resolve.await_args.kwargs["user_id"] == "caller"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("narrowing", [{"people": _PEOPLE}, {"people": []}], ids=["people", "people-empty"])
+    async def test_people_forces_record_id_path(self, retrieval_service, mock_graph_provider, mock_vector_db_service, narrowing) -> None:
+        """TS-RET-05: no container expresses a person, even when the only other filter is ``apps``. A people filter takes
+        the record-filter engine; an empty people list names no one and keeps the record-id path."""
+        resolve = self._people_scope({"vr1"})
+        with _engine_with(resolve) as inputs:
+            await retrieval_service.search_with_filters(
+                queries=["q"], user_id="u1", org_id="o1", filter_groups={"apps": ["app-1"], **narrowing},
+            )
+        mock_graph_provider.get_accessible_containers.assert_not_called()
+        if narrowing["people"]:
+            assert len(inputs) == 1
+            mock_graph_provider.get_accessible_virtual_record_ids.assert_not_called()
+        else:
+            assert inputs == []
+            mock_graph_provider.get_accessible_virtual_record_ids.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_without_people_the_containers_still_serve(self, retrieval_service, mock_graph_provider) -> None:
+        """The control for the test above: the same request without them takes the container path."""
+        await retrieval_service.search_with_filters(
+            queries=["q"], user_id="u1", org_id="o1", filter_groups={"apps": ["app-1"]},
+        )
+        mock_graph_provider.get_accessible_containers.assert_awaited()
+
+    def test_unsupported_container_filters_names_people(self) -> None:
+        from app.services.graph_db.interface.graph_db_provider import (
+            _unsupported_container_filters,
+        )
+
+        assert _unsupported_container_filters({"apps": ["a"]}, None) is None
+        assert _unsupported_container_filters({"apps": ["a"], "people": _PEOPLE}, None) == "unsupported_filters:people"
+        # an empty people list still asks for the record-level scope, never "no filter"
+        assert _unsupported_container_filters({"apps": ["a"], "people": []}, None) == "unsupported_filters:people"
+        reason = _unsupported_container_filters({"people": _PEOPLE}, None)
+        assert "priya" not in reason
+
+    @pytest.mark.asyncio
+    async def test_empty_allow_list_is_no_results_not_unfiltered(self, retrieval_service, mock_vector_db_service) -> None:
+        """TS-RET-04: nobody matching is the normal "no results", and no vector query runs (an empty id list would
+        be dropped by the store and leave an org-wide search)."""
+        resolve = self._people_scope(set())
+        with _engine_with(resolve):
+            result = await retrieval_service.search_with_filters(
+                queries=["q"], user_id="u1", org_id="o1", filter_groups={"people": _PEOPLE},
+            )
+        assert result["status"] == Status.EMPTY_RESPONSE.value
+        assert result["searchResults"] == []
+        retrieval_service._execute_parallel_searches.assert_not_called()
+        mock_vector_db_service.filter_collection.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_people_and_entity_filters_intersect(self, retrieval_service, mock_vector_db_service) -> None:
+        """TS-RET-11: each narrows the other; neither widens."""
+        resolve = self._people_scope({"vr2", "vr3"})
+        retrieval_service._entity_filter_virtual_ids = AsyncMock(return_value=(["vr1", "vr2"], None))
+        with _engine_with(resolve):
+            await retrieval_service.search_with_filters(
+                queries=["q"], user_id="u1", org_id="o1",
+                filter_groups={"people": _PEOPLE, "entityFilters": {"kinds": ["person"]}},
+            )
+        assert self._vector_ids(mock_vector_db_service) == ["vr2"]
+
+        mock_vector_db_service.filter_collection.reset_mock()
+        retrieval_service._execute_parallel_searches.reset_mock()
+        retrieval_service._entity_filter_virtual_ids = AsyncMock(return_value=(["vr1"], None))
+        with _engine_with(resolve):
+            result = await retrieval_service.search_with_filters(
+                queries=["q"], user_id="u1", org_id="o1",
+                filter_groups={"people": _PEOPLE, "entityFilters": {"kinds": ["person"]}},
+            )
+        assert result["status"] == Status.EMPTY_RESPONSE.value
+        retrieval_service._execute_parallel_searches.assert_not_called()
+        mock_vector_db_service.filter_collection.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_people_narrow_the_ids_a_tool_already_scoped(self, retrieval_service, mock_vector_db_service) -> None:
+        resolve = self._people_scope({"vr2", "vr3"})
+        with _engine_with(resolve):
+            await retrieval_service.search_with_filters(
+                queries=["q"], user_id="u1", org_id="o1", filter_groups={"people": _PEOPLE},
+                virtual_record_ids_from_tool=["vr3", "vr1"],
+            )
+        assert self._vector_ids(mock_vector_db_service) == ["vr3"]
+
+    @pytest.mark.asyncio
+    async def test_too_broad_people_filter_is_refused_not_cut(self, retrieval_service) -> None:
+        from app.modules.retrieval.entity_filters import TOO_BROAD_MESSAGE
+
+        resolve = self._people_scope(None, error=TOO_BROAD_MESSAGE)
+        with _engine_with(resolve):
+            result = await retrieval_service.search_with_filters(
+                queries=["q"], user_id="u1", org_id="o1", filter_groups={"people": _PEOPLE},
+            )
+        assert result["status"] == Status.INVALID_FILTER.value
+        assert result["message"] == TOO_BROAD_MESSAGE
+        retrieval_service._execute_parallel_searches.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_people_filter_outage_is_reported_not_read_as_no_match(self, retrieval_service) -> None:
+        from app.exceptions.graph_db_exceptions import (
+            PermissionVerificationUnavailableError,
+        )
+
+        resolve = AsyncMock(side_effect=PermissionVerificationUnavailableError())
+        with _engine_with(resolve):
+            result = await retrieval_service.search_with_filters(
+                queries=["q"], user_id="u1", org_id="o1", filter_groups={"people": _PEOPLE},
+            )
+        assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+        assert result["message"] == PERMISSION_CHECK_UNAVAILABLE_MESSAGE
+        retrieval_service._execute_parallel_searches.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_malformed_people_filter_is_the_callers_error_and_not_echoed(self, retrieval_service) -> None:
+        resolve = AsyncMock(side_effect=ValueError("people clause 0 needs a non-empty list of roles"))
+        with _engine_with(resolve):
+            result = await retrieval_service.search_with_filters(
+                queries=["q"], user_id="u1", org_id="o1",
+                filter_groups={"people": [{"roles": [], "emails": ["priya@example.com"]}]},
+            )
+        assert result["status"] == Status.INVALID_FILTER.value
+        assert "priya" not in result["message"]
+        retrieval_service._execute_parallel_searches.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_people_filter_runs_with_the_token_org_bound(self, retrieval_service) -> None:
+        """On PostgreSQL every read is scoped to the bound org; a lookup under no org, or another one, would answer
+        empty or raise."""
+        from app.core import org_context
+
+        seen: list[str | None] = []
+
+        async def resolve(*_args, **_kwargs) -> object:
+            seen.append(org_context.bound_org_id())
+            return [{"userIds": ["u-priya"], "personIds": [], "outTypes": ["AUTHORED_BY"], "inTypes": []}]
+
+        with _engine_with(AsyncMock(side_effect=resolve)):
+            await retrieval_service.search_with_filters(
+                queries=["q"], user_id="u1", org_id="o1", filter_groups={"people": _PEOPLE},
+            )
+            with org_context.for_org("o1", job="test"):
+                await retrieval_service.search_with_filters(
+                    queries=["q"], user_id="u1", org_id="o1", filter_groups={"people": _PEOPLE},
+                )
+        assert seen == ["o1", "o1"]
+
+    @pytest.mark.asyncio
+    async def test_people_filter_refuses_another_bound_org(self, retrieval_service) -> None:
+        from app.core import org_context
+
+        resolve = self._people_scope({"vr1"})
+        with _engine_with(resolve), \
+                org_context.for_org("o-other", job="test"):
+            result = await retrieval_service.search_with_filters(
+                queries=["q"], user_id="u1", org_id="o1", filter_groups={"people": _PEOPLE},
+            )
+        assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+        resolve.assert_not_called()
+        retrieval_service._execute_parallel_searches.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_search_without_types_passes_no_conditions(self, retrieval_service, mock_graph_provider) -> None:
+        from app.services.graph_db.interface.graph_db_provider import (
+            AccessibleContainers,
+        )
+
+        mock_graph_provider.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(fallback_reason="test"))
+        await retrieval_service.search_with_filters(queries=["q"], user_id="u1", org_id="o1", filter_groups={"apps": ["app-1"]})
+        assert "type_conditions" not in mock_graph_provider.get_accessible_virtual_record_ids.await_args.kwargs
+
+    @pytest.mark.asyncio
+    async def test_people_or_types_admit_nothing_published(self, retrieval_service, mock_graph_provider) -> None:
+        """A publication admits a container, and no container carries a person: such a search admits
+        nothing published (narrower, never wider)."""
+        published_map = AsyncMock(return_value={"vr-pub": ("rec-pub", MagicMock(mode="full"))})
+        retrieval_service.publications = MagicMock(
+            enabled=AsyncMock(return_value=True), principal=AsyncMock(return_value=MagicMock()), published_map=published_map,
+        )
+        resolve = self._people_scope({"vr1"})
+        for narrowing in ({"people": _PEOPLE}, {"people": []}):
+            with _engine_with(resolve):
+                await retrieval_service.search_with_filters(
+                    queries=["q"], user_id="u1", org_id="o1", filter_groups=narrowing,
+                )
+        published_map.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_dates_alone_admit_published_records_as_on_main(
+        self, retrieval_service, mock_graph_provider, mock_vector_db_service,
+    ) -> None:
+        """The search API's date bounds are not a record-level filter: a dated search reads the publications under
+        the same dates and admits what they disclose, as main 21276b2901 does. Only people make a search admit
+        nothing published."""
+        dates = {"source_updated_after_ms": 1_700_000_000_000}
+        published_map = AsyncMock(return_value={"vr-pub": ("rec-pub", MagicMock(mode="full"))})
+        retrieval_service.publications = MagicMock(
+            enabled=AsyncMock(return_value=True), principal=AsyncMock(return_value=MagicMock()), published_map=published_map,
+        )
+        mock_graph_provider.get_accessible_virtual_record_ids = AsyncMock(return_value={"vr-own": "rec-own"})
+        mock_graph_provider.check_access = _admits({"vr-own": "rec-own", "vr-pub": "rec-pub"})
+        await retrieval_service.search_with_filters(
+            queries=["q"], user_id="u1", org_id="o1", filter_groups={}, time_range=dates,
+        )
+        published_map.assert_awaited_once()
+        assert published_map.await_args.args[2] == dates
+        searched = {v for c in mock_vector_db_service.filter_collection.await_args_list
+                    for v in (c.kwargs["must"].get("virtualRecordId") or [])}
+        assert searched == {"vr-own", "vr-pub"}
+
+    @pytest.mark.asyncio
+    async def test_cache_key_differs_with_people(self, retrieval_service) -> None:
+        """TS-RET-14, TS-ISO-10. No search result is cached. The caches on the search's path never serve a people
+        search from an unfiltered or another user's entry: the narrow-access route memo (keyed by org, user and
+        scope) is neither read nor written for one, and the people allow-list is resolved per search, never cached."""
+        from app.modules.retrieval import retrieval_service as mod
+
+        asked: list[tuple] = []
+        real = mod.narrow_access_memo.is_narrow
+        resolve = self._people_scope({"vr1"})
+        with patch.object(mod.narrow_access_memo, "is_narrow", side_effect=lambda key, now=None: asked.append(key) or real(key, now)), \
+                patch.object(mod.narrow_access_memo, "mark") as mark, \
+                _engine_with(resolve):
+            # a scope remembered as narrow for the unfiltered search changes nothing for the filtered ones
+            mod.narrow_access_memo.clear()
+            for narrowing in ({"people": _PEOPLE}, {"people": []}):
+                await retrieval_service.search_with_filters(
+                    queries=["q"], user_id="u1", org_id="o1", filter_groups={**narrowing, "apps": ["app-1"]},
+                )
+            assert asked == []
+            mark.assert_not_called()
+            # the control: a plain search reads the memo under (org, user, scope)
+            await retrieval_service.search_with_filters(
+                queries=["q"], user_id="u1", org_id="o1", filter_groups={"apps": ["app-1"]},
+            )
+            assert asked == [mod.narrow_access_memo.key("o1", "u1", {"apps": ["app-1"]})]
+
+            # the allow-list is never served from an earlier search: each search, user and org asks again
+            for user, org in (("u1", "o1"), ("u1", "o1"), ("u2", "o1"), ("u1", "o2")):
+                await retrieval_service.search_with_filters(
+                    queries=["q"], user_id=user, org_id=org, filter_groups={"people": _PEOPLE},
+                )
+        assert [(c.kwargs["user_id"], c.kwargs["org_id"]) for c in resolve.await_args_list] == [
+            # the first from the loop above (an empty people list names no one: no lookup), then the four searches here
+            ("u1", "o1"), ("u1", "o1"), ("u1", "o1"), ("u2", "o1"), ("u1", "o2")]
+
+    @pytest.mark.asyncio
+    async def test_a_search_with_no_types_and_nothing_readable_keeps_its_message(self, retrieval_service, mock_graph_provider) -> None:
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = {}
+        result = await retrieval_service.search_with_filters(queries=["q"], user_id="u1", org_id="o1", filter_groups={"departments": ["x"]})
+        assert result["message"] == ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("user_id", "org_id"), [("", "o1"), ("u1", "")], ids=["no-user", "no-org"])
+    async def test_people_filter_without_a_token_user_or_org_is_unavailable(self, retrieval_service, user_id, org_id) -> None:
+        resolve = self._people_scope({"vr1"})
+        with _engine_with(resolve):
+            result = await retrieval_service.search_with_filters(
+                queries=["q"], user_id=user_id, org_id=org_id, filter_groups={"people": _PEOPLE},
+            )
+        assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+        resolve.assert_not_called()
+        retrieval_service._execute_parallel_searches.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("people", [[{"roles": ["author"], "ids": {"a"}}], {}, "", [{"roles": ["boss"], "self": True}]],
+                             ids=["set-ids", "dict", "string", "unknown-role"])
+    async def test_a_malformed_people_value_is_invalid_not_a_server_error(self, retrieval_service, people) -> None:
+        """Through the real resolver: a shape that is not a clause list is the caller's error, before any query."""
+        result = await retrieval_service.search_with_filters(
+            queries=["q"], user_id="u1", org_id="o1", filter_groups={"people": people},
+        )
+        assert result["status"] == Status.INVALID_FILTER.value
+        assert "boss" not in result["message"]
+        retrieval_service._execute_parallel_searches.assert_not_called()
+

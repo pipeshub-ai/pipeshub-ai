@@ -48,6 +48,7 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   upcoming: null,
   permissionSync: null,
   ignored: 0,
+  hadDevelopmentKey: false,
   upgradeGrace: null,
   ...over,
 });

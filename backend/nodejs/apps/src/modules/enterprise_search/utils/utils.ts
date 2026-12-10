@@ -17,8 +17,10 @@ import {
 import type { AppConfig } from '../../tokens_manager/config/config';
 import {
   messageActor,
+  newReadable,
   redactConversationFor,
   redactMessagesFor,
+  withShownProvenance,
   viewerOf,
   type Readable,
   type ViewerMessage,
@@ -314,8 +316,8 @@ export const findSessionIdsMatchingContent = async (
     );
   }
   const sessions = new Set(found.sessionIds);
-  // An answer can be hidden from its own asker (a source they lost, a label the check can't rely on): it matches
-  // only when the reader check shows it to them. The newest matches are checked; past them, fewer hits, never more.
+  // An answer matches only when the reader check shows it to the searcher (it never hides one from its own asker).
+  // The newest matches are checked; past them, fewer hits, never more.
   const unseen = found.answers.filter((a) => !sessions.has(a.sessionId));
   if (unseen.length > 0) {
     const verdicts = await visibleRows(
@@ -750,6 +752,8 @@ export const redactRunConversationFor = async (
   const { userId, orgId } = viewer;
   // As a fetch judges them: the reader check over the per-record view, so another person's answer after one hidden from
   // the watcher is hidden too, and their failed run says only that it failed.
+  // One settled read for the check and the provenance pass after it.
+  const settled = newReadable();
   const { rows } = await readerView(
     { userId, orgId, member: true },
     conversation as ReaderSession,
@@ -758,10 +762,12 @@ export const redactRunConversationFor = async (
       member: true,
       appConfig,
       ownerId: owner,
+      known: settled,
       perRecordView: async <R extends object>(list: R[], known: Readable) =>
         (await redactMessagesFor(
           appConfig,
-          { userId, orgId },
+          // The viewer as given: their connection limit too, which the provenance of what they read is narrowed by.
+          viewer,
           list as unknown as ViewerMessage[],
           ownerOf,
           {
@@ -770,6 +776,7 @@ export const redactRunConversationFor = async (
               opts.ownAnswer !== undefined && m.runId === opts.ownAnswer,
             ...(opts.citationsDecided && { citationsDecided: () => true }),
             checkFailed: opts.checkFailed,
+            provenance: true,
           },
         )) as unknown as R[],
     },
@@ -778,7 +785,7 @@ export const redactRunConversationFor = async (
     ...(owner === viewer.userId
       ? conversation
       : { ...withoutOwnerOnlyFields(conversation), sharedWith: undefined }),
-    messages: rows,
+    messages: await withShownProvenance(appConfig, viewer, rows, settled),
   };
 };
 
@@ -2841,7 +2848,9 @@ export const saveCompletedTurn = async (
       options.frame,
     )) as Record<string, unknown>;
   } catch (error: unknown) {
-    logger.error(`Error saving complete ${noun}`, {
+    // A run a removal or Stop fenced out is the designed path, not a fault (L6 P6).
+    const level = error instanceof LeaseLostError ? 'info' : 'error';
+    logger[level](`Error saving complete ${noun}`, {
       conversationId: conversation._id,
       ...(options.agent && { agentKey: conversation.agentKey }),
       error: error instanceof Error ? error.message : String(error),

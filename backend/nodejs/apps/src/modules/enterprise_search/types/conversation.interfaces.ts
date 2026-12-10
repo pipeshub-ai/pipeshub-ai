@@ -114,6 +114,8 @@ export interface IAppliedFilters {
   recordGroups?: IAppliedFilterNode[];
   records?: IAppliedFilterNode[];
   recordsExact?: IAppliedFilterNode[];
+  /** Author clauses as the composer showed them; `labels` are the display names the client chose, for replay chips. */
+  people?: { roles: string[]; ids: string[]; labels: string[] }[];
 }
 
 export interface IChatAttachmentRef {

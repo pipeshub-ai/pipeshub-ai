@@ -117,6 +117,26 @@ async def test_a_deleted_connector_with_a_live_owner_waits_for_its_watchdog(tmp_
     assert not layout.connector_dir(tmp_path, "o1", "c1").exists()
 
 
+async def test_a_deleted_connector_waits_for_a_live_history_reader(tmp_path: Path) -> None:
+    history = layout.history_dir(tmp_path, KEY)
+    history.mkdir(parents=True)
+    claim(history)  # the commit-date walk of this process
+    report = await Sweeper(tmp_path).run_once(NOW, _status({}))
+    assert history.exists() and report.retry_later == 1
+
+
+async def test_an_idle_repository_stays_while_its_history_is_read_and_goes_after(tmp_path: Path) -> None:
+    history = layout.history_dir(tmp_path, KEY)
+    (history / "objects" / "pack").mkdir(parents=True)
+    claim(history)
+    live = _status({("o1", "c1"): "ACTIVE"})
+    await Sweeper(tmp_path, idle_repo_s=60.0).run_once(NOW, live)
+    assert history.is_dir()
+    layout.owner_file(history).unlink()
+    await Sweeper(tmp_path, idle_repo_s=60.0).run_once(NOW, live)
+    assert not layout.repo_dir(tmp_path, KEY).exists()
+
+
 async def test_old_listing_versions_go_only_when_unreferenced_and_unread(tmp_path: Path) -> None:
     v1, v2, v3, v4 = (_version(tmp_path, n) for n in ("1", "2", "3", "4"))
     _point_at(tmp_path, "2")

@@ -57,6 +57,15 @@ _HOW_TO_CONTINUE: dict[CutShort, str] = {
 }
 
 
+# Stopping early is no reason to withhold what was asked for: a "don't guess" instruction otherwise reads the note
+# as leave to refuse, and the reply carries no patch at all (SWE-bench audit).
+DELIVER_ANYWAY = (
+    "If the request asks for something to be produced (a code change, diff, file, list, ...), still produce your "
+    "best version of it from what you have, and do not withhold it; if any of it is unfinished or unchecked, say "
+    "which part."
+)
+
+
 def cut_short_note(reason: CutShort) -> str:
     """The answer-only final turn's request when ``reason``'s limit ran out (BUDGETEND). Sent once, on the latest
     tool result's loop footer (``add_loop_note``), that call's copy only, on both loops: a user-posed instruction
@@ -64,7 +73,7 @@ def cut_short_note(reason: CutShort) -> str:
     return (
         f"[loop: You have reached {_LIMIT_REACHED[reason]}. Do not call any more tools. Reply now with your final "
         "answer to the user's question, using only the information you have already gathered, and cite it as "
-        "usual. In the user's language, say plainly that this reply stopped early because "
+        f"usual. {DELIVER_ANYWAY} In the user's language, say plainly that this reply stopped early because "
         f"{_STOPPED_BECAUSE[reason]}, name briefly what you did not get to, and say {_HOW_TO_CONTINUE[reason]}. "
         "If something could not be determined, say so briefly.]"
     )
@@ -108,6 +117,7 @@ def step_footer(turn_index: int, max_turns: int, stale_rounds: int) -> str:
 
 
 __all__ = [
+    "DELIVER_ANYWAY",
     "FINAL_ANSWER_NOTE",
     "CutShort",
     "cut_short_fallback",
