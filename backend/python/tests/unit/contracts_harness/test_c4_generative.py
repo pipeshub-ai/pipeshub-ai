@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis_jsonschema import from_schema
+from jsonschema import Draft202012Validator
 
 from harness_core.contracts import RESERVED_KEY, dump_contract, validate_contract
 from harness_core.contracts.canonical_json import canonical_json
@@ -59,8 +60,11 @@ def _for_generation(node: object) -> object:
             return {**node, **_OPAQUE_OBJECT}
         out = {k: _for_generation(v) for k, v in node.items()}
         if out.get("type") == "object" and out.get("additionalProperties") is not False:
-            # The reserved key is rejected outside the schemas (canonical_json, validate_contract).
-            out.setdefault("propertyNames", _NO_RESERVED_KEY)
+            # The reserved key is rejected outside the schemas (canonical_json, validate_contract), so it is
+            # excluded here too, alongside any key rule the schema has of its own (run-spec's `mcp.pins`).
+            out["propertyNames"] = (
+                {"allOf": [out["propertyNames"], _NO_RESERVED_KEY]} if "propertyNames" in out else _NO_RESERVED_KEY
+            )
         pattern = out.get("pattern")
         if isinstance(pattern, str) and pattern.endswith("$"):
             out["pattern"] = pattern[:-1] + r"\Z"
@@ -108,6 +112,17 @@ def test_generated_instances_validate_in_pydantic_and_zod(schema: ContractSchema
     rejected = [(b, r["error"]) for b, r in zip(items, results, strict=True) if not r["ok"]]
     assert rejected[:3] == []
     assert [r["canonical"].encode("utf-8") for r in results] == items
+
+
+def test_generation_never_offers_the_reserved_key_where_a_schema_has_its_own_key_rule() -> None:
+    # run-spec's `mcp.pins` limits its keys' length; generation kept that rule and dropped the reserved-key one.
+    keys = Draft202012Validator(
+        _for_generation({"type": "object", "propertyNames": {"minLength": 1}, "additionalProperties": {"type": "string"}})
+    )
+
+    assert not keys.is_valid({RESERVED_KEY: "x"})
+    assert not keys.is_valid({"": "x"})
+    assert keys.is_valid({"a": "x"})
 
 
 def _schema(rel: str) -> ContractSchema:
