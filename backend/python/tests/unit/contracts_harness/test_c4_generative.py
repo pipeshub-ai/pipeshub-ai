@@ -34,11 +34,14 @@ _OPAQUE_OBJECT = {
 }
 
 
+def _is_object(node: dict[str, Any]) -> bool:
+    kind = node.get("type")
+    return kind == "object" or (isinstance(kind, list) and "object" in kind)
+
+
 def _names_free_keys(node: dict[str, Any]) -> bool:
     """An object node (``type`` "object", or a list holding it) whose keys are not all named in ``properties``."""
-    kind = node.get("type")
-    is_object = kind == "object" or (isinstance(kind, list) and "object" in kind)
-    return is_object and (node.get("additionalProperties") is not False or "patternProperties" in node)
+    return _is_object(node) and (node.get("additionalProperties") is not False or "patternProperties" in node)
 
 
 def _merge_all_of(node: dict[str, Any]) -> dict[str, Any]:
@@ -63,8 +66,9 @@ def _for_generation(node: object) -> object:
     # bounding them keeps generation fast and stable.
     if isinstance(node, dict):
         node = _merge_all_of(node)
-        if node.get("type") == "object" and not {"properties", "patternProperties", "additionalProperties"} & node.keys():
-            return {**node, **_OPAQUE_OBJECT}
+        if _is_object(node) and not {"properties", "patternProperties", "additionalProperties"} & node.keys():
+            # A union type (question.asked's toolData: object or string) keeps its other types.
+            return {**node, **_OPAQUE_OBJECT, "type": node["type"]}
         out = {k: _for_generation(v) for k, v in node.items()}
         if _names_free_keys(out):
             # The reserved key is rejected outside the schemas (canonical_json, validate_contract), so it is
@@ -148,9 +152,13 @@ def _free_key_objects(node: object) -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize("schema", instance_schemas(), ids=str)
 def test_generation_never_names_a_key_canonical_json_refuses(schema: ContractSchema) -> None:
-    # Every object generation can give a key it does not name refuses the key canonical_json refuses.
+    # Every object generation can give a key it does not name refuses the key canonical_json refuses, and bounds those
+    # keys' values: free-form values (no additionalProperties) are any JSON, whose own objects can hold the key.
     objects = _free_key_objects(_for_generation(bundle(schema)))
-    admitted = [o for o in objects if Draft202012Validator(o["propertyNames"]).is_valid(RESERVED_KEY)]
+    admitted = [
+        o for o in objects
+        if Draft202012Validator(o["propertyNames"]).is_valid(RESERVED_KEY) or o.get("additionalProperties", True) in (True, {})
+    ]
     assert admitted == []
 
 
@@ -159,8 +167,10 @@ def test_generation_never_offers_the_reserved_key_where_only_patterns_or_a_union
     assert isinstance(pattern_only, dict)
     assert not Draft202012Validator(pattern_only["propertyNames"]).is_valid(RESERVED_KEY)
     object_or_text = _for_generation({"type": ["object", "string"]})  # question.asked's toolData
-    assert isinstance(object_or_text, dict) and object_or_text["type"] == ["object", "string"]
-    assert not Draft202012Validator(object_or_text["propertyNames"]).is_valid(RESERVED_KEY)
+    assert object_or_text == {**_OPAQUE_OBJECT, "type": ["object", "string"]}
+    bounded = Draft202012Validator(object_or_text)
+    assert bounded.is_valid("text") and bounded.is_valid({"a": None})
+    assert not bounded.is_valid({RESERVED_KEY: "x"}) and not bounded.is_valid({"a": {RESERVED_KEY: 1}})
 
 
 def _schema(rel: str) -> ContractSchema:
