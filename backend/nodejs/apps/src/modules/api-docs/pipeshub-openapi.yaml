@@ -1072,7 +1072,7 @@ components:
     LicenseStatus:
       type: object
       additionalProperties: false
-      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, upgradeGrace, seatLimit]
+      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit]
       properties:
         status:
           type: string
@@ -1096,6 +1096,9 @@ components:
         ignored:
           type: integer
           description: Installed files that do not count here (signature, trusted key, installation or web address).
+        hadPurchasedKey:
+          type: boolean
+          description: Whether any installed key that runs here, ended included, was bought. The billing service gives no development key to an installation that has paid.
         hadDevelopmentKey:
           type: boolean
           description: Whether any installed key that runs here, ended or not yet started included, is a development key. The billing service issues one only once per address and installation.
@@ -44960,7 +44963,7 @@ paths:
         '403':
           $ref: '#/components/responses/LicenseNotAdmin'
         '409':
-          description: "`reasonCode` `development_used` (this address or this installation has already had a development key, including a repeat from the same address on this installation once its key has ended) or `already_licensed` (a paid key is held)."
+          description: "`reasonCode` `development_used` (this address or this installation has already had a development key, including a repeat from the same address on this installation once its key has ended), `paid_install` (this installation has had a paid subscription, so it gets no development key even after it ends) or `already_licensed` (a paid key is held)."
           content:
             application/json:
               schema:
@@ -44971,6 +44974,63 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/plans:
+    get:
+      tags:
+        - Organizations
+      summary: Prices and the launch offer for the buy form
+      description: |
+        The billing service's list prices per user for each plan, and its launch offer while one runs, shown on the
+        licence page before buying. For display only: Stripe's page charges, and decides whether the offer applies.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: getLicensePlans
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      responses:
+        '200':
+          description: The plans and the offer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plans, launchOffer]
+                additionalProperties: false
+                properties:
+                  plans:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, unitAmount, currency]
+                      additionalProperties: false
+                      properties:
+                        id:
+                          type: string
+                          enum: [enterprise_monthly, enterprise_annual]
+                        unitAmount:
+                          type: integer
+                          description: Per user per billing period, in the currency's smallest unit (cents).
+                        currency:
+                          type: string
+                          description: Lowercase ISO 4217 code, such as usd.
+                  launchOffer:
+                    type: object
+                    nullable: true
+                    required: [percentOff, endsAt]
+                    additionalProperties: false
+                    description: Null when no offer runs.
+                    properties:
+                      percentOff: { type: number }
+                      endsAt: { type: string, format: date-time }
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
         '429':
           $ref: '#/components/responses/LicenseBillingRateLimited'
         '502':

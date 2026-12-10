@@ -690,7 +690,7 @@ class PipesHubRuntimeAssembler:
             usage: RunUsageScope = NO_RUN_USAGE_SCOPE
             try:
                 # Before the first model call and before the tools load: what the attempt's model spend is recorded
-                # as beyond its ledger account, and whether the run may spend at all (``RunUsage``).
+                # as beyond its ledger account, and whether the run may spend at all (``RunUsagePort``).
                 usage = await run_usage().begin(run, model, log)
                 memory = run_memory(run, claim, log)
                 workspace = await self._run_code_workspace(claim, run)

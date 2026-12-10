@@ -3005,6 +3005,107 @@ describe('CTL-7: the "New agent harness" switch in the + menu', () => {
   }
 });
 
+// A new agent chat's first turn runs on the harness when the switch is on (the client sends no `harness` field and
+// the server routes it there) or when the agent needs it. The gate rows follow that, before the first message.
+describe('GATE-1: the harness gate rows in a new agent chat', () => {
+  const ON = { useHarness: true, harnessMajor: 2, reason: 'enabled', resumeInFlightRuns: true, harnessOn: true };
+  // The file's own opener: the + menu opens the same way it does everywhere else here.
+  const openMenu = openPlusMenu;
+  // Work on a repository, Dry run, Approve plan first, Check the result.
+  const gateRows = () => [
+    screen.queryByText('Work on a repository') !== null,
+    screen.queryByText('Dry run') !== null,
+    screen.queryByText('Approve plan first') !== null,
+    screen.queryByText('Check the result') !== null,
+  ];
+  const SHOWN = [true, true, true, true];
+  const HIDDEN = [false, false, false, false];
+  const set = (over: { newHarness: boolean; queryMode?: 'chat' | 'agent'; agentNeedsHarness?: boolean }) =>
+    useChatStore.setState({
+      agentNeedsHarness: over.agentNeedsHarness ?? false,
+      settings: {
+        ...useChatStore.getState().settings,
+        newHarness: over.newHarness,
+        ...(over.queryMode ? { queryMode: over.queryMode } : {}),
+      },
+    });
+
+  beforeEach(() => useFeatureFlagsStore.setState({ agentHarness: ON }));
+  afterEach(() => useFeatureFlagsStore.setState({ agentHarness: null }));
+
+  it('GATE-1a: shows them with the switch on, before the first message', () => {
+    set({ newHarness: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByRole('switch', { name: 'New agent harness' }).getAttribute('aria-checked')).toBe('true');
+    expect(gateRows()).toEqual(SHOWN);
+  });
+
+  it('GATE-1b: hides them with the switch off: the turn goes to the classic chat', () => {
+    set({ newHarness: false });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByText('Attach files')).toBeTruthy();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
+
+  it('GATE-1c: shows them for an agent that needs the harness, even with the switch off', () => {
+    set({ newHarness: false, agentNeedsHarness: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(gateRows()).toEqual(SHOWN);
+  });
+
+  it('GATE-1d: hides them while the org\'s harness is off, switch or not', () => {
+    useFeatureFlagsStore.setState({
+      agentHarness: { ...ON, useHarness: false, reason: 'org_disabled', resumeInFlightRuns: false, harnessOn: false },
+    });
+    set({ newHarness: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByText('Attach files')).toBeTruthy();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
+
+  it('GATE-1e: hides them in a project, which the server keeps on the classic chat', () => {
+    set({ newHarness: true });
+    useChatStore.setState({
+      projectScope: {
+        projectId: 'p1',
+        connectors: [],
+        knowledgeCollectionRows: [],
+        knowledgeDefaults: { apps: [], kb: [] },
+        toolGroups: [],
+        mcpGroups: [],
+        toolCatalogFullNames: [],
+      },
+    });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByText('Attach files')).toBeTruthy();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
+
+  it('GATE-1f: a normal new chat is unchanged: shown in agent mode, hidden in chat mode or with the switch off', () => {
+    set({ newHarness: true, queryMode: 'agent' });
+    const agentMode = renderInput();
+    openMenu();
+    expect(gateRows()).toEqual(SHOWN);
+    agentMode.unmount();
+
+    set({ newHarness: true, queryMode: 'chat' });
+    const chatMode = renderInput();
+    openMenu();
+    expect(gateRows()).toEqual(HIDDEN);
+    chatMode.unmount();
+
+    set({ newHarness: false, queryMode: 'agent' });
+    renderInput();
+    openMenu();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
+});
+
 describe('ChatInput — SLASH1 /commands', () => {
   const TRIAGE = {
     name: 'triage',

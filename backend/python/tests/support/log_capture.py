@@ -75,6 +75,16 @@ def assert_text_free(records: Sequence[logging.LogRecord], *values: str) -> None
     assert not carrying, f"error text was logged: error_message on {carrying}"
 
 
+def logged_line(records: Sequence[logging.LogRecord], level: int, *values: str) -> logging.LogRecord:
+    """The one record at ``level`` whose message, fields or stack hold every one of ``values`` (case ignored)."""
+    assert records, "no log records were captured; check the logger name and level the test captures"
+    hits = [r for r in records if r.levelno == level and all(v.lower() in _rendered(r).lower() for v in values)]
+    assert len(hits) == 1, (
+        f"expected one {logging.getLevelName(level)} line with {values!r}, got {len(hits)}: {[r.getMessage() for r in records]}"
+    )
+    return hits[0]
+
+
 def failure_line(
     records: Sequence[logging.LogRecord], event: str, error_class: str, level: int, *values: str, handler: str | None = None,
 ) -> dict[str, object]:

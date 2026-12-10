@@ -171,6 +171,8 @@ class TestTimestampBackfill:
         c.runtime.refresh_token_if_needed = AsyncMock()
         repo = make_repo(repo_id=1)
         sync = ReposSync(c)
+        c.repos = sync
+        sync.git.history.discard = AsyncMock()
 
         c.data_entities_processor.get_nodes_by_filters = AsyncMock(
             side_effect=[[_code_node(1, "src/main.py")], [], []],
@@ -245,6 +247,8 @@ class TestTimestampBackfill:
             c = make_mock_connector()
             c.runtime.refresh_token_if_needed = AsyncMock()
             sync = ReposSync(c)
+            c.repos = sync  # the file pass reaches the history and branch through the connector's repos
+            sync.git.history.discard = AsyncMock()
             dates = {"src/main.py": (100, 200)}
 
             async def read(*, collection: str, filters: dict, return_fields: list[str] | None = None) -> list[dict]:

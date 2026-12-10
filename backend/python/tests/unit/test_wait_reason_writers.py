@@ -80,7 +80,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/box/connector.py', 'dict', 'e.code'): 1,
     ('connectors/sources/box/connector.py', 'dict', "redact_error_for_log(response.message or response.error or '', max_len=200)"): 1,
     ('connectors/sources/github_teams/git_source.py', 'attribute', 'reason'): 1,
-    ('connectors/sources/github_teams/repos.py', 'attribute', "f'File is {size} bytes, above the {CODE_FILE_MAX_SIZE_BYTES}-byte content-indexing limit; metadata synced, content not indexed'"): 1,
+    ('connectors/sources/github_teams/repos.py', 'attribute', 'too_large_reason(size)'): 1,
     ('connectors/sources/local_repo/store.py', 'attribute', 'reason'): 1,
     ('connectors/sources/local_repo/store.py', 'dict', "'ignored'"): 1,
     ('connectors/sources/local_repo/store.py', 'dict', "'invalid_path'"): 1,
@@ -352,7 +352,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'refresh_already_ran'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'replayed' if replayed else 'already_indexed'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'stage_moved'"): 1,
-    ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large'"): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large' if decision.refusal == 'too_large' else 'unsupported_type'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_OFF'): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,
@@ -360,6 +360,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'RETRIES_EXHAUSTED'): 3,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'stored_reason'): 2,  # a terminal FAILED reason, never shown queued
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'file_too_large_to_read(extension)'): 1,
+    # a stream 413: the record's AUTO_INDEX_OFF reason and the parse-now marker's FILE_TYPE_NOT_SUPPORTED reason; never shown queued
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'too_large'): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'propagated_reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'reason'): 5,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'skip_reason'): 1,

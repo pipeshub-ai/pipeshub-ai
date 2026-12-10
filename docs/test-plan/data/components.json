@@ -1308,6 +1308,7 @@
         "backend/python/app/harness/prompts/__init__.py",
         "backend/python/app/harness/prompts/prompts.json",
         "backend/python/app/harness/run_ready.py",
+        "backend/python/app/harness/run_usage.py",
         "backend/python/harness_core/testing/contracts/after_run.py",
         "backend/python/harness_core/testing/contracts/durable_ports.py",
         "backend/python/harness_core/testing/contracts/durable_turns.py",
@@ -1324,6 +1325,8 @@
       "tests": [
         "backend/python/tests/unit/harness/test_r46lane_fu3_worker_closes_sessions.py",
         "backend/python/tests/unit/harness/test_run_claimer.py",
+        "backend/python/tests/unit/harness/test_worker_run_usage.py",
+        "backend/python/tests/unit/harness/assembly/test_run_usage.py",
         "backend/python/tests/unit/harness/test_wp118_claimer_org_context.py",
         "backend/python/tests/unit/harness/test_claimer_announces_capabilities.py",
         "backend/python/tests/unit/harness/test_wp118_entry_point_org_context.py",

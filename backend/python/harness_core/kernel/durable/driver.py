@@ -1654,6 +1654,7 @@ class _ClaimedRun:
             cache_marks=compiled.cache_marks,
             context_digest=compiled.digest(),
             tool_list_key=bands.tool_list_key,
+            kept_tools=bands.kept_tools,
         )
 
     async def _compiled_sample(
