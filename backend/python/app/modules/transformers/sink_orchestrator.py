@@ -1050,15 +1050,10 @@ class SinkOrchestrator(Transformer):
         )
 
     async def _descriptions_allowed(self, record: Record) -> bool:
-        """Whether the org's AI mode lets indexing describe images. A mode that cannot be decided describes nothing:
-        no vision call on a guess, and the record still indexes, as when a description fails."""
-        try:
-            return await indexing_allows(IMAGE_DESCRIPTION, record.org_id)
-        except Exception as exc:
-            self.logger.warning(
-                "ai_mode.image_descriptions_skipped", extra={"record_id": record.id, "error_type": type(exc).__name__}
-            )
-            return False
+        """Whether the org's AI mode lets indexing describe images. A mode that cannot be read raises, as at every
+        other gate: an outage is retried, never stored as a record indexed without its descriptions, and no vision
+        call is made on a guess."""
+        return await indexing_allows(IMAGE_DESCRIPTION, record.org_id)
 
     async def _previous_descriptions(self, record: Record) -> dict[str, str]:
         """The stored previous version's image descriptions, by image content.
