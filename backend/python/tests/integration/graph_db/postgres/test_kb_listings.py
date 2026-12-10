@@ -63,7 +63,7 @@ async def test_the_root_lists_live_root_folders_then_root_records_with_their_cou
     assert r["container"] == {"id": "kb1", "name": "KB1", "path": "/", "type": "kb", "webUrl": "/kb/kb1", "recordGroupId": "kb1"}
     assert [f["id"] for f in r["folders"]] == ["top", "zeta"]                              # not the trashed one, not a nested one, not another collection's
     top = r["folders"][0]
-    assert top["counts"] == {"subfolders": 2, "records": 1, "totalItems": 3} and top["hasChildren"] and top["parent_id"] is None and top["recordGroupId"] == "kb1"
+    assert top["counts"] == {"subfolders": 1, "records": 1, "totalItems": 2} and top["hasChildren"] and top["parent_id"] is None and top["recordGroupId"] == "kb1"
     assert r["folders"][1]["counts"] == {"subfolders": 0, "records": 0, "totalItems": 0} and not r["folders"][1]["hasChildren"]
     assert [x["id"] for x in r["records"]] == ["r1", "r2"]                                 # by name, codepoint order; not the deleted, nested or foreign ones
     assert r["records"][1]["connectorName"] == "GMAIL" and r["records"][0]["connectorName"] == "KNOWLEDGE_BASE" and r["records"][0]["isLatestVersion"] is True
@@ -95,14 +95,14 @@ async def test_the_root_lists_live_root_folders_then_root_records_with_their_cou
 async def test_a_folder_lists_its_subfolders_and_records_and_not_what_is_deleted_or_not_a_file(w: World) -> None:
     await tree(w)
     r = await w.p.get_folder_children("kb1", "top", 0, 10)
-    assert r["success"] and [f["id"] for f in r["folders"]] == ["gone-sub", "sub"]          # a trashed subfolder is still listed (as on Neo4j)
-    sub = r["folders"][1]
+    assert r["success"] and [f["id"] for f in r["folders"]] == ["sub"]                      # not the trashed subfolder
+    sub = r["folders"][0]
     assert sub["parent_id"] == "top" and sub["path"] is None and sub["counts"] == {"subfolders": 0, "records": 1, "totalItems": 1} and sub["hasChildren"]
     assert [x["id"] for x in r["records"]] == ["in-top"]
-    assert r["counts"] == {"folders": 2, "records": 1, "totalItems": 3, "foldersShown": 2, "recordsShown": 1} and r["totalCount"] == 3
+    assert r["counts"] == {"folders": 1, "records": 1, "totalItems": 2, "foldersShown": 1, "recordsShown": 1} and r["totalCount"] == 2
     assert r["availableFilters"]["recordTypes"] == ["FILE"]
-    assert (await w.p.get_folder_children("kb1", "top", 1, 1))["folders"][0]["id"] == "sub"
-    assert [x["id"] for x in (await w.p.get_folder_children("kb1", "top", 2, 5))["records"]] == ["in-top"]
+    assert (await w.p.get_folder_children("kb1", "top", 0, 1))["folders"][0]["id"] == "sub"
+    assert [x["id"] for x in (await w.p.get_folder_children("kb1", "top", 1, 5))["records"]] == ["in-top"]
     assert [x["id"] for x in (await w.p.get_folder_children("kb1", "top", 0, 5, search="doc"))["records"]] == ["in-top"]
     assert (await w.p.get_folder_children("kb1", "top", 0, 5, search="doc"))["folders"] == []
     assert (await w.p.get_folder_children("kb1", "nope", 0, 5))["totalCount"] == 0
