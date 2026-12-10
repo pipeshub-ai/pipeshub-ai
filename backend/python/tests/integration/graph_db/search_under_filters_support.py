@@ -20,6 +20,7 @@ from app.modules.retrieval import search_trace
 from app.modules.retrieval.allowed_scope import ScopeFlights
 from app.modules.retrieval.retrieval_service import RetrievalService
 from harness_core.knowledge.publications import Audience, Principal, Publication
+from tests.support.ai_mode_config import resolver_ready
 from tests.unit.modules.retrieval.people_oracle import token
 from tests.unit.modules.retrieval.people_world import (
     ARJUN,
@@ -164,6 +165,7 @@ def retrieval_for(store: Store, world: World, publications: Publications | None 
     registry.resolve_for_query = AsyncMock(return_value=["records"])
     config = MagicMock()
     config.get_config = AsyncMock(return_value={})
+    resolver_ready(config)  # the search tool asks the AI-mode resolver; no AI models document saved is a cloud turn
     index = VectorIndex(world, store)
     retrieval = RetrievalService(LOG, config, registry, index, store.provider, MagicMock())
     retrieval.publications = publications or Publications(store, world)
