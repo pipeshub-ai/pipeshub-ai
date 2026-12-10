@@ -33,6 +33,8 @@ import { FamilyChips } from './family-chips';
 import { FollowCard, useMoreText } from './follow-card';
 import { Notices } from './notices';
 import { NodeMenu, type NodeMenuItem } from './node-menu';
+import { previewableRecord, type PreviewedRecord } from '../model/previewable';
+import { RecordPreview } from './record-preview';
 import { CodeStart } from './code-start';
 import { KnowledgeStart } from './knowledge-start';
 import { SearchBox } from './search-box';
@@ -86,6 +88,8 @@ export function GraphExplorer() {
   /** The right-click menu: the node it is about and where the pointer was in the picture. */
   const [menu, setMenu] = useState<{ id: NodeId; x: number; y: number } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  const [preview, setPreview] = useState<PreviewedRecord | null>(null);
+  const closePreview = useCallback(() => setPreview(null), []);
   /** Bumped when a followed Back or Forward has finished, so the address is looked at again once `following` is clear. */
   const [followed, setFollowed] = useState(0);
   const [announcement, setAnnouncement] = useState('');
@@ -396,6 +400,11 @@ export function GraphExplorer() {
     };
   }, [controller]);
 
+  // While access cannot be checked, an open file goes with the rest of what is on screen.
+  useEffect(() => {
+    if (store.verify === 'blank') closePreview();
+  }, [store.verify, closePreview]);
+
   // `/` goes to the search box and Escape clears the selection, unless the person is typing.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -595,6 +604,7 @@ export function GraphExplorer() {
   };
 
   const tools = !tableOnly && hasNodes;
+  const openPreview = (id: NodeId) => setPreview(previewableRecord(model.nodes[id]));
   // What the right-click menu offers for its node, in the order of how often it is wanted.
   const menuNode = menu ? model.nodes[menu.id] : undefined;
   const menuItems: NodeMenuItem[] = [];
@@ -603,6 +613,9 @@ export function GraphExplorer() {
       setMenu(null);
       run();
     };
+    if (previewableRecord(menuNode)) {
+      menuItems.push({ key: 'preview', icon: 'visibility', label: t('filePreview.preview'), onClick: choose(() => openPreview(menu.id)) });
+    }
     const collapses = controller.canCollapse(menu.id);
     menuItems.push({
       key: 'toggle',
@@ -912,6 +925,7 @@ export function GraphExplorer() {
                 onPathTo={pathTo}
                 path={path}
                 onClosePath={() => void controller.closePath()}
+                onPreview={openPreview}
                 onWhy={store.graphSource === 'knowledge' ? async (id) => (await GraphApi.accessPath(id)).nodes : undefined}
               />
             </Flex>
@@ -929,6 +943,7 @@ export function GraphExplorer() {
           </Flex>
         ) : null}
       </Flex>
+      <RecordPreview record={preview} onClose={closePreview} />
     </Flex>
   );
 }

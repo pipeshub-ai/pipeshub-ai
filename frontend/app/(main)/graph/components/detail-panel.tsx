@@ -22,6 +22,7 @@ import { groupKey } from '../model/group-placement';
 import { displayLabels } from '../model/labels';
 import type { NodeId } from '../types';
 import { CodePreview, type ReadLines } from './code-preview';
+import { previewableRecord } from '../model/previewable';
 
 /** The most lines a preview shows: a symbol's first lines, or the lines around where a link was found. */
 const PREVIEW_LINES = 30;
@@ -56,6 +57,8 @@ export interface DetailPanelProps {
   /** The path on screen, if the view is one. */
   path?: PathView | null;
   onClosePath?: () => void;
+  /** Opens a record's file beside the graph. */
+  onPreview?: (id: NodeId) => void;
 }
 
 const line = (hue: string, dashed = false) => (
@@ -113,7 +116,7 @@ export function DetailPanel(props: DetailPanelProps) {
   );
 }
 
-function Details({ model, selection, edgeSelection = null, focus = null, onOpen, onExpand, onShowMore, onOnly, onSelect, selectionGone = false, readLines, pathFrom = null, onStartPath, onPathTo, path = null, onWhy, knowledge = false }: DetailPanelProps) {
+function Details({ model, selection, edgeSelection = null, focus = null, onOpen, onExpand, onShowMore, onOnly, onSelect, selectionGone = false, readLines, pathFrom = null, onStartPath, onPathTo, path = null, onWhy, knowledge = false, onPreview }: DetailPanelProps) {
   const { t, i18n } = useTranslation();
   const [why, setWhy] = useState<{ id: string; label?: string; kind?: string }[] | null>(null);
   // An answer that arrives after the selection moved on belongs to another node.
@@ -188,6 +191,12 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
         ) : null}
       </Flex>
       <Flex gap="2" wrap="wrap">
+        {onPreview && previewableRecord(node) ? (
+          <Button size="2" highContrast onClick={() => onPreview(node.id)}>
+            <MaterialIcon name="visibility" size={14} />
+            {t('filePreview.preview')}
+          </Button>
+        ) : null}
         {node.id !== focus ? (
           <Button size="2" highContrast title={t('graph.ui.openHint')} onClick={() => onOpen(node.id)}>
             {t('graph.ui.open')}

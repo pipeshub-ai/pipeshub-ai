@@ -158,6 +158,26 @@ describe('DetailPanel', () => {
     expect(a.onShowMore).toHaveBeenCalledWith(IN_TYPES);
   });
 
+  it('offers Preview on a file record only', () => {
+    const onPreview = vi.fn();
+    const nodes = {
+      'record:r1': { id: 'record:r1', kind: 'record', label: 'Plan.pdf' },
+      'record:f1': { id: 'record:f1', kind: 'record', label: 'Docs', properties: { isFolder: true } },
+      'team:t1': { id: 'team:t1', kind: 'team', label: 'Alpha' },
+    };
+    const model = { ...emptyModel(), nodes };
+    const preview = { name: en.filePreview.preview };
+    for (const id of ['record:f1', 'team:t1']) {
+      ui(<DetailPanel model={model} selection={id} {...actions()} knowledge onPreview={onPreview} />);
+      expect(screen.queryByRole('button', preview)).toBeNull();
+      cleanup();
+    }
+    ui(<DetailPanel model={model} selection="record:r1" {...actions()} knowledge onPreview={onPreview} />);
+    // The button's icon is a ligature, so its name ends with the word.
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`${en.filePreview.preview}$`) }));
+    expect(onPreview).toHaveBeenCalledWith('record:r1');
+  });
+
   it('says what a selected link is: both ends, its kind in words, how it was found and where', () => {
     const a = actions();
     ui(<DetailPanel model={built()} selection={null} edgeSelection="e:1" {...a} />);
