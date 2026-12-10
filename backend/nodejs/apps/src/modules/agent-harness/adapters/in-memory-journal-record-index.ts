@@ -59,19 +59,13 @@ export class InMemoryJournalRecordIndex implements JournalRecordIndex {
   async forget(
     orgId: string,
     streamId: string,
-    recordIds: readonly string[],
+    refs: readonly Pick<JournalRecordRef, 'recordId' | 'runId'>[],
     throughSeq: number,
   ): Promise<void> {
-    for (const recordId of recordIds) {
-      for (const [key, ref] of this.refs) {
-        if (
-          ref.orgId === orgId &&
-          ref.streamId === streamId &&
-          ref.recordId === recordId &&
-          ref.seq <= throughSeq
-        )
-          this.refs.delete(key);
-      }
+    for (const ref of refs) {
+      const key = keyOf(orgId, { ...ref, streamId, sessionId: '', seq: 0 });
+      const held = this.refs.get(key);
+      if (held !== undefined && held.seq <= throughSeq) this.refs.delete(key);
     }
   }
 

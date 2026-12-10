@@ -863,9 +863,10 @@ When a knowledge record is deleted, the journal keeps no text of it; the rest of
    a run that read the record becomes an inline placeholder that still decodes as a result ("no longer available").
    A claim-checked event gets a new payload, hash and size; the payloads and sealed results no longer named are
    deleted in the same transaction. Answer text, model messages, reasoning and compaction summaries stay.
-3. **Order and retry.** The index rows go last, and only those no event after the last one read names (each row keeps
-   the last seq that named its record), so a stopped call, or an append that raced it, is found again by its
-   redelivery or by the `conversationRecordRedaction` sweep, which also lists the index's record ids and redacts those
+3. **Order and retry.** The index rows go last, and only the rows read before the scan, of runs that have ended (a run
+   still going may journal more of the record in a tool result, which names no record), that no event after the last
+   one read names (each row keeps the last seq that named its record). So a stopped call, an append that raced it, or a
+   run that went on is found again by a retry or by the `conversationRecordRedaction` sweep, which also lists the index's record ids and redacts those
    the graph no longer holds. A rewrite is idempotent; one that finds the event changed rolls its transaction back and
    reads it again, and a call that keeps losing fails, to be retried, with its rows kept. A rewrite moves `rev` on its run's events
    from the first one rewritten; a run journal reader re-reads its last held event on every read, so a reader on any

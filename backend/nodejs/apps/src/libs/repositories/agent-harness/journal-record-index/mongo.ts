@@ -78,15 +78,16 @@ export class MongoJournalRecordIndex implements JournalRecordIndex<Tx> {
   async forget(
     orgId: string,
     streamId: string,
-    recordIds: readonly string[],
+    refs: readonly Pick<JournalRecordRef, 'recordId' | 'runId'>[],
     throughSeq: number,
   ): Promise<void> {
-    if (recordIds.length === 0) return;
+    if (refs.length === 0) return;
     await AgentJournalRecordRefModel.deleteMany(
       {
+        _id: {
+          $in: refs.map((ref) => recordRefId(orgId, { ...ref, streamId })),
+        },
         orgId,
-        streamId,
-        recordId: { $in: [...recordIds] },
         lastSeq: { $lte: throughSeq },
       },
       MAJORITY_WRITE,

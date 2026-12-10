@@ -106,6 +106,7 @@ export function describeJournalRecordRedactionContract<Tx>(
       events: JournalEventInput[],
       indexed = true,
       sessionId = 'session-1',
+      writer: 'worker' | 'node' = 'worker',
     ): Promise<void> => {
       const recorder = recordIndexRecorder(backend.index);
       const service = new JournalService(backend.payloads, cipher, INLINE_MAX, indexed ? [recorder] : []);
@@ -113,7 +114,7 @@ export function describeJournalRecordRedactionContract<Tx>(
       const store = indexed ? new RecordingJournalStore(sealed, [recorder]) : sealed;
       await backend.transact(async (tx) => {
         const prepared = await service.prepare(
-          { orgId, sessionId, streamId: sessionId, runId, attemptId: 'a1', fence: 1, writer: 'worker', events },
+          { orgId, sessionId, streamId: sessionId, runId, attemptId: 'a1', fence: 1, writer, events },
           tx,
         );
         await store.append(prepared, tx);
@@ -148,7 +149,11 @@ export function describeJournalRecordRedactionContract<Tx>(
     /**
      * Run 1 reads both records (an inline delta, a claim-checked one) and cites both; run 2 reads only the kept one.
      */
-    const seed = async (indexed = true): Promise<void> => {
+    /** The run's end, as Node journals it: nothing of the run is appended after it. */
+    const end = (runId: string, indexed = true): Promise<void> =>
+      append(runId, [workerEvent('run.completed', { outcome: 'answered' })], indexed, 'session-1', 'node');
+
+    const seed = async (indexed = true, ended = true): Promise<void> => {
       await append('run-1', [citationsRecorded('c1', [GONE, KEPT]), ...(await toolCall('run-1', 'c1', `${GONE_TEXT} ${KEPT_TEXT}`))], indexed);
       await append('run-1', [citationsRecorded('c2', [GONE], 4096)], indexed);
       await append(
@@ -167,6 +172,10 @@ export function describeJournalRecordRedactionContract<Tx>(
         indexed,
       );
       await append('run-2', [citationsRecorded('c3', [KEPT]), ...(await toolCall('run-2', 'c3', KEPT_TEXT))], indexed);
+      if (ended) {
+        await end('run-1', indexed);
+        await end('run-2', indexed);
+      }
     };
 
     const raw = (): Promise<JournalEvent[]> => backend.journal.readStream(orgId, 'session-1', 0, 1000);
@@ -345,9 +354,24 @@ export function describeJournalRecordRedactionContract<Tx>(
       expect((await asOrg(() => backend.index.find(orgId, [GONE]))).map((r) => r.runId)).to.deep.equal(['run-3']);
       expect((await plaintexts()).texts.filter((t) => t.includes(GONE_TEXT)).length).to.be.greaterThan(0);
 
+      await end('run-3');
       await asOrg(() => redaction.redact(orgId, [GONE]));
       expect(await asOrg(() => backend.index.find(orgId, [GONE]))).to.deep.equal([]);
       expect((await plaintexts()).texts.filter((t) => t.includes(GONE_TEXT))).to.deep.equal([]);
+    });
+
+    it('keeps the refs of a run still going, which may journal more of the record, until it has ended', async () => {
+      await seed(true, false);
+      await asOrg(() => redaction.redact(orgId, [GONE]));
+      expect((await plaintexts()).texts.filter((t) => t.includes(GONE_TEXT))).to.deep.equal([]);
+      expect((await asOrg(() => backend.index.find(orgId, [GONE]))).map((r) => r.runId)).to.deep.equal(['run-1']);
+
+      // The run goes on: a tool result names no record, so only its kept ref finds it.
+      await append('run-1', await toolCall('run-1', 'c9', `${GONE_TEXT} again`));
+      await end('run-1');
+      await asOrg(() => redaction.redact(orgId, [GONE]));
+      expect((await plaintexts()).texts.filter((t) => t.includes(GONE_TEXT))).to.deep.equal([]);
+      expect(await asOrg(() => backend.index.find(orgId, [GONE]))).to.deep.equal([]);
     });
 
     it('rolls back what an attempt stored when the event changed under it, and reads it again', async () => {

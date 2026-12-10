@@ -38,13 +38,13 @@ export interface JournalRecordIndex<Tx = unknown> {
     recordIds: readonly string[],
   ): Promise<JournalRecordRef[]>;
   /**
-   * Drops the refs of these records in one stream whose events up to `throughSeq` no longer hold their text; a ref an
-   * event after it named stays.
+   * Drops these refs (record and run) of one stream, whose events up to `throughSeq` no longer hold their text; a ref
+   * an event after it named stays.
    */
   forget(
     orgId: string,
     streamId: string,
-    recordIds: readonly string[],
+    refs: readonly Pick<JournalRecordRef, 'recordId' | 'runId'>[],
     throughSeq: number,
   ): Promise<void>;
   /** Record ids the index names, in order after `after`, from at most `limit` refs; `next` is null at the end. */

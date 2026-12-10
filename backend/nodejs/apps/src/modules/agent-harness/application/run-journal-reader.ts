@@ -44,6 +44,8 @@ interface HeldRun {
   /** The read that starts when `reading` ends, shared by whoever asked meanwhile. */
   next: Promise<void> | null;
   nextCovers: number;
+  /** Moves each time what is held is let go: a read that began before throws its page away and starts over. */
+  generation: number;
 }
 
 interface Follower {
@@ -151,6 +153,7 @@ export class RunJournalReader {
         touchedAt: this.clock.now(),
         reading: null,
         covers: 0,
+        generation: 0,
         next: null,
         nextCovers: 0,
       };
@@ -265,6 +268,7 @@ export class RunJournalReader {
     // so a run erased since it was read is refused here, never served.
     let anchor = run.events[run.events.length - 1];
     let after = run.events[run.events.length - 2]?.seq ?? 0;
+    let generation = run.generation;
     for (;;) {
       let page: JournalEvent[];
       try {
@@ -279,6 +283,13 @@ export class RunJournalReader {
         throw error;
       }
       const full = page.length === this.pageSize;
+      if (run.generation !== generation) {
+        // Let go of while this page was read (`forgetRuns`): the page may predate a rewrite.
+        anchor = undefined;
+        after = 0;
+        generation = run.generation;
+        continue;
+      }
       if (anchor !== undefined) {
         if (
           page[0]?.seq !== anchor.seq ||
@@ -289,6 +300,7 @@ export class RunJournalReader {
           this.release(run);
           anchor = undefined;
           after = 0;
+          generation = run.generation;
           continue;
         }
         after = anchor.seq;
@@ -298,6 +310,12 @@ export class RunJournalReader {
       const last = page[page.length - 1];
       if (last !== undefined) {
         const resolved = await this.journals.resolve(page);
+        if (run.generation !== generation) {
+          anchor = undefined;
+          after = 0;
+          generation = run.generation;
+          continue;
+        }
         let bytes = 0;
         for (const event of resolved) bytes += freezeAndWeigh(event);
         run.events.push(...resolved);
@@ -326,6 +344,7 @@ export class RunJournalReader {
 
   /** Lets go of every event held of `run`; a read in flight on it starts over. */
   private release(run: HeldRun): void {
+    run.generation += 1;
     if (this.isHeld(run)) this.bytes -= run.bytes;
     run.events.length = 0;
     run.bytes = 0;

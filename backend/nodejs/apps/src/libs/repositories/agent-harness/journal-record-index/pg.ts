@@ -92,15 +92,22 @@ export class PgJournalRecordIndex implements JournalRecordIndex<Tx> {
   async forget(
     orgId: string,
     streamId: string,
-    recordIds: readonly string[],
+    refs: readonly Pick<JournalRecordRef, 'recordId' | 'runId'>[],
     throughSeq: number,
   ): Promise<void> {
-    if (recordIds.length === 0) return;
+    if (refs.length === 0) return;
     await orgOrJobsUnit(undefined, orgId, REASON, { write: true }, (k) =>
       k.query(
-        `/* pipeshub:harness.journal_record_refs_forget */ DELETE FROM harness.journal_record_refs
-          WHERE org_id = $1 AND record_id = ANY($2::text[]) AND stream_id = $3 AND last_seq <= $4`,
-        [orgId, [...recordIds], streamId, throughSeq],
+        `/* pipeshub:harness.journal_record_refs_forget */ DELETE FROM harness.journal_record_refs r
+          USING unnest($3::text[], $4::text[]) AS u(rec, ru)
+          WHERE r.org_id = $1 AND r.stream_id = $2 AND r.record_id = u.rec AND r.run_id = u.ru AND r.last_seq <= $5`,
+        [
+          orgId,
+          streamId,
+          refs.map((ref) => ref.recordId),
+          refs.map((ref) => ref.runId),
+          throughSeq,
+        ],
       ),
     );
   }

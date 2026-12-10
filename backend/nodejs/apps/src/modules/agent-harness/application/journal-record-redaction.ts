@@ -24,6 +24,14 @@ import type { PayloadReferences, PayloadStore } from '../ports/payload-store';
 import type { EnvelopeCipher } from './envelope-cipher';
 import { payloadsWithin } from './payloads-within';
 
+/** A run that journaled one of these appends nothing more (`TERMINAL_EVENTS` of the stream service). */
+const RUN_ENDED: ReadonlySet<string> = new Set([
+  'run.completed',
+  'run.cancelled',
+  'run.failed',
+  'run.quarantined',
+]);
+
 /** Events read per page of a stream. */
 const STREAM_PAGE = 500;
 /** Tries at one event that another redaction rewrote between the read and the write. */
@@ -78,6 +86,9 @@ export interface JournalRecordRedactionDependencies<Tx> {
   rewritten?: (orgId: string, runIds: readonly string[]) => void;
 }
 
+const sameContent = (a: JournalEvent, b: JournalEvent): boolean =>
+  a.sealed?.ct === b.sealed?.ct && a.payloadRef?.hash === b.payloadRef?.hash;
+
 /** A rewrite found the event changed since it was read; the transaction is rolled back and the event read again. */
 class EventChangedError extends Error {}
 
@@ -102,47 +113,64 @@ export class JournalRecordRedaction<Tx> {
     if (ids.length === 0) return { events: 0 };
     const streams = new Map<
       string,
-      { deleted: Set<string>; runs: Set<string> }
+      { deleted: Set<string>; runs: Set<string>; refs: JournalRecordRef[] }
     >();
     for (const ref of await this.deps.index.find(orgId, ids)) {
       const stream = streams.get(ref.streamId) ?? {
         deleted: new Set(),
         runs: new Set(),
+        refs: [],
       };
       stream.deleted.add(ref.recordId);
       stream.runs.add(ref.runId);
+      stream.refs.push(ref);
       streams.set(ref.streamId, stream);
     }
     let events = 0;
     const rewrittenRuns = new Set<string>();
-    for (const [streamId, { deleted, runs }] of streams) {
-      /**
-       * Each run's first event this call or an earlier one that stopped may have rewritten: its readers are told even
-       * when this call finds the rewrite done already.
-       */
-      const rewrittenFrom = new Map<string, number>();
-      const through = await this.eachEvent(orgId, streamId, async (event) => {
-        const naming = RECORD_NAMING_EVENTS.has(event.type);
-        const inScope = runs.has(event.runId ?? '');
-        if (!naming && !(inScope && TOOL_RESULT_EVENTS.has(event.type))) return;
-        const rewritten = await this.rewrite(event, deleted, inScope);
-        if (rewritten) events += 1;
-        if (
-          event.runId !== undefined &&
-          !rewrittenFrom.has(event.runId) &&
-          (rewritten || inScope)
-        )
-          rewrittenFrom.set(event.runId, event.seq);
-      });
-      // Before the refs go: a call that stops here is redone, and moves the runs again.
-      for (const [runId, fromSeq] of rewrittenFrom) {
-        await this.deps.index.markRewritten(orgId, runId, fromSeq);
-        rewrittenRuns.add(runId);
+    try {
+      for (const [streamId, { deleted, runs, refs }] of streams) {
+        /**
+         * Each run's first event this call or an earlier one that stopped may have rewritten: its readers are told
+         * even when this call finds the rewrite done already.
+         */
+        const rewrittenFrom = new Map<string, number>();
+        const ended = new Set<string>();
+        const through = await this.eachEvent(orgId, streamId, async (event) => {
+          if (RUN_ENDED.has(event.type) && event.runId !== undefined)
+            ended.add(event.runId);
+          const naming = RECORD_NAMING_EVENTS.has(event.type);
+          const inScope = runs.has(event.runId ?? '');
+          if (!naming && !(inScope && TOOL_RESULT_EVENTS.has(event.type)))
+            return;
+          const rewritten = await this.rewrite(event, deleted, inScope);
+          if (rewritten) events += 1;
+          if (
+            event.runId !== undefined &&
+            !rewrittenFrom.has(event.runId) &&
+            (rewritten || inScope)
+          )
+            rewrittenFrom.set(event.runId, event.seq);
+        });
+        // Before the refs go: a call that stops here is redone, and moves the runs again.
+        for (const [runId, fromSeq] of rewrittenFrom) {
+          await this.deps.index.markRewritten(orgId, runId, fromSeq);
+          rewrittenRuns.add(runId);
+        }
+        // Only the refs found before the scan, of runs that have ended: a run still going may journal more of the
+        // record's text (a tool result names no record), so its ref stays for the next call or the sweep.
+        await this.deps.index.forget(
+          orgId,
+          streamId,
+          refs.filter((ref) => ref.runId === '' || ended.has(ref.runId)),
+          through,
+        );
       }
-      await this.deps.index.forget(orgId, streamId, [...deleted], through);
+    } finally {
+      // Rewrites that committed are told even when a later stream failed.
+      if (rewrittenRuns.size > 0)
+        this.deps.rewritten?.(orgId, [...rewrittenRuns]);
     }
-    if (rewrittenRuns.size > 0)
-      this.deps.rewritten?.(orgId, [...rewrittenRuns]);
     return { events };
   }
 
@@ -216,10 +244,14 @@ export class JournalRecordRedaction<Tx> {
     let event: JournalEvent = read;
     for (let attempt = 0; attempt < REWRITE_ATTEMPTS; attempt++) {
       const data = await this.open(event);
-      const next =
-        data === null
-          ? null
-          : redactEventData(event.type, data, deleted, inScope);
+      if (data === null) {
+        // A payload gone may be one another redaction replaced since this read: what the event names now decides.
+        const now = await this.reread(event);
+        if (now === undefined || sameContent(now, event)) return false;
+        event = now;
+        continue;
+      }
+      const next = redactEventData(event.type, data, deleted, inScope);
       if (next === null) return false;
       const current: JournalEvent = event;
       const written = await this.deps
@@ -254,19 +286,25 @@ export class JournalRecordRedaction<Tx> {
         });
       if (written) return true;
       // Another redaction rewrote it, or the session was erased: read it again.
-      const [again] = await this.deps.journal.readStream(
-        current.orgId,
-        current.streamId,
-        current.seq - 1,
-        1,
-      );
-      if (again?.seq !== current.seq || again.erased === true) return false;
+      const again = await this.reread(current);
+      if (again === undefined) return false;
       event = again;
     }
     // Its index refs stay: a later call finds the event again.
     throw new ConflictError(
       'A journal event changed while a deleted record was being removed from it. Try again.',
     );
+  }
+
+  /** The event as stored now; undefined once it is a tombstone. */
+  private async reread(event: JournalEvent): Promise<JournalEvent | undefined> {
+    const [now] = await this.deps.journal.readStream(
+      event.orgId,
+      event.streamId,
+      event.seq - 1,
+      1,
+    );
+    return now?.seq === event.seq && now.erased !== true ? now : undefined;
   }
 
   private async seal(
