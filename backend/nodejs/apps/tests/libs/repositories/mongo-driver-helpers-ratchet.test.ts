@@ -93,13 +93,14 @@ describe('repository seam ratchet: Mongo driver helpers outside the repositories
     const now = scan();
     const extra = extraBaseline(extraDirs());
     if (process.env.SEAM_RATCHET_UPDATE === '1') {
+      const committed: string[] = fs.existsSync(BASELINE) ? JSON.parse(fs.readFileSync(BASELINE, 'utf8')) : [];
       if (fs.existsSync(BASELINE)) {
-        const base: string[] = [...JSON.parse(fs.readFileSync(BASELINE, 'utf8')), ...extra];
-        const grew = now.filter((f) => !base.includes(f));
+        const grew = now.filter((f) => !committed.includes(f) && !extra.includes(f));
         if (grew.length) throw new Error(`refusing to record growth:\n${grew.join('\n')}`);
       }
-      // Only this repository's own files: the extra directories keep their own record.
-      fs.writeFileSync(BASELINE, JSON.stringify(now.filter((f) => !extra.includes(f)), null, 2) + '\n');
+      // Only this repository's own files: the extra directories keep their own record, and an entry
+      // already committed stays committed even when an extra record repeats it.
+      fs.writeFileSync(BASELINE, JSON.stringify(now.filter((f) => committed.includes(f) || !extra.includes(f)), null, 2) + '\n');
       return;
     }
     const base: string[] = [...JSON.parse(fs.readFileSync(BASELINE, 'utf8')), ...extra];
@@ -144,7 +145,7 @@ describe('repository seam ratchet: Mongo driver helpers outside the repositories
       const own = path.join(dir, 'own');
       fs.mkdirSync(own);
       fs.writeFileSync(path.join(own, path.basename(BASELINE)), JSON.stringify(['x/own.ts']));
-      fs.symlinkSync(own, path.join(dir, 'own-link'));
+      fs.symlinkSync(path.resolve(own), path.join(dir, 'own-link'));
       const committed = path.join(own, path.basename(BASELINE));
       expect(extraBaseline([own, path.join(dir, 'own-link')], committed)).to.deep.equal([]);
       expect(extraBaseline([dir], committed)).to.deep.equal(['x/a.ts', 'x/b.ts']);
