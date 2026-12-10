@@ -859,7 +859,12 @@ describe('Application', () => {
 
     // Raw-body routes (the Slack events proxy, an edition's webhooks) answer before the body parsers; their replies carry the headers too.
     it('sends the security headers on raw-body routes', async () => {
-      sandbox.stub(editionBoot, 'mountRawRoutes').callsFake((target: express.Express) => {
+      // Reuse the stub when the file's setup has already stubbed it.
+      const mountRawRoutes =
+        'callsFake' in editionBoot.mountRawRoutes
+          ? (editionBoot.mountRawRoutes as sinon.SinonStub)
+          : sandbox.stub(editionBoot, 'mountRawRoutes');
+      mountRawRoutes.callsFake((target: express.Express) => {
         target.post('/raw-route-probe', (_req, res) => {
           res.status(204).end();
         });
