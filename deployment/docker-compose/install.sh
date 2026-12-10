@@ -802,6 +802,22 @@ local_llm_memory_mb() {
   echo "$mb"
 }
 
+# Refuse a local model memory limit the server cannot run under (args: limit model_file). No swap: a limit below what
+# the server holds restarts it in a loop, and a host smaller than the limit takes memory from the other services or
+# kills them. A size this cannot read is refused, so the floor always holds. 0 is no limit, and passes.
+check_local_llm_memory_limit() {
+  local limit_mb floor_mb
+  floor_mb="$(local_llm_resident_mb "$2")"
+  limit_mb="$(_parse_mem_mb "$1")" || die "LOCAL_LLM_MEMORY_LIMIT ($1) is not a size Compose reads (a number, then \
+optionally b, k, m, g, t or p, with or without i and b, such as 12G or 12GiB). Fix it in .env or unset it (default 12G)."
+  [[ "$limit_mb" == 0 ]] && return 0
+  (( limit_mb >= floor_mb )) || die "LOCAL_LLM_MEMORY_LIMIT ($1) is below the ${floor_mb} MB $2 holds in memory (it \
+gets no swap). Raise it in .env, or unset it (default 12G) for the default model."
+  (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
+than the local model's LOCAL_LLM_MEMORY_LIMIT ($1), which it keeps in memory with no swap. Use a larger machine, \
+or run the model on its own machine (deployment/model-server, --model-url)."
+}
+
 # Largest APP_MEMORY_LIMIT this machine can give the app container, in MB.
 # Echoes nothing when the available memory cannot be determined, so the caller
 # falls back to the compose default rather than guessing.
@@ -1132,23 +1148,11 @@ whose image labels cannot be read, set PIPESHUB_IMAGE_CAPABILITIES."
 which you are not in, or which cannot be checked. Re-run with sudo (the key then belongs to the model server's own \
 user, 0600), or set LOCAL_LLM_GID to a group only you are in."
     fi
-    # No swap: a limit below what the server holds restarts it in a loop, and a host smaller than the limit takes
-    # memory from the other services or kills them. A size this cannot read is refused, so the floor always holds.
-    local limit_mb floor_mb model_file="${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
-    floor_mb="$(local_llm_resident_mb "$model_file")"
-    limit_mb="$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) \
-is not a size Compose reads (a number, then optionally b, k, m, g, t or p, with or without i and b, such as 12G or \
-12GiB). Fix it in .env or unset it (default 12G)."
-    if [[ "$limit_mb" == 0 ]]; then
+    check_local_llm_memory_limit "${LOCAL_LLM_MEMORY_LIMIT:-12G}" "${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+    if [[ "$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" == 0 ]]; then
       # Compose reads 0 as no limit: nothing can restart the server for its size, but its memory may be swapped out.
       warn "LOCAL_LLM_MEMORY_LIMIT=${LOCAL_LLM_MEMORY_LIMIT} sets no memory limit on the local model, so its weights \
 may be swapped out and answers slow to a crawl. Set a size (default 12G) to keep it in memory."
-    else
-      (( limit_mb >= floor_mb )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}) is below the \
-${floor_mb} MB ${model_file} holds in memory (it gets no swap). Raise it in .env, or unset it (default 12G) for the default model."
-      (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
-than the local model's LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}), which it keeps in memory with no swap. \
-Use a larger machine, or run the model on its own machine (deployment/model-server, --model-url)."
     fi
   fi
   ai_mode_set_env PIPESHUB_AI_MODE "$(ai_mode_floor)"
@@ -3939,6 +3943,12 @@ if ! ${SKIP_WIZARD:-false}; then
   APP_MEMORY_LIMIT="$(get_existing_val APP_MEMORY_LIMIT "${APP_MEMORY_LIMIT:-}")"
   APP_MEMSWAP_LIMIT="$(get_existing_val APP_MEMSWAP_LIMIT "${APP_MEMSWAP_LIMIT:-}")"
   if [[ -z "$APP_MEMORY_LIMIT" ]]; then
+    # The size leaves room for the local model's limit: one apply_ai_mode would refuse later is refused here, before
+    # anything is written, so no app limit sized for it is saved.
+    if [[ "$(local_llm_memory_mb)" != 0 ]]; then
+      _llm_limit="$(launch_env_val LOCAL_LLM_MEMORY_LIMIT)"; _llm_model="$(launch_env_val LOCAL_LLM_MODEL_FILE)"
+      check_local_llm_memory_limit "${_llm_limit:-12G}" "${_llm_model:-gemma-4-E4B_q4_0-it.gguf}"
+    fi
     _derived_app_mem_mb="$(recommended_app_memory_mb)"
     if [[ -n "$_derived_app_mem_mb" ]] && (( _derived_app_mem_mb > 0 )); then
       APP_MEMORY_LIMIT="$(( _derived_app_mem_mb / 1024 ))G"
