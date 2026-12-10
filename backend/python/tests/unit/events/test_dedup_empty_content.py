@@ -108,6 +108,7 @@ def _dedup_graph() -> MagicMock:
     graph = MagicMock()
     graph.find_duplicate_records = AsyncMock(return_value=[{"_key": "twin", "virtualRecordId": "vr-shared"}])
     graph.update_node = AsyncMock(return_value=True)
+    graph.accepts_owed_copy_fields = AsyncMock(return_value=True)
     return graph
 
 
@@ -234,6 +235,7 @@ class Records:
 
     def graph(self) -> MagicMock:
         graph = MagicMock()
+        graph.accepts_owed_copy_fields = AsyncMock(return_value=True)
         graph.get_document = AsyncMock(side_effect=self.get_document)
         graph.update_node = AsyncMock(side_effect=self.update_node)
         graph.find_duplicate_records = AsyncMock(side_effect=self.find_duplicate_records)
@@ -263,7 +265,6 @@ async def _index(records: Records, key: str, content: bytes, event_type: str = E
     processor = MagicMock()
     processor.process_blocks = process_blocks
     ep = _make_event_processor(graph_provider=graph, processor=processor)
-    ep._spawn_abandoned_vrid_cleanup = MagicMock()
     row = records.rows[key]
     event = {"eventType": event_type, "payload": {
         "recordId": key, "orgId": ORG, "virtualRecordId": row.get("virtualRecordId"), "mimeType": BLOCKS_MIME,
@@ -393,7 +394,6 @@ async def _on_event(records: Records, key: str, content: bytes, event_type: str)
     processor = MagicMock()
     processor.process_blocks = MagicMock(side_effect=AssertionError("zero bytes were parsed"))
     ep = _make_event_processor(graph_provider=graph, processor=processor)
-    ep._spawn_abandoned_vrid_cleanup = MagicMock()
     ep._drop_the_previous_vectors_of_an_emptied_record = AsyncMock()
     row = records.rows[key]
     event = {"eventType": event_type, "payload": {

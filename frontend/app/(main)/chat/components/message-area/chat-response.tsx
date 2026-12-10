@@ -13,10 +13,12 @@ import React, {
 import { Box, Button, Callout, Flex, Text } from '@radix-ui/themes';
 import { SelectedCollections } from '../selected-collections';
 import { AppliedFilters } from '../applied-filters';
+import { hasComposerApplied, withTurnComposerFilters } from '../../stores/composer-filters-store';
 import { ResponseTabs, responseTabIds } from './response-tabs';
 import { ConfidenceIndicator } from './confidence-indicator';
 import { SearchDegradedNote } from './search-degraded-note';
 import { AccessNotices, type AccessNotice } from '@/app/components/feedback/access-notice';
+import { LimitedSourcesNote } from '@/app/components/license-notices/limited-sources-note';
 import { AnswerContent } from './answer-content';
 import { QuoteSelectionLayer } from './quote-selection-toolbar';
 import { StatusMessageComponent } from './status-message';
@@ -94,7 +96,7 @@ import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
 import { answerQuestionCard } from '../../question-answer';
 import { questionSendKey, useCardSend } from '../../card-send';
-import { admissionRefusalText, oneClickStep } from '../../harness-errors';
+import { admissionRefusalText, answerErrorText, isCutOffAnswer, oneClickStep } from '../../harness-errors';
 import { CardSendNotice } from './card-send-notice';
 import { SentPasteChip } from './sent-paste-chip';
 import { AnswerFailed } from './answer-failed';
@@ -143,7 +145,7 @@ import { emptyCitationMaps } from './response-tabs/citations';
 import { repairStreamingMarkdown } from '../../utils/repair-streaming-markdown';
 import { citedAnswer, type CitedAnswer } from '../../utils/cited-answer';
 import { extractAnswerMarkers } from '../../utils/parse-download-markers';
-import { isAskUserQuestionTool } from '../../utils/tool-display';
+import { isAskUserQuestionTool, isRefusedQuestion } from '../../utils/tool-display';
 import { hasAnyFilter } from '../../utils/tree-selection';
 import { mentionedNodes } from '../../utils/node-mentions';
 import { DownloadTasks } from './download-tasks';
@@ -171,6 +173,7 @@ import { CitationMessageRowKeyContext } from './response-tabs/citations/citation
 import { useInlineCitationPopoverStore } from './response-tabs/citations/citation-popover-store';
 import { useNarrationGlide } from './narration-glide';
 import { useMinutesLeft } from './use-minutes-left';
+import { useChatPageOptions } from '../../chat-page-options';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 
 /** The question's time: the clock today, the date and the clock before today. */
@@ -224,6 +227,8 @@ export interface ChatResponseProps {
   /** Collections attached to this message (e.g. KB filters the user selected) */
   collections?: Array<{ id: string; name: string }>;
   appliedFilters?: AppliedFiltersData;
+  /** More of what the question was scoped to, drawn with the applied-filter chips (`chatExtension.pairs.filterExtras`). */
+  filterExtras?: React.ReactNode;
   /** Where in the question the server wrote the word for a source the reader can't open. */
   withheldSources?: readonly number[];
   /** Backend _id of the bot_response message (used for regenerate) */
@@ -267,6 +272,8 @@ export interface ChatResponseProps {
   /** Persisted ask_user_question payload from a historical tool_call — renders read-only question card */
   persistedAskUserQuestion?: AskUserQuestionPayload;
   persistedAskUserQuestionAnswers?: Record<string, AskUserQuestionAnswer>;
+  /** The card was answered, with none of what was picked readable here: it reads as answered, never as skipped. */
+  persistedAskUserQuestionAnswerWithheld?: boolean;
   /** Persisted feedback value from the backend — initialises the like/dislike button state */
   feedbackInfo?: { value?: 'like' | 'dislike' };
   /** Set when this response was cut short by a user-initiated Stop (see `IMessage.status`, Node). */
@@ -315,6 +322,25 @@ export interface ChatResponseProps {
 /** The newest preview request across every reply row: the preview is one shared panel, so a request from another row is stale too. */
 let latestPreviewRequest = 0;
 
+type HiddenReason = NonNullable<ChatResponseProps['answerHidden']>['reason'];
+
+/** The hidden-answer notice for its reason: what hid it, and what the reader can do; "ask again" only beside the button. */
+function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string {
+  switch (reason) {
+    case 'access_check_unavailable':
+      return 'chat.answerHidden.unconfirmed';
+    case 'personal':
+    case 'agent':
+    case 'deleted':
+    case 'stopped':
+      return `chat.answerHidden.notTheirs.${reason}`;
+    case 'no_longer_accessible':
+      return offersAskAgain ? 'chat.answerHidden.lost' : 'chat.answerHidden.lostReader';
+    default:
+      return 'chat.answerHidden.lostReader';
+  }
+}
+
 export const ChatResponse = React.memo(function ChatResponse({
   question,
   answer,
@@ -327,6 +353,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   modelInfo,
   collections,
   appliedFilters,
+  filterExtras,
   withheldSources,
   attachments,
   command,
@@ -344,6 +371,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   createdAt,
   persistedAskUserQuestion,
   persistedAskUserQuestionAnswers,
+  persistedAskUserQuestionAnswerWithheld,
   feedbackInfo,
   status,
   truncatedBy,
@@ -377,6 +405,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   const ext = chatSlots.useResponseExtension({ pair, layout, question, isStreaming, isLastMessage, unanswered });
   // From 1024px a chat's own list has the column beside it, which takes the answer's tabs whether it is open or shut.
   const panelScope = useContext(AnswerPanelScope);
+  const { embedded } = useChatPageOptions();
   const panelTakesTabs = panelScope?.column === true;
   // From 1024px the tabs are not drawn under the question (the right column, or a room's own panel, holds them), so the
   // answer starts 16px under the question, with no line between them. Below that the inline tabs follow the question.
@@ -464,7 +493,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       request.filters = { apps: [], kb: [] };
     }
     if (attachments && attachments.length > 0) request.attachments = attachments;
-    void streamMessageForSlot(answerSlotId, question, request);
+    void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, appliedFilters));
   }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain]);
   const activeExpandedMessageId = useChatStore((s) =>
     answerSlotId ? s.slots[answerSlotId]?.activeExpandedMessageId ?? null : null
@@ -718,8 +747,9 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
   const EMPTY_ANSWER_FALLBACK =
     "I wasn't able to generate a response. Please try rephrasing.";
+  // A question the run's rule refused showed no card (`isRefusedQuestion`).
   const hasAskToolPart = (isStreaming ? streamingParts : persistedParts)?.some(
-    (part) => part.type === 'tool_call' && isAskUserQuestionTool(part.toolName),
+    (part) => part.type === 'tool_call' && isAskUserQuestionTool(part.toolName) && !isRefusedQuestion(part),
   );
   const hasQuestionCard = Boolean(
     persistedAskUserQuestion || askQuestionMatchesRow || hasAskToolPart,
@@ -915,7 +945,9 @@ export const ChatResponse = React.memo(function ChatResponse({
       ? 'pending'
       : Object.keys(questionAnswers).length > 0 && pendingAskUserQuestion?.status !== 'skipped'
         ? 'answered'
-        : 'skipped';
+        : !askQuestionMatchesRow && persistedAskUserQuestionAnswerWithheld
+          ? 'answered'
+          : 'skipped';
   // ANSWER-CONTRACT-FU-5: a question is not an answer. A row whose turn ended on its card (still open, skipped by a
   // new message, or replied to in the chat) shows no confidence; an answered card's row shows its answer's.
   const endedOnQuestion =
@@ -931,10 +963,10 @@ export const ChatResponse = React.memo(function ChatResponse({
       seq: group.items[0].seq ?? Number.MAX_SAFE_INTEGER,
     }));
     if (questionState) {
-      placed.push({ kind: 'question', key: 'question', anchor: questionAnchor(effectiveParts), open: questionState === 'pending', seq: -1 });
+      placed.push({ kind: 'question', key: 'question', anchor: questionAnchor(effectiveParts, questionPayload), open: questionState === 'pending', seq: -1 });
     }
     return orderInteractions(placed, (anchor) => rowOfAnchor.get(anchor));
-  }, [approvalGroups, questionState, effectiveParts, rowOfAnchor]);
+  }, [approvalGroups, questionState, questionPayload, effectiveParts, rowOfAnchor]);
   // BGUI-4: a job's ask the card over the message box holds is answered there; the transcript keeps a pointer to it,
   // so it is not this reply's call to action and the root run's own ask stays answerable at its row.
   const floated = useFloatedAsks();
@@ -973,10 +1005,10 @@ export const ChatResponse = React.memo(function ChatResponse({
     },
     [effectiveArtifacts, artifactActions],
   );
-  const messageRun = useMessageRun(runId, isLastMessage);
+  const messageRun = useMessageRun(runId, isLastMessage, { answer: true });
   // ADR-MEM-03 D2: the latest answer asks what its turn kept; older ones show their own `remember` steps.
   // A collaborator who started this turn in someone else's conversation reads what it kept too (the route checks the actor).
-  const ownTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true });
+  const ownTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true, answer: true });
   const turnMemories = useTurnMemories(ownTurnRun, isLastMessage && !isStreaming && ownTurnRun !== null);
   // C10.05: the live cost beside the elapsed time in the steps' header, while the run works.
   const liveCost = useLiveRunCost(messageRun, isStreaming);
@@ -987,7 +1019,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   const agentDisplayName = useChatStore((s) => s.agentContextDisplayName);
   const agentVersion = useRunAgentVersion(messageRun, !isStreaming);
   const viewActivity = messageRun && !unanswered ? (
-    <Flex as="span" display="inline-flex" align="center" gap="2" wrap="wrap">
+    <Flex as="span" display="inline-flex" align="center" gap="2" wrap="nowrap">
       <RunVersionLabel agentName={agentDisplayName} version={agentVersion} />
       <ViewActivityButton run={messageRun} isMobile={isMobile} onClosePreview={clearPreview} />
     </Flex>
@@ -1068,6 +1100,10 @@ export const ChatResponse = React.memo(function ChatResponse({
     }
     if (questionState === 'skipped') {
       return <InteractionReceipt tone="muted" status="skipped" text={t('interaction.receipt.skipped')} />;
+    }
+    if (questionState === 'answered' && !rerunAnswers && persistedAskUserQuestionAnswerWithheld && Object.keys(questionAnswers).length === 0) {
+      // Answered by someone whose picks this reader may not read: who answered, never what.
+      return <InteractionReceipt tone="ok" status="answered" text={ext.answeredByOther ?? t('interaction.receipt.answeredWithheld')} />;
     }
     if (questionState === 'answered') {
       const answer = answerSummary(
@@ -1216,7 +1252,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   const [keptLevelPlace, setKeptLevelPlace] = useState(false);
   if (isStreaming && answerShown && !textHeld && !keptLevelPlace) setKeptLevelPlace(true);
   const levelShown = !isStreaming && Boolean(confidence) && !endedOnQuestion;
-  const levelPlaceCloses = keptLevelPlace && !isStreaming && !levelShown && !ext.hideConfidence;
+  const levelPlaceCloses = keptLevelPlace && !isStreaming && !levelShown && !ext.hideConfidence && !ext.confidenceNote;
   const levelBadge = ext.hideConfidence
     ? null
     : levelShown && confidence
@@ -1224,11 +1260,31 @@ export const ChatResponse = React.memo(function ChatResponse({
       : isStreaming || keptLevelPlace
         ? <ConfidenceIndicator confidence="High" marginBottom="0" placeholder />
         : null;
+  // An extension's note on the answer goes beside the level, after a dot, or alone in its place: once the answer is
+  // done, the place kept for a level that never came goes, and while it streams the dot keeps its place unseen.
+  const noteBadge = isStreaming || levelShown ? levelBadge : null;
+  const levelLine = ext.confidenceNote ? (
+    <Flex align="center" gap="2" wrap="wrap">
+      {noteBadge}
+      {noteBadge && (
+        <Text
+          size="1"
+          aria-hidden="true"
+          style={{ color: 'var(--text-secondary)', visibility: levelShown ? undefined : 'hidden' }}
+        >
+          ·
+        </Text>
+      )}
+      {ext.confidenceNote}
+    </Flex>
+  ) : (
+    levelBadge
+  );
   // One element from the first streamed word to the end, so the badge taking its place is the same node.
-  const confidenceBadge = levelBadge && (
+  const confidenceBadge = levelLine && (
     <div className="level-slot" data-open={!levelPlaceCloses}>
       <div>
-        <div style={{ paddingBottom: 'var(--space-2)' }}>{levelBadge}</div>
+        <div style={{ paddingBottom: 'var(--space-2)' }}>{levelLine}</div>
       </div>
     </div>
   );
@@ -1237,14 +1293,15 @@ export const ChatResponse = React.memo(function ChatResponse({
     if (levelPlaceCloses) shellRef.current?.dispatchEvent(new Event(TRAIL_FOLD_EVENT, { bubbles: true }));
   }, [levelPlaceCloses]);
 
-  const renderTabContent = (opts?: { padding?: string; leadTight?: boolean }) => {
+  const renderTabContent = (opts?: { padding?: string; flush?: boolean; leadTight?: boolean }) => {
     // 24px under the question or the tabs, as a margin so it merges with the question's own and with the first
     // block's (a status line, a heading): the first line lands in one place, with steps or without, live or done.
-    // On a wide row, 16 straight under the question. No bottom spacing: the last block's own margin and the actions'
+    // On a wide row, 16 straight under the question. `flush` (a room's row with no tabs over it) adds none: the
+    // question's or the agent line's own gap is the whole of it. No bottom spacing: the last block's own margin and the actions'
     // 24px collapse into one gap. A host that draws the answer elsewhere (the answer panel) passes its own padding.
     const spacing: React.CSSProperties = opts?.padding
       ? { padding: opts.padding }
-      : { marginTop: wideRow ? 'var(--space-4)' : 'var(--space-5)' };
+      : { marginTop: opts?.flush ? 0 : wideRow ? 'var(--space-4)' : 'var(--space-5)' };
     const answerContent = (
       <AnswerContent
         content={answerShown}
@@ -1258,10 +1315,13 @@ export const ChatResponse = React.memo(function ChatResponse({
         if (answerFailed) {
           // A typed error whose next step is not a retry (the conversation was deleted: New chat; reload) offers that step in
           // the card's place: sending the same question again would be refused again. A retry is the card's own Try again.
+          // The model stopped mid-answer: what it had shown stays, with the code's notice under it.
+          const cutOffNotice = isCutOffAnswer(streamError?.code) && answer.trim() ? answerErrorText(streamError?.code) : null;
           return (
             <Box style={spacing}>
+              {cutOffNotice !== null && <Box mb="3" data-testid="answer-cut-off">{answerContent}</Box>}
               <AnswerFailed
-                message={answer}
+                message={cutOffNotice ?? answer}
                 onRetry={stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
                 askAgain={!stepIsNotARetry && !canRetry && canAskAgain}
               />
@@ -1270,7 +1330,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           );
         }
         return (
-          <Box style={spacing} className={opts?.leadTight ? 'answer-lead-tight' : undefined}>
+          <Box style={spacing} className={opts?.flush ? 'answer-lead-flush' : opts?.leadTight ? 'answer-lead-tight' : undefined}>
             {/* Agent activity timeline — thinking / tool calls / sub-agents,
                 streamed live or rendered from the persisted transcript.
                 While streaming, the live status ("Thinking...", "Using
@@ -1432,6 +1492,7 @@ export const ChatResponse = React.memo(function ChatResponse({
             {!isStreaming && answerShown ? <VerificationPanel parts={effectiveParts} /> : null}
 
             {!isStreaming && searchDegraded && <SearchDegradedNote />}
+            {!isStreaming && <LimitedSourcesNote />}
             {!isStreaming && <AccessNotices notices={accessNotices} />}
 
             {/* UX-06: a typed error's one-click next step, under its words; only the newest reply offers it. */}
@@ -1583,6 +1644,9 @@ export const ChatResponse = React.memo(function ChatResponse({
   const isChatOwner = useChatStore((st) =>
     answerSlotId ? st.slots[answerSlotId]?.isOwner !== false : true,
   );
+  // Ask again re-asks the owner's own question with what they can open now: only where it can run, and only for
+  // an answer hidden from its asker; someone else's answer, or a check that could not run, has nothing to re-ask.
+  const offersAskAgain = isChatOwner && !columnMode && answerHidden?.reason === 'no_longer_accessible';
   const canEditQuestion =
     (ext.allowEditQuery ?? isChatOwner) &&
     isLastMessage &&
@@ -1612,17 +1676,27 @@ export const ChatResponse = React.memo(function ChatResponse({
   const appliedNodes = mentionedNodes(appliedFilters);
 
   // With the right column beside the chat, its Context tab lists the question's sources, so none sit under it.
-  const filterChips = !panelTakesTabs && hasAnyFilter(appliedFilters);
-  const chipsUnderQuestion = Boolean(appliedFilters && ext.showAppliedFilters !== false && filterChips) || Boolean(attachments?.length);
+  const hasAppliedChips = hasAnyFilter(appliedFilters) || hasComposerApplied(appliedFilters);
+  const filterChips = !panelTakesTabs && (hasAppliedChips || Boolean(filterExtras));
+  const showFilterChips = ext.showAppliedFilters !== false && filterChips;
+  const chipsUnderQuestion = showFilterChips || Boolean(attachments?.length);
   // A room row's note drawn between its question and its answer: a shared answer's line about its steps and sources.
   const noteUnderQuestion = Boolean(ext.headline && ext.beforeTabs && !unanswered);
   const filtersAndAttachments = (
     <>
       {/* Applied filter chips — shown when connector/KB filters were scoped on this query */}
-      {appliedFilters && ext.showAppliedFilters !== false && filterChips && (
+      {showFilterChips && !filterExtras && appliedFilters && (
         <Box style={{ marginBottom: 'var(--space-3)' }}>
           <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
         </Box>
+      )}
+      {showFilterChips && filterExtras && (
+        <Flex direction="column" gap="2" style={{ marginBottom: 'var(--space-3)' }}>
+          {appliedFilters && hasAppliedChips && (
+            <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
+          )}
+          <Flex align="center" gap="2" wrap="wrap">{filterExtras}</Flex>
+        </Flex>
       )}
 
       {/* Attachment chips — uploaded files sent with this message */}
@@ -1729,6 +1803,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       allowFeedback={ext.allowFeedback}
       allowFork={ext.allowFork}
       leadingActions={leadingActions}
+      room={ext.roomToolbar}
       content={speakContent}
       citationMaps={effectiveCitationMaps}
       // A /run answer is the command's exit status: no model ran, so none is named.
@@ -1780,7 +1855,11 @@ export const ChatResponse = React.memo(function ChatResponse({
           // A headline is 24 px above what follows: the tabs, or the answer under its own 16 px.
           // A room's note under the question (`beforeTabs`) sets none of its own: it stands where the answer would,
           // 24 px down and 16 on a wide row, as a copy's row has it (`copyRow`); its own 24 px is the gap under it.
-          marginBottom: wideRow && !chipsUnderQuestion
+          // A room's question is its asker's bubble: what answers it (the agent's line, the level, the text, the tabs)
+          // sits 12 under it, as close as a reply.
+          marginBottom: ext.headline && !chipsUnderQuestion
+            ? 'var(--space-3)'
+            : wideRow && !chipsUnderQuestion
             ? noteUnderQuestion
               ? 'var(--space-4)'
               : 0
@@ -1807,6 +1886,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           mentions={appliedNodes}
           withheldSources={withheldSources}
           onOpenNode={handleNodePreview}
+          extraActions={ext.questionActions}
         />
         {/* Under the question, when it was sent; an extension may draw its own line instead (a room's byline has it). */}
         {ext.questionMeta !== undefined ? (
@@ -1831,7 +1911,8 @@ export const ChatResponse = React.memo(function ChatResponse({
           chunks that are suppressed. */}
       {!unanswered && !answerHidden && !ext.hideTabs && !panelTakesTabs && (
         <ResponseTabs
-          spread={panelScope?.column === false}
+          // Embedded, the tabs hug their labels: spread across a frame they sit too far apart.
+          spread={panelScope?.column === false && !embedded}
           activeTab={activeTab}
           onTabChange={setActiveTab}
           idBase={tabIdBase}
@@ -1848,7 +1929,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           </div>
         ) : (
           // With no tabs over it, on a wide row the answer starts 16px under the question (`.answer-lead-tight`).
-          renderTabContent(wideRow && !ext.beforeTabs ? { leadTight: true } : undefined)
+          renderTabContent(ext.headline ? { flush: true } : wideRow && !ext.beforeTabs ? { leadTight: true } : undefined)
         )
       )}
 
@@ -1857,6 +1938,8 @@ export const ChatResponse = React.memo(function ChatResponse({
       {!unanswered && answerHidden && (
         <Flex
           data-testid="answer-hidden"
+          // No tabs sit above the notice, so it needs its own gap from the question and its time.
+          mt="3"
           align="center"
           justify="between"
           gap="3"
@@ -1869,9 +1952,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           }}
         >
           <Text size="2" color="gray">
-            {answerHidden.reason === 'access_check_unavailable'
-              ? t('chat.answerHidden.unconfirmed')
-              : t('chat.answerHidden.lost')}
+            {t(hiddenNoticeKey(answerHidden.reason, offersAskAgain))}
           </Text>
           {answerHidden.reason === 'access_check_unavailable'
             ? !columnMode && (
@@ -1879,8 +1960,7 @@ export const ChatResponse = React.memo(function ChatResponse({
                   {t('action.tryAgain')}
                 </Button>
               )
-            : isChatOwner &&
-              !columnMode && (
+            : offersAskAgain && (
                 <Button size="1" variant="soft" disabled={askAgainWaits} onClick={askAgain}>
                   {t('chat.answerHidden.askAgain')}
                 </Button>

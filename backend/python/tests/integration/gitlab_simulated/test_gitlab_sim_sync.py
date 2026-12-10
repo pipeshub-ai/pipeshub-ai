@@ -283,3 +283,23 @@ async def test_history_rewritten_and_old_commit_gone(world, org) -> None:
     await world.sync()
     diff = await world.diff()
     assert not diff.stale, diff
+
+
+async def test_milestones_and_iterations_are_records_and_one_gitlab_deletes_is_withdrawn(world, org) -> None:
+    gl, p = world.gl, org["project"]
+    group = p.namespace
+    own = gl.add_milestone(p, "v1.0", state="closed")
+    gl.add_milestone(p, "v2.0", due_date="2026-06-30")
+    gl.add_milestone(group, "Q3 plan")
+    gl.add_iteration(group, "Sprint 1", state=3, start_date="2026-05-01", due_date="2026-05-14")
+    gl.add_iteration(group, None, start_date="2026-05-15", due_date="2026-05-28")
+    await world.sync()
+    assert await world.names("RELEASE") == ["Q3 plan", "v1.0", "v2.0"]
+    assert await world.names("ITERATION") == ["Iteration 2", "Sprint 1"]
+    diff = await world.diff()
+    assert diff.clean(), diff  # each has the audience of the project's issues
+    gl.delete_milestone(p, own)
+    await world.sync()
+    assert await world.names("RELEASE") == ["Q3 plan", "v2.0"]
+    diff = await world.diff()
+    assert diff.clean(), diff

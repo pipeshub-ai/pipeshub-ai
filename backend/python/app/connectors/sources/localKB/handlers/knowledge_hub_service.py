@@ -35,6 +35,7 @@ from app.connectors.sources.localKB.api.knowledge_hub_models import (
     PaginationInfo,
     ParentRef,
     PermissionsInfo,
+    PersonRef,
     SortField,
     SortOrder,
 )
@@ -53,6 +54,7 @@ from app.exceptions.graph_db_exceptions import (
 )
 from app.models.entities import RecordType, substitute_user_email
 from app.modules.demo_data.access import excluded_demo_connector_ids
+from app.modules.retrieval.result_provenance import people_view, read_people
 from app.modules.retrieval.selection_scope import NamedNode
 from app.services.graph_db.interface.graph_db_provider import (
     KH_SKIP_READS,
@@ -258,6 +260,7 @@ class KnowledgeHubService:
         size: dict | None,
         sort_by: str,
         sort_order: str,
+        author_ids: list[str] | None = None,
     ) -> AppliedFilters:
         """The filters this page actually used. A cursor's, when one was sent."""
         if cursor:
@@ -271,6 +274,7 @@ class KnowledgeHubService:
                     recordTypes=stored.get("record_types"),
                     origins=stored.get("origins"),
                     connectorIds=stored.get("connector_ids"),
+                    authorIds=stored.get("author_ids"),
                     indexingStatus=stored.get("indexing_status"),
                     createdAt=stored.get("created_at"),
                     updatedAt=stored.get("updated_at"),
@@ -284,6 +288,7 @@ class KnowledgeHubService:
             recordTypes=record_types,
             origins=origins,
             connectorIds=connector_ids,
+            authorIds=author_ids,
             indexingStatus=indexing_status,
             createdAt=created_at,
             updatedAt=updated_at,
@@ -466,10 +471,11 @@ class KnowledgeHubService:
                 secret,
             )
 
-        # A scan that stopped at a bound before it had a page says where it got to: the page may have no rows and still has somewhere to go.
+        # A scan that stopped at a bound before it had a page says where it got to: the page may have no rows and still has somewhere to go, both ways
+        # (every row between the cursor and ``resume`` was looked at and is not listed, so the way back starts at ``resume`` too).
         resume = part.get("resume")
-        next_edge = (rows[-1] if rows else None) if direction == "prev" else (resume or (rows[-1] if rows else None))
-        prev_edge = (resume or (rows[0] if rows else None)) if direction == "prev" else (rows[0] if rows else None)
+        next_edge = (rows[-1] if rows else resume) if direction == "prev" else (resume or (rows[-1] if rows else None))
+        prev_edge = (resume or (rows[0] if rows else None)) if direction == "prev" else (rows[0] if rows else resume)
         next_cursor = issue(next_edge, "next", seen_before + len(rows)) if next_edge and has_next else None
         prev_cursor = issue(prev_edge, "prev", seen_before) if prev_edge and has_prev else None
         return SearchPage(
@@ -557,6 +563,11 @@ class KnowledgeHubService:
 
             async def fetch_global(token: str | None, rows: int, skip: int = 0) -> SearchPage:
                 self._decode_cursor(token, secret, user_id, org_id, mode=mode)
+                if max_depth <= 1:
+                    # Depth 1 from the root reaches the Apps alone and a search lists what lies below them: nothing is in
+                    # reach, and a walk of zero hops is a query the graph store refuses.
+                    return SearchPage(rows=[], total=0, counts_by_type={}, start_index=0, end_index=0,
+                                      next_cursor=None, prev_cursor=None)
                 return await search_page(
                     self.graph_provider,
                     user_key=user_key, user_id=user_id, org_id=org_id,
@@ -705,6 +716,8 @@ class KnowledgeHubService:
             {"limit": 20, "sort_by": "updatedAt", "sort_order": "desc", "include": ["counts"]},
         ]
         for parent_type, key in (("app", "appId"), ("recordGroup", "groupId"), ("record", "recordId")):
+            if sample.get(key) is None:  # a collection's sample has no record group
+                continue
             parent = {"parent_id": sample[key], "parent_type": parent_type}
             requests.append({**main, **parent})
             if parent_type != "record":
@@ -754,7 +767,7 @@ class KnowledgeHubService:
                                  connector_ids: list[str] | None,
                                  indexing_status: list[str] | None,
                                  created_at: dict | None, updated_at: dict | None,
-                                 size: dict | None) -> bool:
+                                 size: dict | None, *, author_ids: list[str] | None = None) -> bool:
         """Check if any filters that should trigger flattened/recursive search are provided.
 
         These filters should return flattened results (all nested children):
@@ -766,7 +779,7 @@ class KnowledgeHubService:
         an explicit `flattened` flag — see get_nodes() for the precedence rule.
         """
         return any([q, node_types, record_types, origins, connector_ids,
-                    indexing_status, created_at, updated_at, size])
+                    indexing_status, created_at, updated_at, size, author_ids])
 
     async def get_nodes(
         self,
@@ -796,6 +809,7 @@ class KnowledgeHubService:
         cursor: str | None = None,
         is_org_admin: bool | None = None,
         within_app_ids: Iterable[str] | None = None,
+        author_ids: list[str] | None = None,
     ) -> KnowledgeHubNodesResponse:
         """
         Get nodes for the Knowledge Hub unified browse API
@@ -843,12 +857,16 @@ class KnowledgeHubService:
             # Otherwise fall back to computing it from which filters are present
             # (any of q/nodeTypes/recordTypes/origins/connectorIds/indexingStatus/
             # createdAt/updatedAt/size triggers the flattened/recursive search).
-            if flattened is not None:
+            # An Author filter lists records only, from the whole subtree: a browse of one level would decide its rows under the
+            # browse's scan bounds, before the access check, and a filter must not depend on what the reader cannot read.
+            if author_ids:
+                use_search_mode = True
+            elif flattened is not None:
                 use_search_mode = flattened
             else:
                 use_search_mode = self._has_flattening_filters(
                     q, node_types, record_types, origins, connector_ids,
-                    indexing_status, created_at, updated_at, size
+                    indexing_status, created_at, updated_at, size, author_ids=author_ids,
                 )
 
             # Browse applies filters too: one query serves browse, flatten and
@@ -863,6 +881,7 @@ class KnowledgeHubService:
                 "size": size,
                 "origins": origins,
                 "connector_ids": connector_ids,
+                "author_ids": author_ids,
                 "record_group_ids": record_group_ids,
                 "only_containers": only_containers,
             }
@@ -963,6 +982,7 @@ class KnowledgeHubService:
 
             await self._stamp_collection_roles(page_result.rows, user_key, org_id)
             items = [self._doc_to_node_item(row) for row in page_result.rows]
+            await self.attach_people(items, org_id, user_key)
             user_email = user.get('email')
             for item in items:
                 if item.webUrl:
@@ -980,11 +1000,13 @@ class KnowledgeHubService:
             applied_filters = await self._applied_filters(
                 cursor, user_id, org_id,
                 q=q, node_types=node_types, record_types=record_types,
-                origins=origins, connector_ids=connector_ids,
+                origins=origins, connector_ids=connector_ids, author_ids=author_ids,
                 indexing_status=indexing_status, created_at=created_at,
                 updated_at=updated_at, size=size,
                 sort_by=sort_by, sort_order=sort_order,
             )
+            # ``authorIds`` is echoed as sent (format-checked, distinct, at most 20 by the route): no lookup of whether an id
+            # names anyone, so the echo depends only on the request.
 
             # Build filters info (without available filters initially)
             filters_info = FiltersInfo(applied=applied_filters)
@@ -1350,6 +1372,29 @@ class KnowledgeHubService:
             if item.webUrl:
                 item.webUrl = substitute_user_email(item.webUrl, user_email, item.connector)
         return items
+
+    async def attach_people_for_user(self, items: list[NodeItem], user_id: str, org_id: str) -> None:
+        """:meth:`attach_people` for a page assembled outside :meth:`get_nodes`, by the token's ``userId``."""
+        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        await self.attach_people(items, org_id, (user or {}).get("_key"))
+
+    async def attach_people(self, items: list[NodeItem], org_id: str, user_key: str | None) -> None:
+        """Author and Last modified by on the record rows of one listed page, from one people read; folders, groups
+        and apps get neither. The rows are already the viewer's. People are display data: a failed read leaves them
+        out (logged) and never fails the listing."""
+        records = [item for item in items if item.nodeType == NodeType.RECORD]
+        if not records:
+            return
+        people = await read_people(
+            [item.id for item in records], graph_provider=self.graph_provider, org_id=org_id, logger=self.logger,
+        )
+        if people is None:
+            return
+        viewer = frozenset([user_key] if user_key else [])
+        for item in records:
+            view = people_view(people.get(item.id), viewer)
+            item.author = PersonRef(**view["author"]) if view["author"] else None
+            item.lastModifiedBy = PersonRef(**view["lastModifiedBy"]) if view["lastModifiedBy"] else None
 
     def _doc_to_node_item(self, doc: dict[str, Any]) -> NodeItem:
         """Convert a database document to a NodeItem"""

@@ -266,7 +266,7 @@ class TestGateWaiting:
         assert gate.waiting == 3
         assert gate.waiting == len(gate._waiters)
 
-        assert await timed_out is False
+        assert await timed_out is None
         assert gate.waiting == 2
         cancelled.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -274,7 +274,7 @@ class TestGateWaiting:
         assert gate.waiting == 1
 
         gate.release()
-        assert await asyncio.wait_for(prioritised, 2) is True
+        assert await asyncio.wait_for(prioritised, 2) is not None
         assert gate.waiting == 0
         gate.release()
 
@@ -304,7 +304,7 @@ class TestHeadBlock:
         await asyncio.sleep(0.02)
         assert gate.head_block == "rate"
         clock[0] += 100.0
-        assert await asyncio.wait_for(waiter, 3) is True
+        assert await asyncio.wait_for(waiter, 3) is not None
         assert gate.head_block == "none"
 
         # No room against the adaptive limit: room.
@@ -325,7 +325,7 @@ class TestHeadBlock:
         await asyncio.sleep(0.02)
         assert gate3.head_block == "cap"
         gate3.release(cost=2)
-        assert await asyncio.wait_for(waiter3, 2) is True
+        assert await asyncio.wait_for(waiter3, 2) is not None
         assert gate3.head_block == "none"
 
     async def test_a_gate_that_only_records_room_refusals_misses_the_limiter(self) -> None:
@@ -396,9 +396,9 @@ class TestRegressionsFoundInReview:
     def test_a_later_admit_clears_a_stale_room_refusal(self) -> None:
         gate = AdmissionGate(Pool.HEAVY_PARSE, _registry_with(2))
         gate._in_use = 2
-        assert gate._try_admit(1) is False and gate.head_block == "room"
+        assert gate._try_admit(1) is None and gate.head_block == "room"
         gate._in_use = 0
-        assert gate._try_admit(1) is True and gate.head_block == "none"
+        assert gate._try_admit(1) is not None and gate.head_block == "none"
 
     def test_a_live_room_refusal_replaces_an_earlier_rate_refusal(self) -> None:
         clock = [0.0]
@@ -407,10 +407,10 @@ class TestRegressionsFoundInReview:
             Pool.HEAVY_PARSE, registry, rate_limiter=StartRateLimiter(10.0, 1, clock=lambda: clock[0]),
             clock=lambda: clock[0],
         )
-        assert gate._try_admit(1) is True  # spends the only token
-        assert gate._try_admit(1) is False and gate.head_block == "rate"
+        assert gate._try_admit(1) is not None  # spends the only token
+        assert gate._try_admit(1) is None and gate.head_block == "rate"
         registry.set(Pool.HEAVY_PARSE, 1)  # the limit shrinks: now there is no room, and nothing was admitted since
-        assert gate._try_admit(1) is False and gate.head_block == "room"
+        assert gate._try_admit(1) is None and gate.head_block == "room"
 
     def test_the_governor_accessor_has_no_lane_block(self) -> None:
         governor = make_test_governor()

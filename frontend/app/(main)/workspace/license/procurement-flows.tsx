@@ -1,0 +1,633 @@
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import useSWR from 'swr';
+import { useTranslation } from 'react-i18next';
+import { Button, Callout, Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
+import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { SWR_NS } from '@/lib/api/swr-cache';
+import { LicenseApi, licenseErrorReason, procurementReason } from './api';
+import type { CodeSent, InstallResult, Plan, PlansView, SubscriptionAnswer } from './types';
+import { installErrorMessage, procurementErrorMessage } from './license-text';
+
+type Installed = (result: InstallResult, toast: string) => void;
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** What the billing service sells self-serve; larger orders go through sales. */
+const MAX_SEATS = 1000;
+/** The return page polls every 3 seconds for up to 2 minutes, then offers Check again. */
+const POLL_MS = 3000;
+const POLL_TRIES = 40;
+
+/** Plain words for a refusal: the billing service's reasons, or a refused key's. */
+function useErrorText() {
+  const { t } = useTranslation();
+  return (error: unknown) => {
+    const message = (error as { message?: string })?.message ?? '';
+    const keyReason = licenseErrorReason(error);
+    return keyReason?.startsWith('LICENSE_')
+      ? installErrorMessage(t, keyReason, message)
+      : procurementErrorMessage(t, procurementReason(error), message);
+  };
+}
+
+function ErrorCallout({ text }: { text: string | null }) {
+  return text ? (
+    <Callout.Root color="red" role="alert">
+      <Callout.Text>{text}</Callout.Text>
+    </Callout.Root>
+  ) : null;
+}
+
+/**
+ * Runs `reset` when the browser shows this page again from its back-forward cache, as on Back from Stripe: the page
+ * comes back exactly as it was left, with a button still busy from sending the browser away.
+ */
+function usePageRestored(reset: () => void) {
+  const latest = useRef(reset);
+  useEffect(() => {
+    latest.current = reset;
+  });
+  useEffect(() => {
+    const shown = (event: PageTransitionEvent) => {
+      if (event.persisted) latest.current();
+    };
+    window.addEventListener('pageshow', shown);
+    return () => window.removeEventListener('pageshow', shown);
+  }, []);
+}
+
+// shortcut: amounts are in hundredths, true for USD (the only currency sold); zero-decimal currencies need Intl's digits.
+const formatMoney = (cents: number, currency: string, language: string) =>
+  new Intl.NumberFormat(language, { style: 'currency', currency: currency.toUpperCase() }).format(cents / 100);
+
+const formatDate = (iso: string, language: string) =>
+  new Date(iso).toLocaleDateString(language, { dateStyle: 'long', timeZone: 'UTC' });
+
+/**
+ * An email, then the 6-digit code sent to it. `verify` runs with the code and does what the flow is for; when it
+ * answers `leaving`, the browser is going to another page and the buttons stay busy.
+ */
+function EmailCode({
+  emailLabel,
+  start,
+  verify,
+  verifyLabel,
+  onCancel,
+  ready = true,
+}: {
+  emailLabel: string;
+  start: (email: string) => Promise<CodeSent>;
+  verify: (requestId: string, code: string) => Promise<'leaving' | void>;
+  verifyLabel: string;
+  onCancel: () => void;
+  /** False while what the code is for is not filled in yet: the buttons wait. */
+  ready?: boolean;
+}) {
+  const { t } = useTranslation();
+  const errorText = useErrorText();
+  const [step, setStep] = useState<'email' | 'code'>('email');
+  const [email, setEmail] = useState('');
+  const [code, setCode] = useState('');
+  const [requestId, setRequestId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async (work: () => Promise<'leaving' | void>) => {
+    setError(null);
+    setBusy(true);
+    try {
+      if ((await work()) === 'leaving') {
+        left.current = true;
+        return;
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+    setBusy(false);
+  };
+
+  // Set once `verify` sent the browser away: its code was used.
+  const left = useRef(false);
+  // Back from another page: free the buttons; if this flow was the one that left, ask for a new code, keeping the address.
+  usePageRestored(() => {
+    setBusy(false);
+    if (!left.current) return;
+    left.current = false;
+    setCode('');
+    setStep('email');
+  });
+
+  const sendCode = () =>
+    run(async () => {
+      const started = await start(email.trim());
+      setRequestId(started.requestId);
+      setCode('');
+      setStep('code');
+    });
+
+  return (
+    <Flex direction="column" gap="3">
+      {step === 'email' ? (
+        <>
+          <TextField.Root
+            type="email"
+            aria-label={emailLabel}
+            placeholder={emailLabel}
+            value={email}
+            // Locked while the code is sent, so the code screen names the address it went to.
+            disabled={busy}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              setError(null);
+            }}
+          />
+          <Flex gap="2">
+            <Button
+              onClick={() => void sendCode()}
+              disabled={!ready || !EMAIL.test(email.trim()) || busy}
+              loading={busy}
+            >
+              {t('workspace.license.procurement.sendCode')}
+            </Button>
+            {/* Locked while a request runs, so its answer never reopens a flow that was cancelled. */}
+            <Button variant="soft" color="gray" onClick={onCancel} disabled={busy}>
+              {t('workspace.license.procurement.cancel')}
+            </Button>
+          </Flex>
+        </>
+      ) : (
+        <>
+          <Text size="2">{t('workspace.license.procurement.codeSent', { email: email.trim() })}</Text>
+          <TextField.Root
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            aria-label={t('workspace.license.procurement.codeLabel')}
+            placeholder="000000"
+            value={code}
+            onChange={(e) => {
+              setCode(e.target.value.replace(/\D/g, ''));
+              setError(null);
+            }}
+          />
+          <Flex gap="2">
+            <Button
+              onClick={() => void run(() => verify(requestId, code))}
+              disabled={!ready || code.length !== 6 || busy}
+              loading={busy}
+            >
+              {verifyLabel}
+            </Button>
+            <Button variant="soft" color="gray" onClick={() => setStep('email')} disabled={busy}>
+              {t('workspace.license.procurement.cancel')}
+            </Button>
+          </Flex>
+        </>
+      )}
+      <ErrorCallout text={error} />
+    </Flex>
+  );
+}
+
+/** Email, then the 6-digit code from that email, then the trial key is installed. */
+export function TrialFlow({ onInstalled }: { onInstalled: Installed }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <SettingsSection
+      title={t('workspace.license.procurement.trialTitle')}
+      description={t('workspace.license.procurement.trialDescription')}
+    >
+      {open ? (
+        <EmailCode
+          emailLabel={t('workspace.license.procurement.emailLabel')}
+          start={(email) => LicenseApi.startTrial(email)}
+          verify={async (requestId, code) =>
+            onInstalled(
+              await LicenseApi.verifyTrial(requestId, code),
+              t('workspace.license.procurement.trialInstalled'),
+            )
+          }
+          verifyLabel={t('workspace.license.procurement.verify')}
+          onCancel={() => setOpen(false)}
+        />
+      ) : (
+        <Flex>
+          <Button onClick={() => setOpen(true)}>{t('workspace.license.procurement.startTrial')}</Button>
+        </Flex>
+      )}
+    </SettingsSection>
+  );
+}
+
+/** Email, then the code, then the development key is installed: six months, once, never renewed. */
+export function DevelopmentFlow({ onInstalled }: { onInstalled: Installed }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <SettingsSection
+      title={t('workspace.license.procurement.devTitle')}
+      description={t('workspace.license.procurement.devDescription')}
+    >
+      {open ? (
+        <EmailCode
+          emailLabel={t('workspace.license.procurement.emailLabel')}
+          start={(email) => LicenseApi.startEmailCheck(email)}
+          verify={async (requestId, code) => {
+            await LicenseApi.verifyEmail(requestId, code);
+            onInstalled(await LicenseApi.developmentKey(), t('workspace.license.procurement.devInstalled'));
+            setOpen(false);
+          }}
+          verifyLabel={t('workspace.license.procurement.verify')}
+          onCancel={() => setOpen(false)}
+        />
+      ) : (
+        <Flex>
+          <Button variant="soft" onClick={() => setOpen(true)}>
+            {t('workspace.license.procurement.getDevKey')}
+          </Button>
+        </Flex>
+      )}
+    </SettingsSection>
+  );
+}
+
+/** Plan and users, then the buyer's email and its code, then the browser goes to the payment page. */
+/** The prices, with an offer whose end has already passed dropped (this browser's clock may be ahead of billing's). */
+async function fetchPlans(): Promise<PlansView> {
+  const answer = await LicenseApi.plans();
+  const ended = answer.launchOffer && Date.parse(answer.launchOffer.endsAt) <= Date.now();
+  return ended ? { ...answer, launchOffer: null } : answer;
+}
+
+export function BuyFlow() {
+  const { t, i18n } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [plan, setPlan] = useState<Plan>('enterprise_annual');
+  const [seats, setSeats] = useState('');
+  // While the address is checked and the checkout opens: the order sent is the one on screen.
+  const [submitting, setSubmitting] = useState(false);
+  usePageRestored(() => setSubmitting(false));
+
+  const count = Number(seats);
+  const validSeats = Number.isInteger(count) && count >= 1 && count <= MAX_SEATS;
+
+  // Read again each time the form opens and every 5 minutes while it is, so an offer that ends drops out.
+  // Without prices the form still sells: Stripe's page shows the amount.
+  const { data: prices } = useSWR<PlansView>(open ? [SWR_NS.licensePlans] : null, fetchPlans, {
+    revalidateOnMount: true,
+    refreshInterval: 300_000,
+    shouldRetryOnError: false,
+  });
+
+  const price = prices?.plans.find((p) => p.id === plan);
+  const offer = prices?.launchOffer ?? null;
+  const yearly = plan === 'enterprise_annual';
+  const money = (cents: number) => (price ? formatMoney(cents, price.currency, i18n.language) : '');
+
+  return (
+    <SettingsSection
+      title={t('workspace.license.procurement.buyTitle')}
+      description={t('workspace.license.procurement.buyDescription')}
+    >
+      {open ? (
+        // One form: the order stays in view, and can still change, while the address is confirmed.
+        <Flex direction="column" gap="3">
+          <RadioGroup.Root
+            value={plan}
+            onValueChange={(value) => setPlan(value as Plan)}
+            aria-label={t('workspace.license.procurement.planLabel')}
+            disabled={submitting}
+          >
+            <RadioGroup.Item value="enterprise_annual">{t('workspace.license.procurement.planAnnual')}</RadioGroup.Item>
+            <RadioGroup.Item value="enterprise_monthly">{t('workspace.license.procurement.planMonthly')}</RadioGroup.Item>
+          </RadioGroup.Root>
+          <TextField.Root
+            type="number"
+            min={1}
+            max={MAX_SEATS}
+            aria-label={t('workspace.license.procurement.seatsLabel')}
+            placeholder={t('workspace.license.procurement.seatsLabel')}
+            value={seats}
+            onChange={(e) => setSeats(e.target.value)}
+            disabled={submitting}
+          />
+          {price && validSeats && (
+            <Text size="2" weight="medium" aria-live="polite">
+              {t(yearly ? 'workspace.license.procurement.totalYearly' : 'workspace.license.procurement.totalMonthly', {
+                price: money(price.unitAmount),
+                users: count,
+                total: money(price.unitAmount * count),
+              })}
+            </Text>
+          )}
+          {offer && (
+            <Callout.Root color="green" size="1">
+              <Callout.Text>
+                {t('workspace.license.procurement.launchOffer', {
+                  percent: offer.percentOff,
+                  date: formatDate(offer.endsAt, i18n.language),
+                })}
+                {price && validSeats && (
+                  <>
+                    {' '}
+                    {t(
+                      yearly
+                        ? 'workspace.license.procurement.launchOfferYearly'
+                        : 'workspace.license.procurement.launchOfferMonthly',
+                      { total: money(Math.round(price.unitAmount * count * (1 - offer.percentOff / 100))) },
+                    )}
+                  </>
+                )}
+              </Callout.Text>
+            </Callout.Root>
+          )}
+          <EmailCode
+            emailLabel={t('workspace.license.procurement.billingEmailLabel')}
+            start={(email) => LicenseApi.startEmailCheck(email)}
+            verify={async (requestId, code) => {
+              setSubmitting(true);
+              try {
+                await LicenseApi.verifyEmail(requestId, code);
+                const { url } = await LicenseApi.checkout(plan, count);
+                window.location.assign(url);
+                return 'leaving';
+              } catch (failure) {
+                setSubmitting(false);
+                throw failure;
+              }
+            }}
+            verifyLabel={t('workspace.license.procurement.continueToPayment')}
+            onCancel={() => setOpen(false)}
+            ready={validSeats}
+          />
+        </Flex>
+      ) : (
+        <Flex>
+          <Button onClick={() => setOpen(true)}>{t('workspace.license.procurement.buy')}</Button>
+        </Flex>
+      )}
+    </SettingsSection>
+  );
+}
+
+type ReturnState = 'none' | 'claiming' | 'pending' | 'processing' | 'closed' | 'refunded' | 'cancelled' | 'failed';
+
+/**
+ * The return from Stripe: `?checkout_id=…&result=success` polls the checkout until it is paid and installs the key;
+ * `result=cancel` reports the return and says nothing was charged. The query stays until the key is installed, so a
+ * reload or Check again can poll again after a pending answer or a failure. `result=success` proves nothing: only
+ * the poll's `paid` installs a key.
+ */
+export function CheckoutReturn({ onInstalled }: { onInstalled: Installed }) {
+  const { t } = useTranslation();
+  const errorText = useErrorText();
+  const [state, setState] = useState<ReturnState>('none');
+  const [checkoutId, setCheckoutId] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const started = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const live = useRef(true);
+
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, []);
+
+  /** Polls up to `tries` times, POLL_MS apart, while the checkout is open or processing. */
+  const poll = async (id: string, tries: number) => {
+    if (timer.current) clearTimeout(timer.current);
+    setState('claiming');
+    try {
+      for (let left = tries; left > 0; left -= 1) {
+        const answer = await LicenseApi.pollCheckout(id);
+        if (!live.current) return;
+        if (answer.checkout === 'paid') {
+          window.history.replaceState(null, '', window.location.pathname);
+          setState('none');
+          onInstalled(answer, t('workspace.license.procurement.purchaseInstalled'));
+          return;
+        }
+        if (answer.checkout !== 'open' && answer.checkout !== 'processing') {
+          window.history.replaceState(null, '', window.location.pathname);
+          setState(answer.checkout === 'refunded' ? 'refunded' : 'closed');
+          return;
+        }
+        if (answer.checkout === 'processing' || left === 1) {
+          setState(answer.checkout === 'processing' ? 'processing' : 'pending');
+        }
+        if (left > 1) {
+          await new Promise<void>((resolve) => {
+            timer.current = setTimeout(resolve, POLL_MS);
+          });
+          if (!live.current) return;
+        }
+      }
+    } catch (failure) {
+      if (!live.current) return;
+      setError(errorText(failure));
+      setState('failed');
+    }
+  };
+
+  // Once, on arrival from Stripe.
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    const query = new URLSearchParams(window.location.search);
+    const id = query.get('checkout_id') ?? '';
+    const result = query.get('result');
+    if (!id || !result) return;
+    if (result === 'cancel') {
+      window.history.replaceState(null, '', window.location.pathname);
+      setState('cancelled');
+      // Only a note for the billing service; nothing here depends on it.
+      LicenseApi.reportReturned(id).catch(() => undefined);
+    } else if (result === 'success') {
+      setCheckoutId(id);
+      void poll(id, POLL_TRIES);
+    }
+    // Once, on arrival: the query is read a single time.
+  }, []);
+
+  if (state === 'none') return null;
+  const checkAgain = (
+    <Flex>
+      <Button size="1" variant="soft" onClick={() => void poll(checkoutId, 1)}>
+        {t('workspace.license.procurement.checkAgain')}
+      </Button>
+    </Flex>
+  );
+  if (state === 'failed') {
+    return (
+      <Flex direction="column" gap="2">
+        <ErrorCallout text={error} />
+        {checkAgain}
+      </Flex>
+    );
+  }
+  const words: Record<Exclude<ReturnState, 'none' | 'failed'>, string> = {
+    claiming: t('workspace.license.procurement.claiming'),
+    pending: t('workspace.license.procurement.pending'),
+    processing: t('workspace.license.procurement.processing'),
+    closed: t('workspace.license.procurement.checkoutClosed'),
+    refunded: t('workspace.license.procurement.refunded'),
+    cancelled: t('workspace.license.procurement.cancelled'),
+  };
+  const quiet = state === 'cancelled' || state === 'closed' || state === 'refunded';
+  return (
+    <Callout.Root color={quiet ? 'gray' : 'blue'} role="status">
+      <Callout.Text>{words[state]}</Callout.Text>
+      {(state === 'pending' || state === 'processing') && checkAgain}
+    </Callout.Root>
+  );
+}
+
+/**
+ * The purchased subscription: when it renews or ends, seat changes and the billing portal. Reading it also installs
+ * a newer key the billing service has (a renewal), and `onKeyUpdated` then reloads the licence shown.
+ */
+export function SubscriptionPanel({
+  onInstalled,
+  onKeyUpdated,
+  onEnded,
+}: {
+  onInstalled: Installed;
+  onKeyUpdated: () => void;
+  /** Called once the subscription is read: true when it has ended (cancelled, revoked or none), so buying again is the way back. */
+  onEnded?: (ended: boolean) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const errorText = useErrorText();
+  const [answer, setAnswer] = useState<SubscriptionAnswer | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [seats, setSeats] = useState('');
+  const [busy, setBusy] = useState<'seats' | 'portal' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    LicenseApi.subscription()
+      .then((read) => {
+        if (!live) return;
+        setAnswer(read);
+        onEnded?.(read.revoked || !read.subscription || read.subscription.status === 'canceled');
+        if (read.subscription) setSeats(String(read.subscription.seats));
+        if (read.keyUpdated) onKeyUpdated();
+      })
+      .catch(() => {
+        if (live) setLoadFailed(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const subscription = answer?.subscription ?? null;
+  const count = Number(seats);
+  const seatsChanged =
+    !!subscription && Number.isInteger(count) && count >= 1 && count <= MAX_SEATS && count !== subscription.seats;
+
+  const changeSeats = async () => {
+    setError(null);
+    setBusy('seats');
+    try {
+      const result = await LicenseApi.changeSeats(count);
+      setAnswer({ subscription: result.subscription, revoked: false, keyUpdated: false });
+      onInstalled(result, t('workspace.license.procurement.seatsChanged'));
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+    setBusy(null);
+  };
+
+  // Back from Stripe's portal: the page returns with the button still busy.
+  usePageRestored(() => setBusy(null));
+
+  const openPortal = async () => {
+    setError(null);
+    setBusy('portal');
+    try {
+      const { url } = await LicenseApi.portal();
+      window.location.assign(url);
+    } catch (failure) {
+      setError(errorText(failure));
+      setBusy(null);
+    }
+  };
+
+  const planWord = (plan: string) =>
+    plan === 'enterprise_monthly'
+      ? t('workspace.license.procurement.planMonthly')
+      : plan === 'enterprise_annual'
+        ? t('workspace.license.procurement.planAnnual')
+        : plan;
+
+  return (
+    <SettingsSection
+      title={t('workspace.license.procurement.subscriptionTitle')}
+      description={t('workspace.license.procurement.subscriptionDescription')}
+    >
+      <Flex direction="column" gap="3">
+        {loadFailed && <ErrorCallout text={t('workspace.license.procurement.subscriptionLoadFailed')} />}
+        {answer?.revoked && (
+          <Callout.Root color="red" role="status">
+            <Callout.Text>{t('workspace.license.procurement.revoked')}</Callout.Text>
+          </Callout.Root>
+        )}
+        {subscription && (
+          <>
+            <Text size="2">
+              {t('workspace.license.procurement.subscriptionSeats', {
+                seats: subscription.seats,
+                plan: planWord(subscription.plan),
+              })}
+            </Text>
+            {subscription.status === 'past_due' && (
+              <Callout.Root color="amber" role="status">
+                <Callout.Text>{t('workspace.license.procurement.pastDue')}</Callout.Text>
+              </Callout.Root>
+            )}
+            {subscription.currentPeriodEnd && (
+              <Text size="2" weight="medium">
+                {subscription.cancelAtPeriodEnd
+                  ? t('workspace.license.procurement.cancelledEndsOn', {
+                      date: formatDate(subscription.currentPeriodEnd, i18n.language),
+                    })
+                  : t('workspace.license.procurement.renewsOn', {
+                      date: formatDate(subscription.currentPeriodEnd, i18n.language),
+                    })}
+              </Text>
+            )}
+            <Flex gap="2" align="end" wrap="wrap">
+              <TextField.Root
+                type="number"
+                min={1}
+                max={MAX_SEATS}
+                aria-label={t('workspace.license.procurement.seatsLabel')}
+                value={seats}
+                onChange={(e) => {
+                  setSeats(e.target.value);
+                  setError(null);
+                }}
+              />
+              <Button onClick={() => void changeSeats()} disabled={!seatsChanged || busy !== null} loading={busy === 'seats'}>
+                {t('workspace.license.procurement.changeSeats')}
+              </Button>
+            </Flex>
+            <Flex>
+              <Button variant="soft" onClick={() => void openPortal()} disabled={busy !== null} loading={busy === 'portal'}>
+                {t('workspace.license.procurement.manageSubscription')}
+              </Button>
+            </Flex>
+          </>
+        )}
+        <ErrorCallout text={error} />
+      </Flex>
+    </SettingsSection>
+  );
+}

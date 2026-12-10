@@ -15,6 +15,7 @@ import { StreamError } from '@/lib/api/stream-errors';
 import { useChatStore } from './store';
 import { selectAgentHarnessEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useAuthStore } from '@/config';
+import { useUserStore } from '@/lib/store/user-store';
 import { createChatShareAdapter } from './share-adapter';
 import type {
   AppliedFilterNode,
@@ -33,6 +34,7 @@ import type {
   UploadedFile,
 } from './types';
 import type { MessagePair } from './components/message-area/message-pairs';
+import type { RoomToolbar } from './components/message-area/message-actions';
 import type { CitationMaps } from './components/message-area/response-tabs/citations/types';
 import type { ComposerInputHandle, ComposerInputProps } from './components/composer/composer-input.types';
 import { ComposerField as TextareaComposerField } from './components/composer/composer-field';
@@ -164,6 +166,8 @@ export interface ChatExtension {
     isRetired(slot: ChatSlot): boolean;
     /** Shown beside the active slot: never evicted, and streamed at the active slot's rate. */
     isOnScreen(slot: ChatSlot, activeSlotId: string | null): boolean;
+    /** The slot of the chat this one is shown inside, if any: its finished answers open, and mark, that chat. */
+    hostOf(slot: ChatSlot): string | undefined;
   };
   send: {
     /** `true` when the send was taken over (held for later); nothing is streamed now. */
@@ -230,6 +234,11 @@ export interface ChatExtension {
     /** Any run completed. */
     onCompleted(request: StreamChatRequest): void;
     /**
+     * The viewer's own answer finished (not stopped), in view or not: `inView` says whether its chat is on screen in
+     * the chat page. Unset: only the shared "Answer ready" toast, for one out of view.
+     */
+    onAnswerReady?(answer: { conversationId: string; answerId?: string | null; href: string; inView: boolean; title?: string }): void;
+    /**
      * This tab lost the stream of a run the server goes on with: `draw` gets what the row shows each time more of the
      * run comes another way, until the returned function is called. `shown` is what the row shows now, `runId` the id
      * the server has the run under, as far as it is known. Unset: nothing more of it comes until it ends.
@@ -262,6 +271,11 @@ export interface ChatExtension {
       pair: MessagePair,
       ctx: { user?: RowCustom; assistant?: RowCustom; standaloneBefore: number },
     ): MessagePair;
+    /**
+     * More of what a question was scoped to, drawn with its applied filters: as chips under the question
+     * (`question`), or as rows of the answer panel's Context tab (`context`). Null when there is none.
+     */
+    filterExtras(pair: MessagePair, place: 'question' | 'context'): ReactNode;
   };
   question: {
     truncate(text: string, limit: number): string;
@@ -298,6 +312,7 @@ export const defaultChatExtension: ChatExtension = {
     ownerFields: () => NO_FIELDS,
     isRetired: () => false,
     isOnScreen: () => false,
+    hostOf: () => undefined,
   },
   send: {
     hold: () => false,
@@ -320,7 +335,13 @@ export const defaultChatExtension: ChatExtension = {
     approvalCarriesOn: () => true,
     questionClosesCard: () => false,
     typedReplyClosesCard: () => true,
-    restoresFiltersOf: () => true,
+    // The composer takes back only the viewer's own last question: one that names another author is not theirs, and
+    // one that names none is its owner's.
+    restoresFiltersOf: (question, { isOwner }) => {
+      const author = (question as { author?: { userId?: string } | null }).author;
+      if (author === undefined) return isOwner;
+      return author !== null && author.userId === useUserStore.getState().profile?.userId;
+    },
   },
   stream: {
     begin: () => null,
@@ -348,6 +369,7 @@ export const defaultChatExtension: ChatExtension = {
     isStandalone: () => false,
     standalonePair: () => null,
     decorate: (pair) => pair,
+    filterExtras: () => null,
   },
   question: {
     truncate: (text, limit) => text.slice(0, limit),
@@ -367,6 +389,11 @@ export interface ChatAccess {
   isOwner: boolean | null;
   canShare: boolean;
   showComposer: boolean;
+  /**
+   * In the composer's place, once the chat is known not to be the viewer's: it was shared with them, they can only
+   * read it, and New chat. Off where an extension draws its own note there.
+   */
+  readOnlyNote: boolean;
   /** Agent threads offer Share too. */
   shareAgentChats: boolean;
   /**
@@ -462,6 +489,8 @@ export interface ComposerInputExtension {
    * plain chat's own hints, or replaces them with `only`. Unset: the plain chat's hints alone.
    */
   hints?: { list: readonly string[]; only?: boolean };
+  /** This chat's turns always run on the classic chat, so the composer offers no "New agent harness" switch. */
+  classicOnly?: boolean;
 }
 
 export interface ComposerFieldProps extends ComposerInputProps {
@@ -552,7 +581,7 @@ export interface ChatResponseParts {
   citationCount: number;
   /** The question card owns the row (live or stored). */
   askCardOwnsRow: boolean;
-  renderTabContent(opts?: { padding?: string }): ReactNode;
+  renderTabContent(opts?: { flush?: boolean }): ReactNode;
   renderActions(opts?: { compact?: boolean }): ReactNode;
   filtersAndAttachments: ReactNode;
   previewDialog: ReactNode;
@@ -585,6 +614,10 @@ export interface ChatResponseExtension {
   ownSelectionBar?: boolean;
   /** Replaces the time line under the question. */
   questionMeta?: ReactNode;
+  /** Beside the question's own Copy and Edit. */
+  questionActions?: ReactNode;
+  /** Beside the answer's confidence level, after a dot; alone in its place when the answer has none. */
+  confidenceNote?: ReactNode;
   /** Above the tabs. */
   beforeTabs?: ReactNode;
   /** In the answer tab, after the answer. */
@@ -593,6 +626,8 @@ export interface ChatResponseExtension {
   afterContent?(activeTab: ResponseTab): ReactNode;
   /** After the answer's own actions, before its model details. */
   leadingActions?: ReactNode;
+  /** A group chat's answer row: Sources first, Reply and Share among the actions, the rest behind ⋯. */
+  roomToolbar?: RoomToolbar;
   /** The live question card is read-only, waiting for this person. */
   askCardReadOnlyFor?: { name: string | null };
   /** The live question card can be filled in but not sent yet; the text says why. */
@@ -629,6 +664,11 @@ export interface ChatResponseExtension {
    * viewer's did ("You replied in the chat.").
    */
   repliedByOther?: string;
+  /**
+   * Someone else answered this row's question card, and what they picked is withheld from the viewer: the words that
+   * say so, naming them. Unset: "Answered".
+   */
+  answeredByOther?: string;
   /** Adjusts the request that answers a live question card. */
   decorateResumeRequest?(request: StreamChatRequest, pending: PendingAskUserQuestion): void;
   /** A whole row layout; `null` draws the default one. */
@@ -705,7 +745,7 @@ export interface ChatSlots {
   useComposerInput(opts: ComposerInputOptions): ComposerInputExtension;
   /** The `@` menu's groups besides Sources; the default adds none, so `@` names sources only. */
   useMentionGroups(ctx: MentionGroupsContext): MentionGroupsResult;
-  /** A menu opened from typed text other than `@`; the default opens none. A plain field only. */
+  /** A menu opened from typed text other than `@`; the default opens none. Every composer field asks it, the rich one too. */
   useComposerTrigger(ctx: ComposerTriggerContext): ComposerTriggerMenu | null;
   ComposerField: ForwardRefExoticComponent<ComposerFieldProps & RefAttributes<ComposerInputHandle>>;
   /**
@@ -740,10 +780,12 @@ function useOwnerAccess(slotId: string | null): ChatAccess {
   });
   const harnessTakesTurns = useFeatureFlagsStore(selectAgentHarnessEnabled);
   // `null` means "not yet known" (loading): keep the composer to avoid a flash.
+  const showComposer = isOwner !== false || (collaborates && harnessTakesTurns);
   return {
     isOwner,
     canShare: isOwner === true,
-    showComposer: isOwner !== false || (collaborates && harnessTakesTurns),
+    showComposer,
+    readOnlyNote: !showComposer,
     shareAgentChats: true,
   };
 }

@@ -90,6 +90,8 @@ export interface RowVerdict {
    * last two still pass the per-record view.
    */
   basis?: 'label' | 'asker' | 'before_labels';
+  /** The reader's own answer, shown to them only by that rule while its label hides it for a parent: their model reads it only when they reply to it. */
+  askerOnly?: true;
   /** A question that answers a card the reader may not see: the question shows, the card's words in it do not. */
   cardWithheld?: true;
 }
@@ -2246,10 +2248,13 @@ async function judgeRows(
             labelled.map(keyOf).filter((k): k is string => k !== undefined),
           )
           .catch(() => new Map<string, StoredVerdict>());
+  // The reader's own answer, read in its own chat, is never hidden by its label (a fork's read still is).
+  const askersOwn = (row: ReaderRow): boolean =>
+    opts.chatsRead === undefined && judge.askerOf(row) === reader.userId;
   const toJudge = labelled.filter((row) => {
     const key = keyOf(row);
     const hit = key === undefined ? undefined : stored.get(key);
-    if (!hit) return true;
+    if (!hit || (hit.v !== 'visible' && askersOwn(row))) return true;
     out.set(idOf(row._id) as string, {
       verdict: hit.v,
       ...(hit.reason !== undefined && { reason: hit.reason as HiddenReason }),
@@ -2276,19 +2281,13 @@ async function judgeRows(
         judge.validUntil,
         now,
       );
-      // A check that could not settle does not hide an answer from its own asker, as nothing did before labels: its
-      // label names what her own run read. The run's new answer stays as the label decided it (retrieval checked its
-      // access); any other goes on through the per-record view (`basis: 'asker'`). A check that settled a denial still
-      // hides it.
-      if (
-        verdict.verdict === 'unchecked' &&
-        judge.askerOf(row) === reader.userId
-      ) {
-        verdict = fresh.has(id)
+      if (verdict.verdict !== 'visible' && askersOwn(row)) {
+        verdict = fresh.has(id) && verdict.verdict === 'unchecked'
           ? { verdict: 'visible', validUntil: now + UNCHECKED_TTL_MS }
           : {
               verdict: 'visible',
               basis: 'asker',
+              ...(verdict.reason === 'parent' && { askerOnly: true as const }),
               validUntil: now + UNCHECKED_TTL_MS,
             };
       }
@@ -2916,8 +2915,8 @@ export function hiddenView(row: ReaderRow & Plain): Record<string, unknown> {
   return out;
 }
 
-const HIDDEN_LOST = 'This answer used content you can no longer access.';
-const HIDDEN_UNCHECKED = "We couldn't confirm your access. Try again.";
+const HIDDEN_LOST = "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+const HIDDEN_UNCHECKED = "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.";
 
 /**
  * A hidden row as a reader gets it: its fixed fields (`hiddenView`), the fixed text and the marker the app shows a
@@ -3445,7 +3444,30 @@ export async function includableRows<R extends object>(
     ownerId,
     judged.switchAt,
   );
-  return rows.map((m) => {
+  // A copy that shows the sender nothing, and is not theirs, is not theirs at all: it goes in no form.
+  const absentCopy = (m: R): boolean => {
+    const row = m as unknown as ReaderRow;
+    const verdict = verdicts.get(idOf(row._id) ?? '')?.verdict;
+    return (
+      row.messageType === SHARED_ANSWER &&
+      verdict !== 'consented' &&
+      verdict !== 'visible' &&
+      rowAuthorOf(row, ownerId) !== reader.userId
+    );
+  };
+  // The sender's own answer their label no longer lets them read goes only when the question replies to it; its card
+  // goes with it.
+  const askerOnly = (row: ReaderRow): boolean => {
+    const rowId = idOf(row._id);
+    return rowId !== undefined && rowId !== opts.replyTargetId && verdicts.get(rowId)?.askerOnly === true;
+  };
+  const askerOnlyRuns = new Set(
+    asRows
+      .filter((row) => isLabelledType(row) && askerOnly(row))
+      .map((row) => runOf(row))
+      .filter((run): run is string => run !== undefined),
+  );
+  return rows.filter((m) => !absentCopy(m)).map((m) => {
     const row = m as unknown as ReaderRow & Plain;
     const id = idOf(row._id);
     const verdict = id === undefined ? idlessVerdict(row) : verdicts.get(id);
@@ -3465,6 +3487,8 @@ export async function includableRows<R extends object>(
     }
     if (type === 'tool_call') {
       if (!own || verdict?.verdict !== 'visible') return blank(m);
+      const run = runOf(row);
+      if (run !== undefined && askerOnlyRuns.has(run)) return blank(m);
       // A card from before labels, where others read the chat, goes with its turn's answer.
       return (opts.othersRead ?? othersRead(session)) && oldCards.has(row) && !everyMemberSaw.has(row)
         ? blank(m)
@@ -3476,6 +3500,8 @@ export async function includableRows<R extends object>(
       verdict.verdict === 'unchecked'
     )
       return blank(m);
+    // The sender's own answer their label no longer lets them read: only when the question replies to it.
+    if (askerOnly(row)) return blank(m);
     if (own) {
       if (verdict.verdict !== 'visible') return blank(m);
       if (!(opts.othersRead ?? othersRead(session)) || versionOf(row) !== LEGACY_LABEL_VER) return sealed(m);

@@ -553,7 +553,7 @@ changes that.
 
 `vectorDb.*` sets the layout, autotune and traffic variables Compose passes to the app (`VECTOR_STORAGE_PRESET`,
 `VECTOR_QUANTIZATION`, `VECTOR_MEMORY_*`, `VECTOR_STORAGE_AUTOTUNE*`, `VECTOR_*_CONCURRENCY`,
-`QDRANT_OVERSAMPLING`, `QDRANT_WAL_CAPACITY_MB`, `QDRANT_DENSE_DATATYPE` and the rest; `values.yaml` names each). An empty value leaves the variable unset and the
+`QDRANT_OVERSAMPLING`, `QDRANT_WAL_CAPACITY_MB`, `QDRANT_MAX_SEGMENT_SIZE_KB`, `QDRANT_DENSE_DATATYPE` and the rest; `values.yaml` names each). An empty value leaves the variable unset and the
 code's default applies, and this release's defaults differ from the last one's in three ways, even if you set nothing:
 a collection created on Qdrant 1.19 or later gets the balanced layout (TurboQuant 2-bit pinned, HNSW cached) instead
 of int8; a new collection stores its dense vectors as float16 instead of float32 (half the disk for them;
@@ -854,7 +854,7 @@ changes every install gets whatever it says (network policy, non-root stores, st
 
 `metrics.enabled` (the default) turns on two per-pod Prometheus endpoints, each on a container port of its own. Scrape the pods (Prometheus' `kubernetes_sd_configs` role `pod`, or a ServiceMonitor or PodMonitor of your own), never the Service's address: that answers from a different replica each time, so with two replicas a counter or gauge alternates between them.
 
-The chart serves the indexing governor's Prometheus metrics (a fixed set of series with closed labels: no pid, pod, org or record label, at most 300 series). Each pod publishes `/metrics` on the container port named `metrics` (`metrics.port`, default `9091`, plain HTTP, no authentication). `metrics.bind` is the address it listens on: `podIP` (the default) binds the pod's own address through the downward API, `0.0.0.0` listens on every interface, and any other IP address is used as given. The chart sets `PIPESHUB_METRICS_ENABLED`, `PIPESHUB_METRICS_PORT` and `PIPESHUB_METRICS_BIND` from these values.
+The chart serves the indexing governor's Prometheus metrics (a fixed set of series with closed labels: no pid, pod, org or record label, at most 320 series). Each pod publishes `/metrics` on the container port named `metrics` (`metrics.port`, default `9091`, plain HTTP, no authentication). `metrics.bind` is the address it listens on: `podIP` (the default) binds the pod's own address through the downward API, `0.0.0.0` listens on every interface, and any other IP address is used as given. The chart sets `PIPESHUB_METRICS_ENABLED`, `PIPESHUB_METRICS_PORT` and `PIPESHUB_METRICS_BIND` from these values.
 
 - Point your Prometheus at the container port named `metrics` of the application pods (path `/metrics`; the pods carry the label `app.kubernetes.io/component: main`).
 - The chart no longer renders the application `PodMonitor`. If your release had `metrics.podMonitor.enabled`, the upgrade deletes it: create your own `PodMonitor`, or an equivalent scrape configuration, before you upgrade, or scraping stops. The Redis subchart still renders its own `PodMonitor` when `redis.metrics.enabled` and `redis.metrics.podMonitor.enabled` are both true, so keep the PodMonitor CRD installed in that case.

@@ -66,6 +66,17 @@ class TestTheRangeRules:
             assert not ds.row_in_time_range(row, {"source_created_before_ms": 99})
         assert ds.row_in_time_range(DatedRow("v", "r"), {})
 
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    def test_non_finite_dates_fail_bounds(self, uploads_undated: bool, value: float) -> None:
+        # NaN compares false both ways, so an unchecked NaN would pass every bound.
+        row = DatedRow("v", "r", created=value, updated=value)
+        for key in ("source_created_after_ms", "source_created_before_ms", "source_updated_after_ms", "source_updated_before_ms"):
+            assert not ds.row_in_time_range(row, {key: 5}), key
+        # A non-finite bound admits nothing either.
+        dated = DatedRow("v", "r", created=10, updated=10)
+        for key in ("source_created_after_ms", "source_created_before_ms", "source_updated_after_ms", "source_updated_before_ms"):
+            assert not ds.row_in_time_range(dated, {key: value}), key
+
     def test_zero_is_a_date_like_any_other(self, uploads_undated: bool) -> None:
         # The graph compares the stored number, so 0 is before any positive bound.
         row = DatedRow("v", "r", created=0)

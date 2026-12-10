@@ -41,6 +41,7 @@ import {
   getMessages,
   appendMessageFeedback,
   attachMessages,
+  ownerIdOf,
   findSessionIdsMatchingContent,
   isClassifiedFailureAnswer,
 } from '../../../../src/modules/enterprise_search/utils/utils'
@@ -486,6 +487,15 @@ describe('Enterprise Search Utils', () => {
       expect(message.unavailableTools).to.deep.equal([{ ...gmail, needed: true }, { ...gmail, instanceId: 'i-2' }])
     })
 
+    it("keeps an action's scope (org, personal or unknown), and only a known one", () => {
+      const jira = { kind: 'toolset', instanceId: 'i-jira', displayName: 'Jira', problem: 'not_configured', sharedCredential: false, userCanConnect: false }
+      const message = buildAIResponseMessage({
+        statusCode: 200,
+        data: { answer: 'x', unavailableTools: [{ ...jira, scope: 'personal' }, { ...jira, instanceId: 'i-2', scope: 'everyone' }, { ...jira, instanceId: 'i-3', scope: 'unknown' }] },
+      } as any)
+      expect(message.unavailableTools).to.deep.equal([{ ...jira, scope: 'personal' }, { ...jira, instanceId: 'i-2' }, { ...jira, instanceId: 'i-3', scope: 'unknown' }])
+    })
+
     it('stores no unavailableTools when the run had none', () => {
       const message = buildAIResponseMessage({ statusCode: 200, data: { answer: 'Hi', unavailableTools: [] } } as any)
       expect(message).to.not.have.property('unavailableTools')
@@ -526,6 +536,40 @@ describe('Enterprise Search Utils', () => {
       } as any)
       expect(result.messageType).to.equal('error')
     })
+    it("keeps a failure answer's provider reason, trimmed and capped, so a reload shows it", () => {
+      const error = buildAIResponseMessage({
+        statusCode: 200,
+        data: {
+          answer: "The AI model's provider rejected its API key.",
+          answerMatchType: 'Error',
+          errorCode: 'auth_error',
+          errorDetail: '  Incorrect API key provided  ',
+        },
+      } as any)
+      expect(error).to.include({ messageType: 'error', errorDetail: 'Incorrect API key provided' })
+
+      const long = buildAIResponseMessage({
+        statusCode: 200,
+        data: { answer: 'x', answerMatchType: 'Error', errorCode: 'unknown', errorDetail: 'y'.repeat(2000) },
+      } as any)
+      expect(long.errorDetail).to.have.length(500)
+
+      for (const errorDetail of ['', '   ', 42, null]) {
+        const none = buildAIResponseMessage({
+          statusCode: 200,
+          data: { answer: 'x', answerMatchType: 'Error', errorCode: 'unknown', errorDetail },
+        } as any)
+        expect(none).to.not.have.property('errorDetail')
+      }
+
+      // Only a failure answer keeps one.
+      const plain = buildAIResponseMessage({
+        statusCode: 200,
+        data: { answer: 'Twenty-five days.', answerMatchType: 'Derived From Blocks', errorDetail: 'stray' },
+      } as any)
+      expect(plain).to.not.have.property('errorDetail')
+    })
+
 
     it('should handle empty citations', () => {
       const aiResponse = {
@@ -4040,6 +4084,36 @@ describe('chatSessions helpers', () => {
     }
   })
 
+  it("attachMessages gives the message view the session's owner: its userId, else a detail read's initiator, never the viewer", () => {
+    const owners: Array<string | undefined> = []
+    useConversationExtensions({
+      views: {
+        displayTitle: (title) => title,
+        viewMessage: (message, _viewerId, ownerId) => {
+          owners.push(ownerId)
+          return message
+        },
+        viewConversation: (conversation) => conversation,
+        viewRunFailures: (conversation) => conversation,
+        viewSources: (rows) => Promise.resolve(rows),
+        rowShownTo: () => Promise.resolve(true),
+        viewOthersRow: (view) => view,
+      },
+    })
+    try {
+      const owner = new mongoose.Types.ObjectId()
+      const row = { _id: new mongoose.Types.ObjectId(), messageType: 'bot_response', content: 'done', runId: 'run-1' }
+      // A detail read (findDetail) selects initiator but not userId.
+      attachMessages({ _id: new mongoose.Types.ObjectId(), initiator: owner }, [row], 'viewer-1')
+      attachMessages({ _id: new mongoose.Types.ObjectId(), userId: owner, initiator: 'someone-else' }, [row], 'viewer-1')
+      attachMessages({ _id: new mongoose.Types.ObjectId() }, [row], 'viewer-1')
+      expect(owners).to.deep.equal([String(owner), String(owner), undefined])
+      expect(ownerIdOf({ initiator: owner })).to.equal(String(owner))
+    } finally {
+      useConversationExtensions(undefined)
+    }
+  })
+
   it('getMessages short-circuits to [] when limit <= 0 without hitting the DB', async () => {
     const findStub = sinon.stub(ChatSessionMessage, 'find')
     expect(await getMessages(new mongoose.Types.ObjectId(), { orgId: new mongoose.Types.ObjectId(), limit: 0 })).to.deep.equal([])
@@ -4238,7 +4312,7 @@ describe('chatSessions helpers', () => {
     expect(answers.authorUserId).to.deep.equal({ $in: [owner, null] })
   })
 
-  it('findSessionIdsMatchingContent matches an own answer only while the reader check still shows it to its asker', async () => {
+  it('findSessionIdsMatchingContent matches an own answer: no label hides an answer from its asker', async () => {
     const kept = new mongoose.Types.ObjectId()
     const lost = new mongoose.Types.ObjectId()
     const chats: any = {
@@ -4285,7 +4359,7 @@ describe('chatSessions helpers', () => {
     })
     try {
       const ids = await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: owner, parts: [OWN_PART] })
-      expect(ids.map(String)).to.deep.equal([String(kept)])
+      expect(ids.map(String)).to.deep.equal([String(kept), String(lost)])
     } finally {
       resetVisibility()
     }

@@ -9,7 +9,7 @@
 
 import { TOOL_DISPLAY } from '@/lib/contracts/harness/generated/ext/pipeshub/policy-data';
 import { i18n } from '@/lib/i18n';
-import type { MessagePart } from '../types';
+import type { AskUserQuestionItem, AskUserQuestionPayload, MessagePart } from '../types';
 
 type Builtin = (typeof TOOL_DISPLAY.builtins)[number];
 
@@ -139,6 +139,53 @@ export function describeTool(toolName: string | undefined, displayName?: string)
  *  out of a turn that is only a question. */
 export function isAskUserQuestionTool(toolName: string | undefined): boolean {
   return typeof toolName === 'string' && toolName.includes('ask_user_question');
+}
+
+/**
+ * A question the run's own rule refused before it was shown (the look-first rule, a card limit): the worker presents
+ * it blocked, as the legacy loop's TOOL_BLOCKED does. It never reached the person, so the chat draws no row for it,
+ * counts it nowhere and anchors no card on it. A question that failed to run is `failed` and still reads failed.
+ */
+export function isRefusedQuestion(part: Pick<MessagePart, 'type' | 'toolName' | 'status'>): boolean {
+  return part.type === 'tool_call' && isAskUserQuestionTool(part.toolName) && part.status === 'blocked';
+}
+
+/**
+ * The card an ask_user_question call asked, from the card it showed or else its own arguments (`user_intent`,
+ * `questions`); null when neither can be read (a saved call's arguments are cut at a bound). Never the raw arguments.
+ */
+export function askedQuestionOf(part: MessagePart): AskUserQuestionPayload | null {
+  if (part.type !== 'tool_call' || !isAskUserQuestionTool(part.toolName)) return null;
+  if (part.question) return part.question.payload;
+  let args: unknown;
+  try {
+    args = JSON.parse(part.args ?? '');
+  } catch {
+    return null;
+  }
+  if (typeof args !== 'object' || args === null) return null;
+  const raw = args as { user_intent?: unknown; userIntent?: unknown; questions?: unknown };
+  const asked = Array.isArray(raw.questions) ? raw.questions : [];
+  // Only what the card can draw: a question in words, its options none or a list of words or option objects. Any
+  // other shape is unreadable, and the row stays shut rather than throw where the card reads it.
+  const readable = (q: unknown): q is AskUserQuestionItem => {
+    if (typeof q !== 'object' || q === null) return false;
+    const { question, options } = q as { question?: unknown; options?: unknown };
+    if (typeof question !== 'string') return false;
+    if (options === undefined) return true;
+    return Array.isArray(options) && options.every((opt) => typeof opt === 'string' || (typeof opt === 'object' && opt !== null && !Array.isArray(opt)));
+  };
+  if (asked.length === 0 || !asked.every(readable)) return null;
+  const questions = asked as AskUserQuestionItem[];
+  const intent = typeof raw.user_intent === 'string' ? raw.user_intent : typeof raw.userIntent === 'string' ? raw.userIntent : '';
+  return { name: 'ask_user_question', ...(intent.trim() ? { userIntent: intent } : {}), questions };
+}
+
+/** A card's questions as one key: two askings of one card differ only in case, spacing or the closing mark. */
+export function askedKey(payload: Pick<AskUserQuestionPayload, 'questions'>): string {
+  return payload.questions
+    .map((q) => String(q.question ?? '').toLowerCase().replace(/\s+/g, ' ').replace(/[\s?!.:]+$/, '').trim())
+    .join('\n');
 }
 
 /** The card an ask_user_question call put to the person and how it was answered, when its row draws it. */

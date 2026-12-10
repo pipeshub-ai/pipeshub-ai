@@ -53,8 +53,9 @@ from app.exceptions.indexing_exceptions import (
     ProviderRateLimitedTooLongError,
 )
 from app.models.blocks import BlocksContainer, SemanticMetadata
-from app.models.entities import EntityType
-from app.models.record_convert import convert_record_dict_to_record
+from app.models.entities import FIELDS_ONLY_RECORD_TYPES, EntityType
+from app.models.record_convert import convert_record_dict_to_record, stamp_parse_outcome
+from app.modules.authz.chat_content_access import is_chat_content
 from app.modules.code_graph import deleted_files, edge_build_trigger
 from app.modules.code_graph import enabled as code_graph_switch
 from app.modules.code_graph.build_state import (
@@ -82,6 +83,8 @@ from app.modules.indexing.connector_off_events import (
 from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.duplicate_reconcile import (
     DuplicateReconciler,
+    clear_pending_reconcile,
+    read_reconcile_token,
     rearm_failed_reconcile,
 )
 from app.modules.indexing.embed_resume import chain_end_fields, end_attempt
@@ -118,6 +121,12 @@ from app.modules.indexing.record_republish import record_event as rebuilt_record
 from app.modules.indexing.taxonomy_cleanup import delete_unreached_taxonomy_points
 from app.modules.parsers.text.source_text import is_repository_connector
 from app.modules.pipeline import parser_identity
+from app.modules.pipeline.duplicates import (
+    QueuedCopiesNotReleasedError,
+    ReleaseSteps,
+    ReleaseTrigger,
+    release_queued_copies,
+)
 from app.modules.pipeline.parse_now import (
     ELIGIBLE_STATUSES as PARSE_NOW_ELIGIBLE_STATUSES,
 )
@@ -126,14 +135,14 @@ from app.modules.pipeline.parse_now import (
     terminal_marker_status,
 )
 from app.modules.transformers.transformer import TransformContext
-from app.services.cache.invalidation_hooks import notify_record_indexed
+from app.services.cache.invalidation_hooks import notify_record_indexed  # noqa: F401 - the record handler's tests patch it here
 from app.services.graph_db.common.record_visibility import (
     is_live_record,
     is_searchable_record,
 )
 from app.services.graph_db.common.utils import record_incarnation_write
 from app.services.graph_db.interface.graph_db_provider import (
-    DUPLICATE_RECONCILE_PENDING_FIELD,
+    DUPLICATE_RECONCILE_PENDING_FIELD,  # noqa: F401 - imported from here by the record handler's tests
 )
 from app.services.messaging import record_budget
 from app.services.messaging.config import (
@@ -195,7 +204,7 @@ from app.telemetry.modules.record_storage_metrics import (
     record_delete_guard,
     record_rejected_too_large,
 )
-from app.utils.api_call import ResponseTooLargeError, make_api_call
+from app.utils.api_call import ApiCallError, ResponseTooLargeError, make_api_call
 from app.utils.error_class import log_failure, quotes_content
 from app.utils.indexing_timing import current_timeline, note, stage
 from app.utils.jwt import generate_jwt
@@ -214,8 +223,10 @@ from app.utils.user_errors import (
     ENRICHMENT_FAILED,
     ENRICHMENT_STOPPED_CONNECTOR_OFF,
     ENRICHMENT_STOPPED_CONNECTOR_REMOVED,
+    FIELDS_ONLY_NOTHING_TO_INDEX,
     FOLDER_NOTHING_TO_INDEX,
     RETRIES_EXHAUSTED,
+    SOURCE_FILE_TOO_LARGE,
     STORED_CONTENT_DAMAGED,
     STORED_CONTENT_MISSING,
     duplicate_failed,
@@ -237,6 +248,15 @@ if TYPE_CHECKING:
 
 RECONCILE_ATTEMPTS = 2
 RECONCILE_RETRY_DELAY_SECONDS = 1.0
+
+
+async def _no_copies(_record_id: str, _virtual_record_id: str | None) -> bool:
+    """The index-end release never looks for first-use copies: only the classify end does."""
+    return False
+
+
+async def _never_armed(_record_id: str) -> None:
+    return None
 
 
 def _seconds_from_env(name: str, default: float) -> float:
@@ -424,19 +444,6 @@ class RecordEventHandler(BaseEventService):
             )
         except RuntimeError:
             self._producer_loop = None
-        sink = getattr(event_processor, "sink_orchestrator", None) or getattr(
-            getattr(event_processor, "processor", None), "sink_orchestrator", None
-        )
-        if producer is not None and sink is not None:
-            sink.trash_cleanup_publisher = self._publish_record_events
-
-    async def _publish_record_events(self, events: list[dict]) -> bool:
-        """Publish whole record events (``eventType``, ``timestamp``, ``payload``); True when the broker took every one."""
-        acked = await run_on_loop(
-            self._producer_loop,
-            self.producer.send_messages(Topic.RECORD_EVENTS.value, [(None, event) for event in events]),
-        )
-        return all(acked)
 
     def _start_event(
         self, event_data: dict, spool_handle: SpoolHandle | None
@@ -604,6 +611,7 @@ class RecordEventHandler(BaseEventService):
         *,
         reason: str,
         attempts: int,
+        user_reason: str | None = None,
     ) -> None:
         """Put a record into a terminal state when its message is discarded.
 
@@ -613,8 +621,11 @@ class RecordEventHandler(BaseEventService):
         for ever.
 
         Never raises: the caller is on its way to an acknowledgement that has to
-        happen either way.
+        happen either way. The record keeps ``user_reason`` when the consumer
+        gave one (a refusal that names the file's size and the memory limit),
+        else the generic retries-exhausted text: ``reason`` is only logged.
         """
+        stored_reason = user_reason or RETRIES_EXHAUSTED
         if message is None:
             self.logger.log(
                 # In a delivery's run (PostgreSQL decodes inside it) its index.end already says unparseable.
@@ -681,7 +692,7 @@ class RecordEventHandler(BaseEventService):
             if is_parse_now(message.eventType, payload):
                 # The reader waits on the marker; the record's own status is not touched.
                 if _event_org(record, payload):
-                    await self._mark_parse_now(record_id, record, ParseNowStatus.FAILED, reason=RETRIES_EXHAUSTED)
+                    await self._mark_parse_now(record_id, record, ParseNowStatus.FAILED, reason=stored_reason)
                 return
 
             current_status = record.get("indexingStatus")
@@ -741,7 +752,7 @@ class RecordEventHandler(BaseEventService):
                 record_id=record_id,
                 indexing_status=ProgressStatus.FAILED.value,
                 extraction_status=ProgressStatus.FAILED.value,
-                reason=RETRIES_EXHAUSTED,
+                reason=stored_reason,
             )
             if updated is None:
                 # The status write is the only trace this record will ever get,
@@ -957,6 +968,8 @@ class RecordEventHandler(BaseEventService):
             return "the record's content is already stored at its current revision", True
         if is_folder_record(record, payload.get("mimeType")):
             return "a folder has no content to parse", False
+        if record.get("recordType") in FIELDS_ONLY_RECORD_TYPES:
+            return "a release or iteration has no content to parse", False
         user_id = payload.get("requestedByUserId")
         if not user_id:
             return "the event names no requesting user", False
@@ -1086,15 +1099,14 @@ class RecordEventHandler(BaseEventService):
         leaves it for ``retry_pending_duplicate_reconciles`` in stale-record
         recovery.
         """
+        # The arm token this reconcile starts from: a promotion made meanwhile keeps its flag.
+        token = await read_reconcile_token(self.event_processor.graph_provider, record_id)
         for attempt in range(RECONCILE_ATTEMPTS):
             if attempt:
                 await asyncio.sleep(RECONCILE_RETRY_DELAY_SECONDS)
             if await self._reconcile_promoted_duplicates(record_id, virtual_record_id):
                 try:
-                    await self.event_processor.graph_provider.update_node(
-                        record_id, CollectionNames.RECORDS.value,
-                        {DUPLICATE_RECONCILE_PENDING_FIELD: False},
-                    )
+                    await clear_pending_reconcile(self.event_processor.graph_provider, record_id, token)
                 except Exception as e:
                     # Only costs one redundant reconcile on the next event.
                     self.logger.warning(
@@ -1358,8 +1370,17 @@ class RecordEventHandler(BaseEventService):
             self.logger.error("Could not hand record %s back to stale recovery: %s", record_id, e)
         return False
 
-    async def _release_queued_copies(self, record_id: str) -> None:
+    async def _entities_owed(self) -> bool:
+        """Whether promoted copies owe named-entity mentions (``named_entities_owed``)."""
+        from app.services.featureflag.platform_settings import named_entities_owed
+
+        return await named_entities_owed(self.event_processor.config_service)
+
+    async def _release_queued_copies(self, record_id: str) -> dict | None:
         """Promote the QUEUED copies of a record that has just finished.
+
+        Returns the record as read for that (None when it is gone), so a caller
+        after the same terminal status write need not read it again.
 
         Raises when that could not be done: the copies are QUEUED with their
         messages acknowledged, and the stranded sweep skips a QUEUED row with an
@@ -1371,36 +1392,29 @@ class RecordEventHandler(BaseEventService):
         )
         if record is None:
             self.logger.warning(f"Record {record_id} not found in database")
-            return
+            return None
         indexing_status = record.get("indexingStatus")
         virtual_record_id = record.get("virtualRecordId")
         if indexing_status == ProgressStatus.COMPLETED.value or indexing_status == ProgressStatus.EMPTY.value:
-            # Read before the promotion, which sets it afresh.
-            had_pending = bool(record.get(DUPLICATE_RECONCILE_PENDING_FIELD))
-            promoted = await self.event_processor.graph_provider.update_queued_duplicates_status(record_id, indexing_status, virtual_record_id)
-            if promoted < 0:
+            try:
+                await release_queued_copies(
+                    self.event_processor.graph_provider,
+                    record_id,
+                    record,
+                    trigger=ReleaseTrigger.INDEX_END,
+                    entities_owed=await self._entities_owed(),
+                    steps=ReleaseSteps(
+                        reconcile=self._reconcile_pending_duplicates,
+                        has_copies=_no_copies,
+                        arm_pending=_never_armed,
+                        after_promotion=self.request_code_edge_builds_for_copies,
+                    ),
+                )
+            except QueuedCopiesNotReleasedError as e:
                 raise IndexingError(
                     f"Could not release the queued copies of record {record_id}",
                     details={"record_id": record_id},
-                )
-            # Reconciliation walks every sibling of the vrid, so running it
-            # when nothing was promoted costs the whole duplicate group on
-            # each completion. The flag covers a promotion whose reconcile
-            # failed or was cut short: a redelivery finds nothing QUEUED.
-            if promoted > 0 or had_pending:
-                await self._reconcile_pending_duplicates(record_id, virtual_record_id)
-            if promoted > 0:
-                await self.request_code_edge_builds_for_copies(record_id, virtual_record_id)
-            if indexing_status == ProgressStatus.COMPLETED.value:
-                # Duplicates just became searchable too. They can live in
-                # a different KB than this record, which only the TTL
-                # covers — the provider returns a count, not the ids.
-                await notify_record_indexed(
-                    connector_name=record.get("connectorName"),
-                    connector_id=record.get("connectorId"),
-                    external_record_group_id=record.get("externalGroupId"),
-                    org_id=record.get("orgId"),
-                )
+                ) from e
         elif indexing_status == ProgressStatus.ENABLE_MULTIMODAL_MODELS.value:
             # Find and trigger indexing for the next queued duplicate
             self.logger.debug(f"Current record {record_id} has status {indexing_status}, triggering next queued duplicate")
@@ -1413,6 +1427,7 @@ class RecordEventHandler(BaseEventService):
                 record_id, virtual_record_id,
                 fail_copies_on_error=messaging_env.stranded_record_republish_after_seconds <= 0,
             )
+        return record
 
     async def _publish_code_edges_event(
         self, *, org_id: str, connector_id: str, record_group_id: str
@@ -1432,9 +1447,12 @@ class RecordEventHandler(BaseEventService):
         )
 
     async def _request_code_edge_build_if_repo_drained(
-        self, record_id: str | None, record: dict | None = None
+        self, record_id: str | None, record: dict | None = None, *, final: dict | None = None
     ) -> None:
         """Ask for this repo's edge build once its records stop arriving.
+
+        ``final`` is the record as read after its terminal status write (``_release_queued_copies``); it stands in for the
+        re-read. Never pass a copy read before that write.
 
         Never raises. This runs on the way out of a record that has already
         reached a terminal state, and a repo whose edges are late is a smaller
@@ -1450,10 +1468,11 @@ class RecordEventHandler(BaseEventService):
         if record is not None and not edge_build_trigger.is_code_record(record):
             return
         try:
-            record = await self.event_processor.graph_provider.get_document(
-                record_id, CollectionNames.RECORDS.value
-            )
-            scope = edge_build_trigger.publishable_scope(record)
+            if final is None:
+                final = await self.event_processor.graph_provider.get_document(
+                    record_id, CollectionNames.RECORDS.value
+                )
+            scope = edge_build_trigger.publishable_scope(final)
             if scope is None:
                 return
             await self._ask_for_code_edge_build(*scope)
@@ -2042,7 +2061,9 @@ class RecordEventHandler(BaseEventService):
         registry = self.event_processor.processor.indexing_pipeline.collection_registry
         reset_strategy_cache()
         current = await resolve_persisted_strategy_name(self.config_service, self.logger)
-        recreated = await registry.recreate_records_collections(embedding_size, current_strategy=current)
+        recreated = await registry.recreate_records_collections(
+            embedding_size, current_strategy=current, embedding_model=vector_store.model_name,
+        )
         # A rebuild is also the supported way to change the strategy, and the
         # resolved one is memoised per process. Without this the collections
         # are rebuilt but every later resolution still uses the outgoing
@@ -2165,6 +2186,8 @@ class RecordEventHandler(BaseEventService):
                 record_obj.semantic_metadata = SemanticMetadata.model_validate(
                     raw_semantic
                 )
+            # The stored blocks were read the way the blob record says; the graph document may still carry an older parse's flag.
+            stamp_parse_outcome(record_obj, whole_document_ocr=blob.get("is_vlm_ocr_processed") is True)
             ctx = TransformContext(
                 record=record_obj,
                 settings={"skip_blob": True},
@@ -2471,6 +2494,8 @@ class RecordEventHandler(BaseEventService):
         # The Force reindex request this delivery serves, and whether the run reached an end that serves it.
         refresh_run: RefreshRun | None = None
         run_terminal = False
+        # The record as read after the success branch's terminal status write: the edge-build request reuses it.
+        final_row: dict | None = None
         # Nothing of an earlier delivery's run survives into this one.
         end_run()
         end_attempt()
@@ -2587,6 +2612,7 @@ class RecordEventHandler(BaseEventService):
                 return
 
             if event_type == EventTypes.SOFT_DELETE_RECORDS.value:
+                # Nothing publishes this any more (the trash keeps vectors until the purge); kept for queued events.
                 # Records moved to the trash: their vectors go, through the same
                 # duplicate-safe check as a hard delete, and nothing else. The
                 # mapping row, stored content, uploaded file and Mongo document
@@ -2871,6 +2897,17 @@ class RecordEventHandler(BaseEventService):
                     event=IndexingEvent.INDEXING_COMPLETE,
                     data=PipelineEventData(record_id=record_id),
                 )
+                return
+
+            if is_chat_content(record):
+                # A chat attachment or agent artifact is read where it was made and never indexed. Its
+                # per-org connector id names no app, so a run could only fail it as a deleted connector.
+                note(outcome="skipped", reason="not_indexed")
+                self.logger.info("Record %s is chat content, which is not indexed; dropping its %s event", record_id, event_type)
+                in_trash = True
+                record = None
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
 
             if await org_deleted(self.event_processor.graph_provider, str(record.get("orgId") or ""), cached=True):
@@ -3267,6 +3304,19 @@ class RecordEventHandler(BaseEventService):
                     data=PipelineEventData(record_id=record_id),
                 )
                 return
+            if record.get("recordType") in FIELDS_ONLY_RECORD_TYPES:
+                # Marked done as a folder is, so a reindex of one is a no-op too.
+                self.logger.debug(f"Skipping indexing for {record.get('recordType')} record {record_id}: fields only")
+                await self.__update_document_status(
+                    record_id=record_id,
+                    indexing_status=ProgressStatus.COMPLETED.value,
+                    extraction_status=ProgressStatus.COMPLETED.value,
+                    reason=FIELDS_ONLY_NOTHING_TO_INDEX,
+                )
+                note(outcome="skipped", reason="fields_only")
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                return
 
             if vector_db_only and event_type == EventTypes.REINDEX_RECORD.value:
                 async for event in self._index_from_blob(
@@ -3342,6 +3392,13 @@ class RecordEventHandler(BaseEventService):
                 data=PipelineEventData(
                     record_id=record_id,
                     size_bytes=known_size if isinstance(known_size, int) and known_size > 0 else None,
+                    # The reader the gate's judgement selects: the code-file dispatch, else the type that decides how
+                    # the file is read (None when neither names one: the consumer then reads it from the labels).
+                    reader=(
+                        decision.route.route.value if decision.route is not None
+                        else decision.file_type.route.value if decision.file_type is not None and decision.file_type.route is not None
+                        else None
+                    ),
                 ),
             )
 
@@ -3422,6 +3479,7 @@ class RecordEventHandler(BaseEventService):
                     endpoints = await self.config_service.get_config(config_node_constants.ENDPOINTS.value)
                     connector_url = endpoints.get("connectors").get("endpoint", DefaultEndpoints.CONNECTOR_ENDPOINT.value)
 
+                    too_large: str | None = None
                     try:
                         with stage("download"):
                             response = await make_api_call(
@@ -3441,12 +3499,44 @@ class RecordEventHandler(BaseEventService):
                         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                         return
                     except Exception as fetch_exc:
+                        if isinstance(fetch_exc, ApiCallError) and fetch_exc.status_code == HttpStatusCode.PAYLOAD_TOO_LARGE.value:
+                            # The connector refused the file for its size, which it could not know at sync: the record
+                            # ends as it would have then (content indexing off, with the connector's reason), not failed.
+                            # Here, not in its own clause: every other error must still reach the rate-limit deferral.
+                            too_large = fetch_exc.source_reason or SOURCE_FILE_TOO_LARGE
                         # A reader is waiting: a deferral of hours is the ordinary retry's job to refuse.
-                        if resuming_enrichment or parse_now or not await self._defer_rate_limited_record(
+                        elif resuming_enrichment or parse_now or not await self._defer_rate_limited_record(
                             fetch_exc, record_id=record_id, record=record, source=source_name
                         ):
                             raise
                         response = None
+                    if too_large is not None:
+                        # Out of the except: a write that fails here raises with no 413 as its context, which the
+                        # classifier would read as terminal; a lost write is retried.
+                        if resuming_enrichment:
+                            # Indexed already: only the enrichment ends, so the record stays searchable and the
+                            # finally block releases its queued copies (it releases none from AUTO_INDEX_OFF).
+                            await self._end_enrichment_without_running(record_id, too_large)
+                        elif await self.__update_document_status(
+                            record_id=record_id,
+                            indexing_status=ProgressStatus.AUTO_INDEX_OFF.value,
+                            extraction_status=record.get("extractionStatus") or ProgressStatus.NOT_STARTED.value,
+                            reason=too_large,
+                        ) is None:
+                            # Not stored: completing the delivery would leave the record waiting with no reason.
+                            raise IndexingError(
+                                f"Could not store the size refusal of record {record_id}", details={"record_id": record_id},
+                            )
+                        if parse_now:
+                            # AUTO_INDEX_OFF says nothing to the marker: the waiting reader is told this file's content
+                            # cannot be had, as for a type that cannot be read (a permanent outcome, not a retry)
+                            await self._mark_parse_now(
+                                record_id, record, ParseNowStatus.FILE_TYPE_NOT_SUPPORTED, reason=too_large,
+                            )
+                        note(outcome="skipped", reason="too_large")
+                        yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                        yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                        return
                     if response is not None and isinstance(response.get("data"), SpoolHandle):
                         # Owned before the next await, so the finally releases it whatever happens from here.
                         spool_handle = response["data"]
@@ -3843,7 +3933,9 @@ class RecordEventHandler(BaseEventService):
             elif record is not None and event_type != EventTypes.DELETE_RECORD.value and not store_only:
                 # Update queued duplicates for ALL record types (not just FILE)
                 try:
-                    await self._release_queued_copies(record_id)
+                    # Set only here: on every failure path final_row stays None on purpose, since the copy in hand predates the
+                    # FAILED write and the edge-build request must re-read.
+                    final_row = await self._release_queued_copies(record_id)
                 except Exception:
                     note(reason="queued_copies_release_failed")  # not the skip noted above: this delivery is retried
                     raise
@@ -3863,7 +3955,7 @@ class RecordEventHandler(BaseEventService):
             # this would be graph I/O during an unwind. Skipped for a record in
             # the trash too, which is drained like a missing one.
             if not cancelled and not held_for_delete and not held_for_refresh and not skip_pending and not in_trash and not parse_now_refused and not store_only:
-                await self._request_code_edge_build_if_repo_drained(record_id, record)
+                await self._request_code_edge_build_if_repo_drained(record_id, record, final=final_row)
 
             # Last, so every status write above is shaped by the run.
             end_run()

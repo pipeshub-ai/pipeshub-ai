@@ -239,33 +239,23 @@ async def test_no_organisation_anywhere_deletes_nothing(service) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", list(DELETES))
-@pytest.mark.parametrize("trash_on", [True, False])
-async def test_with_the_trash_on_the_files_stay_until_the_purge(service, kind, trash_on) -> None:
-    """A restore needs the original uploads, so a soft delete schedules no removal.
-
-    The flag is read once and handed to the cascade, so the two cannot disagree.
-    """
+async def test_a_collection_delete_is_permanent_and_removes_the_files(service, kind) -> None:
+    """The trash only holds what a connector's source deleted; ENABLE_SOFT_DELETE is not read here."""
     _writer(service)
     cascade = AsyncMock(return_value={"success": True, "successfully_deleted": 1, "total_requested": 1})
     service.processor_for_kb.return_value.on_records_deleted_cascade = cascade
 
-    with patch(
-        "app.connectors.sources.localKB.handlers.kb_service.is_soft_delete_enabled",
-        AsyncMock(return_value=trash_on),
-    ):
-        result = await DELETES[kind](service)
+    result = await DELETES[kind](service)
 
     assert result["success"] is True
-    assert cascade.await_args.kwargs["soft_delete"] is trash_on
-    removals = [e for e in _published(service) if e["eventType"] == EventTypes.DELETE_STORED_DOCUMENTS.value]
-    assert bool(removals) is not trash_on
-    assert service.graph_provider.get_uploaded_document_ids.await_count == (0 if trash_on else 1)
+    assert cascade.await_args.kwargs["soft_delete"] is False
+    assert [e for e in _published(service) if e["eventType"] == EventTypes.DELETE_STORED_DOCUMENTS.value]
+    assert service.graph_provider.get_uploaded_document_ids.await_count == 1
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("trash_on", [True, False])
-async def test_a_whole_collection_delete_removes_the_files_with_the_trash_on_too(service, trash_on) -> None:
-    """A collection delete stays a hard delete in v1: nothing of it is kept for a restore."""
+async def test_a_whole_collection_delete_removes_the_files(service) -> None:
+    """A collection delete is a hard delete: nothing of it is kept."""
     _owner(service)
     order = []
     service.graph_provider.get_uploaded_document_ids = AsyncMock(
@@ -278,11 +268,7 @@ async def test_a_whole_collection_delete_removes_the_files_with_the_trash_on_too
         lambda **_: order.append("delete") or {"success": True, "virtual_record_ids": []}
     )
 
-    with patch(
-        "app.connectors.sources.localKB.handlers.kb_service.is_soft_delete_enabled",
-        AsyncMock(return_value=trash_on),
-    ):
-        result = await service.delete_knowledge_base("kb1", "user1", "org1")
+    result = await service.delete_knowledge_base("kb1", "user1", "org1")
 
     assert result["success"] is True
     assert order[:3] == ["list", EventTypes.DELETE_STORED_DOCUMENTS.value, "delete"]

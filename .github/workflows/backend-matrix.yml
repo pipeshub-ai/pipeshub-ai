@@ -74,6 +74,8 @@ on:
       - 'backend/python/app/connectors/core/base/data_processor/**'
       - 'backend/python/app/connectors/core/base/data_store/**'
       - 'backend/python/app/modules/transformers/**'
+      # Every model call the indexing path makes resolves the AI mode first (test_multimodal_indexing.py runs it).
+      - 'backend/python/app/ai_mode/**'
       # The paid-result cache: its retention, erasure and isolation tests run against the real storage service.
       - 'backend/python/app/services/paid_cache/**'
       # The re-purge tests bind the org context the handlers run under.
@@ -121,6 +123,13 @@ on:
       - 'backend/python/tests/integration/messaging/**'
       - 'backend/python/tests/integration/paid_results/**'
       - 'backend/python/tests/integration/vector_db/**'
+      # test_people_lookup_real_backends.py (GET /search/people on Neo4j and ArangoDB)
+      - 'backend/python/tests/integration/graph_db/people_lookup_support.py'
+      - 'backend/python/tests/integration/graph_db/test_people_lookup_real_backends.py'
+      - 'backend/python/app/modules/retrieval/people_lookup.py'
+      - 'backend/python/app/api/routes/entity_tools.py'
+      - 'backend/python/tests/integration/coordination/**'
+      - 'backend/python/tests/support/membership_*.py'
       - 'backend/python/tests/integration/kv/**'
       # Where real-graph tests live.
       - 'backend/python/tests/integration/*.py'
@@ -137,6 +146,24 @@ on:
       - 'backend/python/tests/support/it_backends.py'
       - 'backend/python/app/modules/named_entities/**'
       - 'backend/python/app/modules/retrieval/entity_permissions.py'
+      # graph_db/test_people_{candidates,filter}_real_backends.py write the oracle's world through the provider
+      - 'backend/python/app/modules/retrieval/people_filter.py'
+      - 'backend/python/tests/unit/modules/retrieval/people_*.py'
+      - 'backend/python/app/modules/retrieval/person_roles.py'
+      # graph_db/test_agent_people_real_backends.py resolves the knowledge tools' people argument on the stores
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # graph_db/test_search_with_filters_parity_real_backends.py holds the search's scope to its goldens, and
+      # graph_db/test_restricted_page_search_real_backends.py runs the search under people on the stores
+      - 'backend/python/app/modules/retrieval/retrieval_service.py'
+      - 'backend/python/app/modules/retrieval/allowed_scope.py'
+      # graph_db/test_record_filter_{oracle,driver}_real_backends.py run the record-filter engine and both its drivers
+      - 'backend/python/app/modules/retrieval/record_filter/**'
+      # graph_db/test_search_under_filters_e2e_real_backends.py runs search, grep and titles end to end
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
+      - 'backend/python/app/modules/retrieval/title_hits.py'
+      - 'backend/python/app/utils/pattern_match.py'
+      - 'backend/python/app/agents/actions/storage_search/storage_search.py'
       - 'backend/python/tests/support/record_access_contract.py'
       - 'backend/python/tests/support/knowledge_read_*.py'
       - 'backend/python/app/harness/knowledge/**'
@@ -217,6 +244,8 @@ on:
       - 'backend/python/tests/unit/connectors/sources/test_connector_workflow_integration.py'
       - 'backend/python/tests/unit/modules/entity_resolution/conftest.py'
       - 'backend/python/tests/unit/modules/indexing/test_entity_index_rebuild.py'
+      - 'backend/python/tests/unit/modules/indexing/sweep_world.py'
+      - 'backend/python/tests/unit/modules/record_metadata/projection_world.py'
       - 'backend/python/tests/unit/agent_loop_lib/sandbox/live_fakes.py'
       - 'backend/python/tests/unit/modules/pipeline/fakes.py'
       - 'backend/python/tests/unit/modules/transformers/test_entity_vectorstore_delete.py'
@@ -239,10 +268,14 @@ on:
       - 'backend/python/tests/permissions/rewrite_kit.py'
       - 'backend/python/tests/permissions/kh_layer.py'
       - 'backend/python/tests/permissions/kh_worlds.py'
+      - 'backend/python/tests/permissions/linked_readers.py'
       - 'backend/python/tests/permissions/kh_stub_worlds.py'
       - 'backend/python/tests/permissions/limit_reach.py'
       - 'backend/python/tests/permissions/test_access_limit_flip.py'
       - 'backend/python/tests/permissions/test_access_limit_reach.py'
+      - 'backend/python/tests/permissions/conftest.py'
+      - 'backend/python/tests/permissions/layers.py'
+      - 'backend/python/tests/permissions/test_connector_gate_by_org.py'
       - 'backend/python/tests/unit/services/cache/test_accessible_records_cache.py'
       - 'backend/python/tests/permissions/scenarios/**'
       - 'backend/python/tests/harness_replay/search.py'
@@ -363,8 +396,9 @@ jobs:
           - suite: vector
             backend: redis
             compose: integration/docker-compose.integration.vector-db.yml
-            services: redis-vector-it
-            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py
+            services: redis-vector-it redis-coordination-it
+            # tests/integration/coordination: the membership token on this Redis (its file names carry "redis", which `-k` selects)
+            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py tests/integration/coordination
             select: redis
           # Redis too: the stranded-record sweep publishes onto a real stream.
           # Qdrant too: the trash's vector cleanup runs against a real collection.
@@ -464,6 +498,9 @@ jobs:
       NEO4J_IT_PASSWORD: ensure-it-pass
       ARANGO_IT_URL: http://localhost:18529
       ARANGO_IT_PASSWORD: ensure-it-pass
+      # One more random schedule of the duplicate-copy hook test per run (tests/integration/test_duplicate_searchable_while_classifying_e2e.py); the run id is in the test id.
+      DUP_E2E_SEED: ${{ github.run_id }}
+      DUP_FUZZ_SEEDS: ${{ github.run_id }}
       NEO4J_TEST_URI: bolt://localhost:17687
       NEO4J_TEST_PASSWORD: ensure-it-pass
       ARANGO_TEST_URL: http://localhost:18529
@@ -475,8 +512,15 @@ jobs:
       KAFKA_IT_BOOTSTRAP: localhost:29192
       ETCD_IT_URL: http://localhost:2389
       QDRANT_HOST: localhost
+      # The vector suite's names: REST is the host port mapped to 6333, gRPC the one mapped to 6334 (see the compose file).
+      QDRANT_PORT: '6343'
+      QDRANT_GRPC_PORT: '6334'
       OPENSEARCH_HOST: localhost
       REDIS_VECTOR_HOST: localhost
+      # The coordination tests (membership token) run on a Redis of their own, redis-coordination-it (host port 6401): they change its
+      # memory limit and eviction policy. COORDINATION_REDIS_DISPOSABLE says the server may be changed and emptied of the test's keys.
+      REDIS_RUNTIME_TEST_URL: localhost:6401
+      COORDINATION_REDIS_DISPOSABLE: '1'
 
     steps:
       - name: Checkout code
@@ -557,6 +601,8 @@ jobs:
           fi
           # shellcheck disable=SC2086
           # redis_restart tests restart their own AOF container; they are run by hand (see the marker in pytest.ini).
+          # The people filter's generated worlds: 3 per pull request, 200 fresh ones each night.
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
           pytest $TESTS -m "integration and not redis_restart" -k "$SELECT" -v -rs --timeout=300 --junitxml="$REPORT"
 
       - name: Fail if anything skipped

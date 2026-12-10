@@ -152,3 +152,15 @@ def test_the_sink_write_carries_nothing_while_off() -> None:
     fields: dict[str, Any] = {"lastIndexTimestamp": T0}
     fields.update(pi.indexed_parser_fields("inproc:txt@1", pi.SOURCE_PARSED, at=T0, vrid="v"))
     assert fields == {"lastIndexTimestamp": T0}
+
+
+@pytest.mark.asyncio
+async def test_a_repo_file_without_points_and_one_with_points_never_share_a_copy() -> None:
+    """Same bytes at ``locale/en/notes.txt`` (no points) and ``docs/notes.txt`` (points): neither takes the other's copy."""
+    repo = {"connectorName": "GITHUB", "recordType": "FILE", "recordName": "notes.txt", "mimeType": "text/plain"}
+    world = World(node={**repo, "externalRecordId": "docs/notes.txt"})
+    locale = {**repo, "_key": "rec-9", "externalRecordId": "locale/en/notes.txt", "virtualRecordId": "vx"}
+    world.ep._files_document = AsyncMock(side_effect=AssertionError("refused before any read"))
+
+    assert await world.ep._twin_shares_parser(world.state, locale) is False
+    assert await world.ep._twin_shares_parser(locale, {**world.state, "_key": "rec-1"}) is False

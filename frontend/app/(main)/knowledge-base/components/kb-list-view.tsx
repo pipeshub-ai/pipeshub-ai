@@ -31,6 +31,7 @@ import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
 import { rowRevealDelay, rowRevealEndMs } from '../utils/row-reveal';
 import { getIndexStatusIcon } from '@/lib/utils/index-status-icon';
 import { isRateLimitPause } from '@/lib/utils/rate-limit-pause';
+import { isWaitReasonShown, isWaitReasonText } from '@/lib/utils/wait-reason';
 import { LapTimerIcon } from '@/app/components/ui/lap-timer-icon';
 import {
   canDeleteKbTableItem,
@@ -50,6 +51,7 @@ import {
 } from '../utils/reindex-label';
 import { useCollectionGroupPermissions, isReindexPermissionLocked, type CollectionGroupPermissions } from '../hooks/use-collection-group-permissions';
 import { ColumnResizeHandle, kbCol, kbColMin, useKbColumnWidths, type KbColumn } from './kb-column-widths';
+import { AuthorName } from './author-name';
 
 /** "SOME_STATUS" → "Some Status", for statuses without a dedicated label. */
 function humanizeStatus(status: string): string {
@@ -97,8 +99,13 @@ export function getKbItemStatusLabel(
   if (shouldHideIndexingStatusForHubRecord(item)) {
     return '';
   }
+  // The wait text says the record is waiting, so it is never shown for a record that is not (a stale one is not a promise).
+  const stale = (reason?: string | null): boolean =>
+    isWaitReasonText(reason) && !(isKnowledgeHubNode(item) && isWaitReasonShown(item.indexingStatus, reason));
   const appendReason = (base: string, reason?: string | null, showReason = true): string =>
-    withReason && showReason && reason?.trim() ? `${base} - ${indexingReasonFor(reason, t, reader).trim()}` : base;
+    withReason && showReason && reason?.trim() && !stale(reason)
+      ? `${base} - ${indexingReasonFor(reason, t, reader).trim()}`
+      : base;
 
   if (isKnowledgeHubNode(item)) {
     // No status from API — do not imply "Queued"
@@ -114,13 +121,14 @@ export function getKbItemStatusLabel(
         baseLabel = progress
           ? t('kb.indexingStatus.embeddingProgress', { count: progress.total, done: progress.done, total: progress.total })
           : t('kb.indexingStatus.inProgress');
-        showReason = false;
+        // Embedding progress is the better answer; the wait reason only fills in when there is none.
+        showReason = !progress && isWaitReasonShown(item.indexingStatus, item.reason);
         break;
       }
       case 'FAILED': baseLabel = t('kb.indexingStatus.failed'); break;
       case 'FILE_TYPE_NOT_SUPPORTED': baseLabel = t('kb.indexingStatus.fileTypeNotSupported'); break;
       case 'NOT_STARTED': baseLabel = t('kb.indexingStatus.notStarted'); break;
-      case 'QUEUED': baseLabel = t('kb.indexingStatus.queued'); showReason = isRateLimitPause(item.indexingStatus, item.reason); break;
+      case 'QUEUED': baseLabel = t('kb.indexingStatus.queued'); showReason = isRateLimitPause(item.indexingStatus, item.reason) || isWaitReasonShown(item.indexingStatus, item.reason); break;
       case 'AUTO_INDEX_OFF': baseLabel = t('kb.indexingStatus.manualIndexing'); break;
       case 'EMPTY':
         // The bare word "Empty" did not say why nothing was indexed.
@@ -807,6 +815,15 @@ function TableRow({
         </Flex>
       )}
 
+      {/* Author — hidden below desktop like Size and Created; blank when the source records none */}
+      {!belowDesktop && (
+        <Flex role="cell" align="center" style={{ width: kbCol('author'), minWidth: kbColMin('author'), padding: '0 var(--space-2)', overflow: 'hidden' }}>
+          {isKnowledgeHubNode(item) && item.nodeType === 'record' && item.author?.name ? (
+            <AuthorName name={item.author.name} />
+          ) : null}
+        </Flex>
+      )}
+
       {/* Size — hidden on mobile to keep the row readable */}
       {!belowDesktop && (
         <Flex role="cell" align="center" justify="center" style={{ width: kbCol('size'), minWidth: kbColMin('size'), padding: '0 var(--space-2)', overflow: 'hidden' }}>
@@ -834,12 +851,19 @@ function TableRow({
       {/* Updated — hidden on mobile. Skip when timestamp is 0. */}
       {!isMobile && (
         <Flex role="cell" align="center" justify="center" style={{ width: kbCol('updated'), minWidth: kbColMin('updated'), padding: '0 var(--space-2)', overflow: 'hidden' }}>
-          <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500, ...ONE_LINE }}>
-            {isKnowledgeHubNode(item)
-              ? (item.updatedAt ? formatDate(item.updatedAt) : '-')
-              : (item.updatedAt ? formatDate(item.updatedAt) : '-')
-            }
-          </Text>
+          {(() => {
+            const updated = (
+              <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500, ...ONE_LINE }}>
+                {item.updatedAt ? formatDate(item.updatedAt) : '-'}
+              </Text>
+            );
+            const modifier = isKnowledgeHubNode(item) && item.nodeType === 'record' ? item.lastModifiedBy?.name : undefined;
+            return modifier ? (
+              <Tooltip content={t('table.lastModifiedBy', { name: modifier })} side="top" delayDuration={200}>
+                {updated}
+              </Tooltip>
+            ) : updated;
+          })()}
         </Flex>
       )}
 
@@ -1013,7 +1037,7 @@ export function KbListView({
   const visibleColumns: KbColumn[] = [
     ...(!isMobile ? (['status'] as const) : []),
     ...(showSourceColumn && !isMobile ? (['source'] as const) : []),
-    ...(!belowDesktop ? (['size', 'created'] as const) : []),
+    ...(!belowDesktop ? (['author', 'size', 'created'] as const) : []),
     ...(!isMobile ? (['updated'] as const) : []),
   ];
   const resizeHandle = (left: KbColumn | 'name') => {
@@ -1030,7 +1054,7 @@ export function KbListView({
     );
   };
   function headerLabel(c: KbColumn) {
-    return { status: t('table.status'), source: t('table.source'), size: t('table.size'), created: t('table.created'), updated: t('table.updated') }[c];
+    return { status: t('table.status'), source: t('table.source'), author: t('table.author'), size: t('table.size'), created: t('table.created'), updated: t('table.updated') }[c];
   }
 
   return (
@@ -1084,6 +1108,11 @@ export function KbListView({
           <TableHeaderCell label={t('table.source')} width={kbCol('source')} minWidth={kbColMin('source')} align="center" sort={sort} onSort={onSort} />
         )}
         {showSourceColumn && !isMobile && resizeHandle('source')}
+
+        {!belowDesktop && (
+          <TableHeaderCell label={t('table.author')} width={kbCol('author')} minWidth={kbColMin('author')} sort={sort} onSort={onSort} />
+        )}
+        {!belowDesktop && resizeHandle('author')}
 
         {/* Size — hidden below desktop */}
         {!belowDesktop && (
@@ -1151,7 +1180,7 @@ export function KbListView({
               { barWidth: 0.62 },
               ...(!isMobile ? [{ width: kbCol('status'), minWidth: kbColMin('status'), barWidth: 0.45, align: 'center' as const }] : []),
               ...(showSourceColumn && !isMobile ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45, align: 'center' as const }] : []),
-              ...(!belowDesktop ? [{ width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const }, { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const }] : []),
+              ...(!belowDesktop ? [{ width: kbCol('author'), minWidth: kbColMin('author'), barWidth: 0.6 }, { width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const }, { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const }] : []),
               ...(!isMobile ? [{ width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7, align: 'center' as const }] : []),
             ]}
           />

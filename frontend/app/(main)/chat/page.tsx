@@ -21,8 +21,9 @@ import {
   pickModelInfoFromConversationBundle,
 } from '@/chat/utils/apply-conversation-model-info';
 import { ChatSuggestion, type AppliedFilters } from '@/chat/types';
-import { appliedFiltersFromNodes, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
+import { appliedFiltersFromNodes, replayComposerFilters, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
 import { mentionMeta } from '@/chat/utils/node-mentions';
+import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 import { ChatApi } from '@/chat/api';
 import { resumeActiveDurableRunForSlot } from '@/chat/streaming';
 import { buildChatHref } from '@/chat/build-chat-url';
@@ -74,6 +75,7 @@ import { EmptyState } from '@/app/components/ui/empty-state';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useGitHubStars } from '@/app/components/workspace-menu/hooks/use-github-stars';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SharedReadOnlyNote, sharerName } from './components/shared-read-only-note';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { toast } from '@/lib/store/toast-store';
 import { isGoneError, isProcessedError, isTransientError } from '@/lib/api/api-error';
@@ -81,7 +83,9 @@ import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useServicesHealthStore } from '@/lib/store/services-health-store';
 import { useBrand } from '@/lib/branding';
 import { CHAT_MIN_WIDTH_PX, chatContentColumnStyle, clampSplitWidth } from './constants';
+import { useChatPageOptions } from './chat-page-options';
 import { useColumnOpensPerChat } from './components/answer-panel/answer-panel-store';
+import { usePanelStart } from './components/answer-panel/panel-preference';
 import { ContextButton } from './components/answer-panel/panel-toggle';
 import { useSplitWidth } from '@/chat/hooks/use-split-width';
 import { userDisplayName } from '@/lib/utils/formatters';
@@ -228,13 +232,17 @@ function ChatFooterLinks() {
 const CHAT_PANEL_LS_KEY = 'chat-split-panel-width-px';
 const CHAT_PANEL_MIN_PX = CHAT_MIN_WIDTH_PX;
 const CHAT_PANEL_DEFAULT_PX = 420;
+/** What the job panel reads in the embed, whose frame URL is not the chat's. */
+const NO_URL_PARAMS = new URLSearchParams();
 
 function ChatContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { t } = useTranslation();
-  const conversationId = searchParams.get('conversationId');
-  const rawAgentParam = searchParams.get('agentId');
+  const { embedded, viewerName } = useChatPageOptions();
+  // Embedded, the frame's address carries no chat, agent or project: each is ignored.
+  const conversationId = embedded ? null : searchParams.get('conversationId');
+  const rawAgentParam = embedded ? null : searchParams.get('agentId');
   const agentId = rawAgentParam?.trim() ? rawAgentParam : null;
   /** The agent in the link does not exist or is not the person's to open. */
   const [agentGone, setAgentGone] = useState(false);
@@ -244,7 +252,7 @@ function ChatContent() {
   // A thread can't be scoped to both an agent and a project — agentId wins.
   // When the feature flag is off, projectId is always null so the UI degrades
   // to a normal chat without project context.
-  const rawProjectParam = searchParams.get('projectId');
+  const rawProjectParam = embedded ? null : searchParams.get('projectId');
   const projectId = !agentId && projectsEnabled && rawProjectParam?.trim() ? rawProjectParam : null;
 
   const aui = useAui();
@@ -291,6 +299,7 @@ function ChatContent() {
     const slot = s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
     return Boolean(slot?.failedLoad && slot.isInitialized && !slot.hasLoaded && slot.messages.length === 0 && !slot.isStreaming);
   });
+  const activeSlotLoadBusy = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.failedLoad?.busy === true : false));
   const activeSlotIsStreaming = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.isStreaming ?? false : false
   );
@@ -314,8 +323,10 @@ function ChatContent() {
   );
   const conversationAccess = chatSlots.useChatAccess(activeSlotId);
   chatSlots.usePageEffects(activeSlotId);
-  // The column beside the chat starts shut in every chat, and again on coming back to one.
+  // The column beside the chat starts afresh in every chat, and again on coming back to one: shut, unless the
+  // reader's setting opens it or it opens once to introduce itself.
   useColumnOpensPerChat(activeSlotId);
+  usePanelStart(activeSlotId);
   const activeSlotConversationModelInfo = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.conversationModelInfo : undefined
   );
@@ -386,6 +397,8 @@ function ChatContent() {
 
       // 1. Detach visible thread only — background streams keep running (parallel chats)
       store.clearActiveSlot();
+      // Embedded, the address is the frame's own and stays as it is.
+      if (embedded) return;
 
       // 2–3. Sync URL: stay on agent/project new-chat when scoped, else main home
       if (agentIdInUrl) {
@@ -422,8 +435,8 @@ function ChatContent() {
         return;
       }
 
-      // ⌘+K → Open/close command palette
-      if (!e.shiftKey && e.key.toLowerCase() === 'k') {
+      // ⌘+K → Open/close command palette (chat search over the history, which an embed has not)
+      if (!e.shiftKey && e.key.toLowerCase() === 'k' && !embedded) {
         e.preventDefault();
         setPaletteQuery('');
         setIsCommandPaletteOpen((prev) => !prev);
@@ -443,7 +456,7 @@ function ChatContent() {
       unregister('openCommandPalette');
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [router]);
+  }, [router, embedded]);
 
   // Populate agent side-effects (tools, display name) from the shared agent
   // detail. Models for the composer are loaded by `ChatInputWrapper`.
@@ -596,6 +609,8 @@ function ChatContent() {
   const urlSyncingRef = useRef(false);
 
   useEffect(() => {
+    // Embedded, there is no address to follow: the page starts as the frame set it up (a search embed in search mode).
+    if (embedded) return;
     urlSyncingRef.current = true;
     const store = useChatStore.getState();
 
@@ -759,7 +774,7 @@ function ChatContent() {
     requestAnimationFrame(() => {
       urlSyncingRef.current = false;
     });
-  }, [conversationId, agentId, projectId]);
+  }, [conversationId, agentId, projectId, embedded]);
 
   // ── Store → URL sync ──────────────────────────────────────────────
   // When streaming completes and assigns a convId to a temp slot, update URL.
@@ -770,6 +785,7 @@ function ChatContent() {
   // infinite loops and stale re-activation. On page reload the
   // conversationId will be picked up from the URL as expected.
   useEffect(() => {
+    if (embedded) return;
     const unsubscribe = useChatStore.subscribe((state, prev) => {
       if (urlSyncingRef.current) return;
 
@@ -797,7 +813,7 @@ function ChatContent() {
       }
     });
     return unsubscribe;
-  }, []);
+  }, [embedded]);
 
   // ── Slot initialization (load history for non-temp slots) ─────────
   useEffect(() => {
@@ -872,6 +888,7 @@ function ChatContent() {
         if (lastFiltered?.appliedFilters) {
           restoreAppliedFilters(lastFiltered.appliedFilters, Boolean(historyAndShareAgentId), projectId);
         }
+        replayComposerFilters(activeSlotId, messages, (msg) => chatExtension.history.restoresFiltersOf(msg, { isOwner }));
 
         const { messages: formattedMessages, unansweredAskUserQuestion } = loadHistoricalMessages(messages, {
           runInProgress: detail.conversation.status === 'Inprogress',
@@ -893,6 +910,7 @@ function ChatContent() {
           ...(typeof detail.conversation.access?.accessLevel === 'string'
             ? { accessLevel: detail.conversation.access.accessLevel }
             : {}),
+          sharedByName: sharerName(detail.conversation.sharedBy),
           sharedWith: detail.conversation.sharedWith ?? null,
           projectVisibility: detail.conversation.projectVisibility ?? null,
           forkedFrom: detail.conversation.forkedFrom ?? null,
@@ -933,7 +951,10 @@ function ChatContent() {
           // button off for an actual owner.
           useChatStore.getState().updateSlot(activeSlotId, {
             isInitialized: true,
-            failedLoad: !failureFields && isTransientError(error) ? { count: (failedBefore?.count ?? 0) + 1, at: Date.now() } : null,
+            failedLoad:
+              !failureFields && isTransientError(error)
+                ? { count: (failedBefore?.count ?? 0) + 1, at: Date.now(), ...(isProcessedError(error) && error.statusCode === 429 ? { busy: true } : {}) }
+                : null,
             ...failureFields,
           });
           // The API client already explains HTTP failures in its own toast.
@@ -997,9 +1018,10 @@ function ChatContent() {
     // the user's chosen mode should persist across turns in the same session.
     const wasStreaming = prevSlotStreamingRef.current;
     prevSlotStreamingRef.current = activeSlotIsStreaming;
-    if (wasStreaming || activeSlotIsStreaming) return;
+    // Restoring would also bring back agent mode, which an embed does not have.
+    if (wasStreaming || activeSlotIsStreaming || embedded) return;
     applyConversationModelInfoToStore(activeSlotConversationModelInfo, modelCtxKey);
-  }, [activeSlotId, activeSlotConversationModelInfo, modelCtxKey, activeSlotIsStreaming]);
+  }, [activeSlotId, activeSlotConversationModelInfo, modelCtxKey, activeSlotIsStreaming, embedded]);
 
   // Handle suggestion click - send message through runtime
   const handleSuggestionClick = (suggestion: ChatSuggestion) => {
@@ -1008,6 +1030,7 @@ function ChatContent() {
       const store = useChatStore.getState();
       const newSlotId = store.createSlot(null);
       store.setActiveSlot(newSlotId);
+      useComposerFiltersStore.getState().adoptNewChat(newSlotId);
       if (agentId) {
         store.updateSlot(newSlotId, {
           threadAgentId: agentId,
@@ -1167,7 +1190,8 @@ function ChatContent() {
   // Unknown reads as shown, as before the switch existed.
   const demoHidden = useDemoDataStatus()?.include === false;
   const greetingName = useMemo(() => {
-    if (!profile) return '';
+    const fallback = viewerName?.trim() ?? '';
+    if (!profile) return fallback;
     const full = profile.fullName?.trim();
     if (full) return full;
     const first = profile.firstName?.trim();
@@ -1177,8 +1201,8 @@ function ChatContent() {
       const local = email.split('@')[0];
       if (local) return local;
     }
-    return '';
-  }, [profile]);
+    return fallback;
+  }, [profile, viewerName]);
 
   // Share state
   const [isShareSidebarOpen, setIsShareSidebarOpen] = useState(false);
@@ -1355,6 +1379,7 @@ function ChatContent() {
   // known, an existing chat that is still loading must not show the composer, or a recipient sees
   // it until the chat arrives. Otherwise (a new chat, or a chat whose ownership could not be read)
   // it stays visible.
+  const sharedByName = useChatStore((s) => (activeSlotId ? s.slots[activeSlotId]?.sharedByName ?? null : null));
   const showChatInput =
     conversationAccess.showComposer &&
     !(conversationAccess.isOwner === null && (showInitialLoading || showLoading));
@@ -1382,23 +1407,26 @@ function ChatContent() {
   // ── Auto-close preview when the active conversation changes ──────────────
   // Tracks the previous conversationId so we only clear on actual changes,
   // not on the initial mount.
+  // Embedded, the URL names no conversation: the active slot (it keeps its id once its chat is saved) stands in.
+  const openChatKey = embedded ? activeSlotId : conversationId;
   const prevConversationIdRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (prevConversationIdRef.current === undefined) {
       // First render — just record the current value, no action
-      prevConversationIdRef.current = conversationId;
+      prevConversationIdRef.current = openChatKey;
       return;
     }
-    if (prevConversationIdRef.current !== conversationId) {
-      prevConversationIdRef.current = conversationId;
+    if (prevConversationIdRef.current !== openChatKey) {
+      prevConversationIdRef.current = openChatKey;
       clearPreview();
       // The drawer shows one answer's run; another conversation opens with it closed (CTL-3).
       useActivityPanelStore.setState({ open: false, sheetOpen: false, run: null });
     }
-  }, [conversationId, clearPreview]);
+  }, [openChatKey, clearPreview]);
 
   // CJ-3: the job details panel follows the URL (`&job=…[&section=…]`, `&ask=…`); after the close above on purpose.
-  useJobPanelUrl(searchParams, { conversationId, agentId, isMobile });
+  // Embedded, the frame's URL is not the chat's: no `job` or `ask` is read from it or written back.
+  useJobPanelUrl(embedded ? NO_URL_PARAMS : searchParams, { conversationId, agentId, isMobile });
 
   // ── Collapse nav sidebar when split-pane preview opens, restore on close ──
   const didAutoCollapseNavRef = useRef(false);
@@ -1533,23 +1561,27 @@ function ChatContent() {
   const composerColumn = (
     <Box
       // Side gutter from the shared column class, as the message column's.
-      className="chat-column-gutter"
+      className="chat-column-gutter chat-composer-column"
       style={{
         ...chatContentColumnStyle(),
         paddingLeft: undefined,
         paddingRight: undefined,
         paddingTop: showChatInput ? 'var(--space-3)' : undefined,
         paddingBottom: 'var(--space-4)',
-        // MessageList's composer dock passes clicks through its gutters.
-        pointerEvents: 'auto',
+        // Its padding passes touches and clicks to the list under it, as the dock's gutters do; only what is in it
+        // takes them (globals.css), so on a phone the strip above the box scrolls the chat.
+        pointerEvents: 'none',
       }}
     >
       <chatSlots.ComposerBanners slotId={activeSlotId} hasMessages={activeSlotMsgCount > 0} />
       {/* Docked at the bottom on every view, a new chat included, so the composer
           does not move when the first message is sent. */}
       {showChatInput && <ChatInputWrapper />}
+      {conversationAccess.readOnlyNote && (
+        <SharedReadOnlyNote ownerName={sharedByName} onNewChat={() => useCommandStore.getState().dispatch('newChat')} />
+      )}
       {/* Phones show no links, so nothing under the composer appears or goes at Send. */}
-      {!isMobile && <ChatFooterLinks />}
+      {!isMobile && !embedded && <ChatFooterLinks />}
     </Box>
   );
 
@@ -1573,7 +1605,7 @@ function ChatContent() {
       {/* Top-left of the chat column (position:relative parent) so it never
           overlaps the agent header or share buttons on the right. An open chat's
           title sits beside it; an agent chat's header names it. */}
-      <SidebarExpandButton />
+      {!embedded && <SidebarExpandButton />}
       {/* The list runs under the top bar: the chat's title on its left, and the fade the transcript dissolves into. */}
       {listUnderBar && <ChatTitleBar />}
 
@@ -1685,7 +1717,8 @@ function ChatContent() {
             <EmptyState
               icon={<MaterialIcon name="cloud_off" size={40} color="var(--slate-11)" />}
               title={t('chat.loadFailedTitle')}
-              description={t('chat.loadFailedDescription')}
+              // A 429 is a busy server, not a lost connection; it is tried again by itself either way.
+              description={activeSlotLoadBusy ? t('apiError.busy') : t('chat.loadFailedDescription')}
               action={
                 <LoadingButton
                   variant="soft"
@@ -1715,10 +1748,14 @@ function ChatContent() {
             direction="column"
             align="center"
             justify="center"
+            // Embedded, the frame can be short: the greeting gives way to the composer and its
+            // panels (container queries in the embed's layout hide its parts as room runs out).
+            className={embedded ? 'chat-welcome-embedded' : undefined}
             style={{
               flex: 1,
               width: '100%',
-              marginTop: isMobile ? '0' : '-40px',
+              marginTop: isMobile || embedded ? '0' : '-40px',
+              ...(embedded ? { minHeight: 0, overflow: 'hidden', containerType: 'size' } : {}),
             }}
           >
             <Box style={{ ...chatContentColumnStyle() }}>
@@ -1757,7 +1794,7 @@ function ChatContent() {
                   </Flex>
                 ) : (
                   <>
-                    <Box style={{ marginBottom: 'var(--space-4)' }}>
+                    <Box className="chat-welcome-mark" style={{ marginBottom: 'var(--space-4)' }}>
                       <LottieLoader
                         autoplay
                         loop
@@ -1765,6 +1802,7 @@ function ChatContent() {
                       />
                     </Box>
                     <Box
+                      className="chat-welcome-greeting"
                       style={{
                         textAlign: 'center',
                         marginBottom: isMobile ? 'var(--space-5)' : 'var(--space-6)',
@@ -2060,11 +2098,13 @@ function ChatContent() {
       {chatHeader.sidebars}
 
       {/* Command palette overlay (⌘+K) */}
-      <ChatSearch
-        open={isCommandPaletteOpen}
-        initialQuery={paletteQuery}
-        onClose={() => setIsCommandPaletteOpen(false)}
-      />
+      {!embedded && (
+        <ChatSearch
+          open={isCommandPaletteOpen}
+          initialQuery={paletteQuery}
+          onClose={() => setIsCommandPaletteOpen(false)}
+        />
+      )}
     </Flex>
   );
 }

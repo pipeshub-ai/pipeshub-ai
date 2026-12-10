@@ -306,6 +306,7 @@ import {
 } from './binders/change-notifier';
 import { processChangeOutbox } from './adapters/control-plane/process-changes';
 import type {
+  AiModePinSource,
   ConfiguredLlmSource,
   LabsStagesSource,
 } from './ports/pin-sources';
@@ -510,10 +511,15 @@ export interface AgentHarnessDependencies {
   };
   /**
    * What a pin reads besides policy (CPD-6): the deployment's configured LLMs
-   * and the org's Labs stages. Absent: a pin holds no `llm`, no models
-   * ceiling and only the two rollout switches.
+   * and the org's Labs stages, and the org's AI mode (pinned, and carried in
+   * the live layer). Absent: a pin holds no `llm`, no models ceiling, no
+   * `aiMode.*` row and only the two rollout switches.
    */
-  pin?: { models: ConfiguredLlmSource; stages: LabsStagesSource };
+  pin?: {
+    models: ConfiguredLlmSource;
+    stages: LabsStagesSource;
+    aiMode?: AiModePinSource;
+  };
   /** Probes of what this deployment runs beyond the journal and dispatch (e.g. the LiveBus). */
   capabilityProbes?: readonly CapabilityProbe[];
   /** The broker `control-plane-events` is consumed from (CPD-6); absent: this process hears only its own writes. */

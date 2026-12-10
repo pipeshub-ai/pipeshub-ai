@@ -31,8 +31,12 @@ from app.agents.actions.code_graph.repos import (
     matching_code_repos,
     repo_for_record,
     repo_not_found_message,
+    suggest_code_repos,
 )
 from app.agents.actions.code_graph.results import with_repo_commit
+from app.agents.actions.knowledge_graph.listing_citations import (
+    LISTING_CITATIONS_OFF_KEY,
+)
 from app.api.connection_limit import groups_outside_limit
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
@@ -219,10 +223,15 @@ async def _target(
             return _response({"error": repo_not_found_message(None, record_id)}, 404)
         if not repo:
             return found
-    matches = await matching_code_repos(graph_provider, org_id, user_id, repo or "")
-    matches = await _inside_limit(request, graph_provider, org_id, user_id, matches)
+    matches = await matching_code_repos(
+        graph_provider, org_id, user_id, repo or "",
+        keep=lambda repos: _inside_limit(request, graph_provider, org_id, user_id, repos),
+    )
     if not matches:
-        return _response({"error": repo_not_found_message(repo, record_id)}, 404)
+        # Only in the not-found path, and only readable repos inside the caller's limit.
+        near = await suggest_code_repos(graph_provider, org_id, user_id, repo or "")
+        near = await _inside_limit(request, graph_provider, org_id, user_id, near)
+        return _response({"error": repo_not_found_message(repo, record_id, [r.name for r in near])}, 404)
     if len(matches) > 1:
         names = sorted(r.qualified for r in matches)
         return _response({"error": ambiguous_repo_message(repo or "", names), "repos": names}, 409)
@@ -244,6 +253,8 @@ def _toolset(
             logger=logger, config_service=container.config_service(), graph_provider=graph_provider,
         ),
         "retrieval_service": retrieval_service,
+        # An API caller gets no answer to cite into.
+        LISTING_CITATIONS_OFF_KEY: True,
     })
 
 

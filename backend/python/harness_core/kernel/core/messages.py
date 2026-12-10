@@ -232,6 +232,9 @@ class AssistantMessage(BaseModel):
     # The context layer that shortened this message, on the per-call copy
     # only (see `UserMessage.compacted_by`).
     compacted_by: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    # As `UserMessage.pinned`: no context layer drops, summarises or shortens it (an earlier turn's answer whose
+    # history has its own compaction rule). Left out of every dump when unset.
+    pinned: bool = Field(default=False, exclude_if=lambda v: not v)
 
     @field_validator("content", mode="before")
     @classmethod

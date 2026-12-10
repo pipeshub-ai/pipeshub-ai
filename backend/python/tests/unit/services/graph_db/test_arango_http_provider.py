@@ -233,6 +233,22 @@ class TestConnect:
             assert provider.http_client is None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("exists", [True, False])
+    async def test_a_process_that_serves_reads_only_never_creates_the_database(self, provider, mock_config_service, exists) -> None:
+        from app.core.db.uow import reads_only
+
+        with patch(
+            "app.services.graph_db.arango.arango_http_provider.ArangoHTTPClient"
+        ) as mock_http_cls, reads_only():
+            mock_http_client = AsyncMock()
+            mock_http_client.connect.return_value = True
+            mock_http_client.database_exists.return_value = exists
+            mock_http_cls.return_value = mock_http_client
+
+            assert await provider.connect() is exists
+            mock_http_client.create_database.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_connect_http_connect_fails(self, provider, mock_config_service):
         with patch(
             "app.services.graph_db.arango.arango_http_provider.ArangoHTTPClient"
@@ -5875,6 +5891,15 @@ class TestRemoveNodesByField:
         )
         assert result == 1
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("field", ["_key", "_id", "id"])
+    async def test_a_key_field_is_refused(self, connected_provider, field) -> None:
+        with pytest.raises(ValueError, match="delete_nodes"):
+            await connected_provider.remove_nodes_by_field(
+                "virtualRecordToDocIdMapping", field, field_value="v1"
+            )
+        connected_provider.http_client.execute_aql.assert_not_awaited()
+
 
 # ===========================================================================
 # NEW TESTS: get_edges_to_node
@@ -7251,7 +7276,11 @@ class TestEnsureIndexesExtended:
         connected_provider.http_client.ensure_persistent_index = AsyncMock()
         await connected_provider._ensure_indexes()
         calls = connected_provider.http_client.ensure_persistent_index.await_args_list
-        assert sum(1 for c in calls if c.args[0] == "namedEntities") == 3
+        # Three of its own, and (orgId, _key) for the entity index rebuild's pages.
+        assert sum(1 for c in calls if c.args[0] == "namedEntities") == 4
+        assert any(
+            c.args[:2] == ("namedEntities", ["orgId", "_key"]) and c.kwargs.get("in_background") for c in calls
+        )
         assert sum(1 for c in calls if c.args[0] == "valueMentions") == 6
 
     @pytest.mark.asyncio

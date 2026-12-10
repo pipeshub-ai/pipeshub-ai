@@ -45,7 +45,9 @@ if TYPE_CHECKING:
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+# The graph_fixed_keys files seed fixed node keys into one shared Neo4j and ArangoDB, so two xdist workers would
+# overwrite each other's world. One group keeps them on one worker under `--dist loadgroup` (CI runs them serially).
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300), pytest.mark.xdist_group("graph_fixed_keys")]
 
 ARANGO_DB = "shared_content_choice_it"
 logger = logging.getLogger("shared-content-choice-it")
@@ -359,3 +361,8 @@ async def test_an_excluded_collection_never_names_the_record(collections_graph: 
             if got != want:
                 problems.append(f"filters={filters} dated={dated}: got {got} want {want}")
     assert not problems, problems
+    # Every copy, and the row-limited walk the record filter reads, leave it out too (its rows never count toward the limit).
+    assert await collections_graph.get_accessible_virtual_record_copies(sid("e-uid"), org, exclude_app_ids=off) == {"vr-shared": (sid("z"),)}
+    assert await collections_graph.record_filter_readable(
+        sid("e-uid"), org, connector_ids=[sid(KB_OFF), sid(CONNECTOR)], filters=None, time_range=None, exclude_app_ids=off, ceiling=1,
+    ) == (["vr-shared"], True)

@@ -390,6 +390,26 @@ class TestKnowledgeContextBuilder:
         assert mock_graph.await_args.kwargs["connection_sources"] == limit
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("with_scope", [True, False])
+    async def test_the_turns_people_scope_reaches_every_enrichment_and_the_text_scrub(self, records, with_scope) -> None:
+        async def admit(ids: list[str]) -> set[str]:
+            return set(ids)
+
+        scope = admit if with_scope else None
+        flatten, graph, fk = self._patches([_unit("a", 4, "a4", 0.2)], records)
+        with flatten, graph as mock_graph, fk as mock_fk, \
+                patch(f"{_BUILDER}.enrich_records_with_address_links", new_callable=AsyncMock) as mock_links, \
+                patch(f"{_BUILDER}.keep_record_text_inside_connection", new_callable=AsyncMock) as mock_text:
+            await KnowledgeContextBuilder(
+                blob_store=object(), graph_provider=object(), org_id="o1", user_id="u1", admit_ids=scope,
+            ).build([], {}, is_multimodal_llm=False, include_fk_children=True)
+
+        assert mock_graph.await_args.kwargs["admit_ids"] is scope
+        assert mock_links.await_args.kwargs["admit_ids"] is scope
+        assert mock_fk.await_args.kwargs["admit_ids"] is scope
+        assert mock_text.await_args.kwargs["admit_ids"] is scope
+
+    @pytest.mark.asyncio
     async def test_hits_carry_the_records_that_name_them(self, records) -> None:
         """Every hit, whatever its connector, is given the records joined to it by
         address or issue key, checked against the asking user."""

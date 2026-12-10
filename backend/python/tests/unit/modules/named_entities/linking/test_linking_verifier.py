@@ -126,3 +126,21 @@ def test_the_check_accepts_a_misspelling_as_the_same_name() -> None:
     from app.modules.named_entities.linking.verifier import INSTRUCTIONS
 
     assert "a misspelling" in INSTRUCTIONS
+
+
+@pytest.mark.asyncio
+async def test_a_private_mode_without_the_verifier_side_call_makes_no_model_call() -> None:
+    from app.agents.chat_modes.private_mode import ChatProfile, bound_profile
+    from app.ai_mode.budget import STARTING_BUDGETS
+    from app.ai_mode.contract import load_contract
+    from app.ai_mode.resolver import ResolvedMode
+
+    contract = load_contract()
+    cpu = ChatProfile(ResolvedMode("cpu", contract.policy("cpu"), "stored", False, None, contract.version, {}),
+                      STARTING_BUDGETS["cpu"])
+    llm = _Llm('{"1": [], "2": [], "3": [2]}')
+    with bound_profile(cpu):
+        assert await _verifier(llm).verify("q", LOOK_ALIKES) is None
+    assert llm.prompts == []
+    # Cloud still asks.
+    assert await _verifier(llm).verify("q", LOOK_ALIKES) == {0: [], 1: [], 2: [1]}

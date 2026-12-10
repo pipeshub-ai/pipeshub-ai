@@ -63,6 +63,10 @@ PASSWORD_PROTECTED = (
     "then upload it again."
 )
 FILE_TOO_LARGE = "This file is too large to index. Split it into smaller files and upload them."
+# A connector refused to send the file for its size and gave no reason of its own: the file stays at its source.
+SOURCE_FILE_TOO_LARGE = (
+    "This file is over its connector's size limit, so its content is not indexed. It can still be found by its name."
+)
 PROCESSING_TIMED_OUT = (
     "This file took too long to process. Try Reindex; if it keeps failing, split it "
     "into smaller files and upload them."
@@ -95,6 +99,7 @@ ENRICHMENT_STOPPED_CONNECTOR_REMOVED = (
     "finished adding extra details such as its topics and categories."
 )
 FOLDER_NOTHING_TO_INDEX = "Folders have no content of their own to index."
+FIELDS_ONLY_NOTHING_TO_INDEX = "Releases and iterations are found by their fields; they have no content of their own to index."
 ENRICHMENT_FAILED = (
     "This file is searchable, but PipesHub couldn't add extra details such as its "
     "topics and categories. Try Reindex to add them."
@@ -159,14 +164,36 @@ PARSE_WORKER_KILLED_RETRYING = (
     "The process reading this file was stopped because the server was short of memory, "
     "which is not a problem with the file. PipesHub will retry it automatically."
 )
+WAITING_FOR_PARSING_CAPACITY = "Waiting for parsing capacity. Indexing continues automatically."
+
+
+def _queued_reason_of(exc: BaseException | None) -> str | None:
+    """The ``queued_reason`` of ``exc`` or of an exception it was explicitly raised from, nearest first.
+
+    Looked up by attribute, never by type: the hand-back class lives in a module that imports this one. Only the
+    explicit ``__cause__`` chain is followed, so an exception that merely happened to be handled at the time
+    (``__context__``) does not lend its reason to a failure that has nothing to do with it.
+    """
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        reason = getattr(exc, "queued_reason", None)
+        if isinstance(reason, str) and reason:
+            return reason
+        exc = exc.__cause__
+    return None
 
 
 def retry_reason(exc: BaseException | None) -> str:
     """The reason to store on a record that failed this time and is queued to run again.
 
-    A parse worker killed under memory pressure says so: the next delivery usually succeeds once the
-    other work has eased, and nobody needs to split the file yet. Any other failure is the generic text.
+    A hand-back that says what the record waits for (``queued_reason``) is stored as it says it. A parse worker
+    killed under memory pressure says so: the next delivery usually succeeds once the other work has eased, and
+    nobody needs to split the file yet. Any other failure is the generic text.
     """
+    queued = _queued_reason_of(exc)
+    if queued is not None:
+        return queued
     if is_retrying_death(exc):
         return PARSE_WORKER_KILLED_RETRYING
     return RETRY_SCHEDULED
@@ -247,6 +274,20 @@ def unreadable_pages_note(pages: list[int]) -> str:
     named = ", ".join(str(run[0]) if len(run) == 1 else f"{run[0]}–{run[-1]}" for run in runs)
     label = "page" if len(numbers) == 1 else "pages"
     return f"Text on {label} {named} {_UNREADABLE_PAGES_SUFFIX}"
+
+
+_PAGE_DETECTION_FAILED_NOTE = (
+    "Pages without a text layer could not be looked for, so any such pages in this file may be missing from search and chat."
+)
+
+
+def page_detection_failed_note() -> str:
+    """The note on a record whose search for pages without a text layer failed; a clean re-parse clears it."""
+    return _PAGE_DETECTION_FAILED_NOTE
+
+
+def is_page_detection_failed_note(value: object) -> bool:
+    return value == _PAGE_DETECTION_FAILED_NOTE
 
 
 def is_unreadable_pages_note(value: object) -> bool:

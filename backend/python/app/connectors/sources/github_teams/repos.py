@@ -15,9 +15,10 @@ The flow, top to bottom, mirrors this file's layout:
                       emptied folders removed bottom-up.
 5. Record builders  — plain records handed to the data-entities processor,
                       which owns new-vs-update, versioning, and reindex decisions.
-6. Content streaming— raw bytes at index time: one Git Blob call by the
-                      record's sha (Contents API when it has none), and the
-                      oversized-413 guard.
+6. Content streaming— raw bytes at index time: from the git content cache by
+                      the record's sha (a miss is fetched from git by that sha,
+                      no REST quota), else one Git Blob call (Contents API
+                      when the size is unknown), and the oversized-413 guard.
 
 Failure ladder: incremental failure -> full sync same run; any persist failure
 -> checkpoint withheld -> redone next sync (all writes are idempotent upserts).
@@ -32,7 +33,9 @@ or classified, and records left from before are pruned. Every other file in
 the tree gets a record. Files above
 ``CODE_FILE_MAX_SIZE_BYTES`` still get a record (visible, name-searchable) but
 have content indexing switched off with a reason; the stream-time 413 guard
-covers the incremental path, where Compare Commits carries no blob size.
+covers records saved with no size (the incremental path, where Compare Commits
+carries no blob size, and a full-sync chunk that went to REST), and indexing
+stores that 413 as the same AUTO_INDEX_OFF with the same reason.
 
 External IDs are anchored on the stable numeric ``repo.id`` — never
 ``owner/repo`` or branch name — so renames/transfers never orphan a checkpoint
@@ -61,6 +64,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.content_cache.content_fetch import BlobTooLarge
 from app.connectors.core.base.content_cache.types import storable_path
 from app.connectors.core.base.error.stream_errors import (
+    SOURCE_REFUSAL_HEADER,
     not_downloadable,
     raise_for_stream_fetch,
 )
@@ -175,16 +179,22 @@ def _git_tree_entries(prefix: str, tree: Any) -> list[tuple[str, str, str, int |
 
 
 
-def _oversized(file_path: str, repo_name: str, size: int) -> HTTPException:
-    # 413 is TERMINAL for the indexing consumer: the record fails once with this
-    # reason instead of retrying, and stays synced and searchable by name.
+def too_large_reason(size: int) -> str:
+    """The reason a file over the content limit is not indexed: the same words whether the size was known at sync or only
+    at download. Shown to people, so it holds no path or repository name."""
+    return (
+        f"File is {size} bytes, above the {CODE_FILE_MAX_SIZE_BYTES}-byte "
+        "content-indexing limit; metadata synced, content not indexed"
+    )
+
+
+def _oversized(size: int) -> HTTPException:
+    # Marked as the source's refusal so indexing stores this detail as the reason: the record ends AUTO_INDEX_OFF, as it
+    # would have at sync had the size been known then, and stays searchable by name.
     return HTTPException(
         status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
-        detail=(
-            f"File {file_path!r} in {repo_name} is {size} bytes, above the "
-            f"{CODE_FILE_MAX_SIZE_BYTES}-byte content-indexing limit; "
-            "metadata synced, content not indexed"
-        ),
+        detail=too_large_reason(size),
+        headers={SOURCE_REFUSAL_HEADER: "1"},
     )
 
 
@@ -211,6 +221,13 @@ class ReposSync:
         """The branch whose code is synced: the admin's pick, else the repo's default."""
         return code_branch(self.c.sync_filters) or repo.default_branch
 
+    async def _is_empty(self, repo: GhObject) -> bool:
+        """True only when GitHub says so: it answers 409 "Git Repository is empty" for the commits."""
+        res = await self.c.runtime.ds_call(
+            self.c.data_source.list_commits_first_and_last, repo.owner.login, repo.name,
+        )
+        return res.status_code == HttpStatusCode.CONFLICT.value
+
     async def run(self, repo: GhObject) -> bool:
         """Sync a repo's code: incremental from the checkpoint's commit, full
         sync when there is none or the incremental pass fails.
@@ -235,6 +252,11 @@ class ReposSync:
                     "Branch %s chosen in the connector's filters does not exist in %s; "
                     "code not synced, existing records kept", branch, repo.full_name,
                 )
+            elif branch_res.status_code == HttpStatusCode.NOT_FOUND.value and await self._is_empty(repo):
+                # GitHub names "main" as the default of a repository with no commit, yet
+                # answers 404 for it. There is nothing to sync, and nothing to prune.
+                self.logger.info("Repo %s has no commits; skipping code sync", repo.full_name)
+                return True
             else:
                 self.logger.error(
                     "Failed to fetch branch %s for %s: %s", branch, repo.full_name, branch_res.error
@@ -1175,10 +1197,7 @@ class ReposSync:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
         if size is not None and size > CODE_FILE_MAX_SIZE_BYTES:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
-            record.reason = (
-                f"File is {size} bytes, above the {CODE_FILE_MAX_SIZE_BYTES}-byte "
-                "content-indexing limit; metadata synced, content not indexed"
-            )
+            record.reason = too_large_reason(size)
         return record
 
     async def _process_records(self, records: list[Record]) -> bool:
@@ -1240,19 +1259,19 @@ class ReposSync:
         # whose content must not be downloaded before the size guard below.
         size = getattr(record, "size_in_bytes", None)
         if record.file_hash and size is not None and size > CODE_FILE_MAX_SIZE_BYTES:
-            raise _oversized(file_path, repo.full_name, size)
+            raise _oversized(size)
         if record.file_hash:
-            # The blob fetched at sync time, hashed against its sha; a miss (never fetched, evicted, a server that
-            # died) is the per-file REST path below.
-            try:
-                cached = await self.git.read_blob(repo_id, record.file_hash, max_bytes=CODE_FILE_MAX_SIZE_BYTES)
-            except BlobTooLarge as large:  # refused from its header: a 100 MiB blob is never read into memory to be refused
-                raise _oversized(file_path, repo.full_name, large.size) from None
+            # The blob fetched at sync time, hashed against its sha. A miss (a chunk the sync sent to REST, an eviction)
+            # is fetched from git by its sha, which costs no REST quota; only when git cannot serve it does the per-file
+            # REST path below run.
+            cached = await self._read_from_git(repo_id, record.file_hash)
+            if cached is None and await self.git.fetch_blobs(repo, {record.file_hash: [file_path]}):
+                cached = await self._read_from_git(repo_id, record.file_hash)
             if cached is not None:
                 return cached
         if record.file_hash and size is not None:
             if size > CODE_FILE_MAX_SIZE_BYTES:
-                raise _oversized(file_path, repo.full_name, size)
+                raise _oversized(size)
             if size == 0:
                 return b""
             content = await self._fetch_blob_by_sha(repo, record, file_path)
@@ -1307,7 +1326,7 @@ class ReposSync:
         # indexed.
         blob_size = getattr(content_file, "size", None)
         if blob_size is not None and blob_size > CODE_FILE_MAX_SIZE_BYTES:
-            raise _oversized(file_path, repo.full_name, blob_size)
+            raise _oversized(blob_size)
         try:
             decoded = content_file.decoded_content
             if decoded:
@@ -1340,6 +1359,12 @@ class ReposSync:
             return content
         return b""
 
+    async def _read_from_git(self, repo_id: int, sha: str) -> bytes | None:
+        try:
+            return await self.git.read_blob(repo_id, sha, max_bytes=CODE_FILE_MAX_SIZE_BYTES)
+        except BlobTooLarge as large:  # refused from its header: a 100 MiB blob is never read into memory to be refused
+            raise _oversized(large.size) from None
+
     async def _fetch_blob_by_sha(
         self, repo: Any, record: CodeFileRecord, file_path: str,
     ) -> bytes | None:
@@ -1361,7 +1386,7 @@ class ReposSync:
             )
         blob_size = getattr(blob_res.data, "size", None)
         if blob_size is not None and blob_size > CODE_FILE_MAX_SIZE_BYTES:
-            raise _oversized(file_path, repo.full_name, blob_size)
+            raise _oversized(blob_size)
         blob_content = getattr(blob_res.data, "content", None)
         if not blob_content:
             raise not_downloadable(

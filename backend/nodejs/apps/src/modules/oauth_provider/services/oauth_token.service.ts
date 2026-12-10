@@ -46,7 +46,7 @@ import {
 import { JwtConfig, getJwtKeyFromConfig } from '../../../libs/utils/jwtConfig';
 import {
   FIRST_PARTY_DEVICE_CLIENT_ID,
-  isPatClientId,
+  hasEditableKnowledgeLimit,
   stripTokenDisplayPrefix,
 } from '../constants/constants';
 import {
@@ -498,10 +498,10 @@ export class OAuthTokenService {
         throw new InvalidTokenError('Token has been revoked');
       }
 
-      // A personal access token's owner can change its limit after it is
-      // signed, so the stored one is the limit. An OAuth app's token keeps the
-      // limit its user agreed to, which is the one it was signed with.
-      if (isPatClientId(payload.client_id)) {
+      // An editable limit (a personal access token's) can change after the
+      // token is signed, so the stored one is the limit. An OAuth app's token
+      // keeps the limit its user agreed to, which is the one it was signed with.
+      if (hasEditableKnowledgeLimit(payload.client_id)) {
         const stored = readStoredKnowledgeLimit(storedToken.knowledgeLimit);
         if (stored === 'unreadable') {
           throw new InvalidTokenError("Token's access limit could not be read");
@@ -795,29 +795,33 @@ export class OAuthTokenService {
     // RFC 7009: The authorization server validates...that the token was issued to the client
     // We include clientId in the query to ensure the token belongs to this client
 
-    if (!tokenType || tokenType === 'access_token') {
+    const revokeAccess = async (): Promise<boolean> => {
       if (
-        await this.inHolderOrg(tokenHash, 'access', () =>
+        !(await this.inHolderOrg(tokenHash, 'access', () =>
           repo.revokeAccessByHash(tokenHash, clientId),
-        )
+        ))
       ) {
-        this.logger.info('Access token revoked', { client_id: clientId });
-        return true;
+        return false;
       }
-    }
-
-    if (!tokenType || tokenType === 'refresh_token') {
+      this.logger.info('Access token revoked', { client_id: clientId });
+      return true;
+    };
+    const revokeRefresh = async (): Promise<boolean> => {
       if (
-        await this.inHolderOrg(tokenHash, 'refresh', () =>
+        !(await this.inHolderOrg(tokenHash, 'refresh', () =>
           repo.revokeRefreshByHash(tokenHash, clientId),
-        )
+        ))
       ) {
-        this.logger.info('Refresh token revoked', { client_id: clientId });
-        return true;
+        return false;
       }
-    }
+      this.logger.info('Refresh token revoked', { client_id: clientId });
+      return true;
+    };
 
-    return false;
+    // RFC 7009 §2.1: the hint only orders the lookup; a wrong hint must still revoke.
+    return tokenType === 'refresh_token'
+      ? (await revokeRefresh()) || (await revokeAccess())
+      : (await revokeAccess()) || (await revokeRefresh());
   }
 
   /**
@@ -1177,7 +1181,7 @@ export class OAuthTokenService {
 
   /**
    * Replace the knowledge limit stored on one live access token, scoped to the
-   * owning client and user. Only a personal access token's limit is read back
+   * owning client and user. Only an editable limit (hasEditableKnowledgeLimit) is read back
    * from storage on each request; every other token keeps the one it was
    * signed with. Returns the updated token, or null when there is none.
    */

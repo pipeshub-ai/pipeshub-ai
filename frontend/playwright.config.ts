@@ -223,6 +223,15 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
     },
 
+    // UI journeys that serve every API themselves (author-filters/*): only the built app is needed.
+    // AF_THEME=dark runs them in the dark theme.
+    {
+      name: 'served-ui',
+      testMatch: SPECS.servedUi,
+      retries: 0,
+      use: { ...devices['Desktop Chrome'], colorScheme: process.env.AF_THEME === 'dark' ? ('dark' as const) : ('light' as const) },
+    },
+
     // Unauthenticated tests — no dependencies, no saved state
     {
       name: 'unauthenticated',

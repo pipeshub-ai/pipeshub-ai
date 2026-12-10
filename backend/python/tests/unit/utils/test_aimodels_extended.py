@@ -648,6 +648,15 @@ class TestEmbeddingConfigHashIdentityForwarding:
         on = embedding_config_hash(self._cfg(identityForwardingEnabled=True))
         assert off != on
 
+    def test_a_changed_locality_changes_the_hash(self) -> None:
+        """A model entry that gains ``locality: "local"`` must rebuild the client: its guards, and the image provider
+        that a Private mode refuses for an entry not declared local, follow the declaration."""
+        from app.utils.aimodels import embedding_config_hash
+
+        declared = [{**self._cfg()[0], "locality": "local"}]
+        assert embedding_config_hash(self._cfg()) != embedding_config_hash(declared)
+        assert embedding_config_hash(declared) == embedding_config_hash([dict(declared[0])])
+
     def test_identical_forwarding_settings_hash_identically(self) -> None:
         from app.utils.aimodels import embedding_config_hash
 

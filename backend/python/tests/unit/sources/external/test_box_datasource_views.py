@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from box_sdk_gen.box.errors import BoxAPIError, RequestInfo, ResponseInfo
@@ -308,7 +308,8 @@ class TestSdkV10Shapes:
         assert [type(e.item).__name__ for e in listing.entries] == ["FileMini", "FolderMini"]
         sdk = Sdk()
         sdk.list_collaborations = SimpleNamespace(get_file_collaborations=lambda file_id, **_: listing)
-        connector = BoxConnector(logging.getLogger("test.box"), SimpleNamespace(org_id="org-1"), SimpleNamespace(),
+        processor = SimpleNamespace(org_id="org-1", skips_permission_writes=AsyncMock(return_value=False))  # licensed
+        connector = BoxConnector(logging.getLogger("test.box"), processor, SimpleNamespace(),
                                  SimpleNamespace(), "box-1", "team", "u-1")
 
         permissions = await connector._get_permissions("f1", "file", ds=BoxDataSource(holder(sdk), pool))

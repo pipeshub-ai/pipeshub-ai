@@ -42,6 +42,9 @@ _FK_NEIGHBOURS = (
 REGISTRY: dict[str, tuple[Rule, str]] = {
     # Visibility chosen by the caller.
     "get_record_by_external_id": (Rule.PARAM, "connector sync passes ALL through GraphDataStore"),
+    "get_records_by_connector_external_ids": (
+        Rule.PARAM, "get_record_by_external_id for a batch: GraphDataStore passes ALL for work periods",
+    ),
     "get_records_by_status": (Rule.PARAM, "reindex, rebuild and sync sweeps must skip the trash"),
     "get_records_by_parent": (Rule.PARAM, "a folder whose children are all trashed reads as empty"),
     "get_records_by_record_ids": (Rule.PARAM, "search hydrates only live records"),
@@ -64,6 +67,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "check_record_access_with_details": (Rule.LIVE, "the access check: trashed means no access"),
     "get_organization_record_reach": (Rule.LIVE, "a trashed record does not make an extracted organisation searchable"),
     "get_accessible_virtual_record_ids": (Rule.LIVE, "the search permission map"),
+    "get_accessible_virtual_record_copies": (Rule.LIVE, "the search permission map, every copy kept"),
     "filter_accessible_virtual_record_ids": (Rule.LIVE, "search permission check"),
     "filter_accessible_record_ids": (Rule.LIVE, "search permission check"),
     "get_stage_states_with_records": (
@@ -92,6 +96,8 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_entity_candidate_records": (Rule.LIVE, "knowledge-graph entity tools list these records to users"),
     "page_record_ids_by_type": (Rule.LIVE, "the record-people backfill links live records only"),
     "get_permitted_entity_records": (Rule.LIVE, "knowledge-graph entity tools list these records to users"),
+    "get_record_ids_matching": (Rule.LIVE, "callers list these records to users"),
+    "record_filter_page": (Rule.LIVE, "a filtered search's candidates; the access check then decides what is shown"),
     "get_record_query_candidates": (Rule.LIVE, "record queries count and list these records to users"),
     "get_record_query_rows": (Rule.LIVE, "record queries show these rows to users"),
     "get_records_for_named_entities": (Rule.LIVE, "entity filters and find_records_by_value list these records to users"),
@@ -135,6 +141,9 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_records_by_record_type": (Rule.ALL, _SYNC_LOOKUP),
     "get_existing_record_keys": (Rule.ALL, "upsert pre-check by key"),
     "page_records_for_vector_membership_backfill": (Rule.ALL, "backfill walks every stored record"),
+    "count_records_by_indexing_status": (
+        Rule.ALL, "the gauge counts every record from the status index alone; an isDeleted filter would read every record",
+    ),
     "get_virtual_record_ids_for_record_ids": (Rule.ALL, _BY_KEY),
     "get_virtual_record_holders": (
         Rule.ALL,
@@ -145,6 +154,11 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_parent_record_ids_by_relation_type": (Rule.ALL, _FK_NEIGHBOURS),
     # The people a record names; returns no record.
     "get_record_people": (Rule.ALL, _STRUCTURE),
+    "find_people_linked_to_records": (
+        Rule.ALL, "people of records the caller already checked the reader may read (the access check is LIVE)",
+    ),
+    # The Author and Last modified by of records the caller already resolved; returns no record.
+    "get_records_people_summary": (Rule.ALL, _STRUCTURE),
     # The CRM accounts a record belongs to (KG-13); returns no record.
     "get_record_organizations": (Rule.ALL, _STRUCTURE),
     "get_record_parent_adjacency": (
@@ -211,13 +225,30 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     ),
     # Writes.
     "records_accept_indexed_copy": (Rule.ALL, "reads the records collection's schema, never a record"),
+    "record_filter_indexes_ready": (Rule.ALL, "reads the store's index state, never a record"),
+    "record_filter_access": (Rule.ALL, "reads the reader's grants on one connector, never a record"),
+    "record_filter_estimate": (
+        Rule.ALL, "a bounded count that only picks which filter drives a search; it returns no record",
+    ),
+    "record_filter_readable": (Rule.LIVE, "the reader's readable records, the record-filter engine's other driver"),
+    "record_filter_matching": (
+        Rule.ALL, "tests the live copies get_vrid_copies returned against a filter; it adds no record",
+    ),
     "reindex_single_record": (Rule.WRITE, "refuses a deleted record"),
     "reindex_record_group_records": (Rule.WRITE, "walks with get_records_by_record_group"),
     "update_indexing_status_for_record_ids": (Rule.WRITE, ""),
     "update_record_fields_for_ids": (Rule.WRITE, "the request of a Force reindex, by id, whatever the record's status"),
+    "get_waiting_record_page": (Rule.ALL, "the stranded sweep reads the waiting rows as get_documents_paginated did, trashed ones too; it skips a trashed one itself (is_live_record) where that matters"),
+    "mark_waiting_records": (Rule.WRITE, "gives records that wait the marker and a numeric queue time, by key; it touches no other field"),
+    "get_waiting_split_page": (Rule.ALL, "the same rows as get_waiting_record_page, read from the indexes of the three kinds the sweep can send; the sweep skips a trashed one itself"),
+    "get_virtual_record_mappings_page": (Rule.ALL, "mapping rows, not records: the orphan sweep asks the trash separately (get_virtual_record_ids_in_use with DELETED)"),
     "get_records_with_refresh_intent": (Rule.LIVE, "the intent sweep's read leaves the trash out; it re-reads each record under its lease"),
     "claim_push_record": (Rule.WRITE, "claims a push of a live record only: a trashed record never matches"),
     "retag_push_record": (Rule.WRITE, "retags a live pushed record only"),
+    "ensure_record_change_index": (Rule.WRITE, "creates an index; reads and writes no record"),
+    "record_change_index_online": (Rule.WRITE, "reads an index state; reads no record"),
+    "get_records_updated_since": (Rule.LIVE, "the projection sweep's change seek: live records of one connector and org"),
+    "get_records_needing_projection": (Rule.LIVE, "the projection sweep's walk: live records of one connector and org"),
     "set_record_properties": (Rule.WRITE, "writes projected values onto a record the caller read live; on a trashed one they are inert"),
     "compare_and_set_record_fields": (Rule.WRITE, "writes only records still on the given contentRev"),
     "stage_states_delete_for_virtual_records": (

@@ -39,6 +39,8 @@ export { useMemberAccountActions } from '@/app/(main)/workspace/users/components
 export { isMcpInstanceReadOnly, McpInheritedBadge, McpInheritedCallout, McpInstanceBadges } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-inheritance-guards';
 // Who may use an organization MCP server (OSS: everyone, so nothing to manage)
 export { McpManageAccess } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-manage-access';
+// Adding a file to a skill from an upload (OSS: none; skill files are written as text)
+export { SkillFileUpload } from '@/app/(main)/workspace/skills/personal/components/skill-file-upload';
 export { useUserPermission } from '@/lib/hooks/use-user-permission';
 export { PermissionLockIcon } from '@/app/components/ui/permission-lock-icon';
 export { PermissionDeniedDialog, usePermissionDeniedDialog } from '@/app/components/ui/permission-denied-dialog';
@@ -89,6 +91,10 @@ export { EnterpriseFeatureNotice } from '@/app/components/ui/enterprise-badge';
 export { LabsExtras } from '@/app/(main)/workspace/labs/components/labs-extras';
 // Which edition this is, on General settings (OSS: Community Edition, with a link to what Enterprise adds)
 export { WorkspaceEditionSection } from '@/app/(main)/workspace/general/edition-section';
+// What an OAuth app that uses client_credentials may see (OSS: no limit; one it already has can only be removed)
+export { ClientCredentialsKnowledgeLimitField, clientCredentialsKnowledgeLimit } from '@/app/(main)/workspace/developer-settings/oauth2/components/client-credentials-knowledge-limit';
+// More of a service token's mint form, and more for each listed token (OSS: none)
+export { ServiceTokenMintExtras, ServiceTokenRowExtras } from '@/app/(main)/workspace/service-accounts/components/service-token-extras';
 export { McpAgentApprovalsNotice } from '@/app/(main)/agents/agent-builder/components/mcp-agent-approvals-notice';
 // Rules beyond the usual one that decide who approves an ask, and the card's note for one (OSS: none; nothing shown)
 export { approvalAskRules } from '@/app/(main)/chat/approval-ask-rules';

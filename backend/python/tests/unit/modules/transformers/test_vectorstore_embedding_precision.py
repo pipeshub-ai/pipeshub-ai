@@ -7,6 +7,7 @@ from langchain_core.documents import Document
 
 from app.services.vector_db.collection_epoch import Fence
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
+from tests.support.write_batch import write_batch
 from tests.unit.modules.transformers.test_vectorstore_point_ids import (
     _make_vectorstore,
     _meta,
@@ -25,7 +26,7 @@ async def _upsert(embedder: object, witnessed: tuple[str, bool] | None) -> list:
     store.dense_embeddings = embedder
     store.graph_provider.get_document = AsyncMock(return_value={"_key": "r1"})
 
-    async def embed(texts, record_id, witness_out=None):  # noqa: ANN202
+    async def embed(texts, record_id, witness_out=None, **_kw):  # noqa: ANN202
         if witnessed is not None and witness_out is not None:
             witness_out.append(witnessed)
         return [[0.1, 0.2]]
@@ -36,7 +37,7 @@ async def _upsert(embedder: object, witnessed: tuple[str, bool] | None) -> list:
     store._guard.capture = AsyncMock(return_value=Fence("records", "t0"))
     store._guard.confirm_after_write = AsyncMock()
     store._guard.verify_batch = AsyncMock()
-    await store._embed_and_upsert_documents(
+    await write_batch(store,
         [Document(page_content="alpha", metadata=_meta())], "r1", "records",
     )
     store.verified = store._guard.verify_batch
@@ -67,7 +68,7 @@ async def test_a_refusal_stops_the_batch_before_the_upsert() -> None:
     store.dense_embeddings = _Bundled()
     store.graph_provider.get_document = AsyncMock(return_value={"_key": "r1"})
 
-    async def embed(texts, record_id, witness_out=None):  # noqa: ANN202
+    async def embed(texts, record_id, witness_out=None, **_kw):  # noqa: ANN202
         witness_out.append(("fp32", False))
         return [[0.1, 0.2]]
 
@@ -78,7 +79,7 @@ async def test_a_refusal_stops_the_batch_before_the_upsert() -> None:
     store._guard.confirm_after_write = AsyncMock()
     store._guard.verify_batch = AsyncMock(side_effect=PrecisionFlip("index holds int8-w"))
     with pytest.raises(PrecisionFlip):
-        await store._embed_and_upsert_documents([Document(page_content="a", metadata=_meta())], "r1", "records")
+        await write_batch(store, [Document(page_content="a", metadata=_meta())], "r1", "records")
     store.vector_db_service.upsert_points.assert_not_awaited()
 
 
@@ -98,7 +99,7 @@ async def test_the_resume_key_does_not_change_when_a_batch_has_been_witnessed() 
     store.dense_embeddings = _Bundled()
     store.graph_provider.get_document = AsyncMock(return_value={"_key": "r1"})
 
-    async def embed(texts, record_id, witness_out=None):  # noqa: ANN202
+    async def embed(texts, record_id, witness_out=None, **_kw):  # noqa: ANN202
         witness_out.append(("int8-w", False))
         return [[0.1, 0.2]]
 
@@ -108,5 +109,5 @@ async def test_the_resume_key_does_not_change_when_a_batch_has_been_witnessed() 
     store._guard.capture = AsyncMock(return_value=Fence("records", "t0"))
     store._guard.confirm_after_write = AsyncMock()
     store._guard.verify_batch = AsyncMock()
-    await store._embed_and_upsert_documents([Document(page_content="alpha", metadata=_meta())], "r1", "records")
+    await write_batch(store, [Document(page_content="alpha", metadata=_meta())], "r1", "records")
     assert store._embed_key() == before  # a retry of the same attempt is still resuming it

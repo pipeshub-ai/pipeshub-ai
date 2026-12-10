@@ -10,7 +10,8 @@
 # from ./postgres and backend/db/Dockerfile) and, by hand, the nine PG_*_PASSWORD values in .env (see env.template). The postgres, pgbouncer and pipeshub-migrate services start without
 # their profiles. Start order: postgres healthy, pgbouncer healthy, pipeshub-migrate exits 0, then the placement, fold and upkeep
 # workers and the app; if the migration fails the app never starts (see postgres/README.md).
-# The PostgreSQL metrics exporters keep their opt-in `postgres-metrics` profile here too; switching it on needs PG_MONITOR_PASSWORD in .env.
+# The PostgreSQL metrics exporters keep their `postgres-metrics` profile here too: install.sh adds it (PIPESHUB_PG_METRICS=off leaves it
+# out); by hand, add it to COMPOSE_PROFILES with PG_MONITOR_PASSWORD in .env.
 services:
   # Removed from the project, not moved to a profile: `--profile "*"` would start a profiled service again.
   mongodb: !reset null
@@ -133,6 +134,7 @@ services:
       - PG_CORE_QUERY_URL=postgresql://pipeshub_query_login:${PG_QUERY_PASSWORD:?PG_QUERY_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       - PG_CORE_INDEXING_URL=postgresql://pipeshub_indexing_login:${PG_INDEXING_PASSWORD:?PG_INDEXING_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       - PG_CORE_CONNECTORS_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?PG_CONNECTORS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
+      - PG_CORE_KH_READ_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?PG_CONNECTORS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub_kh
       - PG_CORE_URL=postgresql://pipeshub_kv_login:${PG_KV_PASSWORD:?PG_KV_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       - PG_RUNTIME_SERVICE=kv
       # LISTEN needs a session, so this one bypasses the transaction pooler; the login only listens.

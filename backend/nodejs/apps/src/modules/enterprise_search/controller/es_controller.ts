@@ -125,9 +125,12 @@ import {
   newReadable,
   messageActor,
   redactMessagesFor,
+  withoutProvenance,
+  connectionLimitOf,
   redactSearchesFor,
   redactWithTurns,
   viewerOf,
+  withShownProvenance,
   startsTurn,
   type Readable,
   type ViewerMessage,
@@ -250,6 +253,7 @@ import {
 } from '../services/conversation/turn/turn-lifecycle';
 import {
   inShortTransaction,
+  sentRunId,
   TurnRun,
 } from '../services/conversation/turn/turn-run';
 import type { TurnAnswerHooks } from '../services/conversation/turn/turn-extension';
@@ -797,7 +801,12 @@ const readerOfRequest = (req: AuthenticatedUserRequest): Reader => ({
 /** The chat a guarded request reads, as the reader check needs it: who owns it and who it is shared with (`readSessionOf`). */
 const readerSessionOf = (
   req: AuthenticatedUserRequest,
-  fallback: { _id: string; orgId: string; userId?: string },
+  fallback: {
+    _id: string;
+    orgId: string;
+    userId?: string;
+    sharedWith?: unknown;
+  },
 ): ReaderSession => {
   // A route with no conversation guard (a list) has no grant: the chat as the handler read it.
   const granted = readSessionOf(req);
@@ -824,6 +833,8 @@ const redactForViewer = async <M extends object>(
     string,
     { userId?: string; initiator?: string }
   > = new Map(),
+  /** Who each chat is shared with and since when: a member added "from now on" reads its rows from then (the join cut). */
+  sharedWithOf: (sessionId: string) => unknown = () => undefined,
 ): Promise<M[]> => {
   const bySession = new Map<string, number[]>();
   messages.forEach((m, i) => {
@@ -844,6 +855,9 @@ const redactForViewer = async <M extends object>(
         _id: sid,
         orgId: String(req.user?.orgId),
         ...(chat?.userId !== undefined && { userId: chat.userId }),
+        ...(sharedWithOf(sid) !== undefined && {
+          sharedWith: sharedWithOf(sid),
+        }),
       }),
       rows,
       {
@@ -855,7 +869,11 @@ const redactForViewer = async <M extends object>(
         perRecordView: async <R extends object>(list: R[], settled: Readable) =>
           redactWithTurns(
             appConfig,
-            viewerOf(req.user?.userId, req.user?.orgId),
+            viewerOf(
+              req.user?.userId,
+              req.user?.orgId,
+              connectionLimitOf(req.user),
+            ),
             list,
             ownerOf as unknown as (
               message: ViewerMessage,
@@ -934,6 +952,8 @@ const redactPageForViewer = async <M extends object>(
   const lead = edges.lead as unknown as M[];
   const all = [...lead, ...messages, ...(edges.trail as unknown as M[])];
   const page = new Set<object>(messages);
+  // One settled read for the check and the provenance pass after it.
+  const settled = newReadable();
   const { rows } = await readerView(
     readerOfRequest(req),
     readerSessionOf(req, conversation),
@@ -941,6 +961,7 @@ const redactPageForViewer = async <M extends object>(
     {
       member: true,
       appConfig,
+      known: settled,
       ...(conversation.initiator !== undefined && {
         ownerId: conversation.initiator,
       }),
@@ -953,7 +974,11 @@ const redactPageForViewer = async <M extends object>(
           all,
           await redactMessagesFor(
             appConfig,
-            viewerOf(req.user?.userId, req.user?.orgId),
+            viewerOf(
+              req.user?.userId,
+              req.user?.orgId,
+              connectionLimitOf(req.user),
+            ),
             all as unknown as ViewerMessage[],
             ownerOf as unknown as (
               message: ViewerMessage,
@@ -963,6 +988,7 @@ const redactPageForViewer = async <M extends object>(
               leadUnknown: edges.leadUnknown,
               trailUnknown: edges.trailUnknown,
               checkFailed,
+              provenance: true,
               // The harness decided the citations of this page's messages for the viewer; rows read past its edges it never saw.
               ...(citationsDecided && {
                 citationsDecided: (m: ViewerMessage) => page.has(m),
@@ -972,9 +998,15 @@ const redactPageForViewer = async <M extends object>(
         ),
     },
   );
-  return withAuthorsOf(
-    messages,
-    rows.slice(lead.length, lead.length + messages.length),
+  // Provenance on what the page shows, an answer its label decided included.
+  return withShownProvenance(
+    appConfig,
+    viewerOf(req.user?.userId, req.user?.orgId, connectionLimitOf(req.user)),
+    withAuthorsOf(
+      messages,
+      rows.slice(lead.length, lead.length + messages.length),
+    ),
+    settled,
   );
 };
 
@@ -1815,7 +1847,7 @@ export const getConversationById =
 
       res.status(200).json(response);
     } catch (error: any) {
-      logger.error('Error fetching conversation', {
+      logger[logLevelFor(error)]('Error fetching conversation', {
         requestId,
         conversationId,
         error: error.message,
@@ -2900,7 +2932,7 @@ async function regenerateAnswersInternal(
         if (plainConversation) {
           plainConversation = await conversationForViewer(
             appConfig,
-            viewerOf(userId, orgId),
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
             plainConversation as { messages?: unknown },
             {
               ...(messageId !== undefined && { freshIds: [messageId] }),
@@ -3026,6 +3058,7 @@ async function regenerateAnswersInternal(
       lease: gate.lease,
       requestedBy: String(userId),
       inReplyTo: userQuery._id,
+      ...sentRunId(req.body),
       ...(regenGuest !== undefined && { respondingAgentKey: regenGuest }),
       replaces: messageId,
       ...(editedQuery !== null && { editedQuestion: editedQuery }),
@@ -3486,7 +3519,7 @@ async function regenerateAnswersInternal(
           );
           const shownConversation = await conversationForViewer(
             appConfig,
-            viewerOf(userId, orgId),
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
             responseConversation as { messages?: unknown },
             {
               known: accessMemo,
@@ -3805,15 +3838,18 @@ export const cancelConversationStream =
       }
       res.status(HTTP_STATUS.OK).json(aiResponse.data);
     } catch (error: any) {
-      logger.error('Error cancelling conversation stream', {
-        requestId,
-        conversationId,
-        runId,
-        error: error.message,
-      });
       const backendError = handleBackendError(
         error,
         'Cancel Conversation Stream',
+      );
+      logger[logLevelFor(backendError)](
+        'Error cancelling conversation stream',
+        {
+          requestId,
+          conversationId,
+          runId,
+          error: error.message,
+        },
       );
       next(backendError);
     }
@@ -4377,7 +4413,7 @@ export const updateFeedbackWith =
 
       res.status(200).json(response);
     } catch (error: any) {
-      logger.error('Error updating conversation feedback', {
+      logger[logLevelFor(error)]('Error updating conversation feedback', {
         requestId,
         message: 'Error updating conversation feedback',
         error: error.message,
@@ -4711,6 +4747,13 @@ export const listAllArchivesConversation =
       const chatOwnerBySession = new Map(
         conversations.map((c) => [c._id, c.userId]),
       );
+      // Who each chat is shared with and since when: a member added "from now on" reads its rows from then (the join cut).
+      const sharedWithBySession = new Map(
+        conversations.map((c) => [
+          c._id,
+          (c as { sharedWith?: unknown }).sharedWith,
+        ]),
+      );
       // Each archived chat's rows as its detail shows them to the caller, sources included; none they are given none of.
       const allMessages = await conversationExtensions().views.viewSources(
         withoutAbsent(
@@ -4725,6 +4768,7 @@ export const listAllArchivesConversation =
                 { userId: c.userId, initiator: c.initiator },
               ]),
             ),
+            (sid) => sharedWithBySession.get(sid),
           ),
         ),
         viewerOf(userId, orgId),
@@ -5067,7 +5111,10 @@ export const search =
             content: result.content,
             chunkIndex: result.chunkIndex ?? 0, // fallback to 0 if not present
             citationType: result.citationType,
-            metadata: result.metadata as unknown as Record<string, unknown>,
+            // Provenance is worked out per viewer when read; a saved search never stores it.
+            metadata: withoutProvenance(
+              result.metadata as unknown as Record<string, unknown>,
+            ),
           }))
         : undefined;
 
@@ -5286,7 +5333,7 @@ export const searchHistory =
       const response = {
         searchHistory: await redactSearchesFor(
           appConfig,
-          viewerOf(userId, orgId),
+          viewerOf(userId, orgId, connectionLimitOf(req.user)),
           plain,
         ),
         pagination: buildPaginationMetadata(totalCount, page, limit),
@@ -5356,7 +5403,11 @@ export const getSearchById =
       res
         .status(HTTP_STATUS.OK)
         .json(
-          await redactSearchesFor(appConfig, viewerOf(userId, orgId), search),
+          await redactSearchesFor(
+            appConfig,
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
+            search,
+          ),
         );
     } catch (error: any) {
       logger.error('Error getting search by ID', {
@@ -6289,6 +6340,10 @@ export const deleteAgent =
           );
         }
       }
+      // Asked while the agent can still say who may use it; a build that keeps none of its chats gets ready nothing.
+      const keeping = agentKey
+        ? await chatsToKeep(req, agentKey, requestId)
+        : undefined;
       const aiCommand = new AIServiceCommand(aiCommandOptions);
       const aiResponse = await aiCommand.execute();
       if (!aiResponse) {
@@ -6299,13 +6354,22 @@ export const deleteAgent =
       }
       const agent = aiResponse.data;
       conversationExtensions().agents.changed(callerIdentityOf(req), agentKey);
-      // Every member's chats go with the agent; the agent purge task repeats this before it removes the agent for good.
+      // Every member's chats go with the agent, but those the build keeps; the agent purge task repeats this before it
+      // removes the agent for good.
       if (agentKey) {
         try {
+          const kept = await keptAfterDelete(
+            keeping,
+            orgId,
+            agentKey,
+            requestId,
+          );
           const chats = await convRepo().softDeleteByAgent(
             orgId,
             agentKey,
             userId,
+            undefined,
+            kept,
           );
           logger.info('agent.chats_deleted', {
             requestId,
@@ -6368,6 +6432,59 @@ export const deleteAgent =
     }
   };
 
+/**
+ * What the build gets ready to keep of an agent's chats before the agent is deleted. A failure keeps none: the chats go
+ * with the agent, as they always did.
+ */
+const chatsToKeep = async (
+  req: AuthenticatedUserRequest,
+  agentKey: string,
+  requestId: string | undefined,
+): Promise<(() => Promise<readonly string[]>) | undefined> => {
+  try {
+    return await conversationExtensions().agents.deleting(
+      callerIdentityOf(req),
+      agentKey,
+    );
+  } catch (error) {
+    logger.warn('agent.chats_keep_unready', {
+      requestId,
+      agentKey,
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+    return undefined;
+  }
+};
+
+/** The ids of the agent's chats to keep, once it is deleted; none when they can't be told. */
+const keptAfterDelete = async (
+  keeping: (() => Promise<readonly string[]>) | undefined,
+  orgId: string,
+  agentKey: string,
+  requestId: string | undefined,
+): Promise<readonly string[]> => {
+  if (!keeping) return [];
+  try {
+    const kept = await keeping();
+    if (kept.length > 0)
+      logger.info('agent.chats_kept', {
+        requestId,
+        orgId,
+        agentKey,
+        chats: kept.length,
+      });
+    return kept;
+  } catch (error) {
+    logger.warn('agent.chats_keep_failed', {
+      requestId,
+      orgId,
+      agentKey,
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+    return [];
+  }
+};
+
 /** The agent purge, before it removes a deleted agent for good: every chat of that agent in the token's org. */
 export const deleteAgentChatsInternal =
   (keyValueStoreService?: KeyValueStoreService) =>
@@ -6381,7 +6498,18 @@ export const deleteAgentChatsInternal =
       const agentKey = req.params.agentKey;
       if (!orgId) throw new BadRequestError('Organization ID is required');
       if (!agentKey) throw new BadRequestError('Agent key is required');
-      const deleted = await convRepo().softDeleteByAgent(orgId, agentKey, null);
+      // A chat the delete kept stays: an unreadable list fails the purge, which runs again, rather than delete it.
+      const kept = await conversationExtensions().agents.keptChats(
+        orgId,
+        agentKey,
+      );
+      const deleted = await convRepo().softDeleteByAgent(
+        orgId,
+        agentKey,
+        null,
+        undefined,
+        kept,
+      );
       // Only the agent purge calls this: the schedules the delete disabled go with the agent.
       const schedules = await createScheduleStore().purgeAgent(orgId, agentKey);
       let slackBots = 0;
@@ -6884,7 +7012,7 @@ export const getAgentConversationById =
 
       res.status(200).json(response);
     } catch (error: any) {
-      logger.error('Error fetching conversation', {
+      logger[logLevelFor(error)]('Error fetching conversation', {
         requestId,
         conversationId,
         error: error.message,

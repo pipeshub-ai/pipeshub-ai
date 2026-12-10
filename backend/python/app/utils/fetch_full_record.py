@@ -20,8 +20,14 @@ from app.models.entities import (
     TicketRecord,
     substitute_user_email,
 )
+from app.modules.authz.chat_content_access import is_chat_content
 from app.modules.demo_data.access import excluded_demo_connector_ids
-from app.modules.pipeline.parse_now import READY, max_per_call, parse_outcome
+from app.modules.pipeline.parse_now import (
+    CHAT_CONTENT,
+    READY,
+    max_per_call,
+    parse_outcome,
+)
 from app.modules.transformers.blob_storage import BlobStorage
 from app.services.featureflag.platform_settings import parse_now_wait_seconds
 from app.services.graph_db.common.record_visibility import (
@@ -50,6 +56,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from app.modules.pipeline.parse_now import ParseNow
+    from app.utils.chat_helpers import AdmitIds
 
 logger = create_logger(__name__)
 
@@ -90,11 +97,14 @@ async def _apply_live_ticket_context_metadata(
     connection_sources: Mapping[str, Iterable[str]] | None = None,
     org_id: str = "",
     user_id: str = "",
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """Upgrade ticket context_metadata with live Jira fields (fetch_full_record only).
 
     For a connected app whose limit does not cover the ticket's whole app, a
-    live line that names another issue or the project is left out."""
+    live line that names another issue or the project is left out. An issue the
+    turn's people scope (``admit_ids``) does not admit is not named either; if the
+    scope cannot answer, none is."""
     if not config_service:
         return
 
@@ -141,6 +151,14 @@ async def _apply_live_ticket_context_metadata(
         keys = await asyncio.gather(*(key_of(i) for i in issue_ids))
         key_to_ext = {k: i for i, k in zip(issue_ids, keys, strict=True) if k}
         ok = await accessible_node_ids_for_enrichment(graph_provider, set(key_to_ext), user_id, org_id)
+        if admit_ids is not None and ok:
+            from app.utils.chat_helpers import _not_admitted
+
+            try:
+                ok = set(ok) - await _not_admitted(admit_ids, set(ok))
+            except Exception:
+                logger.warning("Could not check the people for the issues related to %s", record_key, exc_info=True)
+                return set()
         return {key_to_ext[k] for k in ok}
 
     live = await record_instance.to_llm_context_with_live_fields(
@@ -164,6 +182,7 @@ async def _enrich_sql_table_with_fk_relations(
     user_id: str = "",
     org_id: str = "",
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> dict[str, Any]:
     """Add the tables a SQL_TABLE record is linked to by a foreign key.
 
@@ -171,7 +190,8 @@ async def _enrich_sql_table_with_fk_relations(
     ``fk_child_record_ids``: one dict per live related table the user may
     access, with its record id, table name and columns. ``user_id`` and
     ``org_id`` say whose fetch this is; ``connection_sources`` is a connected
-    app's limit, and a table outside it is not named.
+    app's limit, and a table outside it is not named; ``admit_ids`` is the turn's people scope, which holds the
+    same way.
     """
     from app.config.constants.arangodb import RecordRelations
 
@@ -219,6 +239,14 @@ async def _enrich_sql_table_with_fk_relations(
             allowed -= await outside_connection(graph_provider, user_id, org_id, allowed, connection_sources)
         except Exception:
             logger.warning("Could not check the limit for the tables related to %s", record_id, exc_info=True)
+            allowed = set()
+    if admit_ids is not None and allowed:
+        from app.utils.chat_helpers import _not_admitted
+
+        try:
+            allowed -= await _not_admitted(admit_ids, allowed)
+        except Exception:
+            logger.warning("Could not check the people for the tables related to %s", record_id, exc_info=True)
             allowed = set()
     fk_child_ids = [e for e in fk_child_ids if fk_id(e) in allowed]
     fk_parent_ids = [e for e in fk_parent_ids if fk_id(e) in allowed]
@@ -293,9 +321,11 @@ class _RecordResolver:
         known_own: set[str] | None = None,
         connection_sources: Mapping[str, Iterable[str]] | None = None,
         parse_now: ParseNow | None = None,
+        admit_ids: AdmitIds | None = None,
     ) -> None:
         self._map = virtual_record_id_to_result
         self._connection_sources = connection_sources
+        self._admit_ids = admit_ids
         self._gate = gate
         self._known_own = known_own or set()
         self._graph_provider = graph_provider
@@ -474,7 +504,9 @@ class _RecordResolver:
     ) -> tuple[str, dict[str, Any] | None, str | None]:
         status = graph_record.get("indexingStatus") or "unknown"
         if self._parse_now is None:
-            return await self._describe(record_id, graph_record, status)
+            return await self._describe(
+                record_id, graph_record, CHAT_CONTENT if is_chat_content(graph_record) else status,
+            )
         parse, status = await self._parse_now.assess(self._graph_provider, graph_record)
         if not parse:
             return await self._describe(record_id, graph_record, status)
@@ -621,6 +653,7 @@ class _RecordResolver:
             connection_sources=self._connection_sources,
             org_id=self._org_id or "",
             user_id=self._user_id or "",
+            admit_ids=self._admit_ids,
         )
         record_type = record.get("record_type") or record.get("recordType")
         if record_type == "SQL_TABLE" and self._graph_provider:
@@ -629,6 +662,7 @@ class _RecordResolver:
             return await get_sql_extension().enrich_sql_table(
                 record, self._graph_provider, user_id=self._user_id or "", org_id=self._org_id or "",
                 connection_sources=self._connection_sources, blob_store=self._ensure_blob_store,
+                admit_ids=self._admit_ids,
             )
         return record
 
@@ -645,6 +679,7 @@ async def _fetch_multiple_records_impl(
     parse_now: ParseNow | None = None,
     caller_user_id: str | None = None,
     gate: RecordReadGate | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> dict[str, Any]:
     """
     Fetch multiple complete records at once.
@@ -718,6 +753,7 @@ async def _fetch_multiple_records_impl(
         known_own=accessible if caller_user_id is None else None,
         connection_sources=connection_sources,
         parse_now=parse_now,
+        admit_ids=admit_ids,
     )
     await resolver.decide(list(dict.fromkeys(record_ids)))
 
@@ -750,10 +786,10 @@ async def _fetch_multiple_records_impl(
         resolutions = [finished.get(r[0], r) for r in resolutions]
     # Additive: callers that know nothing of it still get the reasons above.
     not_indexed = {rid: resolver.not_indexed[rid] for rid in record_ids if rid in resolver.not_indexed}
-    if not_indexed and connection_sources is not None:
+    if not_indexed and (connection_sources is not None or admit_ids is not None):
         described = [{"id": rid, "context_metadata": entry.get("context")} for rid, entry in not_indexed.items()]
         await keep_record_text_inside_connection(
-            described, graph_provider, user_id or "", org_id or "", connection_sources,
+            described, graph_provider, user_id or "", org_id or "", connection_sources, admit_ids=admit_ids,
         )
         not_indexed = {
             rec["id"]: {**not_indexed[rec["id"]], "context": rec["context_metadata"]} for rec in described
@@ -774,9 +810,10 @@ async def _fetch_multiple_records_impl(
         # id, a record does not pass through the search pipeline that adds them.
         await enrich_read_records_with_address_links(
             found_records, graph_provider, org_id, user_id=user_id, connection_sources=connection_sources,
+            admit_ids=admit_ids,
         )
         await keep_record_text_inside_connection(
-            found_records, graph_provider, user_id or "", org_id or "", connection_sources,
+            found_records, graph_provider, user_id or "", org_id or "", connection_sources, admit_ids=admit_ids,
         )
         result["ok"] = True
         result["records"] = found_records
@@ -816,6 +853,7 @@ def create_fetch_full_record_tool(
     connection_sources: Mapping[str, Iterable[str]] | None = None,
     parse_now: ParseNow | None = None,
     caller_user_id: str | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> Callable:
     """
     Factory function to create the tool with runtime dependencies injected.
@@ -887,6 +925,7 @@ def create_fetch_full_record_tool(
                 connection_sources=connection_sources,
                 parse_now=parse_now,
                 caller_user_id=caller_user_id,
+                admit_ids=admit_ids,
             )
         except Exception as e:
             # Return error as dict

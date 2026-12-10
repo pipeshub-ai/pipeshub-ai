@@ -1063,6 +1063,36 @@ describe('Stop keeps the streamed partial answer when the server saved it empty'
     regenSpy.mockRestore();
     fetchSpy.mockRestore();
   });
+  it('R1b: a turn that ends without the saved conversation marks its reloaded question as sent here', async () => {
+    const { useComposerFiltersStore } = await import('../stores/composer-filters-store');
+    useComposerFiltersStore.getState().reset();
+    type Cb = { onComplete?: (d: unknown) => void };
+    let callbacks: Cb = {};
+    const streamSpy = vi.spyOn(ChatApi, 'streamMessage').mockImplementation(((_req: unknown, cb: Cb) => {
+      callbacks = cb;
+      return new Promise(() => {});
+    }) as never);
+    const now = new Date().toISOString();
+    const raw = (id: string, messageType: string, extra: Record<string, unknown> = {}) =>
+      ({ _id: id, messageType, content: 'x', contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [], feedback: [], createdAt: now, updatedAt: now, ...extra });
+    const fetchSpy = vi.spyOn(ChatApi, 'fetchConversation').mockResolvedValue({
+      conversation: { id: 'conv-1', title: 't' },
+      messages: [
+        raw('q2', 'user_query', { appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['u-x'], labels: ['X'] }] } }),
+        raw('b2', 'bot_response'),
+      ],
+      pagination: { page: 1, hasNextPage: false },
+    } as never);
+    seedSlot({ isStreaming: false, runId: null, messages: [], isOwner: true });
+    void streamMessageForSlot(SLOT_ID, 'q', { query: 'q' } as never);
+    await vi.waitFor(() => expect(streamSpy).toHaveBeenCalled());
+
+    callbacks.onComplete?.({});
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    await vi.waitFor(() => expect(useComposerFiltersStore.getState().replayedFrom[SLOT_ID]).toBe('q2'));
+    streamSpy.mockRestore();
+    fetchSpy.mockRestore();
+  });
 });
 
 describe('cancelStreamForSlot — a run that outlived a reload (this tab streams nothing)', () => {

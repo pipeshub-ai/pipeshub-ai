@@ -27,6 +27,7 @@ from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import run_sync_task
 from tests.support.data_store import runs_in_its_transaction
+from tests.support.in_memory_config import InMemoryConfigService
 
 _LOG = logging.getLogger("test")
 _OWED = ConnectorStateKeys.PENDING_FULL_SYNC
@@ -324,7 +325,7 @@ class TestWhatTheProcessorNotes:
     def _processor(self, transaction) -> DataSourceEntitiesProcessor:
         store = runs_in_its_transaction(MagicMock())
         store.transaction = transaction
-        return DataSourceEntitiesProcessor(_LOG, store, MagicMock())
+        return DataSourceEntitiesProcessor(_LOG, store, InMemoryConfigService())
 
     @staticmethod
     def _transaction(fail: bool = False) -> Callable[[], AbstractAsyncContextManager[MagicMock]]:
@@ -443,6 +444,28 @@ class TestWhatTheProcessorNotes:
         )
         assert len(edges) == 2
         assert run.has(CollectionNames.GROUPS.value, "g1")
+
+    @pytest.mark.asyncio
+    async def test_a_member_whose_address_changed_hands_during_the_sync_is_not_restored(self) -> None:
+        """u1 was recorded as a member earlier in the sync; its address then passed to another account (whose admission
+        removed u1's memberships). The final replace must not write u1's membership back."""
+        from app.connectors.core.base.data_processor.source_accounts import (
+            _bucket,
+            source_accounts_key,
+        )
+
+        tx = self._membership_store(True, True)
+        processor = self._membership_processor(tx)
+        run = processor.begin_full_sync_run("c1")
+        await processor.create_user_group_membership("u1", "dept-1", "c1")
+        await processor.create_user_group_membership("u2", "dept-1", "c1")
+        await processor.config_service.set_config(
+            source_accounts_key("c1", _bucket("u1@x")), {"linked": {"u1@x": "u9"}, "reused": {"u1@x": "u9"}})
+
+        await processor.finish_full_sync_memberships("c1", run)
+
+        edges = tx.replace_edges_to.await_args.args[2]
+        assert [e["from_id"] if "from_id" in e else e["_from"] for e in edges] in (["user-u2"], ["users/user-u2"])
 
     @pytest.mark.asyncio
     async def test_a_membership_that_did_not_land_keeps_the_groups_members(self) -> None:
@@ -785,3 +808,49 @@ async def test_a_connector_that_fails_to_keep_the_evidence_changes_nothing_the_u
 
     gp.unlink_nodes_missed_by_full_sync.assert_awaited_once()
     assert not _owed(gp)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["returns", "raises_incomplete"])
+async def test_a_failed_keep_of_stored_work_periods_blocks_the_unlink_whatever_the_connector_does(
+    then: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The keep is the only thing that notes stored releases and iterations no listing wrote. A connector that logs
+    its failure and carries on, or that fails the run with IncompleteSyncError (after which the unlink still runs),
+    must not let the unlink take their container and inheritance edges."""
+    from app.connectors.core.work_periods import keep_stored_work_periods
+    from app.models.entities import RecordType
+
+    monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+    gp = _graph_provider()
+    connector = _connector(None)
+    processor = connector.data_entities_processor
+    processor.get_records_by_record_type = AsyncMock(side_effect=ConnectionError("graph unavailable"))
+
+    async def run_sync() -> None:
+        processor._note_full_sync_seen("c1", RECORDS, "r1")
+        with contextlib.suppress(ConnectionError):
+            await keep_stored_work_periods(
+                processor, None, None, connector_id="c1", group_external_id="10000", record_type=RecordType.ITERATION,
+            )
+        if then == "raises_incomplete":
+            raise IncompleteSyncError("1 project failed")
+
+    connector.run_sync = run_sync
+    if then == "returns":
+        await run_sync_task(connector, "c1", gp, _LOG, start_status=AppStatus.FULL_SYNCING.value)
+    else:
+        with pytest.raises(IncompleteSyncError):
+            await run_sync_task(connector, "c1", gp, _LOG, start_status=AppStatus.FULL_SYNCING.value)
+
+    gp.unlink_nodes_missed_by_full_sync.assert_not_awaited()
+    assert _owed(gp), "the full sync that keeps them is owed"
+
+
+def test_a_gap_noted_outside_a_full_sync_changes_nothing() -> None:
+    processor = DataSourceEntitiesProcessor(_LOG, MagicMock(), MagicMock())
+    processor.note_full_sync_gap("c1")
+    seen = processor.begin_full_sync_run("c1")
+    assert seen.has_gap is False
+    processor.note_full_sync_gap("c1")
+    assert seen.has_gap is True

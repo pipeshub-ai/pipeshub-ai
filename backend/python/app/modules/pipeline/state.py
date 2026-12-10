@@ -73,6 +73,27 @@ class GraphStageStateStore:
             key, expected.value, new.value, fields, expected_attempt=expected_attempt
         )
 
+    async def followers_cas(
+        self,
+        key: str,
+        *,
+        expected_attempt: int,
+        expected_after_key: str | None,
+        after_key: str | None,
+        clear_due: bool,
+    ) -> bool:
+        return await self._graph.stage_state_followers_cas(
+            key,
+            expected_attempt=expected_attempt,
+            expected_after_key=expected_after_key,
+            after_key=after_key,
+            clear_due=clear_due,
+        )
+
+    async def followers_due(self, *, updated_before_ms: int, limit: int) -> list[StageState]:
+        documents = await self._graph.stage_states_followers_due(updated_before_ms, limit)
+        return [_from_document(document) for document in documents]
+
     async def stale(
         self, *, statuses: Sequence[ProgressStatus], updated_before_ms: int, limit: int
     ) -> list[StageState]:

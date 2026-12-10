@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import sys
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Dict, List, Optional, TextIO, Tuple, TypeVar, Union
@@ -41,7 +42,7 @@ from app.services.resource_governor.kinds import ParseKind
 from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
 from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
 from app.utils.error_class import log_failure
-from app.utils.indexing_helpers import generate_simple_row_text
+from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_text
 from app.utils.indexing_metrics import note_rows_over_budget
 from app.utils.is_truncated import is_truncated
 from app.utils.llm import get_llm_for_role
@@ -56,6 +57,8 @@ from app.utils.table_enrichment import (
     fallback_table_summary,
     gather_or_cancel,
     stored_row_texts,
+    tables_without_model,
+    with_plain_table_summaries,
 )
 from app.utils.table_row_memory import with_row_digest
 
@@ -176,9 +179,12 @@ class CSVParser:
         record_name: str,
         config: dict[str, Any] | None = None,
     ) -> ParseResult:
-            llm, _ = await get_llm_for_role(
-                self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            plain = await tables_without_model(config)
+            llm = None
+            if not plain:
+                llm, _ = await get_llm_for_role(
+                    self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
 
             if parse_pool.should_offload(len(content)):
                 tables = await self.read_tables_in_worker(content, record_name)
@@ -200,7 +206,10 @@ class CSVParser:
                     },
                 )
 
-            block_containers = await self.get_blocks_from_csv_with_multiple_tables(tables, llm)
+            if llm is None:
+                block_containers = self.build_plain_blocks(tables)
+            else:
+                block_containers = await self.get_blocks_from_csv_with_multiple_tables(tables, llm)
 
             return ParseResult(
                 block_container=block_containers,
@@ -208,6 +217,11 @@ class CSVParser:
                     "record_name": record_name,
                 },
             )
+
+    def build_plain_blocks(self, tables: list[dict[str, Any]]) -> BlocksContainer:
+        """Every row of ``tables`` as plain text with its headers (the first row of each table), with no model call
+        and a table summary written without the model: for an org whose AI mode turns table summaries off."""
+        return with_plain_table_summaries(self._build_basic_block_container_from_tables(tables, max_rows=sys.maxsize))
 
     async def parse_to_blocks_lightweight(
         self,
@@ -275,7 +289,7 @@ class CSVParser:
             # Pad/truncate to column_count.
             if len(headers) < column_count:
                 headers.extend(f"Column_{i + 1}" for i in range(len(headers), column_count))
-            headers = self._deduplicate_headers(headers[:column_count])
+            headers = deduplicate_headers(headers[:column_count])
 
             data_rows = raw_rows[1:]
             remaining = max_rows - rows_emitted
@@ -428,34 +442,6 @@ class CSVParser:
         selected_rows.sort(key=lambda x: x[0])
 
         return [row for _, row, _ in selected_rows]
-
-    def _deduplicate_headers(self, headers: List[str]) -> List[str]:
-        """
-        Add suffixes to duplicate headers: Header, Header_2, Header_3, etc.
-
-        Args:
-            headers: List of header strings (may contain duplicates)
-
-        Returns:
-            List of deduplicated headers with numeric suffixes
-        """
-        # One name per column: a suffix that is itself a header ("Name", "Name", "Name_2") takes the next free one,
-        # or two columns share a key and the row loses one of them.
-        seen: dict[str, int] = {}
-        used: set[str] = set()
-        deduplicated = []
-        for header in headers:
-            count = seen.get(header, 0) + 1
-            unique_name = header if count == 1 else f"{header}_{count}"
-            while unique_name in used:
-                count += 1
-                unique_name = f"{header}_{count}"
-            seen[header] = count
-            used.add(unique_name)
-            deduplicated.append(unique_name)
-
-        return deduplicated
-
 
     def read_raw_rows(self, file_stream: TextIO) -> List[List[str]]:
         """
@@ -617,7 +603,7 @@ class CSVParser:
             data_start_line = start_row
 
 
-        headers = self._deduplicate_headers(headers)
+        headers = deduplicate_headers(headers)
 
         # A Python loop over every cell: seconds for a large table. In a thread
         # the interpreter hands the GIL back every few milliseconds, where
@@ -1012,7 +998,7 @@ class CSVParser:
                 else:
                     header_rows = self._deterministic_header_rows(raw_rows)
                     headers = (
-                        self._deduplicate_headers(list(raw_rows[0])) if header_rows
+                        deduplicate_headers(list(raw_rows[0])) if header_rows
                         else [f"Column_{i + 1}" for i in range(width)]
                     )
                     csv_result, line_numbers = await _off_loop_if_many_rows(

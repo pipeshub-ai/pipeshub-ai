@@ -1,0 +1,75 @@
+/** What GET /api/v1/license answers (backend `LicenseStatusView`, ee/modules/license/license.service.ts). */
+
+export type LicenseStatus = 'none' | 'pending' | 'active' | 'expiring' | 'grace' | 'expired';
+
+export interface LicenseView {
+  licenseId: string;
+  licensee: string;
+  type: 'trial' | 'pro' | 'development' | string;
+  seats: number | 'unlimited';
+  features: string[];
+  url: string | null;
+  notForProduction: boolean;
+  startDate: string;
+  endDate: string;
+  graceEndsAt: string;
+}
+
+export interface LicenseStatusView {
+  status: LicenseStatus;
+  license: LicenseView | null;
+  upcoming: LicenseView | null;
+  /** Null while no license has started and enforcement is off: everything works as before license keys. */
+  permissionSync: { allowed: boolean; until: string | null } | null;
+  ignored: number;
+  /** Any installed key here, ended or upcoming included, is a development key: billing issues one only once. */
+  hadDevelopmentKey: boolean;
+  /** Any installed key here, ended included, was bought: billing gives a paid install no development key. */
+  hadPurchasedKey: boolean;
+  /** Null until enforcement is on; `endsAt` null for an install that needs no grace. */
+  upgradeGrace: { endsAt: string | null; affected: boolean | null } | null;
+}
+
+export interface InstallResult {
+  installed: boolean;
+  alreadyInstalled: boolean;
+  status: LicenseStatusView;
+}
+
+/** What the trial and email-check start routes answer. */
+export interface CodeSent {
+  requestId: string;
+  expiresAt: string;
+}
+
+/** A checkout's status from POST /api/v1/license/checkout/poll; `paid` carries the install result. */
+export type CheckoutPoll =
+  | { checkout: 'open' | 'processing' | 'expired' | 'failed' | 'refunded'; emailedTo: string | null }
+  | ({ checkout: 'paid'; emailedTo: string | null } & InstallResult);
+
+/** The purchased subscription as the billing service has it (backend `SubscriptionView`). */
+export interface SubscriptionView {
+  /** Stripe's status: `active`, `past_due`, `canceled`, ... */
+  status: string;
+  plan: 'enterprise_monthly' | 'enterprise_annual' | string;
+  seats: number;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+  licenseExpiresAt: string;
+}
+
+/** What GET /api/v1/license/subscription answers. */
+export interface SubscriptionAnswer {
+  subscription: SubscriptionView | null;
+  revoked: boolean;
+  /** A newer key was installed while reading it. */
+  keyUpdated: boolean;
+}
+
+export type Plan = 'enterprise_monthly' | 'enterprise_annual';
+
+/** Prices per seat in the currency's smallest unit, and the launch offer while it runs. */
+export interface PlansView {
+  plans: { id: Plan; unitAmount: number; currency: string }[];
+  launchOffer: { percentOff: number; endsAt: string } | null;
+}

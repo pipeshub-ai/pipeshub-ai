@@ -1123,6 +1123,7 @@ type Reply =
   | { kind: 'json'; status: number; body: unknown; headers?: Record<string, string> }
   | { kind: 'reject'; error: Error }
   | { kind: 'fn'; build: (call: RecordedCall) => { status: number; body: unknown } }
+  | { kind: 'stall' }
 
 /**
  * The Python AI service, reached through the global `fetch` the controller's
@@ -1131,6 +1132,8 @@ type Reply =
  */
 export class FakeAIBackend {
   readonly calls: RecordedCall[] = []
+  /** The abort signal each call in `calls` was made with, at the same index. */
+  readonly signals: Array<AbortSignal | undefined> = []
   /** Runs as each request reaches the service, before it is answered; lets a test change the world mid-turn. */
   onRequest?: () => void
   private controller: ReadableStreamDefaultController<Uint8Array> | null = null
@@ -1144,17 +1147,25 @@ export class FakeAIBackend {
     // it logs into whichever test file runs next. The heartbeat is covered in utils.persistence.test.ts.
     if (!(searchUtils.keepRunAlive as { restore?: unknown }).restore) sinon.stub(searchUtils, 'keepRunAlive')
     sinon.stub(globalThis, 'fetch').callsFake((input: string | URL | Request, init?: RequestInit) => {
+      // As fetch does, a signal aborted beforehand sends nothing.
+      if (init?.signal?.aborted) return Promise.reject(init.signal.reason as Error)
       const url = input instanceof Request ? input.url : input.toString()
       this.onRequest?.()
       const rawBody = typeof init?.body === 'string' ? init.body : '{}'
       const headers = Object.fromEntries(new Headers(init?.headers).entries())
       this.calls.push({ url, method: init?.method ?? 'GET', headers, body: JSON.parse(rawBody) as Record<string, unknown> })
+      this.signals.push(init?.signal ?? undefined)
       const registered = this.replies.find((r) => r.path.test(url))
       if (registered?.reply.kind === 'fn') {
         const { status, body } = registered.reply.build(this.calls[this.calls.length - 1] as RecordedCall)
         return Promise.resolve(
           new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }),
         )
+      }
+      if (registered?.reply.kind === 'stall') {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason as Error))
+        })
       }
       const isStream = /\/stream(\?|$)/.test(url)
       if (isStream && this.stallStreamOpen) {
@@ -1192,6 +1203,11 @@ export class FakeAIBackend {
   /** Answer matching requests by looking at each one (for example, by who is asking). */
   replyWith(path: RegExp, build: (call: RecordedCall) => { status: number; body: unknown }): void {
     this.replies.push({ path, reply: { kind: 'fn', build } })
+  }
+
+  /** Requests whose URL matches `path` never get an answer; only their signal ends them, with its reason, as fetch does. */
+  stall(path: RegExp): void {
+    this.replies.push({ path, reply: { kind: 'stall' } })
   }
 
   /** Forget every registered reply, so the next turn of a multi-turn test can answer differently. */

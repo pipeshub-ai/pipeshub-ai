@@ -24,6 +24,7 @@ from app.harness.contracts.generated.pipeshub.run_spec import (
     Audience,
     PipeshubRunSpecExtension,
 )
+from app.modules.retrieval.turn_filters import turn_record_filters, turn_time_range
 from harness_core.contracts import canonical_digest, dump_contract, validate_contract
 from harness_core.driver.refusal import RunRefused
 from harness_core.kernel.durable.audience import HistoryAudience, project_turns
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
 PIPESHUB = "x.pipeshub"
 # A claim whose pin this worker cannot read is refused: it never runs on what the documents say now instead.
 RESOLVED_CONFIG_INVALID = "resolved_config_invalid"
+TURN_DATES_INVALID = "turn_dates_invalid"
 # Tool grants of this source are the web search tools (``tool_environment.WEB_SOURCE``).
 WEB_TOOL_SOURCE = "web"
 
@@ -245,6 +247,10 @@ class RunContext(_Frozen):
     include_retrieval_context: bool = False
     # The turn's ``keywordSearchBudget`` (``short`` caps each search's wait for its keyword matches); ``None``: full.
     keyword_search_budget: str | None = None
+    # The turn's ``filters.people`` / ``filters.types`` and its dates as a time range (``turn_filters``): every
+    # knowledge search of the run holds them, inside its knowledge scope.
+    turn_filters: dict[str, JsonValue] = {}
+    turn_time_range: dict[str, int] | None = None
     # The turn asked for deep research (``agentCapabilities.deepSearch``); applies only with web search on.
     deep_research: bool = False
     # Where the run was started (``x.pipeshub.surface``); ``None``: not pinned (an older Node, or a child run).
@@ -401,6 +407,8 @@ class RunContext(_Frozen):
             locale=snapshot.locale if snapshot is not None else None,
             include_retrieval_context=snapshot is not None and snapshot.include_retrieval_context,
             keyword_search_budget=snapshot.keyword_search_budget if snapshot is not None else None,
+            turn_filters=turn_record_filters(snapshot.filters) if snapshot is not None else {},
+            turn_time_range=_turn_time_range(snapshot),
             sandbox_command_timeout_s=(
                 snapshot.sandbox_command.timeout_s
                 if snapshot is not None and snapshot.sandbox_command is not None
@@ -459,6 +467,19 @@ class RunContext(_Frozen):
                 else None
             ),
         )
+
+
+def _turn_time_range(snapshot: RunInputSnapshot | None) -> dict[str, int] | None:
+    """The run input's dates as a time range. Dates no search can hold to refuse the run: run without them, its
+    searches would widen."""
+    if snapshot is None:
+        return None
+    try:
+        return turn_time_range(
+            snapshot.created_after, snapshot.created_before, snapshot.modified_after, snapshot.modified_before,
+        )
+    except ValueError:
+        raise RunRefused(TURN_DATES_INVALID, "the run's date filters cannot be read") from None
 
 
 def _visible_history(
