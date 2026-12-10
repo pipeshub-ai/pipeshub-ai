@@ -22,6 +22,7 @@ describe('openai_compat upload routes refuse a token missing a scope the handler
       next();
     };
     const container: any = {
+      isBound: () => false,
       get: (key: string) =>
         key === 'AuthMiddleware'
           ? { authenticate }

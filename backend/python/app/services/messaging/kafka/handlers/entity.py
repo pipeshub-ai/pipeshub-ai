@@ -813,7 +813,6 @@ class EntityEventService(BaseEventService):
                 return False
 
             user_id = existing_user.get("id") or existing_user.get("_key")
-            org_id = payload["orgId"]
             user_data = {
                 "id": user_id,
                 "userId": payload["userId"],
