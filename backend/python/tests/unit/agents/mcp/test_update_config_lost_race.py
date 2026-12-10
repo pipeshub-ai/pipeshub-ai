@@ -388,27 +388,18 @@ class TestRewrittenRecords:
         assert (await svc.get_config(self.PATH, use_cache=False))["filters"] == {"a": 1}
 
     @pytest.mark.asyncio
-    async def test_a_legacy_shared_credential_is_not_moved_over_one_saved_meanwhile(
+    async def test_a_legacy_shared_credential_is_read_in_place_and_never_written_over_a_newer_one(
         self,
     ) -> None:
-        from app.agents.mcp.service import (
-            SHARED_CREDENTIAL_OWNER,
-            adopt_legacy_shared_credential,
-        )
+        from app.agents.mcp.service import SHARED_CREDENTIAL_OWNER, legacy_shared_credential
 
         svc = _service()
         legacy_path = get_mcp_credentials_path("inst-1", "creator")
         shared_path = get_mcp_credentials_path("inst-1", SHARED_CREDENTIAL_OWNER)
         await _seed(svc, legacy_path, {"isAuthenticated": True, "from": "legacy"})
-
-        async def other_admin(service: ConfigurationService) -> None:
-            await service.update_config(
-                shared_path, lambda _current: {"isAuthenticated": True, "from": "newer"}
-            )  # test setup
-
-        _race(svc, shared_path, other_admin)
-        got = await adopt_legacy_shared_credential(
-            {"_id": "inst-1", "createdBy": "creator"}, svc
-        )
-        assert got["from"] == "newer"
+        await _seed(svc, shared_path, {"isAuthenticated": True, "from": "newer"})  # saved by another admin meanwhile
+        with patch("app.harness.credentials.read_through.credentials_switch_on", return_value=False):
+            got = await legacy_shared_credential({"_id": "inst-1", "createdBy": "creator"}, svc)
+        assert got["from"] == "legacy"  # read where it is
         assert (await svc.get_config(shared_path, use_cache=False))["from"] == "newer"
+        assert (await svc.get_config(legacy_path, use_cache=False))["from"] == "legacy"  # nothing moved

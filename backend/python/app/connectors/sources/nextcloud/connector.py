@@ -2314,7 +2314,7 @@ class NextcloudConnector(BaseConnector):
                         self.logger.debug(f"Record not found for deletion: {file_id}")
                         continue
                     result = await self.data_entities_processor.on_records_deleted_cascade(
-                        root_ids, self.connector_id
+                        root_ids, self.connector_id, include_trashed_roots=True
                     )
                     # The graph reports a failed cascade in the result rather than raising.
                     if not result or not result.get("success") or result.get("failed_count"):

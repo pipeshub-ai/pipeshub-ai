@@ -128,6 +128,13 @@ class OpenEditionRoots(unittest.TestCase):
             "backend/python/tests/unit/ee/LICENSE",
             "backend/nodejs/apps/src/ee/LICENSE",
             "backend/nodejs/apps/tests/ee/LICENSE",
+            "backend/nodejs/apps/ee/LICENSE",
+            "frontend/ee/LICENSE",
+            # SAML: file roots in directories that hold other features, and two directories of its own.
+            "backend/nodejs/apps/src/ee/modules/auth/routes/saml.routes.ts",
+            "backend/nodejs/apps/ee/tests/modules/auth/routes/saml.routes.test.ts",
+            "frontend/ee/lib/auth/saml-errors.ts",
+            "frontend/ee/app/(public)/auth/sign-in/samlSso/success/samlSsoSuccessPage.tsx",
         ):
             with self.subTest(path=path):
                 self.assertEqual(edition_guard.check([path], "").errors, [])
@@ -146,7 +153,11 @@ class OpenEditionRoots(unittest.TestCase):
             "backend/python/tests/unit/ee/__init__.py.bak",
             "backend/python/app/ee/LICENSE.txt",
             "backend/python/app/ee/other/LICENSE",
-            "frontend/ee/LICENSE",
+            "frontend/ee/other/LICENSE",
+            # Beside a file root: its directory holds other features.
+            "backend/nodejs/apps/src/ee/modules/auth/routes/ldap.routes.ts",
+            "backend/nodejs/apps/src/ee/modules/auth/routes/saml.routes.ts.bak",
+            "backend/nodejs/apps/ee/tests/modules/auth/routes/ldap.routes.test.ts",
         ):
             with self.subTest(path=path):
                 self.assertEqual(len(edition_guard.check([path], "").errors), 1)
@@ -173,6 +184,13 @@ class OpenEditionRoots(unittest.TestCase):
              "import { checkLicense } from '../../../../src/ee/modules/license/license-codec';"),
             ("backend/nodejs/apps/src/config.ts",
              "export { licenseEditionBoot as editionBoot } from './ee/modules/license/license-boot';"),
+            # A script specifier leaves out the extension of the file root it names.
+            ("backend/nodejs/apps/src/ee/modules/license/license-boot.ts",
+             "import { mountSaml } from '../auth/routes/saml.routes';"),
+            ("backend/nodejs/apps/src/ee/modules/auth/routes/saml.routes.ts",
+             "import { SamlController } from '../controller/saml.controller';"),
+            ("frontend/config-pages.ts",
+             "export { default as P } from './ee/app/(public)/auth/sign-in/samlSso/success/samlSsoSuccessPage';"),
         ):
             with self.subTest(line=line):
                 self.assertEqual(edition_guard.check([], diff(path, line)).errors, [])
@@ -205,6 +223,9 @@ class OpenEditionRoots(unittest.TestCase):
             ("backend/python/tests/unit/ee/permission_sync/test_x.py", "from ..other import helper"),
             ("backend/nodejs/apps/src/ee/modules/license/bridge.ts", "export { x } from '../billing/secret';"),
             ("backend/nodejs/apps/src/ee/modules/license/bridge.ts", "const m = require('../billing/m');"),
+            # Beside a file root, or past it.
+            ("backend/nodejs/apps/src/ee/modules/license/bridge.ts", "import { x } from '../auth/routes/ldap.routes';"),
+            ("backend/nodejs/apps/src/ee/modules/license/bridge.ts", "import { x } from '../auth/routes/saml.routes/x';"),
             # A relative import into an ee directory from shared code, without naming ee in a way rule 2 reads.
             ("backend/python/app/x.py", "from .ee.harness import edition"),
         ):

@@ -193,18 +193,16 @@ def test_wire_hooks_stay_installed_on_adapted_clients(server: FakeEmbeddingServe
     assert all(has_wire_hook(c) for c in clients)
 
 
-@pytest.mark.parametrize("provider", ["fireworks", "together"])
-def test_providers_outside_the_seam_are_untouched_and_still_answer(
+@pytest.mark.parametrize("provider", ["ollama"])
+def test_providers_outside_the_seam_are_untouched(
     server: FakeEmbeddingServer, provider: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Fireworks and Together joined the seam; their tests are in test_embedding_seam_fireworks_together.py.
     model = _build(provider, server.base_url, True, monkeypatch)
     for attr in ("client", "async_client"):
         sub = getattr(model, attr, None)
         assert "create" not in getattr(sub, "__dict__", {})
         assert "create" not in getattr(getattr(sub, "embeddings", None), "__dict__", {})
-    if provider == "together":  # FireworksEmbeddings ignores the endpoint (always its cloud): untouched is the claim
-        before = _build(provider, server.base_url, False, monkeypatch).embed_documents(["p", "q"])
-        assert model.embed_documents(["p", "q"]) == before
 
 
 def test_orjson_and_json_parse_every_float_shape_servers_emit_to_the_same_bits() -> None:
@@ -262,10 +260,10 @@ async def test_cancelling_during_the_thread_decode_leaves_the_client_working(mon
         started = threading.Event()
         real = adapter._decode
 
-        def slow_decode(body: bytes, expected: int | None) -> dict[str, Any]:
+        def slow_decode(body: bytes, expected: int | None, shape: str) -> dict[str, Any]:
             started.set()
             time.sleep(0.3)
-            return real(body, expected)
+            return real(body, expected, shape)
 
         monkeypatch.setattr(adapter, "_decode", slow_decode)
         task = asyncio.create_task(model.aembed_documents(texts))

@@ -12,6 +12,7 @@ import { DestructiveTypedConfirmationDialog } from '@/app/(main)/workspace/compo
 import { AI_MODEL_KEYS, AIModelsApi } from '../api';
 import type { AIModelProvider, CapabilitySection, ConfiguredModel } from '../types';
 import { CAPABILITY_TO_MODEL_TYPE } from '../types';
+import { readConfiguredModels } from '../configured-models';
 import type { MainSection } from '../store';
 import { ModelConfigDialog, type ModelConfigSaveResult } from '../components/model-config-dialog';
 import { RotateCredentialsDialog } from '../components/rotate-credentials-dialog';
@@ -58,8 +59,10 @@ export function useAiModelsManager({
     const list = registry.data?.providers ?? EMPTY_PROVIDERS;
     return orderProviders ? orderProviders(list) : list;
   }, [registry.data, orderProviders]);
-  const configuredModels =
-    (models.data?.models as unknown as Record<string, ConfiguredModel[]> | undefined) ?? EMPTY_MODELS;
+  const configuredModels = useMemo(
+    () => (models.data?.models ? readConfiguredModels(models.data.models) : EMPTY_MODELS),
+    [models.data],
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [mainSection, setMainSection] = useState<MainSection>('providers');
   const [capabilitySection, setCapabilitySection] = useState<CapabilitySection>(initialCapabilitySection);

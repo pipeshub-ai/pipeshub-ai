@@ -79,7 +79,16 @@ def bridge_cas(service: Any, *, raise_on_failure: bool = False) -> Any:  # noqa:
         # The create itself (not the existence check) is what these doubles watch; the real check is tested on the stores.
         return await _save(service, key, value) is not False
 
+    async def compare_and_set_config(key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+        if await _read(service, key, None) != expected:
+            return False
+        if await _save(service, key, new) is False:
+            raise ConfigStoreUnavailable(key)
+        return True
+
     service.read_config_for_update = read_config_for_update
+    if _unconfigured(getattr(service, "compare_and_set_config", None)):
+        service.compare_and_set_config = compare_and_set_config
     service.write_config_if_unchanged = write_config_if_unchanged
     service.update_config = update_config
     if _unconfigured(getattr(service, "create_config_if_absent", None)):
@@ -123,7 +132,14 @@ def bridge_cas_class(cls: type) -> type:
             return False
         return await _save(self, key, value) is not False
 
-    for fn in (update_config, read_config_for_update, write_config_if_unchanged, create_config_if_absent):
+    async def compare_and_set_config(self: Any, key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+        if await _read(self, key, None) != expected:
+            return False
+        if await _save(self, key, new) is False:
+            raise ConfigStoreUnavailable(key)
+        return True
+
+    for fn in (update_config, read_config_for_update, write_config_if_unchanged, create_config_if_absent, compare_and_set_config):
         if not hasattr(cls, fn.__name__):
             setattr(cls, fn.__name__, fn)
     return cls

@@ -61,8 +61,12 @@ from .navigator import GraphNavigator, ListingFailedError
 from .ops import INVALID_CALL
 from .ops.entity_filters import remember_record_groups
 from .ops.record_query import MENTIONS_CONDITION_TEXT as _MENTIONS_CONDITION_TEXT
+from .ops.record_query import added_aggregates_text as _added_aggregates_text
+from .ops.record_query import added_conditions_text as _added_conditions_text
+from .ops.record_query import aggregate_ops as _aggregate_ops
 from .ops.record_query import field_guide as _record_field_guide
 from .ops.record_query import roles_guide as _record_roles_guide
+from .ops.record_query import work_guide as _record_work_guide
 from .ops.results import result_text, search_result_summary
 from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
@@ -1358,10 +1362,13 @@ class KnowledgeGraph:
             "{\"person\": {\"role\": role, \"name\": full name, email or \"me\"}}, "
             "{\"organization\": {\"ids\": [...]}}, "
             "{\"linked_to\": {\"ids\": [record ids]}}, {\"entity\": {\"type\": ..., \"id\": ...}}, "
+            + _added_conditions_text()
             + _MENTIONS_CONDITION_TEXT
             + "or {\"any_of\": [...]}, {\"all_of\": [...]}, {\"not\": {...}}.\n"
-            f"Fields: {_record_field_guide()}.\nRoles: {_record_roles_guide()}.\n"
-            "Values are not listed here: pass describe=[field] to get a field's values among the matches. "
+            f"Fields: {_record_field_guide()}.\n{_record_work_guide()}\nRoles: {_record_roles_guide()}.\n"
+            "Values are not listed here: pass describe=[field] to get a field's values among the matches; "
+            "describe also takes the name of a field not listed (a custom field such as \"story points\"), "
+            "which finds the attributes of that name in the sources the user can open. "
             "A person name matching several people lists them to pick by email. "
             "Get organization and entity ids from search_entities.\n\n"
             "Examples: highest-priority tickets opened in March: where=[{\"field\": \"priority\", \"in\": "
@@ -1377,9 +1384,12 @@ class KnowledgeGraph:
             ),
             ToolParameter(
                 name="aggregate", type=ParameterType.OBJECT, required=False,
-                description='{"op": "count" | "sum" | "min" | "max" | "avg", "field": number field}; default count.',
+                description=(
+                    '{"op": "count" | "sum" | "min" | "max" | "avg", "field": number field}; default count.'
+                    + _added_aggregates_text()
+                ),
                 properties={
-                    "op": {"type": "string", "enum": ["count", "sum", "min", "max", "avg"]},
+                    "op": {"type": "string", "enum": _aggregate_ops()},
                     "field": {"type": "string"},
                 },
             ),
@@ -1392,7 +1402,10 @@ class KnowledgeGraph:
             ),
             ToolParameter(
                 name="describe", type=ParameterType.ARRAY, required=False, items={"type": "string"},
-                description="Value fields whose values among the matches to list, with counts (top 20).",
+                description=(
+                    "Value fields whose values among the matches to list, with counts (top 20); "
+                    "any other name looks up the attributes of that name."
+                ),
             ),
             ToolParameter(
                 name="top", type=ParameterType.INTEGER, required=False, default=10,

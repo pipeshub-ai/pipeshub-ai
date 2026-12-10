@@ -47,9 +47,73 @@ graph providers, or the `find_records` agent tool.
 | `close_date` | date | deal | `Deal.closeDate` |
 | `deal_outcome` | value: WON, LOST, OPEN | deal | derived from `Deal.isClosed`, `Deal.isWon` |
 | `resolution_days` | number | ticket | derived: `resolved - created`, whole days |
+| `state_category` | value: not_started, in_progress, open, done, cancelled | ticket, project | `Ticket.stateCategory` / `Project.stateCategory`; a ticket without one: `state_category_of(Ticket.status)` |
+| `item_type` | value (source names) | ticket | `Ticket.type` |
+| `labels`, `component`, `release`, `iteration` | list of values | ticket | `Ticket.labels`, `.components`, `.fixVersions`, `.iterations` |
+| `milestone` | value | ticket | `Ticket.milestone` |
+| `points` | number | ticket | `Ticket.storyPoints` |
+| `project_status` | text | project | `Project.status` |
+| `health` | value (source names) | project | `Project.health` |
+| `progress` | number, 0-1 | project | `Project.progress` |
+| `start_date`, `target_date`, `completed` | date | project | `Project.startDateTimestamp`, `.targetDateTimestamp`, `.completedAtTimestamp` |
 | `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType` |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read) |
+
+**Other names.** `record_type` `TICKET` is described to the model as an
+issue, ticket, task or story from a tracker or help desk; `issue` is read as
+`TICKET` (`RECORD_TYPE_ALIASES`), `story` is not: it is an `item_type`.
+Field names have aliases too (`FIELD_ALIASES`: a source's own name for a
+field, such as `sprint`, `fix_version`, `story_points`). A domain pack may
+add aliases of its own (`docs/domain-packs.md`); the core's names are read
+first and always win. A value field with fixed values echoes them as
+declared ("Not started" is `not_started`).
+
+**Releases and iterations.** `RELEASE` (a Jira version, a GitHub or
+GitLab milestone) and `ITERATION` (a Jira sprint, a GitLab iteration, a
+Linear cycle) records are stored as projects are and carry the project
+fields above. They are structured records: the record query and the graph
+reach them, and they are never parsed, classified or embedded. A ticket's
+`iterations` holds its timeboxes' names; `iterationIds` holds the external
+record ids of their `ITERATION` records in the same order (Jira:
+`jira-sprint-<project id>-<sprint id>`), so two sprints of one name in a
+project stay two. A connector that does not record them leaves it empty.
+
+**Internal fields.** `record_fields.INTERNAL_FIELDS` holds fields only an
+added condition's resolution names: `iteration_id`, over `iterationIds`, a
+list field pushed and compared as `iteration` is. They are never offered to
+the model: the find_records description, `describe`, the "unknown field"
+message, the record index and domain-pack aliases list `FIELDS` only, and
+only the exact name reaches an internal field.
+
+**List fields** (`labels`, `component`, `release`, `iteration`): `in`
+matches when any stored value is wanted, case-insensitively; a ticket
+carrying none is a miss, one stored before the property existed is unknown.
+`group_by` counts a record under each of its values (the result says so)
+and lists `(no <field>)` and `unknown (<field> not stored)` apart.
+
+**State categories.** A ticket stored before state categories were has no
+`stateCategory`; the evaluator reads it from the stored status with the
+same `state_category_of` a write uses, so no migration is needed. A
+project's status names no state category. A record whose status maps to no
+state category is never guessed into one: a `state_category` filter counts
+it unknown and the result names it by raw status ("No state category: 7
+records with status 'Ready for triage'"), a grouping by `state_category`
+lists it as `no state category: status '...'`, and `describe` does both. A
+row shows `state_category`, with the source's status when it says something
+else ("done (Jira: Won't do)", the app named as in the user's apps, else its
+connector).
+
+A top-level `state_category` or list-field `in` is pushed into the scan as a
+prune of known misses (`state_categories`, `lists`): a record whose type
+node stores a value outside the wanted ones is dropped; one with nothing
+stored, or no type node, stays, and the evaluator reads its state category
+from its status or counts it unknown. So "open records" fills the scan cap
+with candidates, not done tickets, and its total stays exact. A negated
+condition, or one inside `any_of`, pushes nothing. The prune is a
+per-candidate check on the type node of records the indexed conditions
+already selected, so no index on `stateCategory` is added: the scan is
+driven from `Record`, never seeded from `Ticket`.
 
 Each role is one stored edge type, and `record_fields.ROLE_EDGES` is the only
 list of them: assignee `ASSIGNED_TO`; reporter `REPORTED_BY`; creator
@@ -130,6 +194,7 @@ where:      Condition                     # optional; AND of the top-level list
   Condition = all_of[Condition] | any_of[Condition] | not(Condition)
             | field in [values]           # value fields; case-insensitive
             | field between from..to      # dates (inclusive days) and numbers
+            | field missing               # carries no value: no property or an empty list
             | person(role?, name | ids)   # a full name, an email or "me"; or person entity ids
             | organization(ids)
             | linked_to(record ids, relation?)
@@ -141,6 +206,10 @@ sort:       newest (default) | oldest | "<date or number field> asc|desc"  # one
 limit:      rows per page (default 20, max 50); cursor
 ```
 
+**`missing`** (`{"field": name, "missing": true}`) holds when a record
+carries no value for the field: no property, or an empty list. It is never
+unknown, and it is decided by the engine, never pushed into the scan.
+
 **A person by name** is resolved by the tool before the engine runs, as
 `find_records_by_person` resolves one (`people.match_people`): `me` is the
 user asking, an email or a full name goes through the provider's
@@ -148,9 +217,13 @@ user asking, an email or a full name goes through the provider's
 people found are probed with a one-record person listing in the condition's
 role. One person with a readable record: the condition takes all their
 nodes and the result says who they are. Several: the reply lists them to
-pick by email, never a guess; the query does not run. None: the reply says
-so and points at search. A person is named back only through a record the
-user can read.
+pick by email, never a guess; the query does not run. None, for a person
+every match needs (top level, or in `all_of` from there): the reply says so
+and points at search. None, inside `any_of` or `not`: the condition matches
+nothing (`NO_PERSON_ID`), the rest of the query runs, and the result says the
+name is no one linked to a readable record. A name no one has and one whose
+people share no readable record with the user read the same either way. A
+person is named back only through a record the user can read.
 
 **Mentions** are values named-entity extraction found in a record's text
 (`app/modules/named_entities`): `kind` (one or a list, any of them), `name`
@@ -245,14 +318,101 @@ timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
 
 `get_record_query_rows(org_id, *, record_ids, pushdown, timeout_seconds)`
 returns the rows of ids the access check already admitted, read in windows
-of `WINDOW` ids. Rows carry: `_key`, `recordName`, `recordType`,
+of `WINDOW` ids. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordType`,
 `connectorName`, `connectorId`, `recordGroupId`, `webUrl`, created/updated
-timestamps, the ticket fields, the deal fields, `people: [{role, id, name, email}]`,
+timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
+`milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
+`project` (status, priority, leadName, health, progress, startAt,
+targetAt, completedAt, stateCategory, from the Project type node), the deal fields, `people: [{role, id, name, email}]`,
 `organizations: [{id, name}]`, `links: [{id, relation}]`, `extractionStatus`,
 the fields first use needs (`indexingStatus`, `virtualRecordId`,
 `contentRev`, `mimeType`), and `entities: [{type, id}]`, the query's
 classified entities the record links to. A row of another org, or of a
 deleted record, is never returned.
+
+With a `walk` key, the candidates are only the records walked from its
+roots: one hop over `link_relations` (record links, either direction), then
+PARENT_CHILD children into `record_types`, one level past `depth`, at most
+`scan_cap` records. The walk itself comes back as `RecordCandidates.walk`,
+`WalkEdge(id, parent_id, connector_id)` for every edge between walked
+records, with `walk_capped` when the cap stopped it. Neo4j walks level by
+level, never a variable-length path (a diamond costs one read per level);
+ArangoDB runs one breadth-first traversal with PRUNE. Neither decides
+access: the engine prunes the walk.
+
+## Added conditions and aggregates
+
+`record_query/extensions.py` is an internal extension hook, subject to
+change: it is not part of the domain-pack contract, and its types may change
+in any release. It lets a module add a condition or an aggregate without a
+branch in the engine. Modules are named in
+`edition_config.record_query_extensions` as `"package.module:ATTRIBUTE"`
+paths, loaded on first use; with none, the record query is exactly as above.
+The default registers one, `inside` (below). A name the record query has, or
+one declared twice, fails at load.
+
+- An added condition is written `{"<name>": value}` in the top-level
+  `where` list, at most once, and parsed by the extension's model. Before
+  the scan the engine asks the extension to resolve it, handing it a reader
+  that returns rows only of records the user can open. It resolves to the
+  record query's own conditions (pushed down and evaluated as if written)
+  and/or a `Walk(root_ids, record_types, depth, link_relations)`, or to
+  nothing, which reads exactly as an id that names nothing.
+- A walk is decided strictly: every walked record goes through the access
+  check, and `prune_walk` keeps only records reached from a root through
+  records the user can open, within the depth. A record reached only below
+  one the user cannot open never counts, and nothing about it is said. One
+  walking condition per query.
+- The extension's `summary` line (what it counted, whether the depth or the
+  cap stopped it) is rendered after the conditions; none for a condition
+  that resolved to nothing.
+- A resolution's `count_where`, a condition, is counted among the query's
+  matched records after the scan and handed to `summary` as the
+  resolution's `counted`, so a line can say how many records one branch of
+  the condition matched.
+- An added aggregate checks its own `field`, computes a value over the
+  admitted rows (and over each group's), and renders it; `value` stays
+  empty for it.
+- The find_records description lists the added conditions and aggregates
+  beside its own.
+
+### `inside`: the records within a folder or page
+
+`{"inside": {"id": record id, "depth": 1-8}}` (`record_query/inside.py`)
+keeps the records within one folder or page, `depth` levels down (default
+8, the hook's `MAX_WALK_DEPTH`; 1 is what lies directly inside). It answers
+"how many PDFs are in the Contracts folder" or "list the pages under the
+onboarding page" in one call, combined with any other condition, sort or
+group.
+
+- **What it walks.** PARENT_CHILD edges between records, the edges
+  connectors already write for containment: Drive, OneDrive, SharePoint, Box
+  and Dropbox folders, Confluence and Notion page trees, knowledge-base
+  folders, a mail's attachments. No new edge, index or schema.
+- **What counts as inside.** Content only: files and folders, web, Confluence
+  and SharePoint pages, SharePoint lists and libraries, Notion databases,
+  links and code files (`CONTENT_RECORD_TYPES`). A comment, message, ticket,
+  pull request or any other record below a page is not inside it, and the
+  walk does not pass through one.
+- **Permissions.** The root is read through the access check: one the user
+  cannot open reads as an id that names nothing, and no walk starts. The
+  engine prunes the walk at every record the user cannot open, so a
+  sub-folder they cannot open hides everything within it, even files they
+  could open on their own; such a file still answers any query that does not
+  ask for `inside`. The condition only narrows a query: it never widens what
+  a user sees.
+- **Cost.** One bounded read per level on Neo4j, one breadth-first traversal
+  with PRUNE on ArangoDB, at most `scan_cap` records, then the access check
+  in windows. A capped or timed-out walk says it is approximate.
+- **What the model sees.** One item in the `where` description (about 125
+  characters of find_records' text). Its result line says what it counted,
+  how deep, and whether the depth or a bound stopped it. No new tool.
+- **Stores.** Neo4j and ArangoDB, with real-server tests in
+  `tests/integration/graph_db/test_record_query_real_backends.py`.
+  PostgreSQL refuses the record query as a whole (`NotImplementedInPostgres`),
+  `inside` included.
+- **Turning it off.** Remove its path from `record_query_extensions`; the
+  condition is then unknown, and find_records reads exactly as without it.
 
 ## Sorting
 

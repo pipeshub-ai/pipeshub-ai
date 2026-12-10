@@ -55,9 +55,13 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+// Opens the tab these tests assert on, whichever tab the panel shows first.
+const openConnectorsTab = () => fireEvent.click(screen.getByRole('radio', { name: 'Connectors' }));
+
 describe('UniversalAgentResourcesPanel — whose sources it narrows', () => {
   it('narrows the chat by default', () => {
     renderInTheme(<UniversalAgentResourcesPanel />);
+    openConnectorsTab();
 
     expect(screen.getByText('Narrowed to: app-drive')).toBeTruthy();
     fireEvent.click(screen.getByText('Choose the handbook'));
@@ -70,6 +74,7 @@ describe('UniversalAgentResourcesPanel — whose sources it narrows', () => {
     renderInTheme(
       <UniversalAgentResourcesPanel selection={{ apps: [], kb: ['kb-team'] }} onSelectionChange={onSelectionChange} />,
     );
+    openConnectorsTab();
 
     expect(screen.getByText('Narrowed to: kb-team')).toBeTruthy();
     fireEvent.click(screen.getByText('Choose the handbook'));

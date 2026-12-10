@@ -4,7 +4,7 @@ from ``kg.records`` (``parent_sk``, ``group_sk``) and ``kg.links`` (the non-prim
 Only the edges are kg's. Every filter the walk applies to a document (connector, organisation, deletion, indexing status, file type) is still read from ``graph.nodes``, by the
 same predicates, so a page differs from the walk's only if kg's structure does. kg answers for a connector it serves (``read.serves``: verified, enforced, nothing waiting in the
 log), in one snapshot with that check. The walk answers instead (counted ``pipeshub_kg_hierarchy_total{what, answer}``) when the switch is off, inside a caller's own transaction, for
-the system role, when a read fails, and when a row the read passes through is another connector's (that connector's copy is not the one checked) or has no ``path`` (the stamper
+the system role, when a read fails (a read that asks ``raise_timeout`` raises a statement past the unit's time limit instead), and when a row the read passes through is another connector's (that connector's copy is not the one checked) or has no ``path`` (the stamper
 could not place it: a cycle, or a chain deeper than it stores) or a ``path`` a restamp job has yet to rewrite (``fence_job``).
 """
 from __future__ import annotations
@@ -13,6 +13,7 @@ import logging
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
+from app.core.db.errors import DbTimeout, LockTimeout, PoolTimeout
 from app.core.org_context import current_org_id, peek
 from app.services.graph_db.postgres.kg import net
 from app.services.graph_db.postgres.kg import read as kg_read
@@ -390,11 +391,13 @@ async def depths(tx: Tx, org: str, parent_id: str, parent_type: str | None, node
 
 
 async def answer(provider: Any, what: str, transaction: str | None, fn: Callable[[Tx], Awaitable[Any]],  # noqa: ANN401
-                 walk: Callable[[Tx], Awaitable[Any]] | None = None, shape: Callable[[Any], Any] = lambda x: x) -> Any:  # noqa: ANN401
+                 walk: Callable[[Tx], Awaitable[Any]] | None = None, shape: Callable[[Any], Any] = lambda x: x, *, raise_timeout: bool = False) -> Any:  # noqa: ANN401
     """``fn``'s answer from kg in one snapshot (the page's, or a unit of its own), or None when the walk answers (counted with the reason). A caller's own transaction may hold
     writes kg has not been given, and the system role cannot read kg: both are the walk's. With ``walk`` (the walk's answer to the same read, in a transaction), a share of
     the answers is read again by both in one snapshot off the caller's path (:func:`net.maybe_compare`): a difference (``shape`` of kg's answer against the walk's) takes the
-    connector back to the walk."""
+    connector back to the walk. ``raise_timeout``: a statement past the unit's limit (or no connection in time) is raised instead of handed to the walk, for a read whose
+    walk costs far more than kg's (the trash listing). Off by default: a check such as ``pc_ancestor`` (the move's cycle guard) must still get an answer, and its caller
+    reads a failure as no."""
     snapshot = bool(transaction) and bool(getattr(provider._txns.get(transaction), "snapshot", False))
     ctx = peek()
     if (transaction and not snapshot) or ctx is None or ctx.kind == "system" or not kg_read.enabled():
@@ -417,7 +420,14 @@ async def answer(provider: Any, what: str, transaction: str | None, fn: Callable
     except Fallback as e:
         HIERARCHY.inc(what, e.reason)
         return None
-    except Exception:
+    except Exception as e:
+        if raise_timeout and isinstance(e, DbTimeout):
+            if isinstance(e, LockTimeout):
+                HIERARCHY.inc(what, "slow")             # a lock wait on kg's rows: the walk reads other tables
+                return None
+            # the walk reads more than kg's seeks: under load, handing it every slow read made each a far slower one (a trash page at 10M records: 13 s of walk)
+            HIERARCHY.inc(what, "timeout")
+            raise
         logger.warning("kg %s failed; the walk answers", what, exc_info=True)
         HIERARCHY.inc(what, "error")
         return None
@@ -425,7 +435,12 @@ async def answer(provider: Any, what: str, transaction: str | None, fn: Callable
     if walk is not None:
         async def differs(tx: Tx) -> bool:
             await tx.fetchval(SAMPLE_WALK)
-            walked = await walk(tx)                     # first, with the walk's own plan settings
+            try:
+                walked = await walk(tx)                 # first, with the walk's own plan settings
+            except DbTimeout as e:
+                if isinstance(e, (LockTimeout, PoolTimeout)):
+                    raise
+                raise net.WalkPastLimit from e          # pauses this comparison (net.maybe_compare); a timeout of kg's read below does not
             try:
                 mine = await profiled(tx, [])
             except Fallback:

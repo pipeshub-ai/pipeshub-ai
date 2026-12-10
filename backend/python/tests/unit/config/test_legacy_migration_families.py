@@ -159,6 +159,7 @@ KNOWN = {
     # The PDF page-limit audit's marker, resume cursor and pass count: plain, never written encrypted by a release.
     **{f"/migrations/{name}": None for name in (
         "pdf_page_limit_audit", "pdf_page_limit_audit_cursor", "pdf_page_limit_audit_reruns",
+        "skill_resources_blob_v1",
     )},
 }
 # String literals only (comments quote example keys in backticks).

@@ -207,6 +207,8 @@ class FetchRequest:
     max_blocks: int | None = None
     start_block_sent: bool = False
     query: str | None = None
+    # Read each record from its start in reading order (a Private-mode fetch's ``mode="full"``).
+    whole_record: bool = False
 
 
 class KnowledgeService:
@@ -312,6 +314,7 @@ class KnowledgeService:
             max_blocks=request.max_blocks,
             start_block_sent=request.start_block_sent,
             query=request.query,
+            whole_record=request.whole_record,
         )
         if mapper is not mapper_in:
             state["citation_ref_mapper"] = mapper

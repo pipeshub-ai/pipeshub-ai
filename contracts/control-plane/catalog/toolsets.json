@@ -2299,11 +2299,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/codegraph@c.5b06f25d51fa",
+      "ref": "toolset:pipeshub/codegraph@c.62a735200ddc",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "codegraph",
-      "version": "c.5b06f25d51fa",
+      "version": "c.62a735200ddc",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -2536,7 +2536,7 @@
                 {
                   "name": "include_tests",
                   "type": "boolean",
-                  "description": "Include test files and test symbols in results. False by default.",
+                  "description": "Not needed here: a file you name is read even if it is a test file.",
                   "required": false,
                   "default": false
                 },
@@ -2551,7 +2551,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:26d457b34d8e953329781be93bd17e89ac9d9bed2c980060c398954eaebe9aa6"
+            "digest": "sha256:1dd3dc10c19cea8c778560619a5b3c82e77a59fc357f1269659a26676ef7a71d"
           },
           {
             "name": "find_symbol_path",
@@ -2979,7 +2979,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:187267af526c573a43eec6fb543ddd815157ed4efc7a594e6a0efd020e53276b",
+      "descriptorSetDigest": "sha256:81019781035e5551810d10d54561ff7dbd238662c685ac3578fa432b8de78640",
       "deprecated": false,
       "createdAt": 0
     },
@@ -9062,11 +9062,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/knowledgegraph@c.6d1412b36dc9",
+      "ref": "toolset:pipeshub/knowledgegraph@c.ebfbf6d03101",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "knowledgegraph",
-      "version": "c.6d1412b36dc9",
+      "version": "c.ebfbf6d03101",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -9469,7 +9469,7 @@
                 {
                   "name": "describe",
                   "type": "array",
-                  "description": "Value fields whose values among the matches to list, with counts (top 20).",
+                  "description": "Value fields whose values among the matches to list, with counts (top 20); any other name looks up the attributes of that name.",
                   "required": false,
                   "items": {
                     "type": "string"
@@ -9506,7 +9506,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:cd745b989f6565024e3694396f71f340f4676bf2968b2f962747e109f153c0be"
+            "digest": "sha256:a8f133c4d2e7781e19d05669e9579cb41c1cf730473399c757a0eef76c0570f3"
           },
           {
             "name": "find_records_by_value",
@@ -9932,7 +9932,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:8df593a5fad58a78b87f36410969d4fb7cfce4c7824cd181252f52e87e89bd52",
+      "descriptorSetDigest": "sha256:235af988e5a08ea23bcf8dafc539523bb9f181add7bbe3d6fcd7db0dd72f12ad",
       "deprecated": false,
       "createdAt": 0
     },

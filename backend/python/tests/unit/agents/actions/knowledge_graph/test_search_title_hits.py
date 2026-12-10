@@ -310,3 +310,10 @@ async def test_a_failed_title_lookup_is_one_text_free_line(caplog, error, error_
         assert "KeyError: <message omitted>" in line.exc_text
     assert_text_free(caplog.records, *SENTINELS)
 
+
+
+def test_the_title_lookup_bound_leaves_room_for_the_grants_wait() -> None:
+    """The entity search may wait for the user's grants outside its own deadline; the lookup's outer bound covers both."""
+    from app.modules.retrieval import entity_permissions as ep
+
+    assert search_mod._TITLE_LOOKUP_TIMEOUT_SECONDS > ep.SEARCH_DEADLINE_SECONDS + ep.ACCESS_RESOLVE_CAP_SECONDS

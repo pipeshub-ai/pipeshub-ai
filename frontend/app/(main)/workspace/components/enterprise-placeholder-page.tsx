@@ -78,7 +78,7 @@ export function EnterprisePlaceholderPage({
         )}
       </Flex>
 
-      <EnterpriseGlimpse glimpse={glimpse} height={isMobile ? 220 : 300} />
+      <EnterpriseGlimpse glimpse={glimpse} height={isMobile ? 180 : 220} />
 
       {/* Starts inside the glimpse's fade, so the page reads as running out into the message. */}
       <Flex

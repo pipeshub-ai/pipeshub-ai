@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from app.config.constants.arangodb import CollectionNames
 from app.core import org_context
-from app.core.org_context import current_or_system, current_org_id
+from app.core.org_context import current_or_system, current_org_id, org_optional
 from app.models.entities import repo_key
 from app.modules.indexing.record_diagnostics import WriteKind, sql_patch, with_run_patch
 from app.services.graph_db.common.chunk_budget import (
@@ -24,7 +24,7 @@ from app.services.graph_db.common.chunk_budget import (
 )
 from app.services.graph_db.common.record_visibility import indexed_copy_fields
 from app.services.graph_db.common.uncalled_scan import Candidate, find_uncalled
-from app.services.graph_db.interface.graph_db_provider import CodeFileInfo
+from app.services.graph_db.interface.graph_db_provider import CodeFileInfo, ScopeCursor
 from app.services.graph_db.postgres.base import (
     _LINK_COLLS,
     _VALIDATOR,
@@ -313,6 +313,20 @@ async def _unheld_revisions(query: Callable[..., Awaitable[Any]], org: str, ids:
         SELECT g.v, g.rev FROM g WHERE g.newest < $4::bigint AND NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'virtualRecordId' = g.v AND (r.doc->>'contentRev' = g.rev OR (r.doc->>'hasIndexedCopy' = 'true' AND r.doc->>'indexingStatus' IS NOT NULL AND r.doc->>'indexingStatus' <> 'COMPLETED' AND coalesce(r.doc->>'isPlaceholder', 'false') <> 'true'))) ORDER BY g.v, g.rev""",
                                               org, _STAGES, ids, updated_before_ms), None)
     return [(r["v"], r["rev"]) for r in rows]
+
+
+# The next page of an org's code files lacking ``connectorId``, past a key: the column's own collation for the compare and the order, so the primary key
+# (org_id, coll, id) serves both as an index scan (a test reads its plan).
+CODE_FILE_SCOPE_PAGE_SQL = """/* pipeshub:graph.code_file_scope_page */ SELECT id FROM graph.nodes
+    WHERE org_id = $1 AND coll = 'codeFiles' AND NOT (doc ? 'connectorId') AND id > $2 ORDER BY id LIMIT $3"""
+
+
+# The fill of one page: the code files of the page's ids, by the primary key, and their records by the same ids.
+CODE_FILE_SCOPE_FILL_SQL = """/* pipeshub:graph.backfill_code_file_scope_page */ WITH u AS (UPDATE graph.nodes c
+    SET doc = c.doc || jsonb_build_object('connectorId', r.doc->'connectorId', 'recordGroupId', r.doc->'recordGroupId')
+    FROM graph.nodes r WHERE c.org_id = $1 AND c.coll = 'codeFiles' AND c.id = ANY($2::text[]) AND r.org_id = $1 AND r.coll = 'records' AND r.id = c.id
+      AND NOT (c.doc ? 'connectorId') AND r.doc->>'connectorId' IS NOT NULL
+    RETURNING 1) SELECT count(*) FROM u"""
 
 
 class CodeGraphMixin(PgBase):
@@ -808,16 +822,21 @@ class CodeGraphMixin(PgBase):
             raise ValueError("org_id is not the bound org")
         return [None]
 
-    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None) -> int:
+    @org_optional
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
         current_or_system()
         done = 0
         errors: list[tuple[str, Exception]] = []
+        if cursor is not None and not cursor.exhausted:
+            done = await self._backfill_code_file_scope_page(limit, org_id, cursor)
+            if not cursor.exhausted:
+                return done          # the code files are all walked in the call that finds none left: the record groups follow in it
         for sweep_org in await self._code_scope_orgs(org_id):     # ``limit`` bounds the whole pass, as backfill_block_name_folded's
             if done >= limit:
                 break
             with self._sweep(sweep_org, errors):
                 org = current_org_id()
-                done += int(await self._q(lambda tx, org=org, n=limit - done: tx.fetchval("""/* pipeshub:graph.backfill_code_file_scope */ WITH u AS (UPDATE graph.nodes c
+                done += 0 if cursor is not None else int(await self._q(lambda tx, org=org, n=limit - done: tx.fetchval("""/* pipeshub:graph.backfill_code_file_scope */ WITH u AS (UPDATE graph.nodes c
                 SET doc = c.doc || jsonb_build_object('connectorId', r.doc->'connectorId', 'recordGroupId', r.doc->'recordGroupId')
                 FROM graph.nodes r WHERE c.org_id = $1 AND c.coll = 'codeFiles' AND r.org_id = $1 AND r.coll = 'records' AND r.id = c.id AND NOT (c.doc ? 'connectorId')
                   AND c.id IN (SELECT f.id FROM graph.nodes f JOIN graph.nodes x ON x.org_id = f.org_id AND x.coll = 'records' AND x.id = f.id
@@ -837,6 +856,30 @@ class CodeGraphMixin(PgBase):
         self._raise_failed(errors)
         return done
 
+    async def _backfill_code_file_scope_page(self, limit: int, org_id: str | None, cursor: ScopeCursor) -> int:
+        """The next ``limit`` code files lacking ``connectorId`` by (org, id), from ``cursor.org``/``cursor.after`` on, across orgs."""
+        errors: list[tuple[str, Exception]] = []
+        left, updated = limit, 0
+        for sweep_org in sorted(await self._code_scope_orgs(org_id), key=lambda o: o or ""):
+            if left <= 0:
+                break
+            with self._sweep(sweep_org, errors):
+                org = current_org_id()
+                if cursor.org is not None and org < cursor.org:
+                    continue
+                after = cursor.after if cursor.org == org else ""
+                ids = [r["id"] for r in await self._q(lambda tx, org=org, after=after, n=left: tx.fetch(CODE_FILE_SCOPE_PAGE_SQL, org, after, n), None)]
+                if not ids:
+                    continue
+                cursor.org, cursor.after = org, ids[-1]
+                left -= len(ids)
+                updated += int(await self._q(lambda tx, org=org, ids=ids: tx.fetchval(CODE_FILE_SCOPE_FILL_SQL, org, ids), None, write=True) or 0)
+        self._raise_failed(errors)
+        if left == limit:          # no org had a row past the cursor
+            cursor.exhausted = True
+        return updated
+
+    @org_optional
     async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
         current_or_system()
         errors: list[tuple[str, Exception]] = []
@@ -904,6 +947,34 @@ class CodeGraphMixin(PgBase):
             SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || $5::jsonb || jsonb_build_object('status', $4::text)) AS _nv WHERE _nv.value <> 'null'::jsonb)
             WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND n.doc->>'status' = $6 AND ($7::bigint IS NULL OR (n.doc->>'attempt')::bigint = $7)
             RETURNING 1) SELECT count(*) FROM u""", org, _STAGES, key, new, _j(fields), expected, expected_attempt), None, write=True))
+
+    async def stage_state_followers_cas(self, key: str, *, expected_attempt: int, expected_after_key: str | None, after_key: str | None, clear_due: bool) -> bool:
+        """Follower progress on a stage state, in one statement fenced on the run's ``attempt`` and on the ``followersAfterKey`` the caller read
+        (absent reads as None); not on ``updatedAtMs``, which every page of a chain moves. A page moves ``updatedAtMs`` too, so the coordinator
+        sweep sees a live chain as recent. ``clear_due`` removes ``followersDue`` and ``followersAfterKey``."""
+        org = current_org_id()
+        patch = {} if clear_due or after_key is None else {"followersAfterKey": after_key}
+        _VALIDATOR.validate_node_update(_STAGES, patch)
+        return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.stage_state_followers_cas */ WITH u AS (UPDATE graph.nodes n
+            SET doc = CASE WHEN $6::boolean THEN n.doc - 'followersDue' - 'followersAfterKey'
+                           ELSE n.doc || $5::jsonb || jsonb_build_object('updatedAtMs', (extract(epoch FROM clock_timestamp()) * 1000)::bigint) END
+            WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND (n.doc->>'attempt')::bigint = $4
+              AND n.doc->>'followersAfterKey' IS NOT DISTINCT FROM $7::text
+            RETURNING 1) SELECT count(*) FROM u""", org, _STAGES, key, expected_attempt, _j(patch), clear_due, expected_after_key), None, write=True))
+
+    async def stage_states_followers_due(self, updated_before_ms: int, limit: int) -> list[dict[str, Any]]:
+        current_or_system()
+        out: list[dict[str, Any]] = []
+        errors: list[tuple[str, Exception]] = []
+        for org_id in await self._sweep_orgs():
+            with self._sweep(org_id, errors):
+                org = current_org_id()
+                rows = await self._q(lambda tx, org=org: tx.fetch("""/* pipeshub:graph.stage_states_followers_due */ SELECT doc FROM graph.nodes
+                    WHERE org_id = $1 AND coll = 'stageStates' AND doc->>'followersDue' = 'true' AND (doc->>'updatedAtMs')::bigint < $2
+                    ORDER BY (doc->>'updatedAtMs')::bigint, id LIMIT $3""", org, updated_before_ms, limit), None)
+                out += [{**_doc(r["doc"]), "orgId": org} for r in rows]
+        self._raise_failed(errors)
+        return sorted(out, key=lambda d: d.get("updatedAtMs") or 0)[:limit]
 
     async def get_stage_states_with_records(self, org_id: str, connector_id: str, stage: str, status: str, *, limit: int, after_key: str | None = None,
                                             exclude_indexing_statuses: list[str] | None = None) -> list[tuple[str, list[str]]]:

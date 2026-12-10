@@ -103,7 +103,7 @@ async def delete_org_vectors(
     vector_db: IVectorDBService,
     entity_store: EntityVectorStore | None,
 ) -> None:
-    """Records and entities of one org, whichever strategy the deployment uses."""
+    """Records, entities and record index documents of one org, whichever strategy the deployment uses."""
     if not org_id:
         raise ValueError("delete_org_vectors needs an org_id")
     # A strategy that gives the org a collection of its own names it after the org: that collection is dropped whole.
@@ -116,6 +116,12 @@ async def delete_org_vectors(
         await delete_per_org_collection(logger, org_id, registry, vector_db)
     else:
         await delete_filtered(logger, org_id, registry, vector_db)
+    # The record index is outside the manifest too (one collection for every org, keyed by orgId).
+    if (index := vector_db.record_index()) is not None:
+        outcome = await index.delete_org(org_id)
+        if not outcome.completed:
+            raise RuntimeError(f"record index delete for org {org_id} not completed ({outcome.status})")
+        logger.info("Deleted record index documents for org %s", org_id)
     # Entity collections are outside the manifest the deletes above walk. Every entity point of the org goes, also one
     # whose connector is not one of the org's apps, which no connector delete reaches.
     if entity_store is not None:
@@ -133,7 +139,7 @@ async def count_org_vectors(
     vector_db: IVectorDBService,
     entity_store: EntityVectorStore | None,
 ) -> int:
-    """Points still carrying this org, across managed and entity collections.
+    """Points still carrying this org, across managed and entity collections and the record index.
     shortcut: counts at most 1000 per collection, enough to tell zero from not zero."""
     if not org_id:
         raise ValueError("count_org_vectors needs an org_id")
@@ -148,4 +154,6 @@ async def count_org_vectors(
             continue
         filt = await vector_db.filter_collection(must={key: org_id})
         left += len((await vector_db.scroll(name, filt, 1000, with_payload=[key])).points)
+    if (index := vector_db.record_index()) is not None:
+        left += await index.count_org(org_id)
     return left

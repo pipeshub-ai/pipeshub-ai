@@ -76,3 +76,11 @@ backend/python/app/services/chat_attachments/cancelled.py::_save: an upload's ow
 backend/python/app/edition.py::save_config_record: a tool rule record is replaced whole by the one save that holds the whole new record; the read only refuses an unreadable stored record
 backend/python/app/connectors/core/registry/connector_registry.py::ConnectorRegistry._report_install_affected: a start-up report recomputed whole from the graph; the stored one is never an input
 backend/python/app/connectors/core/sync/licence_lift.py::publish_connector_states: the connector licence states recomputed whole from the graph on every pass; the stored list is never an input
+backend/python/app/agents/mcp/tool_cache.py::set_refused: a fixed refusal marker for one instance, written whole; the stored value is never an input
+backend/python/app/ai_mode/caps.py::CapsStore.put: the caps document is built from a fresh read just before and saved whole; a lost race leaves the other probe's answer for the next probe
+backend/python/app/connectors/sources/box/connector.py::BoxConnector._forget_unfound_of_another_filter: clears the unfound-folder state after reading that it belongs to another filter; the cleared value does not depend on it
+backend/python/app/connectors/sources/box/connector.py::BoxConnector._save_unfound: the unfound folders of the current filter, recomputed whole by the full sync that owns them
+backend/python/app/modules/pipeline/place_store.py::ConfigPlaceStoreBase.save: one org's place, written whole by the one stage that owns it
+backend/python/app/modules/record_index/stores.py::ConfigCatalogStore.save_scope: a catalog page recomputed whole from the connector's declared attributes; the stored page is only compared before the write
+backend/python/app/modules/record_index/stores.py::ConfigCheckpointStore.save: a backfill checkpoint written whole by the one backfill that owns it
+backend/python/app/services/vector_db/collection_manifest.py::CollectionManifestStore._put: one collection's own manifest entry, written whole under the store's lock after the type check on a fresh read

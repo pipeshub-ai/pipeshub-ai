@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from app.services.graph_db.postgres.kg import grant_marks
-from app.services.graph_db.postgres.kg.model import Key, derive
+from app.services.graph_db.postgres.kg.model import Key, derive_off_loop
 from app.services.graph_db.postgres.kg.reader import (
     load_sks,
     records_after,
@@ -134,7 +134,7 @@ async def _check_page(tx: Tx, org: str, page: list[Key], alloc: Callable[..., Aw
     if lacking := sorted(k for k in snap.nodes if k not in snap.sk):     # a node of the graph that is connected to this connector and kg has no key for: it came after the copy
         res.note_all("missing", [f"k|{k[0]}:{k[1]} (no node key)" for k in lacking[:LIMIT]])
     try:
-        d = derive(focus, snap)
+        d = await derive_off_loop(focus, snap)
     except KeyError as e:               # a node (or a neighbour) kg has no key for: the copy has not reached it
         res.note("missing", f"k|{e} (no node key)")
         return set(), set()
@@ -249,7 +249,7 @@ async def verify_principals(tx: Tx, org: str) -> Result:
         if lacking := sorted(k for k in snap.nodes if k not in snap.sk):
             res.note_all("missing", [f"k|{k[0]}:{k[1]} (no node key)" for k in lacking[:LIMIT]])
         try:
-            d = derive(focus, snap)
+            d = await derive_off_loop(focus, snap)
         except KeyError as e:
             res.note("missing", f"k|{e} (no node key)")
             continue

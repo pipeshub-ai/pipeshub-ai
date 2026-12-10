@@ -26,8 +26,11 @@ from pydantic import BaseModel
 from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.core.mounts import SKILLS_MOUNT_ROOT
 from app.agent_loop_lib.modules.providers.skills.loader import render_skill_md
+from app.agent_loop_lib.modules.providers.skills.validator import resource_bytes
 
 if TYPE_CHECKING:
+    from collections.abc import MutableMapping
+
     from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
 
 __all__ = [
@@ -98,7 +101,7 @@ class SkillBundleResolver:
         files: dict[str, bytes] = {"SKILL.md": render_skill_md(skill).encode("utf-8")}
         resources = await self._manager.get_resources(name)
         for path, content in resources.items():
-            files[path] = content.encode("utf-8")
+            files[path] = resource_bytes(content)
         bundles.append(SkillBundle(name=name, mount_path=skill_mount_path(name), files=files))
 
         for required_name in skill.metadata.requires:
@@ -128,10 +131,18 @@ class StagingSkillMaterializer:
     sandbox-tooling package for callers that only need the resolver/model
     (e.g. a future non-sandbox `SkillMaterializer`)."""
 
+    def __init__(self, run_files: MutableMapping[str, bytes] | None = None) -> None:
+        # The run's own map of loaded skill files, when the caller keeps one: a tool call runs in its own task, so
+        # what is staged in this call's context alone never reaches a later `run_code` call.
+        self._run_files = run_files
+
     async def materialize(self, bundles: list[SkillBundle]) -> None:
         from app.agent_loop_lib.tools.builtin.sandbox.input_staging import (
             add_staged_skill_resources,
         )
 
         for bundle in bundles:
-            add_staged_skill_resources(bundle.as_sandbox_files())
+            files = bundle.as_sandbox_files()
+            add_staged_skill_resources(files)
+            if self._run_files is not None:
+                self._run_files.update(files)

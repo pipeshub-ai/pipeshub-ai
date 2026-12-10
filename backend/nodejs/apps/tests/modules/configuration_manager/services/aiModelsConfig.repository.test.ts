@@ -8,8 +8,11 @@ import {
   AI_MODELS_SETTINGS_CHANGED,
   AiModelsConfigConflictError,
   AiModelsConfigRepository,
+  AiModelsDocumentChanged,
+  aiModelsDocDigest,
 } from '../../../../src/modules/configuration_manager/services/aiModelsConfig.repository';
 import { ConflictError } from '../../../../src/libs/errors/http.errors';
+import { SecretUnavailable } from '../../../../src/libs/errors/encryption.errors';
 import { AIModelsConfig } from '../../../../src/modules/configuration_manager/types/ai-models.types';
 
 function identityCipher() {
@@ -101,7 +104,49 @@ describe('AiModelsConfigRepository', () => {
     }
   });
 
-  it('replace retries against the latest ciphertext', async () => {
+  it('mutateIfDigest writes when the stored ciphertext is the one named', async () => {
+    const store = racingStore();
+    const repo = new AiModelsConfigRepository(store as any);
+    await repo.mutate((config) => {
+      config.modelRoles = { indexing: { modelType: 'llm', modelKey: 'a' } };
+    });
+    const { digest, config } = await repo.readWithDigest();
+    expect(digest).to.equal(aiModelsDocDigest(store.stored()));
+    expect(config?.modelRoles).to.deep.equal({ indexing: { modelType: 'llm', modelKey: 'a' } });
+    await repo.mutateIfDigest(digest, (doc) => {
+      doc.modelRoles = {};
+    });
+    expect(store.stored()).to.include('"modelRoles":{}');
+  });
+
+  it('mutateIfDigest names an empty store by the digest of the empty string', async () => {
+    const store = racingStore();
+    const repo = new AiModelsConfigRepository(store as any);
+    expect((await repo.readWithDigest()).digest).to.equal(
+      'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    );
+    await repo.mutateIfDigest(aiModelsDocDigest(null), () => undefined);
+    expect(store.stored()).to.be.a('string');
+  });
+
+  it('mutateIfDigest throws, before decrypting or calling the mutator, when the document changed', async () => {
+    const store = racingStore();
+    const repo = new AiModelsConfigRepository(store as any);
+    const before = (await repo.readWithDigest()).digest;
+    await repo.mutate(() => undefined);
+    const stored = store.stored();
+    const mutator = sinon.spy();
+    try {
+      await repo.mutateIfDigest(before, mutator);
+      expect.fail('expected the change to be refused');
+    } catch (error) {
+      expect(error).to.be.instanceOf(AiModelsDocumentChanged);
+    }
+    expect(mutator.called).to.equal(false);
+    expect(store.stored()).to.equal(stored);
+  });
+
+  it('mutateIfDigest does not retry onto a document a concurrent writer changed', async () => {
     let stored: string | null = 'encrypted:{"llm":[]}';
     let attempts = 0;
     const store = {
@@ -120,10 +165,42 @@ describe('AiModelsConfigRepository', () => {
       },
     };
     const repo = new AiModelsConfigRepository(store as any);
-    await repo.replace({ llm: [{ provider: 'openAI', configuration: { model: 'gpt' }, modelKey: 'new', isMultimodal: false, isDefault: true, isReasoning: false }] });
-    expect(attempts).to.equal(2);
-    expect(stored).to.include('"modelKey":"new"');
-    expect(store).to.be.ok;
+    const digest = aiModelsDocDigest(stored);
+    try {
+      await repo.mutateIfDigest(digest, (doc) => {
+        doc.modelRoles = {};
+      });
+      expect.fail('expected the change to be refused');
+    } catch (error) {
+      expect(error).to.be.instanceOf(AiModelsDocumentChanged);
+    }
+    expect(attempts).to.equal(1);
+    expect(stored).to.include('"modelKey":"other"');
     expect(configPaths.aiModels).to.equal('/services/aiModels');
   });
+
+  it('has no whole-document replace: a writer that rebuilt the document would drop the stored mode', () => {
+    expect((AiModelsConfigRepository.prototype as unknown as Record<string, unknown>).replace).to.equal(undefined);
+  });
+
+  // JSON.parse's message quotes the start of the decrypted settings: the error that leaves the repository must not.
+  for (const [name, call] of [
+    ['read', (repo: AiModelsConfigRepository) => repo.read()],
+    ['readWithDigest', (repo: AiModelsConfigRepository) => repo.readWithDigest()],
+    ['mutate', (repo: AiModelsConfigRepository) => repo.mutate(() => undefined)],
+  ] as const) {
+    it(`${name} fails unreadable stored settings with wording that does not quote them`, async () => {
+      const store = { get: async () => 'encrypted:{"apiKey":"sk-stored-secret"', compareAndSet: async () => true };
+      const error = await call(new AiModelsConfigRepository(store as any)).then(
+        () => expect.fail('an unreadable document must fail the call'),
+        (e: unknown) => e as Error & { cause?: unknown },
+      );
+      // Unreadable is reported as unreadable (503), never as absent settings a save could overwrite.
+      expect(error).to.be.instanceOf(SecretUnavailable);
+      expect((error as SecretUnavailable).key).to.equal(configPaths.aiModels);
+      for (const text of [error.message, String(error.stack), JSON.stringify(error)]) {
+        expect(text).to.not.contain('sk-stored-secret');
+      }
+    });
+  }
 });

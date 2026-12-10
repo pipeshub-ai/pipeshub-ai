@@ -927,3 +927,58 @@ class TestSearchPasses:
             entity_types=["named_entity"], kinds=["organization"], score_threshold=0.0,
         )
         assert {h["entityId"] for h in hits} == {"acme-org"}
+
+
+class TestFacets:
+    """Record and group points carry the facets entity search filters work kinds on."""
+
+    async def test_the_backfill_merges_facets_into_metadata_and_keeps_the_rest(self, store: EntityVectorStore) -> None:
+        org = f"org-{uuid.uuid4().hex[:6]}"
+        await store.upsert_entities_batch([
+            EntityRecord.for_record("r1", "Atlas", org, "c1", "g1"),
+        ], merge_membership=False)
+        store.vector_db_service.upsert_points = AsyncMock(wraps=store.vector_db_service.upsert_points)
+
+        assert await store.update_entity_facets(org, "record", {
+            "r1": {"recordType": "PROJECT"}, "never-written": {"recordType": "PROJECT"},
+        }) == 1
+
+        store.vector_db_service.upsert_points.assert_not_awaited()
+        payload = await _point(store, org, "record", "r1")
+        meta = payload["metadata"]
+        assert meta["recordType"] == "PROJECT"
+        # A literal "metadata.recordType" key, or a replaced metadata object, would lose these.
+        assert (meta["entityId"], meta["name"], meta["orgId"]) == ("r1", "Atlas", org)
+        assert payload["connectorIds"] == ["c1"] and payload["page_content"] == "Atlas"
+        assert await _point(store, org, "record", "never-written") is None
+
+    async def test_a_kind_filter_finds_only_points_of_that_kind(self, store: EntityVectorStore) -> None:
+        from app.modules.transformers.entity_vectorstore import (
+            EntityFacetRequest,
+            EntitySearchPass,
+        )
+
+        org = f"org-{uuid.uuid4().hex[:6]}"
+        await store.upsert_entities_batch([
+            EntityRecord.for_record("p1", "Atlas", org, "wiki", None, record_type="WEBPAGE"),
+            EntityRecord.for_record("t1", "Atlas checklist", org, "wiki", None, record_type="TICKET"),
+            EntityRecord.for_record("e1", "Atlas incident", org, "desk", None, record_type="TICKET", item_type="Incident"),
+            EntityRecord.for_record_group("g1", "Atlas", org, "desk", group_type="KB"),
+            EntityRecord.for_record_group("g2", "Atlas wiki KB", org, "wiki", group_type="KB"),
+        ], merge_membership=False)
+        # A point written before facets, given them by the backfill.
+        await store.upsert_entities_batch([EntityRecord.for_record("p2", "Atlas two", org, "wiki", None)],
+                                          merge_membership=False)
+        await store.update_entity_facets(org, "record", {"p2": {"recordType": "WEBPAGE"}})
+        await _publish_writes(store)
+
+        (hits,) = await store.search_entities_passes(
+            "atlas", org, [EntitySearchPass(org_wide=True)], top_k=20,
+            facet_requests=[
+                EntityFacetRequest("record", (("recordType", ("WEBPAGE",)),)),
+                EntityFacetRequest("record", (("itemType", ("INCIDENT", "PROBLEM")),)),
+                EntityFacetRequest("record_group", (("groupType", ("KB",)),), frozenset({"desk"})),
+            ],
+        )
+
+        assert {h["entityId"] for h in hits} == {"p1", "p2", "e1", "g1"}

@@ -13,7 +13,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import Connectors
-from app.connectors.sources.demo.fields import deal_fields, ticket_fields
+from app.connectors.sources.demo.fields import (
+    case_fields,
+    deal_fields,
+    github_issue_fields,
+    project_fields,
+    ticket_fields,
+    work_period_fields,
+    zendesk_ticket_fields,
+)
 from app.connectors.sources.demo.systems import shape_of
 from app.models.entities import (
     CommentRecord,
@@ -21,6 +29,7 @@ from app.models.entities import (
     FileRecord,
     MailRecord,
     MessageRecord,
+    ProjectRecord,
     PullRequestRecord,
     RecordGroupType,
     RecordType,
@@ -30,7 +39,7 @@ from app.models.entities import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from app.connectors.sources.demo.systems import Slots
     from app.models.entities import Record
@@ -49,6 +58,7 @@ SYSTEM_TO_CONNECTOR = {
     "CONFLUENCE": Connectors.CONFLUENCE,
     "GMAIL": Connectors.GOOGLE_MAIL,
     "SALESFORCE": Connectors.SALESFORCE,
+    "LINEAR": Connectors.LINEAR,
     "KB": Connectors.DEMO,
 }
 KIND_TO_GROUP_TYPE = {
@@ -61,6 +71,7 @@ KIND_TO_GROUP_TYPE = {
     "space": RecordGroupType.CONFLUENCE_SPACES,
     "mailbox": RecordGroupType.MAILBOX,
     "account": RecordGroupType.SALESFORCE_ORG,
+    "team": RecordGroupType.PROJECT,
     "collection": RecordGroupType.KB,
 }
 
@@ -118,13 +129,14 @@ def _github_issue(common: dict[str, Any], slots: Slots, people: People, rec: Map
         creator_name=people.name(slots["reporter"]),
         assignee_source_id=list(slots["assignees"]),
         assignee=people.name(slots["assignees"]),
-        **ticket_fields(rec),
+        **github_issue_fields(rec),
         **common,
     )
 
 
 def _jira_issue(
-    common: dict[str, Any], slots: Slots, people: People, rec: Mapping[str, Any], **source_ids: str | list[str] | None,
+    common: dict[str, Any], slots: Slots, people: People, rec: Mapping[str, Any],
+    fields: Callable[[Mapping[str, Any]], dict[str, Any]] = ticket_fields, **source_ids: str | list[str] | None,
 ) -> Record:
     return TicketRecord(
         record_type=RecordType.TICKET,
@@ -135,7 +147,7 @@ def _jira_issue(
         assignee_email=people.email(slots["assignee"]),
         assignee=people.name(slots["assignee"]),
         **source_ids,
-        **ticket_fields(rec),
+        **fields(rec),
         **common,
     )
 
@@ -143,7 +155,7 @@ def _jira_issue(
 def _zendesk_ticket(common: dict[str, Any], slots: Slots, people: People, rec: Mapping[str, Any]) -> Record:
     # Zendesk fills Jira's fields and also names the requester and assignee by its own user id.
     return _jira_issue(
-        common, slots, people, rec,
+        common, slots, people, rec, zendesk_ticket_fields,
         reporter_source_id=_first(slots["reporter"]), assignee_source_id=list(slots["assignee"]),
     )
 
@@ -226,9 +238,29 @@ def _case(common: dict[str, Any], slots: Slots, people: People, rec: Mapping[str
         assignee=people.name(slots["assignee"]),
         reporter_email=people.email(slots["reporter"]),
         reporter_name=people.name(slots["reporter"]),
-        **ticket_fields(rec),
+        **case_fields(rec),
         **common,
     )
+
+
+def _linear_project(common: dict[str, Any], slots: Slots, people: People, rec: Mapping[str, Any]) -> Record:
+    # Linear names the lead by its user id, display name and email.
+    return ProjectRecord(
+        record_type=RecordType.PROJECT,
+        lead_id=_first(slots["lead"]),
+        lead_name=people.name(slots["lead"]),
+        lead_email=people.email(slots["lead"]),
+        **project_fields(rec),
+        **common,
+    )
+
+
+def _release(common: dict[str, Any], slots: Slots, people: People, rec: Mapping[str, Any]) -> Record:
+    return ProjectRecord(record_type=RecordType.RELEASE, **work_period_fields(rec, iteration=False), **common)
+
+
+def _iteration(common: dict[str, Any], slots: Slots, people: People, rec: Mapping[str, Any]) -> Record:
+    return ProjectRecord(record_type=RecordType.ITERATION, **work_period_fields(rec, iteration=True), **common)
 
 
 def _kb_file(common: dict[str, Any], slots: Slots, people: People, rec: Mapping[str, Any]) -> Record:
@@ -256,8 +288,27 @@ BUILDERS: dict[tuple[str, str], Builder] = {
     ("GMAIL", "MAIL"): _mail,
     ("SALESFORCE", "DEAL"): _deal,
     ("SALESFORCE", "CASE"): _case,
+    ("LINEAR", "PROJECT"): _linear_project,
+    ("LINEAR", "ITERATION"): _iteration,
+    ("JIRA", "RELEASE"): _release,
+    ("JIRA", "ITERATION"): _iteration,
+    ("GITHUB", "RELEASE"): _release,
     ("KB", "KB_FILE"): _kb_file,
 }
+
+
+def iterations_by_name(records: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], str]:
+    """``{(container, title): id}`` of the fixture's ITERATION records: a ticket names its sprints by title."""
+    return {(rec["container"], rec["title"]): rec["id"] for rec in records
+            if rec.get("type") == RecordType.ITERATION.value and rec.get("container") and rec.get("title")}
+
+
+def with_iteration_ids(record: Record, container_id: str, by_name: Mapping[tuple[str, str], str]) -> Record:
+    """``record`` naming its sprints' ITERATION records by id too, as the Jira connector does."""
+    if isinstance(record, TicketRecord) and record.iterations:
+        record.iteration_ids = [by_name[(container_id, name)] for name in record.iterations
+                                if (container_id, name) in by_name]
+    return record
 
 
 def build_record(

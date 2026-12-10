@@ -233,6 +233,22 @@ class TestConnect:
             assert provider.http_client is None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("exists", [True, False])
+    async def test_a_process_that_serves_reads_only_never_creates_the_database(self, provider, mock_config_service, exists) -> None:
+        from app.core.db.uow import reads_only
+
+        with patch(
+            "app.services.graph_db.arango.arango_http_provider.ArangoHTTPClient"
+        ) as mock_http_cls, reads_only():
+            mock_http_client = AsyncMock()
+            mock_http_client.connect.return_value = True
+            mock_http_client.database_exists.return_value = exists
+            mock_http_cls.return_value = mock_http_client
+
+            assert await provider.connect() is exists
+            mock_http_client.create_database.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_connect_http_connect_fails(self, provider, mock_config_service):
         with patch(
             "app.services.graph_db.arango.arango_http_provider.ArangoHTTPClient"
@@ -4872,6 +4888,41 @@ class TestReindexSingleRecord:
             assert "disabled" in result["reason"]
 
     @pytest.mark.asyncio
+    async def test_a_single_upload_writes_no_status(self, connected_provider) -> None:
+        """The route clears the status once its own checks admit the reindex, so a refused one changes nothing."""
+        with patch.object(
+            connected_provider, "get_document",
+            new_callable=AsyncMock,
+            side_effect=[
+                {"id": "r1", "origin": "UPLOAD", "recordType": "FILE", "indexingStatus": "FAILED"},
+                {"id": "r1", "extension": "pdf"},  # file doc
+            ]
+        ), patch.object(
+            connected_provider, "get_user_by_user_id",
+            new_callable=AsyncMock,
+            return_value={"_key": "u1", "userId": "u1"}
+        ), patch.object(
+            connected_provider, "_get_kb_context_for_record",
+            new_callable=AsyncMock,
+            return_value={"kb_id": "kb1"}
+        ), patch.object(
+            connected_provider, "get_user_kb_permission",
+            new_callable=AsyncMock,
+            return_value="OWNER"
+        ), patch.object(
+            connected_provider, "_create_reindex_event_payload",
+            new_callable=AsyncMock,
+            return_value={"recordId": "r1"}
+        ), patch.object(
+            connected_provider, "update_indexing_status_for_record_ids",
+            new_callable=AsyncMock
+        ) as clear:
+            result = await connected_provider.reindex_single_record("r1", "u1", "org1")
+        clear.assert_not_awaited()
+        assert result["success"] is True
+        assert result["eventData"]["topic"] == "record-events"
+
+    @pytest.mark.asyncio
     async def test_depth_normalization(self, connected_provider):
         """Depth -1 should be normalized to MAX_REINDEX_DEPTH."""
         with patch.object(
@@ -5099,6 +5150,7 @@ class TestEnsureIndexes:
         assert code_files == {
             ("orgId", "filePath"),
             ("orgId", "filePath", "connectorId", "recordGroupId"),  # a path within its connector and repo
+            ("orgId", "_key"),  # one org's code files by key (the scope backfill's per-org walk)
         }
 
 
@@ -5838,6 +5890,15 @@ class TestRemoveNodesByField:
             "records", "connectorId", field_value="c1", transaction="txn1"
         )
         assert result == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("field", ["_key", "_id", "id"])
+    async def test_a_key_field_is_refused(self, connected_provider, field) -> None:
+        with pytest.raises(ValueError, match="delete_nodes"):
+            await connected_provider.remove_nodes_by_field(
+                "virtualRecordToDocIdMapping", field, field_value="v1"
+            )
+        connected_provider.http_client.execute_aql.assert_not_awaited()
 
 
 # ===========================================================================
@@ -13305,26 +13366,6 @@ class TestGetKnowledgeHubBreadcrumbs:
         connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
         connected_provider.check_access = AsyncMock(side_effect=_grant_asked)
         result = await connected_provider.get_knowledge_hub_breadcrumbs("missing", "u1", "org1")
-        assert result == []
-
-
-class TestGetUserAppIds:
-    @pytest.mark.asyncio
-    async def test_success(self, connected_provider):
-        connected_provider.execute_query = AsyncMock(return_value=["app1", "app2"])
-        result = await connected_provider.get_user_app_ids("uk1", org_id="org-1")
-        assert result == ["app1", "app2"]
-
-    @pytest.mark.asyncio
-    async def test_empty(self, connected_provider):
-        connected_provider.execute_query = AsyncMock(return_value=[])
-        result = await connected_provider.get_user_app_ids("uk1", org_id="org-1")
-        assert result == []
-
-    @pytest.mark.asyncio
-    async def test_none(self, connected_provider):
-        connected_provider.execute_query = AsyncMock(return_value=None)
-        result = await connected_provider.get_user_app_ids("uk1", org_id="org-1")
         assert result == []
 
 

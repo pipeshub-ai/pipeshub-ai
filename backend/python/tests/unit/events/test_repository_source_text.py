@@ -273,6 +273,14 @@ async def test_a_repository_file_that_arrives_as_text_is_held_to_the_same_limits
 async def _routed_as(
     record_type: str, ext: str, mime: str, connector: str, content: bytes, *, service: str = "false", name: str | None = None,
 ) -> list[str]:
+    processor = await _processed_as(record_type, ext, mime, connector, content, service=service, name=name)
+    return [call for call, *_ in processor.method_calls if call.startswith("process_")]
+
+
+async def _processed_as(
+    record_type: str, ext: str, mime: str, connector: str, content: bytes, *, service: str = "false", name: str | None = None,
+) -> MagicMock:
+    """The processor (its readers mocked) after one record event."""
     import os
 
     ep, _, processor, gp = _make_event_processor()
@@ -286,7 +294,7 @@ async def _routed_as(
         await _drain(ep.on_event(_make_event_payload(
             extension=ext, mime_type=mime, buffer=content, record_name=name or f"a.{ext}", connector_name=connector,
         )))
-    return [call for call, *_ in processor.method_calls if call.startswith("process_")]
+    return processor
 
 
 @pytest.mark.parametrize("service", ["false", "true"])
@@ -305,7 +313,33 @@ async def test_a_repository_data_or_text_file_takes_the_lines_route_whatever_its
 
     for mime in ("text/plain",):
         assert await _routed_as(record_type, ext, mime, connector, content, service=service) == ["process_plain_text_document"], mime
-        assert pi.parser_key(mime, ext, f"a.{ext}", record_type, service=service == "true", connector_name=connector) == "source_text@1"
+        label = "source_text@1" if ext == "txt" else "source_text_packed@1"  # JSON and YAML are packed by line
+        assert pi.parser_key(mime, ext, f"a.{ext}", record_type, service=service == "true", connector_name=connector) == label
+
+
+@pytest.mark.parametrize("service", ["false", "true"])
+@pytest.mark.parametrize(("connector", "record_type"), [("GITHUB", "CODE_FILE"), ("GITLAB", "CODE_FILE"), ("LOCAL REPOSITORY", "FILE")])
+@pytest.mark.parametrize(("ext", "mime", "content", "packed"), [
+    ("json", "application/json", b'{\n  "b": 1\n}\n', True), ("yaml", "text/plain", b"b: 1\n", True),
+    ("yml", "text/plain", b"b: 1\n", True), ("css", "text/plain", b"a {\n  color: red;\n}\n", True),  # repositories store CSS as text/plain
+    ("html", "text/html", b"<div></div>\n", False), ("txt", "text/plain", b"a note\n", False),
+    ("log", "text/plain", b"line 1\n", False),
+])
+async def test_a_repository_data_file_read_as_lines_is_marked_as_source_lines_and_markup_is_not(
+    connector: str, record_type: str, ext: str, mime: str, content: bytes, packed: bool, service: str,
+) -> None:
+    """JSON, YAML and CSS are packed by line in the vector store; HTML and text keep a point per line for exact lookups."""
+    processor = await _processed_as(record_type, ext, mime, connector, content, service=service)
+    processor.process_plain_text_document.assert_called_once()
+    assert processor.process_plain_text_document.call_args.kwargs.get("source_lines") is packed
+
+
+@pytest.mark.parametrize(("ext", "mime"), [("log", "text/plain"), ("json", "application/json"), ("txt", "text/plain")])
+async def test_another_connectors_text_file_is_not_marked_as_source_lines(ext: str, mime: str) -> None:
+    processor = await _processed_as("FILE", ext, mime, "DRIVE", b"line 1\nline 2\n")
+    calls = [call for call in processor.method_calls if call[0].startswith("process_")]
+    assert len(calls) == 1
+    assert not calls[0].kwargs.get("source_lines")
 
 
 @pytest.mark.parametrize("connector", ["GITHUB", "GITLAB"])
@@ -382,7 +416,9 @@ def _build_log(lines: int = 12_000) -> bytes:
     return b"".join(f"line {n:05d} of the build output, padded to make the file longer than the log cap\n".encode() for n in range(1, lines + 1))
 
 
-async def _indexed_text(record_type: str, ext: str, mime: str, connector: str, content: bytes) -> tuple[list[str], list[str]]:
+async def _indexed_text(
+    record_type: str, ext: str, mime: str, connector: str, content: bytes, *, name: str | None = None,
+) -> tuple[list[str], list[str]]:
     ep, _, processor, gp = _make_event_processor()
     gp.get_document.return_value = {"_key": "rec-1", "recordType": record_type, "connectorName": connector, "mimeType": mime}
     seen: list[str] = []
@@ -408,7 +444,7 @@ async def _indexed_text(record_type: str, ext: str, mime: str, connector: str, c
     with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
                       return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
         await _drain(ep.on_event(_make_event_payload(
-            extension=ext, mime_type=mime, buffer=content, record_name=f"build.{ext}", connector_name=connector,
+            extension=ext, mime_type=mime, buffer=content, record_name=name or f"build.{ext}", connector_name=connector,
         )))
     return seen, skipped
 
@@ -442,3 +478,66 @@ async def test_another_connectors_log_over_the_cap_is_still_cut_to_its_head_and_
     seen, skipped = await _indexed_text("FILE", "log", "text/plain", "DRIVE", _build_log())
     assert skipped == [] and len(seen) == 1
     assert "omitted" in seen[0] and len(seen[0]) < len(_build_log().decode())
+
+
+@pytest.mark.parametrize(("connector", "record_type"), [
+    ("LOCAL REPOSITORY", "FILE"), ("GITHUB", "CODE_FILE"), ("GITHUB TEAMS", "CODE_FILE"), ("GITLAB", "CODE_FILE"),
+    ("GITLAB PERSONAL", "CODE_FILE"),
+])
+@pytest.mark.parametrize(("name", "mime"), [
+    ("package-lock.json", "application/json"), ("package-lock.json", "text/plain"), ("yarn.lock", "text/plain"),
+    ("Cargo.lock", "text/plain"), ("events.jsonl", "text/plain"), ("events.ndjson", "application/json"),
+    ("events.ndjson", "text/plain"), ("app.min.js", "text/plain"),
+])
+async def test_a_repository_file_skipped_by_name_never_reaches_the_lines_reader(
+    connector: str, record_type: str, name: str, mime: str,
+) -> None:
+    """Lock files, minified bundles and line-delimited data are skipped on every connector, whatever route and mime they arrive by."""
+    ext = name.rsplit(".", 1)[-1]
+    seen, skipped = await _indexed_text(record_type, ext, mime, connector, b'{"a": 1}\n' * 10, name=name)
+    assert seen == [], "no lines were indexed"
+    if record_type == "FILE" and ext != "js":  # a code file, or a file with a grammar, takes the code path, which skips it itself
+        assert len(skipped) == 1, "the file is skipped with its reason"
+
+
+def test_name_skip_reads_the_path_when_the_name_alone_is_clean() -> None:
+    from app.modules.parsers.code_parser.routing import name_skip
+
+    assert name_skip("lock.json") is None
+    assert name_skip("lock.json", "frontend/package-lock.json").skip_cause.value == "generated"
+    assert name_skip("data.txt", "logs/data.ndjson") is None, "only a lock or generated path counts, not a path's data extension"
+
+
+@pytest.mark.parametrize("connector", ["LOCAL REPOSITORY", "GITHUB"])
+@pytest.mark.parametrize(("ext", "mime", "content", "cause"), [
+    ("json", "application/json", b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 10\n", "lfs_pointer"),
+    ("yaml", "application/yaml", b"# Code generated by protoc-gen-go. DO NOT EDIT.\nsyntax: x\n", "generated"),
+    ("txt", "text/plain", b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 10\n", "lfs_pointer"),
+])
+async def test_the_lines_route_skips_lfs_pointers_and_generated_content_as_the_code_route_does(
+    connector: str, ext: str, mime: str, content: bytes, cause: str,
+) -> None:
+    record_type = "FILE" if connector == "LOCAL REPOSITORY" else "CODE_FILE"
+    seen, skipped = await _indexed_text(record_type, ext, mime, connector, content, name=f"data.{ext}")
+    if record_type == "FILE":
+        assert seen == [] and skipped == [cause]
+    else:  # a code file: its code path skips it itself, so nothing is indexed as lines either way
+        assert seen == []
+
+
+@pytest.mark.parametrize("service", ["false", "true"])
+@pytest.mark.parametrize("name", ["BUILD.gn", "a.gni", "a.mojom", "a.test-mojom", "a.idl", "a.webidl", "a.pdl", "a.grdp", "a.m", "a.mm"])
+async def test_a_local_repository_line_span_language_file_is_still_read_as_lines(name: str, service: str) -> None:
+    """A pushed repository keeps these as FILE records: their language has no grammar, and the lines route reads them verbatim
+    (the txt reader would turn a `*` comment line into a list item)."""
+    ext = name.rsplit(".", 1)[-1]
+    routed = await _routed_as("FILE", ext, "text/plain", "LOCAL REPOSITORY", b"interface A {\n * x\n};\n", service=service, name=name)
+    assert routed == ["process_plain_text_document"], routed
+
+
+@pytest.mark.parametrize("connector", ["GITHUB", "GITHUB TEAMS", "GITLAB", "GITLAB PERSONAL"])
+@pytest.mark.parametrize("name", ["BUILD.gn", "a.mojom", "a.idl", "a.mm"])
+async def test_a_git_host_line_span_language_file_stays_with_the_code_reader(connector: str, name: str) -> None:
+    ext = name.rsplit(".", 1)[-1]
+    routed = await _routed_as("CODE_FILE", ext, "text/plain", connector, b"interface A {\n};\n", name=name)
+    assert routed == ["process_code_document"], routed

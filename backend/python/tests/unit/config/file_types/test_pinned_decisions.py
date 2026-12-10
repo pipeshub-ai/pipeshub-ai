@@ -137,7 +137,8 @@ def test_no_rule_lets_a_cell_main_indexed_change_unless_it_is_listed() -> None:
         if delta_rules.main_indexed(row)
         for column in gen.ROW_COLUMNS[4:]
         if column not in _TIER_KIND
-        if (delta_rules.classify_cell(oracle, row, column, "<any other value>") is not None)
+        for new in ("<any other value>", "-")  # "-" is the value a dispatch that reaches no reader leaves
+        if (delta_rules.classify_cell(oracle, row, column, new) is not None)
         != (gen.case_key(row) in delta_rules.EXISTING_CELL_EXCEPTIONS)
     ]
     assert not leaks, "\n".join(leaks[:40])
@@ -171,6 +172,29 @@ def test_every_tier_and_kind_is_the_one_its_reader_has() -> None:
         and delta_rules._key(row) not in delta_rules.ORACLE_EXCEPTIONS
     ]
     assert not wrong, f"{len(wrong)} cells:\n" + "\n".join(wrong[:40])
+
+
+@pytest.mark.parametrize(
+    ("name", "mime", "record_type", "expected"),
+    [
+        ("file.lock", "text/plain", "CODE_FILE", "refused-before-dedup"),
+        ("file.lock", "application/octet-stream", "CODE_FILE", "refused-before-dedup"),
+        ("file.json", "text/plain", "CODE_FILE", None),  # a cell main indexed: no rule may take its dispatch away
+        ("file.yaml", "text/plain", "CODE_FILE", None),
+        ("file.py", "text/plain", "CODE_FILE", None),
+        ("file.lock", "text/plain", "FILE", None),  # only a code repository's file is refused by name
+    ],
+)
+def test_a_dispatch_that_reaches_no_reader_is_explained_only_for_the_reviewed_refused_names(
+    name: str, mime: str, record_type: str, expected: str | None,
+) -> None:
+    """The ``refused-before-dedup`` rule asks the hand-written names and the gate's refusal, never the production name skip:
+    widening what production refuses by name cannot make it explain away a cell main indexed."""
+    rows = {gen.case_key(r): r for r in _PINNED["rows"]}
+    ext = name.rsplit(".", 1)[-1]
+    keys = [k for k, r in rows.items() if r[2] == name and r[1] == mime and r[3] == record_type and r[0] == ext]
+    assert keys, (name, mime, record_type)
+    assert {delta_rules.classify_cell(_ORACLE, rows[k], "legacy", "-") for k in keys} == {expected}
 
 
 def test_main_indexed_cells_differ_only_where_listed() -> None:

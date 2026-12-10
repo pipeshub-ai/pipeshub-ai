@@ -1577,3 +1577,29 @@ class TestCheckHttpUrlWithoutResolving:
     def test_rejects_what_it_can_decide_statically(self, url: str) -> None:
         with pytest.raises(FetchError):
             check_http_url_without_resolving(url, allow_private=True)
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "2852039166",  # decimal 169.254.169.254
+            "0xA9FEA9FE",  # hex
+            "0251.0376.0251.0376",  # octal
+            "169.254.43518",  # a.b.c, the last part 16 bits
+            "127.1",  # a.b, the last part 24 bits
+            "2130706433",  # decimal 127.0.0.1
+        ],
+    )
+    def test_reads_a_numeric_host_the_way_the_socket_layer_does(self, host: str) -> None:
+        with patch("socket.getaddrinfo", side_effect=AssertionError("no DNS at save time")), pytest.raises(FetchError):
+            check_http_url_without_resolving(f"http://{host}/", allow_private=True)
+
+    def test_a_numeric_public_host_is_pinned_to_the_address_it_spells(self) -> None:
+        with patch("socket.getaddrinfo", side_effect=AssertionError("a literal needs no lookup")):
+            target = resolve_public_http_target("http://134744072/")  # 8.8.8.8
+        assert target.addresses == (ipaddress.ip_address("8.8.8.8"),)
+
+
+def test_a_host_with_an_embedded_nul_is_no_address() -> None:
+    from app.utils.url_fetcher import literal_ip
+
+    assert literal_ip("example.com\x00") is None

@@ -31,7 +31,9 @@ from tests.support import it_backends
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-pytestmark = [pytest.mark.integration, pytest.mark.perf, pytest.mark.asyncio(loop_scope="module")]
+# The module's own limit, as the CI job passes it: under pytest.ini's 30 s the cost gate is cut off while its walk still runs, and the
+# module teardown then deletes the records under that walk, which reports a short count that is not the walk's.
+pytestmark = [pytest.mark.integration, pytest.mark.perf, pytest.mark.asyncio(loop_scope="module"), pytest.mark.timeout(1500)]
 
 ORG = "org-enum-mem"
 RECORDS = int(os.environ.get("ENUM_MEM_RECORDS", "1000000"))

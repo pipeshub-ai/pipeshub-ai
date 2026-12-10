@@ -6181,7 +6181,9 @@ class TestGetMyToolsetsRoute:
                 config_service=cs,
             )
 
-        assert result["toolsets"][0]["auth"] == {"apiToken": "tok123"}
+        # The caller's own stored secret is listed masked, never in clear.
+        from app.config.redaction import REDACTED_PLACEHOLDER
+        assert result["toolsets"][0]["auth"] == {"apiToken": REDACTED_PLACEHOLDER}
 
 
 class TestAuthenticateToolsetInstanceRoute:

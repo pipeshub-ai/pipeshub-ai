@@ -3,6 +3,9 @@ import { createHash } from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import {
+  CHAT_ATTACHMENT_EXTENSION_TO_MIME,
+  CHAT_ATTACHMENT_MAX_BYTES,
+  CHAT_ATTACHMENT_MIME_TO_CANONICAL,
   CONTENT_SHA256,
   INDEXABLE_EXTENSIONS,
   REGISTRY_VERSION,
@@ -22,6 +25,9 @@ const ADDED_SINCE_MAIN: Record<string, string> = {
   potx: 'application/vnd.openxmlformats-officedocument.presentationml.template',
   pptm: 'application/vnd.ms-powerpoint.presentation.macroEnabled.12',
   xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12',
+  // A coding engine's fix written as a .patch/.diff artifact: stored as text instead of refused.
+  diff: 'text/plain',
+  patch: 'text/plain',
 }
 
 // Extensions stored under another mime since the fixture: a new .log upload is read as capped
@@ -73,6 +79,9 @@ describe('storage mimetypes', () => {
 
   it('carries the hash of its own tables, so a hand edit of the generated file fails', () => {
     const tables = {
+      CHAT_ATTACHMENT_EXTENSION_TO_MIME,
+      CHAT_ATTACHMENT_MAX_BYTES,
+      CHAT_ATTACHMENT_MIME_TO_CANONICAL,
       INDEXABLE_EXTENSIONS: [...INDEXABLE_EXTENSIONS],
       REGISTRY_VERSION,
       UPLOAD_EXTENSION_TO_MIME,

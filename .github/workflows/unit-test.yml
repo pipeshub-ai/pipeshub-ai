@@ -12,6 +12,11 @@ on:
       - 'backend/nodejs/apps/tsconfig*.json'
       - 'backend/nodejs/apps/.mocharc.yaml'
       - 'backend/nodejs/apps/.c8rc.json'
+      # The Node epoch tests (doc-store-epochs.test.ts) read the migration files; two more read the surface snapshot.
+      - 'backend/db/versions/**'
+      - 'backend/db/surface.snapshot.txt'
+      # The core shard runs the key-value access map test (tests/test_kv_access_map.py, the ones that need no PostgreSQL).
+      - 'backend/db/tests/test_kv_access_map.py'
       - 'backend/python/app/**'
       - 'backend/python/harness_core/**'
       - 'backend/python/harness_engines/**'
@@ -25,10 +30,14 @@ on:
       - 'deployment/sandbox/**'
       # The knowledge-hub sort-field parity test reads it (pr_changes.py python_unit).
       - 'frontend/app/(main)/knowledge-base/sort-fields.json'
+      # The wait-reason writer inventory test reads the markers the UI matches on.
+      - 'frontend/lib/utils/wait-reason.ts'
+      - 'frontend/lib/utils/rate-limit-pause.ts'
       - 'scripts/unit_shards.py'
       - 'scripts/unit_shard_durations.json'
       - 'deployment/docker-compose/docker-compose.yml'
       - 'deployment/docker-compose/env.template'
+      - 'deployment/docker-compose/docker-compose.parsing.yml'
       # The memory-wrapper parity test runs the wrapper and compares the Helm chart's copy of it.
       - 'deployment/neo4j/**'
       - 'deployment/docker-compose/neo4j/**'
@@ -39,6 +48,7 @@ on:
       - 'deployment/process_monitor.sh'
       - 'deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml'
       - 'scripts/pr_changes.py'
+      - 'scripts/extra-connector-roots.txt'
       - '.github/actions/pr-changes/**'
       - '.github/workflows/unit-test.yml'
       # The integration-suite guards run in integration-suite-guards.yml.
@@ -212,7 +222,7 @@ jobs:
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, connectors-b, connectors-c, agents, services, modules, harness, harness-contracts, core]
+        shard: [connectors-a, api, connectors-ms, connectors-b, connectors-c, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
 
     steps:
       - name: Checkout code
@@ -293,6 +303,23 @@ jobs:
             fi
           fi
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      # The OCR route's real-tool suite (tests/unit/modules/ocr/real_tools) runs Tesseract on generated scans; the
+      # package lists are fresh from the LibreOffice step. OCRmyPDF comes from the hashed lock, with no Ghostscript.
+      # DejaVu Sans draws the Cyrillic scans of the script-routing cases.
+      - name: Install Tesseract
+        if: ${{ matrix.shard == 'modules' }}
+        timeout-minutes: 5
+        run: sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd fonts-dejavu-core
+
+      # The default CPU OCR engine's models, pinned by sha256 (the script refuses a file that does not match), as the
+      # image bakes them in.
+      - name: Fetch the OCR models
+        if: ${{ matrix.shard == 'modules' }}
+        timeout-minutes: 5
+        run: |
+          python3 backend/python/app/modules/ocr/models.py fetch "$RUNNER_TEMP/ocr-models"
+          echo "OCR_MODEL_DIR=$RUNNER_TEMP/ocr-models" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: |
@@ -411,6 +438,20 @@ jobs:
           python3 ../../scripts/assert_no_skips.py junit-libreoffice.xml --min-tests 1 \
             --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15' \
             --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=13'
+
+      # The OCR suite runs again with the tools required, so a runner without Tesseract fails instead of skipping it.
+      - name: OCR suite ran in full
+        if: ${{ matrix.shard == 'modules' }}
+        working-directory: backend/python
+        env:
+          PIPESHUB_REQUIRE_OCR_TOOLS: '1'
+        run: |
+          pytest -p no:cacheprovider tests/unit/modules/ocr/real_tools --timeout=600 --junitxml=junit-ocr.xml
+          python3 ../../scripts/assert_no_skips.py junit-ocr.xml --min-tests 57 \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_real_tools=12' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_scripts_real=32' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_engines_real=12' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_view_real_tools=1'
 
       # upload-artifact skips dotfiles unless told otherwise, and every coverage
       # data file is one. Not named python-coverage-report-*: weekly-coverage.yml
@@ -603,10 +644,12 @@ jobs:
           pytest tests/integration \
             --ignore=tests/integration/redis_cluster \
             --ignore=tests/integration/pg_runtime \
+            --ignore=tests/integration/coordination \
             --ignore=tests/integration/db \
             --ignore=tests/integration/pg_fault \
             --ignore=tests/integration/graph_db/postgres \
             --ignore=tests/integration/skills/test_npm_import_live.py \
+            --ignore=tests/integration/ai_mode/test_local_llama_live.py \
             --ignore=tests/integration/spend \
             -v --timeout=300 --session-timeout=900
 
@@ -723,12 +766,17 @@ jobs:
           SPEND_IT_REDIS_URL: redis://127.0.0.1:6379/0
           # A test that needs the real Redis fails here, never skips, if the variable goes missing.
           SPEND_IT_REQUIRE_REDIS: "1"
+          # The rate bucket script suite at full size (all fleet seeds, 2,000 differential sequences); the unit shards run a subset.
+          RATE_BUCKET_FULL: "1"
         # Four workers (the runner has four CPUs), each on its own Redis logical database (tests/support/spend_world.py
         # moves the URL's database up by the worker index), so no two workers share a keyspace. worksteal hands the
         # longest simulations out first-come, so one 1000-job case does not hold a worker while others sit idle.
         run: |
           python -m pytest -p tests.support.shard_plugin --shard="${{ matrix.shard }}/3" tests/integration/spend \
             tests/unit/services/llm_gateway/test_fleet_breaker.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_script.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_script_redis.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_processes_redis.py \
             tests/unit/modules/pipeline/test_hold_ledger.py \
             tests/unit/modules/pipeline/test_pause_budget_simulation.py \
             tests/unit/services/messaging/test_fleet_state_startup.py \

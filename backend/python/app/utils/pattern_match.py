@@ -25,6 +25,7 @@ from app.agents.actions.storage_search.storage_search import (
     _validate_command,
     is_local_storage,
 )
+from app.agents.chat_modes.private_mode import side_call_allowed, side_call_label
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
@@ -954,7 +955,9 @@ async def resolve_connector_ids_for_search(
     - Empty scope under ``strictScope`` (project chat) → search nothing.
     - No filters (chatbot "search all" mode) → get all org app IDs,
       switched-off connectors included: their records stay searchable,
-      as they do in semantic search.
+      as they do in semantic search. A hidden collection (a project's
+      files) is left out, as semantic search leaves it out: only a turn
+      that names it reaches it.
     - A selection below app level → the apps it touches; ``merge_pattern_match_results``
       then drops every hit outside the selection.
     """
@@ -968,7 +971,10 @@ async def resolve_connector_ids_for_search(
         return []
     async def org_app_ids() -> list[str]:
         org_apps = await graph_provider.get_org_apps(org_id, active_only=False)
-        ids = [app["_key"] for app in org_apps if app.get("_key")]
+        # The hit check below the grep is by access only, and a project member
+        # can read the project's collection: skipping it here is what keeps it
+        # out of an unscoped chat.
+        ids = [app["_key"] for app in org_apps if app.get("_key") and app.get("isHidden") is not True]
         if not ids:
             # A failed listing also answers []: not remembered, asked again.
             raise LookupError("no org apps")
@@ -1383,15 +1389,17 @@ async def _run_pattern_match_with_llm_grep(
         "small_store": searcher is not None and await _is_small_store(searcher, org_id, user_id, logger_instance),
     }
     llm_grep_cmds: list[str] | None = list(commands) if commands else None
-    if llm is not None and not commands:
+    # A Private mode that keeps side calls off builds the commands from the query alone (below).
+    if llm is not None and not commands and side_call_allowed("grep"):
         cache_key = (org_id, query.strip(), (user_query or "").strip())
         llm_grep_cmds = _grep_commands_cache.get(cache_key)
         if llm_grep_cmds is None:
-            llm_grep_cmds = await generate_grep_command_via_llm(
-                query=query, llm=await _grep_generation_llm(config_service, org_id, llm),
-                logger_instance=logger_instance, user_query=user_query,
-                on_llm_usage=on_llm_usage,
-            )
+            with side_call_label("grep"):
+                llm_grep_cmds = await generate_grep_command_via_llm(
+                    query=query, llm=await _grep_generation_llm(config_service, org_id, llm),
+                    logger_instance=logger_instance, user_query=user_query,
+                    on_llm_usage=on_llm_usage,
+                )
             if llm_grep_cmds:
                 _grep_commands_cache[cache_key] = llm_grep_cmds
 

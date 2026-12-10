@@ -135,6 +135,9 @@ class FileType:
     # A chat message takes it as an attachment of up to this many bytes. The chat types not yet
     # here (PDF, DOCX, XLSX, CSV, text, images) keep their own lists until they move.
     chat_max_bytes: int | None = None
+    # A repository file of this type read as its own lines is packed by line in the vector store (``source_text``):
+    # data, where per-line points cost ~1 GB a repository. Prose-like markup keeps a point per line for exact lookups.
+    packs_source_lines: bool = False
 
     @property
     def indexable(self) -> bool:
@@ -349,7 +352,7 @@ def _new(**kw: object) -> FileType:
 
 
 def _repo_text(key: str, mime: str | None = None, *, code_language: str | None = None,
-               extensions: tuple[str, ...] | None = None, fmt: str = "txt") -> FileType:
+               extensions: tuple[str, ...] | None = None, fmt: str = "txt", packs_source_lines: bool = False) -> FileType:
     """A repository source file read as text; only a repository's extension filter offers it.
 
     With *code_language*, a repository file is a CODE_FILE read as line spans (no grammar). Its parse
@@ -358,7 +361,7 @@ def _repo_text(key: str, mime: str | None = None, *, code_language: str | None =
     return FileType(
         key=key, format=fmt, extensions=extensions or (key,),
         mimes=(mime,) if mime else (), repo_code=True, upload=mime is not None, filter=FilterRole.OFFER_REPOSITORY,
-        plain_text=True, code_language=code_language,
+        plain_text=True, code_language=code_language, packs_source_lines=packs_source_lines,
     )
 
 
@@ -377,11 +380,11 @@ def _exclude(key: str, mime: str | None = None, *, alias: str | None = None,
 
 
 def _stored(key: str, mime: str | None = None, *, alias: str | None = None,
-            extensions: tuple[str, ...] | None = None) -> FileType:
+            extensions: tuple[str, ...] | None = None, plain_text: bool = False) -> FileType:
     """A type the Node upload table stores but nothing indexes."""
     return FileType(
         key=key, extensions=extensions or (key,), mimes=(mime,) if mime else (),
-        alias_mime=alias, upload=True,
+        alias_mime=alias, upload=True, plain_text=plain_text,
     )
 
 
@@ -528,11 +531,11 @@ FILE_TYPES: tuple[FileType, ...] = (
              filter=FilterRole.OFFER_LEGACY, preview=True, internal=True),
     _offer(key="json", format="json", extensions=("json",), mimes=("application/json",),
            mime_indexable=True, tier="light", mime_tier="light", kind="text", mime_kind="text",
-           route=Route.JSON, legacy_parser=True, file_mime_map=True, upload=True),
+           route=Route.JSON, legacy_parser=True, file_mime_map=True, upload=True, packs_source_lines=True),
     _offer(key="yaml", format="yaml", extensions=("yaml", "yml"),
            mimes=("application/yaml", "application/x-yaml", "text/yaml"), mime_indexable=True,
            tier="light", mime_tier="light", kind="text", mime_kind="text", route=Route.YAML,
-           legacy_parser=True, file_mime_map=True, upload=True, upload_mime="application/x-yaml"),
+           legacy_parser=True, file_mime_map=True, upload=True, upload_mime="application/x-yaml", packs_source_lines=True),
     _new(key="msg", format="msg", extensions=("msg",), mimes=("application/vnd.ms-outlook",),
          tier="light", mime_tier="light", kind="text", mime_kind="text", route=Route.MSG,
          blocks_like="html"),
@@ -613,7 +616,7 @@ FILE_TYPES: tuple[FileType, ...] = (
                               "zsh", "fish", "ps1", "scss", "sass", "less")),
     _repo_text("proto", code_language="protobuf"),
     *(_repo_text(k) for k in ("graphql", "gql", "tf", "tfvars")),
-    _repo_text("css", "text/css"),
+    _repo_text("css", "text/css", packs_source_lines=True),
     _repo_text("sql", "application/sql"),
     # Source with no tree-sitter grammar: a CODE_FILE read as line spans.
     _repo_text("objc", code_language="objective-c", extensions=("m",)),
@@ -624,8 +627,9 @@ FILE_TYPES: tuple[FileType, ...] = (
     _repo_text("pdl", code_language="pdl"),
     _repo_text("grdp", code_language="grdp"),
     # Text the OS mime table guesses a type for that no reader takes.
-    *(_plain(k) for k in ("toml", "patch", "diff", "grd", "bat", "rst", "info", "nc", "webmanifest",
-                          "fbs", "dot", "tpl")),
+    *(_plain(k) for k in ("toml", "grd", "bat", "rst", "info", "nc", "webmanifest", "fbs", "dot", "tpl")),
+    # Stored as uploads too: a coding engine writes its fix as a .patch/.diff under out/, and a refused upload lost it.
+    *(_stored(k, alias="text/plain", plain_text=True) for k in ("patch", "diff")),
     # PipesHub's own types: connectors write these mimes, no file carries them.
     _internal("gmail", "text/gmail_content", "application/vnd.google-apps.gmail", format="html",
               mime_indexable=True, mime_tier="light", route=Route.GMAIL),
@@ -1583,6 +1587,19 @@ NODE_GENERATED_PATH: Final = (
 )
 
 
+def node_chat_tables() -> dict[str, dict[str, object]]:
+    """Node's chat-attachment tables: each mime spelling to its type's canonical mime, each extension to it, and each
+    canonical mime to its byte cap."""
+    types = chat_attachment_types()
+    return {
+        "CHAT_ATTACHMENT_MIME_TO_CANONICAL": {
+            mime.lower(): ft.mimes[0] for ft in types for mime in ft.mimes
+        },
+        "CHAT_ATTACHMENT_EXTENSION_TO_MIME": {ext: ft.mimes[0] for ft in types for ext in ft.extensions},
+        "CHAT_ATTACHMENT_MAX_BYTES": {ft.mimes[0]: ft.chat_max_bytes for ft in types},
+    }
+
+
 def node_tables() -> dict[str, object]:
     return _node_tables(node_upload_table(), node_indexable_extensions())
 
@@ -1592,6 +1609,7 @@ def _node_tables(upload: dict[str, str], indexable: tuple[str, ...]) -> dict[str
         "REGISTRY_VERSION": REGISTRY_VERSION,
         "UPLOAD_EXTENSION_TO_MIME": upload,
         "INDEXABLE_EXTENSIONS": list(indexable),
+        **node_chat_tables(),
     }
 
 
@@ -1604,12 +1622,13 @@ def _ts_key(key: str) -> str:
     return key if re.fullmatch(r"[A-Za-z_$][\w$]*", key) else f"'{key}'"
 
 
-def _ts_property(key: str, value: str) -> str:
+def _ts_property(key: str, value: str | int) -> str:
     """One property as prettier (printWidth 80) lays it out: a long one breaks after a key of 5+."""
-    line = f"  {key}: '{value}',"
-    if len(line) <= 80 or len(key) < 5:
+    literal = str(value) if isinstance(value, int) else f"'{value}'"
+    line = f"  {key}: {literal},"
+    if len(line) <= 80 or len(key) < 5 or isinstance(value, int):
         return line
-    return f"  {key}:\n    '{value}',"
+    return f"  {key}:\n    {literal},"
 
 
 def render_node() -> str:
@@ -1629,11 +1648,32 @@ def render_node() -> str:
         *(f"  '{ext}'," for ext in indexable),
         "];",
         "",
+        *_ts_chat_tables(),
         "export const CONTENT_SHA256 =",
         f"  '{content_sha256(tables)}';",
         "",
     ]
     return "\n".join(lines)
+
+
+def _ts_chat_tables() -> list[str]:
+    chat = node_chat_tables()
+    lines = ["// Chat attachments: the types a chat message takes through this registry (`chat_max_bytes`)."]
+    for name, value_type in (
+        ("CHAT_ATTACHMENT_MIME_TO_CANONICAL", "string"),
+        ("CHAT_ATTACHMENT_EXTENSION_TO_MIME", "string"),
+        ("CHAT_ATTACHMENT_MAX_BYTES", "number"),
+    ):
+        declaration = f"export const {name}: Readonly<Record<string, {value_type}>> = {{"
+        if len(declaration) > 80:
+            declaration = f"export const {name}: Readonly<\n  Record<string, {value_type}>\n> = {{"
+        lines += [
+            declaration,
+            *(_ts_property(_ts_key(key), value) for key, value in chat[name].items()),  # type: ignore[arg-type]
+            "};",
+            "",
+        ]
+    return lines
 
 
 def _main(argv: list[str]) -> int:

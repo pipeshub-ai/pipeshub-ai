@@ -20,6 +20,7 @@ import { resolveWebUrl } from '@/app/components/file-preview/resolve-web-url';
 import { withCurrentOrgId } from '@/lib/navigation';
 import type { PaginationControls } from '@/app/components/file-preview/types';
 import { KnowledgeBaseApi } from '@/app/(main)/knowledge-base/api';
+import { refusalMessage } from '@/lib/api/api-error';
 import { selectRecordPreviewCacheEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { openRecordRange, shouldOpenByRange, type RecordRangeTransport } from '@/lib/record-content/pdf-range-transport';
 import { openRecordContent, PartyLeftError, SessionEndedError, type Pending, type RecordLease, type Variant, type Grant } from '@/lib/record-content';
@@ -382,23 +383,20 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   };
 
   const handleDownload = useCallback(async () => {
+    const mime = (recordDetails?.record?.mimeType ?? '').toLowerCase();
+    if (mime === 'application/pdf' || (!mime && /\.pdf$/i.test(fileName))) {
+      // A PDF preview may be the copy with its OCR text layer, and a range-mode one holds only the pages viewed: a
+      // download is always the original file, read whole into an object URL of its own.
+      try {
+        await KnowledgeBaseApi.streamDownloadRecord(recordId, fileName);
+      } catch {
+        // apiClient has already shown the failure.
+      }
+      return;
+    }
     let url = fileUrl;
     let created = false;
-    let source = fileBlob;
-    if (!url && !source && rangeTransport) {
-      // A range-mode document holds only the pages viewed: a download reads the whole file. The bytes are taken
-      // out of the cache entry and the page's hold on it is let go at once; the download reads from its own object
-      // URL, so evicting or revoking the entry cannot cut a large file short.
-      let lease: RecordLease | null = null;
-      try {
-        lease = await openRecordContent(recordId, 'original').promise;
-        source = lease.blob;
-      } catch {
-        return;
-      } finally {
-        lease?.release();
-      }
-    }
+    const source = fileBlob;
     if (!url && source) {
       url = URL.createObjectURL(source);
       created = true;
@@ -412,7 +410,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
     document.body.removeChild(a);
     // The browser reads the object URL after the click returns; a large file needs far longer than a moment.
     if (created) setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
-  }, [fileUrl, fileBlob, fileName, rangeTransport, recordId]);
+  }, [fileUrl, fileBlob, fileName, recordDetails, recordId]);
 
   const handleReindexClick = () => {
     const indexingStatus = recordDetails?.record?.indexingStatus;
@@ -443,7 +441,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
       await toast.promise(force ? KnowledgeBaseApi.reindexItem(recordId, 0, undefined, true) : KnowledgeBaseApi.reindexItem(recordId), {
         loading: t('recordView.reindexLoading'),
         success: t('recordView.reindexSuccess'),
-        error: t('recordView.reindexError'),
+        error: (err) => refusalMessage(err) ?? t('recordView.reindexError'),
       });
       const updated = await KnowledgeBaseApi.getRecordDetails(recordId);
       setRecordDetails(updated);

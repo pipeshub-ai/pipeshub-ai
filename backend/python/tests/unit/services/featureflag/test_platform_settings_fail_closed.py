@@ -116,7 +116,7 @@ async def test_soft_delete_is_refused_while_the_store_cannot_be_reached() -> Non
     assert flag_safe_value("ENABLE_SOFT_DELETE") == "refuse"
     with pytest.raises(ConnectionError):
         await is_soft_delete_enabled(_Outage())
-    assert await is_soft_delete_enabled(_Store()) is False  # never saved: off, as before
+    assert await is_soft_delete_enabled(_Store()) is True  # never saved: on, the release default
 
 
 @pytest.mark.parametrize("flag", sorted(set(feature_flag_safe_values()) & set(PLATFORM_FLAG_DEFAULTS)))

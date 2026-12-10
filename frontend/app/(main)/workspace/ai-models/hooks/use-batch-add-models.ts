@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useRef, useState } from 'react';
+import { StreamError } from '@/lib/api/stream-errors';
 import { AIModelsApi } from '../api';
+import { aiModeCodeOf } from '../ai-mode-types';
 import type { PickedModel } from '../types';
 
 export type BatchRowStatus = 'pending' | 'checking' | 'healthy' | 'failed';
@@ -57,6 +59,8 @@ export interface BatchAddRequest {
   defaultModel?: string;
   /** Explicit recovery of unreadable stored models; see ModelConfigDialog. */
   replaceUnreadable?: boolean;
+  /** Declares every model of this connection as running on this network. */
+  locality?: 'local';
 }
 
 function connectionFingerprint(request: BatchAddRequest): string {
@@ -93,6 +97,7 @@ export function useBatchAddModels() {
     setRunning(true);
     let saved = 0;
     let aborted = false;
+    let refusalCode: string | undefined;
     const fingerprint = connectionFingerprint(request);
     const joinConnection =
       connectionRef.current?.fingerprint === fingerprint ? connectionRef.current.id : undefined;
@@ -117,10 +122,12 @@ export function useBatchAddModels() {
             contextLength: model.contextLength,
             ...(model.configuration ? { configuration: model.configuration } : {}),
           })),
+          ...(request.locality ? { locality: request.locality } : {}),
         },
         {
           signal: controller.signal,
           onError: (error) => {
+            if (error instanceof StreamError) refusalCode = aiModeCodeOf(error.body) ?? error.code;
             remember(
               current.map((row) =>
                 row.status === 'pending' || row.status === 'checking'
@@ -147,7 +154,7 @@ export function useBatchAddModels() {
     }
     const settled = failUnresolvedRows(current);
     if (settled !== current) remember(settled);
-    return { saved, aborted, rows: settled };
+    return { saved, aborted, rows: settled, refusalCode };
   }, [rememberRows]);
 
   const abort = useCallback(() => {

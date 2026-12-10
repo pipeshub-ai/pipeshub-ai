@@ -20,7 +20,9 @@ from app.modules.indexing.vrid_guard import (
     guard_virtual_record,
     guard_virtual_records,
 )
+from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.messaging.config import messaging_env
+from app.services.vector_db import membership_seq
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.collections import CollectionType
@@ -36,6 +38,7 @@ from app.services.vector_db.membership import (
     MEMBERSHIP_WRITE_BATCH_SIZE,
     _other_orgs_hold_points,
     own_record_keys,
+    remaining_record_keys,
     vrid_write_locks,
     write_membership_batch_locked,
 )
@@ -123,6 +126,11 @@ class ScanResult(NamedTuple):
     complete: bool
 
 
+def _mapping_row_org(row: dict | None) -> str | None:
+    """The org a virtual-record mapping row names, or None for a row that names none (a legacy row) or no row."""
+    return (row or {}).get("orgId") or None
+
+
 class IndexingPipeline:
     def __init__(
         self,
@@ -148,6 +156,9 @@ class IndexingPipeline:
         self.config_service = config_service
         self.graph_provider = graph_provider
         self.stored_content = stored_content
+        # this pipeline's sync, purge and scope jobs are bump points: a refused bump leaves its mark in this graph, and Redis is found
+        # from this configuration
+        membership_seq.register(graph_provider, config_service)
 
         try:
             self.vector_db_service = vector_db_service
@@ -253,6 +264,123 @@ class IndexingPipeline:
                 self.logger,
                 release_mapping=self._forget_virtual_record_mappings,
             )
+
+    async def _mapping_owner(self, virtual_record_id: str, row: dict | None) -> str | None:
+        """The org a virtual record's stored content is filed under: its mapping row's, else its stage states'."""
+        return _mapping_row_org(row) or await self.graph_provider.stage_state_org_for_virtual_record(virtual_record_id)
+
+    async def release_abandoned_virtual_record(self, org_id: str | None, virtual_record_id: str) -> str:
+        """Release a copy that no record of the caller names any more: points, then stored content, then the mapping row.
+
+        The one place an abandoned copy is released. It runs under the copy's guard (re-entrant, so a caller that holds
+        the guard may call it) and returns ``"deleted"``, ``"content_pending"`` (the points are gone but the stored
+        content could not be purged, so the row stays for the sweep), ``"kept"`` (a record still holds the copy, or
+        another org still holds points on it), ``"org_mismatch"`` or ``"skipped"``.
+
+        When no record in any org names the copy, no other org has points on it and no mapping row exists, a minimal row
+        is written first. The row is the sweep's only handle on the stored content, which would otherwise be stranded if
+        a later step fails. The row is never deleted here: only the stored-content cleanup removes mapping rows.
+        """
+        if not virtual_record_id:
+            return "skipped"
+        org = org_id or None
+        if not org:
+            row = await self.graph_provider.get_document(
+                virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value, raise_on_error=True
+            )
+            org = await self._mapping_owner(virtual_record_id, row)
+        if not org:
+            self.logger.warning(
+                "Virtual record %s names no organisation, so its copy was not released", virtual_record_id
+            )
+            return "skipped"
+        with for_org(org, job="release-abandoned-vrid"):
+            async with guard_virtual_record(f"release:{virtual_record_id}", org, virtual_record_id):
+                return await self._release_abandoned_guarded(org, virtual_record_id)
+
+    async def _release_abandoned_guarded(self, org_id: str, virtual_record_id: str) -> str:
+        mapping = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
+        row = await self.graph_provider.get_document(virtual_record_id, mapping, raise_on_error=True)
+        row_org = _mapping_row_org(row)
+        if row_org and row_org != org_id:
+            self.logger.warning(
+                "Kept the mapping and stored content of virtual record %s: it belongs to organisation %s, not %s",
+                virtual_record_id, row_org, org_id,
+            )
+            return "org_mismatch"
+        # The stored-content cleanup's own holder check: a record in any org, a trashed one included.
+        holders = await self.graph_provider.get_records_by_virtual_record_id(
+            virtual_record_id=virtual_record_id, raise_on_error=True, visibility=RecordVisibility.ALL
+        )
+        held = bool(remaining_record_keys(holders))
+        # Only the last org with points may name the row: a row filed under this org while another still has points
+        # turns that org's own release into an org mismatch, and the sweep then retries only this org, so the other
+        # org's points would never be released. The row stays as it was for that org's release, or the unscoped sweep.
+        name_the_row = not row_org and not held and not await self._another_org_holds_points(org_id, virtual_record_id)
+        owned_elsewhere = name_the_row and not await self._name_the_mapping_row(virtual_record_id, org_id, row)
+        not_released: list[str] = []
+
+        async def release(ids: list[str]) -> list[str]:
+            # Reached only once the membership check found no other org with points. Two orgs releasing at once can both
+            # have seen the other's points before either deleted them, and then neither named the row: the handle the
+            # sweep needs for the stored content is made sure of here, before the purge.
+            if owned_elsewhere or (
+                not row_org and not held and not name_the_row
+                and not await self._name_the_mapping_row(virtual_record_id, org_id, row)
+            ):
+                # Another org named the row first: the copy's content is filed under it and its release purges it. Ours
+                # leaves the row and the content alone, and the points it deleted are all it owned.
+                self.logger.info("Left the stored content of virtual record %s to the org that owns its row", virtual_record_id)
+                not_released.extend(ids)
+                return ids
+            # The org this release runs under: a row that names none, and stage states that name none, would otherwise
+            # read as "no owner" in the cleanup, which skips the purge and drops the row.
+            left = await self._forget_virtual_record_mappings(ids, org_id=org_id)
+            not_released.extend(left or [])
+            return left
+
+        outcome = await _rewrite_or_delete_virtual_record(
+            self.vector_db_service, self.collection_locator, self.graph_provider,
+            virtual_record_id, self.logger, release,
+        )
+        if outcome == "deleted" and held:
+            return "kept"  # a record of another org, or one in the trash, still uses it: the cleanup left it all in place
+        if outcome == "deleted":
+            if not_released:
+                # The failed purge was already warned about, with its cause, by the cleanup: this line only says
+                # where the release stopped, so it is not a second warning for one failure.
+                self.logger.info(
+                    "Released the points of virtual record %s but its stored content is still in storage; "
+                    "the orphan sweeper will retry",
+                    virtual_record_id,
+                )
+                return "content_pending"
+            return "deleted"
+        return "skipped" if outcome == "skipped" else "kept"
+
+    async def _name_the_mapping_row(self, virtual_record_id: str, org_id: str, row: dict | None) -> bool:
+        """Make sure the copy's mapping row exists and names ``org_id``: the sweep's only handle on its stored content.
+
+        Never changes an org that is already named, whenever it was named: the naming is conditional on the stored row
+        still naming none (two orgs releasing a shared legacy copy can both hold a row read before either named it).
+        Returns whether the row names ``org_id`` afterwards; False means another org owns the copy's content."""
+        mapping = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
+        if row is None:
+            await self.graph_provider.create_node_if_absent(
+                virtual_record_id, mapping, {"id": virtual_record_id, "orgId": org_id}
+            )
+        elif not _mapping_row_org(row):
+            await self.graph_provider.update_node_fields_if_match(
+                virtual_record_id, mapping, {"orgId": org_id}, {"orgId": None}
+            )
+        else:
+            return _mapping_row_org(row) == org_id
+        stored = await self.graph_provider.get_document(virtual_record_id, mapping, raise_on_error=True)
+        return _mapping_row_org(stored) == org_id
+
+    async def _another_org_holds_points(self, org_id: str, virtual_record_id: str) -> bool:
+        collections = await self.collection_locator.all_collections(fresh=True, strict=True)
+        return await _other_orgs_hold_points(self.vector_db_service, collections, virtual_record_id, org_id)
 
     async def orgs_holding_points(self, virtual_record_id: str) -> set[str]:
         """The orgs that hold points of this virtual record, read from the points themselves (see ``membership.orgs_holding_points``).
@@ -447,10 +575,13 @@ class IndexingPipeline:
         """Delete the points of ``collection_name`` that name this connector and no other, a slice at a time, releasing
         each slice's mapping rows as it goes.
 
-        A page of the connector's points nominates the exclusive VRIDs it shows. The cursor stays put after a slice, so
-        the page's leftovers are read again, and moves on once a page shows none. Walks repeat from the start until one
-        finds nothing new, which also catches points a positional cursor skipped after a delete. Classifies on the payload
-        rather than scrolling with an array-length bound, which Redis cannot express in a query.
+        Pages of the connector's points nominate the exclusive VRIDs they show, read on until a slice's worth is found
+        (100 records, or pages holding ``PURGE_SLICE_MAX_POINTS`` points since the first record) or the points end: a store
+        that returns a record's points together (Redis) shows only a few records a page. After a
+        slice the walk goes back to the first page that nominated one, so what the slice left out is read again. Walks
+        repeat from the start until one finds nothing new, which also catches points a positional cursor skipped after a
+        delete. Classifies on the payload rather than scrolling with an array-length bound, which Redis cannot express in
+        a query.
 
         Safe to re-run: deleted points are gone and the rest are found again. A retry after a failure between a slice's
         delete and its release leaves that slice's rows to the orphan sweeper.
@@ -463,6 +594,9 @@ class IndexingPipeline:
         while True:
             offset = None
             found_new = False
+            batch: list[str] = []
+            batch_start = None
+            read_since_start = 0
             while True:
                 if loop.time() > deadline:
                     # Not an ack with points left: the retry resumes from what is left.
@@ -479,15 +613,23 @@ class IndexingPipeline:
                     with_payload=[VIRTUAL_RECORD_ID_FIELD, CONNECTOR_IDS_FIELD],
                 )
                 points = list(getattr(page, "points", None) or [])
-                batch: list[str] = []
                 for point in points:
+                    if len(batch) == QDRANT_BULK_DELETE_BATCH_SIZE:
+                        break
                     parsed = VectorChunkPayload.from_dict(point.payload or {})
                     vrid = parsed.metadata.virtualRecordId
                     if vrid and vrid not in sliced and vrid not in batch and len(parsed.connectorIds) <= 1:
+                        if not batch:
+                            batch_start = offset
                         batch.append(vrid)
-                        if len(batch) == QDRANT_BULK_DELETE_BATCH_SIZE:
-                            break
                 if batch:
+                    read_since_start += len(points)
+                next_offset = getattr(page, "next_offset", None)
+                ended = not points or next_offset is None or next_offset == offset
+                # A slice also goes once its pages hold the point cap: a record spread over many pages, or a long run of
+                # shared points, is not read to the end before the records already gathered are deleted.
+                full = len(batch) == QDRANT_BULK_DELETE_BATCH_SIZE or read_since_start >= PURGE_SLICE_MAX_POINTS
+                if batch and (ended or full):
                     batch = await self._cap_slice(collection_name, org_id, batch)
                     await self.vector_db_service.delete_points(
                         collection_name=collection_name,
@@ -502,9 +644,9 @@ class IndexingPipeline:
                     # Proven and released under their guard: a live connector that deduplicated onto one of these keeps
                     # its points, and so its row.
                     await self._reclaim_unpointed(collections, batch, org_id)
+                    batch, offset, read_since_start = [], batch_start, 0
                     continue
-                next_offset = getattr(page, "next_offset", None)
-                if not points or next_offset is None or next_offset == offset:
+                if ended:
                     break
                 offset = next_offset
             if not found_new:
@@ -1302,7 +1444,7 @@ class IndexingPipeline:
             row = await self.graph_provider.get_document(
                 vrid, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value, raise_on_error=True
             )
-            owner = (row or {}).get("orgId") or await self.graph_provider.stage_state_org_for_virtual_record(vrid)
+            owner = await self._mapping_owner(vrid, row)
             if owner:
                 by_org.setdefault(owner, []).append(vrid)
             else:
@@ -1322,43 +1464,26 @@ class IndexingPipeline:
             ]
             if not virtual_record_ids:
                 return []
-        if self.stored_content is not None:
-            try:
-                failed = await bounded(self.stored_content.release_virtual_records(
-                    virtual_record_ids, org_id=org_id or None
-                ))
-            except TimeoutError:
-                failed = list(virtual_record_ids)
-            if failed:
-                self.logger.warning(
-                    "Stored content of %d virtual record(s) is still in storage; "
-                    "the orphan sweeper will retry: %s",
-                    len(failed),
-                    failed[:20],
-                )
-            return failed
-        try:
-            await self.graph_provider.stage_states_delete_for_virtual_records(list(virtual_record_ids))
-        except Exception as e:
+        if self.stored_content is None:
             self.logger.error(
-                "Failed to delete the pipeline stage states of %d virtual record(s); keeping their "
-                "mapping rows for the orphan sweeper: %s",
+                "No stored-content cleanup is configured; %d virtual record(s) keep their mapping rows for the orphan sweeper",
                 len(virtual_record_ids),
-                e,
             )
             return list(virtual_record_ids)
         try:
-            await self.graph_provider.delete_nodes(
-                keys=virtual_record_ids,
-                collection=CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
+            failed = await bounded(self.stored_content.release_virtual_records(
+                virtual_record_ids, org_id=org_id or None
+            ))
+        except TimeoutError:
+            failed = list(virtual_record_ids)
+        if failed:
+            self.logger.warning(
+                "Stored content of %d virtual record(s) is still in storage; "
+                "the orphan sweeper will retry: %s",
+                len(failed),
+                failed[:20],
             )
-        except Exception as e:
-            self.logger.error(
-                "Failed to delete %d virtualRecordToDocIdMapping entries: %s",
-                len(virtual_record_ids),
-                e,
-            )
-        return []
+        return failed
 
     async def purge_stored_documents(self, org_id: str, document_ids: List[str]) -> List[str]:
         """Remove deleted records' own storage documents (their original uploads).

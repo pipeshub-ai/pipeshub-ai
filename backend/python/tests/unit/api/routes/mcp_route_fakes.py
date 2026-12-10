@@ -25,7 +25,10 @@ class FakeConfigService:
     async def get_config_for_save(self, key: str, default: Any = None) -> Any:  # noqa: ANN401
         return self.data.get(key, default)
 
-    async def set_config(self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True) -> bool:  # noqa: ANN401
+    async def set_config(
+        self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True,  # noqa: ANN401
+        raise_on_error: bool = False,
+    ) -> bool:
         self.data[key] = value
         self.writes.append(key)
         self.ttls[key] = ttl_seconds

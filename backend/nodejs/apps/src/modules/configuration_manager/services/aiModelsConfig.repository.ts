@@ -1,9 +1,9 @@
+import { createHash } from 'crypto';
 import { ConfigConflict } from '../../../libs/errors/encryption.errors';
 import {
   decodeStored,
   type RawKv,
   readConfigForSave,
-  replaceConfig,
   updateConfig,
 } from '../../../libs/secrets/updateConfig';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
@@ -100,6 +100,26 @@ export function findModelEntry(
 }
 
 /**
+ * Thrown by {@link AiModelsConfigRepository.mutateIfDigest} when the stored
+ * document is no longer the one the caller computed its change from.
+ */
+export class AiModelsDocumentChanged extends Error {
+  constructor() {
+    super('The AI models document changed since it was read');
+    this.name = 'AiModelsDocumentChanged';
+  }
+}
+
+/** Opaque name of a stored AI models document: sha256 of its ciphertext ("" when nothing is stored). */
+export function aiModelsDocDigest(
+  ciphertext: string | null | undefined,
+): string {
+  return `sha256:${createHash('sha256')
+    .update(ciphertext ?? '', 'utf8')
+    .digest('hex')}`;
+}
+
+/**
  * Encrypted read/write of `/services/aiModels`.
  *
  * Writes use compare-and-set. A mutator that loses the race is reapplied to
@@ -130,10 +150,23 @@ export class AiModelsConfigRepository {
     );
   }
 
-  /** The store whose compare-and-set is `commit`, which names the document being written. */
-  private store(saving: () => AIModelsConfig): RawKv {
+  /**
+   * The store whose compare-and-set is `commit`, which names the document being written. With `expectedDigest`, every
+   * read (one per attempt) checks the stored ciphertext's digest before it is decrypted, and a document changed since
+   * the caller read it throws {@link AiModelsDocumentChanged} instead of being merged into.
+   */
+  private store(saving: () => AIModelsConfig, expectedDigest: string | null = null): RawKv {
     return {
-      get: <T>(key: string) => this.keyValueStore.get<T>(key),
+      get: async <T>(key: string) => {
+        const stored = await this.keyValueStore.get<T>(key);
+        if (
+          expectedDigest !== null &&
+          aiModelsDocDigest((stored as string | null | undefined) ?? null) !== expectedDigest
+        ) {
+          throw new AiModelsDocumentChanged();
+        }
+        return stored;
+      },
       compareAndSet: <T>(_key: string, expected: T | null, next: T) =>
         this.commit(expected as string | null, next as string, saving()),
     };
@@ -167,25 +200,24 @@ export class AiModelsConfigRepository {
   }
 
   /**
-   * Replace the whole document. The stored document is read first (an unreadable one raises instead of being saved
-   * over) and the write is a compare-and-set; the replacement itself is not merged.
+   * The document (null when nothing has been saved) with the ciphertext it was read from and its digest. A stored
+   * document that cannot be read raises SecretUnavailable.
    */
-  async replace(next: AIModelsConfig): Promise<void> {
-    try {
-      await replaceConfig(
-        this.store(() => next),
-        this.cipher(),
-        configPaths.aiModels,
-        next,
-        {
-          maxAttempts: MAX_CAS_RETRIES,
-        },
-      );
-    } catch (error) {
-      if (error instanceof ConfigConflict)
-        throw new AiModelsConfigConflictError();
-      throw error;
-    }
+  async readWithDigest(): Promise<{
+    config: AIModelsConfig | null;
+    digest: string;
+    ciphertext: string | null;
+  }> {
+    const ciphertext = await this.keyValueStore.get<string>(
+      configPaths.aiModels,
+    );
+    return {
+      config: ciphertext
+        ? decodeStored<AIModelsConfig>(configPaths.aiModels, ciphertext, this.cipher())
+        : null,
+      digest: aiModelsDocDigest(ciphertext),
+      ciphertext: ciphertext ?? null,
+    };
   }
 
   /**
@@ -195,10 +227,31 @@ export class AiModelsConfigRepository {
   async mutate(
     mutate: (config: AIModelsConfig) => void,
   ): Promise<AIModelsConfig> {
+    return this.write(null, mutate);
+  }
+
+  /**
+   * {@link mutate}, but only while the stored ciphertext is the one named by
+   * `expectedDigest` ({@link aiModelsDocDigest}). The digest is compared
+   * before decrypting, on every attempt, so a write that lands between the
+   * caller's read and this commit throws {@link AiModelsDocumentChanged}
+   * instead of being merged into.
+   */
+  async mutateIfDigest(
+    expectedDigest: string,
+    mutate: (config: AIModelsConfig) => void,
+  ): Promise<AIModelsConfig> {
+    return this.write(expectedDigest, mutate);
+  }
+
+  private async write(
+    expectedDigest: string | null,
+    mutate: (config: AIModelsConfig) => void,
+  ): Promise<AIModelsConfig> {
     let result: AIModelsConfig = emptyAiModelsConfig();
     try {
       await updateConfig<AIModelsConfig>(
-        this.store(() => result),
+        this.store(() => result, expectedDigest),
         this.cipher(),
         configPaths.aiModels,
         (current) => {

@@ -29,6 +29,7 @@ flowchart LR
 | `structured-logging/index.ts` | `StructuredLoggingProvider`, `getProvider` |
 | `audit.ts` | `audit()`: one audit line per decision, built on the logger's checks |
 | `../utils/log-redaction.utils.ts` | `redactSecretsInText`, `redactSensitiveQueryParams`, `redactLogMetadata`, `axiosErrorForLog` |
+| `../utils/log-redaction-urls.utils.ts` | `urlSpans`, `urlEnd`, `isAmbiguousUrl`, `redactAmbiguousUrls`: where a URL is in text, and whether the parsers agree on its host |
 | `backend/python/app/utils/url_redaction.py`, `sensitive_names.py`, `log_redaction.py` | The Python twins of the redaction file |
 
 ## Rules
@@ -48,6 +49,8 @@ flowchart LR
 **An error is logged by what it says, never by what it carried.** `serializeError` logs an axios error through `axiosErrorForLog` (name, code, status, method and a redacted URL; no headers or body), and any other error as name, code, redacted message, and `statusCode` and `metadata` for a `BaseError`, following `cause`. The stack is kept on ERROR lines only. Tested in `logger.module-loggers.test.ts` ("error serialisation") and `logger.fields-json.test.ts` ("stack only at ERROR").
 
 **`log-redaction.utils.ts` is kept in step with the Python redactors.** The query names (`SENSITIVE_QUERY_PARAMS`), the credential words (`CREDENTIAL_WORDS`), the nesting depth and the 8 KiB cap on a logged URL match `url_redaction.py` and `sensitive_names.py`; `redactSecretsInText` matches `log_redaction.py`. Nothing tests the two runtimes together, so change both in the same PR and add the same case to `log-redaction.utils.test.ts` and `test_url_redaction.py` or `test_log_redaction.py`. Every pattern must stay linear in the input, because a URL or Referer comes from anyone before authentication; see "redaction on adversarial input".
+
+**A URL whose host the readings disagree on is redacted whole.** A browser ends the authority at the first `/ ? # \`; a lenient parser reads the last `@` as the end of the user info. When a later `@` could end the user info (not a path `@name` with no `:` before it, not inside a `name=value` pair with no `:` in the authority), or the port is not a number, the host has a `%` or the authority holds a `\`, `isAmbiguousUrl` is true and the URL becomes `<redacted-url>` before any pass that keeps part of it. This is `is_ambiguous_url` in `url_redaction.py`; the case table in `log-redaction.ambiguous-url.test.ts` is the one in `test_url_redaction_userinfo.py`, so a case added to one goes into the other. A URL runs from its scheme (any case) to the end of its word, less trailing quotes, punctuation and unbalanced closers (`urlSpans`), so a quote or `)` in a password does not end it; a logged `url` value is one word. The trim and the `@` scan are linear; `log-redaction-urls.utils.test.ts` bounds the work they count, not seconds.
 
 **`console.*` bypasses the logger and its redaction.** Nothing redacts a `console.error`. Use a `Logger` in server code.
 

@@ -357,6 +357,25 @@ class JsonFormatter(logging.Formatter):
 _HTTPX_RENDERED_STATUS = re.compile(r'HTTP Request: \S+ (\S+) "HTTP/[\d.]+ (\d{3}) ')
 
 
+class Neo4jRecoveredConnectionFilter(logging.Filter):
+    """Log the Neo4j driver's dropped-connection lines at WARNING instead of ERROR.
+
+    The driver logs ``<CONNECTION> error: Failed to read from defunct connection`` at
+    ERROR when a pooled socket is reset or times out, then retries the work on another
+    connection. A query that still fails raises to our code, which logs it there; the
+    driver's own line is the recovered case and should not page.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno >= logging.ERROR and "<CONNECTION> error" in str(record.msg):
+            record.levelno = logging.WARNING
+            record.levelname = logging.getLevelName(logging.WARNING)
+            # The logger let the record through as an ERROR; at its new level it must
+            # still clear the configured threshold (LOG_LEVEL=ERROR drops it).
+            return logging.getLogger(record.name).isEnabledFor(logging.WARNING)
+        return True
+
+
 class HttpxSuccessFilter(logging.Filter):
     """Drop httpx's per-request INFO log for successful responses.
 
@@ -611,6 +630,7 @@ logging.getLogger("uvicorn.access").addFilter(AccessLogRedactionFilter())
 # second copy of httpx with its own logger and URL type.
 logging.getLogger("httpx").addFilter(HttpxSuccessFilter())
 logging.getLogger("httpx2").addFilter(HttpxSuccessFilter())
+logging.getLogger("neo4j.io").addFilter(Neo4jRecoveredConnectionFilter())
 
 
 def _provider_formatter(

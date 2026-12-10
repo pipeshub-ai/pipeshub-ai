@@ -23,6 +23,8 @@ export interface AppConfig {
   tokenBackend: string;
   aiBackend: string;
   connectorBackend: string;
+  /** The Knowledge Hub read service (`KH_READ_BACKEND`), when this install runs one; unset sends those reads to `connectorBackend`. */
+  khReadBackend?: string;
   connectorPublicUrl: string;
   indexingBackend: string;
   /** Published to the store at load for the Python processes; optional so a config built without it still types. */
@@ -111,6 +113,27 @@ function perMinuteLimit(name: string, fallback: number): number {
   return parsePositiveIntSafe(raw === '' ? undefined : raw, fallback, name);
 }
 
+/**
+ * `KH_READ_BACKEND` as an http(s) base URL, or undefined. A malformed value is ignored rather than sent to,
+ * so the Knowledge Hub reads keep going to the connector service.
+ */
+export function khReadBackend(raw: string | undefined): string | undefined {
+  const value = raw?.trim();
+  if (value === undefined || value === '') return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      return value.replace(/\/+$/, '');
+    }
+  } catch {
+    // fall through to the warning
+  }
+  console.warn(
+    'KH_READ_BACKEND is not an http(s) URL; Knowledge Hub reads go to the connector service',
+  );
+  return undefined;
+}
+
 export const loadAppConfig = async (): Promise<AppConfig> => {
   // Fails startup on an unusable PASSWORD_RESET_LINK_EXPIRY, rather than
   // letting every reset link be issued already expired.
@@ -131,6 +154,7 @@ export const loadAppConfig = async (): Promise<AppConfig> => {
     authBackend: await configService.getAuthBackendUrl(),
     cmBackend: await configService.getCmBackendUrl(),
     connectorBackend: await configService.getConnectorUrl(),
+    khReadBackend: khReadBackend(process.env.KH_READ_BACKEND),
     connectorPublicUrl: await configService.getConnectorPublicUrl(),
     indexingBackend: await configService.getIndexingUrl(),
     aiBackend: await configService.getAiBackendUrl(),
@@ -198,6 +222,7 @@ export function registerAppUpstreams(
       AppConfig,
       | 'aiBackend'
       | 'connectorBackend'
+      | 'khReadBackend'
       | 'indexingBackend'
       | 'iamBackend'
       | 'authBackend'
@@ -213,6 +238,7 @@ export function registerAppUpstreams(
   addUpstreams({
     query: [appConfig.aiBackend],
     connector: [appConfig.connectorBackend],
+    kh_read: [appConfig.khReadBackend],
     indexing: [appConfig.indexingBackend],
     nodejs: [
       appConfig.iamBackend,

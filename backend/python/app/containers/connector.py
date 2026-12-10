@@ -52,6 +52,7 @@ from app.services.notification.notification_service import (
 )
 from app.telemetry.modules.activity_metrics import record_service_activity
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils import error_class
 from app.utils.logger import create_logger
 
 # Startup tries of ensure_schema, a second apart and then two, for a store that is briefly unavailable.
@@ -269,22 +270,46 @@ async def _kh_listing_background(
 
     while True:
         try:
-            await for_each_org(graph_provider, "kh_scope_keeper", restamp, logger, external=True)
+            await for_each_org(graph_provider, "kh_scope_keeper", restamp, logger)
         except Exception as e:
             logger.error(f"❌ Knowledge hub scope keeper failed: {e}")
         await asyncio.sleep(KH_SCOPE_KEEPER_SECONDS)
 
 
+# The most a process waits for ``kh_warm_before_serving`` before it takes requests anyway.
+KH_WARM_BUDGET_SECONDS = 20.0
+
+
+async def kh_warm_before_serving(graph_provider: "IGraphDBProvider", logger: logging.Logger) -> None:
+    """Build each org's connector class indexes (``kh_warm_classes``) before this process takes requests. Each process keeps its
+    own, and the plan keeper builds them beside the first requests, so a fresh process's first listings and navigations each
+    built one on their own path (about 1 s for a 49,000-class connector, the event loop held while it parses). At most
+    KH_WARM_BUDGET_SECONDS; a warm-up that fails or runs out leaves the pages to build them, as before."""
+    if getattr(type(graph_provider), "kh_warm_classes", IGraphDBProvider.kh_warm_classes) is IGraphDBProvider.kh_warm_classes:
+        return
+
+    async def classes(_org_id: str) -> None:
+        # Logged here, not raised: for_each_org would answer the failure with a line of its own, and the next org still warms.
+        try:
+            await graph_provider.kh_warm_classes()
+        except Exception as e:
+            error_class.log_failure(logger, "graph.provider.step_failed", e, level=logging.WARNING, include_error_text=False,
+                                    op="kh_warm_before_serving", step="classes")
+    try:
+        await asyncio.wait_for(for_each_org(graph_provider, "kh_warm_before_serving", classes, logger, raise_on_error=True), KH_WARM_BUDGET_SECONDS)
+    except Exception as e:
+        error_class.log_failure(logger, "graph.provider.step_failed", e, level=logging.WARNING, include_error_text=False,
+                                op="kh_warm_before_serving", step="classes")
+
+
 async def _kh_plan_keeper(
     graph_provider: "IGraphDBProvider", config_service: ConfigurationService, logger: logging.Logger,
 ) -> None:
-    """Keep the knowledge hub's browse statements planned (see ``warm_browse_plans``), and the plans of the listing
-    statements in use young (``kh_refresh_plans``): once at start, then every KH_PLAN_KEEPER_SECONDS (0 turns it off)."""
+    """Keep what each org's listings keep between requests built (``kh_warm_classes``), the knowledge hub's browse statements
+    planned (see ``warm_browse_plans``), and the plans of the listing statements in use young (``kh_refresh_plans``): once at
+    start, then every KH_PLAN_KEEPER_SECONDS (0 turns it off)."""
     from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
         KnowledgeHubService,
-    )
-    from app.services.graph_db.interface.graph_db_provider import (
-        IGraphDBProvider as _Provider,
     )
 
     try:
@@ -292,13 +317,24 @@ async def _kh_plan_keeper(
     except ValueError:
         logger.warning("KH_PLAN_KEEPER_SECONDS is not a number; the knowledge hub plan keeper is off")
         return
-    # Nothing to keep for a backend that offers no sample (the interface's default).
-    if every <= 0 or type(graph_provider).get_knowledge_hub_warm_samples is _Provider.get_knowledge_hub_warm_samples:
+    # Nothing to keep for a backend that offers neither (the interface's defaults).
+    warm_classes = type(graph_provider).kh_warm_classes is not IGraphDBProvider.kh_warm_classes
+    warm_plans = type(graph_provider).get_knowledge_hub_warm_samples is not IGraphDBProvider.get_knowledge_hub_warm_samples
+    if every <= 0 or not (warm_classes or warm_plans):
         return
     service = KnowledgeHubService(logger=logger, graph_provider=graph_provider, config_service=config_service)
+
+    async def classes(_org_id: str) -> None:
+        await graph_provider.kh_warm_classes()
     while True:
+        if warm_classes:
+            try:
+                await for_each_org(graph_provider, "kh_plan_keeper", classes, logger)
+            except Exception as e:
+                error_class.log_failure(logger, "kh_plan_keeper.classes_failed", e, level=logging.WARNING, include_error_text=False)
         try:
-            await service.warm_browse_plans()
+            if warm_plans:
+                await service.warm_browse_plans()
         except Exception as e:
             logger.warning(f"Knowledge hub plan keeper failed: {e}")
         try:

@@ -99,7 +99,7 @@ async def server_still_runs(key: RunnerKey) -> bool | RunnerSecrets:
         or instance_disabled_reason(instance) is not None
     ):
         return False
-    auth = await resolve_effective_user_auth(instance, key.owner, config, adopt=False)
+    auth = await resolve_effective_user_auth(instance, key.owner, config, settle=False)
     if not is_effective_auth_authenticated(auth):
         return False
     credentials = credentials_to_discovery_dict(instance.get("authMode", ""), auth or {})

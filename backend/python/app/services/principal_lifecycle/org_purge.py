@@ -216,14 +216,17 @@ def org_keyed_directories() -> tuple[str, ...]:
     from app.harness.credentials.vault import VAULT_ROOT
     from app.modules.demo_data.access import DEMO_DATA_DIRECTORY
     from app.modules.indexing.points_repair import STATE_DIRECTORY
+    from app.modules.record_index.stores import CATALOG_ROOT, CHECKPOINT_ROOT
     from app.services.principal_lifecycle.user_handover import HANDOVER_DIRECTORY
 
-    return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY, SESSION_ENDED_PREFIX)
+    return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY, SESSION_ENDED_PREFIX,
+            f"{CATALOG_ROOT}/", f"{CHECKPOINT_ROOT}/")
 
 
 async def delete_org_global_keys(config_service: ConfigurationService, org_id: str) -> None:
     """Keys outside the org's own prefix that are named by it: those of ``org_keyed_directories`` (points repair and
-    storage migration state, demo data choices, harness credentials, session ends), and the epoch state and precision pins of the
+    storage migration state, demo data choices, harness credentials, session ends, the record index's attribute catalog
+    and backfill checkpoints), and the epoch state and precision pins of the
     org's collections and its pins in shared collections (``<collection>/<org>``). Org ids are unique tokens, so a
     collection whose name carries the id is the org's."""
     for directory in org_keyed_directories():

@@ -105,6 +105,17 @@ async def test_an_upsert_writes_the_point_its_text_its_postings_and_the_count(st
     assert [(r["role"], r["dim"]) for r in space] == [("active", DIM)]                # the first write defined the org's space
 
 
+async def test_a_float32_row_is_written_as_its_list_is(store) -> None:
+    import numpy as np
+
+    listed = point(A, "list", i=3)
+    row = dataclasses.replace(point(A, "row", i=3), dense_vector=np.asarray(listed.dense_vector, dtype=np.float32))
+    await store.upsert_points("records", await store.prepare_points([row, listed]))
+    rows = await sql(store, "SELECT p.block_id, p.embedding::text AS embedding FROM retrieval.points p WHERE p.org_id = $1 ORDER BY p.block_id", A)
+    assert [r["block_id"] for r in rows] == ["list", "row"]
+    assert rows[0]["embedding"] == rows[1]["embedding"]
+
+
 async def test_writing_the_same_point_again_updates_it_in_place_and_follows_the_terms(store) -> None:
     await store.upsert_points("records", [point(A, "p1", terms=(3, 7))])
     first = (await sql(store, "SELECT point_sk, xmin::text AS x FROM retrieval.points WHERE org_id = $1", A))[0]

@@ -41,7 +41,7 @@ import uuid
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 from neo4j.exceptions import TransientError
@@ -77,6 +77,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.test_soft_delete_e2e import _connect_arango, _connect_neo4j
 from tests.support.config_double import bridge_cas_class
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -110,6 +111,13 @@ class _KV:
 
     async def set_config(self, key: str, value: object) -> bool:
         self.values[key] = json.loads(json.dumps(value))
+        return True
+
+    async def compare_and_set_config(self, key, expected, new) -> bool:
+        # The connector processor keeps per-connector state by compare-and-set (SourceAccounts).
+        if await self.get_config(key) != expected:
+            return False
+        await self.set_config(key, new)
         return True
 
     async def delete_config(self, key: str) -> bool:
@@ -383,7 +391,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         monkeypatch.setattr(processor_module, "is_soft_delete_enabled", flag)
         monkeypatch.setattr(processor_module, "notify_kb_records_changed", AsyncMock())
         suffix = uuid.uuid4().hex[:10]
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.messaging_producer = _Broker()
         w = _World(
             graph=graph, processor=processor,
@@ -1185,9 +1193,9 @@ async def _page_cost(world: _World, monkeypatch: pytest.MonkeyPatch, call) -> tu
     if isinstance(world.graph, Neo4jProvider):
         original = world.graph.client.execute_query
 
-        async def recording(query, parameters=None, txn_id=None, timeout=None):  # noqa: ANN202
+        async def recording(query, parameters=None, txn_id=None, timeout=None, **kw):  # noqa: ANN202
             sent.append((query, parameters or {}))
-            return await original(query, parameters=parameters, txn_id=txn_id, timeout=timeout)
+            return await original(query, parameters=parameters, txn_id=txn_id, timeout=timeout, **kw)
 
         monkeypatch.setattr(world.graph.client, "execute_query", recording)
         page = await call()

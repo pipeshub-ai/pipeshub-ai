@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
+import threading
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -218,7 +220,35 @@ def current_wire() -> WireOutcome | None:
     return _current.get()
 
 
+_counter: ContextVar[Any] = ContextVar("llm_wire_request_counter", default=None)
+_count_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def count_requests(counter: Any) -> Iterator[Any]:  # noqa: ANN401 - anything with an int ``wire_requests``
+    """Add every request the hooks see inside this block to ``counter.wire_requests`` (a ticket, or a floor count).
+
+    The count is independent of ``wire_scope``: a caller's own scope keeps judging its call, and this one only counts. A hop to a
+    thread that copies the context is counted: ``asyncio.to_thread`` does so itself, while ``loop.run_in_executor(None, fn)`` does
+    not and needs ``contextvars.copy_context().run`` (``run_in_executor(None, ctx.run, fn)``). A request sent from a bare
+    ``ThreadPoolExecutor`` worker is not counted, so a call that fans out that way is charged its expected cost and no more."""
+    token = _counter.set(counter)
+    try:
+        yield counter
+    finally:
+        _counter.reset(token)
+
+
+def _count_request() -> None:
+    counter = _counter.get()
+    if counter is not None:
+        with _count_lock:  # a fan-out sends from several threads at once
+            counter.wire_requests += 1
+
+
 def note_request_sent() -> None:
+    with contextlib.suppress(Exception):
+        _count_request()
     outcome = _current.get()
     if outcome is not None:
         outcome.sent = True
@@ -303,9 +333,46 @@ def _request_hook(request: httpx.Request) -> None:
         cap_connect_timeout(request)
 
 
+def _wants_usage(response: httpx.Response) -> bool:
+    """An embeddings response under a counter: it is tallied, with the provider's count or as unreported."""
+    return _counter.get() is not None and response.request.url.path.endswith("/embeddings")
+
+
+def _note_usage(body: bytes | None) -> None:
+    """Add the provider's own count of the tokens it was sent (``usage.prompt_tokens``) to the counter in scope, when it has a
+    ``wire_tokens`` field: the bucket charged an estimate, and this is what the provider's limit is judged on. A response without a
+    count (``body`` None: not a 200, or its body could not be read) is tallied in ``wire_unreported``, so the settle keeps that
+    request's share of the charge: every counted request lands on one side or the other."""
+    counter = _counter.get()
+    if counter is None or not hasattr(counter, "wire_tokens"):
+        return
+    used = None
+    with contextlib.suppress(Exception):
+        if body is None:
+            raise ValueError("no body")
+        # The count sits after the vectors: read only that object, not a body of megabytes of base64 on the event loop.
+        at = body.rfind(b'"usage"')
+        if at >= 0:
+            start = body.index(b"{", at)
+            usage, _end = json.JSONDecoder().raw_decode(body[start:].decode("utf-8", "ignore"))
+            used = usage.get("prompt_tokens", usage.get("total_tokens"))
+    with _count_lock:
+        if isinstance(used, int) and not isinstance(used, bool) and used >= 0:
+            counter.wire_tokens = (counter.wire_tokens or 0) + used
+        else:
+            counter.wire_unreported += 1
+
+
 def _response_hook(response: httpx.Response) -> None:
     with contextlib.suppress(Exception):
         note_response(response.status_code, parse_retry_after(response.headers))
+    with contextlib.suppress(Exception):
+        if _wants_usage(response):
+            body = None
+            if response.status_code == 200:
+                with contextlib.suppress(Exception):
+                    body = response.read()
+            _note_usage(body)
 
 
 async def _async_request_hook(request: httpx.Request) -> None:
@@ -313,7 +380,15 @@ async def _async_request_hook(request: httpx.Request) -> None:
 
 
 async def _async_response_hook(response: httpx.Response) -> None:
-    _response_hook(response)
+    with contextlib.suppress(Exception):
+        note_response(response.status_code, parse_retry_after(response.headers))
+    with contextlib.suppress(Exception):
+        if _wants_usage(response):
+            body = None
+            if response.status_code == 200:
+                with contextlib.suppress(Exception):
+                    body = await response.aread()
+            _note_usage(body)
 
 
 def has_wire_hook(client: Any) -> bool:  # noqa: ANN401 - SDK clients are duck-typed across providers
@@ -353,6 +428,12 @@ def _children(obj: object) -> Iterator[object]:
         yield from list(obj.values())
 
 
+def _hops(obj: object) -> int:
+    """Depth one step from ``obj`` costs. A transparent wrapper (a rate-limiting embeddings client) only forwards to what it
+    wraps, so looking through it is free: a client reached unwrapped is still reached once it is wrapped."""
+    return 0 if getattr(type(obj), "wire_transparent", False) else 1
+
+
 def find_http_clients(model: object, max_depth: int = _MAX_DEPTH) -> list[httpx.Client | httpx.AsyncClient]:
     """Every httpx client reachable from ``model`` within ``max_depth`` attribute hops.
 
@@ -376,8 +457,9 @@ def find_http_clients(model: object, max_depth: int = _MAX_DEPTH) -> list[httpx.
             return
         if depth >= max_depth:
             return
+        hop = _hops(obj)
         for child in _children(obj):
-            walk(child, depth + 1)
+            walk(child, depth + hop)
 
     walk(model, 0)
     return found
@@ -401,8 +483,9 @@ def _boto_clients(model: object) -> list[Any]:
             return
         if depth >= 2:
             return
+        hop = _hops(obj)
         for child in _children(obj):
-            walk(child, depth + 1)
+            walk(child, depth + hop)
 
     walk(model, 0)
     return found
@@ -426,8 +509,9 @@ def _genai_api_clients(model: object) -> list[Any]:
             return
         if depth >= 3:
             return
+        hop = _hops(obj)
         for child in _children(obj):
-            walk(child, depth + 1)
+            walk(child, depth + hop)
 
     walk(model, 0)
     return found
@@ -517,17 +601,23 @@ def _in_paid_indexing_workload() -> bool:
 
 
 _unhooked: dict[tuple[str, str], int] = {}
+# Models are built on any thread while ``/health`` reads the table from a health thread: a lock, so the read never
+# iterates a dict that is growing ("dictionary changed size during iteration").
+_unhooked_lock = threading.Lock()
 
 
 def note_unhooked(provider: str, model: object) -> None:
     key = (provider, type(model).__name__)
-    _unhooked[key] = _unhooked.get(key, 0) + 1
+    with _unhooked_lock:
+        _unhooked[key] = _unhooked.get(key, 0) + 1
 
 
 def hook_status() -> dict[str, object]:
     """For ``/health``: the models built with no wire hook. Their outages are judged from the exception the wrapper raised
     (the fallback), which misreads some wrappers, so an operator should know which ones they are."""
-    models = [{"provider": p, "model": m, "count": n} for (p, m), n in sorted(_unhooked.items())]
+    with _unhooked_lock:
+        snapshot = dict(_unhooked)
+    models = [{"provider": p, "model": m, "count": n} for (p, m), n in sorted(snapshot.items())]
     return {"unhooked": models, "warning": bool(models)}
 
 

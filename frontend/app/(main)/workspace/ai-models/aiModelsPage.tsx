@@ -13,7 +13,10 @@ import {
 } from '@/app/components/stored-settings-banner';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { ProviderGrid, ModelRolesSection } from './components';
+import { ModeCardRow } from './components/ai-mode';
 import { useAiModelsManager } from './hooks/use-ai-models-manager';
+import { useAiMode } from './hooks/use-ai-mode';
+import { AI_MODE_OVERRIDE_SPECS } from './ai-mode-contract';
 
 export default function AIModelsPage() {
   const { t } = useTranslation();
@@ -25,6 +28,7 @@ export default function AIModelsPage() {
     providerErrorKey: 'workspace.aiModels.toastLoadProvidersError',
     modelsErrorKey: 'workspace.aiModels.toastLoadModelsError',
   });
+  const aiMode = useAiMode(isProfileInitialized && isAdmin === true);
 
   // Every stored-settings error on this page is shown in place (the note, or the model dialog), never also as a toast.
   useStoredSettingsShownInline();
@@ -70,6 +74,14 @@ export default function AIModelsPage() {
           ) : (
             <>
               <StoredSettingsBanner kind={manager.settingsError} />
+              <ModeCardRow
+                status={aiMode.status}
+                loading={aiMode.loading}
+                error={aiMode.error}
+                onReload={() => void aiMode.reload()}
+                configuredModels={manager.configuredModels}
+                overrideSpecs={AI_MODE_OVERRIDE_SPECS}
+              />
               {manager.capabilitySection === 'text_generation' ? (
                 <ModelRolesSection configuredModels={manager.configuredModels} />
               ) : null}
@@ -94,6 +106,7 @@ export default function AIModelsPage() {
         onRefresh={() => {
           void manager.loadProviders();
           void manager.loadModels();
+          void aiMode.reload();
         }}
       />
       {manager.dialogs}

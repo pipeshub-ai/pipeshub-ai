@@ -9,6 +9,7 @@ import { authRefusal } from '../utils/sign-in-audit';
 // already registered, which is the same object the barrel would give.
 import { getUserRepository } from '../../../libs/repositories/user';
 import { getGroupRepository } from '../../../libs/repositories/group';
+import { assertSeatFor, getSeatGuard } from '../../../libs/edition/seat-guard';
 import {
   EntitiesEventProducer,
   EventType,
@@ -22,7 +23,7 @@ export interface JitUserDetails {
   fullName: string;
 }
 
-export type JitProvider = 'google' | 'microsoft';
+export type JitProvider = 'google' | 'microsoft' | 'saml';
 
 /**
  * Service responsible for Just-In-Time (JIT) user provisioning.
@@ -37,7 +38,7 @@ export class JitProvisioningService {
   ) {}
 
   /**
-   * Provision a new user via JIT from a Google or Microsoft sign-in.
+   * Provision a new user via JIT from a Google, Microsoft or SAML sign-in.
    * Creates user, adds to everyone group, and publishes creation event.
    */
   async provisionUser(
@@ -56,6 +57,8 @@ export class JitProvisioningService {
         'account_removed',
       );
     }
+
+    await assertSeatFor('signIn');
 
     const newUser = await getUserRepository().create(orgId, {
       email,
@@ -92,6 +95,7 @@ export class JitProvisioningService {
       await this.eventService.stop();
     }
 
+    await getSeatGuard().afterChange();
     audit('auth.jit_provision', {
       actor: newUser._id,
       org: orgId,

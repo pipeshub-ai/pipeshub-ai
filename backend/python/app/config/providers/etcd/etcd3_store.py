@@ -318,19 +318,19 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             if watch is not None and watch.client is not None and not watch.dead:
                 await self._cancel_on_owner(watch)
 
+    @staticmethod
+    def _encode(value: object) -> bytes:
+        # json.dumps, not str(): str() of a dict or list is a Python repr (single quotes), not JSON.
+        return (value if isinstance(value, str) else json.dumps(value, default=str)).encode()
+
     async def create_key(self, key: str, value: T, overwrite: bool = True, ttl: Optional[int] = None) -> bool:
         """Create a new key in etcd."""
         logger.debug("🔄 Creating key in ETCD: %s", key)
         logger.debug("📋 TTL: %s seconds", ttl if ttl else "None")
 
         try:
-            # Serialize to a JSON-compatible string.  str() on dicts/lists
-            # produces Python repr (single quotes) which is not valid JSON.
-            if isinstance(value, str):
-                value_str = value
-            else:
-                value_str = json.dumps(value, default=str)
-            logger.debug("📋 Serialized value (%d chars)", len(value_str))
+            value_bytes = self._encode(value)
+            logger.debug("📋 Serialized value (%d bytes)", len(value_bytes))
 
             if not overwrite:
                 # One transaction, not get-then-put: with a separate read, every
@@ -338,7 +338,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 # told it owns the value it then overwrites.
                 lease = await self._run(lambda c: c.lease(ttl)) if ttl else None
                 created = await self._run(
-                    lambda c: c.put_if_not_exists(key, value_str.encode(), lease)
+                    lambda c: c.put_if_not_exists(key, value_bytes, lease)
                 )
                 if not created and lease is not None:
                     await self._run(lambda c: c.revoke_lease(lease.id))
@@ -350,22 +350,22 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
 
             if existing_value[0] is not None and not ttl:
                 logger.debug("📋 Key exists, updating value")
-                success = await self._run(lambda c: c.put(key, value_str.encode()))
+                success = await self._run(lambda c: c.put(key, value_bytes))
             elif ttl:
                 # A plain put on an existing key would drop its expiry (it leaves the old lease).
                 logger.debug("🔄 Writing with a lease of %s seconds", ttl)
                 lease = await self._run(lambda c: c.lease(ttl))
-                success = await self._run(lambda c: c.put(key, value_str.encode(), lease=lease))
+                success = await self._run(lambda c: c.put(key, value_bytes, lease=lease))
             else:
                 logger.debug("📋 Key doesn't exist, creating new")
                 if ttl:
                     logger.debug("🔄 Creating lease with TTL: %s seconds", ttl)
                     lease = await self._run(lambda c: c.lease(ttl))
                     success = await self._run(
-                        lambda c: c.put(key, value_str.encode(), lease=lease)
+                        lambda c: c.put(key, value_bytes, lease=lease)
                     )
                 else:
-                    success = await self._run(lambda c: c.put(key, value_str.encode()))
+                    success = await self._run(lambda c: c.put(key, value_bytes))
 
             logger.debug("✅ Key operation successful: %s", success is not None)
             return success is not None

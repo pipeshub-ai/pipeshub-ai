@@ -1,7 +1,7 @@
 """The app and record-group sets a user reaches count only teams, groups and roles of the request's organization (both graph engines).
 
-``get_entity_access_context`` feeds search filters and agents, ``get_user_app_ids`` and ``get_user_permission_app_ids`` feed the
-Knowledge Hub: none of them may take a connector, collection or record group from a principal of another org.
+``get_entity_access_context`` feeds search filters and agents, ``get_user_apps`` the gated apps: none of them may take a connector,
+collection or record group from a principal of another org.
 """
 
 from __future__ import annotations
@@ -48,17 +48,8 @@ async def test_the_entity_access_context_apps_and_groups_are_the_same_org_ones(b
     assert not groups & {RG_FORGED, RG_GB}                                     # held only by a team / group of org B
 
 
-async def test_the_user_app_ids_are_the_same_org_ones(be) -> None:
-    assert sorted(await be.provider.get_user_app_ids(UA, org_id=ORG)) == [A_OK]
-
-
-async def test_the_user_permission_app_ids_are_the_same_org_ones(be) -> None:
-    got = set(await be.provider.get_user_permission_app_ids(UA, ORG))
-    assert {KB_MIX, KB_MIX2, KB_OWN} <= got and not got & FOREIGN_OR_UNOWNED_APPS
-
-
 async def test_the_gated_apps_are_the_same_org_ones(be) -> None:
-    got = set(await be.provider.get_user_app_ids(UA, org_id=ORG)) | {a.get("id") or a.get("_key") for a in await be.provider.get_user_apps(UA)}
+    got = {a.get("id") or a.get("_key") for a in await be.provider.get_user_apps(UA)}
     assert not got & FOREIGN_OR_UNOWNED_APPS
 
 

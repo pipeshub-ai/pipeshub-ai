@@ -51,6 +51,14 @@ class _Config:
     async def set_config(self, key: str, value: Any) -> None:  # noqa: ANN401
         self.values[key] = value
 
+    async def compare_and_set_config(self, key, expected, new) -> bool:
+        # The connector processor keeps per-connector state by compare-and-set (SourceAccounts).
+        if await self.get_config(key) != expected:
+            return False
+        await self.set_config(key, new)
+        return True
+
+
 bridge_cas_class(_Config)
 
 

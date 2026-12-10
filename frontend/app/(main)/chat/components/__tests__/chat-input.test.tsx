@@ -26,7 +26,7 @@ const speech = vi.hoisted(() => ({
 }));
 const device = vi.hoisted(() => ({ isMobile: false }));
 const steering = vi.hoisted(() => ({ steerRunningTask: vi.fn() }));
-const webSearchSetup = vi.hoisted(() => ({ configured: null as boolean | null }));
+const webSearchSetup = vi.hoisted(() => ({ configured: null as boolean | null, switchedOff: false, orgOff: false }));
 const mentionField = vi.hoisted(() => ({
   latest: null as null | { onChange: (value: string) => void; onMentionsChange: (nodes: { id: string; name: string; nodeType: string; connector: string }[]) => void },
   rendered: vi.fn<(mentionsOff: boolean | undefined, context?: { preferredSources?: readonly { id: string; name: string }[] | null }) => void>(),
@@ -79,7 +79,11 @@ vi.mock('@/lib/hooks/use-chat-speech-recognition', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => device.isMobile }));
-vi.mock('@/chat/hooks/use-web-search-configured', () => ({ useWebSearchConfigured: () => webSearchSetup.configured }));
+vi.mock('@/chat/hooks/use-web-search-configured', () => ({
+  useWebSearchConfigured: () => webSearchSetup.configured,
+  useWebSearchSwitchedOff: () => webSearchSetup.switchedOff,
+  useWebSearchOrgOff: () => webSearchSetup.orgOff,
+}));
 
 vi.mock('@/chat/steering', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/chat/steering')>()),
@@ -247,6 +251,8 @@ beforeEach(() => {
   speech.resetTranscript.mockReset();
   device.isMobile = false;
   webSearchSetup.configured = null;
+  webSearchSetup.switchedOff = false;
+  webSearchSetup.orgOff = false;
   org.value = { org: null, logoUrl: null };
   org.calls = 0;
   vi.stubGlobal('ResizeObserver', FakeResizeObserver);
@@ -850,7 +856,7 @@ describe('ChatInput — attachments', () => {
 
     expect(onUploadFile).not.toHaveBeenCalled();
     expect(toastTitles()).toEqual([
-      'Unsupported file type: setup.exe. Supported types: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, CSV.',
+      'Unsupported file type: setup.exe. Supported types: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, PPTX, PPT, CSV.',
     ]);
   });
 
@@ -862,6 +868,20 @@ describe('ChatInput — attachments', () => {
 
     expect(onUploadFile).not.toHaveBeenCalled();
     expect(toastTitles()).toEqual(['File too large: huge.pdf. Maximum size is 5 MB per file.']);
+  });
+
+  it('names every file over its limit in one toast when files pass different limits', () => {
+    const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
+    renderInput({ onUploadFile });
+    const deck = new File(['PK'], 'big.ppt', { type: 'application/vnd.ms-powerpoint' });
+    Object.defineProperty(deck, 'size', { value: 26 * 1024 * 1024 });
+
+    pick(pdf('huge.pdf', 6 * 1024 * 1024), deck, pdf('small.pdf'));
+
+    expect(onUploadFile).toHaveBeenCalledTimes(1);
+    expect(toastTitles()).toEqual([
+      'Files too large: huge.pdf (maximum 5 MB); big.ppt (maximum 25 MB).',
+    ]);
   });
 
   it('keeps at most ten attachments and says so', () => {
@@ -1039,7 +1059,7 @@ describe('ChatInput — attachments', () => {
     expect(screen.getByText('Upload your file')).toBeTruthy();
     expect(screen.getByText('Up to 10 files per message')).toBeTruthy();
     expect(
-      screen.getByText('Supports: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, CSV.'),
+      screen.getByText('Supports: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, PPTX, PPT, CSV.'),
     ).toBeTruthy();
   });
 
@@ -4023,6 +4043,20 @@ describe('ChatInput — web search before an admin has set it up', () => {
     expect(useChatStore.getState().settings.agentCapabilities.webSearch).toBe(true);
   });
 
+  it('says it was turned off, not that it is not set up, when an admin switched web search off', () => {
+    webSearchSetup.configured = false;
+    webSearchSetup.switchedOff = true;
+    renderInput();
+    openPlusMenu();
+
+    expect(webSearchSwitch().getAttribute('data-state')).toBe('unchecked');
+    fireEvent.click(webSearchSwitch());
+
+    expect(screen.getByTestId('web-search-setup-dialog')).toBeTruthy();
+    expect(screen.getByText('Web search is turned off')).toBeTruthy();
+    expect(screen.queryByText(/isn.t set up yet/)).toBeNull();
+  });
+
   it('does not mark the + button as filtered when the only difference is the missing setup', () => {
     webSearchSetup.configured = false;
     renderInput();
@@ -4058,6 +4092,20 @@ describe('ChatInput — web search before an admin has set it up', () => {
     fireEvent.click(webSearchSwitch());
 
     expect(screen.queryByTestId('web-search-setup-dialog')).toBeNull();
+  });
+
+  it('takes web search from a chat with its own agent while the org switch is off, and says it is turned off', () => {
+    webSearchSetup.configured = false;
+    webSearchSetup.orgOff = true;
+    useChatStore.setState({ agentHasWebSearch: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openPlusMenu();
+
+    expect(webSearchSwitch().getAttribute('data-state')).toBe('unchecked');
+    fireEvent.click(webSearchSwitch());
+
+    expect(screen.getByText('Web search is turned off')).toBeTruthy();
+    expect(screen.queryByText(/isn.t set up yet/)).toBeNull();
   });
 });
 

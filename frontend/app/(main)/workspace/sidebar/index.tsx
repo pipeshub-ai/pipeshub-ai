@@ -83,6 +83,7 @@ const BUILT_IN_SECURITY_ITEMS: NavItem[] = [
 ];
 
 const BUILT_IN_SYSTEM_ITEMS: NavItem[] = [
+  { icon: 'key', labelKey: 'workspace.sidebar.nav.license', route: '/workspace/license', adminOnly: true },
   { icon: 'mail', labelKey: 'workspace.sidebar.nav.mail', route: '/workspace/mail', adminOnly: true },
   { icon: 'manage_accounts', labelKey: 'workspace.sidebar.nav.services', route: '/workspace/services', adminOnly: true },
 ];

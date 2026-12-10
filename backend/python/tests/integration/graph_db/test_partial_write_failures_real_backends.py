@@ -133,6 +133,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -203,7 +204,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         except Exception as exc:
             backend_unavailable(request.param, exc)
         cleanup.push_async_callback(graph.disconnect)
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = f"org-pw-{suffix}"
         processor.messaging_producer = MagicMock(
             send_message=AsyncMock(),
@@ -1467,6 +1468,22 @@ async def _add_org(w: _World) -> None:
     w.ids.add(w.org_id)
 
 
+async def _add_org_app(w: _World) -> None:
+    """The connector as an app the org has: an agent may attach only knowledge its org has."""
+    now = get_epoch_timestamp_in_ms()
+    await w.graph.batch_upsert_nodes(
+        [{"id": w.connector_id, "name": "Drive", "type": "Drive", "appGroup": "Google Workspace",
+          "scope": "team", "isActive": True, "orgId": w.org_id, "createdAtTimestamp": now,
+          "updatedAtTimestamp": now}],
+        collection=CollectionNames.APPS.value,
+    )
+    await w.graph.batch_create_edges(
+        [{"from_id": w.org_id, "from_collection": CollectionNames.ORGS.value, "to_id": w.connector_id,
+          "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": now}],
+        collection=CollectionNames.ORG_APP_RELATION.value,
+    )
+
+
 def _holding_org(w: _World) -> contextlib.AbstractAsyncContextManager[None]:
     return _neo4j_hold(
         w, "MATCH (o:Organization {id: $id}) SET o.heldByTest = true RETURN count(o) AS n", {"id": w.org_id},
@@ -1700,6 +1717,7 @@ async def test_a_failed_agent_create_leaves_no_agent(world: _World) -> None:
     """The agent node and its owner edge used to commit before the org's edge failed."""
     w = world
     await _add_org(w)
+    await _add_org_app(w)
     owner, _ = await _add_user(w, "owner")
     body = {"name": "Helper", "shareWithOrg": True, "knowledge": [{"connectorId": w.connector_id}]}
 

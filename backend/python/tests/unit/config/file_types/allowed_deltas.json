@@ -1,5 +1,7 @@
 {
   "rows": {
+    "[\"lock\", \"application/octet-stream\", \"file.lock\", \"CODE_FILE\"]": {"legacy": "-", "why": ["refused-before-dedup"]},
+    "[\"lock\", \"text/plain\", \"file.lock\", \"CODE_FILE\"]": {"legacy": "-", "why": ["refused-before-dedup"]},
     "[\".JPEG\", \"application/octet-stream\", \"file.JPEG\", \"FILE\"]": {"gate": "ok", "legacy": "process_image", "why": ["any-spelling"]},
     "[\".JPEG\", \"unknown\", \"file.JPEG\", \"FILE\"]": {"gate": "ok", "legacy": "process_image", "why": ["any-spelling"]},
     "[\".JPEG\", null, \"file.JPEG\", \"FILE\"]": {"gate": "ok", "legacy": "process_image", "why": ["any-spelling"]},

@@ -50,6 +50,21 @@ def _race(svc: ConfigurationService, key: str, change) -> None:
     svc._read_once = hooked
 
 
+def _race_after_listing(svc: ConfigurationService, change) -> None:
+    """Run ``change`` once, just after the manifest lists its entries: the writer then acts on what it listed."""
+    real = svc.list_keys_in_directory
+    fired = {"done": False}
+
+    async def hooked(directory: str) -> list[str]:
+        keys = await real(directory)
+        if not fired["done"]:
+            fired["done"] = True
+            await change(svc)
+        return keys
+
+    svc.list_keys_in_directory = hooked
+
+
 async def _set(svc: ConfigurationService, key: str, value: object) -> None:
     await svc.update_config(
         key, lambda _current: value
@@ -72,9 +87,11 @@ async def test_a_collection_recorded_by_another_process_survives_a_record() -> N
     async def other_process(_service: ConfigurationService) -> None:
         await b.record(e2)
 
-    _race(svc, MANIFEST_CONFIG_KEY, other_process)
+    _race_after_listing(svc, other_process)
     await a.record(e1)
-    assert sorted(await svc.get_config(MANIFEST_CONFIG_KEY, use_cache=False)) == [
+    # One key per collection: read the entries as a fresh store would.
+    listed = await CollectionManifestStore(svc, log).list(fresh=True)
+    assert sorted(e.name for e in listed) == [
         "c1",
         "c2",
     ]
@@ -96,9 +113,11 @@ async def test_a_collection_forgotten_by_another_process_does_not_come_back() ->
     async def other_process(_service: ConfigurationService) -> None:
         await b.forget("c1")
 
-    _race(svc, MANIFEST_CONFIG_KEY, other_process)
+    _race_after_listing(svc, other_process)
     await a.record(ManagedCollection("c3", "t", 4, "s"))
-    assert sorted(await svc.get_config(MANIFEST_CONFIG_KEY, use_cache=False)) == [
+    # One key per collection: read the entries as a fresh store would.
+    listed = await CollectionManifestStore(svc, log).list(fresh=True)
+    assert sorted(e.name for e in listed) == [
         "c2",
         "c3",
     ]

@@ -20,7 +20,19 @@
 import { Response, NextFunction } from 'express';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
-import { UnauthorizedError } from '../../../libs/errors/http.errors';
+import {
+  BadGatewayError,
+  GatewayTimeoutError,
+  HttpError,
+  UnauthorizedError,
+} from '../../../libs/errors/http.errors';
+import { withCause } from '../../../libs/errors/base.error';
+import { REASON_CODE_PATTERN } from '../../../libs/errors/backend-error';
+import {
+  isReaderWritten,
+  markClientSafe,
+} from '../../../libs/errors/reader-friendly';
+import { ConnectorServiceResponse } from '../../../libs/commands/connector_service/connector.service.command';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { redactSensitiveQueryParams } from '../../../libs/utils/log-redaction.utils';
@@ -117,6 +129,41 @@ function queryString(query: Record<string, unknown>, keys: string[]): string {
 export const MCP_PROXY_TIMEOUT_MS = 90_000;
 
 /**
+ * Python's MCP routes answer 502 when an MCP server or its sign-in provider failed and 504 when
+ * one timed out. The status is kept (the shared mapping would make it a 500 about PipesHub
+ * itself); the words are passed on only when they are on the reader-written allowlist, as for
+ * any upstream 5xx, and otherwise replaced by a fixed sentence.
+ */
+function mcpServerFailure(
+  response: ConnectorServiceResponse<unknown>,
+  action: string,
+): HttpError | null {
+  const { statusCode } = response;
+  if (statusCode !== 502 && statusCode !== 504) return null;
+  const detail = (response.data as { detail?: unknown } | undefined)?.detail;
+  const coded =
+    detail !== null && typeof detail === 'object'
+      ? (detail as { reasonCode?: unknown; message?: unknown })
+      : undefined;
+  const text = coded ? coded.message : detail;
+  const message =
+    typeof text === 'string' && isReaderWritten(text)
+      ? text
+      : `The MCP server didn't answer while PipesHub tried to ${action.charAt(0).toLowerCase()}${action.slice(1)}. Please try again in a moment.`;
+  const reasonCode = coded?.reasonCode;
+  const metadata =
+    typeof reasonCode === 'string' && REASON_CODE_PATTERN.test(reasonCode)
+      ? { reasonCode }
+      : undefined;
+  const error =
+    statusCode === 502
+      ? new BadGatewayError(message, metadata)
+      : new GatewayTimeoutError(message, metadata);
+  // The status as the cause lets the log class it as the upstream's failure, not ours.
+  return withCause(markClientSafe(error), { status: statusCode });
+}
+
+/**
  * `sendsOnce`: a GET that changes state (an OAuth state claimed or created) — never resent.
  * `audit`: for a settings save, writes its audit line once the service answered 2xx (its answer is passed).
  */
@@ -160,6 +207,8 @@ function proxyMcp(
           { timeoutMs: MCP_PROXY_TIMEOUT_MS, retries: sendsOnce ? 1 : 3 },
         );
 
+        const upstreamFailure = mcpServerFailure(connectorResponse, action);
+        if (upstreamFailure) throw upstreamFailure;
         handleConnectorResponse(connectorResponse, res, action, `${action} failed`);
         audit?.(req, connectorResponse.data);
       } catch (error: any) {

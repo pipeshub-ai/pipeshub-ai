@@ -130,6 +130,7 @@ describe('AI models page: explicit replace of stored models that cannot be read'
 
     // What the dialog does on a successful save: the real API call, then onSaved.
     api.addProvider.mockResolvedValue({});
+    const loadsBeforeSave = api.getAllModels.mock.calls.length;
     await act(async () => {
       await AIModelsApi.addProvider({
         modelType: 'llm',
@@ -142,7 +143,13 @@ describe('AI models page: explicit replace of stored models that cannot be read'
 
     expect(api.addProvider.mock.calls[0][1]).toMatchObject({ replaceUnreadable: true });
     await waitFor(() => expect(screen.queryByTestId('stored-settings-banner')).toBeNull());
-    expect(api.getAllModels).toHaveBeenCalledTimes(2);
+    // Reloaded after the save (the write revalidates the models), and the reloads settle.
+    expect(api.getAllModels.mock.calls.length).toBeGreaterThan(loadsBeforeSave);
+    const settled = api.getAllModels.mock.calls.length;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(api.getAllModels.mock.calls.length).toBe(settled);
     // Replace mode is over: the normal page is back, and the next add is an ordinary one.
     expect(screen.getByTestId('roles')).toBeTruthy();
     expect(screen.getByTestId('dialog').getAttribute('data-replace')).toBe('false');

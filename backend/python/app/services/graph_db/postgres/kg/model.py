@@ -7,9 +7,11 @@ Input: the documents and edges of one org as they are stored (``graph.nodes``, `
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES
+from app.utils.threaded import to_thread_in
 
 # collection -> the small code kg.graph_changes and kg.node_keys store (kg.coll_code)
 MAX_ID = 256            # the longest node id the vetted writers take (w_nodes_upsert); a node with a longer one is not part of the typed tables (it is as if it were not there)
@@ -18,7 +20,11 @@ CODE_COLL = {v: k for k, v in COLL_CODE.items()}
 RECORD_COLLS = ("apps", "recordGroups", "records")          # the nodes that have a kg.records row; kind = position + 1
 KIND = {"apps": 1, "recordGroups": 2, "records": 3}
 GROUP_LIKE = ("groups", "roles", "teams")                    # what a user is a member of (R1)
-PRINCIPALS = ("users", "groups", "roles", "teams", "organizations")      # the nodes a grant can come from (main's ``access_sql.PRINCIPALS``)
+# The nodes a grant can come from, as kg keys them (``access_sql.PRINCIPALS``: no sourceAccounts).
+# shortcut: kg keys no source account (no coll code), so its grants make no kg.scope_members rows and its links no principal closure rows; no verdict
+# reads either (the stamps take a source account's grants as literals, stampgraph.PRINCIPAL_COLLS), so add a code before a reader of them is written.
+# A record's ``granted`` flag does count them (``Snapshot.accounts``): the stamper reads that flag for a verified copy, in place of stampgraph.GRANTED.
+PRINCIPALS = ("users", "groups", "roles", "teams", "organizations")
 HIERARCHY = ("PARENT_CHILD", "ATTACHMENT")
 EDGE_COLLS = ("permission", "belongsTo", "nodeRelations", "inheritPermissions", "userAppRelation", "authenticatedAs")
 LINK_HIERARCHY, LINK_GROUP, LINK_PARENT_CHILD = 1, 2, 3     # kg.links.kind; 3 (kg_0014): every PARENT_CHILD parent, the primary one too
@@ -121,6 +127,7 @@ class Snapshot:
     sk: dict[Key, int]
     has_children: set[Key] = field(default_factory=set)                       # record-like nodes (of those loaded) with at least one existing hierarchy child
     org: str = ""                                                             # the organization read; a node whose document names another is not listed
+    accounts: set[Key] = field(default_factory=set)                           # the source accounts that grant a loaded node and exist (kg keys none of them)
     files: dict[Key, list[dict | None]] = field(default_factory=dict)         # a focus record's isOfType targets in 'files', by id: the projected document, None when it is gone
 
     def leaf(self, k: Key) -> bool:
@@ -239,7 +246,7 @@ def record_row(k: Key, doc: dict, snap: Snapshot) -> dict:
     parents = [snap.sk[e.frm] for e in parent_edges]
     group_edges = [e for e in snap.edges_from.get(k, []) if e.coll == "belongsTo" and e.to_coll == "recordGroups" and snap.exists(e.to)]
     groups = [snap.sk[e.to] for e in sorted(group_edges, key=lambda e: (0 if app_id_of(e.to, snap.nodes.get(e.to, {})) == app else 1, snap.sk[e.to]))]
-    granted = any(e.coll == "permission" and e.frm[0] in PRINCIPALS and snap.exists(e.frm) for e in snap.edges_to.get(k, []))
+    granted = any(e.coll == "permission" and (snap.exists(e.frm) if e.frm[0] in PRINCIPALS else e.frm in snap.accounts) for e in snap.edges_to.get(k, []))
     return {
         "coll": COLL_CODE[coll], "id": nid, "kind": KIND[coll], "app_sk": snap.app_sk(k),
         "group_sk": groups[0] if groups else None, "parent_sk": parents[0] if parents else None,
@@ -248,7 +255,9 @@ def record_row(k: Key, doc: dict, snap: Snapshot) -> dict:
         "updated_ms": listing_ts(doc, "sourceLastModifiedTimestamp", "updatedAtTimestamp"),
         "created_ms": listing_ts(doc, "sourceCreatedAtTimestamp", "createdAtTimestamp"),
         "size_bytes": _ms(doc.get("sizeInBytes")), "record_type": _s(doc.get("recordType")), "origin": _s(doc.get("origin")),
-        "external_id": _s(doc.get("externalRecordId")), "deleted": flag(doc.get("isDeleted")), "placeholder": flag(doc.get("isPlaceholder")), "granted": granted,
+        "external_id": _s(doc.get("externalRecordId")),
+        # a group the source deleted, kept only while trashed records belong to it, is no row of a listing and opens nothing, as a deleted node
+        "deleted": flag(doc.get("isDeleted")) or (coll == "recordGroups" and flag(doc.get("isDeletedAtSource"))), "placeholder": flag(doc.get("isPlaceholder")), "granted": granted,
         # a node of another organisation is no row of a listing (the walk reads its nodes by the viewer's orgId), nor is a group that carries access only
         # (neo4j_provider._cypher_read_by_app): what hangs under it is listed under its other parents
         "alien": _stored_org(doc) != snap.org or (coll == "recordGroups" and flag(doc.get("accessOnly"))),
@@ -282,6 +291,16 @@ def _cross_apps(k: Key, snap: Snapshot) -> set[int]:
         if other is not None and other != own and ("apps", other) in snap.sk:
             out |= {snap.sk[("apps", own)], snap.sk[("apps", other)]}
     return out
+
+
+# The projection's pure CPU work (a page's derivation, its stamps' compilation) runs here, not on the event loop it shares with the connectors service: one page is seconds of
+# Python, which held every request and sync of the service. One thread: the work is GIL-bound, so more threads would only take more turns from the loop.
+CPU = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kg-cpu")
+
+
+async def derive_off_loop(focus: set[Key], snap: Snapshot) -> Derived:
+    """:func:`derive` on :data:`CPU`."""
+    return await to_thread_in(CPU, derive, focus, snap)
 
 
 def derive(focus: set[Key], snap: Snapshot) -> Derived:

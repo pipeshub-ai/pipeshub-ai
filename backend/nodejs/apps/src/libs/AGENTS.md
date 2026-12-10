@@ -29,7 +29,7 @@ flowchart LR
 | `errors/base.error.ts` | `BaseError` (code, message, status, metadata) and `withCause` |
 | `errors/http.errors.ts` | `HttpError` and one class per status (`BadRequestError`, `InternalServerError`, `ServiceUnavailableError`, …) |
 | `errors/backend-error.ts` | `handleBackendError`, `unansweredCallError`, `unansweredKind`, `safeCause` |
-| `errors/reader-friendly.ts` | `markClientSafe`, `isClientSafeError`, `READER_WRITTEN_MESSAGES`, `serverFailureMessage`, `keepDeliberateWording` |
+| `errors/reader-friendly.ts` | `markClientSafe`, `isClientSafeError`, `READER_WRITTEN_MESSAGES`, `READER_WRITTEN_FILE_MESSAGES`, `isReaderWritten`, `serverFailureMessage`, `keepDeliberateWording` |
 | `errors/*.errors.ts` (Kafka, Redis, etcd, database, storage, …) | Infrastructure errors: `BaseError`s, not `HttpError`s, so the error middleware replaces their text on a 5xx |
 | `http/upstream-call.ts` | `upstreamFetch`, `checkUpstreamUrl`, `installUpstreamLogging`, `upstreamTarget`, the `upstream.call.end` line |
 | `http/retry-policy.ts` | `RETRY_POLICY` for the default axios instance, and `isSafeMethod`, the methods a service command resends |
@@ -55,6 +55,8 @@ flowchart LR
 **Never build an `HttpError` from caught or upstream text.** The error middleware shows any `HttpError` message as written, 5xx included. Use `serverFailureMessage(operation)` for a failure, `markClientSafe` on an error whose sentence you wrote, and `keepDeliberateWording` for a guard clause's `HttpError` caught by the same `catch` that handles an outage. `no-caught-text-in-5xx.test.ts` walks `src/` and fails on an `InternalServerError` built from `error.message`, `String(error)` or a response's data.
 
 **A service's 5xx sentence is shown only from the allowlist.** To let one through, add the exact text to `READER_WRITTEN_MESSAGES` with a comment naming the file and constant it comes from, and a case in `backend-error-reaches-client.test.ts`. Matching is exact after whitespace is collapsed; a sentence that only looks readable is not enough.
+
+**A sentence about the reader's own file goes in the second list.** `isReaderWritten` has two paths: an exact entry of `READER_WRITTEN_MESSAGES`, or, for a 503 that starts with the name of the file the reader uploaded, a tail in `READER_WRITTEN_FILE_MESSAGES`. The tail path accepts `<file name> <tail>` with a non-empty name of at most 512 characters and nothing else, so only the name varies. Add a tail there with a comment naming the Python function that builds the sentence, and keep that function returning `f"{file_name} " + tail`. `backend/python/tests/unit/services/chat_attachments/test_reader_written_tails.py` builds each of those sentences in Python and fails when its tail and the list here differ, in either direction.
 
 **Which status a refusal gets.** Pick the class by what is wrong with the request, judged by RFC 9110:
 
@@ -118,7 +120,7 @@ Older duplicate refusals in `user_management` (an email already in use, an invit
 - [ ] A new HTTP status error extends `HttpError` in `http.errors.ts`; its message is written for the reader.
 - [ ] A new infrastructure error extends `BaseError`, not `HttpError`, so its text stays in the log.
 - [ ] A new status in `errorForStatus` keeps the 4xx/5xx split and gets a case in `backend-error.test.ts`.
-- [ ] A Python 5xx sentence meant for readers goes in `READER_WRITTEN_MESSAGES`, with its source named and a test.
+- [ ] A Python 5xx sentence meant for readers goes in `READER_WRITTEN_MESSAGES` (or, when it starts with the reader's file name, its tail in `READER_WRITTEN_FILE_MESSAGES`), with its source named and a test.
 - [ ] `UnauthorizedError` (401) only when the request's own bearer or session is refused or, on an anonymous route, the credential it submits (`WrongCredentialError`): every client refreshes or drops its token on a 401. Behind `authenticate`, a wrong form field is a `BadRequestError`, an unknown target a `NotFoundError`, a refusal a `ForbiddenError` (`tests/modules/auth/wrong-credential-sites.test.ts`).
 
 ### Editing the retry policy or upstream registry
@@ -128,7 +130,7 @@ Older duplicate refusals in `user_management` (an email already in use, an invit
 
 ### Removing
 
-- [ ] Removing a reader-written message from Python also removes it from `READER_WRITTEN_MESSAGES` and its test.
+- [ ] Removing a reader-written message from Python also removes it from `READER_WRITTEN_MESSAGES` or `READER_WRITTEN_FILE_MESSAGES` and its test.
 
 ## Tests
 

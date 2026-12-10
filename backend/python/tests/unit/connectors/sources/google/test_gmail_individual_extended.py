@@ -11,6 +11,7 @@ from app.connectors.core.registry.filters import Filter, FilterCollection, SyncF
 from app.connectors.sources.google.common.gmail_received_date_query import (
     build_gmail_received_date_threads_query,
 )
+from tests.support.log_capture import assert_text_free
 
 
 def _make_logger():
@@ -365,3 +366,215 @@ class TestCreateConnector:
             data_entities_processor=processor,
         )
         assert result is not None
+
+
+# ===========================================================================
+# A linked Drive file the mailbox owner cannot open
+# ===========================================================================
+
+# Text Google puts in its error: the file's title and owner, which a log line must not carry.
+_PRIVATE = "Q3 salaries.xlsx owned by carol@ex.com"
+
+
+def _drive_http_error(status: int, reason: str | None, details_reason: str | None = None) -> Exception:
+    import json
+
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    error: dict = {"code": status, "message": f"Access denied to {_PRIVATE}"}
+    if reason is not None:
+        error["errors"] = [{"reason": reason, "domain": "global"}]
+    if details_reason is not None:
+        error["details"] = [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": details_reason}]
+    return HttpError(httplib2.Response({"status": status}), json.dumps({"error": error}).encode(),
+                     uri="https://www.googleapis.com/drive/v3/files/f")
+
+
+_DRIVE_LINK = {
+    "attachmentId": None,
+    "driveFileId": "drive-123",
+    "stableAttachmentId": "drive-123",
+    "partId": "2",
+    "filename": None,
+    "mimeType": "application/vnd.google-apps.file",
+    "size": 0,
+    "isDriveFile": True,
+}
+
+
+class TestUnreadableDriveLink:
+    @staticmethod
+    def _drive_answering(mock_gc: MagicMock, *, error: Exception | None = None,
+                         metadata: dict | None = None) -> MagicMock:
+        mock_drive_client = MagicMock()
+        mock_service = MagicMock()
+        execute = mock_service.files.return_value.get.return_value.execute
+        if error is not None:
+            execute.side_effect = error
+        else:
+            execute.return_value = metadata
+        mock_drive_client.get_client.return_value = mock_service
+        mock_gc.build_from_services = AsyncMock(return_value=mock_drive_client)
+        return mock_service
+
+    @pytest.mark.parametrize("status,reason", [
+        (404, "notFound"), (403, "insufficientFilePermissions"), (403, "appNotAuthorizedToFile"),
+    ])
+    @patch("app.connectors.sources.google.gmail.individual.connector.GoogleClient")
+    async def test_file_the_owner_cannot_open_gets_no_record(
+        self, mock_gc: MagicMock, connector: MagicMock, caplog: pytest.LogCaptureFixture, status: int, reason: str,
+    ) -> None:
+        self._drive_answering(mock_gc, error=_drive_http_error(status, reason))
+        connector._get_existing_record = AsyncMock(return_value=None)
+        with caplog.at_level(logging.INFO):
+            result = await connector._process_gmail_attachment(
+                "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        assert result is None
+        connector._get_existing_record.assert_not_awaited()
+        assert any(f"HTTP {status}, {reason}" in r.getMessage() for r in caplog.records)
+        assert_text_free(caplog.records, _PRIVATE)
+
+    @patch("app.connectors.sources.google.gmail.individual.connector.GoogleClient")
+    async def test_missing_drive_scope_gets_no_record(
+        self, mock_gc: MagicMock, connector: MagicMock, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._drive_answering(mock_gc, error=_drive_http_error(403, "insufficientPermissions"))
+        connector._get_existing_record = AsyncMock(return_value=None)
+        with caplog.at_level(logging.INFO):
+            result = await connector._process_gmail_attachment(
+                "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        assert result is None
+        assert any("HTTP 403, insufficientPermissions" in r.getMessage() for r in caplog.records)
+        assert_text_free(caplog.records, _PRIVATE)
+
+    @pytest.mark.parametrize("status,reason,details_reason", [
+        (403, "forbidden", None),
+        (403, "domainPolicy", None),
+        (403, "sharingRateLimitExceeded", None),
+        (403, "insufficientFilePermissions", "RESOURCE_EXHAUSTED"),
+        (403, None, None),
+    ])
+    @patch("app.connectors.sources.google.gmail.individual.connector.GoogleClient")
+    async def test_a_refusal_that_is_not_about_the_file_keeps_the_attachment(
+        self, mock_gc: MagicMock, connector: MagicMock, status: int, reason: str | None, details_reason: str | None,
+    ) -> None:
+        # Only a 404, or a 403 whose every reason refuses this file, says the owner cannot open it. A quota, a
+        # domain policy, a directory refusal or a 403 with no reason says nothing about the file, and a later
+        # read would do no better: the link keeps its placeholder record.
+        self._drive_answering(mock_gc, error=_drive_http_error(status, reason, details_reason))
+        connector._get_existing_record = AsyncMock(return_value=None)
+        result = await connector._process_gmail_attachment(
+            "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        assert result is not None
+
+    @pytest.mark.parametrize("raised", [
+        _drive_http_error(500, "backendError"),
+        _drive_http_error(503, "backendError"),
+        _drive_http_error(429, "rateLimitExceeded"),
+        _drive_http_error(403, "rateLimitExceeded", "RESOURCE_EXHAUSTED"),
+        _drive_http_error(403, "userRateLimitExceeded"),
+        TimeoutError("timed out"),
+    ])
+    @patch("app.connectors.sources.google.gmail.individual.connector.GoogleClient")
+    async def test_a_new_link_google_did_not_answer_for_is_read_again_not_stored(
+        self, mock_gc: MagicMock, connector: MagicMock, caplog: pytest.LogCaptureFixture, raised: Exception,
+    ) -> None:
+        # A placeholder stored now would never be replaced: an unchanged mail is not read again. The link is left
+        # out and named in read_again, so the sync reads the mail again next time and stores the real record.
+        self._drive_answering(mock_gc, error=raised)
+        connector._get_existing_record = AsyncMock(return_value=None)
+        read_again: list[str] = []
+        with caplog.at_level(logging.INFO):
+            result = await connector._process_gmail_attachment(
+                "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS", read_again)
+        assert result is None
+        assert read_again == ["drive-123"]
+        assert_text_free(caplog.records, _PRIVATE)
+
+    @pytest.mark.parametrize("raised", [
+        _drive_http_error(503, "backendError"),
+        _drive_http_error(429, "rateLimitExceeded"),
+        _drive_http_error(403, "domainPolicy"),
+        _drive_http_error(403, None),
+    ])
+    @patch("app.connectors.sources.google.gmail.individual.connector.GoogleClient")
+    async def test_a_stored_record_is_left_as_it_is_when_google_does_not_describe_the_file(
+        self, mock_gc: MagicMock, connector: MagicMock, caplog: pytest.LogCaptureFixture, raised: Exception,
+    ) -> None:
+        # The record was rewritten with the placeholder name, no size and a generic type, so a file that had been
+        # indexed lost its name and its indexed content stayed under a record that could not be indexed again.
+        self._drive_answering(mock_gc, error=raised)
+        stored = MagicMock(id="rec-1", version=4, record_name="Q3 plan.pdf")
+        connector._get_existing_record = AsyncMock(return_value=stored)
+        connector.data_entities_processor.note_kept_records = MagicMock()
+        read_again: list[str] = []
+        with caplog.at_level(logging.INFO):
+            result = await connector._process_gmail_attachment(
+                "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS", read_again)
+        assert result is None
+        assert read_again == []
+        assert any("kept as it is" in r.getMessage() for r in caplog.records)
+        # A full resync unlinks what it did not write: the record it leaves as it is must not go.
+        connector.data_entities_processor.note_kept_records.assert_called_once_with(connector.connector_id, ["rec-1"])
+        assert_text_free(caplog.records, _PRIVATE)
+
+    @patch("app.connectors.sources.google.gmail.individual.connector.GoogleClient")
+    async def test_a_stored_placeholder_is_read_again_and_replaced_once_google_answers(
+        self, mock_gc: MagicMock, connector: MagicMock,
+    ) -> None:
+        placeholder = MagicMock(id="rec-1", version=1, record_name="unnamed_attachment")
+        connector._get_existing_record = AsyncMock(return_value=placeholder)
+        connector.data_entities_processor.note_kept_records = MagicMock()
+        self._drive_answering(mock_gc, error=_drive_http_error(503, "backendError"))
+        read_again: list[str] = []
+        assert await connector._process_gmail_attachment(
+            "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS", read_again) is None
+        assert read_again == ["drive-123"]
+        self._drive_answering(mock_gc, metadata={"id": "drive-123", "name": "Q3 plan.pdf",
+                                                 "mimeType": "application/pdf", "size": "41107"})
+        repaired = await connector._process_gmail_attachment(
+            "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS", [])
+        assert repaired is not None and repaired.record.id == "rec-1"
+        assert (repaired.record.record_name, repaired.record.mime_type, repaired.record.size_in_bytes) == (
+            "Q3 plan.pdf", "application/pdf", 41107)
+
+    @patch("app.connectors.sources.google.gmail.individual.connector.GoogleClient")
+    async def test_a_message_with_a_link_google_did_not_answer_for_is_incomplete(
+        self, mock_gc: MagicMock, connector: MagicMock,
+    ) -> None:
+        from types import SimpleNamespace
+
+        from app.connectors.sources.google.common.gmail_mailbox_sync import (
+            RecordsIncomplete,
+        )
+
+        mail = SimpleNamespace(external_record_id="msg-1", external_record_group_id="user@ex.com:INBOX")
+
+        async def one_mail(*_args: object, **_kwargs: object):  # noqa: ANN202 - an async generator
+            yield SimpleNamespace(record=mail, new_permissions=[])
+
+        connector._process_gmail_message_generator = one_mail
+        connector._extract_attachment_infos = MagicMock(return_value=[dict(_DRIVE_LINK)])
+        connector._get_existing_record = AsyncMock(return_value=None)
+        self._drive_answering(mock_gc, error=_drive_http_error(503, "backendError"))
+        with pytest.raises(RecordsIncomplete) as incomplete:
+            await connector._records_for_message("user@ex.com", {"id": "msg-1"}, "thread-1")
+        assert incomplete.value.records == [(mail, [])]
+
+    @patch("app.connectors.sources.google.gmail.individual.connector.GoogleClient")
+    async def test_metadata_read_covers_shared_drives_and_is_retried(self, mock_gc: MagicMock,
+                                                                    connector: MagicMock) -> None:
+        from app.sources.client.google.google import GOOGLE_HTTP_NUM_RETRIES
+
+        service = self._drive_answering(
+            mock_gc, metadata={"name": "plan.pdf", "mimeType": "application/pdf", "size": "10"},
+        )
+        connector._get_existing_record = AsyncMock(return_value=None)
+        result = await connector._process_gmail_attachment(
+            "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
+        assert result is not None
+        assert result.record.record_name == "plan.pdf"
+        # Without supportsAllDrives, Drive answers 404 for a file on a shared drive the owner can open.
+        assert service.files.return_value.get.call_args.kwargs["supportsAllDrives"] is True
+        service.files.return_value.get.return_value.execute.assert_called_once_with(num_retries=GOOGLE_HTTP_NUM_RETRIES)

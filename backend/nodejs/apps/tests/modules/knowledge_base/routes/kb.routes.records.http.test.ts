@@ -212,6 +212,48 @@ describe('Knowledge base routes over HTTP: browsing and changing records', () =>
       expect(Object.fromEntries(forwarded('GET', `/api/v1/stream/record/${RECORD_ID}`)[0]!.query)).to.deep.equal({ convertTo: 'pdf', version: '2' })
     })
 
+    it('passes on a request for the OCR text layer, and only the value true', async () => {
+      h.backend.on('GET', `/api/v1/stream/record/${RECORD_ID}`, {
+        status: 200,
+        headers: { 'content-type': 'application/pdf' },
+        raw: '%PDF-1.4 layered',
+      });
+
+      expect(
+        (
+          await call(h, 'GET', `/stream/record/${RECORD_ID}?textLayer=true`, {
+            token,
+          })
+        ).status,
+      ).to.equal(200);
+      expect(
+        (
+          await call(h, 'GET', `/stream/record/${RECORD_ID}?textLayer=false`, {
+            token,
+          })
+        ).status,
+      ).to.equal(200);
+      expect(
+        (await call(h, 'GET', `/stream/record/${RECORD_ID}`, { token })).status,
+      ).to.equal(200);
+
+      const sent = forwarded('GET', `/api/v1/stream/record/${RECORD_ID}`).map(
+        (c) => Object.fromEntries(c.query),
+      );
+      expect(sent).to.deep.equal([{ textLayer: 'true' }, {}, {}]);
+    });
+
+    it('refuses a text layer value other than true or false', async () => {
+      const r = await call(
+        h,
+        'GET',
+        `/stream/record/${RECORD_ID}?textLayer=yes`,
+        { token },
+      );
+      expect(r.status).to.equal(400);
+      expect(h.backend.calls).to.deep.equal([]);
+    });
+
     it('refuses a file version that is not a whole number', async () => {
       const r = await call(h, 'GET', `/stream/record/${RECORD_ID}?version=2%26admin%3D1`, { token })
       expect(r.status).to.equal(400)
@@ -510,7 +552,7 @@ describe('Knowledge base routes over HTTP: browsing and changing records', () =>
 
     for (const [why, status, detail] of [
       ['a reader', 403, 'You need edit access to this collection to see and restore its deleted items. Ask the collection\'s owner for edit access.'],
-      ['the trash turned off', 403, 'The trash is turned off in this workspace. Ask an admin to turn on "Move Deleted Records to the Trash" in Labs, then try again.'],
+      ['a collection, whose deletes are permanent', 403, 'Deleting from a collection is permanent, so a collection has no deleted items to list.'],
       ['someone outside the collection', 404, 'Knowledge base not found'],
     ] as const) {
       it(`passes on the ${status} for ${why} in the connector service's words, with none of the list`, async () => {

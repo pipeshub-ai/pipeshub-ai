@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.agents.chat_modes.private_mode import CLOUD_PROFILE
 from app.api.routes.agent import chat_stream, get_assistant_agent
 from app.api.routes.toolsets import _get_instances_path, get_authenticated_toolsets
 from app.config.configuration_service import ConfigStoreUnavailable
@@ -156,6 +157,7 @@ async def _chat(config_service: MagicMock) -> tuple[list[str], str]:
         ("app.services.featureflag.platform_settings.is_user_context_enabled",
          {"new_callable": AsyncMock, "return_value": False}),
         ("app.agents.mcp.service.is_mcp_enabled", {"new_callable": AsyncMock, "return_value": False}),
+        ("app.api.routes.agent.chat_profile", {"new_callable": AsyncMock, "return_value": CLOUD_PROFILE}),
     ]
     with ExitStack() as stack:
         for target, kw in patches:

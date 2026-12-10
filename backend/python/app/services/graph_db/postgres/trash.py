@@ -12,7 +12,6 @@ from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
     OriginTypes,
-    ProgressStatus,
 )
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.core.org_context import current_or_system, current_org_id
@@ -218,7 +217,8 @@ class TrashMixin(PgBase):
             SELECT count(*) FROM (SELECT DISTINCT batch FROM roots LIMIT $5::bigint) b""", org, connector_id, org_id, single_file_batches_only, cap)
             return [dict(r) for r in rows], total
         got = await kg_hier.answer(self, "trash", transaction, lambda tx: kg_trash.page(tx, org, connector_id, org_id, files_only=single_file_batches_only,
-                                                                                       skip=max(skip, 0), limit=limit, after=after, count_cap=count_cap), walk=walk)
+                                                                                       skip=max(skip, 0), limit=limit, after=after, count_cap=count_cap), walk=walk,
+                                   raise_timeout=True)
         if got is None:
             # The page and its total in one snapshot: a caller's transaction is one already; otherwise one repeatable-read unit, with the role _q would choose.
             got = await (self._q(walk, transaction) if transaction else
@@ -653,11 +653,8 @@ class TrashMixin(PgBase):
                         "topic": "record-events",
                         "payload": payload
                     }
-                    # Clear any terminal status so the consumer's COMPLETED gate does not
-                    # skip the event. The router promotes this to QUEUED once it publishes.
-                    await self.update_indexing_status_for_record_ids(
-                        [record_id], ProgressStatus.NOT_STARTED.value
-                    )
+                    # The router clears the status to NOT_STARTED (so the consumer's COMPLETED gate does not
+                    # skip the event) once its own checks admit the reindex: a refused one changes nothing.
                 else:
                     # For connector records, use sync-events with connector reindex event
                     connector_for_event = connector_name.replace(" ", "").lower() if connector_name else "unknown"

@@ -24,13 +24,21 @@ export default defineConfig({
       : [],
     globals: false,
     setupFiles: ['./vitest.setup.ts'],
+    // Its ESM build imports files without extensions, which only a bundler resolves.
+    server: { deps: { inline: ['react-pdf-highlighter'] } },
     // Every unit test under app/ and lib/. A hand-kept list let new test
     // files sit unrun: three never ran, and one of them caught a real bug.
     // Playwright (tests/e2e) and Electron (electron/, run by
     // test:electron) have their own runners; the e2e lanes' own pure guards
     // (tests/e2e/**/support) are unit tested here, since no browser lane runs
     // when they refuse.
-    include: ['app/**/*.test.{ts,tsx}', 'lib/**/*.test.{ts,tsx}', 'tests/e2e/**/support/**/*.test.ts'],
+    // ee/ holds the licensed features this repository ships (SAML sign-in).
+    include: [
+      'app/**/*.test.{ts,tsx}',
+      'lib/**/*.test.{ts,tsx}',
+      'ee/**/*.test.{ts,tsx}',
+      'tests/e2e/**/support/**/*.test.ts',
+    ],
     passWithNoTests: false,
     // `include` lists every source file, loaded by a test or not, so the
     // percentage counts untested files instead of hiding them.

@@ -5,8 +5,9 @@ import logging
 import math
 import os
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 from uuid import uuid4
@@ -43,10 +44,11 @@ from app.core.envelope import configure_from_config as configure_envelope
 from app.core.org_context import (
     SystemContextNotAllowed,
     for_org,
+    org_of,
     spawn_detached,
     system,
 )
-from app.core.org_jobs import all_org_ids
+from app.core.org_jobs import all_org_ids, for_each_org
 from app.edition import check_runtime_settings
 from app.edition_containers import IndexingAppContainer
 from app.edition_services import (
@@ -55,6 +57,7 @@ from app.edition_services import (
     janitor_settings_config,
 )
 from app.events.dedup import will_promote_queued_copies
+from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 from app.modules.artifacts.retention import RetentionReport, RevisionRetentionSweep
 from app.modules.artifacts.store import NodeArtifactStore
 from app.modules.indexing import keep_old_copy, refresh_intent
@@ -83,7 +86,11 @@ from app.modules.indexing.points_repair import (
     repair_completed_without_points,
     vector_rebuild_running,
 )
+from app.modules.indexing.property_projection_sweep import (
+    run_property_projection_sweep_loop,
+)
 from app.modules.indexing.rate_limit_deferral import (
+    DEFERRAL_PENDING_FIELD,
     deferral_due,
     is_deferred_until_later,
 )
@@ -100,9 +107,17 @@ from app.modules.indexing.recovery_budget import (
     recovery_exhausted,
     recovery_tracking_id,
 )
+from app.modules.indexing.recovery_metrics import (
+    FOREIGN_ORG_WAITING_RECORDS,
+    INDEX_NOT_READY_SKIPS,
+)
 from app.modules.indexing.scope_sweep_loop import run_scope_sweep_loop
 from app.modules.indexing.vector_membership_backfill import (
     run_vector_membership_backfill_loop,
+)
+from app.modules.indexing.waiting_backfill import (
+    BackfillState,
+    backfill_waiting_markers,
 )
 from app.modules.parsers.pdf.docling_processor import (
     set_resource_governor as set_docling_processor_governor,
@@ -110,6 +125,8 @@ from app.modules.parsers.pdf.docling_processor import (
 from app.modules.parsers.pdf.pdf_rasterizer import (
     set_resource_governor as set_pdf_rasterizer_governor,
 )
+from app.modules.pipeline.followers import FOLLOWER_GROUP, FOLLOWER_TOPIC
+from app.modules.pipeline.place_store import ConfigPlaceStoreBase
 from app.services.base_client import open_circuits
 from app.services.distributed.interface import IDistributedLeaseManager
 from app.services.graph_db.common.record_visibility import (
@@ -117,7 +134,11 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
 )
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
-from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.graph_db.interface.graph_db_provider import (
+    EXTRACTION_WAITING_KINDS,
+    IGraphDBProvider,
+)
+from app.services.llm_gateway.embed_window import ProcessKeys
 from app.services.llm_gateway.fleet_breaker import FleetBreaker, load_install_secret
 from app.services.llm_gateway.fleet_hold import (
     TICK_SECONDS,
@@ -132,6 +153,7 @@ from app.services.llm_gateway.fleet_redis import (
     open_fleet_redis,
 )
 from app.services.llm_gateway.gateway import get_llm_gateway
+from app.services.llm_gateway.rate_bucket import set_home_loop
 from app.services.llm_gateway.trial_lease import get_trial_renewer
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.services.messaging import consumer_concurrency
@@ -163,18 +185,29 @@ from app.services.parsing.remote_concurrency import remote_parse_concurrency
 from app.services.redis.connection_provider_factory import uses_pg_state
 from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
+from app.services.resource_governor.feedback import get_default_downstream_feedback
+from app.services.resource_governor.record_wiring import (
+    RecordMode,
+    RecordSources,
+    resolve_record_mode,
+)
 from app.services.resource_governor.shared_slots import shared_slots_directory
+from app.services.resource_governor.signals import (
+    get_default_lead_meter,
+    get_default_vector_write_stats,
+)
 from app.services.resource_governor.yield_signal import YieldSignal
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
+from app.utils import error_class, graph_call_metrics
 from app.utils.concurrency import indexing_llm_stats
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.indexing_workers import indexing_worker_count
 from app.utils.llm import is_local_cpu_embedding_configured
 from app.utils.logger import install_log_redaction
-from app.utils.loop_lag_monitor import LoopLagMonitor
+from app.utils.loop_lag_monitor import LoopLagMonitor, loop_lag_monitor_from_env
 from app.utils.loop_share import LoopShare
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.request_context import set_service_suffix
@@ -776,6 +809,17 @@ async def recover_in_progress_records(
                     raise
                 _org_pass_failed(logger, "stale_recovery", org_id, exc)
 
+        # The connectors that belong to no organisation (a legacy app with no org link and no orgId) are the sweeps' too: their records name
+        # their org, and each org's walk reads only its own.
+        unowned_connectors: list[str] = []
+        owned_by_org: dict[str, list[str]] = {}
+        if org_ids:
+            try:
+                unowned_connectors = await unowned_connector_ids(graph_provider, org_ids, page_size, owned_by_org)
+            except Exception as exc:
+                # Said, not silent: the records of those connectors wait for the next pass, which asks again.
+                logger.warning("Could not list the connectors that belong to no organisation, so their waiting records are left for the next pass: %s", type(exc).__name__)
+
         # QUEUED records on a disabled connector are unreachable by the scan
         # above: it filters on IN_PROGRESS, and a QUEUED row has no
         # processingStartedAt to age out. Nothing else moves them either — the
@@ -794,6 +838,8 @@ async def recover_in_progress_records(
                         logger=logger,
                         page_size=page_size,
                         org_id=org_id,
+                        unowned_connectors=unowned_connectors,
+                        owned_connectors=owned_by_org.get(org_id),
                     )
             except Exception as exc:       # one organisation's failure does not stop the later ones
                 _org_pass_failed(logger, "queued_sweep", org_id, exc)
@@ -802,10 +848,20 @@ async def recover_in_progress_records(
         # The counterpart for *live* connectors: a row whose event was lost or
         # never published is invisible to both the scan above and the sweep.
         # STRANDED_RECORD_REPUBLISH_AFTER_SECONDS=0 disables it.
+        try:
+            handoff_lost = (await _resolve_pipeline_runtime(app_container)).ingress.handoff_lost
+        except Exception as exc:  # no stage runtime (a test container): no hand-off walk
+            logger.warning("The lost-hand-off walk of the stranded sweep is off this pass: no stage runtime (%s)", type(exc).__name__)
+            handoff_lost = None
+        # The walk's share of the pass, and its place kept for the whole cluster.
+        walk_store = ConfigWalkStore(app_container.config_service(), logger)
+        walk_seconds = max(1.0, messaging_env.stale_recovery_interval_seconds) * HANDOFF_WALK_SHARE
         for org_id in org_ids:
             try:
                 with for_org(org_id, job="stranded_republish"):
                     total_records += await _republish_stranded_records(
+                        unowned_connectors=unowned_connectors,
+                        owned_connectors=owned_by_org.get(org_id),
                         graph_provider=graph_provider,
                         logger=logger,
                         producer=retry_producer,
@@ -814,9 +870,15 @@ async def recover_in_progress_records(
                         page_size=page_size,
                         read_backlog=read_backlog,
                         org_id=org_id,
+                        handoff_lost=handoff_lost,
+                        handoff_walk_store=walk_store,
+                        handoff_budget_seconds=walk_seconds,
                     )
             except Exception as exc:
                 _org_pass_failed(logger, "stranded_republish", org_id, exc)
+
+        # Copies attached while the live schema could not take the owed markers (a rolling update) carry none: once it can, mark them owed.
+        await _repair_unmarked_copies(app_container, graph_provider, logger, org_ids)
 
         # The Force reindex requests whose event was lost, whatever status their record is in: the status cannot say.
         for org_id in org_ids:
@@ -917,6 +979,10 @@ async def recover_in_progress_records(
             total_records += await _sweep_pipeline_stages(app_container, concurrency_manager, logger)
         except Exception as exc:
             logger.warning(f"Pipeline stage sweep skipped this pass: {exc}")
+        try:
+            total_records += await _sweep_follower_copies(app_container, graph_provider, logger)
+        except Exception as exc:
+            logger.warning(f"Follower copy sweep skipped this pass: {exc}")
         total_records += await _sweep_retired_revisions(
             app_container=app_container,
             graph_provider=graph_provider,
@@ -1055,7 +1121,9 @@ async def _upkeep_lanes(
 ORPHAN_SCAN_MAX_PAGES_PER_TICK = 4
 # Between pages, while the indexing loop is busy (see LoopShare).
 ORPHAN_SCAN_MAX_PAUSE_SECONDS = 5.0
-_orphan_sweep_cursor: dict[str, int] = {}
+# The key the walk of an org's mappings stopped after ("" = from the top): a keyset, so a page costs a page however many mappings there are
+# and a mapping cleaned up behind the cursor shifts nothing.
+_orphan_sweep_cursor: dict[str, str] = {}
 # A VRID whose mapping was kept because another org still holds points on it is
 # rechecked after this long, not every tick: until that org lets go, each pass
 # would repeat the same no-op delete. Keyed by (org, VRID): on PostgreSQL each org
@@ -1109,19 +1177,43 @@ async def _sweep_pipeline_stages(
         is_job_active = job_lease_held
 
     # The sweep reads every org's stale states; each state's follow-up binds its own org.
-    with system("stage_sweep"):
-        report = await runtime.coordinator.sweep(
-            queued_older_than_ms=_STAGE_QUEUED_SWEEP_MS,
-            limit=_STAGE_SWEEP_LIMIT,
-            in_progress_older_than_ms=_STAGE_IN_PROGRESS_SWEEP_MS,
-            is_job_active=is_job_active,
-        )
+    try:
+        with system("stage_sweep"):
+            report = await runtime.coordinator.sweep(
+                queued_older_than_ms=_STAGE_QUEUED_SWEEP_MS,
+                limit=_STAGE_SWEEP_LIMIT,
+                in_progress_older_than_ms=_STAGE_IN_PROGRESS_SWEEP_MS,
+                is_job_active=is_job_active,
+            )
+    except GraphIndexNotReady:
+        INDEX_NOT_READY_SKIPS.inc("stage_states")
+        return 0          # the stage states' index is missing or populating: the sweep waits for the next pass (the provider said so, once)
     if report.republished or report.reclaimed:
         logger.info(
             "Pipeline stage sweep: %d re-published, %d reclaimed of %d scanned",
             report.republished, report.reclaimed, report.scanned,
         )
     return report.republished + report.reclaimed
+
+async def _sweep_follower_copies(
+    app_container: IndexingAppContainer, graph_provider: IGraphDBProvider, logger: logging.Logger
+) -> int:
+    """The copy sweep: duplicate copies still owing enrichment at their due time, one page per stage per org.
+    Each copy is visited at most once (see ``app.modules.pipeline.followers``)."""
+    try:
+        runtime = await _resolve_pipeline_runtime(app_container)
+    except Exception as exc:
+        logger.warning("Pipeline runtime unavailable for the follower copy sweep: %s", exc)
+        return 0
+    visits = 0
+
+    async def one_org(org_id: str) -> None:
+        nonlocal visits
+        visits += await runtime.follower_sweep.run_org(org_id)
+
+    await for_each_org(graph_provider, "follower_copy_sweep", one_org, logger)
+    return visits
+
 
 # Pages of virtualRecordToDocIdMapping one recovery tick retires revisions over.
 # Nothing here is urgent (the grace alone is a day), so a pass is spread over
@@ -1332,7 +1424,7 @@ async def _sweep_orphaned_virtual_record_mappings(
     from app.modules.transformers.vectorstore import VirtualRecordBusy
 
     swept = 0
-    offset = _orphan_sweep_cursor.get(org_id, 0)
+    after_key = _orphan_sweep_cursor.get(org_id, "")
     pages_scanned = 0
     now = time.monotonic()
     for key in [k for k, until in _orphan_kept_until.items() if until <= now]:
@@ -1340,19 +1432,19 @@ async def _sweep_orphaned_virtual_record_mappings(
     pacer = LoopShare(max_pause_seconds=ORPHAN_SCAN_MAX_PAUSE_SECONDS)
     while pages_scanned < ORPHAN_SCAN_MAX_PAGES_PER_TICK:
         pages_scanned += 1
-        page = await graph_provider.get_documents_paginated(
-            CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
-            skip=offset,
-            limit=page_size,
-            filters={"orgId": org_id},
-            sort_field="_key",
-            raise_on_error=False,
-        )
+        try:
+            page = await graph_provider.get_virtual_record_mappings_page(org_id, after_key, page_size)
+        except GraphIndexNotReady:
+            INDEX_NOT_READY_SKIPS.inc("orphan_mappings")
+            break           # skipped for this pass (the provider said so, once); the cursor stays
+        except Exception as exc:
+            # A page that could not be read is not the end of the collection: the cursor stays where it was, and the next tick reads it again.
+            logger.warning("Could not read a page of the virtual record mappings of the organisation: %s", type(exc).__name__)
+            break
         if not page:
-            offset = 0  # ran off the end; restart from the top next tick
+            after_key = ""  # ran off the end; restart from the top next tick
             break
 
-        swept_this_page = 0
         vrids = [
             vrid
             for mapping in page
@@ -1425,17 +1517,18 @@ async def _sweep_orphaned_virtual_record_mappings(
                 continue
             if outcome == "deleted":
                 swept += 1
-                swept_this_page += 1
             elif outcome == "kept":
                 _orphan_kept_until[(org_of[vrid], vrid)] = time.monotonic() + ORPHAN_KEPT_RECHECK_SECONDS
         await pacer.pause()
 
         if len(page) < page_size:
-            offset = 0
+            after_key = ""
             break
-        offset += len(page) - swept_this_page
+        after_key = str(page[-1].get("_key") or page[-1].get("id") or "")
+        if not after_key:
+            break
 
-    _orphan_sweep_cursor[org_id] = offset
+    _orphan_sweep_cursor[org_id] = after_key
 
     if swept:
         logger.info(
@@ -1494,7 +1587,7 @@ async def _repair_records_without_points(
     return requeued
 
 
-_unscoped_mapping_cursor = 0
+_unscoped_mapping_cursor = ""      # the key the unscoped walk stopped after ("" = from the top)
 
 
 async def _clean_mappings_without_org(
@@ -1511,14 +1604,13 @@ async def _clean_mappings_without_org(
     global _unscoped_mapping_cursor  # noqa: PLW0603 - per process, like the per-organisation cursors
     from app.modules.transformers.vectorstore import VirtualRecordBusy
 
-    mapping = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
-    swept, offset = 0, _unscoped_mapping_cursor
+    swept, after_key = 0, _unscoped_mapping_cursor
     try:
         for _ in range(ORPHAN_SCAN_MAX_PAGES_PER_TICK):
             with system("orphan_mapping_unscoped"):
-                page = await graph_provider.get_documents_paginated(mapping, skip=offset, limit=page_size, sort_field="_key", raise_on_error=True)
+                page = await graph_provider.get_virtual_record_mappings_page(None, after_key, page_size)
                 if not page:
-                    offset = 0
+                    after_key = ""
                     break
                 bare = [
                     str(d.get("_key") or d.get("id")) for d in page
@@ -1528,7 +1620,6 @@ async def _clean_mappings_without_org(
                 unreferenced = [v for v in bare if v not in in_use]
                 # Content still held by a record in the trash is the purge's to remove.
                 trashed = await graph_provider.get_virtual_record_ids_in_use(unreferenced, visibility=RecordVisibility.DELETED) if unreferenced else set()
-            swept_this_page = 0
             for vrid in unreferenced:
                 if vrid in trashed:
                     continue
@@ -1537,7 +1628,6 @@ async def _clean_mappings_without_org(
                         owners = await pipeline.orgs_holding_points(vrid)
                         if not owners and await pipeline.release_orphan_mapping(vrid):
                             swept += 1
-                            swept_this_page += 1
                     outcome = None
                     for owner in sorted(owners):
                         with for_org(owner, job="orphan-sweep"):
@@ -1550,16 +1640,17 @@ async def _clean_mappings_without_org(
                     continue
                 if outcome == "deleted":
                     swept += 1
-                    swept_this_page += 1
             if len(page) < page_size:
-                offset = 0
+                after_key = ""
                 break
-            offset += len(page) - swept_this_page
+            after_key = str(page[-1].get("_key") or page[-1].get("id") or "")
+            if not after_key:
+                break
     except SystemContextNotAllowed:
         return swept      # the store keeps every row under an organisation: there is nothing without one
     except Exception as exc:
         logger.warning("Could not look for mappings without an organisation this pass: %s: %s", type(exc).__name__, exc)
-    _unscoped_mapping_cursor = offset
+    _unscoped_mapping_cursor = after_key
     return swept
 
 
@@ -1569,8 +1660,10 @@ async def _sweep_queued_records_for_inactive_connectors(
     logger: logging.Logger,
     page_size: int,
     org_id: str,
+    unowned_connectors: Sequence[str] = (),
+    owned_connectors: Sequence[str] | None = None,
 ) -> int:
-    """Move stranded records on gone/inactive connectors to AUTO_INDEX_OFF.
+    """Move stranded records on inactive connectors to AUTO_INDEX_OFF.
 
     Disabling a connector sweeps its backlog at the time of the toggle, but that
     cannot help rows queued during the toggle, a sweep that failed part-way, or a
@@ -1590,10 +1683,19 @@ async def _sweep_queued_records_for_inactive_connectors(
     pipeline that might still finish and wrong here: the connector has already
     been popped from connectors_map, so nothing in flight can succeed. One lease
     interval is enough to be sure no worker still owns the row.
+
+    The connectors come first: a handful of app documents, of which the
+    inactive ones are the only place a row can be stranded. With none, the pass
+    reads no record at all. A connector with rows to move is walked one status
+    at a time by key (a seek of its (connector, status, key) index), so a page
+    costs a page however many records wait on the live connectors, and rows
+    that leave the status as they are moved shift nothing. Records of a
+    connector that has no app document are not visited: deleting a connector
+    deletes its records.
     """
     swept = 0
     # None means "could not read this pass" -- recorded so the lookup is not
-    # repeated, but never mistaken for "gone". Rebuilt on the next tick.
+    # repeated, but never mistaken for "inactive". Rebuilt on the next tick.
     connector_active: dict[str, bool | None] = {}
     in_progress_cutoff_ms = get_epoch_timestamp_in_ms() - int(
         messaging_env.concurrency_lease_seconds * 1000
@@ -1612,92 +1714,111 @@ async def _sweep_queued_records_for_inactive_connectors(
                 )
             except Exception as e:
                 # Remembered as unreadable for the rest of this pass, not
-                # retried per record: on Neo4j a restart surfaces only after the
-                # 30s connection-acquisition timeout, so asking again for each
-                # of a hundred records would hold recovery for the best part of
-                # an hour while hammering the database trying to come back.
+                # retried: on Neo4j a restart surfaces only after the 30s
+                # connection-acquisition timeout, so asking again would hold
+                # recovery for the best part of an hour while hammering the
+                # database trying to come back.
                 logger.warning(
                     "Could not read connector %s, so leaving its records alone "
                     "this pass rather than parking them: %s", connector_id, e
                 )
                 connector_active[connector_id] = None
             else:
-                # A missing instance counts as inactive: its records can never
-                # be indexed again.
+                # A listed connector whose document is gone counts as inactive:
+                # its records can never be indexed again.
                 connector_active[connector_id] = bool(
                     instance and instance.get("isActive", False)
                 )
         # Unreadable is not inactive, so nothing is parked on a failed read.
         return connector_active[connector_id] is False
 
-    for status_value in (
-        ProgressStatus.QUEUED.value,
-        ProgressStatus.IN_PROGRESS.value,
-    ):
-        offset = 0
+    # A failed listing raises: an incomplete list is not a shorter one.
+    connector_ids = sorted({*(owned_connectors if owned_connectors is not None else await org_connector_ids(graph_provider, org_id, page_size)), *unowned_connectors})
+    inactive = [connector_id for connector_id in connector_ids if await _is_inactive(connector_id)]
+    if not inactive:
+        return 0
+
+    async def _pages(connector_id: str, status_value: str) -> AsyncGenerator[list[dict], None]:
+        if status_value == ProgressStatus.QUEUED.value:
+            # The page the stranded-record sweep reads: a seek of (connector, status, key) that stops at the limit. The unowned connectors are
+            # shared by the orgs, so a walk of one reads only this org's rows of it.
+            async for page in _waiting_record_pages(
+                graph_provider, logger, org_id=org_id, connector_id=connector_id, status=status_value, page_size=page_size,
+                count_foreign=connector_id not in unowned_set, walk=_WaitingWalk(), sweep="inactive_connector",
+            ):
+                yield page
+            return
+        # IN_PROGRESS is the rows being worked on: a handful per connector, which the keyset read of the generic page (a sort of the connector's
+        # rows of this status per page, on Neo4j) is cheap for. "" rather than None, so the first page has the key predicate too: Neo4j uses a
+        # composite index only when every property in it has one.
+        after_key = ""
         while True:
-            page = await graph_provider.get_documents_paginated(
-                CollectionNames.RECORDS.value,
-                skip=offset,
-                limit=page_size,
-                filters={"indexingStatus": status_value, "orgId": org_id},
-                sort_field="_key",
-                raise_on_error=False,
-            )
+            try:
+                page = await graph_provider.get_documents_paginated(
+                    CollectionNames.RECORDS.value,
+                    limit=page_size,
+                    filters={"connectorId": connector_id, "indexingStatus": status_value, "orgId": org_id},
+                    sort_field="_key",
+                    raise_on_error=True,
+                    after_key=after_key,
+                )
+            except Exception as exc:
+                # Not an empty page: the rest of this walk waits for the next pass.
+                logger.warning(
+                    "Could not read the %s records of inactive connector %s; leaving them for the next pass: %s",
+                    status_value, connector_id, type(exc).__name__,
+                )
+                return
             if not page:
-                break
+                return
+            yield page
+            after_key = page[-1].get("_key") or page[-1].get("id") or ""
+            if len(page) < page_size or not after_key:
+                return
 
-            swept_this_page = 0
-            for record in page:
-                connector_id = record.get("connectorId")
-                if (
-                    not connector_id
-                    or record.get("origin") != OriginTypes.CONNECTOR.value
-                ):
-                    continue
-
-                if status_value == ProgressStatus.IN_PROGRESS.value:
-                    started_at = record.get("processingStartedAt")
-                    try:
-                        recently_started = (
-                            started_at is not None
-                            and float(started_at) > in_progress_cutoff_ms
-                        )
-                    except (TypeError, ValueError):
-                        recently_started = False
-                    if recently_started:
+    unowned_set = frozenset(unowned_connectors)
+    for connector_id in inactive:
+        for status_value in (
+            ProgressStatus.QUEUED.value,
+            ProgressStatus.IN_PROGRESS.value,
+        ):
+            async for page in _pages(connector_id, status_value):
+                for record in page:
+                    if record.get("origin") != OriginTypes.CONNECTOR.value:
                         continue
 
-                if not await _is_inactive(connector_id):
-                    continue
+                    if status_value == ProgressStatus.IN_PROGRESS.value:
+                        started_at = record.get("processingStartedAt")
+                        try:
+                            recently_started = (
+                                started_at is not None
+                                and float(started_at) > in_progress_cutoff_ms
+                            )
+                        except (TypeError, ValueError):
+                            recently_started = False
+                        if recently_started:
+                            continue
 
-                record_key = record.get("_key") or record.get("id")
-                if not record_key:
-                    continue
-                try:
-                    await graph_provider.update_node(
-                        record_key,
-                        CollectionNames.RECORDS.value,
-                        {
-                            "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value,
-                            "processingStartedAt": None,
-                            "reason": CONNECTOR_OFF,
-                        },
-                    )
-                    swept += 1
-                    swept_this_page += 1
-                except Exception as exc:
-                    logger.error(
-                        "Failed to move record %s to manual indexing: %s",
-                        record_key,
-                        exc,
-                    )
-
-            if len(page) < page_size:
-                break
-            # Swept rows leave this filtered result, so advance only over the
-            # rows still in front of the cursor — this page's removals.
-            offset += len(page) - swept_this_page
+                    record_key = record.get("_key") or record.get("id")
+                    if not record_key:
+                        continue
+                    try:
+                        await graph_provider.update_node(
+                            record_key,
+                            CollectionNames.RECORDS.value,
+                            {
+                                "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value,
+                                "processingStartedAt": None,
+                                "reason": CONNECTOR_OFF,
+                            },
+                        )
+                        swept += 1
+                    except Exception as exc:
+                        logger.error(
+                            "Failed to move record %s to manual indexing: %s",
+                            record_key,
+                            exc,
+                        )
 
     if swept:
         logger.info(
@@ -1713,6 +1834,102 @@ STRANDED_REPUBLISH_BACKOFF_CAP_SECONDS = 24 * 3600.0
 # disagree: the two are stamped by different hosts, and the record is stamped
 # before its event is sent.
 STRANDED_QUEUE_CLOCK_ALLOWANCE_MS = 5 * 60 * 1000
+
+
+def _handoff_still_needed(
+    handoff_lost: Callable[[Mapping[str, Any]], Awaitable[bool]] | None, scanned: Mapping[str, Any]
+) -> Callable[[Mapping[str, Any]], Awaitable[bool]]:
+    """Read again under the record's lease: nobody sent it since the scan (its claim is as the scan saw it) and its hand-off is
+    still lost. Of several sweeps that scanned the same record, the first to hold the lease sends it and the rest find its claim."""
+    async def check(fresh: Mapping[str, Any]) -> bool:
+        if fresh.get("lastRepublishedAt") != scanned.get("lastRepublishedAt") or fresh.get("republishCount") != scanned.get("republishCount"):
+            return False
+        if handoff_lost is None:
+            return False
+        try:
+            return await handoff_lost(fresh)
+        except Exception:  # not read: not sent (the next walk asks again)
+            return False
+
+    return check
+
+
+#: The walk name of the indexed records whose stage hand-off may be lost.
+_HANDOFF_WALK = "HANDOFF_PENDING"
+#: The share of one recovery interval the lost-hand-off walk may spend (page reads, stage-state reads and sends together); what a pass
+#: reads follows from how fast the stores answer, measured as it goes.
+HANDOFF_WALK_SHARE = 0.25
+
+
+@dataclass
+class _HandoffWalk:
+    """One organisation's place in the lost-hand-off walk, and when its last cycle ended (epoch ms)."""
+
+    kind: int = 0
+    after_key: str | None = None
+    finished_at: float | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return {"kind": self.kind, "afterKey": self.after_key, "finishedAt": self.finished_at}
+
+    @classmethod
+    def from_json(cls, value: object) -> "_HandoffWalk":
+        if not isinstance(value, dict):
+            return cls()
+        kind, after_key, finished = value.get("kind"), value.get("afterKey"), value.get("finishedAt")
+        return cls(
+            kind=kind if isinstance(kind, int) and not isinstance(kind, bool) and 0 <= kind <= len(EXTRACTION_WAITING_KINDS) else 0,
+            after_key=after_key if isinstance(after_key, str) else None,
+            finished_at=float(finished) if isinstance(finished, (int, float)) and not isinstance(finished, bool) else None,
+        )
+
+
+class HandoffWalkStore(Protocol):
+    """Where the walk's place is kept: one place for the whole cluster (the pass runs under the cluster-wide recovery lease, so one
+    pod reads and writes it at a time), so a pod that takes the lease next goes on from where the last one stopped."""
+
+    async def load(self, org_id: str) -> _HandoffWalk: ...
+
+    async def save(self, org_id: str, walk: _HandoffWalk) -> None: ...
+
+
+#: The clock the walk's budget is measured on (a test replaces it).
+_walk_clock: Callable[[], float] = time.monotonic
+
+#: The in-process fallback and the default of tests: a process-local dict.
+_handoff_walks: dict[str, _HandoffWalk] = {}
+
+
+class _MemoryWalkStore:
+    """Keeps the places in ``places`` (the module's dict by default)."""
+
+    def __init__(self, places: dict[str, _HandoffWalk] | None = None) -> None:
+        self._places = _handoff_walks if places is None else places
+
+    async def load(self, org_id: str) -> _HandoffWalk:
+        # A copy, as a store that serialises gives: a place the pass does not save is not kept.
+        return replace(self._places.get(org_id, _HandoffWalk()))
+
+    async def save(self, org_id: str, walk: _HandoffWalk) -> None:
+        self._places[org_id] = replace(walk)
+
+
+class ConfigWalkStore(ConfigPlaceStoreBase[_HandoffWalk]):
+    """The walk's place in the cluster's key-value store (``KV_STORE_TYPE``: Redis, etcd or PostgreSQL), where the pods' coordination state lives."""
+
+    # Under ``state:``: the key-value access matrix lets the indexing service read and write that prefix (its coordination state), and no other
+    # it could use here without a migration of the matrix.
+    PREFIX = "state:indexing:lost_handoff_walk:"
+    WHAT = "lost-hand-off walk"
+
+    def _empty(self) -> _HandoffWalk:
+        return _HandoffWalk()
+
+    def _read(self, raw: object) -> _HandoffWalk:
+        return _HandoffWalk.from_json(raw)
+
+    def _write(self, place: _HandoffWalk) -> object:
+        return place.to_json()
 
 
 def _republishes_since_queued(record: dict[str, Any], enabled_at: object = None) -> int:
@@ -2041,6 +2258,161 @@ def _clock_or(value: object, default: float) -> float:
     return float(value) if _is_clock(value) else default  # type: ignore[arg-type]
 
 
+class _WaitingWalk:
+    """What a walk of ``_waiting_record_pages`` saw besides its pages."""
+
+    def __init__(self) -> None:
+        self.foreign_org_rows = 0       # rows read on the connector that belong to another org than the walk's (counted, never sent)
+        self.index_not_ready = False    # the store said the index of the read is missing or populating: the walk was skipped for the pass
+
+
+async def _waiting_record_pages(
+    graph_provider: IGraphDBProvider, logger: logging.Logger, *, org_id: str, connector_id: str, status: str, page_size: int,
+    count_foreign: bool, walk: _WaitingWalk, sweep: str = "stranded_waiting",
+) -> AsyncGenerator[list[dict], None]:
+    """The org's records of ``connector_id`` waiting in ``status`` (QUEUED or NOT_STARTED), in key order after the last key read.
+
+    A page is a seek of one index, so its cost is its own size however many records the store holds, and a record that leaves the status while
+    the walk runs shifts nothing (an offset paged walk skipped the next record for each one that left). A page that cannot be read ends this walk,
+    said once: it is not an empty page, and nothing is acted on from a page that was not read."""
+    after_key: str | None = None
+    while True:
+        try:
+            page = await graph_provider.get_waiting_record_page(org_id, connector_id, status, after_key, page_size, count_foreign=count_foreign)
+        except GraphIndexNotReady:
+            INDEX_NOT_READY_SKIPS.inc(sweep)
+            walk.index_not_ready = True         # the provider said so, once
+            return
+        except Exception as exc:
+            logger.warning(
+                "Could not read the %s records of connector %s; leaving them for the next pass: %s", status, connector_id, type(exc).__name__,
+            )
+            return
+        walk.foreign_org_rows += getattr(page, "foreign_org_rows", 0)
+        read = getattr(page, "rows_read", len(page))
+        if page:
+            yield page
+        if read < page_size:
+            return
+        after_key = getattr(page, "last_key", None) or (page[-1].get("_key") or page[-1].get("id") if page else None)
+        if not after_key:
+            return
+
+
+async def unowned_connector_ids(
+    graph_provider: IGraphDBProvider, org_ids: Sequence[str], page_size: int, owned_by_org: dict[str, list[str]] | None = None,
+) -> list[str]:
+    """The ids of the connector instances that belong to no organisation: every app document, minus each org's own (``org_connector_ids``).
+
+    A legacy app has no org link and no ``orgId``, yet its records name their org and are swept today (the loop asks the app document, not the org). Skipping
+    them would leave those records waiting for ever, so each org's walk also visits these, reading only that org's own records of each. Where every app
+    is an org's (PostgreSQL), the answer is empty. A failed read raises: an incomplete list is not a shorter one."""
+    owned: set[str] = set()
+    for org_id in org_ids:
+        with for_org(org_id, job="stranded_republish"):
+            ids = await org_connector_ids(graph_provider, org_id, page_size)
+        owned.update(ids)
+        if owned_by_org is not None:
+            owned_by_org[org_id] = ids      # the org's own walk reads these again: the pass lists them once
+    every: set[str] = set()
+    after_key = ""
+    try:
+        with system("recovery_apps"):
+            while True:
+                page = await graph_provider.get_documents_paginated(
+                    CollectionNames.APPS.value, limit=max(1, page_size), sort_field="_key", raise_on_error=True, after_key=after_key,
+                )
+                every.update(str(key) for app in page if (key := app.get("_key") or app.get("id")))
+                if len(page) < max(1, page_size) or not (after_key := page[-1].get("_key") or page[-1].get("id")):
+                    break
+    except SystemContextNotAllowed:
+        return []      # a store that refuses the cross-org scan (PostgreSQL) has no app that belongs to no org
+    return sorted(every - owned)
+
+
+async def org_connector_ids(graph_provider: IGraphDBProvider, org_id: str, page_size: int) -> list[str]:
+    """The ids of the org's connector instances, in id order: the apps it is linked to and the apps whose own document names it.
+
+    An app linked to the org is its own whatever its document says (one written before documents carried an ``orgId``), and an app whose document
+    names the org is its own whatever its links say; an app of neither kind is nobody's to sweep. A failed read raises: an incomplete list is not
+    a shorter one, and a sweep that took it for the whole would leave the missing connectors' records waiting for ever."""
+    ids: set[str] = set()
+    for app in await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True) or []:
+        if key := app.get("_key") or app.get("id"):
+            ids.add(str(key))
+    after_key: str | None = None
+    while True:
+        page = await graph_provider.get_documents_paginated(
+            CollectionNames.APPS.value, limit=max(1, page_size), filters={"orgId": org_id}, sort_field="_key",
+            raise_on_error=True, after_key=after_key or "",
+        )
+        ids.update(str(key) for app in page if (key := app.get("_key") or app.get("id")))
+        if len(page) < max(1, page_size) or not (after_key := page[-1].get("_key") or page[-1].get("id")):
+            break
+    return sorted(ids)
+
+
+# Per organisation: where the waiting-marker backfill is (waiting_backfill.py). A cycle that finishes with nothing to repair, twice in a row, is what lets the
+# legacy walk go quiet when the operator has turned it off. The count is a hint, not proof that no replica of an earlier release is writing: a sporadic older writer
+# can leave two cycles clean. The operator's precondition (every replica runs a release that keeps the marker) is the gate; turn the walk off only after it; the first cycle after a start always runs, so a restart cannot hide an unmarked record.
+_BACKFILL_STATES: dict[str, BackfillState] = {}
+_BACKFILL_CLEAN_CYCLES: dict[str, int] = {}
+
+
+def waiting_backfill_pages_per_pass() -> int:
+    try:
+        return max(0, int(os.environ.get("STRANDED_WAITING_BACKFILL_PAGES", "5")))
+    except ValueError:
+        return 5
+
+
+def stranded_legacy_walk_enabled() -> bool:
+    """Whether the stranded-record sweep still walks the whole waiting set of each connector, besides the seeks of the indexes that hold only the records it can
+    send. On until the waiting marker and the queue times are backfilled and no replica of an older release is writing (the retirement gate); the seeks run either way."""
+    return os.environ.get("STRANDED_SWEEP_LEGACY_WALK", "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+# The fields of a waiting record a republish claim is made against: the status the scan read it in, its back-off state, and the time it was
+# last put back in line (a re-queue stamps that and leaves the others as they were).
+_CLAIM_SNAPSHOT_FIELDS = ("indexingStatus", "lastRepublishedAt", "republishCount", "queuedAtTimestamp")
+
+
+def _parked_while_off_filters(connector_id: str) -> dict[str, str]:
+    """The filters of the parked-records walk: the properties of the (connectorId, indexingStatus, reason, key) index and no other, so that on
+    Neo4j the keyset's ORDER BY (the filters, then the key) names the index in sequence. Only the turn-off's reason: AUTO_INDEX_OFF from a
+    connector's indexing filters has none."""
+    return {"connectorId": connector_id, "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF}
+
+
+async def _repair_unmarked_copies(
+    app_container: IndexingAppContainer, graph_provider: IGraphDBProvider, logger: logging.Logger, org_ids: Sequence[str]
+) -> None:
+    """The owed-copy repair (``modules/pipeline/owed_repair.py``) within its share of the recovery pass (``REPAIR_SHARE``); a failed repair
+    does not end the pass. A store whose schema cannot refuse the owed fields has nothing to repair and is not read."""
+    from app.modules.pipeline.owed_repair import (
+        REPAIR_SHARE,
+        ConfigPlaceStore,
+        repair_unmarked_copies,
+    )
+    from app.services.featureflag.platform_settings import named_entities_owed
+
+    if not graph_provider.has_owed_copy_schema_gate():
+        return
+    places = ConfigPlaceStore(app_container.config_service(), logger)
+    entities_owed = await named_entities_owed(app_container.config_service())
+    seconds = max(1.0, messaging_env.stale_recovery_interval_seconds) * REPAIR_SHARE
+    for org_id in org_ids:
+        try:
+            with for_org(org_id, job="owed_copy_repair"):
+                outcome = await repair_unmarked_copies(
+                    graph_provider, org_id, places, entities_owed=entities_owed, now_ms=get_epoch_timestamp_in_ms(), seconds=seconds
+                )
+            if outcome.marked:
+                logger.info("owed_copy_repair org=%s marked=%d scanned=%d done=%s", org_id, outcome.marked, outcome.scanned, outcome.done)
+        except Exception as exc:
+            _org_pass_failed(logger, "owed_copy_repair", org_id, exc)
+
+
 async def _republish_stranded_records(
     *,
     graph_provider: IGraphDBProvider,
@@ -2051,6 +2423,11 @@ async def _republish_stranded_records(
     page_size: int,
     org_id: str,
     read_backlog: Callable[[], Awaitable[LaneBacklog]] | None = None,
+    unowned_connectors: Sequence[str] = (),
+    owned_connectors: Sequence[str] | None = None,
+    handoff_lost: Callable[[Mapping[str, Any]], Awaitable[bool]] | None = None,
+    handoff_walk_store: HandoffWalkStore | None = None,
+    handoff_budget_seconds: float | None = None,
 ) -> int:
     """Re-publish records that have been waiting on an event that never came.
 
@@ -2088,6 +2465,14 @@ async def _republish_stranded_records(
     status here, as the others do, so the same age and back-off bound it, and
     its age also counts from the connector's enabledAtTimestamp, so nothing is
     sent from here while that re-queue may still be sending it.
+
+    Also walked (``handoff_lost`` given): INDEXED records (``indexingStatus`` COMPLETED) whose classification is still QUEUED, or
+    deferred to first use, and whose revision the stage runtime never recorded: the indexer stopped between the indexed write and
+    the hand-off to the stages (``StageIngress.handoff_lost``), and only running the record again dispatches them. Such a record is
+    aged from its ``lastIndexTimestamp``, backs off and is gated on its connector exactly as the others, with no count cap, and its
+    re-send count restarts when it is indexed again (a send before its indexing says nothing about this wait). The walk is a
+    keyset over the organisation's COMPLETED records in each of the two states, made once per ``after_seconds`` per organisation
+    (a lost hand-off cannot be younger than that). Copies of such a record only wait: they are settled when its stages end.
 
     It also ends the wait of a record the handler put back in line because its
     source rate-limited it (``retryNotBefore``, see
@@ -2155,8 +2540,8 @@ async def _republish_stranded_records(
 
     async def _still_parked_behind_a_twin(record: dict[str, Any], record_key: str) -> bool:
         """Whether something can still release this parked copy: another live record of its org
-        holding the same content whose processing is still ahead (``will_promote_queued_copies``:
-        in flight, or indexed with its enrichment still running), unless it is itself only QUEUED
+        holding the same content whose indexing is still ahead (``will_promote_queued_copies``:
+        indexing in flight; a twin that is indexed and still enriching has already released its copies), unless it is itself only QUEUED
         on an active connector, a copy like this one. A QUEUED one on a connector that is not
         active counts (off, or being deleted: a delete can be put back). Promotion runs once, so
         a finished or failed twin never releases the copy again; the copy is then sent like any
@@ -2164,9 +2549,6 @@ async def _republish_stranded_records(
         whose twin was deleted, say with its connector, is sent the same way, as are the copies
         left behind with it: the handler parks all but one behind that one. A failed read keeps
         it parked."""
-        enrichment_live_after_ms = get_epoch_timestamp_in_ms() - int(
-            messaging_env.stale_recovery_after_seconds * 1000
-        )
         try:
             holders = await graph_provider.get_records_by_virtual_record_id(
                 str(record["virtualRecordId"]), raise_on_error=True
@@ -2181,7 +2563,7 @@ async def _republish_stranded_records(
                 if twin.get("indexingStatus") == ProgressStatus.QUEUED.value:
                     if not await _is_active(str(twin.get("connectorId") or "")):
                         return True
-                elif will_promote_queued_copies(twin, enrichment_live_after_ms):
+                elif will_promote_queued_copies(twin):
                     return True
         except Exception as e:
             logger.warning("Could not look up the twins of parked record %s, so leaving it parked: %s", record_key, e)
@@ -2196,6 +2578,7 @@ async def _republish_stranded_records(
         *,
         claim: dict[str, Any],
         undo: dict[str, Any],
+        still_needed: Callable[[Mapping[str, Any]], Awaitable[bool]] | None = None,
     ) -> bool:
         """Send the record's event again under its lease; True once it is sent."""
         record_owner = f"stranded:{uuid4().hex}"
@@ -2226,6 +2609,8 @@ async def _republish_stranded_records(
                 return False
             if fresh is not None and is_deferred_until_later(fresh, get_epoch_timestamp_in_ms()):
                 return False
+            if still_needed is not None and (fresh is None or not await still_needed(fresh)):
+                return False  # the hand-off was recorded (or the record moved) while the scan waited
 
             # The marker is a durable claim written BEFORE the send, not
             # a receipt written after it. Written after, a Neo4j failure
@@ -2239,14 +2624,25 @@ async def _republish_stranded_records(
             # Deliberately not updatedAtTimestamp: that field means
             # "when the record last changed" and connectors write it, so
             # a recovery sweep must not move it.
-            claimed = await graph_provider.update_node(
-                record_key, CollectionNames.RECORDS.value, claim
-            )
+            # The claim holds only while the row still has the status and the
+            # back-off fields the scan read (compare-and-set): a second sweeper,
+            # or a job that re-queues records, that claimed or moved the row
+            # since then wins, and this one sends nothing. A claim that only
+            # wrote the fields would let both of them send.
+            snapshot = {name: record.get(name) for name in _CLAIM_SNAPSHOT_FIELDS}
+            try:
+                claimed = await graph_provider.update_node_fields_if_match(
+                    record_key, CollectionNames.RECORDS.value, claim, snapshot
+                )
+            except Exception as claim_exc:
+                # Skipped this tick rather than risk re-sending it every tick. The class of the failure, not its text (a driver's can carry data).
+                error_class.log_failure(
+                    logger, "stranded_republish.claim_failed", claim_exc, include_error_text=False, record_id=record_key, op="claim",
+                )
+                return False
             if not claimed:
-                logger.error(
-                    "Could not record a republish claim for stranded "
-                    "record %s; skipping it this tick rather than risk "
-                    "re-sending it every tick",
+                logger.info(
+                    "Stranded record %s changed since the scan read it (claimed by another sweep, or moved); not sent by this one",
                     record_key,
                 )
                 return False
@@ -2298,25 +2694,154 @@ async def _republish_stranded_records(
                         release_exc,
                     )
 
+    connector_ids: list[str] | None = None
+    unowned_set = frozenset(unowned_connectors)
+    foreign_org_rows = 0          # waiting rows this pass read on the org's connectors that belong to another org (counted, never sent)
+
     async def _pages_in_status(status_value: str) -> AsyncGenerator[list[dict], None]:
-        offset = 0
-        while True:
-            page = await graph_provider.get_documents_paginated(
-                CollectionNames.RECORDS.value,
-                skip=offset,
-                limit=page_size,
-                filters={"indexingStatus": status_value, "orgId": org_id},
-                sort_field="_key",
-                raise_on_error=False,
+        """The org's records waiting in ``status_value``, connector by connector, each connector's in key order after the last key read.
+
+        A page is a seek of one index, so its cost is its own size however many records the store holds, and a record that leaves the
+        status while the walk runs shifts nothing (an offset paged walk skipped the next record for each one that left). Only the
+        connectors the loop below would look at are walked: it skips a record whose connector is not active, and a connector that is
+        not the org's has no records here. A page that cannot be read ends that connector's walk, said once: it is not an empty page,
+        and nothing is sent from a page that was not read. The org's connectors that cannot be listed raise: the pass of the org is
+        reported failed, not taken for "nothing waiting"."""
+        nonlocal connector_ids, foreign_org_rows
+        if connector_ids is None:
+            # The org's connectors, and the connectors that belong to no org at all (a legacy app with no org link and no orgId): their records name
+            # their org themselves, and the page read filters on it, so each org sees only its own.
+            connector_ids = sorted({*(owned_connectors if owned_connectors is not None else await org_connector_ids(graph_provider, org_id, page_size)), *unowned_connectors})
+        for connector_id in connector_ids:
+            if not await _is_active(connector_id):
+                continue
+            walk = _WaitingWalk()
+            try:
+                async for page in _waiting_record_pages(
+                    graph_provider, logger, org_id=org_id, connector_id=connector_id, status=status_value, page_size=page_size,
+                    count_foreign=connector_id not in unowned_set, walk=walk,
+                ):
+                    yield page
+            finally:
+                foreign_org_rows += walk.foreign_org_rows
+            if walk.index_not_ready:
+                return          # the index is missing or populating: this walk is skipped for the pass
+
+    split_said = False
+    walk_forced_said: list[bool] = []
+
+    async def _backfill_some() -> None:
+        """A few pages of the waiting-marker backfill per pass, then the cycle's result: two cycles in a row that repaired nothing end the legacy walk's duty."""
+        budget = waiting_backfill_pages_per_pass()
+        if budget <= 0:
+            return
+        nonlocal connector_ids
+        if connector_ids is None:
+            connector_ids = sorted({*await org_connector_ids(graph_provider, org_id, page_size), *unowned_connectors})
+        state = _BACKFILL_STATES.setdefault(org_id, BackfillState())
+        active = [c for c in connector_ids if await _is_active(c)]
+        await backfill_waiting_markers(graph_provider, logger, org_id, active, state, page_size=page_size, max_pages=budget, now_ms=pass_started_ms)
+        if state.cycle_done(active):
+            state.restart()
+            _BACKFILL_CLEAN_CYCLES[org_id] = _BACKFILL_CLEAN_CYCLES.get(org_id, 0) + 1 if state.last_cycle_repaired == 0 else 0
+            logger.info(
+                "Waiting-marker backfill cycle finished: %s record(s) repaired; %s clean cycle(s) in a row. This count is a hint only: the legacy walk may be turned off "
+                "(STRANDED_SWEEP_LEGACY_WALK) once every replica runs a release that keeps the marker, which no count can show.",
+                state.last_cycle_repaired, _BACKFILL_CLEAN_CYCLES[org_id],
             )
-            if not page:
-                return
-            yield page
+
+    async def _pages_split(status_value: str, seen: set[str]) -> AsyncGenerator[list[dict], None]:
+        """The records of the org waiting in ``status_value`` that the rule can send, read from the indexes that hold only them: those queued at or before the age cutoff
+        (per connector), those whose rate-limit wait has ended (per org), and the uploads the sweep may re-send (per connector). Each read is a seek whose cost is its own
+        page. A record already yielded this pass (``seen``) is not yielded again. A record without the waiting marker, or whose queue time is not a number, is in none of
+        them: ``_pages_in_status`` finds those while the legacy walk is on. An index that is not usable ends the reads of this kind for the pass, said once."""
+        nonlocal connector_ids, split_said
+        if connector_ids is None:
+            connector_ids = sorted({*await org_connector_ids(graph_provider, org_id, page_size), *unowned_connectors})
+
+        async def walk(kind: str, connector_id: str | None, bound: float) -> AsyncGenerator[list[dict], None]:
+            nonlocal split_said
+            cursor: tuple[float, str] | None = None
+            while True:
+                try:
+                    page = await graph_provider.get_waiting_split_page(org_id, kind, status_value, connector_id, bound, cursor, page_size)
+                except GraphIndexNotReady:
+                    if not split_said:
+                        split_said = True
+                        logger.warning("The index of the %s waiting records is not usable; its reads are skipped this pass", kind)
+                    return
+                except Exception as exc:
+                    logger.warning("Could not read the %s waiting records%s; leaving them for the next pass: %s", kind,
+                                   f" of connector {connector_id}" if connector_id else "", type(exc).__name__)
+                    return
+                fresh = [r for r in page if (r.get("_key") or r.get("id")) not in seen]
+                seen.update(r.get("_key") or r.get("id") for r in fresh)
+                if fresh:
+                    yield fresh
+                if getattr(page, "rows_read", len(page)) < page_size or not getattr(page, "last_key", None):
+                    return
+                cursor = (getattr(page, "last_clock", None) or 0, page.last_key)
+
+        for connector_id in connector_ids:
+            if not await _is_active(connector_id):
+                continue
+            for kind, bound in (("due", float(cutoff_ms)), ("upload", 0.0)):
+                async for rows in walk(kind, connector_id, bound):
+                    yield rows
+        async for rows in walk("deferral", None, float(pass_started_ms)):
+            yield rows
+
+    async def _pages_waiting(status_value: str) -> AsyncGenerator[list[dict], None]:
+        """The waiting records the loop below looks at: the legacy walk of the whole waiting set while it is on (``stranded_legacy_walk_enabled``), then the seeks of
+        ``_pages_split`` for what the walk did not yield. With the walk off, the seeks alone: the cost of a pass is the size of what can be sent, not of what waits."""
+        if stranded_legacy_walk_enabled() or _BACKFILL_CLEAN_CYCLES.get(org_id, 0) < 2:
+            # The walk yields every waiting record of the connectors, so the seeks, which read subsets of them, would only repeat it: nothing is kept between pages.
+            if not stranded_legacy_walk_enabled() and not walk_forced_said:
+                walk_forced_said.append(True)
+                logger.warning(
+                    "STRANDED_SWEEP_LEGACY_WALK is off but the walk of the waiting records is still running for this organisation: two backfill cycles in a row have not yet "
+                    "repaired nothing (STRANDED_WAITING_BACKFILL_PAGES is %s; 0 disables the backfill, which then never lets the walk go quiet).",
+                    waiting_backfill_pages_per_pass(),
+                )
+            async for rows in _pages_in_status(status_value):
+                yield rows
+            return
+        async for rows in _pages_split(status_value, set()):
+            yield rows
+
+    async def _pages_awaiting_handoff() -> AsyncGenerator[list[dict], None]:
+        """INDEXED records still waiting for classification (QUEUED; deferred to first use): a keyset page per set through
+        ``get_extraction_waiting_page`` (a seek of the set's own index, so a page costs a page). The walk spends
+        ``handoff_budget_seconds`` (the pass's share of the interval by default), measured as it goes over the page reads, the
+        stage-state reads and the sends together; it keeps its place in the cluster's store, so whichever pod takes the recovery
+        lease next goes on from there. A cycle over both sets ends the walk until ``after_seconds`` later (a lost hand-off cannot
+        be younger). Whether the hand-off is really lost (no stage state) is asked per record."""
+        if handoff_lost is None:
+            return
+        store = handoff_walk_store or _MemoryWalkStore()
+        walk = await store.load(org_id)
+        if walk.finished_at is not None and pass_started_ms - walk.finished_at < after_seconds * 1000:
+            return
+        if handoff_budget_seconds is not None:
+            budget = handoff_budget_seconds
+        else:
+            budget = messaging_env.stale_recovery_interval_seconds * HANDOFF_WALK_SHARE
+        started = _walk_clock()
+        while walk.kind < len(EXTRACTION_WAITING_KINDS):
+            page = await graph_provider.get_extraction_waiting_page(
+                org_id, EXTRACTION_WAITING_KINDS[walk.kind], walk.after_key, page_size,
+            )
+            if page:
+                walk.after_key = page[-1].get("_key") or page[-1].get("id") or walk.after_key
+                yield page
             if len(page) < page_size:
-                return
-            # Republished rows keep their status, so the filtered result does
-            # not shrink under the cursor — advance over the whole page.
-            offset += len(page)
+                walk.kind += 1
+                walk.after_key = None
+            if _walk_clock() - started >= budget:
+                await store.save(org_id, walk)
+                return  # the next pass goes on from here
+        walk.kind, walk.after_key, walk.finished_at = 0, None, pass_started_ms
+        await store.save(org_id, walk)
 
     # Per connector that is on: when it was last turned on.
     enabled_at: dict[str, object] = {}
@@ -2337,34 +2862,45 @@ async def _republish_stranded_records(
             # it has one.
             after_key = ""
             while True:
-                page = await graph_provider.get_documents_paginated(
-                    CollectionNames.RECORDS.value,
-                    limit=page_size,
-                    # Only the turn-off's reason: AUTO_INDEX_OFF from a
-                    # connector's indexing filters has none.
-                    filters={
-                        "connectorId": connector_id,
-                        "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value,
-                        "reason": CONNECTOR_OFF,
-                        "orgId": org_id,
-                    },
-                    sort_field="_key",
-                    raise_on_error=False,
-                    after_key=after_key,
-                )
+                try:
+                    page = await graph_provider.get_documents_paginated(
+                        CollectionNames.RECORDS.value,
+                        limit=page_size,
+                        # Only the turn-off's reason: AUTO_INDEX_OFF from a
+                        # connector's indexing filters has none.
+                        filters=_parked_while_off_filters(connector_id),
+                        sort_field="_key",
+                        raise_on_error=False,
+                        after_key=after_key,
+                    )
+                except GraphIndexNotReady:
+                    INDEX_NOT_READY_SKIPS.inc("stranded_parked")
+                    break      # the index is missing or populating: this walk is skipped for the pass (the provider said so, once)
                 if not page:
                     break
-                yield page
+                # The org is not in the filter: a filter that is not a property of the index would sit in the keyset's ORDER BY
+                # (Neo4j reads index order only when it names the index's properties in sequence) and every page would sort the
+                # connector's matches. The connector is the org's already (``get_org_apps``); a row that names another org is dropped here.
+                mine = [row for row in page if org_of(row) == org_id]
+                if mine:
+                    yield mine
                 after_key = page[-1].get("_key") or page[-1].get("id")
                 if len(page) < page_size or not after_key:
                     break
 
+    try:
+        await _backfill_some()
+    except Exception as exc:                  # the backfill is an addition: a failure of it must not stop the sweep
+        logger.warning("Waiting-marker backfill failed this pass: %s", type(exc).__name__)
+
     for status_value, pages in (
-        (ProgressStatus.QUEUED.value, _pages_in_status(ProgressStatus.QUEUED.value)),
-        (ProgressStatus.NOT_STARTED.value, _pages_in_status(ProgressStatus.NOT_STARTED.value)),
+        (ProgressStatus.QUEUED.value, _pages_waiting(ProgressStatus.QUEUED.value)),
+        (ProgressStatus.NOT_STARTED.value, _pages_waiting(ProgressStatus.NOT_STARTED.value)),
         (ProgressStatus.AUTO_INDEX_OFF.value, _pages_parked_while_off()),
+        (_HANDOFF_WALK, _pages_awaiting_handoff()),
     ):
         parked_while_off = status_value == ProgressStatus.AUTO_INDEX_OFF.value
+        awaiting_handoff = status_value == _HANDOFF_WALK
         async for page in pages:
             for record in page:
                 record_key = record.get("_key") or record.get("id")
@@ -2375,7 +2911,8 @@ async def _republish_stranded_records(
                 # reaching storage. A restored file's content is already there,
                 # and its restore was the only thing that would have queued it;
                 # so is a pushed record's (see republish_eligible).
-                eligible, restored_upload = republish_eligible(record, status_value)
+                # An indexed record has its file already, uploads included: only the hand-off check below decides.
+                eligible, restored_upload = (True, False) if awaiting_handoff else republish_eligible(record, status_value)
                 if (
                     not record_key
                     or not connector_id
@@ -2411,8 +2948,9 @@ async def _republish_stranded_records(
                             record_key,
                             event_type,
                             payload,
-                            claim={"lastRepublishedAt": get_epoch_timestamp_in_ms()},
-                            undo={"lastRepublishedAt": record.get("lastRepublishedAt")},
+                            # The wait is acted on: the flag goes with the claim (retryNotBefore stays, it is the handler's own state).
+                            claim={"lastRepublishedAt": get_epoch_timestamp_in_ms(), DEFERRAL_PENDING_FIELD: None},
+                            undo={"lastRepublishedAt": record.get("lastRepublishedAt"), DEFERRAL_PENDING_FIELD: record.get(DEFERRAL_PENDING_FIELD)},
                         ):
                             rate_limited_resent += 1
                     continue
@@ -2439,6 +2977,11 @@ async def _republish_stranded_records(
                 # would reach the consumer twice. Its own clocks are of the
                 # park, often hours older.
                 queued_at = record.get("queuedAtTimestamp")
+                if awaiting_handoff:
+                    # Aged from its indexed write: its queuedAtTimestamp is the indexing wait, long over.
+                    queued_at = record.get("lastIndexTimestamp")
+                    if not _is_clock(queued_at):
+                        continue
                 # Unset or malformed: one bad clock must not hide the others.
                 clocks = [
                     float(value)
@@ -2466,14 +3009,27 @@ async def _republish_stranded_records(
                 # whose twin is gone has nothing left to release it.
                 if (
                     not parked_while_off
+                    and not awaiting_handoff
                     and is_parked_duplicate(record, restored_upload=restored_upload)
                     and await _still_parked_behind_a_twin(record, record_key)
                 ):
                     continue
 
+                if awaiting_handoff:
+                    # A copy that still carries a stale deferral flag owes its enrichment and is settled with its twin: only waits.
+                    if record.get("classifyOwed") or record.get("entitiesOwed"):
+                        continue
+                    try:
+                        if not await handoff_lost(record):  # type: ignore[misc]
+                            continue
+                    except Exception as exc:  # one record's unreadable stage state must not end the organisation's walk
+                        logger.warning("Could not tell whether the hand-off of %s was lost: %s", record_key, type(exc).__name__)
+                        continue
                 considered += 1
                 republishes = _republishes_since_queued(
-                    record, enabled_at.get(connector_id) if parked_while_off else None
+                    record,
+                    record.get("lastIndexTimestamp") if awaiting_handoff
+                    else (enabled_at.get(connector_id) if parked_while_off else None),
                 )
                 if pass_started_ms - last_touched_at < _republish_wait_ms(after_seconds, republishes):
                     backed_off += 1
@@ -2506,14 +3062,19 @@ async def _republish_stranded_records(
                     record_key,
                     event_type,
                     payload,
+                    # A wait flag the record still carries (it was queued again after its wait, so the age rule sends it now) goes with this send: the deferral seek
+                    # reads the records that carry it, and would read this one on every pass.
                     claim={
                         "lastRepublishedAt": get_epoch_timestamp_in_ms(),
                         "republishCount": republishes + 1,
+                        **({DEFERRAL_PENDING_FIELD: None} if record.get(DEFERRAL_PENDING_FIELD) is not None else {}),
                     },
                     undo={
                         "lastRepublishedAt": record.get("lastRepublishedAt"),
                         "republishCount": republishes,
+                        **({DEFERRAL_PENDING_FIELD: record.get(DEFERRAL_PENDING_FIELD)} if record.get(DEFERRAL_PENDING_FIELD) is not None else {}),
                     },
+                    still_needed=_handoff_still_needed(handoff_lost, record) if awaiting_handoff else None,
                 ):
                     republished += 1
                     logger.warning(
@@ -2525,6 +3086,15 @@ async def _republish_stranded_records(
                         (get_epoch_timestamp_in_ms() - last_touched_at) / 1000,
                     )
 
+    if foreign_org_rows:
+        # Not sent under either org: the connector's owner would send a record under an org it does not belong to, and the record's own org does not own
+        # the connector. Visible and fixable (the metric, one line per org and pass) instead of silently left, or silently sent.
+        FOREIGN_ORG_WAITING_RECORDS.inc(value=foreign_org_rows)
+        logger.warning(
+            "%d waiting record(s) of connectors of this organisation belong to another organisation and were not swept; "
+            "their orgId does not match their connector's owner (data inconsistency)",
+            foreign_org_rows,
+        )
     decided_without_the_queue = backlog_read and backlog is None
     logger.log(
         logging.INFO if considered else logging.DEBUG,
@@ -2805,6 +3375,16 @@ def _indexing_worker_count() -> int:
 _CELL_TICK_S = 5.0
 
 
+def _record_sources(env_index: int | None) -> RecordSources | None:
+    """The signals adaptive record concurrency reads, or ``None`` when this process runs static limits (see ``resolve_record_mode``)."""
+    if resolve_record_mode(env_index) is not RecordMode.ADAPTIVE:
+        return None
+    return RecordSources(
+        keys=ProcessKeys(), lead=get_default_lead_meter(), writes=get_default_vector_write_stats(),
+        feedback=get_default_downstream_feedback(),
+    )
+
+
 async def _publish_cell_stats(claim: CellClaim, governor: ResourceGovernor) -> None:
     """Write this cell's stats file every tick, so any worker can serve the merged ``/health``."""
     while True:
@@ -2982,13 +3562,35 @@ def _stage_group(stage_name: str) -> str:
     return f"pipeline_{stage_name}_group"
 
 
+
+
 def _indexing_groups(record_config: Any, priority_topic: str, registry: Any) -> dict[str, list[str]]:  # noqa: ANN401
     """Every indexing consumer group this process runs, whether its consumer has started yet or not."""
     return {
         record_config.group_id: list(record_config.topics),
         PRIORITY_GROUP: [priority_topic],
         **{_stage_group(name): [registry.topic_for(name)] for name in registry.names()},
+        FOLLOWER_GROUP: [FOLLOWER_TOPIC],
     }
+
+
+async def _bind_drain_requeue_tracker(
+    app_container: IndexingAppContainer,
+    retry_manager: Any,  # noqa: ANN401
+    logger: logging.Logger,
+) -> None:
+    """Give the event processor the retry tracker that counts parses the parsing service cut by stopping. Without it
+    such a cut is counted as an attempt, so a failure here only costs that."""
+    try:
+        event_processor = getattr(app_container, "_event_processor", None)
+        if not event_processor:
+            event_processor = app_container.event_processor()
+            if inspect.isawaitable(event_processor):
+                event_processor = await event_processor
+        event_processor.drain_requeue_tracker = retry_manager
+    except Exception as exc:
+        # Parses cut by the parsing service stopping are then counted as attempts.
+        error_class.log_failure(logger, "index.drain_tracker_bind_failed", exc, level=logging.WARNING, include_error_text=False)
 
 
 async def start_kafka_consumers(
@@ -3015,7 +3617,9 @@ async def start_kafka_consumers(
         retry_manager = MessagingFactory.create_retry_manager(logger, redis_config)
         await retry_manager.initialize()
         logger.info("✅ RetryManager initialized for %s consumer", broker_type.value)
+        await _bind_drain_requeue_tracker(app_container, retry_manager, logger)
         await _bind_fleet_state(app_container, logger)
+        set_home_loop(asyncio.get_running_loop())  # the embedding rate bucket's admitter and store calls run here
 
         if _distributed_leases_wanted():
             concurrency_manager = MessagingFactory.create_lease_manager(logger, redis_config)
@@ -3176,7 +3780,7 @@ async def start_kafka_consumers(
             record_event_handler.request_code_edge_builds_for_copies
         )
         registry = pipeline_runtime.registry
-        stage_topics = [registry.topic_for(name) for name in registry.names()]
+        stage_topics = [registry.topic_for(name) for name in registry.names()] + [FOLLOWER_TOPIC]
         # Before any stage consumer starts (they may start much later): an indexing membership entry covers these groups.
         expect_groups(_indexing_groups(record_consumer_config, priority_topic, registry))
         stage_producer = retry_producer
@@ -3230,6 +3834,33 @@ async def start_kafka_consumers(
                     started.append(entry)
                     await stage_consumer.start(pipeline_runtime.handler)  # type: ignore[arg-type]
                     logger.info("✅ Pipeline stage consumer started: %s", topic)
+                # The follower topic is not a registered stage. Its consumer admits through the SAME gates as
+                # the record consumer (the governor and the cluster lease pools the record consumer holds), not
+                # a pool of its own: records and followers together never exceed the record-side write concurrency.
+                follower_config = await MessagingUtils.create_consumer_config(
+                    app_container,
+                    "pipeline_followers_client",
+                    FOLLOWER_GROUP,
+                    [FOLLOWER_TOPIC],
+                    is_indexing=True,
+                )
+                follower_consumer = MessagingFactory.create_consumer(
+                    broker_type=broker_type,
+                    logger=logger,
+                    config=follower_config,
+                    consumer_type=ConsumerType.INDEXING,
+                    retry_manager=retry_manager,
+                    producer=stage_producer,
+                    concurrency_manager=concurrency_manager,
+                    governor=governor,
+                    backpressure_coordinator=get_default_backpressure_coordinator(),
+                    worker=worker,
+                )
+                follower_entry = (FOLLOWER_TOPIC, follower_consumer, None)
+                consumers.append(follower_entry)
+                started.append(follower_entry)
+                await follower_consumer.start(pipeline_runtime.followers)  # type: ignore[arg-type]
+                logger.info("Pipeline follower consumer started: %s", FOLLOWER_TOPIC)
             except Exception:
                 # Stopped and dropped, so a retry starts each stage once.
                 for entry in started:
@@ -3503,6 +4134,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # would brake the same parse a second time.
         yield_signal=YieldSignal.open_default(role="indexing governor"),
         remote_parse_slots=remote_parse_concurrency(),
+        record_sources=_record_sources(messaging_env.env_max_concurrent_indexing),
     )
     app.state.governor = governor
     app_container.resource_governor = governor
@@ -3594,6 +4226,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             run_scope_sweep_loop(app_container, graph_provider, _all_org_ids),
             worker_loop,
         )
+        app.state.property_sweep_future = asyncio.run_coroutine_threadsafe(
+            run_property_projection_sweep_loop(app_container, graph_provider, _all_org_ids),
+            worker_loop,
+        )
     else:
         app.state.recovery_task = spawn_detached(
             run_stale_recovery_loop(app_container, graph_provider)
@@ -3612,6 +4248,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
         app.state.scope_sweep_task = spawn_detached(
             run_scope_sweep_loop(app_container, graph_provider, _all_org_ids)
+        )
+        app.state.property_sweep_task = spawn_detached(
+            run_property_projection_sweep_loop(app_container, graph_provider, _all_org_ids)
         )
 
     app.state.pdf_page_limit_audit_task = spawn_detached(run_pdf_page_limit_audit_once(app_container, graph_provider))
@@ -3642,7 +4281,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # about half a second, and a burst of records triggers several.
     _ = freeze_startup_heap(HarnessLog(logger))
 
-    yield
+    # The governor, /health, the broker reads and acks and, off Neo4j, the background loops share this loop. A stall
+    # warns and logs its stack as on the worker loop (the INDEXING_LOOP_* settings), and the vector store's slow-call
+    # signal takes it off a call's time.
+    main_loop_lag_monitor = loop_lag_monitor_from_env(logger, "indexing-main")
+    app.state.main_loop_lag_monitor = main_loop_lag_monitor
+    if main_loop_lag_monitor is not None:
+        main_loop_lag_monitor.start()
+    try:
+        yield
+    finally:
+        # Also on cancellation: the monitor's task is detached and its watchdog is a thread.
+        if main_loop_lag_monitor is not None:
+            main_loop_lag_monitor.stop()
     # Shutdown
     logger.info("🔄 Shutting down application")
     if telemetry.pusher is not None:
@@ -3822,6 +4473,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             logger.error(f"❌ Error during named entity sweep future shutdown: {str(e)}")
 
+    property_task = getattr(app.state, "property_sweep_task", None)
+    if property_task:
+        if not property_task.done():
+            property_task.cancel()
+        try:
+            await property_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"Error during property projection sweep shutdown: {str(e)}")
+
+    property_future = getattr(app.state, "property_sweep_future", None)
+    if property_future:
+        if not property_future.done():
+            property_future.cancel()
+        try:
+            await asyncio.wrap_future(property_future)
+        except (asyncio.CancelledError, RuntimeError):
+            pass
+        except Exception as e:
+            logger.error(f"Error during property projection sweep future shutdown: {str(e)}")
+
     completion_task = getattr(app.state, "named_entity_completion_task", None)
     if completion_task:
         if not completion_task.done():
@@ -3997,12 +4670,22 @@ async def health_check(request: Request) -> JSONResponse:
         except Exception as circuits_error:
             container.logger().warning("Open circuit listing failed: %s", circuits_error)
             content["openCircuits"] = {"error": "unavailable"}
+        worker = getattr(container, "worker_loop", None)
+        worker_lag = getattr(worker, "lag_monitor", None) if isinstance(worker, WorkerLoop) else None
+        if not loop_lag and isinstance(worker_lag, LoopLagMonitor):
+            # The PostgreSQL broker's consumers do not expose the shared loop's monitor; it is the same loop.
+            loop_lag["record"] = worker_lag.stats()
         if loop_lag:
             content["worker_loop_lag"] = loop_lag
+        main_loop_lag = getattr(request.app.state, "main_loop_lag_monitor", None)
+        if isinstance(main_loop_lag, LoopLagMonitor):
+            content["main_loop_lag"] = main_loop_lag.stats()
         from app.modules.indexing.replay_set import eviction_policy_warning
 
         if (eviction_warning := eviction_policy_warning()) is not None:
             content["redis"] = {"evictionPolicyWarning": eviction_warning}
+        # Where graph time goes in this process: per statement, server vs pool vs client.
+        content["graph_calls"] = graph_call_metrics.snapshot()
         # The gateway's cap: its use, wait and hold time, rate-limit retries.
         content["indexing_llm"] = indexing_llm_stats()
         # Which connector is on which Redis Streams lane, from the last lane
@@ -4023,7 +4706,6 @@ async def health_check(request: Request) -> JSONResponse:
         except Exception as stats_error:
             container.logger().warning("LLM gateway stats failed: %s", stats_error)
             content["llm_gateway"] = {"error": "unavailable"}
-        worker = getattr(container, "worker_loop", None)
         failure = worker.failure if isinstance(worker, WorkerLoop) else None
         if failure is not None:
             # Its consumers stopped themselves; nothing on this node indexes until the process

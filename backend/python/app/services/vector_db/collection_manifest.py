@@ -15,25 +15,34 @@ A query-service process must be able to see a collection the indexing service
 created after it started, or the guard waves through a model change while
 that collection still holds vectors from the outgoing model.
 
-*Convergence under concurrent writers.* No vector DB or KV store here offers a
-compare-and-set over a map, so every mutation re-reads and merges rather than
-overwriting a snapshot. Two processes can still interleave inside that
-read-merge-write, but ``CollectionRegistry.ensure_collection`` re-records on
-every existence-cache miss — at least once per existence-cache TTL per active
-collection per process — so an entry lost to a race reappears on its own. That
-is why this is a merge rather than a lock: the convergence is what makes the
-remaining race survivable, not the mutual exclusion.
+*No lost updates between processes.* The configuration store has no
+compare-and-set, so the manifest is not one value: each collection has its own
+key under ``MANIFEST_ENTRY_PREFIX``, and a write to one collection never rewrites
+another's. A collection's first entry is created with create-if-absent, so two
+processes that name one collection for two collection types cannot both win;
+the loser re-reads (a bounded number of times) and refuses. Changing an entry
+(a new model, a new width) is one write of that key: the registry orders
+concurrent relabels through the collection's epoch.
+
+The whole-map value an earlier release wrote at ``MANIFEST_CONFIG_KEY`` is still
+read, under the per-collection keys, and is never written again: an entry it
+holds is replaced by writing the collection's own key, and forgotten by writing
+a tombstone there.
 """
 
 import asyncio
 import time
-from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from typing import Any
 
-from app.config.configuration_service import NO_CHANGE
+from app.config.configuration_service import delete_config_or_raise
 
+# The whole-map value of earlier releases: read, never written.
 MANIFEST_CONFIG_KEY = "/services/vectordb/collection_manifest"
+MANIFEST_ENTRY_PREFIX = f"{MANIFEST_CONFIG_KEY}/"
+# A forgotten collection the whole-map value still names.
+_FORGOTTEN = {"forgotten": True}
+# Creations of a collection's first entry that another process beat, before the write gives up.
+_CREATE_ATTEMPTS = 3
 
 # Long enough that steady-state indexing does not re-read per record, short
 # enough that a collection created by another service becomes visible to this
@@ -51,6 +60,17 @@ class ManifestConflictError(Exception):
 
 
 @dataclass(frozen=True)
+class _Seen:
+    """What one read found besides the entries: the collections' own keys (raw), the names the whole-map value holds,
+    whether that value was unusable, and each malformed entry's own value (None when only the whole-map value holds it)."""
+
+    own_raw: dict[str, object]
+    legacy_names: set[str]
+    legacy_unusable: bool
+    malformed: dict[str, object]
+
+
+@dataclass(frozen=True)
 class ManagedCollection:
     """One entry of the persisted collection manifest."""
 
@@ -62,7 +82,7 @@ class ManagedCollection:
 
 
 class CollectionManifestStore:
-    """KV-backed, TTL-cached, merge-on-write set of managed collections."""
+    """KV-backed, TTL-cached set of managed collections, one key per collection."""
 
     def __init__(self, config_service, logger) -> None:
         self._config_service = config_service
@@ -70,12 +90,20 @@ class CollectionManifestStore:
         self._cache: dict[str, ManagedCollection] | None = None
         self._cached_at: float = 0.0
         self._lock = asyncio.Lock()
+        self._legacy_names: set[str] = set()
+        # The collections' own keys as the last read found them (raw), and what it could not use, for the next write
+        # to drop: a malformed entry's own value as read (None when only the whole-map value holds it); see _repair.
+        self._own_raw: dict[str, object] = {}
+        self._legacy_unusable = False
+        self._malformed: dict[str, object] = {}
 
     @property
     def config_service(self):  # noqa: ANN201
         return self._config_service
 
-    async def list(self, *, fresh: bool = False, strict: bool = False) -> list[ManagedCollection]:
+    async def list(
+        self, *, fresh: bool = False, strict: bool = False, raise_if_unreadable: bool = False
+    ) -> list[ManagedCollection]:
         """Every managed collection.
 
         ``fresh=True`` bypasses the TTL cache. Use it on paths that drop or
@@ -83,69 +111,110 @@ class CollectionManifestStore:
 
         ``strict=True`` raises when the KV store cannot be read, instead of
         answering as if the manifest were empty. A delete path needs it.
+        ``raise_if_unreadable=True`` raises only on a failed read (``_read``).
         """
-        entries = await self._read(fresh=fresh, strict=strict)
+        entries = await self._read(fresh=fresh, strict=strict, raise_if_unreadable=raise_if_unreadable)
         return list(entries.values())
 
-    async def get(self, name: str, *, fresh: bool = False) -> ManagedCollection | None:
-        return (await self._read(fresh=fresh)).get(name)
+    async def get(
+        self, name: str, *, fresh: bool = False, raise_if_unreadable: bool = False
+    ) -> ManagedCollection | None:
+        """One entry. ``raise_if_unreadable`` raises when the store cannot be read: a caller that acts on absence needs it."""
+        return (await self._read(fresh=fresh, raise_if_unreadable=raise_if_unreadable)).get(name)
 
     async def record(self, entry: ManagedCollection) -> None:
-        """Add or update one entry, preserving entries written elsewhere.
+        """Add or update one entry, never touching another collection's.
 
-        The change is made on the manifest ``update_config`` hands over (re-read on a lost race, in this or another
-        process), never on an earlier snapshot, so a concurrent record or forget is kept. No-ops when the stored entry is
-        already identical, so the steady-state re-record from ``ensure_collection`` does not write to the KV store on
-        every existence-cache miss. A store that cannot be read raises instead of answering an empty manifest.
+        No-ops when the stored entry is already identical, so the steady-state
+        re-record from ``ensure_collection`` does not write to the KV store on
+        every existence-cache miss.
         """
-        conflict: list[str] = []
-
-        def add(current: Any) -> Any:  # noqa: ANN401
-            stored = current if isinstance(current, dict) else {}  # malformed content repairs itself by being rewritten
-            existing = self._entry_of(stored.get(entry.name))
-            if existing == entry:
-                return NO_CHANGE
-            if existing is not None and existing.collection_type != entry.collection_type:
-                conflict[:] = [existing.collection_type]
-                return NO_CHANGE
-            return {**stored, entry.name: asdict(entry)}
-
         async with self._lock:
-            await self._modify(add)
-        if conflict:
-            raise ManifestConflictError(
-                f"Collection '{entry.name}' is already managed as "
-                f"'{conflict[0]}' and cannot also be "
-                f"'{entry.collection_type}'."
+            for _ in range(_CREATE_ATTEMPTS):
+                # A read that failed raises: acting on it would take a stored entry for an absent one.
+                entries = await self._read(fresh=True, raise_if_unreadable=True)
+                # Taken before any await: a concurrent fresh read on this store replaces the shared copy.
+                seen = self._seen()
+                existing = entries.get(entry.name)
+                if existing == entry:
+                    return
+                if existing is not None and existing.collection_type != entry.collection_type:
+                    raise ManifestConflictError(
+                        f"Collection '{entry.name}' is already managed as "
+                        f"'{existing.collection_type}' and cannot also be "
+                        f"'{entry.collection_type}'."
+                    )
+                await self._repair(seen)
+                key = MANIFEST_ENTRY_PREFIX + entry.name
+                if seen.own_raw.get(entry.name) is None:
+                    # No key of its own at the read: only one process creates it, and one that loses reads again,
+                    # so the type it finds there is checked above before anything is written.
+                    if await self._config_service.create_config_if_absent(key, asdict(entry)):
+                        self._remember(entry.name, entry)
+                        return
+                    continue
+                await self._put(key, asdict(entry))
+                self._remember(entry.name, entry)
+                return
+            raise RuntimeError(
+                f"The collection manifest entry for '{entry.name}' kept changing while it was written; it will be retried."
             )
 
     async def forget(self, name: str) -> None:
-        """Remove one entry, preserving entries written elsewhere (decided on the manifest as stored, not on a snapshot)."""
-
-        def drop(current: Any) -> Any:  # noqa: ANN401
-            if not isinstance(current, dict) or name not in current:
-                return NO_CHANGE
-            return {key: value for key, value in current.items() if key != name}
-
+        """Remove one entry, never touching another collection's."""
         async with self._lock:
-            await self._modify(drop)
+            # A read that failed raises rather than report a forget that did not happen.
+            entries = await self._read(fresh=True, raise_if_unreadable=True)
+            seen = self._seen()
+            if name not in entries:
+                return
+            await self._repair(seen)
+            key = MANIFEST_ENTRY_PREFIX + name
+            if name in seen.legacy_names:
+                await self._put(key, dict(_FORGOTTEN))  # the whole-map value still names it, and is never rewritten
+            else:
+                await delete_config_or_raise(self._config_service, key)
+            self._remember(name, None)
 
-    @staticmethod
-    def _entry_of(payload: Any) -> ManagedCollection | None:  # noqa: ANN401
-        try:
-            return ManagedCollection(**payload) if isinstance(payload, dict) else None
-        except TypeError:
-            return None
-
-    async def _modify(self, mutate: Callable[[Any], Any]) -> None:
-        """``update_config`` on the manifest; a store failure raises, and the cache is dropped so the next read is fresh."""
-        written = await self._config_service.update_config(MANIFEST_CONFIG_KEY, mutate)
-        self._cache = None
-        if written is False:
+    async def _put(self, key: str, value: dict) -> None:
+        # set_config answers False on any store failure rather than raising. Ignoring it made record()
+        # succeed while nothing was stored, and left the cache claiming the new state: a collection in
+        # use that the manifest does not list, which is what makes a delete miss its points.
+        if await self._config_service.update_config(key, lambda _current: value) is False:
             raise RuntimeError(
-                f"Could not save the collection manifest to {MANIFEST_CONFIG_KEY}; "
+                f"Could not save the collection manifest entry {key}; "
                 "the configuration store rejected the write. It will be retried."
             )
+
+    def _seen(self) -> "_Seen":
+        return _Seen(dict(self._own_raw), set(self._legacy_names), self._legacy_unusable, dict(self._malformed))
+
+    async def _repair(self, seen: "_Seen") -> None:
+        """Drop what the last read could not use, as rewriting the whole map used to: a strict reader (a delete) raises
+        on it for as long as it is there. A name the whole-map value holds gets a tombstone, so dropping its own key
+        cannot uncover the old entry. Each value is read again first and left alone when it changed since the read:
+        another process repaired or wrote it, and the next read judges it."""
+        read = self._config_service.get_config
+        if seen.legacy_unusable and not isinstance(
+            await read(MANIFEST_CONFIG_KEY, use_cache=False, raise_on_error=True), dict | type(None)
+        ):
+            await delete_config_or_raise(self._config_service, MANIFEST_CONFIG_KEY)
+        for name, observed in seen.malformed.items():
+            key = MANIFEST_ENTRY_PREFIX + name
+            if await read(key, use_cache=False, raise_on_error=True) != observed:
+                continue
+            if name in seen.legacy_names:
+                await self._put(key, dict(_FORGOTTEN))
+            else:
+                await delete_config_or_raise(self._config_service, key)
+
+    def _remember(self, name: str, entry: ManagedCollection | None) -> None:
+        if self._cache is None:
+            return
+        if entry is None:
+            self._cache.pop(name, None)
+        else:
+            self._cache[name] = entry
 
     # ------------------------------------------------------------------
 
@@ -158,22 +227,33 @@ class CollectionManifestStore:
         content -- for a delete, which acts on what is missing.
 
         ``raise_if_unreadable`` raises only on the first. It is for a
-        read-modify-write: acting on a read that failed would write the whole
-        manifest back from nothing. Malformed content stays permissive there,
-        because rewriting it is how a bad manifest repairs itself.
+        write: acting on a read that failed would take a stored entry for an
+        absent one. Malformed content stays permissive there, because the next
+        write drops it (``_repair``), which is how a bad manifest repairs itself.
         """
         if not fresh and self._cache is not None:
             if (time.monotonic() - self._cached_at) < _MANIFEST_TTL_SECONDS:
                 return dict(self._cache)
 
-        raw = await self._config_service.get_config(
-            MANIFEST_CONFIG_KEY, default={}, raise_on_error=strict or raise_if_unreadable
-        )
+        try:
+            raw = await self._config_service.get_config(MANIFEST_CONFIG_KEY, default={}, raise_on_error=True)
+            keys = await self._config_service.list_keys_in_directory(MANIFEST_ENTRY_PREFIX) or []
+            own = {
+                key[len(MANIFEST_ENTRY_PREFIX):]: await self._config_service.get_config(key, use_cache=False, raise_on_error=True)
+                for key in sorted(keys)
+                if key.startswith(MANIFEST_ENTRY_PREFIX) and "/" not in key[len(MANIFEST_ENTRY_PREFIX):]
+            }
+        except Exception:
+            if strict or raise_if_unreadable:
+                raise
+            # Answered as empty but not cached: a later strict reader within the TTL would take it for the manifest.
+            return {}
         # Only a missing value becomes {}. `or {}` would also turn a stored
         # [] / "" / 0 / false into {} before the check below, and a strict
         # reader would take a malformed manifest for an empty one.
         if raw is None:
             raw = {}
+        legacy_unusable = False
         if not isinstance(raw, dict):
             # The per-entry guard below only covers a malformed *entry*; a
             # non-mapping here would raise on .items() and fail every read
@@ -193,11 +273,18 @@ class CollectionManifestStore:
                 type(raw).__name__,
             )
             raw = {}
+            legacy_unusable = True
+        legacy_names = set(raw)
+        malformed: dict[str, object] = {}
+        # A collection's own key replaces what the whole-map value says of it; a tombstone removes it.
+        merged = {**raw, **{name: payload for name, payload in own.items() if payload is not None}}
         entries: dict[str, ManagedCollection] = {}
-        for name, payload in raw.items():
+        for name, payload in merged.items():
+            if payload == _FORGOTTEN:
+                continue
             try:
                 entries[name] = ManagedCollection(**payload)
-            except TypeError as e:
+            except (TypeError, ValueError) as e:
                 # A manifest written by a newer/older shape. Dropping the entry
                 # here rather than raising keeps enumeration working; the next
                 # ensure_collection re-records it in the current shape. A strict
@@ -212,6 +299,9 @@ class CollectionManifestStore:
                 self._logger.warning(
                     "Dropping malformed collection manifest entry for %s", name
                 )
+                malformed[name] = own.get(name)
+        self._legacy_names, self._legacy_unusable, self._malformed = legacy_names, legacy_unusable, malformed
+        self._own_raw = own
         self._cache = entries
         self._cached_at = time.monotonic()
         return dict(entries)

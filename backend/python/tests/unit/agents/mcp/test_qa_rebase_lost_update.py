@@ -258,19 +258,18 @@ async def test_allowlisted_manifest_write_loses_an_entry_recorded_by_another_pro
     e1 = ManagedCollection(**{**kw, "name": "c1"})
     e2 = ManagedCollection(**{**kw, "name": "c2"})
     # process B records c2 after A decided on the empty manifest and before A's write: A's change is made on what is stored then
-    real = cfg.update_config
+    real = cfg.create_config_if_absent  # a new entry is created under its own key
     fired = []
 
-    async def other_process_writes_first(key, mutate, **kw) -> bool:
+    async def other_process_writes_first(key, value) -> bool:
         if not fired:
             fired.append(1)
             await b.record(e2)
-        return await real(key, mutate, **kw)
+        return await real(key, value)
 
-    cfg.update_config = other_process_writes_first
+    cfg.create_config_if_absent = other_process_writes_first
     await a.record(e1)
-    names = sorted(
-        (cfg.data.get("/services/vectordb/collection_manifest") or {}).keys()
-    )
+    prefix = "/services/vectordb/collection_manifest/"  # one key per collection
+    names = sorted(k[len(prefix):] for k in cfg.data if k.startswith(prefix))
     print("manifest after the interleaving:", names)
     assert names == ["c1", "c2"], f"entry lost: {names}"

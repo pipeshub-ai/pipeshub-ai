@@ -220,7 +220,8 @@
         "backend/nodejs/apps/tests/modules/control-plane/ctl5-retired-layer-keys.test.ts",
         "backend/python/tests/unit/harness/engines/test_run01_research_scenario.py",
         "backend/nodejs/apps/tests/modules/agent-harness/oss-approval-defaults.test.ts",
-        "backend/python/tests/unit/harness/test_approvals_layers.py"
+        "backend/python/tests/unit/harness/test_approvals_layers.py",
+        "backend/nodejs/apps/tests/modules/control-plane/folded-sections.test.ts"
       ]
     },
     {
@@ -375,7 +376,8 @@
         "backend/nodejs/apps/src/modules/agent-harness/ports/pin-sources.ts",
         "backend/python/app/harness/assembly/descriptor_pins.py",
         "backend/nodejs/apps/src/modules/agent-harness/domain/run-policy-fields.ts",
-        "backend/nodejs/apps/src/modules/agent-harness/domain/agent-environment.ts"
+        "backend/nodejs/apps/src/modules/agent-harness/domain/agent-environment.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/ai-mode-pin.ts"
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/spec-pinning.test.ts",
@@ -428,7 +430,9 @@
         "backend/nodejs/apps/tests/modules/control-plane/ma1-model-resolution.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/c410-run-policy.test.ts",
         "backend/python/tests/unit/harness/test_c4_10_run_tuning.py",
-        "backend/nodejs/apps/tests/modules/agent-harness/wp100-output-language.test.ts"
+        "backend/nodejs/apps/tests/modules/agent-harness/wp100-output-language.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/ai-mode-pin.test.ts",
+        "backend/python/tests/unit/harness/test_ai_mode_pinning.py"
       ]
     },
     {
@@ -1609,6 +1613,7 @@
         "backend/python/tests/unit/harness_core/gateway/test_tool_tracing.py",
         "backend/python/tests/unit/harness_core/gateway/test_port_contracts.py",
         "backend/python/tests/unit/harness_core/gateway/test_tg05_argument_validation.py",
+        "backend/python/tests/unit/harness_core/gateway/test_g148_stock_validation.py",
         "backend/python/tests/unit/harness_core/gateway/test_tg08_rate_limited_reads.py",
         "backend/python/tests/unit/harness/gateway/**",
         "backend/nodejs/apps/tests/modules/agent-harness/r11-internal-metrics.test.ts",
@@ -2057,6 +2062,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/interactions.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/deny-reason.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/approvals-*.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/approval-deadline-qa.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/approval-pattern.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/session-decision-controller.test.ts",
         "backend/python/tests/unit/harness/test_ux2_measure.py",

@@ -9,9 +9,11 @@ import pytest
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from starlette.datastructures import QueryParams
 
 from app.utils.user_messages import DATABASE_UNREACHABLE
 from tests.support.agent_versions import versions_beside
+from tests.support.ai_mode_config import resolver_ready
 from tests.support.bound_org import bind_test_org
 from tests.support.edition import (
     org_wide_service_account_agents,  # noqa: F401 - fixture
@@ -171,7 +173,7 @@ class TestGetUserContext:
         from app.api.routes.agent import _get_user_context
         request = MagicMock()
         request.state.user = {"userId": "u1", "orgId": "o1"}
-        request.query_params = {"sendUserInfo": True}
+        request.query_params = QueryParams("sendUserInfo=true")
         ctx = _get_user_context(request)
         assert ctx["userId"] == "u1"
         assert ctx["orgId"] == "o1"
@@ -1140,7 +1142,7 @@ class TestEnrichAgentModelsOrgDefault:
         from app.api.routes.agent import _enrich_agent_models
 
         agent = {"models": ["mk1_gpt-4o"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config = AsyncMock(return_value={
             "llm": [{
                 "modelKey": "mk1",
@@ -1167,7 +1169,7 @@ class TestEnrichAgentModelsOrgDefault:
 
         # "unknown_model" splits on first "_" into ("unknown", "model")
         agent = {"models": ["unknown_model"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config = AsyncMock(return_value={"llm": []})
         log = logging.getLogger("test")
 
@@ -1181,7 +1183,7 @@ class TestEnrichAgentModelsOrgDefault:
         from app.api.routes.agent import _enrich_agent_models
 
         agent = {"models": ["mk1"]}  # no underscore -> no model_name
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config = AsyncMock(return_value={
             "llm": [{
                 "modelKey": "mk1",
@@ -1200,7 +1202,7 @@ class TestEnrichAgentModelsOrgDefault:
         from app.api.routes.agent import _enrich_agent_models
 
         agent = {"models": []}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         log = logging.getLogger("test")
 
         await _enrich_agent_models(agent, config_service, log)
@@ -1211,7 +1213,7 @@ class TestEnrichAgentModelsOrgDefault:
         from app.api.routes.agent import _enrich_agent_models
 
         agent = {}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         log = logging.getLogger("test")
 
         await _enrich_agent_models(agent, config_service, log)
@@ -1222,7 +1224,7 @@ class TestEnrichAgentModelsOrgDefault:
         from app.api.routes.agent import _enrich_agent_models
 
         agent = {"models": ["mk1_mn1"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config = AsyncMock(side_effect=Exception("config fail"))
         log = logging.getLogger("test")
 
@@ -1236,7 +1238,7 @@ class TestEnrichAgentModelsOrgDefault:
         from app.api.routes.agent import _enrich_agent_models
 
         agent = {"models": ["mk1_mn1"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config = AsyncMock(return_value=None)
         log = logging.getLogger("test")
 
@@ -1249,7 +1251,7 @@ class TestEnrichAgentModelsOrgDefault:
         from app.api.routes.agent import _enrich_agent_models
 
         agent = {"models": []}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         log = logging.getLogger("test")
 
         await _enrich_agent_models(agent, config_service, log)
@@ -1261,7 +1263,7 @@ class TestEnrichAgentModelsOrgDefault:
         from app.api.routes.agent import _enrich_agent_models
 
         agent = {}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         log = logging.getLogger("test")
 
         await _enrich_agent_models(agent, config_service, log)
@@ -1273,7 +1275,7 @@ class TestEnrichAgentModelsOrgDefault:
         from app.api.routes.agent import _enrich_agent_models
 
         agent = {"models": ["mk1_gpt-4o"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config = AsyncMock(return_value={
             "llm": [{
                 "modelKey": "mk1",
@@ -1450,7 +1452,7 @@ class TestGetUserContextExtended:
         from app.api.routes.agent import _get_user_context
         request = MagicMock()
         request.state.user = {"userId": "u1", "orgId": "o1"}
-        request.query_params = {"sendUserInfo": False}
+        request.query_params = QueryParams("sendUserInfo=false")
         ctx = _get_user_context(request)
         assert ctx["userId"] == "u1"
 
@@ -2550,7 +2552,7 @@ class TestGetAgent:
     async def test_found(self) -> None:
         from app.api.routes.agent import get_agent
 
-        services = {"graph_provider": AsyncMock(), "config_service": AsyncMock(), "logger": MagicMock()}
+        services = {"graph_provider": AsyncMock(), "config_service": resolver_ready(AsyncMock()), "logger": MagicMock()}
         services["graph_provider"].get_agent = AsyncMock(return_value={"name": "A1", "models": []})
         services["graph_provider"].check_agent_permission = AsyncMock(return_value={"can_read": True})
 
@@ -2586,7 +2588,7 @@ class TestGetAgent:
                 }
             ],
         }
-        services = {"graph_provider": AsyncMock(), "config_service": AsyncMock(), "logger": MagicMock()}
+        services = {"graph_provider": AsyncMock(), "config_service": resolver_ready(AsyncMock()), "logger": MagicMock()}
         services["graph_provider"].get_agent = AsyncMock(return_value=agent_doc)
         services["graph_provider"].check_agent_permission = AsyncMock(return_value={"can_read": True})
 
@@ -2610,7 +2612,7 @@ class TestGetAgent:
     async def test_not_found(self) -> None:
         from app.api.routes.agent import AgentNotFoundError, get_agent
 
-        services = {"graph_provider": AsyncMock(), "config_service": AsyncMock(), "logger": MagicMock()}
+        services = {"graph_provider": AsyncMock(), "config_service": resolver_ready(AsyncMock()), "logger": MagicMock()}
         services["graph_provider"].get_agent = AsyncMock(return_value=None)
 
         request = MagicMock()
@@ -2763,7 +2765,7 @@ class TestDeleteAgent:
 
     @staticmethod
     def _services(agent: dict) -> dict:
-        services = {"graph_provider": AsyncMock(), "logger": MagicMock(), "config_service": MagicMock()}
+        services = {"graph_provider": AsyncMock(), "logger": MagicMock(), "config_service": resolver_ready(MagicMock())}
         services["graph_provider"].get_agent = AsyncMock(return_value=agent)
         services["graph_provider"].check_agent_permission = AsyncMock(return_value={"can_delete": True})
         services["graph_provider"].begin_transaction = AsyncMock(return_value="txn-1")
@@ -3116,6 +3118,8 @@ class TestUpdateAgent:
         services["graph_provider"].begin_transaction = AsyncMock(return_value="txn-1")
         services["graph_provider"].get_edges_from_node = AsyncMock(return_value=[])
         services["graph_provider"].commit_transaction = AsyncMock()
+        # A knowledge source an agent is given must be one of the org's apps.
+        services["graph_provider"].get_org_apps = AsyncMock(return_value=[{"_key": "google_drive"}])
 
         request = MagicMock()
         body = json.dumps({"knowledge": [{"connectorId": "google_drive", "filters": {}}]})
@@ -3284,6 +3288,8 @@ class TestCreateAgentWithToolsetsAndKnowledge:
         services["graph_provider"].batch_upsert_nodes = AsyncMock(return_value=True)
         services["graph_provider"].batch_create_edges = AsyncMock(return_value=True)
         services["graph_provider"].commit_transaction = AsyncMock()
+        # A knowledge source an agent is given must be one of the org's apps.
+        services["graph_provider"].get_org_apps = AsyncMock(return_value=[{"_key": "google_drive"}])
 
         request = MagicMock()
         body = json.dumps({
@@ -3488,7 +3494,7 @@ class TestChatStream:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
@@ -3519,7 +3525,7 @@ class TestChatStream:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
@@ -3564,7 +3570,7 @@ class TestChatStream:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
@@ -3609,7 +3615,7 @@ class TestChatStream:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
@@ -3665,7 +3671,7 @@ class TestChatStream:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
@@ -3718,7 +3724,7 @@ class TestChatStream:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
@@ -3761,7 +3767,7 @@ class TestChatStream:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
@@ -4143,7 +4149,7 @@ class TestEnrichAgentModelsFullCoverage:
     async def test_enriches_with_matching_config(self) -> None:
         from app.api.routes.agent import _enrich_agent_models
         agent = {"models": ["key1_name1"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config = AsyncMock(return_value={
             "llm": [{"modelKey": "key1", "provider": "openai", "configuration": {"model": "gpt-4"}}]
         })
@@ -4156,7 +4162,7 @@ class TestEnrichAgentModelsFullCoverage:
     async def test_no_matching_config(self) -> None:
         from app.api.routes.agent import _enrich_agent_models
         agent = {"models": ["unknown_model"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config = AsyncMock(return_value={"llm": []})
         log = logging.getLogger("test")
         await _enrich_agent_models(agent, config_service, log)
@@ -4166,7 +4172,7 @@ class TestEnrichAgentModelsFullCoverage:
     async def test_empty_models(self) -> None:
         from app.api.routes.agent import _enrich_agent_models
         agent = {"models": []}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         log = logging.getLogger("test")
         await _enrich_agent_models(agent, config_service, log)
         assert agent["models"] == []
@@ -4175,7 +4181,7 @@ class TestEnrichAgentModelsFullCoverage:
     async def test_none_models(self) -> None:
         from app.api.routes.agent import _enrich_agent_models
         agent = {}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         log = logging.getLogger("test")
         await _enrich_agent_models(agent, config_service, log)
 
@@ -4183,7 +4189,7 @@ class TestEnrichAgentModelsFullCoverage:
     async def test_exception_caught(self) -> None:
         from app.api.routes.agent import _enrich_agent_models
         agent = {"models": ["key_name"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config = AsyncMock(side_effect=Exception("fail"))
         log = logging.getLogger("test")
         await _enrich_agent_models(agent, config_service, log)
@@ -4192,7 +4198,7 @@ class TestEnrichAgentModelsFullCoverage:
     async def test_comma_separated_model_name(self) -> None:
         from app.api.routes.agent import _enrich_agent_models
         agent = {"models": ["key1"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config = AsyncMock(return_value={
             "llm": [{"modelKey": "key1", "provider": "openai", "configuration": {"model": "gpt-4,gpt-4-turbo"}}]
         })
@@ -4350,7 +4356,7 @@ class TestServiceAccountAgentRoutes:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
@@ -4400,7 +4406,7 @@ class TestServiceAccountAgentRoutes:
         """get_agent raises AgentNotFoundError when user has no permission."""
         from app.api.routes.agent import get_agent
 
-        services = {"graph_provider": AsyncMock(), "logger": MagicMock(), "config_service": AsyncMock()}
+        services = {"graph_provider": AsyncMock(), "logger": MagicMock(), "config_service": resolver_ready(AsyncMock())}
         services["graph_provider"].check_agent_permission = AsyncMock(return_value=None)
 
         with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
@@ -4415,7 +4421,7 @@ class TestServiceAccountAgentRoutes:
         """get_agent returns 200 with the enriched agent dict."""
         from app.api.routes.agent import get_agent
 
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config = AsyncMock(return_value={"llm": []})
         services = {
             "graph_provider": AsyncMock(),
@@ -4578,7 +4584,7 @@ class TestAgentModelDefaultEffort:
         from app.api.routes.agent import _enrich_agent_models
 
         agent = {"models": ["mk1_qwen"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config = AsyncMock(return_value={
             "llm": [{"modelKey": "mk1", "provider": "openAICompatible", "isReasoning": True, **stored}]
         })

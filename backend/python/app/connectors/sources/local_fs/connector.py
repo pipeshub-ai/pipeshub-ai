@@ -49,6 +49,7 @@ from app.connectors.core.base.connector.connector_service import (
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.record_pages import iter_record_pages
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     internal_service_status,
@@ -2144,22 +2145,13 @@ class LocalFsConnector(BaseConnector):
         crawl did not find its file — but the absence of anything further is
         not evidence, and callers must not read it as any.
         """
-        status_filters = [status.value for status in ProgressStatus]
         stale: List[str] = []
         listed: dict[str, Record] = {}
-        offset = 0
-        while True:
-            # Every record, trash included: the retire path decides what a trashed
-            # one needs, and a listing that hid it would leave it behind for good.
-            records = await self.data_entities_processor.get_records_by_status(
-                self.connector_id,
-                status_filters,
-                limit=FULL_SYNC_RESET_BATCH_SIZE,
-                offset=offset,
-                visibility=RecordVisibility.ALL,
-            )
-            if not records:
-                break
+        # Every record, trash included: the retire path decides what a trashed
+        # one needs, and a listing that hid it would leave it behind for good.
+        async for records in iter_record_pages(
+            self.data_entities_processor.get_records_by_status, self.connector_id, None, page_size=FULL_SYNC_RESET_BATCH_SIZE, visibility=RecordVisibility.ALL,
+        ):
             for record in records:
                 external_id = getattr(record, "external_record_id", None)
                 if not external_id:
@@ -2167,7 +2159,6 @@ class LocalFsConnector(BaseConnector):
                 if external_id not in seen_external_ids:
                     stale.append(external_id)
                     listed[external_id] = record
-            offset += len(records)
 
         if not stale:
             return [], []

@@ -80,6 +80,7 @@ from app.modules.retrieval.context.targeted import (
 )
 from app.modules.retrieval.context.units import unit_children
 from app.modules.retrieval.entity_permissions import (
+    ACCESS_RESOLVE_CAP_SECONDS,
     RECORD_GROUP_ENTITY_TYPE,
     SEARCH_DEADLINE_SECONDS,
     SEARCH_SCOPE_MAX_ENTITIES,
@@ -494,8 +495,9 @@ TITLE_LOOKUP_GAP_NOTE = (
     "found by name and says nothing about access: do not tell the user a source or "
     "collection is unavailable, or ask them to restore access, because of it."
 )
-# The entity search keeps its own 4 s deadline; this only stops a lookup that hangs past it.
-_TITLE_LOOKUP_TIMEOUT_SECONDS = SEARCH_DEADLINE_SECONDS + 2.0
+# The entity search keeps its own 4 s deadline, plus a wait for the user's grants of at most
+# ACCESS_RESOLVE_CAP_SECONDS outside it; this only stops a lookup that hangs past both.
+_TITLE_LOOKUP_TIMEOUT_SECONDS = SEARCH_DEADLINE_SECONDS + ACCESS_RESOLVE_CAP_SECONDS + 2.0
 
 
 async def _unindexed_title_matches(
@@ -1003,6 +1005,8 @@ async def _execute_search(
         failed_sources = 0
         # Set when a search that answered could not reach part of the index.
         search_incomplete: str | None = None
+        # How a Private mode reranks and cuts these results; set by the searches, None elsewhere.
+        evidence_plan: Any = None
 
         async def _search_one(
             fg: dict[str, list[str]],
@@ -1011,12 +1015,13 @@ async def _execute_search(
             bounds: dict[str, int] | None,
             limit: int,
         ) -> dict[str, Any] | None:
+            nonlocal evidence_plan
             filter_groups_for_call: dict[str, Any] = merge_filter_groups(fg, entity_fg)
             if strict_scope:
                 filter_groups_for_call[STRICT_SCOPE_FILTER_KEY] = True
             if request_entity_filters:
                 filter_groups_for_call["entityFilters"] = request_entity_filters
-            return await retrieval_service.search_with_filters(
+            result = await retrieval_service.search_with_filters(
                 queries=[query],
                 org_id=org_id,
                 user_id=user_id,
@@ -1026,7 +1031,11 @@ async def _execute_search(
                 virtual_record_ids_from_tool=vrids,
                 caller_user_id=caller_user_id_of(state.get("user_info")),
                 **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
+                evidence_for=query,
             )
+            if isinstance(result, dict) and result.get("evidencePlan") is not None:
+                evidence_plan = result["evidencePlan"]
+            return result
 
         async def _attempt(
             entity_fg: dict[str, list[str]],
@@ -1242,6 +1251,7 @@ async def _execute_search(
             is_multimodal_llm=is_multimodal_llm,
             # A fan-out already gave each source its own limit.
             max_units=None if per_source_fan_out else adjusted_limit,
+            evidence=evidence_plan,
         )
         virtual_record_id_to_result = knowledge.virtual_record_id_to_result
         # Before the merge adds grep-only records to the map.

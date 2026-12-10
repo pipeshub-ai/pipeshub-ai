@@ -382,7 +382,7 @@ class TestOwnerOnlyAccess:
 
     async def test_the_owner_authenticates_against_it(self) -> None:
         store = _store()
-        await authenticate_instance(_as(store, "u-alice"), "alice-own", AuthenticateRequest(apiToken="t"))
+        await authenticate_instance(_as(store, "u-alice"), "alice-own", AuthenticateRequest(apiToken="tok-1"))
         assert "/services/mcp/credentials/alice-own/u-alice" in store.data
 
     @pytest.mark.usefixtures("_no_refresh_service")

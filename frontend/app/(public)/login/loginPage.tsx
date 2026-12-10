@@ -14,6 +14,7 @@ import { SingleProvider, MultipleProviders } from '../forms';
 import { AuthApi, type AuthMethod } from '../api';
 import { getOrgExists, invalidateOrgExistsCache } from '@/lib/api/org-exists-public';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { getSamlErrorDescription } from '../../../ee/lib/auth/saml-errors';
 import { isElectron } from '@/lib/electron';
 import { requestElectronServerUrlChange } from '@/lib/store/auth-store';
 
@@ -72,6 +73,33 @@ export default function LoginPage() {
   const initAuthCalledRef = useRef(-1);
   const [attempt, setAttempt] = useState(0);
   const emailVerifyHandledRef = useRef(false);
+  const samlErrorHandledRef = useRef(false);
+
+  // A SAML sign-in that failed comes back here with a code; say why, then clear the address.
+  useEffect(() => {
+    if (!isHydrated) return;
+    if (samlErrorHandledRef.current) return;
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+
+    const samlErrorCode = params.get('saml_error');
+    if (samlErrorCode) {
+      samlErrorHandledRef.current = true;
+      toast.error(t('auth.login.samlErrorTitle'), {
+        description: getSamlErrorDescription(samlErrorCode),
+      });
+      router.replace('/login');
+      return;
+    }
+
+    if (params.get('error') === 'saml_sso') {
+      samlErrorHandledRef.current = true;
+      toast.error(t('auth.login.samlSignInFailedTitle'), {
+        description: t('auth.login.samlSignInFailedDescription'),
+      });
+      router.replace('/login');
+    }
+  }, [isHydrated, router]);
 
   useEffect(() => {
     if (!isHydrated) return;

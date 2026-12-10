@@ -53,7 +53,8 @@ import {
   parseAnswerMessage,
 } from './components/message-area/ask-user-question-card';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
-import { answerErrorText } from './harness-errors';
+import { answerErrorText, isCutOffAnswer } from './harness-errors';
+import { withErrorDetail } from './error-detail';
 import type { ChatStreamErrorInfo } from './stream-error';
 import { toSentCommand } from './commands';
 import { isToolApprovalResumeQuery } from './tool-approval';
@@ -859,7 +860,8 @@ export function loadHistoricalMessages(
       const streamError: ChatStreamErrorInfo | null =
         code === null ? null : { code, source: answerWords !== null ? 'answer' : 'run' };
       const failedCustom = {
-        citationMaps: buildCitationMapsFromApi([]),
+        // A cut-off answer keeps the citations its partial text numbers; the row is checked per record as any answer.
+        citationMaps: buildCitationMapsFromApi(isCutOffAnswer(code) ? msg.citations || [] : []),
         // A hidden answer shows the server's notice, not a failure card: someone else's failed run looks like any
         // other hidden answer.
         ...(msg.answerHidden
@@ -877,7 +879,12 @@ export function loadHistoricalMessages(
         ...history.rowCustom(msg, options),
         ...(msg.createdAt ? { createdAt: msg.createdAt } : {}),
       };
-      const failedText = failureWords ?? (msg.content || 'An error occurred. Please try again.');
+      // A cut-off answer keeps the text the model had shown; the code's notice is drawn under it (`ChatResponse`).
+      const failedText =
+        isCutOffAnswer(code) && msg.content?.trim()
+          ? msg.content
+          : // With the provider's reason a saved error answer kept, as the live answer showed it.
+            withErrorDetail(failureWords ?? (msg.content || 'An error occurred. Please try again.'), msg.errorDetail);
       if (isFailedCardResumeError(messages, i)) {
         // That answer produced no reply to merge; a later one comes after its own answer row. To a reader the card is
         // on none of the rows of, nothing of it is kept to answer again: the failure is what its turn came to.
