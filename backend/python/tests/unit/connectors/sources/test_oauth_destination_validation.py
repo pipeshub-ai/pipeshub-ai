@@ -11,6 +11,7 @@ off-site host (client-secret exfiltration) or at an internal address (SSRF).
 import copy
 import inspect
 from collections.abc import Callable, Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -376,6 +377,13 @@ class _CachedApps(_Apps):
     async def get_config(self, _key: str, default: Any = None, **_kwargs: Any) -> Any:  # noqa: ANN401
         return self.apps
 
+    async def read_config_for_update(self, _key: str, default: Any = None, **_kwargs: Any) -> Any:  # noqa: ANN401
+        # A read for a compare-and-set decodes its own copy, as the store's does.
+        return SimpleNamespace(value=copy.deepcopy(self.apps), raw=None)
+
+    async def write_config_if_unchanged(self, _key: str, _snapshot: Any, value: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        self.written = value
+
 
 @pytest.mark.asyncio
 async def test_a_refused_connector_app_update_leaves_the_cached_list_as_it_was() -> None:
@@ -387,6 +395,64 @@ async def test_a_refused_connector_app_update_leaves_the_cached_list_as_it_was()
         await _update_connector_app(apps)
 
     assert apps.apps == read
+
+
+def _update_request(body: dict[str, Any]) -> MagicMock:
+    request = MagicMock()
+    request.json = AsyncMock(return_value=body)
+    request.state.user = {"userId": "u1", "orgId": "org-1"}
+    request.app.container.logger = MagicMock(return_value=MagicMock())
+    return request
+
+
+@pytest.mark.asyncio
+async def test_a_refused_rename_of_a_connector_app_leaves_the_cached_list_as_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rename-only edit of an app with a stored http destination is refused, and the name it sent is not left in the
+    list later cached reads return."""
+    monkeypatch.setattr(router, "is_request_admin", lambda _request: True)
+    apps = _CachedApps([_stored_app(instanceUrl="http://jira.corp.example")])
+    read = copy.deepcopy(apps.apps)
+
+    with pytest.raises(HTTPException) as refused:
+        await router.update_oauth_config(
+            "CustomApp", "app-1", _update_request({"oauthInstanceName": "Renamed"}), config_service=apps,
+        )
+
+    assert refused.value.status_code == HttpStatusCode.BAD_REQUEST.value
+    assert apps.apps == read and apps.written is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("top_level", [
+    {"tokenUrl": "http://auth.example.com/oauth/token"},
+    {"authorizeUrl": "http://auth.example.com/oauth/authorize"},
+], ids=["http_token_url", "http_authorize_url"])
+async def test_a_connector_app_update_that_keeps_a_stored_http_top_level_destination_is_refused(
+    top_level: dict[str, str],
+) -> None:
+    """The sign-in flow reads the app's top-level URLs: one the update kept is checked as the nested ones are."""
+    apps = _Apps([{**_stored_app(tokenUrl="https://auth.example.com/oauth/token"), **top_level}])
+
+    with pytest.raises(HTTPException) as refused:
+        await _update_connector_app(apps)
+
+    assert refused.value.status_code == HttpStatusCode.BAD_REQUEST.value
+    assert apps.written is None
+
+
+@pytest.mark.asyncio
+async def test_a_connector_app_update_that_keeps_a_stored_https_top_level_destination_is_saved() -> None:
+    apps = _Apps([{
+        **_stored_app(tokenUrl="https://auth.example.com/oauth/token"),
+        "tokenUrl": "https://auth.example.com/oauth/token",
+        "authorizeUrl": "https://auth.example.com/oauth/authorize",
+    }])
+
+    assert await _update_connector_app(apps) == "app-1"
+    [saved] = apps.written or []
+    assert saved["tokenUrl"] == "https://auth.example.com/oauth/token"
 
 
 @pytest.mark.asyncio

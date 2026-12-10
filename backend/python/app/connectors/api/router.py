@@ -315,6 +315,7 @@ from app.utils.oauth_config import (
     SALESFORCE_INSTANCE_URL_ERROR,
     SALESFORCE_LOGIN_URL_ERROR,
     check_oauth_url_settings,
+    validate_oauth_destinations,
     check_salesforce_login_url_setting,
     extract_oauth_error_message,
     get_oauth_config,
@@ -7721,6 +7722,23 @@ async def _update_oauth_infrastructure_fields(
     oauth_registry = get_oauth_config_registry()
     oauth_registry_config = oauth_registry.get_config(connector_type)
 
+    # The sign-in flow reads the app's top-level authorize and token URLs. One kept from the stored app
+    # (an update that did not send it) is checked as the nested ones are, so an http one is refused, not
+    # kept; the registry's own default is code, not a stored value.
+    registry_defaults = {
+        AuthFieldKeys.AUTHORIZE_URL: getattr(oauth_registry_config, "authorize_url", None),
+        AuthFieldKeys.TOKEN_URL: getattr(oauth_registry_config, "token_url", None),
+    }
+    kept_destinations = {
+        key: oauth_config[key]
+        for key, default in registry_defaults.items()
+        if oauth_config.get(key) and oauth_config[key] != default
+    }
+    try:
+        validate_oauth_destinations(connector_type, kept_destinations)
+    except ValueError as e:
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(e)) from e  # user-written message
+
     if not oauth_registry_config:
         return
 
@@ -11029,7 +11047,11 @@ async def _get_oauth_configs_from_etcd(
         List of OAuth configs (empty list if none found)
     """
     config_path = _get_oauth_config_path(connector_type)
-    oauth_configs = await config_service.get_config(config_path, default=[], use_cache=False, raise_on_error=True)
+    # A copy: the uncached read still leaves the list it returns in the store's cache, and a route that
+    # changes an app and is then refused (a stored http destination) must not change later cached reads.
+    oauth_configs = copy.deepcopy(
+        await config_service.get_config(config_path, default=[], use_cache=False, raise_on_error=True)
+    )
     return oauth_configs if isinstance(oauth_configs, list) else []
 
 
