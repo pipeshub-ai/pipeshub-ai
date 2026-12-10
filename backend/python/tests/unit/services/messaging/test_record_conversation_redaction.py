@@ -106,12 +106,12 @@ async def test_a_failed_redaction_fails_the_delete_so_the_broker_redelivers() ->
         await world.delete()
 
 
-async def test_a_late_delete_of_an_id_live_again_redacts_nothing() -> None:
+async def test_a_late_delete_of_an_id_live_again_still_redacts_the_earlier_life_s_text() -> None:
     world = World([LIVE])
 
     await world.delete()
 
-    world.handler._redact_conversations.assert_not_awaited()
+    world.handler._redact_conversations.assert_awaited_once_with(ORG, [REC])
 
 
 # --- redactConversationRecords ----------------------------------------------------------------------------------

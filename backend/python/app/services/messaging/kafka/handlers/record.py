@@ -2828,8 +2828,7 @@ class RecordEventHandler(BaseEventService):
                 # The steps below are keyed by the record id. An id that is live again (purged, then pushed under
                 # the same key) belongs to a new life that this late event must not strip. The embeddings above and
                 # the hand-over below are keyed by the old copy's virtualRecordId, which a re-created id does not reuse.
-                live_again = await self._superseded_delete(record_id)
-                if not live_again:
+                if not await self._superseded_delete(record_id):
                     await self._forget_replay_set(record_id)
                     entity_store = self._entity_vector_store()
                     if entity_store is not None:
@@ -2864,9 +2863,11 @@ class RecordEventHandler(BaseEventService):
                         )
                     await self._request_code_edge_build_for_deleted(payload)
                 await self._hand_over_shared_copy(payload, org_id)
-                if org_id and not live_again:
+                if org_id:
                     # After the hand-over, which must not wait on Node: the record's text in stored conversations goes
-                    # too. A failure raises, so the broker redelivers; both steps are idempotent.
+                    # too. A failure raises, so the broker redelivers; both steps are idempotent. Not behind the
+                    # live-again guard: what the earlier life's answers quote is that life's text, which this delete
+                    # removes; a citation a new life got in the meantime only loses its text, and shows as unavailable.
                     await self._redact_conversations(org_id, [record_id])
                 # Yield both events since delete is complete
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))

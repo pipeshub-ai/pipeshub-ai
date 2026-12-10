@@ -3009,6 +3009,25 @@ export class MongoConversationRepository implements ConversationRepository {
         }
       }
     }
+    // A legacy chat copied into rows while this ran may have been written after the row pass above, from what the copy
+    // read before the legacy pass: its rows name the chat's id as their session and carry no `sourcesRead`, and go
+    // through the row pass again. The copy re-reads the chat after it writes (`chat_sessions.migration.ts`), so a copy
+    // written after this pass sees the legacy pass's work and clears itself.
+    for (let i = 0; i < legacyIds.length; i += REDACT_PAGE) {
+      const copied = await ChatSessionMessage.find(
+        {
+          orgId: org,
+          sessionId: { $in: legacyIds.slice(i, i + REDACT_PAGE) },
+          sourcesRead: { $exists: false },
+          'parts.0': { $exists: true },
+        },
+        { _id: 1, parts: 1 },
+      ).lean();
+      for (const row of copied) {
+        if (await withoutToolResultsOf(row._id, org, row.parts))
+          done.messages += 1;
+      }
+    }
     // The citations last: an unredacted one is how a later pass finds what a stopped call left.
     for (let i = 0; i < cited.length; i += REDACT_PAGE) {
       const docs = await Citation.find(
@@ -3038,22 +3057,6 @@ export class MongoConversationRepository implements ConversationRepository {
         { ordered: false },
       );
       done.citations += written.modifiedCount;
-    }
-    // A legacy chat that was being copied into rows while this ran may have written them after the row pass above, from
-    // what it read before: its copy names the chat's id as its session, and goes through the row pass again.
-    for (let i = 0; i < legacyIds.length; i += REDACT_PAGE) {
-      const copied = await ChatSessionMessage.find(
-        {
-          orgId: org,
-          sessionId: { $in: legacyIds.slice(i, i + REDACT_PAGE) },
-          'parts.0': { $exists: true },
-        },
-        { _id: 1, parts: 1 },
-      ).lean();
-      for (const row of copied) {
-        if (await withoutToolResultsOf(row._id, org, row.parts))
-          done.messages += 1;
-      }
     }
     return done;
   }

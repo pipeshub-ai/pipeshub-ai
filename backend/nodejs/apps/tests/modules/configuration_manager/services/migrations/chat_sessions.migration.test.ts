@@ -8,7 +8,6 @@ import { Conversation } from '../../../../../src/modules/enterprise_search/schem
 import { AgentConversation } from '../../../../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { ChatSession } from '../../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../../../src/modules/enterprise_search/schema/chat.session.message.schema';
-import Citation from '../../../../../src/modules/enterprise_search/schema/citation.schema';
 
 const makeLogger = () => ({
   info: sinon.stub(),
@@ -288,32 +287,42 @@ describe('ChatSessionsMigration', () => {
     expect(written.agentConversationsMigrated).to.equal(true);
   });
 
-  for (const deleted of [true, false]) {
-    it(`copies a chat that cites a ${deleted ? 'deleted' : 'live'} record ${deleted ? 'without' : 'with'} its tool results`, async () => {
+  for (const redactedMeanwhile of [true, false]) {
+    it(`a copy ${redactedMeanwhile ? 'loses' : 'keeps'} the tool results a deleted record's redaction ${redactedMeanwhile ? 'took' : 'did not take'} from its legacy chat after the read`, async () => {
       const kv = makeKvStore({
         [configPaths.chatKbFiltersMigration]: 'true',
         [configPaths.chatSessionsMigration]: JSON.stringify({ agentConversationsMigrated: true }),
       });
-      const citationId = new mongoose.Types.ObjectId();
       const tool = { type: 'tool_call', toolName: 'search', resultPreview: 'Carol earns 185k' };
-      const legacyDoc = makeLegacyDoc({
-        messages: [
-          makeMessage({ messageType: 'bot_response', parts: [tool], citations: [{ citationId }] }),
-          makeMessage({ messageType: 'bot_response', parts: [tool] }),
-        ],
-      });
+      const withTool = makeMessage({ messageType: 'bot_response', parts: [tool, { type: 'text', content: 'a' }] });
+      const plain = makeMessage({ messageType: 'bot_response', parts: [{ type: 'text', content: 'b' }] });
+      const legacyDoc = makeLegacyDoc({ messages: [withTool, plain] });
       stubLegacyModel(Conversation, { batches: [[legacyDoc]] });
       sinon.stub(AgentConversation, 'find');
       stubChatSession();
-      const exists = sinon.stub(Citation, 'exists').resolves(deleted ? ({ _id: citationId } as never) : null);
+      // What the legacy chat holds when it is read again, after the copy was written.
+      const reread = sinon.stub(Conversation.collection, 'findOne').resolves({
+        _id: legacyDoc._id,
+        messages: [
+          { _id: withTool._id, parts: redactedMeanwhile ? [{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: 'a' }] : withTool.parts },
+          { _id: plain._id, parts: plain.parts },
+        ],
+      } as never);
       const messageStubs = stubChatSessionMessage({ perDocCount: () => 2 });
+      const cleared = sinon.stub(ChatSessionMessage.collection, 'updateOne').resolves({} as never);
 
       await new ChatSessionsMigration(makeLogger() as any, kv as any).run();
 
-      expect((exists.firstCall.args[0] as any)['metadata.recordDeleted']).to.equal(true);
-      const ops = messageStubs.bulkWrite.firstCall.args[0];
-      const parts = ops.map((op: any) => op.updateOne.update.$setOnInsert.parts);
-      expect(parts).to.deep.equal(deleted ? [[{ type: 'tool_call', toolName: 'search' }], [{ type: 'tool_call', toolName: 'search' }]] : [[tool], [tool]]);
+      expect(messageStubs.bulkWrite.calledBefore(reread)).to.equal(true);
+      if (redactedMeanwhile) {
+        expect(cleared.calledOnce).to.equal(true);
+        expect(cleared.firstCall.args).to.deep.equal([
+          { _id: withTool._id },
+          { $set: { parts: [{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: 'a' }] } },
+        ]);
+      } else {
+        expect(cleared.called).to.equal(false);
+      }
     });
   }
 
