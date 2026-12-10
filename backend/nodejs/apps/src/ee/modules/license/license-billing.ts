@@ -669,7 +669,8 @@ const plansAnswer = z.object({
   launchOffer: z
     .object({
       percentOff: z.number().positive().max(100),
-      endsAt: z.string().refine((value) => !Number.isNaN(Date.parse(value))),
+      // A real calendar date with a timezone, so every browser hides the offer at the same instant.
+      endsAt: z.iso.datetime({ offset: true }),
     })
     .nullable(),
 });

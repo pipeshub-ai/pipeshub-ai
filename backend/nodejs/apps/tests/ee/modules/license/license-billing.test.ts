@@ -559,6 +559,15 @@ describe('licence: trial, development key, purchase and renewal through the bill
         },
       };
       expect((await getRoute('plans')).status).to.equal(502);
+
+      // Date.parse would accept both: one rolls over to March 2, the other has no timezone.
+      for (const endsAt of ['2027-02-30T00:00:00Z', '2027-06-30T23:59:59']) {
+        replies['GET /v1/plans'] = {
+          status: 200,
+          body: { ...prices, launchOffer: { percentOff: 30, endsAt } },
+        };
+        expect((await getRoute('plans')).status).to.equal(502);
+      }
     });
   });
 

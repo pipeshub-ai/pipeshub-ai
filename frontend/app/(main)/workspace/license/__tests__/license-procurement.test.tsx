@@ -362,12 +362,13 @@ describe('License page: buying', () => {
   it('shows the launch offer and the discounted first year while it runs', async () => {
     api.plans.mockResolvedValue({
       plans: [{ id: 'enterprise_annual', unitAmount: 24000, currency: 'usd' }],
-      launchOffer: { percentOff: 30, endsAt: '2027-03-31T23:59:59.000Z' },
+      // Far off, so the fetcher's expiry check never drops it during a real run.
+      launchOffer: { percentOff: 30, endsAt: '2099-03-31T23:59:59.000Z' },
     });
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
     expect(
-      await screen.findByText(/Launch offer: 30% off the first 12 months of a first purchase, until March 31, 2027\./),
+      await screen.findByText(/Launch offer: 30% off the first 12 months of a first purchase, until March 31, 2099\./),
     ).toBeTruthy();
     type('Number of users', '10');
     expect(await screen.findByText(/Your first year: \$1,680\.00\./)).toBeTruthy();
@@ -435,6 +436,22 @@ describe('License page: buying', () => {
       cleanup();
       api.subscription.mockClear();
     }
+  });
+
+  it("keeps Buy hidden for a new key whose subscription can't be read, after the old key's subscription ended", async () => {
+    const graceOf = (licenseId: string) => view({ status: 'grace', license: license({ type: 'pro', licenseId }) });
+    api.getStatus.mockResolvedValue(graceOf('lic-1'));
+    api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
+    renderPage();
+    expect(await screen.findByRole('button', { name: 'Buy' })).toBeTruthy();
+    // Another bought key, also in its grace; its subscription read fails, so whether it ended is unknown.
+    api.subscription.mockRejectedValue(new Error('billing down'));
+    api.install.mockResolvedValue({ installed: true, alreadyInstalled: false, status: graceOf('lic-2') });
+    api.getStatus.mockResolvedValue(graceOf('lic-2'));
+    type('License key', JSON.stringify({ license: { licenseId: 'lic-2' }, signature: 'sig' }));
+    click('Install key');
+    await waitFor(() => expect(api.subscription).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull());
   });
 
   it('locks the order while the checkout opens, so the order sent is the one on screen', async () => {

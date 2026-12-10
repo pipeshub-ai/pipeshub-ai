@@ -75,8 +75,8 @@ export default function LicensePage() {
   const [keyText, setKeyText] = useState('');
   const [installing, setInstalling] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
-  // Read by the subscription panel: whether a bought key's subscription has ended, so Buy can come back in the grace.
-  const [subscriptionEnded, setSubscriptionEnded] = useState(false);
+  // Set by the subscription panel: the key whose subscription it read as ended, so Buy can come back in that key's grace.
+  const [endedLicenseId, setEndedLicenseId] = useState<string | null>(null);
   // Bumped by every edit and file pick, so a file read that finishes late never replaces newer input.
   const inputGeneration = useRef(0);
 
@@ -263,14 +263,14 @@ export default function LicensePage() {
               key={view?.license?.licenseId}
               onInstalled={installed}
               onKeyUpdated={renewed}
-              onEnded={setSubscriptionEnded}
+              onEnded={(ended) => setEndedLicenseId(ended ? (view?.license?.licenseId ?? null) : null)}
             />
           )}
 
           {neverHadKey && <TrialFlow onInstalled={installed} />}
 
           {/* Hidden while a bought key runs; back in its grace once the subscription is read as ended, not while it may renew. */}
-          {view && !(inForce && purchased && !(view.status === 'grace' && subscriptionEnded)) && <BuyFlow />}
+          {view && !(inForce && purchased && !(view.status === 'grace' && !!view.license && endedLicenseId === view.license.licenseId)) && <BuyFlow />}
 
           {view && !(inForce && purchased) && <DevelopmentFlow onInstalled={installed} />}
 
