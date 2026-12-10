@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import RecordRelations
 from app.modules.code_graph.symbol_index import OVERRIDING_KINDS
 from app.modules.parsers.code_parser.models import FILLER_KINDS
@@ -641,27 +642,27 @@ async def get_neighbour_impl(
     ``edge_types=["IMPORTS"]``: importers, no walk).
     """
     if offset < 0:
-        return {"error": "offset must be 0 or greater"}
+        return public_error("offset must be 0 or greater")
     if direction not in ("inbound", "outbound", "any"):
-        return {"error": "direction must be 'inbound', 'outbound' or 'any'"}
+        return public_error("direction must be 'inbound', 'outbound' or 'any'")
 
     # Rejected, not filtered. Dropping an unrecognized type and carrying on
     # would answer a typo (`['CALL']`) with every relation instead of none --
     # a narrower request silently becoming the broadest possible one.
     unknown = [e for e in (edge_types or []) if e not in CODE_RELATIONS]
     if unknown:
-        return {"error": (
+        return public_error(
             f"unknown edge_types {unknown}. Valid: {', '.join(CODE_RELATIONS)}"
-        )}
+        )
     relations = list(edge_types) if edge_types else list(CODE_RELATIONS)
     asked = int(depth or 1)
     depth = max(1, min(asked, max_depth))
 
     if not file_path and not qualified_name:
-        return {"error": (
+        return public_error(
             "Give `file_path`, `record_id`, or `qualified_name` — a walk needs "
             "somewhere to start."
-        )}
+        )
 
     # One payload for a missing anchor and a denied one: an error naming the
     # path for the miss would say which of the two the caller hit.
@@ -898,7 +899,7 @@ async def impact_impl(
     valid = [*IMPACT_RELATIONS, _IMPORTER_STEP]
     unknown = sorted(set(edge_types or ()) - set(valid))
     if unknown:
-        return {"error": f"unknown edge_types {unknown}. Valid: {', '.join(valid)}"}
+        return public_error(f"unknown edge_types {unknown}. Valid: {', '.join(valid)}")
     # IMPORTS is the importer step, not an edge the walk follows: an import fact starts at a file, not a symbol.
     relations = [r for r in (edge_types or IMPACT_RELATIONS) if r != _IMPORTER_STEP]
     with_importers = edge_types is None or bool({_IMPORTER_STEP, RecordRelations.IMPORTS_FROM.value} & set(edge_types))
