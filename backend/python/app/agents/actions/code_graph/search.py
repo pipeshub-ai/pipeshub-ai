@@ -216,11 +216,13 @@ async def _by_identifier(
 
 
 _GREP_KEYWORD = re.compile(r"^(?:async\s+def|def|class)\s+")
+# Up to the call's ``(``; C++ ``operator()`` keeps its own parentheses, being stored under that name.
+_UP_TO_CALL = re.compile(r"(?:operator\(\)|[^(])*")
 
 
 def _identifier_name(pattern: str) -> str:
     """The name in a grep-style pattern: ``def foo(x):``, ``class Foo:``, ``self.foo(``, ``mod:Foo``, ``a.b.foo``."""
-    name = _GREP_KEYWORD.sub("", pattern).split("(", 1)[0].strip().rstrip(":").strip()
+    name = _UP_TO_CALL.match(_GREP_KEYWORD.sub("", pattern)).group().strip().rstrip(":").strip()
     # The last dotted part, so ``self.`` / ``cls.`` and module prefixes go too.
     return name.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
 

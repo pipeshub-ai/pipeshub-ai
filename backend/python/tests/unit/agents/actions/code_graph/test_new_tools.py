@@ -5,7 +5,7 @@ from app.agents.actions.code_graph.neighbours import impact_impl
 from app.agents.actions.code_graph.query import entry_points_impl
 from app.agents.actions.code_graph.read import outline_impl
 from app.agents.actions.code_graph.results import without_marker
-from app.agents.actions.code_graph.search import search_code_impl
+from app.agents.actions.code_graph.search import _identifier_name, search_code_impl
 
 from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider, _block
 
@@ -89,6 +89,15 @@ async def test_identifier_search_reads_the_name_as_typed_past_the_row_cap(monkey
 async def test_identifier_search_reads_the_name_out_of_a_grep_line(pattern: str) -> None:
     out = await search_code_impl(**_ctx(QueryGraphProvider()), blob_store=None, pattern=pattern)
     assert [m["qualified_name"] for m in out["matches"]] == ["function:target"]
+
+
+@pytest.mark.parametrize(("pattern", "name"), [
+    ("operator()", "operator()"), ("S::operator()", "operator()"), ("operator()(int v)", "operator()"),
+    ("operator[]", "operator[]"), ("operator<<", "operator<<"), ("operator==", "operator=="),
+    ("operator new", "operator new"), ("def __call__(self):", "__call__"), ("foo(x)", "foo"), ("Foo.bar()", "bar"),
+])
+def test_identifier_name_keeps_cpp_operator_names_as_stored(pattern: str, name: str) -> None:
+    assert _identifier_name(pattern) == name
 
 
 async def test_identifier_search_reads_a_class_line_as_its_name() -> None:
