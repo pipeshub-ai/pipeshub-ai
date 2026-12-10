@@ -35,6 +35,8 @@ test.describe('One Filters button on a phone', () => {
     expect(box!.x + box!.width).toBeLessThanOrEqual(375);
     // The sheet's own title is the only one.
     await expect(page.getByText('Answer only from')).toHaveCount(1);
+    // Enter acts on the active row, so the list has to be there first.
+    await expect(panel.getByRole('option', { name: /Priya/ })).toBeVisible();
     await field.press('Enter');
     await expect(panel.getByText('1 selected')).toBeVisible();
     await shoot(page, 'filter-c-sheet');

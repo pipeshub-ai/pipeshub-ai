@@ -377,8 +377,9 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
     expect(peopleOf(body)).toEqual([{ roles: ['author'], ids: [ARJUN.id] }]);
     expect((body.appliedFilters as Record<string, unknown>).people).toEqual([{ roles: ['author'], ids: [ARJUN.id], labels: [ARJUN.name] }]);
     // Sent questions keep their read-only clause. A wide screen opens the right column, which hides them by design
-    // (panelTakesTabs, unchanged by this slice); a narrower window closes it, and the clause must show.
-    if (await page.getByRole('tab', { name: 'Context' }).isVisible()) await page.setViewportSize({ width: 900, height: 860 });
+    // (panelTakesTabs, unchanged by this slice); a narrower window closes it, and the clause must show. The resize is
+    // unconditional: whether the column has mounted by now is a race.
+    await page.setViewportSize({ width: 900, height: 860 });
     await expect(page.getByTestId('sent-composer-filter').first()).toBeVisible();
     test.info().annotations.push({ type: 'applied-row-visible', description: String(await page.getByTestId('composer-filters-row').isVisible()) });
   });

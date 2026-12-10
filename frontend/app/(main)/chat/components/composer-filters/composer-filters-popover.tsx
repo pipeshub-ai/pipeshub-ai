@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Box, Button, Checkbox, Flex, IconButton, Popover, Text, TextField, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -26,19 +26,21 @@ const MIN_QUERY = 2;
 const SEARCH_DEBOUNCE_MS = 250;
 
 type PeopleStatus = 'loading' | 'ready' | 'error' | 'short';
+const EMPTY_PEOPLE: PersonOption[] = [];
 
 /**
  * The People group's rows, from the people lookup. A reply that arrives after a newer query started is dropped, so
  * the list always matches what is typed.
  */
 function usePeopleOptions(agentKey: string | null | undefined, query: string) {
-  const [people, setPeople] = useState<PersonOption[]>([]);
+  // `forQuery` is the query the rows answer: rows of an older query are never offered for the one now typed.
+  const [result, setResult] = useState<{ rows: PersonOption[]; forQuery: string }>({ rows: [], forQuery: '' });
   const [status, setStatus] = useState<PeopleStatus>('loading');
 
   useEffect(() => {
     const q = query.trim();
     if (q.length > 0 && q.length < MIN_QUERY) {
-      setPeople([]);
+      setResult({ rows: [], forQuery: q });
       setStatus('short');
       return undefined;
     }
@@ -48,12 +50,12 @@ function usePeopleOptions(agentKey: string | null | undefined, query: string) {
       ChatApi.searchPeople({ q, agentKey }, controller.signal)
         .then((rows) => {
           if (controller.signal.aborted) return;
-          setPeople(rows);
+          setResult({ rows, forQuery: q });
           setStatus('ready');
         })
         .catch(() => {
           if (controller.signal.aborted) return;
-          setPeople([]);
+          setResult({ rows: [], forQuery: q });
           setStatus('error');
         });
     };
@@ -66,6 +68,7 @@ function usePeopleOptions(agentKey: string | null | undefined, query: string) {
     };
   }, [agentKey, query]);
 
+  const people = result.forQuery === query.trim() ? result.rows : EMPTY_PEOPLE;
   return { people, status };
 }
 
@@ -196,9 +199,17 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
   }, [peopleRows, extras.groups, key]);
 
   const active = options.find((o) => o.id === activeId) ?? options[0] ?? null;
+  // The field keeps focus, so the list does not follow the highlight by itself: after a key move, bring the row in.
+  const scrollToActive = useRef(false);
+  useEffect(() => {
+    if (!scrollToActive.current || !activeId) return;
+    scrollToActive.current = false;
+    document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeId]);
   const move = (delta: 1 | -1) => {
     if (options.length === 0) return;
     const at = active ? options.indexOf(active) : -1;
+    scrollToActive.current = true;
     setActiveId(options[(at + delta + options.length) % options.length].id);
   };
 
@@ -214,6 +225,8 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
   const total = composerValueCount(filters) + extras.chosen.length;
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // The Enter that confirms an IME composition belongs to the input method (some browsers report it as keyCode 229).
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     let handled = true;
     if (e.key === 'ArrowDown') move(1);
     else if (e.key === 'ArrowUp') move(-1);

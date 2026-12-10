@@ -55,6 +55,11 @@ export function useNewChatStartsEmpty(key: string): void {
   const prev = useRef(key);
   const current = useRef(key);
   useEffect(() => {
+    // The first question made a slot and took the new chat's filters: Undo would write to the key that is gone.
+    if (isNewChatKey(prev.current) && !isNewChatKey(key) && undoToastId) {
+      toast.dismiss(undoToastId);
+      undoToastId = null;
+    }
     useComposerFiltersStore.getState().onActiveKeyChange(prev.current, key);
     prev.current = key;
     current.current = key;

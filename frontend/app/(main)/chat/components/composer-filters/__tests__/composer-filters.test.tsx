@@ -38,6 +38,7 @@ const { NEW_CHAT_KEY, useComposerFiltersStore } = await import('@/chat/stores/co
 const { ComposerFiltersPanel, ComposerFiltersPopover } = await import('../composer-filters-popover');
 const { ComposerFiltersRow } = await import('../composer-filters-row');
 const { ComposerFiltersButton } = await import('../composer-filters-button');
+const { useComposerFilters, useNewChatStartsEmpty } = await import('../use-composer-filters');
 
 class NoopObserver {
   observe() {}
@@ -287,7 +288,8 @@ describe('People search', () => {
     fireEvent.keyDown(search(), { key: 'ArrowDown' });
     expect(search().getAttribute('aria-activedescendant')).toBe('composer-filter-opt-people-p-sam');
     fireEvent.change(search(), { target: { value: 'pr' } });
-    expect(search().getAttribute('aria-activedescendant')).toBe('composer-filter-opt-people-u-me');
+    // The rows of the old query go at once; the new reply brings the first row back as the active one.
+    await waitFor(() => expect(search().getAttribute('aria-activedescendant')).toBe('composer-filter-opt-people-u-me'));
   });
 
   it('C5: the listbox holds only groups and options, never a status or a spinner', async () => {
@@ -403,5 +405,98 @@ describe('fix round 1 (review S8)', () => {
     wrap(<ComposerFiltersPanel />);
     expect(screen.queryByText('is any of')).toBeNull();
     expect(screen.getByRole('button', { name: 'Remove Priya Shah' })).toBeTruthy();
+  });
+});
+
+describe('review round: lookups, keys and Undo', () => {
+  it('rows of an older query are not selectable while a newer query is pending; finished results stay selectable', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      searchPeople.mockResolvedValue([PRIYA]);
+      wrap(<ComposerFiltersPanel />);
+      fireEvent.change(search(), { target: { value: 'pr' } });
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+      });
+      await screen.findByText('Priya Shah');
+      // Finished results stay selectable.
+      fireEvent.keyDown(search(), { key: 'Enter' });
+      expect(filters().get(NEW_CHAT_KEY).people.map((p) => p.id)).toEqual(['p-priya']);
+      fireEvent.keyDown(search(), { key: 'Enter' });
+      expect(filters().get(NEW_CHAT_KEY).people).toEqual([]);
+
+      // A newer query whose reply has not come: the old row is gone, so neither Enter nor a click can pick it.
+      searchPeople.mockReturnValue(new Promise(() => undefined));
+      fireEvent.change(search(), { target: { value: 'sa' } });
+      expect(screen.queryByText('Priya Shah')).toBeNull();
+      fireEvent.keyDown(search(), { key: 'Enter' });
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+      });
+      fireEvent.keyDown(search(), { key: 'Enter' });
+      expect(screen.queryByText('Priya Shah')).toBeNull();
+      expect(filters().get(NEW_CHAT_KEY).people).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Up and Down scroll the active row into view', async () => {
+    searchPeople.mockResolvedValue([ME, PRIYA, SAM]);
+    wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Sam Lee');
+    const spy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined);
+    try {
+      fireEvent.keyDown(search(), { key: 'ArrowDown' });
+      await waitFor(() => expect(spy).toHaveBeenCalled());
+      const row = screen.getByRole('option', { name: /Priya Shah/ });
+      expect(spy.mock.instances.at(-1)).toBe(row);
+      expect(spy).toHaveBeenLastCalledWith({ block: 'nearest' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('Enter that confirms an IME composition ticks nothing', async () => {
+    searchPeople.mockResolvedValue([ME, PRIYA]);
+    wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Priya Shah');
+    fireEvent.keyDown(search(), { key: 'Enter', isComposing: true });
+    expect(filters().get(NEW_CHAT_KEY).people).toEqual([]);
+    // Some browsers report the confirming Enter after composition ended, with keyCode 229.
+    fireEvent.keyDown(search(), { key: 'Enter', keyCode: 229 });
+    expect(filters().get(NEW_CHAT_KEY).people).toEqual([]);
+    fireEvent.keyDown(search(), { key: 'Enter' });
+    expect(filters().get(NEW_CHAT_KEY).people.map((p) => p.id)).toEqual(['u-me']);
+  });
+
+  function Host() {
+    const { key } = useComposerFilters();
+    useNewChatStartsEmpty(key);
+    return <ComposerFiltersPanel />;
+  }
+
+  it('Undo is withdrawn when the first question adopts the new chat, and kept while the conversation stays', async () => {
+    searchPeople.mockResolvedValue([PRIYA]);
+    wrap(<Host />);
+    fireEvent.click(await screen.findByText('Priya Shah'));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(toastSuccess).toHaveBeenCalledTimes(1);
+    // Before the first send the new chat keeps its key: Undo stays.
+    expect(toastDismiss).not.toHaveBeenCalled();
+    // The first question makes a slot and adopts the new chat: Undo would write to a key nobody reads.
+    act(() => useChatStore.setState({ activeSlotId: 'slot-1' }));
+    await waitFor(() => expect(toastDismiss).toHaveBeenCalledWith('toast-1'));
+  });
+
+  it('Undo in an existing conversation is not withdrawn by anything but a pick', async () => {
+    useChatStore.setState({ activeSlotId: 'slot-1' });
+    filters().setPeople('slot-1', [{ id: 'p-priya', name: 'Priya Shah' }]);
+    searchPeople.mockResolvedValue([PRIYA]);
+    wrap(<Host />);
+    await screen.findByText('Priya Shah');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    await act(async () => undefined);
+    expect(toastDismiss).not.toHaveBeenCalled();
   });
 });
