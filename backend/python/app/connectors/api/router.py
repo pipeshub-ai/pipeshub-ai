@@ -315,13 +315,13 @@ from app.utils.oauth_config import (
     SALESFORCE_INSTANCE_URL_ERROR,
     SALESFORCE_LOGIN_URL_ERROR,
     check_oauth_url_settings,
-    validate_oauth_destinations,
     check_salesforce_login_url_setting,
     extract_oauth_error_message,
     get_oauth_config,
     oauth_app_owner,
     oauth_app_usable_by,
     pin_oauth_urls,
+    validate_oauth_destinations,
 )
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
 from app.utils.oauth_redirect import resolve_oauth_base_url
