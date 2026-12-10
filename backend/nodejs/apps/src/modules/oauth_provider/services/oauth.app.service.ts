@@ -920,7 +920,8 @@ export class OAuthAppService {
             { knowledgeLimit: previousStoredLimit },
             {
               overKnowledgeLimit: updated.knowledgeLimit ?? null,
-              overClientCredentials: hadClientCredentials && hasClientCredentials,
+              overClientCredentials:
+                hadClientCredentials && hasClientCredentials,
               ignoreStale: true,
             },
           );
