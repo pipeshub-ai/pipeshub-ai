@@ -162,3 +162,53 @@ describe('The OpenAPI file documents the rate limiters\' 429 as they send it', (
     expect(wrong, wrong.join('\n')).to.deep.equal([])
   })
 })
+
+describe('The rate-limit wording matches what the app-wide limiter does', () => {
+  // Folded YAML: one line each, whatever the file's wrapping.
+  const intro = String(spec.info.description).replace(/\s+/g, ' ')
+  const rateLimits = intro.slice(intro.indexOf('**Rate limits.**'))
+  const rateLimited = String(spec.components.responses.RateLimited.description).replace(/\s+/g, ' ')
+
+  it('names the credential that selects the per-user bucket: a bearer JWT in the Authorization header', () => {
+    for (const text of [rateLimits, rateLimited]) {
+      expect(text).to.include('valid bearer JWT in its `Authorization` header')
+      expect(text).not.to.include('valid session token')
+    }
+  })
+
+  it('RateLimited says sign-in, password and token routes are always counted per address', () => {
+    expect(rateLimited).to.include('sign-in, password and token routes are always counted per address')
+  })
+
+  it('a page load is refused by the bucket it is counted in, not only its address', () => {
+    expect(rateLimits).to.include('the bucket it is counted in')
+    expect(rateLimits).not.to.include('while its address is over the limit')
+  })
+
+  it('only the app-wide limiter answers a browser navigation with the HTML page; a route\'s limiter answers JSON', async () => {
+    expect(rateLimits).to.include('the app-wide limiter\'s refusal of a browser navigation')
+    expect(rateLimits).to.include('answers the same JSON body, to a browser navigation too')
+
+    const navigation = { accept: 'text/html,application/xhtml+xml,*/*;q=0.8' }
+    const answer = async (limiter: express.RequestHandler): Promise<string | null> => {
+      const app = express()
+      app.use(limiter)
+      app.get('/x', (_req, res) => { res.status(200).json({ ok: true }) })
+      const server = app.listen(0, '127.0.0.1')
+      await new Promise((done) => server.once('listening', done))
+      try {
+        const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/x`
+        await fetch(url, { headers: navigation })
+        const res = await fetch(url, { headers: navigation })
+        expect(res.status).to.equal(429)
+        return res.headers.get('content-type')
+      } finally {
+        server.close()
+      }
+    }
+    expect(await answer(createGlobalRateLimiter(logger, 1))).to.match(/^text\/html/)
+    expect(await answer(createKeyedRateLimiter(logger, {
+      prefix: `docs-${Math.random()}`, maxRequestsPerMinute: 1, message: 'Slow down',
+    }))).to.match(/^application\/json/)
+  })
+})
