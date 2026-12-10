@@ -200,12 +200,11 @@ class TestTextAfterTheLastHunk:
         assert _applies(tmp_path, {"f.txt": "-- x\n"}, diff)
 
     @needs_git
-    def test_an_empty_git_file_section_under_an_over_counted_hunk_is_still_dropped(self, tmp_path) -> None:
-        # a/ b/ prefixes make the pair a real header even while the hunk is short of its declared lines.
-        diff = "--- a/f.py\n+++ b/f.py\n@@ -1,2 +1,2 @@\n-old\n+new\n--- a/empty.py\n+++ b/empty.py\n"
-        out = repair_diff_blocks(_block(diff))
-        assert "empty.py" not in out
-        assert _applies(tmp_path, {"f.py": "old\n"}, _patch(out))
+    def test_a_counted_pair_with_git_prefixes_is_kept_as_body(self, tmp_path) -> None:
+        # The hunk owes one more line each side, so git reads the pair as "-- a/x" replaced by "++ b/x".
+        diff = "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n-old\n+new\n--- a/x\n+++ b/x\n"
+        assert repair_diff_blocks(_block(diff)) == _block(diff)
+        assert _applies(tmp_path, {"f.txt": "old\n-- a/x\n"}, diff)
 
     def test_header_like_pairs_naming_no_file_never_recount_the_hunk(self, monkeypatch) -> None:
         # Each recount scans the hunk so far; doing it per pair made a hunk of such pairs quadratic.
