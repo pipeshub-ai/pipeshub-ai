@@ -16,12 +16,14 @@ from box_behaviour_fakes import (
     CONNECTOR_ID,
     FakeBoxApi,
     FakeBoxRecordsDb,
+    SERVICE_ACCOUNT_ID,
     FakeCheckpointStore,
     ready_connector,
 )
 
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.registry.filters import FilterCollection, SyncFilterKey
+from app.connectors.sources.box import connector as box_connector_module
 from app.connectors.sources.box import pickers
 from app.connectors.sources.box.pickers import (
     NOT_A_FOLDER_LINK,
@@ -771,6 +773,36 @@ async def test_the_owner_of_each_folder_a_search_offers_is_kept_for_the_sync(
 
     assert _options(got) == [("101", "Finance — ann@acme.test")]
     assert await connector._read_browsed_owners() == {"101": "7"}
+
+
+@pytest.mark.parametrize("enterprise_search", [True, False], ids=["enterprise_search", "each_user_read"])
+async def test_a_folder_the_service_account_owns_is_offered_but_its_owner_is_not_kept(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, enterprise_search: bool,
+) -> None:
+    """No walk reads the service account's own content, so a folder it owns is offered, but kept as its owner a sync
+    would tell it as waiting for that account to sign in to PipesHub, which it never does. It is not kept: a sync that
+    does not find the folder tells it as not found."""
+    world.add_folder("900", "App files", owner=SERVICE_ACCOUNT_ID)
+    world.enterprise_search = enterprise_search
+    connector = await _connector(db, checkpoints)
+
+    got = await connector.get_filter_options(FOLDERS, search="App files", limit=50)
+
+    assert "900" in [o.id for o in got.options]
+    assert "900" not in await connector._read_browsed_owners()
+
+
+async def test_a_folder_offered_again_is_kept_as_the_most_recent(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The kept owners are bounded, the least recently offered dropped first: a folder offered again with the same owner
+    is the most recent, so a folder offered after it drops one offered less recently, never it."""
+    monkeypatch.setattr(box_connector_module, "_MAX_BROWSED_OWNERS", 3)
+    connector = await _connector(db, checkpoints)
+    for folder_id in ("a", "b", "c", "a", "d"):
+        await connector.remember_browsed_owners({folder_id: "7"})
+
+    assert list(await connector._read_browsed_owners()) == ["c", "a", "d"]
 
 
 async def test_a_listing_whose_owners_cannot_be_kept_still_answers(

@@ -3226,7 +3226,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         async with self._browsed_owners_lock:
             try:
                 stored = await self._read_browsed_owners()
-                if all(stored.get(k) == v for k, v in owners.items()):
+                # Already kept, and the most recent: a folder offered again is moved last, the least recently offered
+                # being the first the bound drops.
+                if list(stored.items())[-len(owners):] == list(owners.items()):
                     return
                 merged = {k: v for k, v in stored.items() if k not in owners}
                 merged.update(owners)
@@ -3274,6 +3276,12 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._chosen_pending_unknown = self._chosen_pending_unknown or active is None
         return None
 
+    def _trashed_chosen(self, folder_id: str) -> None:
+        """A chosen folder a read found in the trash: not found, a settled answer, so it no longer waits for its owner
+        this run either (held when the run began, before its owner trashed it)."""
+        self._chosen_trashed.add(folder_id)
+        self._chosen_pending_owners.pop(folder_id, None)
+
     async def _chosen_folder_place(self, folder_id: str, scope: BoxScope, also: Sequence[str] = ()) -> Ancestry | None:
         """A chosen folder's place, read as its owner: first the owner of its stored record, then the owner learned
         for it, then ``also``. A read by someone else that names another owner is made again as that owner, whose
@@ -3297,11 +3305,11 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             if not response.success:
                 self.logger.info("box.scope.chosen_folder_unread", extra={"item_id": folder_id})
                 if response.status == 404 and response.code == 'trashed':
-                    self._chosen_trashed.add(folder_id)
+                    self._trashed_chosen(folder_id)
                 continue
             entry = self._to_dict(response.data)
             if entry.get('item_status') == 'trashed':
-                self._chosen_trashed.add(folder_id)
+                self._trashed_chosen(folder_id)
                 return None
             actual = str((entry.get('owned_by') or {}).get('id') or '')
             if actual != owner:

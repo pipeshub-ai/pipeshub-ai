@@ -634,10 +634,13 @@ class BoxFilterPickers:
 
     async def _remember_owners(self, offered: Iterable[tuple[str, str]]) -> None:
         """The owner of each folder offered, where Box named one the app may act as: a sync that does not find a chosen
-        folder otherwise reads it as that owner alone (``BoxConnector.remember_browsed_owners``)."""
-        await self.c.remember_browsed_owners({
-            folder_id: owner for folder_id, owner in offered if owner and self.c._may_act_as(owner)
-        })
+        folder otherwise reads it as that owner alone (``BoxConnector.remember_browsed_owners``). Not the service account:
+        no walk reads its own content, and kept as an owner, a sync would tell its folder as waiting for it to sign in to
+        PipesHub, which it never does."""
+        owners = {folder_id: owner for folder_id, owner in offered if owner and self.c._may_act_as(owner)}
+        if owners and (service_id := await self._ds.service_account_id()):
+            owners = {folder_id: owner for folder_id, owner in owners.items() if owner != service_id}
+        await self.c.remember_browsed_owners(owners)
 
     async def _read_each(self, text: str, readers: list[str | None], first_offset: int) -> list[_Chunk]:
         gate = asyncio.Semaphore(_READS_AT_ONCE)

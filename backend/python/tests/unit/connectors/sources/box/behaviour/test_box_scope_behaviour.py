@@ -36,6 +36,8 @@ from app.services.notification.types import NotificationSeverity, NotificationTy
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from app.connectors.sources.box.scope import BoxScope
+
 ALICE, BOB, CAROL, DAN = "11", "12", "13", "14"
 NAMES = {ALICE: "alice", BOB: "bob", CAROL: "carol", DAN: "dan"}
 DOCS, SUB, SPEC, PLAN, PRIV, SECRET, NOTES = "101", "102", "103", "104", "105", "106", "107"
@@ -744,6 +746,30 @@ class TestIncludeByFolderPendingOwner:
         assert "entry 1 of the folder filter were not found" in notice
         assert checkpoints.kv[FOLDERS_TOLD] == {"told": [PROJ], "left_out": [], "pending": []}
         assert db.deleted_records == []
+
+    async def test_trashed_after_the_run_began_waiting_it_is_told_as_not_found(self, box_api, db, checkpoints) -> None:
+        """Proj waits for eve when the run begins; she shares it with alice, whose walk meets it at her root and learns
+        eve owns it, then trashes it before the run reads it again as her. Box says it is in the trash, a settled answer:
+        it is told as not found that run, no longer as waiting for her."""
+        connector = await eve_picked(box_api, db, checkpoints, browsed=True)
+        box_api.collaborate(PROJ, ALICE)
+        again_as_a_full_sync(checkpoints)
+        located_after_walk = connector._located_after_walk
+
+        async def trashed_after_the_walk() -> BoxScope:
+            assert PROJ in connector._chosen_pending_owners  # held for eve when the run began
+            box_api.trash(PROJ)
+            return await located_after_walk()
+
+        connector._located_after_walk = trashed_after_the_walk
+        connector.notify = AsyncMock()
+
+        await connector.run_sync()
+
+        [notice] = folder_notices(connector)
+        assert "entry 1 of the folder filter were not found" in notice
+        assert pending_notices(connector) == []
+        assert checkpoints.kv[FOLDERS_TOLD] == {"told": [PROJ], "left_out": [], "pending": []}
 
     async def test_found_by_the_walk_after_it_was_held_the_note_says_no_action_is_needed(
         self, box_api, db, checkpoints,
