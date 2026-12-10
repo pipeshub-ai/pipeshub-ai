@@ -222,6 +222,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "ai-service", extras = ["telemetry"] },
     { name = "aiobotocore", specifier = "==3.10.0" },
     { name = "aiohttp", specifier = "==3.14.5" },
     { name = "aiokafka", specifier = "==0.14.0" },
@@ -342,7 +343,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=13.0.0,<14" },
     { name = "pillow-avif-plugin", specifier = "==1.6.0" },
     { name = "price-parser", specifier = ">=0.3.4" },
-    { name = "prometheus-client", specifier = "==0.26.0" },
+    { name = "prometheus-client", marker = "extra == 'telemetry'", specifier = "==0.26.0" },
     { name = "protobuf", specifier = ">=6.33.5,<7" },
     { name = "py-trello", specifier = "==0.20.1" },
     { name = "pydantic", specifier = "==2.14.1" },
@@ -416,7 +417,7 @@ requires-dist = [
     { name = "uvicorn", specifier = "==0.54.0" },
     { name = "zstandard", specifier = "==0.25.0" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["telemetry", "dev"]
 
 [[package]]
 name = "aiobotocore"

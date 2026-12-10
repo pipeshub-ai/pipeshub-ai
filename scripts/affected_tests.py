@@ -86,6 +86,7 @@ FAIL_SAFE = (
     "backend/nodejs/apps/src/modules/agent-harness/config.ts",
     "backend/nodejs/apps/src/modules/agent-harness/domain/errors.ts",
     "backend/python/app/harness/__init__.py",
+    "backend/python/app/harness/plugin_metrics.py",  # every component's metric ports come through it
     "backend/python/harness_core/__init__.py",
     "backend/python/tests/unit/harness/conftest.py",
     "backend/python/tests/unit/harness_core/__init__.py",

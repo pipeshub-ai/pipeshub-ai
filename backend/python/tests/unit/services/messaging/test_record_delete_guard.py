@@ -18,6 +18,7 @@ from app.models.entities import EntityType
 from app.services.messaging.config import IndexingEvent, StreamMessage
 from app.services.messaging.kafka.handlers import record as record_module
 from app.services.vector_db import membership
+from tests.support.platform_event_capture import event_calls
 from tests.support.record_handler import make_record_handler
 
 pytestmark = pytest.mark.unit
@@ -269,7 +270,7 @@ async def test_lagging_read_confirmed_twice() -> None:
     )
 
     both = World([LIVE, LIVE])
-    with patch.object(record_module, "record_delete_guard") as counted:
+    with event_calls("record.delete_guard.applied", "outcome") as counted:
         await both.delete()
     assert both.reads == [REC, REC]
     assert both.names == VRID_KEYED

@@ -24,8 +24,9 @@ import {
 } from '../src/modules/enterprise_search/utils/active-runs';
 import { createMockLogger, MockLogger } from './helpers/mock-logger';
 import { Logger } from '../src/libs/services/logger.service';
-import * as telemetryModule from '../src/libs/services/telemetry/telemetry.service';
-import * as metricsRefreshModule from '../src/modules/user_management/services/metrics.refresh.service';
+import * as telemetryModule from '../src/plugins/telemetry/telemetry.service';
+import { resetPlugins } from '../src/libs/plugins';
+import * as metricsRefreshModule from '../src/plugins/telemetry/metrics.refresh.service';
 import { KeyValueStoreService } from '../src/libs/services/keyValueStore.service';
 import * as dataEditionModule from '../src/libs/config/data-edition';
 import { OutboxDispatcher } from '../src/libs/services/outbox/outbox.dispatcher';
@@ -421,6 +422,8 @@ describe('Application', () => {
   let mockLogger: MockLogger;
 
   beforeEach(() => {
+    // Each case loads the build's plug-ins afresh, under its own environment.
+    resetPlugins();
     sandbox = sinon.createSandbox();
     mockLogger = createMockLogger();
     sandbox.stub(Logger, 'getInstance').returns(mockLogger as any);
@@ -440,6 +443,7 @@ describe('Application', () => {
   afterEach(() => {
     stopSessionEndReplay();
     sandbox.restore();
+    resetPlugins();
     // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
     setSeatGuard();
     setSignInGate();

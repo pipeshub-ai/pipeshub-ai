@@ -9,7 +9,7 @@ import {
 import { ConnectionError } from '../errors/database.errors';
 import { BadRequestError, InternalServerError } from '../errors/http.errors';
 import { Logger } from './logger.service';
-import { setMongoMissingIndexes } from './telemetry/telemetry-impl';
+import { emitPlatformEvent } from '../platform-events';
 
 const logger = Logger.getInstance({
   service: 'MongoDB Service',
@@ -214,7 +214,9 @@ export class MongoService {
       }),
     );
     const total = counts.reduce((sum, n) => sum + n, 0);
-    setMongoMissingIndexes(total);
+    emitPlatformEvent('docstore.mongo.missing_indexes.counted', {
+      count: total,
+    });
     logger.info('MongoDB index check finished', { missing: total });
   }
 

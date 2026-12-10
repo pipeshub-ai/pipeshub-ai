@@ -1,4 +1,0 @@
-from ..backend import NOOP
-
-PAGES_UNREAD = NOOP
-PARSE_NOTE_WRITE_FAILED = NOOP

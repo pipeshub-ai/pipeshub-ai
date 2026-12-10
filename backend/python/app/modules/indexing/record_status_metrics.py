@@ -1,7 +1,9 @@
-"""The refresh of ``pipeshub_records_by_indexing_status``: the graph's records counted by indexing status, for the ops exporter.
+"""The refresh of ``pipeshub_records_by_indexing_status``: the graph's records counted by indexing status, announced as
+``records.indexing_status.counted`` for the ops exporter.
 
-Started only when the exporter is on, and only the reporting worker counts (``should_run``): every uvicorn worker runs the
-lifespan, and one count per worker would multiply the reads and mix counts of different ages under the exporter's ``max``.
+Started only when something listens to that event (the exporter, when it is on), and only the reporting worker counts
+(``should_run``): every uvicorn worker runs the lifespan, and one count per worker would multiply the reads and mix counts of
+different ages under the exporter's ``max``.
 Refreshes run one after another; the next starts ``max(MIN_INTERVAL_S, DUTY x the last one's duration)`` later, so the count
 takes at most 1% of the store's time however large the graph grows. The store is asked to stop a count past ``TIMEOUT_S`` and
 the loop stops waiting for it then. A success is served until it is ``STALE_INTERVALS`` times the interval in force at that
@@ -16,9 +18,9 @@ import logging
 import time
 from typing import TYPE_CHECKING, NoReturn
 
+from app import platform_events
 from app.config.constants.arangodb import ProgressStatus
 from app.core.org_context import system
-from app.telemetry.ops_exporter import set_record_status_counts
 from app.utils import error_class
 from app.utils.logging_fields import log_event
 
@@ -32,6 +34,7 @@ DUTY = 100
 TIMEOUT_S = 60.0
 STALE_INTERVALS = 3
 _STATUSES = tuple(sorted(s.value for s in ProgressStatus))
+COUNTED = "records.indexing_status.counted"
 
 
 def fold_statuses(counts: Mapping[str, int]) -> dict[str, int]:
@@ -69,7 +72,7 @@ async def refresh_record_status(
                 # Dropped now if the next count would start past it: the count is never served once that old.
                 dropped = fresh_until is not None and now + interval > fresh_until
                 if dropped:
-                    set_record_status_counts(None)
+                    platform_events.emit("records.indexing_status.counted", records_by_status=None, fresh_until=None)
                     fresh_until = None
                 error_class.log_failure(logger, "indexing.status_counts.failed", e, level=logging.WARNING,
                                         include_error_text=False, series_dropped=dropped)
@@ -78,7 +81,7 @@ async def refresh_record_status(
                 interval = max(MIN_INTERVAL_S, DUTY * (now - started))
                 fresh_until = now + STALE_INTERVALS * interval
                 # The deadline also holds while a later count is still running: the exporter stops serving at it.
-                set_record_status_counts(counts, fresh_until=fresh_until, clock=clock)
+                platform_events.emit("records.indexing_status.counted", records_by_status=counts, fresh_until=fresh_until)
                 log_event(logger, "indexing.status_counts", duration_ms=round((now - started) * 1000),
                           **{status.lower(): n for status, n in counts.items()})
         _ = await sleep(interval)

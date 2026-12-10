@@ -17,6 +17,7 @@ from app.services.vector_db.qdrant.memory_sizing import (
     STATUS_UNKNOWN,
 )
 from app.utils.logger import log_record_fields
+from tests.support.platform_event_capture import event_calls
 
 LOGGER = logging.getLogger("tests.memory_guardrail")
 
@@ -104,20 +105,53 @@ def test_a_failing_report_warns_on_the_first_failure_in_a_row_only(guard, caplog
     assert levels == [logging.WARNING, logging.DEBUG, logging.WARNING]
 
 
-def test_the_gauges_follow_the_report(guard) -> None:
-    with patch.object(mg, "VECTOR_DB_MEMORY_INSUFFICIENT") as insufficient, \
-            patch.object(mg, "VECTOR_DB_MEMORY_AVAILABLE") as available, \
-            patch.object(mg, "VECTOR_DB_MEMORY_NEEDED") as needed:
+def test_each_report_is_announced_with_its_figures(guard) -> None:
+    with event_calls("vector_db.memory.reported") as reported:
         guard.observe(_report(STATUS_INSUFFICIENT))
+        kwargs = reported.call_args.kwargs
+        assert kwargs["store"] == "qdrant"
+        assert kwargs["insufficient"] is True
+        assert kwargs["available_bytes"] == 6 * GIB
+        assert kwargs["available_source"] == "configured"
+        assert kwargs["needed_bytes"] == 11 * GIB
+        assert kwargs["write_needed_bytes"] == 12 * GIB
+        assert kwargs["write_insufficient"] is False
+
+        guard.observe(_report(STATUS_UNKNOWN, available_gib=None, source=None))
+        kwargs = reported.call_args.kwargs
+        assert kwargs["insufficient"] is False
+        assert kwargs["available_bytes"] is None
+
+
+def test_the_plugin_gauges_follow_the_report() -> None:
+    from app.plugins.telemetry.modules import vector_memory_metrics as metrics
+
+    with patch.object(metrics, "VECTOR_DB_MEMORY_INSUFFICIENT") as insufficient, \
+            patch.object(metrics, "VECTOR_DB_MEMORY_AVAILABLE") as available, \
+            patch.object(metrics, "VECTOR_DB_MEMORY_NEEDED") as needed, \
+            patch.object(metrics, "VECTOR_DB_MEMORY_WRITE_NEEDED") as write_needed, \
+            patch.object(metrics, "VECTOR_DB_MEMORY_WRITE_INSUFFICIENT") as write_insufficient:
+        metrics.export_report(
+            "qdrant", needed_bytes=float(11 * GIB), index_bytes=0.0, points=0.0, insufficient=True,
+            available_bytes=float(6 * GIB), available_source="configured",
+            write_needed_bytes=float(12 * GIB), write_insufficient=True,
+        )
         insufficient.set.assert_called_with("qdrant", value=1.0)
         available.set.assert_called_with("qdrant", "configured", value=float(6 * GIB))
         needed.set.assert_called_with("qdrant", value=float(11 * GIB))
+        write_needed.set.assert_called_with("qdrant", value=float(12 * GIB))
+        write_insufficient.set.assert_called_with("qdrant", value=1.0)
 
         available.reset_mock()
-        guard.observe(_report(STATUS_UNKNOWN, available_gib=None, source=None))
+        metrics.export_report(
+            "qdrant", needed_bytes=float(11 * GIB), index_bytes=0.0, points=0.0, insufficient=False,
+            available_bytes=None, available_source=None, write_needed_bytes=None, write_insufficient=False,
+        )
         available.clear.assert_called_once()
         available.set.assert_not_called()
         insufficient.set.assert_called_with("qdrant", value=0.0)
+        write_needed.set.assert_called_once()
+        write_insufficient.set.assert_called_with("qdrant", value=0.0)
 
 
 @pytest.mark.parametrize(("raw", "expected"), [

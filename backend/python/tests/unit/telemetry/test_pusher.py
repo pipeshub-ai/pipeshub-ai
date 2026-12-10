@@ -1,4 +1,4 @@
-"""Unit tests for app.telemetry.pusher — the metrics push loop."""
+"""Unit tests for app.plugins.telemetry.pusher — the metrics push loop."""
 
 import asyncio
 import contextlib
@@ -7,8 +7,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.telemetry.event_buffer import event_buffer
-from app.telemetry.pusher import (
+from app.edition import DEFAULT_METRICS_PUSH_URL
+from app.plugins.telemetry.event_buffer import event_buffer
+from app.plugins.telemetry.pusher import (
     METRICS_CONFIG_KEY,
     REQUIRED_CONFIG_FIELDS,
     MetricsPusher,
@@ -120,6 +121,37 @@ class TestHeaders:
         assert headers["Authorization"] == "Bearer secret"
 
 
+class TestPushUrl:
+    def test_edition_default_matches_the_expected_one(self) -> None:
+        from tests.support.edition_defaults import DEFAULT_METRICS_PUSH_URL as expected
+
+        assert DEFAULT_METRICS_PUSH_URL == expected
+
+    async def test_stored_url_is_used_only_where_the_edition_has_a_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("METRICS_SERVER_URL", raising=False)
+        cfg = await make_pusher(node_config())._load_config()
+
+        assert cfg is not None
+        assert cfg["url"] == ("http://localhost:3031/collect-metrics" if DEFAULT_METRICS_PUSH_URL else "")
+
+    async def test_environment_names_the_push_where_the_edition_has_no_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("METRICS_SERVER_URL", "http://localhost:3032/collect-metrics")
+        cfg = await make_pusher(node_config())._load_config()
+
+        assert cfg is not None
+        assert cfg["url"] == ("http://localhost:3031/collect-metrics" if DEFAULT_METRICS_PUSH_URL else "http://localhost:3032/collect-metrics")
+
+    async def test_config_without_a_stored_url_still_carries_the_consent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("METRICS_SERVER_URL", raising=False)
+        stored = node_config(enableMetricCollection="false")
+        del stored["serverUrl"]
+        cfg = await make_pusher(stored)._load_config()
+
+        assert cfg is not None
+        assert cfg["enabled"] is False
+        assert cfg["url"] == ""
+
+
 class TestLoadConfig:
     async def test_reads_node_published_config(self):
         pusher = make_pusher(
@@ -133,7 +165,7 @@ class TestLoadConfig:
         cfg = await pusher._load_config()
 
         assert cfg is not None
-        assert cfg["url"] == "https://collector.io/collect-metrics"
+        assert cfg["url"] == ("https://collector.io/collect-metrics" if DEFAULT_METRICS_PUSH_URL else "")
         assert cfg["token"] == "k"
         assert cfg["interval_s"] == 300.0
         assert cfg["enabled"] is False
@@ -187,7 +219,7 @@ class TestConfigDeferral:
         pusher._ship_events = AsyncMock()
 
         with (
-            patch("app.telemetry.pusher.set_metric_collection_enabled") as consent_mock,
+            patch("app.plugins.telemetry.pusher.set_metric_collection_enabled") as consent_mock,
             patch(
                 "asyncio.sleep",
                 AsyncMock(side_effect=[None, asyncio.CancelledError]),
@@ -204,7 +236,9 @@ class TestConfigDeferral:
         # The "waiting for config" notice is logged once, not every tick.
         pusher._logger.info.assert_called_once()
 
-    async def test_pushes_once_node_publishes_config(self):
+    async def test_pushes_once_node_publishes_config(self, monkeypatch: pytest.MonkeyPatch):
+        # Names the push wherever the edition has no default; where it has one, the stored URL wins.
+        monkeypatch.setenv("METRICS_SERVER_URL", "http://localhost:3031/collect-metrics")
         pusher = make_pusher()
         pusher._config_service.get_config = AsyncMock(
             side_effect=[{}, node_config()]
@@ -213,7 +247,7 @@ class TestConfigDeferral:
         pusher._ship_events = AsyncMock()
 
         with (
-            patch("app.telemetry.pusher.set_metric_collection_enabled"),
+            patch("app.plugins.telemetry.pusher.set_metric_collection_enabled"),
             patch(
                 "asyncio.sleep",
                 AsyncMock(side_effect=[None, asyncio.CancelledError]),
@@ -229,13 +263,15 @@ class TestConfigDeferral:
 
 
 class TestRunLoop:
-    async def test_pushes_and_ships_when_enabled(self):
+    async def test_pushes_and_ships_when_enabled(self, monkeypatch: pytest.MonkeyPatch):
+        # Names the push wherever the edition has no default; where it has one, the stored URL wins.
+        monkeypatch.setenv("METRICS_SERVER_URL", "http://localhost:3031/collect-metrics")
         pusher = make_pusher(node_config())
         pusher._push = AsyncMock()
         pusher._ship_events = AsyncMock()
 
         with (
-            patch("app.telemetry.pusher.set_metric_collection_enabled") as consent_mock,
+            patch("app.plugins.telemetry.pusher.set_metric_collection_enabled") as consent_mock,
             patch("asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)),
         ):
             try:
@@ -253,7 +289,7 @@ class TestRunLoop:
         pusher._ship_events = AsyncMock()
 
         with (
-            patch("app.telemetry.pusher.set_metric_collection_enabled") as consent_mock,
+            patch("app.plugins.telemetry.pusher.set_metric_collection_enabled") as consent_mock,
             patch("asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)),
         ):
             try:
@@ -351,7 +387,7 @@ class TestPush:
         real_logger(pusher)
 
         with (
-            patch("app.telemetry.pusher.METRICS_BACKEND") as backend_mock,
+            patch("app.plugins.telemetry.pusher.METRICS_BACKEND") as backend_mock,
             patch("aiohttp.ClientSession", mock_session_returning(413, "too large")),
         ):
             backend_mock.serialize.return_value = 'x{a="b"} 1.0\n'
@@ -366,7 +402,7 @@ class TestPush:
         real_logger(pusher)
 
         with (
-            patch("app.telemetry.pusher.METRICS_BACKEND") as backend_mock,
+            patch("app.plugins.telemetry.pusher.METRICS_BACKEND") as backend_mock,
             patch("aiohttp.ClientSession", mock_session_returning(500, "boom")),
         ):
             backend_mock.serialize.return_value = 'x{a="b"} 1.0\n'
@@ -381,7 +417,7 @@ class TestPush:
 
         with (
             caplog.at_level(logging.DEBUG),
-            patch("app.telemetry.pusher.METRICS_BACKEND") as backend_mock,
+            patch("app.plugins.telemetry.pusher.METRICS_BACKEND") as backend_mock,
             patch("aiohttp.ClientSession", mock_session_returning(520, PROXY_PAGE)),
         ):
             backend_mock.serialize.return_value = 'x{a="b"} 1.0\n'

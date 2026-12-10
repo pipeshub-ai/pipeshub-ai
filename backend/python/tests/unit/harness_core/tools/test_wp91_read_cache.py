@@ -337,7 +337,7 @@ async def test_wp91_fu1_each_lookup_is_counted_as_a_hit_a_miss_or_an_expired_ent
 
 
 def test_wp91_fu1_both_executors_count_their_lookups_on_the_process_metrics() -> None:
-    """The loop's tool port and the engine's Tool Gateway each build their cache with the process's counter."""
+    """The loop's tool port and the engine's Tool Gateway each build their cache with the counter the telemetry plug-in provides."""
     import inspect
 
     from app.harness.assembly import assembler
@@ -347,4 +347,4 @@ def test_wp91_fu1_both_executors_count_their_lookups_on_the_process_metrics() ->
         source = inspect.getsource(module)
         call = source[source.index("read_cache=RunReadCache(") :]
         call = call[: call.index("\n        ),") if executor == "loop" else call.index("\n            ),")]
-        assert "metrics=READ_CACHE_METRICS" in call and f'executor="{executor}"' in call, module.__name__
+        assert "metrics=read_cache_metrics()" in call and f'executor="{executor}"' in call, module.__name__

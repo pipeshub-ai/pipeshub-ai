@@ -38,7 +38,7 @@ from googleapiclient.http import HttpRequest, MediaIoBaseDownload
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from app import edition_services
+from app import edition_services, platform_events
 from app.agents.actions.knowledge_graph.catalog import ConnectorCatalog
 from app.agents.actions.knowledge_graph.identifiers import _BARE_ISSUE_KEY, _is_url
 from app.agents.actions.knowledge_graph.models import (
@@ -303,9 +303,11 @@ from app.utils.content_tag import (
 from app.utils.credential_refresh_log import token_endpoint_error_class
 from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
 from app.utils.egress_ips import get_egress_ips
+from app.utils.email_domain import domain_from_email
 from app.utils.error_class import log_failure
 from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.filename_utils import upload_extension
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
 from app.utils.logger import create_logger
 from app.utils.logging_fields import log_once
@@ -327,6 +329,7 @@ from app.utils.oauth_errors import authorization_error_class, authorization_erro
 from app.utils.oauth_redirect import resolve_oauth_base_url
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
 from app.utils.render_budget import FETCH_MAX_CHARS
+from app.utils.request_context import current_request_id
 from app.utils.retry import retry_async
 from app.utils.streaming import create_stream_record_response, start_streaming_response
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
@@ -8565,7 +8568,7 @@ async def _fetch_filter_options_from_api(
             headers["Authorization"] = f"Bearer {token_or_credentials['token']}"
 
     try:
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(**aiohttp_tracing("connector_source")) as session:
             async with session.get(endpoint, headers=headers) as response:
                 if response.status == HttpStatusCode.SUCCESS.value:
                     data = await response.json()
@@ -10041,6 +10044,15 @@ async def delete_connector_instance(
                 status_code=HttpStatusCode.CONFLICT.value,
                 detail="Connector deletion is already in progress"
             )
+        platform_events.emit(
+            "connector.removed",
+            org_id=org_id,
+            user_id=user_id,
+            email_domain=domain_from_email(request.state.user.get("email")),
+            connector=connector_type,
+            connector_id=connector_id,
+            request_id=current_request_id(),
+        )
 
         return JSONResponse(
             status_code=202,

@@ -7,6 +7,7 @@ import type { AddressInfo } from 'net'
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { Container } from 'inversify'
 import { createConfigurationManagerRouter } from '../../../src/modules/configuration_manager/routes/cm_routes'
+import { createDataCollectionRouter } from '../../../src/plugins/telemetry/settings/data-collection.routes'
 import { auditedConfigStore, configSection } from '../../../src/modules/configuration_manager/utils/config-audit'
 import { configPaths } from '../../../src/modules/configuration_manager/paths/paths'
 import { loadConfigurationManagerConfig } from '../../../src/modules/configuration_manager/config/config'
@@ -96,6 +97,8 @@ async function serve(kv: unknown, backendUrl: string): Promise<Served> {
   app.use(requestContextMiddleware)
   app.use(accessLog())
   app.use(express.json())
+  // As the app mounts them: the usage telemetry plug-in's Data Collection routes in front of the configuration routes.
+  app.use('/api/v1/configurationManager', createDataCollectionRouter(container))
   app.use('/api/v1/configurationManager', createConfigurationManagerRouter(container))
   app.use(ErrorMiddleware.handleError())
   const server = await new Promise<http.Server>((resolve) => {

@@ -357,6 +357,23 @@ def _vcs_names(repo: Path) -> dict[str, str]:
     return out
 
 
+def _own_extras(project: dict, reqs: list[str], seen: frozenset[str] = frozenset()) -> list[str]:
+    """``reqs`` with a requirement on the project itself ("name[extra]") replaced by what those extras require.
+
+    The project is not locked (it is installed from its source), but what its extras bring in is.
+    """
+    me = canonicalize_name(project.get("name", ""))
+    out: list[str] = []
+    for spec in reqs:
+        req = Requirement(spec)
+        if canonicalize_name(req.name) != me:
+            out.append(spec)
+            continue
+        for extra in sorted(set(req.extras) - seen):
+            out += _own_extras(project, project.get("optional-dependencies", {}).get(extra, []), seen | req.extras)
+    return out
+
+
 def _check_agreement(repo: Path, locks: dict[str, Lock]) -> list[Finding]:
     """Every direct requirement is locked at a version its specifier admits, and nothing excluded is locked."""
     pp = _pyproject(repo)
@@ -365,8 +382,9 @@ def _check_agreement(repo: Path, locks: dict[str, Lock]) -> list[Finding]:
     vcs = _vcs_names(repo)
     findings = []
     wanted = {
-        "runtime": list(project.get("dependencies", [])),
-        "dev": list(project.get("dependencies", [])) + list(project.get("optional-dependencies", {}).get("dev", [])),
+        "runtime": _own_extras(project, list(project.get("dependencies", []))),
+        "dev": _own_extras(project, list(project.get("dependencies", []))
+                           + list(project.get("optional-dependencies", {}).get("dev", []))),
         "build": _in_lines(repo / REQ_DIR / "build.in"),
         "tools": _in_lines(repo / REQ_DIR / "tools.in"),
         **{name: _in_lines(repo / spec.source) for name, spec in STANDALONE_LOCKS.items()},

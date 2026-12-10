@@ -31,6 +31,7 @@ from aiohttp.helpers import strip_auth_from_url
 from aiohttp.resolver import DefaultResolver
 from yarl import URL
 
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.url_fetcher import (
     FetchError,
     IPAddress,
@@ -303,6 +304,7 @@ def create_guarded_session(
 ) -> aiohttp.ClientSession:
     """An aiohttp session built with ``guarded_session_kwargs``."""
     return aiohttp.ClientSession(
+        **aiohttp_tracing("public_web"),
         **guarded_session_kwargs(allow_private=allow_private, via_proxy=via_proxy), **kwargs,  # type: ignore[arg-type]
     )
 

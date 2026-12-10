@@ -7,6 +7,12 @@ from types import SimpleNamespace
 FK_PARENT_FIELD = "fk_parent_record_ids"
 FK_CHILD_FIELD = "fk_child_record_ids"
 
+# The field a JSON log line names its level in, and how it writes a warning.
+JSON_LOG_LEVEL = ("level", "warning")
+
+# Where usage data is pushed when the stored settings name no other place.
+DEFAULT_METRICS_PUSH_URL = "https://metrics-collector.intellysense.com/collect-metrics"
+
 
 def postgres_sync_state() -> dict[str, object]:
     """What PostgreSQLConnector keeps for the sync in progress, which its __init__ sets."""
@@ -98,6 +104,38 @@ def builtin_pack_digests_extra() -> dict[str, dict[str, str]]:
     return {}
 
 
+def optional_plugin_packages() -> tuple[str, ...]:
+    """Every package a build may leave out, relative to ``backend/python``: each plug-in and whatever exists only
+    for one. The plug-in tests delete them all for the build with no plug-in, and let only them hold a client library."""
+    return ("app/plugins/telemetry",)
+
+
+def default_plugins() -> list[str]:
+    """What the checked-in ``app/plugins_manifest.py`` lists."""
+    return ["app.plugins.telemetry"]
+
+
+def extra_platform_events() -> dict[str, object]:
+    """Platform events this build's own modules announce besides ``app.platform_events.catalog``: name -> ``Event``.
+    ``tests/unit/platform_events/test_catalog.py`` checks every emit against both."""
+    return {}
+
+
+def extra_platform_event_fields() -> dict[str, str]:
+    """What the fields of those events mean, where ``catalog.FIELDS`` does not already say: field -> description."""
+    return {}
+
+
+# Catalogued events that no code in this tree announces.
+PLATFORM_EVENTS_NOT_EMITTED_HERE: frozenset[str] = frozenset()
+
+
+def allowed_usage_collection_mentions() -> dict[tuple[str, str], str]:
+    """Lines that still say "telemetry" in a tree built with no plug-in, besides the shared ones in
+    ``tests/unit/plugins/test_stripped_build.py``: (file, text on the line) -> why it stays."""
+    return {}
+
+
 def extension_routers() -> bool:
     """Whether the build mounts routes of its own beside the shared query and entity routers
     (``query_extension_router``, ``entity_extension_router`` in ``app.edition_config``). Here it does not."""
@@ -116,6 +154,12 @@ def permission_edge_delete_exemptions_extra() -> dict[str, str]:
     ``NO_BUMP`` (``path::function`` under ``app/`` -> why it may delete edges there without bumping). Here there are
     none."""
     return {}
+
+
+def http_session_exemptions_extra() -> frozenset[str]:
+    """Modules (paths under ``app/``) that open an aiohttp session without ``aiohttp_tracing``, beside the shared ones
+    ``tests/unit/utils/test_http_client_events.py`` lists: a usage sender's own requests are not usage."""
+    return frozenset()
 
 
 def chat_loop_dirs_extra() -> tuple[str, ...]:

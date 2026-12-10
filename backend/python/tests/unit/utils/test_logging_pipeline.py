@@ -26,6 +26,7 @@ import pytest
 import app.utils.logger as L
 from app.utils.logger import TEXT_FORMAT, JsonFormatter, TextFormatter, create_logger
 from app.utils.request_context import reset_context, set_context
+from tests.support.edition_defaults import JSON_LOG_LEVEL
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -601,7 +602,8 @@ class TestJson:
                            LOG_FORMAT="json"))
         lines = [json.loads(line) for line in out.splitlines()]
         assert [line["message"] for line in lines] == ["m1", "m2 password=[REDACTED]", "m3"]
-        assert lines[0]["record_id"] == "r1" and lines[1]["level"] == "warning"
+        level_field, warning = JSON_LOG_LEVEL
+        assert lines[0]["record_id"] == "r1" and lines[1][level_field] == warning
         assert "ZeroDivisionError" in lines[2]["stack"]
 
     def test_unicode_under_c_locale_has_no_logging_error(self) -> None:

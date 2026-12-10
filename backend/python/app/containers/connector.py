@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 
 from dependency_injector import containers, providers
 
+from app import platform_events
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
@@ -48,7 +49,6 @@ from app.services.messaging.config import Topic
 from app.services.notification.notification_service import (
     NotificationService,
 )
-from app.telemetry.modules.activity_metrics import record_service_activity
 from app.utils import error_class
 from app.utils.logger import create_logger
 
@@ -455,7 +455,7 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                     "the apps collection's schema: until it is applied, every sync stops at its start. Check that the database "
                     "user may update collection properties, then restart the connector service.", _SCHEMA_TRIES,
                 )
-                record_service_activity("connector_service", "graph_schema_not_ensured", status="failed")
+                platform_events.emit("graph.schema.not_ensured")
 
             # Apps from before connector instances carried an orgId get one, or the
             # org filters on Apps drop them. Not fatal: the next startup retries.

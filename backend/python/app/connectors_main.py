@@ -15,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 import app.utils.runtime_threads  # noqa: E402 - must precede all ML library imports
+from app import platform_events
 from app.api.middlewares.request_log import install_request_logging
 from app.api.middlewares.service_auth import install_service_auth
 from app.api.validation_errors import input_free_422
@@ -82,6 +83,12 @@ from app.connectors.core.sync.task_manager import (
     reindex_task_manager,
 )
 from app.connectors.core.thread_pool import get_shared_connector_thread_pool
+from app.connectors.services.records_snapshot import EVENT as RECORDS_SNAPSHOT_EVENT
+from app.connectors.services.records_snapshot import (
+    RecordsSnapshot,
+    interval_seconds,
+    run_records_snapshot,
+)
 from app.connectors.sources.localKB.api.kb_router import install_push_routes, kb_router
 from app.connectors.sources.localKB.api.knowledge_hub_router import (
     get_knowledge_hub_service,
@@ -109,6 +116,7 @@ from app.edition_services import (
     sync_executor_enabled,
 )
 from app.modules.code_graph.edge_build_reconciler import reconcile_forever  # noqa: E402 - after set_service_suffix(), like the imports around it
+from app.plugins import load_plugins  # noqa: E402 - like the imports around it, after set_service_suffix()
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider  # noqa: E402 - like the imports around it, after set_service_suffix()
 from app.services.messaging.config import (
     ConsumerType,
@@ -119,9 +127,6 @@ from app.services.messaging.config import (
 from app.services.messaging.kafka.utils.utils import KafkaUtils
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.utils import MessagingUtils
-from app.telemetry.flag import telemetry_enabled  # noqa: E402 - like the imports around it, after set_service_suffix()
-from app.telemetry.modules.connector_metrics import set_connector_active
-from app.telemetry.setup import setup_telemetry
 from app.utils.pdf_stream_conversion import document_conversion_available  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -999,7 +1004,7 @@ async def refresh_connector_metrics(graph_provider, logger, interval_s: int = 60
             # A count of every org's Apps; PostgreSQL counts them org by org only under a system context.
             with system("connector_metrics"):
                 counts = await graph_provider.count_active_apps_by_type()
-            set_connector_active(counts)
+            platform_events.emit("connector.inventory.counted", active_by_type=counts)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -1070,14 +1075,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     await register_scope_generation(app_container.config_service(), logger)
 
-    try:
-        await telemetry.bind(app_container.config_service(), logger).start()
-    except Exception as e:
-        logger.warning(f"❌ Failed to start telemetry pusher: {e}")
+    await plugin_host.start(config_service=app_container.config_service(), logger=logger)
 
-    if telemetry_enabled():
+    # The count reads every org's Apps: only worth it while something listens for it.
+    if platform_events.has_listeners("connector.inventory.counted"):
         app.state.connector_metrics_task = spawn_detached(
             refresh_connector_metrics(graph_provider, logger, interval_s=60*5), name="connector_metrics_refresh"
+        )
+
+    # Counting records reads every connector of the orgs it covers: started only while something listens, and
+    # RECORDS_SNAPSHOT_INTERVAL_SECONDS=0 turns it off.
+    records_snapshot_interval = interval_seconds()
+    if records_snapshot_interval and platform_events.has_listeners(RECORDS_SNAPSHOT_EVENT):
+        app.state.records_snapshot_task = spawn_detached(
+            run_records_snapshot(RecordsSnapshot(graph_provider, logger), logger, records_snapshot_interval),
+            name="records_snapshot",
         )
 
     # Every connector's blocking vendor-SDK calls run here, each through a capped
@@ -1494,7 +1506,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # The code-edge reconciler stops before the task managers drain, so its
     # sweep cannot start a build into the unwind.
     for task_name in (
-        "connector_metrics_task", "trash_purge_task", "storage_release_task",
+        "connector_metrics_task", "records_snapshot_task", "trash_purge_task", "storage_release_task",
         "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
         "flat_storage_migration_task", "skill_resources_blob_migration_task",
         "stale_sync_repair_task", "licence_watch_task", "janitor_task",
@@ -1506,8 +1518,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
-    if telemetry.pusher is not None:
-        await telemetry.pusher.stop()
+    await plugin_host.stop()
     try:
         accessible_records_cache = getattr(app.state, "accessible_records_cache", None)
         if accessible_records_cache is not None:
@@ -1570,8 +1581,9 @@ authenticate_requests = install_service_auth(app, EXCLUDE_PATHS)
 
 # Trace context and the request line — outside auth, so both see every request.
 install_request_logging(app)
-# Telemetry: outermost metrics middleware; pusher started/stopped in lifespan.
-telemetry = setup_telemetry(app, service_name="connector_service")
+# Plug-ins (app.plugins_manifest) add their request middleware here; started and stopped in lifespan.
+plugin_host = load_plugins("connector_service")
+plugin_host.install(app)
 
 
 @app.get("/health")

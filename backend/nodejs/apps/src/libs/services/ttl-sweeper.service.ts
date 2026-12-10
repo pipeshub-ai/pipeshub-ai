@@ -1,7 +1,7 @@
 import { Logger } from './logger.service';
 import { spawnDetached, system } from '../context/orgContext';
 import { Tx, withJobsUow } from '../db';
-import { docstoreMetrics } from '../repositories/metrics';
+import { emitPlatformEvent } from '../platform-events';
 import { retentionCutoff } from '../../modules/notification/utils/notification-api.utils';
 import { replayWindowSeconds } from '../context/envelope';
 import { docStore } from '../repositories/store-select';
@@ -286,10 +286,13 @@ export class TtlSweeper {
     try {
       removed[name] = await run();
       if (removed[name] && countsRemoved)
-        docstoreMetrics.ttlSwept.inc({ target: name }, removed[name]);
+        emitPlatformEvent('docstore.ttl.swept', {
+          target: name,
+          removed: removed[name],
+        });
       return true;
     } catch (error) {
-      docstoreMetrics.ttlSweepFailed.inc({ target: name });
+      emitPlatformEvent('docstore.ttl.sweep_failed', { target: name });
       this.logger.error('TTL sweep failed', {
         target: name,
         error: error instanceof Error ? error.message : String(error),

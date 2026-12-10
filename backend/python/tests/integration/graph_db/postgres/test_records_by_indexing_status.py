@@ -18,7 +18,7 @@ import pytest
 
 from app.core.org_context import MissingOrgContext, for_org, system
 from app.modules.indexing import record_status_metrics
-from app.telemetry import ops_exporter
+from app.plugins.telemetry import ops_exporter
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine

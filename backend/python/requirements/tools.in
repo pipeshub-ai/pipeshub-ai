@@ -12,3 +12,5 @@ requests
 pyinstaller
 # The hot-reload image's watchmedo.
 watchdog
+# .github/workflows/license-scan.yml lists the backend's licences with it.
+pip-licenses==5.0.0

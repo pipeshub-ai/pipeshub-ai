@@ -46,6 +46,7 @@ import openai
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 
+from app import platform_events
 from app.config.constants.ai_models import TOKENIZE_MAX_CHARS, TOKENIZE_MAX_ITEMS
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.constants import ConnectorStateKeys
@@ -79,7 +80,7 @@ from app.modules.code_graph.connectors import (
     is_repo_doc_file,
     is_repo_file_without_points,
 )
-from app.modules.indexing import keep_old_copy, rekey_metrics
+from app.modules.indexing import keep_old_copy
 from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.embed_resume import (
     EMBED_DELIVERY_ID,
@@ -186,11 +187,6 @@ from app.services.vector_db.precision_guard import (
 from app.services.vector_db.search_retry import store_unavailable
 from app.services.vector_db.sparse_embeddings import SparseEmbedder
 from app.services.vector_db.strategy import RecordContext
-from app.telemetry.modules.vector_write_metrics import (
-    VECTOR_WRITE_RESENT_POINTS,
-    VECTOR_WRITE_VERIFY_DEGRADED,
-    VECTOR_WRITE_VERIFY_MISSING,
-)
 from app.utils.aimodels import (
     AMBIENT_MULTIMODAL_PROVIDERS,
     INDEXING_SDK_RETRIES,
@@ -218,6 +214,7 @@ from app.utils.llm import (
     load_ai_models,
     require_embeddings_placement,
 )
+from app.utils.model_call_events import embedding_call
 from app.utils.openai_hosts import is_openai_api_url
 from app.utils.precision_witness import get_precision_witness
 from app.utils.threaded import to_thread_in, to_thread_timed_from_start
@@ -2237,7 +2234,7 @@ class VectorStore(Transformer):
 
         def embed_whole_record(reason: str) -> tuple[set[str], set[str]]:
             for old in old_ids:
-                rekey_metrics.REKEY_FALLBACK.inc(reason)
+                platform_events.emit("vector.rekey.fell_back", reason=reason)
                 blocks_to_index_ids.add(new_by_old[old])
                 block_ids_to_delete.add(old)
             return blocks_to_index_ids, block_ids_to_delete
@@ -2325,7 +2322,7 @@ class VectorStore(Transformer):
             return embed_whole_record("error")
         for start in range(0, len(old_ids), _REKEY_PAGE):
             await self.delete_blocks_by_ids(set(old_ids[start:start + _REKEY_PAGE]), vrid, collection_name, org_id=org_id)
-        rekey_metrics.REKEYED.inc(self.vector_db_service.get_service_name(), value=float(len(old_ids)))
+        platform_events.emit("vector.blocks.rekeyed", store=self.vector_db_service.get_service_name(), count=float(len(old_ids)))
         log = _POINTED.get()
         if log is not None:  # the points now under their new ids are the ones this move wrote (or an earlier try of it did)
             log.wrote.update(new_by_old[o] for o in anchors)
@@ -3467,11 +3464,19 @@ class VectorStore(Transformer):
             return []
 
         limiter = embed_admission.limiter_for(self.dense_embeddings)
-        if limiter is not None:
-            results = await embed_admission.embed_images_admitted(limiter, provider, image_base64s)
-        else:
+
+        async def embed() -> list[Any]:
+            if limiter is not None:
+                return await embed_admission.embed_images_admitted(limiter, provider, image_base64s)
             note_embed_started()
-            results = await provider.embed_images(image_base64s)
+            return await provider.embed_images(image_base64s)
+
+        if provider.announces_model_calls:
+            results = await embed()
+        else:
+            # The provider's own SDK or endpoint is called, past the embeddings client the model factory wraps.
+            with embedding_call(self.embedding_provider or "unknown", self.model_name or "other", len(image_base64s)):
+                results = await embed()
         return self._build_image_points(image_chunks, results)
 
     async def _store_image_points(
@@ -4210,7 +4215,7 @@ class VectorStore(Transformer):
             with self.vector_db_service.strong_reads():
                 return await self._existing_ids(collection_name, ids)
         except Exception as e:
-            VECTOR_WRITE_VERIFY_DEGRADED.inc()
+            platform_events.emit("vector.write.check_degraded")
             log_failure(self.logger, "vector_write.verify_degraded", e, level=logging.WARNING, include_error_text=False)
         return await self._existing_ids(collection_name, ids)
 
@@ -4261,7 +4266,7 @@ class VectorStore(Transformer):
         if not await presence.check():
             return set()  # the record is gone (or its org): the write path writes nothing more for it
         if record is None or _HELD_LEASE.get() is None:
-            VECTOR_WRITE_VERIFY_MISSING.inc("unowned", value=float(len(missing)))
+            platform_events.emit("vector.write.points_missing", stage="unowned", count=len(missing))
             self.logger.warning("vector_write.verify_missing_unowned", extra={"missing": len(missing), "wanted": len(wanted)})
             if strict:
                 raise IndexingError(
@@ -4269,19 +4274,19 @@ class VectorStore(Transformer):
                     details={"record_id": record_id},
                 )
             return missing
-        VECTOR_WRITE_VERIFY_MISSING.inc("after_poll", value=float(len(missing)))
+        platform_events.emit("vector.write.points_missing", stage="after_poll", count=len(missing))
         if await self._run_superseded(record, own_pending=True):
             return set()
         await _require_lease("the completion re-send")
         resend = [wanted[i] for i in ids if i in missing]
         await self._process_document_chunks(resend, record_id, collection_name, fence)
-        VECTOR_WRITE_RESENT_POINTS.inc(value=float(len(resend)))
+        platform_events.emit("vector.write.points_resent", count=len(resend))
         still = await self._poll_until_stored(collection_name, ids)
         if not still:
             return set()
         if not await presence.check():
             return set()
-        VECTOR_WRITE_VERIFY_MISSING.inc("after_resend", value=float(len(still)))
+        platform_events.emit("vector.write.points_missing", stage="after_resend", count=len(still))
         raise IndexingError(
             f"Embedding of record {record_id} is incomplete: {len(still)} of {len(wanted)} points are missing after a re-send",
             details={"record_id": record_id},

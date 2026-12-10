@@ -38,11 +38,13 @@ import {
   updateWebSearchSettingsSchema,
   urlSchema,
   publicUrlSchema,
+  modelTypeSchema,
+} from '../../../../src/modules/configuration_manager/validator/validators'
+import {
   metricsCollectionToggleSchema,
   metricsCollectionPushIntervalSchema,
   metricsCollectionRemoteServerSchema,
-  modelTypeSchema,
-} from '../../../../src/modules/configuration_manager/validator/validators'
+} from '../../../../src/plugins/telemetry/settings/validators'
 
 describe('CM Validators', () => {
   describe('baseStorageSchema', () => {

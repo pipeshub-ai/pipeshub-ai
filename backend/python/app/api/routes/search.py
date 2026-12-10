@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
+from app import platform_events
 from app.agents.actions.knowledge_graph.ops.outside_dates import (
     OUTSIDE_DATES_SEARCH_LIMIT,
     outside_dates_payload,
@@ -77,11 +78,11 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
-from app.telemetry.event_buffer import record_event
-from app.telemetry.identity import domain_from_email
-from app.utils.error_class import log_failure
+from app.utils.email_domain import domain_from_email
+from app.utils.error_class import classify_error, log_failure
 from app.utils.opik import get_llm_invoke_config
 from app.utils.query_transform import setup_query_transformation
+from app.utils.request_context import current_request_id
 from app.utils.request_deadline import deadline_after, search_deadline_seconds
 from app.utils.stage_timer import StageTimer, collect_spans, format_spans
 from app.utils.user_errors import provider_error_code
@@ -624,6 +625,28 @@ async def _model_rewrite_allowed(config_service: ConfigurationService) -> bool:
         _logger.warning("search.rewrite_skipped", extra={"reason": "ai_mode_unavailable"})
         return False
     return profile.side_call("rewrite") and profile.side_call("expansion")
+def _announce_search_end(
+    user: dict[str, Any], search_type: str, started: float, *,
+    status_code: int = 200, count: int = 0, exc: BaseException | None = None,
+) -> None:
+    """Announce how a search or retrieval ended. A 404 is a search that found nothing, not a failure."""
+    if not platform_events.has_listeners("search.completed"):
+        return
+    failed = exc is not None or (status_code >= 400 and status_code != 404)
+    platform_events.emit(
+        "search.completed",
+        org_id=ctx.org_id if (ctx := peek()) is not None else None,
+        user_id=user.get("userId"),
+        email_domain=domain_from_email(user.get("email")),
+        search_type=search_type,
+        outcome="failure" if failed else "success",
+        duration_seconds=time.monotonic() - started,
+        # A 500 the search answered is its own failure; the status table would call it an upstream one.
+        error_class=(classify_error(exc) if exc is not None else "internal" if status_code == 500
+                     else classify_error(status_code)) if failed else None,
+        count=0 if failed else count,
+        request_id=current_request_id(),
+    )
 
 
 # Node's POST /search accepts semantic:read or semantic:write.
@@ -636,6 +659,7 @@ async def search(
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
 )-> JSONResponse :
     """Perform semantic search across documents"""
+    started = time.monotonic()
     container = request.app.container
     logger = container.logger()
     time_range = _search_time_range(body)
@@ -724,23 +748,30 @@ async def search(
                 logger.info(f"Custom status code: {custom_status_code}")
 
                 _su_email = request.state.user.get("email")
-                record_event("search_performed", {
-                    "orgId": request.state.user.get("orgId"),
-                    "userId": request.state.user.get("userId"),
-                    "email": _su_email,
-                    "domain": domain_from_email(_su_email),
-                    "status_code": custom_status_code,
-                    "num_queries": len(queries),
-                    "search_type": "timeline" if timeline else "search",
-                })
+                platform_events.emit(
+                    "search.performed",
+                    org_id=request.state.user.get("orgId"),
+                    user_id=request.state.user.get("userId"),
+                    user_email=_su_email,
+                    email_domain=domain_from_email(_su_email),
+                    status_code=custom_status_code,
+                    query_count=len(queries),
+                    search_type="timeline" if timeline else "search",
+                )
+                _announce_search_end(
+                    request.state.user, "timeline" if timeline else "search", started,
+                    status_code=custom_status_code, count=len(results.get("searchResults") or []),
+                )
 
                 return JSONResponse(
                     status_code=custom_status_code, content=results, headers=_failed_search_headers(results),
                 )
 
-    except HTTPException:
+    except (HTTPException, asyncio.CancelledError) as e:
+        _announce_search_end(request.state.user, "timeline" if timeline else "search", started, exc=e)
         raise
     except TimeoutError as e:
+        _announce_search_end(request.state.user, "timeline" if timeline else "search", started, exc=e)
         if deadline is None or not guard.expired():
             # Not this route's deadline: a step's own timeout that got out.
             logger.error("Search failed: %s", e, exc_info=True)
@@ -750,6 +781,7 @@ async def search(
         logger.warning("Search stopped at its %gs deadline", deadline)
         return JSONResponse(status_code=503, content=_timed_out_response(deadline))
     except Exception as e:
+        _announce_search_end(request.state.user, "timeline" if timeline else "search", started, exc=e)
         logger.error("Search failed: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("run this search")) from e
     finally:
@@ -1026,6 +1058,7 @@ async def retrieve(
 ) -> JSONResponse:
     """Permission-filtered chunks with citations. Unlike /search, nothing is
     stored: no search history and no citation documents."""
+    started = time.monotonic()
     container = request.app.container
     logger = container.logger()
     time_range = _search_time_range(body)
@@ -1078,13 +1111,14 @@ async def retrieve(
                     rewrite="on" if body.rewriteQuery else "off", queries=len(queries),
                 )
                 status_code = results.get("status_code", 500)
-                record_event("retrieve_performed", {
-                    "orgId": user.get("orgId"),
-                    "userId": user.get("userId"),
-                    "domain": domain_from_email(user.get("email")),
-                    "status_code": status_code,
-                    "num_queries": len(queries),
-                })
+                platform_events.emit(
+                    "retrieval.performed",
+                    org_id=user.get("orgId"),
+                    user_id=user.get("userId"),
+                    email_domain=domain_from_email(user.get("email")),
+                    status_code=status_code,
+                    query_count=len(queries),
+                )
                 if not results.get("searchResults"):
                     # Nothing matched, nothing accessible, nothing indexed yet: still an
                     # answer. A failure (index or permission check down, bad filter) is not.
@@ -1095,23 +1129,29 @@ async def retrieve(
                             and _has_filters(body.filters)
                         ):
                             message = FILTERS_MATCH_NOTHING_MESSAGE
+                        _announce_search_end(user, "retrieve", started)
                         return JSONResponse(status_code=200, content={
                             "chunks": [],
                             # A source that did not run, or a filter read that was cut short, makes "nothing found" unreliable.
                             "incomplete": _incomplete(results),
                             "message": message,
                         })
+                    _announce_search_end(user, "retrieve", started, status_code=status_code)
                     return JSONResponse(
                         status_code=status_code, content={"message": results.get("message")},
                         headers=_failed_search_headers(results),
                     )
+                chunks = _retrieve_chunks(results, body.maxChunksPerRecord)[: body.limit]
+                _announce_search_end(user, "retrieve", started, count=len(chunks))
                 return JSONResponse(status_code=200, content={
-                    "chunks": _retrieve_chunks(results, body.maxChunksPerRecord)[: body.limit],
+                    "chunks": chunks,
                     "incomplete": _incomplete(results),
                 })
-    except HTTPException:
+    except (HTTPException, asyncio.CancelledError) as e:
+        _announce_search_end(user, "retrieve", started, exc=e)
         raise
     except TimeoutError as e:
+        _announce_search_end(user, "retrieve", started, exc=e)
         if deadline is None or not guard.expired():
             # Not this route's deadline: a step's own timeout that got out.
             logger.error("Retrieve failed: %s", e, exc_info=True)
@@ -1121,5 +1161,6 @@ async def retrieve(
         logger.warning("Retrieve stopped at its %gs deadline", deadline)
         return JSONResponse(status_code=503, content={"message": SEARCH_TIMED_OUT_MESSAGE})
     except Exception as e:
+        _announce_search_end(user, "retrieve", started, exc=e)
         logger.error("Retrieve failed: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("retrieve passages")) from e

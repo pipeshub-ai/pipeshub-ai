@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from unittest.mock import AsyncMock
 
 pytest.importorskip("qdrant_client", reason="qdrant_client not installed")
@@ -19,10 +20,10 @@ from app.services.vector_db.models import (
     VectorPoint,
     VectorWriteNotCompleted,
 )
-from app.services.vector_db.qdrant import write_status
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.qdrant import QdrantService
 from app.services.vector_db.traffic import transient_failure_kind
+from tests.support.platform_event_capture import event_calls
 from tests.support.qdrant_writes import completed_client, update_result
 
 ORG = "a" * 24
@@ -38,10 +39,10 @@ class _RecordingCounter:
 
 
 @pytest.fixture(autouse=True)
-def counter(monkeypatch: pytest.MonkeyPatch) -> _RecordingCounter:
+def counter() -> Iterator[_RecordingCounter]:
     recording = _RecordingCounter()
-    monkeypatch.setattr(write_status, "WRITE_STATUS", recording)
-    return recording
+    with event_calls("vector.write.status_reported", "operation", "status", to=recording.inc):
+        yield recording
 
 
 def _service(client) -> QdrantService:
