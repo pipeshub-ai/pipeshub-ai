@@ -504,9 +504,9 @@
    "data": {
     "invocationId": "t1.0",
     "toolId": "pipeshub@artifacts/promote_artifact",
-    "rule": "opaque",
+    "rule": "no_content",
     "provenance": {
-     "readers": "unknown",
+     "readers": "public",
      "integrity": "first_party",
      "sources": []
     }
@@ -691,7 +691,7 @@
     "citations": [],
     "confidence": null,
     "label": {
-     "complete": false,
+     "complete": true,
      "sources": [],
      "integrity": "first_party"
     }
