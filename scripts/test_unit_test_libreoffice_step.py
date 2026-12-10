@@ -135,13 +135,33 @@ class LibreOfficeStepTest(unittest.TestCase):
         restore, save = (_step(name)["with"] for name in CACHE_STEPS)
         self.assertIn("LIBREOFFICE_PACKAGES", job["env"])
         self.assertIn('"$LIBREOFFICE_PACKAGES"', install["run"])
+        image = ("${{ steps.runner-image.outputs.os }}", "${{ steps.runner-image.outputs.version }}")
         for key in (restore["key"], save["key"]):
-            for part in ("${{ env.LIBREOFFICE_PACKAGES }}", "${{ env.ImageOS }}", "${{ env.ImageVersion }}"):
+            for part in ("${{ env.LIBREOFFICE_PACKAGES }}", *image):
                 self.assertIn(part, key)
         self.assertEqual(restore["key"], save["key"])
         self.assertEqual(restore["path"], save["path"])
         self.assertTrue(restore["key"].startswith(restore["restore-keys"]))
-        self.assertNotIn("ImageVersion", restore["restore-keys"])
+        self.assertNotIn(image[1], restore["restore-keys"])
+
+    def test_the_runner_image_is_read_from_the_runner_or_the_step_fails(self) -> None:
+        """ImageOS and ImageVersion are runner process variables: the env context renders them empty, so a key built from
+        it would never change with the image."""
+        run = _step("Read the runner image")["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            base = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out)}
+            for image in ({}, {"ImageOS": "ubuntu24"}, {"ImageVersion": "20261207.1"}):
+                with self.subTest(image=image):
+                    done = subprocess.run(["bash", "-e", "-c", run], env={**base, **image}, capture_output=True, text=True,
+                                          check=False)
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertIn("::error::", done.stdout)
+            out.write_text("")
+            done = subprocess.run(["bash", "-e", "-c", run], env={**base, "ImageOS": "ubuntu24", "ImageVersion": "20261207.1"},
+                                  capture_output=True, text=True, check=False)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(out.read_text().split(), ["os=ubuntu24", "version=20261207.1"])
 
     def test_the_worst_retry_sequence_leaves_the_last_download_some_budget(self) -> None:
         """Two refreshes and a download, each cut at its cap after its kill grace, must not spend the whole budget."""

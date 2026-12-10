@@ -244,14 +244,26 @@ jobs:
       # on main) save them, so pull requests share one copy and do not fill the cache. The key holds the runner image:
       # a newer image restores an older image's .debs, apt reuses the ones whose versions still match and downloads
       # only the rest.
+      # ImageOS and ImageVersion are the runner process's variables, not the env context's: a key written with
+      # env.ImageVersion would render it empty, never change with the image, and never be saved again.
+      - name: Read the runner image
+        id: runner-image
+        if: ${{ matrix.shard == 'modules' }}
+        run: |
+          if [ -z "${ImageOS:-}" ] || [ -z "${ImageVersion:-}" ]; then
+            echo "::error::The runner set no ImageOS or ImageVersion, which the LibreOffice cache key needs"
+            exit 1
+          fi
+          { echo "os=$ImageOS"; echo "version=$ImageVersion"; } >> "$GITHUB_OUTPUT"
+
       - name: Restore the LibreOffice packages
         id: libreoffice-debs
         if: ${{ matrix.shard == 'modules' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.LIBREOFFICE_DEBS }}/*.deb
-          key: libreoffice-debs-${{ env.ImageOS }}-${{ env.LIBREOFFICE_PACKAGES }}-${{ env.ImageVersion }}
-          restore-keys: libreoffice-debs-${{ env.ImageOS }}-${{ env.LIBREOFFICE_PACKAGES }}-
+          key: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-${{ steps.runner-image.outputs.version }}
+          restore-keys: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-
 
       # Real-file conversions run in the modules shard and must not skip there (checked below). The
       # same LibreOffice components as the application image: Writer (doc, odt, rtf), Calc (xls), Impress (ppt).
@@ -339,7 +351,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.LIBREOFFICE_DEBS }}/*.deb
-          key: libreoffice-debs-${{ env.ImageOS }}-${{ env.LIBREOFFICE_PACKAGES }}-${{ env.ImageVersion }}
+          key: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-${{ steps.runner-image.outputs.version }}
 
       # The OCR route's real-tool suite (tests/unit/modules/ocr/real_tools) runs Tesseract on generated scans; the
       # package lists are fresh from the LibreOffice step. OCRmyPDF comes from the hashed lock, with no Ghostscript.
