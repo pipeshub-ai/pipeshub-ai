@@ -202,6 +202,17 @@ describe('MCP code-graph tools', () => {
     expect(text).to.include('function:f lines 2-3:\n2\t    x = 1\n3\t\n\n{')
   })
 
+  it('keeps a blank last row of a whole-file indexed-text read', async () => {
+    // alpha\n\nomega read with max_lines=2: the text reader joins rows too, and lines is null.
+    fetchStub.resolves(jsonResponse(200, {
+      file_path: 'a.txt', lines: null, source: 'indexed_text', truncated: true,
+      blocks: [{ qualified_name: null, kind: 'text', start_line: 1, end_line: 2, code: 'alpha\n' }],
+    }))
+    const text: string = (await register().get('pipeshub_code_read')!.handler(
+      { repo: 'x/y', file_path: 'a.txt', max_lines: 2 })).content[0].text
+    expect(text).to.include('lines 1-2:\n1\talpha\n2\t\n\n{')
+  })
+
   it('numbers a symbol read and each whole-file block from its own start line', async () => {
     fetchStub.resolves(jsonResponse(200, {
       file_path: 'a.py', qualified_name: 'method:C.m', start_line: 98, end_line: 100,

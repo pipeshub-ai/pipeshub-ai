@@ -165,9 +165,10 @@ function renderRead(data: Record<string, unknown>): string | undefined {
   ) {
     return undefined;
   }
-  // A range read joins its rows with no terminator, so a final empty row is a
-  // blank line asked for; a span's text can end with its last line's newline.
-  const joinedRows = typeof data.lines === 'string';
+  // A range read and an indexed-text read join their rows with no terminator,
+  // so a final empty row is a blank line; a span's text can end with its last line's newline.
+  const joinedRows =
+    typeof data.lines === 'string' || data.source === 'indexed_text';
   const sections = blocks.map((b) => {
     const first = b.start_line as number;
     const code = b.code as string;
