@@ -138,6 +138,10 @@ MESSAGES: Final[dict[str, str]] = {
         "**{name} isn't written yet.** This task stopped because {because} before it started on the work, so it "
         "gathered nothing to write the file from."
     ),
+    # KEEP-ANSWER: the run's own answer stands above the note, so a "continue" only has the file left to write.
+    "outcome.unwritten.answered": (
+        "**The answer is above; {name} isn't written yet.** " 'Send "continue" to write it.'
+    ),
     "outcome.unwritten.gathered": "What it gathered: {tools}.",
     "outcome.unwritten.calls.one": "{tool} (1 call)",
     "outcome.unwritten.calls.many": "{tool} ({count} calls)",

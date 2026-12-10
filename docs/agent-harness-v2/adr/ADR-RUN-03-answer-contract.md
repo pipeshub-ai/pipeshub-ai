@@ -311,6 +311,26 @@ principles, best UX, the contract now covers it, built from what the run holds:
   a lowered cap is skipped by the next save (`workspace_sync.skipped reason=file_too_large`) and kept unchanged, never
   deleted.
 
+### D6 (KEEP-ANSWER, 2026-12-10): an engine's whole answer is kept when the file it owed is not written
+
+A Codex run asked for a named file ended its turn with a full answer in chat and no file, and its wrap-up returned
+nothing (it had used its own shell, so no tool results were gathered to write from, or the call failed). The settle
+step (`_settle_end`, WP-70) framed an empty body, so the person read only "report.md isn't written yet ... it gathered
+nothing to write the file from. Send "continue" to try the task again." with a "Try again" action, and a parent was
+told its child had not answered. Now, without a wrap-up answer, the engine's last text is the answer's prose when it
+is at least 1.5 KB (`_ENGINE_ANSWER_MIN_BYTES` in the kernel; the value is the placeholder-file bound,
+`PLACEHOLDER_MAX_BYTES`, reused as the line between an answer and a remark such as "done" or "waiting"), and the child's
+result says it answered. The settled outcome carries `delivered.answered: true`, which makes its action "continue",
+and the note under the answer is its own: "**The answer is above; report.md isn't written yet.** Send "continue" to
+write it." The web chat words the same flag in the reader's language (`chat.outcome.answeredAbove`, all ten locales)
+under the "report.md isn't written yet." title, with a "Continue" button, never "It stopped before it gathered
+anything". A shorter last text is still not an answer, so WP70-DONE's "isn't written yet" answer and WP70-RELAY stand
+for it. The file is not written from the chat answer: it was not written for the file, and the banner's "written from
+what was gathered" would not be true. A wrap-up answer whose save failed is now shown the same way rather than
+dropped. Size is the only test, so 1.5 KB of progress narration is kept too (a known limit). Tests (WP70-KEEP):
+`test_wp70_owed_at_end.py` (`test_keep_answer_*`), `TestKeepAnswerWhenTheFileIsOwed` in `test_wp70_owed_at_end.py`, the Node view
+(`wp89-outcome-words.test.ts`, WP89-N2) and the chat notice (`wp89-outcome-words.test.tsx`, KEEP-ANSWER).
+
 ## Status
 
 **Accepted** 2026-11-11: decided from first principles, long term, UX-first, answering the manual-test report.

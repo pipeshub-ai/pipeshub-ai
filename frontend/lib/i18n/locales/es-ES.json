@@ -2254,6 +2254,7 @@
       "sources_one": "Leyó {{count}} fuente.",
       "sources_other": "Leyó {{count}} fuentes.",
       "nothingGathered": "Se detuvo antes de reunir nada.",
+      "answeredAbove": "La respuesta está arriba; solo falta el archivo. Continuar lo escribe.",
       "kept": "Lo que reunió está guardado en los archivos de esta conversación.",
       "lost": "Lo que reunió no se pudo guardar, así que volver a intentarlo empieza de cero.",
       "writtenByEngine": "{{name}} contiene lo que la tarea había escrito cuando se detuvo; puede faltar la última parte.",

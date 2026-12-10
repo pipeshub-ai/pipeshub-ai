@@ -2310,6 +2310,7 @@
       "sources_one": "Přečetl {{count}} zdroj.",
       "sources_other": "Přečetl {{count}} zdrojů.",
       "nothingGathered": "Zastavil se dřív, než cokoli shromáždil.",
+      "answeredAbove": "Odpověď je výše; zbývá jen soubor. Pokračovat ho napíše.",
       "kept": "Co shromáždil, je uloženo v souborech této konverzace.",
       "lost": "Shromážděné se nepodařilo uložit, takže nový pokus začne od začátku.",
       "writtenByEngine": "{{name}} obsahuje, co úkol napsal do zastavení; poslední část může chybět.",

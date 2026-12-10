@@ -36,6 +36,7 @@ function finalPart(runOutcome: Record<string, unknown>): MessagePart[] {
 
 const UNWRITTEN = { kind: 'partial', reason: 'time', action: 'continue', missing: 'report.md', sources: 21, kept: true, opening: false, closing: 'English' };
 const NOTHING = { kind: 'partial', reason: 'turns', action: 'retry', missing: 'report.md', sources: 0, kept: false, opening: false, closing: 'English' };
+const ANSWERED = { kind: 'partial', reason: 'unfinished', action: 'continue', missing: 'report.md', sources: 0, kept: false, answered: true, opening: false, closing: 'English' };
 const ENGINE_FILE = { kind: 'partial', reason: 'time', action: 'continue', file: { name: 'report.md', by: 'engine' }, sources: 3, kept: true, opening: true, closing: 'English' };
 
 const lines = () => screen.getByTestId('outcome-notice').textContent ?? '';
@@ -69,6 +70,15 @@ describe('WP89-F: the run’s outcome, worded by the chat', () => {
     expect(screen.getByTestId('outcome-action').textContent).toContain('Try again');
   });
 
+  it('KEEP-ANSWER: the run’s answer stands, so the note says only the file is left and offers Continue', () => {
+    render(<Theme><OutcomeNotice outcome={runOutcomeOf(undefined, finalPart(ANSWERED))!} actionable /></Theme>);
+    expect(lines()).toContain("report.md isn't written yet.");
+    expect(lines()).toContain('The answer is above; only the file is left.');
+    expect(lines()).not.toContain('It stopped before it gathered anything.');
+    expect(screen.getByTestId('outcome-action').dataset.action).toBe('continue');
+    expect(screen.getByTestId('outcome-action').textContent).toContain('Continue');
+  });
+
   it('WP89-F3: the engine’s file is the result; the answer is its opening and the note names the file', () => {
     render(<Theme><OutcomeNotice outcome={runOutcomeOf(undefined, finalPart(ENGINE_FILE))!} /></Theme>);
     expect(lines()).toContain('report.md holds what the task had written when it stopped');
@@ -78,7 +88,7 @@ describe('WP89-F: the run’s outcome, worded by the chat', () => {
 
   it.each(LOCALES)('WP89-F4: %s words every outcome line, translated', (locale) => {
     const keys = ['unwritten', 'endedWithout', 'nothingGathered', 'kept', 'lost', 'writtenByEngine', 'savedPartial',
-      'writtenFromGathered', 'fullReport', 'partial', 'continue', 'retry'].map((k) => `chat.outcome.${k}`);
+      'writtenFromGathered', 'fullReport', 'partial', 'continue', 'retry', 'answeredAbove'].map((k) => `chat.outcome.${k}`);
     for (const key of [...keys, 'agentActivity.summary.costSoFar', 'activityPanel.section.workspace', 'agentActivity.command.fullLogInActivity']) {
       expect(i18n.exists(key, { lng: locale, fallbackLng: false }), `${locale} ${key}`).toBe(true);
       if (!locale.startsWith('en') && key !== 'chat.outcome.retry')
