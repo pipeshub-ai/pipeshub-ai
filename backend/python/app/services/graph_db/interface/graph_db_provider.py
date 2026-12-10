@@ -929,7 +929,7 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def get_all_agents(self, user_id: str, org_id: str, page: int | None=None, limit: int | None=None, search: str | None=None,
-                             sort_by: str | None=None, sort_order: str | None=None, is_deleted: bool=False,
+                             sort_by: str | None=None, sort_order: str | None=None, is_deleted: bool=False,  # noqa: FBT001, FBT002 - positional, as the stores take it
                              transaction: str | None=None, *, raise_on_error: bool = False) -> list[dict] | dict[str, Any]:
         """The agents the user reaches (own grant or the org's share), searched, sorted and paged (``{agents, totalItems}`` with ``page`` and ``limit``). A failed read answers ``[]`` unless ``raise_on_error``, which raises the store's error."""
         pass
@@ -1021,7 +1021,7 @@ class IGraphDBProvider(ABC):
         """Roll back a database transaction."""
         pass
 
-    def opens_explicit_transaction(self, explicit: bool | None) -> bool:
+    def opens_explicit_transaction(self, explicit: bool | None) -> bool:  # noqa: FBT001
         """Whether ``begin_transaction(explicit=...)`` yields a real,
         all-or-nothing transaction. True unless the caller asked for False;
         Neo4j also consults its own setting."""

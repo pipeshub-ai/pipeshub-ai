@@ -82,10 +82,10 @@ class Store:
 async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Store]:
     if request.param == "neo4j":
         provider = await _open_neo4j(monkeypatch)
-        clear = lambda w: _clear_neo4j(provider, w)
+        clear = lambda w: _clear_neo4j(provider, w)  # noqa: E731
     else:
         provider = await _open_arango()
-        clear = lambda w: _clear_arango(provider, w)
+        clear = lambda w: _clear_arango(provider, w)  # noqa: E731
     opened = Store(provider, clear)
     try:
         yield opened

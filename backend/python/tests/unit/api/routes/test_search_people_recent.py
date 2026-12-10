@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import app.edition_config  # the route modules load cleanly only after this
+import app.edition_config  # noqa: F401  (the route modules load cleanly only after this)
 from app.api.routes import entity_tools as et
 from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
@@ -460,7 +460,7 @@ async def test_a_slow_store_past_the_deadline_is_undecided(monkeypatch: pytest.M
     graph = graph_of(world)
     real = graph.get_records_people_summary.side_effect
 
-    async def slow(*a, **k):
+    async def slow(*a, **k):  # noqa: ANN202
         await asyncio.sleep(0.5)
         return await real(*a, **k)
 
