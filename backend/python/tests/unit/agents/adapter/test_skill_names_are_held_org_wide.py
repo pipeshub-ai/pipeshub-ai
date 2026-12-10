@@ -16,7 +16,7 @@ import pytest
 
 from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.base import SkillAlreadyExistsError
-from app.agents.agent_loop.skills.graph_store import erase_skill_author
+from app.agents.agent_loop.skills.graph_store import GraphSkillStore, erase_skill_author
 from tests.support.skill_stores import skill_store
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
 
@@ -56,7 +56,7 @@ Builtin step 1. Build the image.
 _PROFILES = pytest.mark.parametrize("scoped", [True, False], ids=["own-skills-view", "org-wide-view"])
 
 
-def _store(graph: FakeGraphProvider, user: str, *, scoped: bool, org: str = "org-1", **kwargs: Any) -> Any:
+def _store(graph: FakeGraphProvider, user: str, *, scoped: bool, org: str = "org-1", **kwargs: object) -> GraphSkillStore:
     return skill_store(graph, org, user, visibility_scope=user if scoped else None, reserved_names=lambda: frozenset(), **kwargs)
 
 
@@ -64,7 +64,7 @@ def _state(graph: FakeGraphProvider) -> dict[str, Any]:
     return copy.deepcopy({"nodes": graph._collections, "edges": graph._edges})
 
 
-async def _first(graph: FakeGraphProvider) -> Any:
+async def _first(graph: FakeGraphProvider) -> GraphSkillStore:
     first = _store(graph, "user-b", scoped=True)
     await first.create_skill(_NAME, _FIRST_MD)
     return first
@@ -102,7 +102,7 @@ class TestASecondCreatorOfANameIsRefused:
         after it read) still ends in a refusal, with the holder untouched."""
 
         class _CheckMisses(FakeGraphProvider):
-            async def get_document(self, document_key: str, collection: str, *args: Any, **kwargs: Any) -> dict | None:
+            async def get_document(self, document_key: str, collection: str, *args: object, **kwargs: object) -> dict | None:
                 if collection == "agentSkills":
                     return None
                 return await super().get_document(document_key, collection, *args, **kwargs)
@@ -171,7 +171,7 @@ class TestAStoreWithoutAnIdentityCreatesNothing:
         [("org-1", ""), ("org-1", None), ("", "user-a"), (None, "user-a"), ("", "")],
         ids=["empty-user", "no-user", "empty-org", "no-org", "neither"],
     )
-    async def test_the_create_is_refused(self, org: Any, user: Any) -> None:
+    async def test_the_create_is_refused(self, org: str | None, user: str | None) -> None:
         graph = FakeGraphProvider()
         with pytest.raises(RegistryError):
             await skill_store(graph, org, user, visibility_scope=None, reserved_names=lambda: frozenset()).create_skill(

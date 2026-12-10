@@ -6,12 +6,15 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from app.agent_loop_lib.core.exceptions import RegistryError
-from app.agent_loop_lib.modules.providers.skills.base import SkillAlreadyExistsError
+from app.agent_loop_lib.modules.providers.skills.base import (
+    SkillAlreadyExistsError,
+    SkillMetadata,
+)
 from app.agent_loop_lib.modules.providers.skills.validator import (
     SkillFormatError,
     SkillValidator,
@@ -19,6 +22,9 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
 from app.agent_loop_lib.tools.builtin.data.skills import SkillManageTool
 from tests.support.skill_stores import skill_store
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
+
+if TYPE_CHECKING:
+    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
 
 _NAME = "deploy-runbook"
 _KEY = f"org-1_{_NAME}"
@@ -66,7 +72,7 @@ def _md(name: str, body: str) -> str:
     return _MD.format(name=json.dumps(name), body=body)
 
 
-def _store(graph: FakeGraphProvider, user: str, *, scoped: bool, org: str = "org-1", **kwargs: Any) -> Any:
+def _store(graph: FakeGraphProvider, user: str, *, scoped: bool, org: str = "org-1", **kwargs: object) -> GraphSkillStore:
     kwargs.setdefault("reserved_names", lambda: frozenset())
     return skill_store(graph, org, user, visibility_scope=user if scoped else None, **kwargs)
 
@@ -79,12 +85,12 @@ class _ChecksInterleave(FakeGraphProvider):
     """Every read gives way to the other tasks after it reads, so concurrent creates all read 'no such skill'
     before any of them writes."""
 
-    async def get_document(self, *args: Any, **kwargs: Any) -> dict | None:
+    async def get_document(self, *args: object, **kwargs: object) -> dict | None:
         found = await super().get_document(*args, **kwargs)
         await asyncio.sleep(0)
         return found
 
-    async def get_nodes_by_filters(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    async def get_nodes_by_filters(self, *args: object, **kwargs: object) -> list[dict[str, Any]]:
         found = await super().get_nodes_by_filters(*args, **kwargs)
         await asyncio.sleep(0)
         return found
@@ -169,7 +175,7 @@ class TestAnotherSpellingOfAHeldName:
         store = _store(graph, "user-a", scoped=True)
 
         class _Manager:
-            async def create(self, name: str, content: str, *args: Any, **kwargs: Any) -> Any:
+            async def create(self, name: str, content: str, *args: object, **kwargs: object) -> SkillMetadata:
                 return await store.create_skill(name, content, *args, **kwargs)
 
         out = await SkillManageTool(_Manager()).execute(
