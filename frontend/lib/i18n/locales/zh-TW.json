@@ -269,6 +269,7 @@
       "modelBusyCpu": "本機 AI 模型正忙著回答其他問題，未能及時處理這個問題。請一分鐘後重試。如果經常發生，請向你的管理員詢問 GPU 部署。",
       "modelUnreachable": "PipesHub 無法連線到 AI 模型。請一分鐘後重試；如果問題持續發生，請你的管理員確認模型伺服器正在執行。"
     },
+    "errorDetail": "供應商回覆：{{detail}}",
     "providerWait": "正在等待 AI 模型（忙碌或請求過多），{{seconds}} 秒後重試…",
     "providerWaitNow": "正在等待 AI 模型（忙碌或請求過多），正在重試…",
     "sandboxWait": "正在等待可用的沙箱…",

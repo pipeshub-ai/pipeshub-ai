@@ -184,6 +184,7 @@
       "modelBusyCpu": "Das lokale KI-Modell beantwortet gerade andere Fragen und konnte diese nicht rechtzeitig übernehmen. Versuchen Sie es in einer Minute erneut. Wenn das häufig passiert, fragen Sie Ihren Administrator nach einer Bereitstellung mit GPU.",
       "modelUnreachable": "PipesHub konnte keine Verbindung zum KI-Modell herstellen. Versuchen Sie es in einer Minute erneut; wenn das weiterhin passiert, bitten Sie Ihren Administrator zu prüfen, ob der Server des Modells läuft."
     },
+    "errorDetail": "Der Anbieter meldete: {{detail}}",
     "providerWait": "Warten auf das KI-Modell (ausgelastet oder zu viele Anfragen), neuer Versuch in {{seconds}} s…",
     "providerWaitNow": "Warten auf das KI-Modell (ausgelastet oder zu viele Anfragen), neuer Versuch…",
     "sandboxWait": "Warten auf eine freie Sandbox…",

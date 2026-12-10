@@ -269,6 +269,7 @@
       "modelBusyCpu": "The local AI model is busy answering other questions and couldn't take this one in time. Try again in a minute. If this happens often, ask your admin about a GPU deployment.",
       "modelUnreachable": "PipesHub couldn't connect to the AI model. Try again in a minute; if it keeps happening, ask your admin to check that the model's server is running."
     },
+    "errorDetail": "The provider said: {{detail}}",
     "providerWait": "Waiting for the AI model (busy or too many requests), retrying in {{seconds}} s…",
     "providerWaitNow": "Waiting for the AI model (busy or too many requests), retrying…",
     "sandboxWait": "Waiting for a free sandbox…",

@@ -186,6 +186,7 @@
       "modelBusyCpu": "El modelo de IA local está ocupado respondiendo otras preguntas y no pudo atender esta a tiempo. Vuelve a intentarlo en un minuto. Si ocurre a menudo, consulta a tu administrador sobre una implementación con GPU.",
       "modelUnreachable": "PipesHub no pudo conectarse con el modelo de IA. Vuelve a intentarlo en un minuto; si sigue ocurriendo, pide a tu administrador que compruebe que el servidor del modelo está en marcha."
     },
+    "errorDetail": "El proveedor indicó: {{detail}}",
     "providerWait": "Esperando al modelo de IA (saturado o demasiadas solicitudes), se reintentará en {{seconds}} s…",
     "providerWaitNow": "Esperando al modelo de IA (saturado o demasiadas solicitudes), reintentando…",
     "sandboxWait": "Esperando un sandbox libre…",

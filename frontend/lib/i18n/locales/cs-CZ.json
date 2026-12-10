@@ -295,6 +295,7 @@
       "modelBusyCpu": "Místní model AI je zaneprázdněn odpovídáním na jiné otázky a tuto nestihl převzít včas. Zkuste to za minutu znovu. Pokud se to stává často, zeptejte se správce na nasazení s GPU.",
       "modelUnreachable": "PipesHub se nemohl připojit k modelu AI. Zkuste to za minutu znovu; pokud se to opakuje, požádejte správce, aby ověřil, že server modelu běží."
     },
+    "errorDetail": "Poskytovatel uvedl: {{detail}}",
     "providerWait": "Čeká se na model AI (je přetížený nebo dostává příliš mnoho požadavků), nový pokus za {{seconds}} s…",
     "providerWaitNow": "Čeká se na model AI (je přetížený nebo dostává příliš mnoho požadavků), nový pokus…",
     "sandboxWait": "Čeká se na volný sandbox…",
