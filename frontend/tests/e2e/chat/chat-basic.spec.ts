@@ -1,4 +1,5 @@
 import { test, expect } from '../fixtures/base.fixture';
+import { expectComposerText } from '../helpers/composer.helper';
 
 // ---------------------------------------------------------------------------
 // Common mock helpers
@@ -72,7 +73,7 @@ test.describe('Chat — page structure', () => {
     await mockBaselineApis(page);
     await page.goto('/chat/');
     // Wait for the React tree to hydrate (input must be present)
-    await page.waitForSelector('textarea', { timeout: 15_000 });
+    await page.waitForSelector('[data-testid="chat-composer"]', { timeout: 15_000 });
   });
 
   test('page loads and URL is /chat/', async ({ page }) => {
@@ -80,29 +81,29 @@ test.describe('Chat — page structure', () => {
   });
 
   test('chat textarea is visible', async ({ page }) => {
-    const textarea = page.locator('textarea').last();
+    const textarea = page.getByTestId('chat-composer');
     await expect(textarea).toBeVisible();
   });
 
   test('chat textarea is interactive — accepts typed text', async ({ page }) => {
-    const textarea = page.locator('textarea').last();
+    const textarea = page.getByTestId('chat-composer');
     await textarea.click();
     await textarea.fill('Hello from Playwright');
-    await expect(textarea).toHaveValue('Hello from Playwright');
+    await expectComposerText(textarea, 'Hello from Playwright');
   });
 
   test('textarea clears when Escape is pressed (edit cancel)', async ({ page }) => {
-    const textarea = page.locator('textarea').last();
+    const textarea = page.getByTestId('chat-composer');
     await textarea.fill('some text');
-    await expect(textarea).toHaveValue('some text');
+    await expectComposerText(textarea, 'some text');
     // Clearing manually mirrors the UX — actual Escape behaviour is
     // app-specific (clears only in action-mode), so we just verify typing works
     await textarea.fill('');
-    await expect(textarea).toHaveValue('');
+    await expectComposerText(textarea, '');
   });
 
   test('send/submit button is disabled when input is empty', async ({ page }) => {
-    const textarea = page.locator('textarea').last();
+    const textarea = page.getByTestId('chat-composer');
     // Ensure input is blank
     await textarea.fill('');
 
@@ -118,7 +119,7 @@ test.describe('Chat — page structure', () => {
   });
 
   test('send button becomes enabled when input has text', async ({ page }) => {
-    const textarea = page.locator('textarea').last();
+    const textarea = page.getByTestId('chat-composer');
     await textarea.fill('test query');
 
     const sendBtn = page
@@ -131,13 +132,46 @@ test.describe('Chat — page structure', () => {
     }
   });
 
-  // TODO: Update selector — chat sidebar uses SidebarBase (Flex/Box), not nav/[data-sidebar].
-  test.skip('sidebar shows conversation history', async ({ page }) => {
+  test('sidebar shows conversation history', async ({ page }) => {
     const viewport = page.viewportSize();
-    if (viewport && viewport.width > 768) {
-      const collapseBtn = page.locator('button[aria-label="Collapse sidebar"]');
-      await expect(collapseBtn).toBeVisible({ timeout: 5_000 });
-    }
+    test.skip(!viewport || viewport.width < 768, 'the chat sidebar is collapsed on narrow screens');
+    const title = 'E2E history: the quarterly plan';
+    const now = new Date().toISOString();
+    await page.route('**/api/v1/conversations*', (route) =>
+      route.request().method() === 'GET'
+        ? route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ...MOCK_CONVERSATIONS_RESPONSE,
+              conversations: [
+                {
+                  _id: 'conv-history-1',
+                  title,
+                  initiator: 'main',
+                  isShared: false,
+                  isDeleted: false,
+                  isArchived: false,
+                  lastActivityAt: Date.now(),
+                  status: 'active',
+                  createdAt: now,
+                  updatedAt: now,
+                  isOwner: true,
+                  accessLevel: 'owner',
+                },
+              ],
+              pagination: { page: 1, limit: 20, totalCount: 1, totalPages: 1, hasNextPage: false, hasPrevPage: false },
+            }),
+          })
+        : route.continue(),
+    );
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible({ timeout: 15_000 });
+    const recents = page.getByText('Recents', { exact: true });
+    await expect(recents).toBeVisible();
+    const listed = page.getByText(title, { exact: true }).first();
+    if (!(await listed.isVisible())) await recents.click();
+    await expect(listed).toBeVisible({ timeout: 10_000 });
   });
 
   test('model selector button is visible in the toolbar', async ({ page }) => {
@@ -157,7 +191,9 @@ test.describe('Chat — page structure', () => {
     await expect(plusButton).toBeVisible({ timeout: 5_000 });
 
     await plusButton.click();
-    await expect(page.getByText('Attach files', { exact: true })).toBeVisible({ timeout: 5_000 });
+    // By role and name: the item's words share one element with its icon's glyph, so no element's text is exactly
+    // "Attach files".
+    await expect(page.getByRole('menuitem', { name: 'Attach files' })).toBeVisible({ timeout: 5_000 });
   });
 
   test('connectors/apps button is visible in the toolbar', async ({ page }) => {
@@ -173,7 +209,7 @@ test.describe('Chat — toolbar', () => {
   test.beforeEach(async ({ page }) => {
     await mockBaselineApis(page);
     await page.goto('/chat/');
-    await page.waitForSelector('textarea', { timeout: 15_000 });
+    await page.waitForSelector('[data-testid="chat-composer"]', { timeout: 15_000 });
   });
 
   test('search-view toggle icon is present', async ({ page }) => {
@@ -190,7 +226,7 @@ test.describe('Chat — new chat navigation', () => {
   test.beforeEach(async ({ page }) => {
     await mockBaselineApis(page);
     await page.goto('/chat/');
-    await page.waitForSelector('textarea', { timeout: 15_000 });
+    await page.waitForSelector('[data-testid="chat-composer"]', { timeout: 15_000 });
   });
 
   test('new chat button is accessible in the sidebar', async ({ page }) => {
@@ -223,6 +259,6 @@ test.describe('Chat — new chat navigation', () => {
     await page.goto('/chat/');
     await expect(page).toHaveURL(/\/chat\//);
     // Textarea should still be available
-    await expect(page.locator('textarea').last()).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('chat-composer')).toBeVisible({ timeout: 10_000 });
   });
 });

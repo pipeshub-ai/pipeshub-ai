@@ -14,6 +14,7 @@ from app.config.constants.arangodb import ExtensionTypes
 from app.services.featureflag.featureflag import FeatureFlagService
 from app.services.featureflag.provider.etcd import EtcdProvider
 from app.services.graph_db.graph_db_provider_factory import GraphDBProviderFactory
+from app.services.vector_db.traffic import VectorLane
 from app.services.vector_db.vector_db_provider_factory import VectorDBProviderFactory
 from app.utils.logger import create_logger
 
@@ -54,10 +55,14 @@ class ContainerUtils:
     async def get_vector_db_service(
         self,
         config_service: ConfigurationService,
+        lane: VectorLane | None = VectorLane.SEARCH,
     ) -> IVectorDBService:
+        """The vector store for this process. Searches a person waits for are the default lane; the indexing
+        container asks for ``VectorLane.INDEXING`` so its calls are admitted apart from them (``traffic.py``)."""
         return await VectorDBProviderFactory.create_provider(
             logger=self.logger,
             config_service=config_service,
+            lane=lane,
         )
 
     async def create_graph_provider(
@@ -108,9 +113,11 @@ class ContainerUtils:
         (deletes/rebuilds), and RetrievalService (reads) so the existence cache and
         collection manifest stay coherent across the indexing/query surface.
         """
+        from functools import partial
+
         from app.services.vector_db.collection_manifest import CollectionManifestStore
         from app.services.vector_db.collection_registry import CollectionRegistry
-        from app.services.vector_db.models import CollectionConfig
+        from app.services.vector_db.storage_layout import new_collection_config
         from app.services.vector_db.strategy_resolver import (
             StrategyConfigurationError,
             resolve_strategy,
@@ -130,16 +137,12 @@ class ContainerUtils:
                 f"does not support multiple collections."
             )
 
-        def collection_config_factory(embedding_size: int) -> CollectionConfig:
-            return CollectionConfig(
-                embedding_size=embedding_size,
-                enable_sparse=capabilities.supports_sparse_vectors,
-            )
-
         return CollectionRegistry(
             vector_db_service=vector_db_service,
             strategy=strategy,
-            collection_config_factory=collection_config_factory,
+            collection_config_factory=partial(
+                new_collection_config, enable_sparse=capabilities.supports_sparse_vectors
+            ),
             manifest_store=CollectionManifestStore(config_service, logger),
             logger=logger,
             max_collections_advisory=capabilities.max_recommended_collections,
@@ -303,6 +306,9 @@ class ContainerUtils:
             ExtensionTypes.MD.value: MarkdownParser(
                 logger=logger, config_service=config_service
             ),
+            ExtensionTypes.MARKDOWN.value: MarkdownParser(
+                logger=logger, config_service=config_service
+            ),
             ExtensionTypes.MDX.value: MDXParser(MarkdownParser(logger=logger, config_service=config_service)),
             ExtensionTypes.CSV.value: CSVParser(config_service=config_service),
             ExtensionTypes.TSV.value: CSVParser(config_service=config_service, delimiter="\t"),
@@ -336,11 +342,13 @@ class ContainerUtils:
         """The pipeline stage runtime. Its publisher is bound to a producer when the consumers
         start, and its duplicate release to the vector-membership sync with the event processor."""
         from app.models.record_convert import convert_record_dict_to_record
+        from app.modules.pipeline.ai_mode import install_indexing_gate
         from app.modules.pipeline.runtime import build_pipeline_runtime
 
         return build_pipeline_runtime(
             logger=logger,
             config_service=config_service,
+            ai_mode_gate=install_indexing_gate(config_service),
             graph=graph_provider,
             sink=sink_orchestrator,
             document_extraction=document_extractor,
@@ -400,6 +408,7 @@ class ContainerUtils:
         object or a record can be skipped as a duplicate of something living
         in a different collection.
         """
+        from app.ai_mode.runtime import shared_resolver
         from app.events.events import EventProcessor
 
         event_processor = EventProcessor(
@@ -412,10 +421,13 @@ class ContainerUtils:
             sink_orchestrator=sink_orchestrator,
             collection_strategy=collection_registry.strategy,
             stage_ingress=pipeline_runtime.ingress if pipeline_runtime else None,
+            ai_mode_resolver=shared_resolver(config_service),
         )
         if pipeline_runtime is not None:
             # The classify stage releases a record's QUEUED copies; their reconcile syncs membership.
             pipeline_runtime.queued_copies.bind(event_processor.sync_vector_membership)
+            # A copy settles what it owes from its revision's state right after it is written.
+            event_processor.settle_owed_copy = pipeline_runtime.follower_sweep.settle_copy
         return event_processor
 
     async def create_parsing_client(self, config_service: object) -> "ParsingClient":

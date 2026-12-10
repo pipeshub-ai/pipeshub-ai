@@ -8,6 +8,7 @@ import pytest
 
 from app.config.constants.service import TokenScopes
 from app.models.blocks import BlocksContainer, SemanticMetadata
+from app.modules.transformers.document_extraction import ExtractionContentFilteredError
 from app.services.base_client import ServiceUnavailableError
 from app.services.extraction.client import ExtractionClient, ExtractionClientError
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
@@ -542,3 +543,44 @@ async def test_the_services_own_500_with_usage_is_a_retry_charged_what_it_spent(
         with pytest.raises(ExtractionClientError):
             await client.classify(_bc(), "org-1")
     assert trace.requests == 1
+
+
+@pytest.mark.asyncio
+async def test_classify_maps_a_content_filter_refusal_to_its_typed_error() -> None:
+    client = ExtractionClient(service_url="http://fake-extraction:8093", max_retries=1)
+    body = {"success": False, "error": "refused", "error_code": "LLM_CONTENT_FILTERED"}
+    with patch.object(client, "_post_json", new=AsyncMock(return_value=httpx.Response(424, json=body))):
+        with pytest.raises(ExtractionContentFilteredError):
+            await client.classify(_bc(), "org-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("recorded", "requests", "unavailable"), [({"failed": 2, "charged": 1}, 2, 0), (None, 0, 0)],
+    ids=["usage-recorded", "nothing-recorded"],
+)
+async def test_a_dropped_reply_is_charged_what_the_service_recorded_only(
+    recorded: dict | None, requests: int, unavailable: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connection broken mid-answer is not retried (the request may have done its work). The job is charged what the
+    service recorded under the request id, as recorded: no outage is added, and with nothing recorded nothing is."""
+    from app.services.base_client import ServiceCallError
+    from app.services.llm_gateway import remote_usage
+    from app.services.llm_gateway.gateway import llm_job
+    from tests.support.scripted_http import Script, install
+
+    asked: list[tuple[str, str]] = []
+
+    async def read(job_key: str, request_id: str) -> dict | None:
+        asked.append((job_key, request_id))
+        return recorded
+
+    monkeypatch.setattr(remote_usage, "read", read)
+    client = ExtractionClient(service_url="http://fake-extraction:8093", max_retries=3, retry_delay=0.0)
+    client._auth_headers = AsyncMock(return_value={})  # type: ignore[method-assign]
+    script = Script(httpx.RemoteProtocolError("Server disconnected without sending a response."))
+    with install(client, script), llm_job("classify:vr-1:rev-a", allowance=7) as trace:
+        with pytest.raises(ServiceCallError):
+            await client.classify(_bc(), "org-1")
+    assert len(script.requests) == 1 and len(asked) == 1
+    assert (trace.requests, trace.unavailable) == (requests, unavailable)

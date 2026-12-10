@@ -10,6 +10,7 @@ import {
   CONFIDENCE_LEVELS,
   REASONING_EFFORT_VALUES,
 } from '../../enterprise_search/constants/constants';
+import { unavailableToolSchema } from './unavailable-tool.schema';
 
 const followUpQuestionSchema = new Schema<IFollowUpQuestion>(
   {
@@ -239,6 +240,18 @@ const messageSchema = new Schema<IMessage>(
           _id: false,
         },
       ],
+      // No default: a turn that picked no people keeps the stored shape it always had.
+      people: {
+        type: [
+          {
+            roles: [String],
+            ids: [String],
+            labels: [String],
+            _id: false,
+          },
+        ],
+        default: undefined,
+      },
     },
     attachments: [attachmentRefSchema],
     // Reference data for follow-up queries (stores IDs from tool responses)
@@ -250,6 +263,8 @@ const messageSchema = new Schema<IMessage>(
     // Ordered agent-activity transcript (additive, `agui` protocol only —
     // see the comment above and IMessagePart).
     parts: [Schema.Types.Mixed],
+    // Tools the requester could not use on this turn (additive).
+    unavailableTools: { type: [unavailableToolSchema], default: undefined },
   },
   { timestamps: true },
 );

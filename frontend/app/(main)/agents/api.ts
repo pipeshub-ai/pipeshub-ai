@@ -1,9 +1,20 @@
 import { apiClient } from '@/lib/api';
-import { refreshSwrKey, revalidateSwrNamespace, SWR_NS, writeSwrKey } from '@/lib/api/swr-cache';
+import {
+  refreshSwrKey,
+  revalidateSwrNamespace,
+  SWR_NS,
+  writeSwrKey,
+} from '@/lib/api/swr-cache';
 import { onSessionEnd } from '@/lib/api/session-cache';
-import { mapApiConversationToConversation, type ForkConversationResult } from '@/chat/api';
+import {
+  mapApiConversationToConversation,
+  type ForkConversationResult,
+  mapArchivedConversation,
+} from '@/chat/api';
+import { detailToast, isGoneError } from '@/lib/api/api-error';
 import type { ConversationApiResponse, ConversationsListResponse, Conversation } from '@/chat/types';
 import { CONVERSATION_MESSAGES_PAGE_SIZE } from '@/chat/constants';
+import { chatExtension } from '@/config';
 
 // The agent conversations endpoint returns both owned and shared lists in one
 // response, unlike `/api/v1/conversations` which now takes a `source` param.
@@ -14,6 +25,9 @@ type AgentConversationsListApiResponse = {
 };
 import type {
   AgentDetail,
+  AgentVersionDetail,
+  AgentVersionPublished,
+  AgentVersionsList,
   AgentsListApiResponse,
   AgentsListPagination,
   AgentsListParams,
@@ -21,6 +35,10 @@ import type {
   AgentToolsListRow,
   AgentConversationDetailApiResponse,
   AgentConversationsListResult,
+  AgentHarnessRun,
+  AgentRunControlReceipt,
+  AgentRunAdmission,
+  AgentRunAdmissionInput,
   CreateAgentApiResponse,
   FetchAgentConversationResult,
   GetAgentApiResponse,
@@ -34,8 +52,34 @@ import type {
 } from './types';
 import type { AgentFormPayload } from './agent-builder/types';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
+import type { CatalogPage } from './agent-builder/hooks/paged-catalog';
 
 const AGENTS_BASE_URL = '/api/v1/agents';
+
+/** How a save of an existing agent treats its versions (OWD-14). */
+export interface AgentSaveOptions {
+  /** False keeps the edit a draft; omitted, the save publishes the next version. */
+  publish?: boolean;
+  /** What changed, kept on the version the save publishes. */
+  versionNote?: string;
+}
+
+/**
+ * The edit was saved, but publishing it failed: it stays a draft that can be published from the
+ * versions. `agent` is the saved draft as it reads back.
+ */
+export class AgentPublishIncompleteError extends Error {
+  constructor(
+    message: string,
+    readonly agent: AgentDetail | null,
+  ) {
+    super(message);
+    this.name = 'AgentPublishIncompleteError';
+  }
+}
+
+const versionsUrl = (agentKey: string) => `${AGENTS_BASE_URL}/${encodeURIComponent(agentKey)}/versions`;
+const noteBody = (note?: string) => (note && note.trim() ? { note: note.trim() } : {});
 
 const KB_PAGE_MAX = 100;
 
@@ -45,6 +89,17 @@ const KB_PAGE_MAX = 100;
  */
 const DEFAULT_AGENT_ARCHIVES_AGENT_LIMIT = 5;
 const WEB_SEARCH_TOOL_FULL_NAME = 'web_search.search';
+
+function durableSessionUrl(agentId: string, sessionId: string): string {
+  return `${AGENTS_BASE_URL}/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(sessionId)}`;
+}
+
+function responseStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null || !('response' in error)) return undefined;
+  const response = error.response;
+  if (typeof response !== 'object' || response === null || !('status' in response)) return undefined;
+  return typeof response.status === 'number' ? response.status : undefined;
+}
 
 /** Stable slug for `tool-*` node types; flow reconstruction matches on `full_name` first. */
 function catalogToolIdFromFullName(fullName: string): string {
@@ -478,18 +533,22 @@ const pendingAgentRequests = new Map<string, Promise<GetAgentResult>>();
 // A request from the previous session may never settle; the next user must not wait on it.
 onSessionEnd(() => pendingAgentRequests.clear());
 
-const pendingAgentId = (agentKey: string, quiet: boolean) => `${agentKey}|${quiet}`;
+/** Whether a failed read shows the shared error toast: always, never, or not for an agent that is gone. */
+type AgentReadToast = 'shown' | 'quiet' | 'quietWhenGone';
+const AGENT_READ_TOASTS: readonly AgentReadToast[] = ['shown', 'quiet', 'quietWhenGone'];
+
+const pendingAgentId = (agentKey: string, toast: AgentReadToast) => `${agentKey}|${toast}`;
 
 /** A request that started before this agent was written must not answer a later read. */
 function forgetPendingAgent(agentKey: string): void {
-  pendingAgentRequests.delete(pendingAgentId(agentKey, true));
-  pendingAgentRequests.delete(pendingAgentId(agentKey, false));
+  for (const toast of AGENT_READ_TOASTS) pendingAgentRequests.delete(pendingAgentId(agentKey, toast));
 }
 
-async function requestAgent(agentKey: string, quiet: boolean): Promise<GetAgentResult> {
+async function requestAgent(agentKey: string, toast: AgentReadToast): Promise<GetAgentResult> {
+  const suppressErrorToast = toast === 'quiet' ? true : toast === 'quietWhenGone' ? isGoneError : undefined;
   const { data } = await apiClient.get<GetAgentApiResponse>(
     `${AGENTS_BASE_URL}/${agentKey}`,
-    quiet ? { suppressErrorToast: true } : undefined,
+    suppressErrorToast ? { suppressErrorToast } : undefined,
   );
   const agent = data?.agent;
   if (!agent || typeof agent !== 'object') {
@@ -502,6 +561,81 @@ async function requestAgent(agentKey: string, quiet: boolean): Promise<GetAgentR
 }
 
 export const AgentsApi = {
+  async createAgentSessionRun(
+    agentId: string,
+    input: AgentRunAdmissionInput,
+  ): Promise<AgentRunAdmission> {
+    const { data } = await apiClient.post<{ admission: AgentRunAdmission }>(
+      `${AGENTS_BASE_URL}/${encodeURIComponent(agentId)}/runs`,
+      input,
+    );
+    return data.admission;
+  },
+
+  async submitAgentSessionRun(
+    agentId: string,
+    sessionId: string,
+    input: AgentRunAdmissionInput,
+  ): Promise<AgentRunAdmission> {
+    const { data } = await apiClient.post<{ admission: AgentRunAdmission }>(
+      `${durableSessionUrl(agentId, sessionId)}/runs`,
+      input,
+    );
+    return data.admission;
+  },
+
+  /** `quiet`: a background read whose caller shows its own state when it fails (a run past retention is no error). */
+  async getAgentRun(
+    agentId: string,
+    sessionId: string,
+    runId: string,
+    { quiet = false }: { quiet?: boolean } = {},
+  ): Promise<AgentHarnessRun> {
+    const url = `${durableSessionUrl(agentId, sessionId)}/runs/${encodeURIComponent(runId)}`;
+    const { data } = quiet
+      ? await apiClient.get<{ run: AgentHarnessRun }>(url, { suppressErrorToast: true })
+      : await apiClient.get<{ run: AgentHarnessRun }>(url);
+    return data.run;
+  },
+
+  async controlAgentRun(
+    agentId: string,
+    sessionId: string,
+    runId: string,
+    action: 'cancel' | 'resume',
+    input: { expectedRevision: number; idempotencyKey: string },
+  ): Promise<AgentRunControlReceipt> {
+    const { data } = await apiClient.post<{ receipt: AgentRunControlReceipt }>(
+      `${durableSessionUrl(agentId, sessionId)}/runs/${encodeURIComponent(runId)}/${action}`,
+      input,
+    );
+    return data.receipt;
+  },
+
+  /** Cancel using the latest server revision; safe for UI Stop after progress commits. */
+  async cancelCurrentAgentRun(
+    agentId: string,
+    sessionId: string,
+    runId: string,
+  ): Promise<AgentRunControlReceipt | null> {
+    // Progress/checkpoint commits can advance the revision between GET and
+    // cancel. Retry only that explicit optimistic-concurrency conflict; other
+    // failures retain their original semantics and are surfaced to the UI.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const current = await this.getAgentRun(agentId, sessionId, runId);
+      if (['completed', 'failed', 'cancelled'].includes(current.status)) return null;
+      try {
+        return await this.controlAgentRun(agentId, sessionId, runId, 'cancel', {
+          expectedRevision: current.revision,
+          idempotencyKey: `cancel-${runId}-${Date.now()}-${attempt}`,
+        });
+      } catch (error) {
+        if (responseStatus(error) !== 409 || attempt === 2) throw error;
+      }
+    }
+    return null;
+  },
+
   async getAgents(
     params?: AgentsListParams,
     options?: { suppressErrorToast?: boolean },
@@ -526,13 +660,14 @@ export const AgentsApi = {
   /**
    * `quiet` keeps a failed lookup from raising the global error toast, for callers that already cope
    * with it: someone a chat was shared with may not be allowed to open the agent it belongs to.
+   * `quietWhenGone` keeps the toast only for a 404 or 403, for callers that show their own "not found" state.
    */
-  async getAgent(agentKey: string, options?: { quiet?: boolean }): Promise<GetAgentResult> {
-    const quiet = Boolean(options?.quiet);
-    const id = pendingAgentId(agentKey, quiet);
+  async getAgent(agentKey: string, options?: { quiet?: boolean; quietWhenGone?: boolean }): Promise<GetAgentResult> {
+    const toast: AgentReadToast = options?.quiet ? 'quiet' : options?.quietWhenGone ? 'quietWhenGone' : 'shown';
+    const id = pendingAgentId(agentKey, toast);
     const pending = pendingAgentRequests.get(id);
     if (pending) return pending;
-    const request = requestAgent(agentKey, quiet).finally(() => {
+    const request = requestAgent(agentKey, toast).finally(() => {
       if (pendingAgentRequests.get(id) === request) pendingAgentRequests.delete(id);
     });
     pendingAgentRequests.set(id, request);
@@ -541,16 +676,19 @@ export const AgentsApi = {
 
   /**
    * Single agent conversation + messages (chat history).
-   * GET /api/v1/agents/:agentId/conversations/:conversationId
+   * GET /api/v1/agents/:agentId/conversations/:conversationId, on the path the chat extension gives the conversation.
    */
   async fetchAgentConversation(
     agentId: string,
     conversationId: string,
-    options?: { page?: number; limit?: number }
+    options?: { page?: number; limit?: number; quietWhenGone?: boolean; quietWhenTransient?: boolean; quiet?: boolean }
   ): Promise<FetchAgentConversationResult> {
     const { data } = await apiClient.get<AgentConversationDetailApiResponse>(
-      `${AGENTS_BASE_URL}/${agentId}/conversations/${conversationId}`,
-      { params: { page: options?.page, limit: options?.limit } },
+      chatExtension.conversationPath(conversationId, agentId),
+      {
+        params: { page: options?.page, limit: options?.limit },
+          ...(options?.quiet ? { suppressErrorToast: true } : detailToast(options)),
+      },
     );
 
     const conv = data?.conversation;
@@ -693,7 +831,7 @@ export const AgentsApi = {
     return {
       groups: (data?.groups ?? []).map((g) => ({
         agentKey: g.agentKey,
-        conversations: g.conversations.map((c: any) => mapApiConversationToConversation(c)),
+        conversations: g.conversations.map((c: any) => mapArchivedConversation(c)),
         pagination: g.pagination,
       })),
       agentPagination: data?.agentPagination ?? {
@@ -725,7 +863,7 @@ export const AgentsApi = {
     }>(`${AGENTS_BASE_URL}/${agentId}/conversations/show/archives`, { params: query });
 
     return {
-      conversations: (data?.conversations ?? []).map(mapApiConversationToConversation),
+      conversations: (data?.conversations ?? []).map((c) => mapArchivedConversation(c)),
       sharedConversations: [],
       pagination: data?.pagination ?? {
         page: 1, limit: 20, totalCount: 0, totalPages: 0, hasNextPage: false, hasPrevPage: false,
@@ -748,8 +886,11 @@ export const AgentsApi = {
   },
 
   /** POST /api/v1/agents/create */
-  async createAgent(payload: AgentFormPayload): Promise<AgentDetail> {
-    const { data } = await apiClient.post<CreateAgentApiResponse>(`${AGENTS_BASE_URL}/create`, payload);
+  async createAgent(
+    payload: AgentFormPayload,
+    options?: { suppressErrorToast?: boolean },
+  ): Promise<AgentDetail> {
+    const { data } = await apiClient.post<CreateAgentApiResponse>(`${AGENTS_BASE_URL}/create`, payload, options);
     // The request succeeded, so the agent may exist even if the body lacks it.
     revalidateSwrNamespace(SWR_NS.agentLists);
     if (!data?.agent) throw new Error('Create agent failed');
@@ -760,8 +901,24 @@ export const AgentsApi = {
    * PUT /api/v1/agents/:agentKey
    * Some deployments return only `{ status, message }` on success; we then GET the agent.
    */
-  async updateAgent(agentKey: string, payload: Partial<AgentFormPayload>): Promise<AgentDetail> {
-    const { data } = await apiClient.put<UpdateAgentApiResponse>(`${AGENTS_BASE_URL}/${agentKey}`, payload);
+  async updateAgent(
+    agentKey: string,
+    payload: Partial<AgentFormPayload>,
+    options?: AgentSaveOptions & { suppressErrorToast?: boolean },
+  ): Promise<AgentDetail> {
+    const body: Partial<AgentFormPayload> & AgentSaveOptions = { ...payload };
+    if (options?.publish === false) body.publish = false;
+    if (options?.versionNote?.trim()) body.versionNote = options.versionNote.trim();
+    const url = `${AGENTS_BASE_URL}/${agentKey}`;
+    // A caller that shows its own error asks for no toast; without that, the request is the plain PUT.
+    const { data } = options?.suppressErrorToast
+      ? await apiClient.put<UpdateAgentApiResponse>(url, body, { suppressErrorToast: true })
+      : await apiClient.put<UpdateAgentApiResponse>(url, body);
+
+    if (data?.status === 'partial_success') {
+      const { agent } = await this.getAgent(agentKey);
+      throw new AgentPublishIncompleteError(typeof data.message === 'string' ? data.message : '', agent);
+    }
 
     revalidateSwrNamespace(SWR_NS.agentLists);
     forgetPendingAgent(agentKey);
@@ -781,6 +938,44 @@ export const AgentsApi = {
     throw new Error(msg || 'Update agent failed');
   },
 
+  /** GET /api/v1/agents/:agentKey/versions — every published version, newest first, and whether the draft differs. */
+  async listAgentVersions(agentKey: string, options?: { quiet?: boolean }): Promise<AgentVersionsList> {
+    const { data } = await apiClient.get<AgentVersionsList>(
+      versionsUrl(agentKey),
+      options?.quiet ? { suppressErrorToast: true } : undefined,
+    );
+    return {
+      versions: Array.isArray(data?.versions) ? data.versions : [],
+      latestVersion: data?.latestVersion ?? 0,
+      latestDigest: data?.latestDigest ?? '',
+      unpublishedChanges: Boolean(data?.unpublishedChanges),
+    };
+  },
+
+  /** GET /api/v1/agents/:agentKey/versions/:version — one version with the definition it froze. */
+  async getAgentVersion(agentKey: string, version: number): Promise<AgentVersionDetail> {
+    const { data } = await apiClient.get<{ version: AgentVersionDetail }>(`${versionsUrl(agentKey)}/${version}`);
+    return data.version;
+  },
+
+  /** POST /api/v1/agents/:agentKey/versions — publish the saved draft as the next version. */
+  async publishAgentVersion(agentKey: string, note?: string): Promise<AgentVersionPublished> {
+    const { data } = await apiClient.post<AgentVersionPublished>(versionsUrl(agentKey), noteBody(note));
+    return data;
+  },
+
+  /**
+   * POST /api/v1/agents/:agentKey/versions/:version/rollback — reset the draft to `version`, discarding unpublished
+   * changes, and publish it as the next version.
+   */
+  async rollbackAgentVersion(agentKey: string, version: number, note?: string): Promise<AgentVersionPublished> {
+    const { data } = await apiClient.post<AgentVersionPublished>(
+      `${versionsUrl(agentKey)}/${version}/rollback`,
+      noteBody(note),
+    );
+    return data;
+  },
+
   /** DELETE /api/v1/agents/:agentKey */
   async deleteAgent(agentKey: string): Promise<void> {
     await apiClient.delete(`${AGENTS_BASE_URL}/${agentKey}`);
@@ -790,28 +985,45 @@ export const AgentsApi = {
     writeSwrKey<GetAgentResult>(agentDetailKey(agentKey), { agent: null, toolFullNames: [] });
   },
 
-  /** GET /api/v1/knowledgeBase/ — collections for agent builder (limit 1–100 per request). */
-  async getKnowledgeBasesForBuilder(params?: { page?: number; limit?: number }): Promise<KnowledgeBasesForBuilderResult> {
+  /** GET /api/v1/knowledgeBase/ — one page of collections for the agent builder (limit 1–100 per request). */
+  async getKnowledgeBasesForBuilder(params?: {
+    page?: number;
+    limit?: number;
+    search?: string;
+    quiet?: boolean;
+  }): Promise<KnowledgeBasesForBuilderResult> {
     const limit = Math.min(Math.max(params?.limit ?? KB_PAGE_MAX, 1), KB_PAGE_MAX);
     const page = Math.max(params?.page ?? 1, 1);
     const { data } = await apiClient.get<KnowledgeBaseListApiResponse>('/api/v1/knowledgeBase/', {
-      params: { page, limit },
+      params: { page, limit, ...(params?.search ? { search: params.search } : {}) },
+      suppressErrorToast: params?.quiet,
     });
-    return { knowledgeBases: data?.knowledgeBases ?? [] };
+    const knowledgeBases = data?.knowledgeBases ?? [];
+    return {
+      knowledgeBases,
+      // An older server sends no pagination: a full page may have more.
+      hasNext: data?.pagination ? Boolean(data.pagination.hasNext) : knowledgeBases.length >= limit,
+      total: typeof data?.pagination?.totalCount === 'number' ? data.pagination.totalCount : null,
+    };
   },
 
-  /** Paginate KB list until exhausted (each page obeys API max limit of 100). */
-  async getAllKnowledgeBasesForBuilder(): Promise<KnowledgeBasesForBuilderResult> {
-    const all: KnowledgeBaseForBuilder[] = [];
-    let page = 1;
-    for (;;) {
-      const { knowledgeBases } = await this.getKnowledgeBasesForBuilder({ page, limit: KB_PAGE_MAX });
-      all.push(...knowledgeBases);
-      if (knowledgeBases.length < KB_PAGE_MAX) break;
-      page += 1;
-      if (page > 500) break;
-    }
-    return { knowledgeBases: all };
+  /** The builder's collections catalog, a page at a time (R30-LAT-FU-1); the cursor is the page number. */
+  async knowledgeBasePage(page: number | null, query: string): Promise<CatalogPage<KnowledgeBaseForBuilder, number>> {
+    const at = page ?? 1;
+    const { knowledgeBases, hasNext, total } = await AgentsApi.getKnowledgeBasesForBuilder({ page: at, search: query });
+    return { items: knowledgeBases, next: hasNext ? at + 1 : null, total };
+  },
+
+  /** The builder's connected apps catalog (knowledge-hub root apps), a page at a time by the server's cursor. */
+  async knowledgeHubAppPage(cursor: string | null, query: string): Promise<CatalogPage<KnowledgeHubAppNode, string>> {
+    const { nodes, nextCursor } = await AgentsApi.getKnowledgeHubAppNodes({
+      cursor,
+      limit: KB_PAGE_MAX,
+      flattened: false,
+      ...(query ? { q: query } : {}),
+    });
+    // A server answering the cursor it was given would page forever: that is the end.
+    return { items: nodes, next: nextCursor && nextCursor !== cursor ? nextCursor : null };
   },
 
   /**
@@ -825,6 +1037,7 @@ export const AgentsApi = {
     sortBy?: string;
     sortOrder?: 'asc' | 'desc';
     flattened?: boolean;
+    quiet?: boolean;
   }): Promise<{ nodes: KnowledgeHubAppNode[]; nextCursor: string | null }> {
     const query: Record<string, string | number | boolean> = {};
     // Only ever hand back a cursor the server issued; inventing one is a 400.
@@ -841,7 +1054,7 @@ export const AgentsApi = {
 
     const { data } = await apiClient.get<KnowledgeHubNodesApiResponse>(
       '/api/v1/knowledgeBase/knowledge-hub/nodes',
-      { params: query }
+      { params: query, suppressErrorToast: params?.quiet }
     );
 
     const items = (data?.items ?? []).filter((node) => node?.id);
@@ -850,32 +1063,6 @@ export const AgentsApi = {
       nodes: items,
       nextCursor: data?.pagination?.nextCursor ?? null,
     };
-  },
-
-  /**
-   * Paginate through all knowledge-hub root nodes.
-   * Used by the agent builder to populate the apps palette.
-   */
-  async getAllKnowledgeHubAppNodes(): Promise<KnowledgeHubAppNode[]> {
-    const all: KnowledgeHubAppNode[] = [];
-    const seenCursors = new Set<string>();
-    let cursor: string | null = null;
-    for (;;) {
-      // Pass flattened=false to get only root connector apps, not all nested documents
-      const { nodes, nextCursor } = await this.getKnowledgeHubAppNodes({
-        cursor,
-        limit: 100,
-        flattened: false,
-      });
-      all.push(...nodes);
-      // The absent cursor is the end of the result, so no page cap is needed.
-      // The repeat guard only defends against a server echoing a cursor back
-      // instead of advancing, which would otherwise spin forever.
-      if (!nextCursor || seenCursors.has(nextCursor)) break;
-      seenCursors.add(nextCursor);
-      cursor = nextCursor;
-    }
-    return all;
   },
 };
 

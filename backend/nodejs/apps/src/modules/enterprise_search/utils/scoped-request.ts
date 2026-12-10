@@ -1,64 +1,36 @@
-import * as crypto from 'crypto';
-import {
-  AICommandOptions,
-  AIServiceCommand,
-} from '../../../libs/commands/ai_service/ai.service.command';
-import { HttpMethod } from '../../../libs/enums/http-methods.enum';
-import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
-import { handleBackendError } from '../../../libs/errors/backend-error';
-import {
-  NotFoundError,
-  UnauthorizedError,
-} from '../../../libs/errors/http.errors';
+import { UnauthorizedError } from '../../../libs/errors/http.errors';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
 } from '../../../libs/middlewares/types';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
+import { ensureSessionClock } from '../../../libs/utils/session-clock';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { Logger } from '../../../libs/services/logger.service';
-import { getSlackBotStore } from '../../configuration_manager/controller/cm_controller';
 import { AppConfig } from '../../tokens_manager/config/config';
-import { getOrgRepository } from '../../../libs/repositories/org';
-import { getUserRepository } from '../../../libs/repositories/user';
+import { resolveSoleOrgId as soleOrgId } from '../../slack_link/sole-org';
+import {
+  isSlackIdentity,
+  type SlackIdentity,
+  type SlackIdentityLinks,
+} from '../../configuration_manager/slack-identity/slack-identity-links';
+import {
+  LinkedAccount,
+  liveLinkedAccount,
+  slackIdentityLinks,
+} from '../../configuration_manager/slack-identity/slack-linked-account';
+import {
+  TOKEN_CLASS,
+  TOKEN_CLASS_CLAIM,
+} from '../../../libs/services/token-class';
 
 /**
- * Turns a scoped service token (`/internal/...` routes: Slack bot, service
- * accounts) into the user request the chat handlers expect.
+ * Turns a scoped service token (`/internal/...` routes: the Slack bot) into the user request the chat handlers expect.
  */
-
-const logger = Logger.getInstance({ service: 'Enterprise Search Service' });
 
 export const STAND_IN_TOKEN_TTL_SECONDS = 60;
 
-/**
- * The OSS Slack bot configuration carries no orgId, so this edition only has a
- * safe answer when there is exactly one org. On a multi-org instance the old
- * `Org.findOne` picked whichever document came back first, which could answer a
- * Slack workspace with another tenant's data — refuse instead. Multi-org Slack
- * is an EE feature and resolves the org from the bot config's own orgId.
- */
-export const resolveSoleOrgId = async (): Promise<string> => {
-  const { count, oldestId } = await getOrgRepository().liveSummary();
-  const soleOrg = count === 1 && oldestId !== null ? oldestId : undefined;
-  if (soleOrg === undefined) {
-    if (count > 1) {
-      throw new UnauthorizedError(
-        'Slack access is limited to single-organization deployments on this edition',
-      );
-    }
-    throw new NotFoundError('Organization not found');
-  }
-  return soleOrg;
-};
-
-/** 24-char hex suitable for Mongo ObjectId; stable per email for Slack/service-account callers without a User row. */
-export const stableObjectIdHexForExternalEmail = (email: string): string =>
-  crypto
-    .createHash('sha256')
-    .update(`slack-service-account:${email.toLowerCase().trim()}`)
-    .digest('hex')
-    .slice(0, 24);
+/** The install's only organisation (`slack_link/sole-org.ts`), the org this edition's Slack bots serve. */
+export const resolveSoleOrgId = (): Promise<string> => soleOrgId();
 
 export const hydrateScopedRequestAsUser = async (
   req: AuthenticatedServiceRequest | AuthenticatedUserRequest,
@@ -70,66 +42,104 @@ export const hydrateScopedRequestAsUser = async (
     return;
   }
 
-  const email = (req as AuthenticatedServiceRequest).tokenPayload?.email;
-  if (!email) {
-    throw new UnauthorizedError('Email not found in scoped token');
+  const tokenPayload = (req as AuthenticatedServiceRequest).tokenPayload ?? {};
+  if (tokenPayload.configId !== undefined) {
+    await hydrateSlackCaller(req, appConfig, keyValueStoreService);
+    return;
   }
 
+  // Only the Slack bot calls these routes, and every token it mints names its configuration. A token without one is
+  // not the bot's: it is refused rather than bound to a person by an email claim anyone holding the scope could write.
+  throw new UnauthorizedError(
+    'This Slack request does not name its Slack bot configuration',
+  );
+};
+
+/** Said when a Slack person who has not linked their PipesHub account asks something only an account can answer. */
+export const SLACK_LINK_REQUIRED_MESSAGE =
+  'Link your Slack account to PipesHub first: I sent you a private link in Slack. ' +
+  'After you sign in and approve it once, I answer as your PipesHub account.';
+
+/**
+ * A Slack bot's token (it names the bot's configuration) is answered only as the PipesHub account the Slack person
+ * linked, by Slack team and user id (ADR-SLACKID-01). The token's email is never read here: it came from a Slack
+ * profile, which another organisation's Slack admin can set to anyone's address.
+ */
+const hydrateSlackCaller = async (
+  req: AuthenticatedServiceRequest | AuthenticatedUserRequest,
+  appConfig: AppConfig,
+  keyValueStoreService?: KeyValueStoreService,
+): Promise<void> => {
   const orgId = await resolveSoleOrgId();
+  // The bot names the org it serves; disagreement means the bot and this gateway are out of step, so the turn is refused.
+  const claimedOrgId = (req as AuthenticatedServiceRequest).tokenPayload?.orgId;
+  if (claimedOrgId !== undefined && String(claimedOrgId) !== orgId) {
+    throw new UnauthorizedError(
+      'Slack token org does not match the organisation this bot serves',
+    );
+  }
+  await bindScopedRequestToSlackAccount(
+    req,
+    appConfig,
+    orgId,
+    keyValueStoreService ? slackIdentityLinks(keyValueStoreService) : undefined,
+  );
+};
 
-  const user = await getUserRepository().getLiveByEmail(orgId, email as string);
+/** The live PipesHub account a Slack account is linked to in `orgId` (ADR-SLACKID-01); never another org's link. */
+export const linkedUser = (
+  orgId: string,
+  slack: SlackIdentity,
+  links: SlackIdentityLinks = slackIdentityLinks(),
+): Promise<LinkedAccount | null> => liveLinkedAccount(links, slack, orgId);
 
+/**
+ * Makes a Slack bot's request the request of the account the Slack person linked in `orgId`. An agent answers as the
+ * person asking, so without a link there is no one to answer as, whatever kind of agent it is: refused with the link
+ * message. The token's email is never read: it came from a Slack profile. The org is the caller's.
+ */
+export const bindScopedRequestToSlackAccount = async (
+  req: AuthenticatedServiceRequest | AuthenticatedUserRequest,
+  appConfig: AppConfig,
+  orgId: string,
+  links?: SlackIdentityLinks,
+): Promise<void> => {
+  const payload = (req as AuthenticatedServiceRequest).tokenPayload ?? {};
+  const identity = {
+    teamId: payload.slackTeamId,
+    slackUserId: payload.slackUserId,
+  };
+  if (!isSlackIdentity(identity)) {
+    throw new UnauthorizedError(
+      'This Slack request does not name a Slack workspace and person',
+    );
+  }
+  const account = await linkedUser(orgId, identity, links);
+  if (account) {
+    await actAsUser(req, appConfig, account);
+    return;
+  }
+  throw new UnauthorizedError(SLACK_LINK_REQUIRED_MESSAGE);
+};
+
+const actAsUser = async (
+  req: AuthenticatedServiceRequest | AuthenticatedUserRequest,
+  appConfig: AppConfig,
+  user: {
+    orgId: string;
+    userId: string;
+    email: string;
+    fullName?: string;
+    mobile?: string;
+    userSlug?: string;
+  },
+): Promise<void> => {
+  // The token starts a session: only once the shared session clock has been read (503 until then).
+  await ensureSessionClock();
   const authTokenService = new AuthTokenService(
     appConfig.jwtSecret,
     appConfig.scopedJwtSecret,
   );
-
-  if (!user) {
-    const { agentKey } = req.params;
-    if (agentKey && keyValueStoreService) {
-      const store = await getSlackBotStore(keyValueStoreService);
-      const configs = store.configs;
-      for (const config of configs) {
-        if (config.agentId === agentKey) {
-          const isServiceAccount = await checkServiceAccountAccess(
-            req,
-            appConfig,
-          );
-          if (isServiceAccount) {
-            const org = await getOrgRepository().getLive(orgId);
-            if (!org?._id) {
-              throw new NotFoundError('Organization not found');
-            }
-            const stableUserIdHex = stableObjectIdHexForExternalEmail(email);
-            const scopedJwtToken = authTokenService.generateScopedToken(
-              {
-                userId: stableUserIdHex,
-                orgId: org._id,
-                email: email,
-                scopes: [TokenScopes.CONVERSATION_CREATE],
-                isServiceAccount: true,
-              },
-              '1h',
-            );
-            (req as AuthenticatedServiceRequest).headers.authorization =
-              `Bearer ${scopedJwtToken}`;
-            (req as AuthenticatedUserRequest).user = {
-              userId: stableUserIdHex,
-              orgId: org._id,
-              email: email,
-              scopes: [TokenScopes.CONVERSATION_CREATE],
-              isServiceAccount: true,
-            };
-            return;
-          }
-        }
-      }
-    }
-    throw new NotFoundError(
-      'User not found, create an account on the Pipeshub platform first.',
-    );
-  }
-
   // The Python services ask Node whether every session-style token is still
   // live, and Node refuses one without a role claim. Member is what this token
   // has always been treated as there, so it stays member. With a role Node
@@ -137,13 +147,14 @@ export const hydrateScopedRequestAsUser = async (
   // minted it needs to reach the AI service, not generateToken's default week.
   const jwtToken = authTokenService.generateToken(
     {
-      userId: user._id,
+      userId: user.userId,
       orgId: user.orgId,
       email: user.email,
       fullName: user.fullName,
       mobile: user.mobile,
-      userSlug: user.slug,
+      userSlug: user.userSlug,
       role: 'member',
+      [TOKEN_CLASS_CLAIM]: TOKEN_CLASS.run,
     },
     STAND_IN_TOKEN_TTL_SECONDS,
   );
@@ -151,48 +162,11 @@ export const hydrateScopedRequestAsUser = async (
   req.headers.authorization = `Bearer ${jwtToken}`;
 
   (req as AuthenticatedUserRequest).user = {
-    userId: user._id,
+    userId: user.userId,
     orgId: user.orgId,
     email: user.email,
     fullName: user.fullName,
     mobile: user.mobile,
-    userSlug: user.slug,
+    userSlug: user.userSlug,
   };
-};
-
-export const checkServiceAccountAccess = async (
-  req: AuthenticatedServiceRequest,
-  appConfig: AppConfig,
-): Promise<boolean> => {
-  const requestId = req.context?.requestId;
-  try {
-    const agentKey = req.params.agentKey as string;
-
-    const aiCommandOptions: AICommandOptions = {
-      uri: `${appConfig.aiBackend}/api/v1/agent/${encodeURIComponent(agentKey)}/internal/service-account`,
-      method: HttpMethod.GET,
-      headers: {
-        ...(req.headers as Record<string, string>),
-        'Content-Type': 'application/json',
-      },
-    };
-    const aiCommand = new AIServiceCommand(aiCommandOptions);
-    const aiResponse = await aiCommand.execute();
-    if (!aiResponse) {
-      return false;
-    }
-    if (aiResponse.statusCode !== 200) {
-      throw handleBackendError(aiResponse, 'Check Service Account Access');
-    }
-    const response = aiResponse.data as { isServiceAccount: boolean };
-    const serviceAccountResponse = response.isServiceAccount;
-    return serviceAccountResponse;
-  } catch (error: any) {
-    logger.error('Error checking service account access', {
-      requestId,
-      message: 'Error checking service account access',
-      error: error.message,
-    });
-    return false;
-  }
 };

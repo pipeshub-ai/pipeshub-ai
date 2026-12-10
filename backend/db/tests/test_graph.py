@@ -9,7 +9,7 @@ import pytest
 
 from db import vetted_harness
 
-from .test_integration import connect, run_doctor
+from .test_integration import BUILT_HEADS, connect, run_doctor
 
 A, B = "a" * 24, "b" * 24
 NODE = "INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, %s, %s, %s::jsonb)"
@@ -97,6 +97,23 @@ def test_the_vetted_reads_list_organisations_and_connectors_across_organisations
         as_role(c, "pipeshub_indexing")
         assert [r[0] for r in c.execute("SELECT app_id FROM graph.system_apps(true, '', '', 10)")] == ["app-a", "app-b"]
         assert [r[0] for r in c.execute("SELECT org_id FROM graph.system_app('app-b')")] == [B]
+
+
+def test_the_cross_organisation_reads_answer_no_rows_to_a_unit_bound_to_an_organisation(rdb):
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        _seed(c, A, "organizations", A, '{"isActive": true}')
+        _seed(c, A, "apps", "app-a", '{"isActive": true}')
+        for role in ("pipeshub_connectors", "pipeshub_indexing"):
+            as_role(c, role, B)
+            assert c.execute("SELECT * FROM graph.system_orgs(true, false, '', '', 10)").fetchall() == []
+            assert c.execute("SELECT * FROM graph.system_apps(false, '', '', 10)").fetchall() == []
+            assert c.execute("SELECT * FROM graph.system_app('app-a')").fetchall() == []
+            as_role(c, role, A)                                                       # its own org too: these are system reads only
+            assert c.execute("SELECT * FROM graph.system_orgs(true, false, '', '', 10)").fetchall() == []
+            as_role(c, role)
+            assert [r[0] for r in c.execute("SELECT org_id FROM graph.system_orgs(true, false, '', '', 10)")] == [A]
+            assert [r[0] for r in c.execute("SELECT org_id FROM graph.system_app('app-a')")] == [A]
 
 
 def test_each_table_has_sixteen_hash_partitions_and_a_row_lands_in_one(rdb):
@@ -337,7 +354,8 @@ def test_a_hot_lookup_uses_its_index_where_the_plain_statement_cannot(rdb, fn, p
 # (function, collection, the old statement's predicate on n.doc, sample arguments, the key its index leads with after org_id)
 LOOKUPS = {
     "record_by_external": ("records", "n.doc->>'connectorId' = %s AND n.doc->>'externalRecordId' = %s", ("app1", "e1"), "externalRecordId"),
-    "user_by_user_id": ("users", "n.doc->>'userId' = %s", ("x",), "userId"),
+    # graph_0031: only the user's own row in the org (its orgId names it)
+    "user_by_user_id": ("users", "n.doc->>'userId' = %s AND n.doc->>'orgId' = current_setting('app.org_id')", ("x",), "userId"),
 }
 
 
@@ -350,9 +368,10 @@ def _seed_lookups(c):
         c.execute(NODE, (org, "records", "rdel", json.dumps({"connectorId": "app1", "externalRecordId": "e1", "isDeleted": True, "orgId": org})))     # the same pair, deleted
         c.execute(NODE, (org, "records", "rnone", json.dumps({"orgId": org})))                                                                           # no key at all
         for i, uid in enumerate(("x", "y")):
-            c.execute(NODE, (org, "users", f"u{i}", json.dumps({"userId": uid})))
+            c.execute(NODE, (org, "users", f"u{i}", json.dumps({"userId": uid, "orgId": org})))
+        c.execute(NODE, (org, "users", "uforeign", json.dumps({"userId": "foreign", "orgId": "c" * 24})))   # a row whose own orgId names another org
     as_role(c, "pipeshub_connectors", A)
-    c.execute(NODE, (A, "users", "uA", json.dumps({"userId": "only-a"})))
+    c.execute(NODE, (A, "users", "uA", json.dumps({"userId": "only-a", "orgId": A})))
 
 
 def test_a_lookup_of_graph_0004_returns_what_the_plain_statement_returned_for_the_org_alone(rdb):
@@ -374,6 +393,10 @@ def test_a_lookup_of_graph_0004_returns_what_the_plain_statement_returned_for_th
         assert [r[0] for r in c.execute("SELECT node_id FROM graph.user_by_user_id('only-a')")] == ["uA"]
         as_role(c, "pipeshub_connectors", B)
         assert c.execute("SELECT count(*) FROM graph.user_by_user_id('only-a')").fetchone()[0] == 0
+        # graph_0031: a row in the org's partition whose own orgId names another org is not this org's user
+        for org in (A, B):
+            as_role(c, "pipeshub_connectors", org)
+            assert c.execute("SELECT count(*) FROM graph.user_by_user_id('foreign')").fetchone()[0] == 0
         for org in ("", "c" * 24):
             as_role(c, "pipeshub_connectors", org)
             for fn, (_coll, pred, args, _k) in LOOKUPS.items():
@@ -430,7 +453,7 @@ def test_the_lookups_of_graph_0004_use_their_index_where_the_plain_statement_can
         as_role(c, "pipeshub_connectors", A)
         c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'connectorId', 'app1', 'externalRecordId', 'e' || i, 'virtualRecordId', 'v' || i) "
                   "FROM generate_series(1, 4000) i", (A, A))
-        c.execute("INSERT INTO graph.nodes SELECT %s, 'users', 'u' || i, jsonb_build_object('userId', 'x' || i) FROM generate_series(1, 20000) i", (A,))
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'users', 'u' || i, jsonb_build_object('userId', 'x' || i, 'orgId', %s::text) FROM generate_series(1, 20000) i", (A, A))
         c.execute("RESET ROLE")
         c.execute("ANALYZE graph.nodes")
         cases = [
@@ -463,7 +486,7 @@ def test_the_hot_lookups_keep_their_key_index_when_the_planner_expects_a_big_col
         c.execute("INSERT INTO graph.nodes SELECT %s, 'codeFiles', 'f' || lpad(i::text, 6, '0'), jsonb_build_object('orgId', %s::text, "
                   "'filePath', CASE WHEN i < 2000 THEN 'src/common.py' ELSE 'src/p' || i || '.py' END) FROM generate_series(0, 11999) i", (A, A))
         c.execute("INSERT INTO graph.nodes VALUES (%s, 'codeFiles', 'fzz', %s::jsonb)", (A, json.dumps({"orgId": A, "filePath": "src/rare.py"})))
-        c.execute("INSERT INTO graph.nodes SELECT %s, 'users', 'u' || i, jsonb_build_object('userId', 'x' || i) FROM generate_series(1, 12000) i", (A,))
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'users', 'u' || i, jsonb_build_object('userId', 'x' || i, 'orgId', %s::text) FROM generate_series(1, 12000) i", (A, A))
         c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'connectorId', 'app1', 'externalRecordId', 'e' || i, "
                   "'virtualRecordId', 'v' || i) FROM generate_series(1, 12000) i", (A, A))
         c.execute("RESET ROLE")
@@ -863,6 +886,7 @@ KG_LOOKUPS = {
     "person_by_source_key": ("(%s)", ("c1:u1",)),
     "principals_by_email": ("(%s::text[], %s::text[])", (["users", "groups", "person"], ["ann@x.com"])),
     "people_by_name": ("(%s, %s)", ("ann", 10)),
+    "records_by_name": ("(%s, %s, %s)", ("c1", "%zed%", 10)),
 }
 
 
@@ -882,7 +906,10 @@ BAD_KG = [
     ("person_by_source_key", "(%s)", a) for a in ((None,), ("",), ("k" * 401,))] + [
     ("principals_by_email", "(%s::text[], %s::text[])", a) for a in ((None, ["a"]), (["users"], None), ([None], ["a"]), (["other"], ["a"]), (["users"] * 4, ["a"]), (["users"], [None]),
                                                                   (["users"], [""]), (["users"], ["e" * 1001]), (["users"], ["e"] * 1001))] + [
-    ("people_by_name", "(%s, %s)", a) for a in ((None, 10), ("", 10), ("n" * 401, 10), ("n", 0), ("n", 1001), ("n", None))]
+    ("people_by_name", "(%s, %s)", a) for a in ((None, 10), ("", 10), ("n" * 401, 10), ("n", 0), ("n", 1001), ("n", None))] + [
+    ("records_by_name", "(%s, %s, %s)", a) for a in ((None, "%abc%", 1), ("", "%abc%", 1), ("c" * 201, "%abc%", 1), ("c", None, 1), ("c", "%ab%", 1), ("c", "%a%b%c%", 1),
+                                                     ("c", "%Abc%", 1), ("c", "%item%", 1), ("c", "%kel%", 1), ("c", "%a_c%", 1), ("c", "%a\\%", 1), ("c", "abc%", 1), ("c", "%abc", 1),
+                                                     ("c", "%%abc%", 1), ("c", "%" + "a" * 2000 + "%", 1), ("c", "%abc%", 0), ("c", "%abc%", 100001), ("c", "%abc%", None))]
 
 
 @pytest.mark.parametrize(("fn", "marks", "args"), BAD_KG, ids=[f"{f}-{i}" for i, (f, _, _) in enumerate(BAD_KG)])
@@ -1132,6 +1159,26 @@ def test_a_node_by_external_id_is_the_one_of_its_collection_and_org(rdb):
         assert _ids(c, "SELECT node_id FROM graph.node_by_external('groups', 'c1', 'only-a')") == []
 
 
+def test_every_record_group_of_a_connector_with_an_external_id_is_read_each_copy_and_only_in_its_org(rdb):
+    """A record group stored twice (two writes of one group that raced) answers both copies, where node_by_external answers one."""
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        _seed_external(c)
+        for org in (A, B):
+            as_role(c, "pipeshub_connectors", org)
+            c.execute(NODE, (org, "recordGroups", "rg-copy", json.dumps({"connectorId": "c1", "externalGroupId": "e1"})))
+        for org in (A, B):
+            as_role(c, "pipeshub_connectors", org)
+            for conn, ext in (("c1", "e1"), ("c1", "E1"), ("c2", "e1"), ("c2", "e2"), ("c1", "only-a"), ("nope", "e1")):
+                old = _ids(c, "SELECT id FROM graph.nodes WHERE org_id = current_setting('app.org_id') AND coll = 'recordGroups' AND doc->>'externalGroupId' = %s "
+                              "AND doc->>'connectorId' = %s", ext, conn)
+                assert sorted(_ids(c, "SELECT node_id FROM graph.record_groups_by_external(%s, %s)", conn, ext)) == sorted(old), (org, conn, ext)
+        as_role(c, "pipeshub_connectors", A)
+        assert sorted(_ids(c, "SELECT node_id FROM graph.record_groups_by_external('c1', 'e1')")) == sorted(["rg0", "rg-copy"])
+        assert _ids(c, "SELECT node_id FROM graph.record_groups_by_external('c1', 'only-a')") == []        # only in the collection of groups
+        assert len(_ids(c, "SELECT node_id FROM graph.node_by_external('recordGroups', 'c1', 'e1')")) == 1
+
+
 def test_the_stage_sweeps_page_of_states_and_their_records(rdb):
     cluster, name = rdb
     page = """SELECT s.id FROM graph.nodes s WHERE s.org_id = current_setting('app.org_id') AND s.coll = 'stageStates' AND s.doc->>'connectorId' = %s AND s.doc->>'stage' = %s
@@ -1155,10 +1202,12 @@ def test_the_stage_sweeps_page_of_states_and_their_records(rdb):
 
 def test_the_external_and_stage_lookups_answer_nothing_without_an_org_refuse_bad_arguments_and_are_for_the_graph_services(rdb):
     cluster, name = rdb
-    calls = {"node_by_external": "('groups', 'c1', 'e1')", "stage_states_page": "('c1', 'indexing', 'PENDING', '', 10)", "records_by_revision": "('{v1}', '{1}')"}
+    calls = {"node_by_external": "('groups', 'c1', 'e1')", "stage_states_page": "('c1', 'indexing', 'PENDING', '', 10)", "records_by_revision": "('{v1}', '{1}')",
+             "record_groups_by_external": "('c1', 'e1')"}
     bad = [("node_by_external", "(%s, %s, %s)", a) for a in ((None, "c", "e"), ("other", "c", "e"), ("groups", None, "e"), ("groups", "", "e"), ("groups", "c" * 201, "e"), ("groups", "c", None), ("groups", "c", ""), ("groups", "c", "e" * 2001))] + [
         ("stage_states_page", "(%s, %s, %s, %s, %s)", a) for a in ((None, "s", "t", "", 1), ("c", "", "t", "", 1), ("c", "s", None, "", 1), ("c", "s", "t", None, 1), ("c", "s", "t", "x" * 201, 1), ("c", "s", "t", "", 0), ("c", "s", "t", "", 1001))] + [
-        ("records_by_revision", "(%s::text[], %s::text[])", a) for a in ((None, ["1"]), (["v"], None), ([None], ["1"]), ([""], ["1"]), (["v"], []), (["v" * 201], ["1"]), (["v"] * 1001, ["1"] * 1001))]
+        ("records_by_revision", "(%s::text[], %s::text[])", a) for a in ((None, ["1"]), (["v"], None), ([None], ["1"]), ([""], ["1"]), (["v"], []), (["v" * 201], ["1"]), (["v"] * 1001, ["1"] * 1001))] + [
+        ("record_groups_by_external", "(%s, %s)", a) for a in ((None, "e"), ("", "e"), ("c" * 201, "e"), ("c", None), ("c", ""), ("c", "e" * 2001))]
     with connect(cluster, name) as c:
         _seed_external(c)
         for org in ("", "c" * 24):
@@ -1193,6 +1242,7 @@ def test_the_external_and_stage_lookups_use_their_index_where_the_plain_statemen
             ("graph.node_by_external(%s, %s, %s)", ("groups", "c7", "e777"), "nodes_group_by_external"),
             ("graph.node_by_external(%s, %s, %s)", ("roles", "c7", "e777"), "nodes_role_by_external"),
             ("graph.node_by_external(%s, %s, %s)", ("recordGroups", "c7", "e777"), "externalGroupId"),                  # the baseline's index of this collection has a generated name
+            ("graph.record_groups_by_external(%s, %s)", ("c7", "e777"), "externalGroupId"),
             ("graph.stage_states_page(%s, %s, %s, %s, %s)", ("c1", "indexing", "PENDING", "s010000", 100), "nodes_stage_page"),
             ("graph.stage_states_page(%s, %s, %s, %s, %s)", ("c1", "indexing", "PENDING", "", 100), "nodes_stage_page"),
             ("graph.records_by_revision(%s::text[], %s::text[])", (["v7", "v77", "v777"], ["1", "1", "1"]), "nodes_record_virtual_rev"),
@@ -1578,30 +1628,39 @@ def test_the_address_and_site_lookups_read_their_keys_where_the_plain_statements
 
 # ---- indexes built and dropped outside the upgrade's transaction (db.migrate's online step) ------------------------------------------------
 ONLINE = ("nodes_record_ticket_url", "nodes_record_pending_vrid", "nodes_record_weburl", "nodes_record_ticket_site", "nodes_block_record_seek",
-          "nodes_block_name_seek", "nodes_codefile_path_seek", "nodes_record_refresh_intent")
+          "nodes_block_name_seek", "nodes_codefile_path_seek", "nodes_record_refresh_intent", "nodes_record_name_trgm",
+          "nodes_record_waiting", "nodes_record_waiting_due", "nodes_record_waiting_deferral", "nodes_record_waiting_upload",
+          "nodes_record_classify_owed_due", "nodes_record_entities_owed_due", "nodes_stage_followers_due",
+          "nodes_record_extraction_queued", "nodes_record_extraction_deferred",
+          "nodes_source_account_email", "nodes_source_account_connector", "nodes_record_change")
+ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app", "edges_app_by_grantee")      # graph_0026, graph_0033, on graph.edges, which holds no rows here
+RETIRED_EDGES = ("edges_app_by_holder",)      # graph_0032 builds it, graph_0033 retires it
 RETIRED = ("nodes_block_record", "nodes_block_name")
 _DDL = re.compile(r"^(CREATE (UNIQUE )?INDEX|DROP INDEX|ALTER INDEX|REINDEX)\b", re.I)
 
 
 def _populate(c, n: int = 3000) -> str:
-    """Rows every online index of graph_0014..0020 holds; returns the leaf they are in."""
+    """Rows every online index of graph_0014..0038 holds; returns the leaf they are in."""
     as_role(c, "pipeshub_connectors", A)
     c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'recordType', 'TICKET', "
-              "'webUrl', 'https://s.atlassian.net/browse/K-' || i, 'pendingVirtualRecordId', 'v' || i, 'refreshIntentId', 'ri' || i) "
+              "'webUrl', 'https://s.atlassian.net/browse/K-' || i, 'pendingVirtualRecordId', 'v' || i, 'refreshIntentId', 'ri' || i, "
+              "'connectorId', 'c1', 'updatedAtTimestamp', i) "
               "FROM generate_series(1, %s) i", (A, A, n))
     c.execute("INSERT INTO graph.nodes SELECT %s, 'blocks', 'b' || i, jsonb_build_object('orgId', %s::text, 'recordId', 'r' || i, 'connectorId', 'c1', "
               "'nameFolded', 'n' || i) FROM generate_series(1, %s) i", (A, A, n))
     c.execute("INSERT INTO graph.nodes SELECT %s, 'codeFiles', 'f' || i, jsonb_build_object('orgId', %s::text, 'filePath', 'src/p' || i || '.py') "
               "FROM generate_series(1, %s) i", (A, A, n))
+    c.execute("INSERT INTO graph.nodes SELECT %s, 'sourceAccounts', 'sa' || i, jsonb_build_object('orgId', %s::text, 'email', 'u' || i || '@example.com', "
+              "'connectorId', 'c1') FROM generate_series(1, %s) i", (A, A, n))
     c.execute("RESET ROLE")
     return c.execute("SELECT DISTINCT tableoid::regclass::text FROM graph.nodes WHERE org_id = %s", (A,)).fetchone()[0]
 
 
-def _whole_and_valid(c, index: str) -> bool:
-    """An index on every table of graph.nodes' tree, the root included, and every one valid."""
+def _whole_and_valid(c, index: str, table: str = "graph.nodes") -> bool:
+    """An index on every table of the table's tree (graph.nodes by default), the root included, and every one valid."""
     n, ok = c.execute("SELECT count(*), bool_and(i.indisvalid) FROM pg_partition_tree(%s::regclass) t JOIN pg_index i ON i.indexrelid = t.relid",
                       (f"graph.{index}",)).fetchone()
-    return ok is True and n == c.execute("SELECT count(*) FROM pg_partition_tree('graph.nodes')").fetchone()[0]
+    return ok is True and n == c.execute("SELECT count(*) FROM pg_partition_tree(%s::regclass)", (table,)).fetchone()[0]
 
 
 def _exists(c, index: str) -> bool:
@@ -1615,7 +1674,7 @@ def _left_of(c, indexes) -> list[str]:
 
 
 def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_drops_none(db, monkeypatch, capsys):
-    """From graph_0013 on a populated graph: every index of graph_0014..0020 is built before the upgrade's transaction, concurrently on the leaf
+    """From graph_0013 on a populated graph: every index from graph_0014 on is built before the upgrade's transaction, concurrently on the leaf
     that holds rows; the indexes graph_0020 retires go after the commit; the transaction itself runs no index statement at all (one there would
     keep the writers, or for a drop every reader, of graph.nodes waiting until the commit)."""
     from sqlalchemy import Engine, event
@@ -1630,7 +1689,7 @@ def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_dro
     assert r.returncode == 0, r.stdout + r.stderr
     with connect(cluster, name) as c:
         leaf = _populate(c).split(".")[1]
-        assert not any(_exists(c, i) for i in ONLINE) and all(_exists(c, i) for i in RETIRED)
+        assert not any(_exists(c, i) for i in (*ONLINE, *ONLINE_EDGES)) and all(_exists(c, i) for i in RETIRED)
     seen: list[tuple[bool, str]] = []
 
     def spy(conn, _cursor, statement, *_):
@@ -1649,12 +1708,17 @@ def test_an_upgrade_builds_its_indexes_online_and_its_transaction_builds_and_dro
     for index in ONLINE:
         assert any(re.match(rf"CREATE INDEX CONCURRENTLY {leaf}_\w*_{index} ON graph\.{leaf} ", s) for s in online), (index, online)
         assert f"index graph.{index}: built in" in out
-    for index in RETIRED:
+    for index in ONLINE_EDGES:
+        assert any(re.match(rf"CREATE INDEX (IF NOT EXISTS )?\w*{index} ON ", s) for s in online), index      # empty leaves: built plainly, still online
+        assert f"index graph.{index}: built in" in out
+    for index in (*RETIRED, *RETIRED_EDGES):
         assert f"DROP INDEX IF EXISTS graph.{index}" in online
     with connect(cluster, name) as c:
         assert all(_whole_and_valid(c, i) for i in ONLINE)
+        assert all(_whole_and_valid(c, i, "graph.edges") for i in ONLINE_EDGES)
+        assert not any(_exists(c, i) for i in RETIRED_EDGES)
         assert not any(_exists(c, i) for i in RETIRED) and _whole_and_valid(c, "nodes_codefile_path")
-        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == (20, 0)
+        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == BUILT_HEADS["graph"]
 
 
 def test_an_online_build_a_stopped_run_left_invalid_is_rebuilt(db):
@@ -1746,7 +1810,7 @@ def test_an_upgrade_that_raised_keeps_its_indexes_unless_it_did_not_commit(db, m
     assert ("committed although it raised" if outcome == "committed" else "could not tell whether the upgrade committed") in out, out
     with connect(cluster, name) as c:
         assert all(_whole_and_valid(c, i) for i in ONLINE)
-        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0] == (20 if outcome == "committed" else 13)
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0] == (BUILT_HEADS["graph"][0] if outcome == "committed" else 13)
     r = run_migrate(url)
     assert r.returncode == 0, r.stdout + r.stderr
     with connect(cluster, name) as c:
@@ -1778,7 +1842,7 @@ def test_a_retired_index_goes_after_the_commit_and_a_drop_that_had_to_wait_is_do
         assert f"WARNING index graph.{index} was not dropped" in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert all(_exists(c, i) for i in RETIRED)
-        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == (20, 0)
+        assert c.execute("SELECT epoch, min_code_epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone() == BUILT_HEADS["graph"]
     r = run_doctor(url)                                                 # the health check accepts them as the migrate run did
     assert r.returncode == 0 and "doctor: healthy" in r.stdout, r.stdout
     r = run_migrate(url)
@@ -2039,3 +2103,143 @@ def test_an_online_index_on_an_unqualified_table_is_named_in_public(db):
     assert started == ["public.rt_k1"]
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM pg_statistic WHERE starelid = 'public.rt_1'::regclass").fetchone()[0] == 1
+
+
+# ---- the knowledge hub's name search (graph_0022) ----------------------------------------------------------------------------------------
+BY_NAME = "SELECT coll, node_id FROM graph.records_by_name(%s, %s, %s)"
+# the same condition as a plain statement of the service, under its row policy
+PLAIN_BY_NAME = ("SELECT n.coll, n.id FROM graph.nodes n WHERE n.org_id = current_setting('app.org_id') AND n.coll IN ('records', 'recordGroups') AND n.doc->>'connectorId' = %s "
+                 "AND (coalesce(n.doc->>'name', '') || ' ' || coalesce(n.doc->>'recordName', '') || ' ' || coalesce(n.doc->>'groupName', '')) ILIKE %s")
+NAMED_NODES = {   # id -> (coll, connector, document): names in every field a listing reads a name from, in every case, and nodes the search never answers
+    "r1": ("records", "c1", {"recordName": "Printer-Jam.pdf"}), "r2": ("records", "c1", {"name": "printer jam notes", "recordName": "other"}),
+    "r3": ("records", "c1", {"recordName": "PRINTER_JAM_TRAY.2"}), "g1": ("recordGroups", "c1", {"groupName": "Printer Jams"}),
+    "r4": ("records", "c1", {"recordName": "jam printer"}), "r5": ("records", "c2", {"recordName": "printer jam elsewhere"}),
+    "r6": ("records", "c1", {"name": 12345, "recordName": "item"}), "r7": ("records", "c1", {}), "f1": ("files", "c1", {"recordName": "printer jam file"}),
+    "r8": ("records", "c1", {"recordName": "Café crème 2026"}), "r9": ("records", "c1", {"recordName": "x" * 3000 + " printer jam"}),
+}
+PATTERNS = ["%pr%nter%jam%", "%jam%pr%nter%", "%jam%", "%123%", "%caf%cr%2026%", "%zzz%", "%nter%", "%jams%"]      # as name_pattern spells them (no i or k)
+
+
+def _seed_names(c):
+    for org in (A, B):
+        as_role(c, "pipeshub_connectors", org)
+        for nid, (coll, conn, doc) in NAMED_NODES.items():
+            if not (org == B and nid == "r2"):                                       # "printer jam notes" is A's alone
+                c.execute(NODE, (org, coll, nid, json.dumps({"orgId": org, "connectorId": conn, **doc})))
+
+
+def test_the_name_search_answers_what_the_plain_statement_answered_for_the_org_alone(rdb):
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        _seed_names(c)
+        for org in (A, B):
+            as_role(c, "pipeshub_query", org)
+            for conn in ("c1", "c2", "c3"):
+                for pattern in PATTERNS:
+                    assert sorted(_ids(c, BY_NAME, conn, pattern, 1000)) == sorted(_ids(c, PLAIN_BY_NAME, conn, pattern)), (org, conn, pattern)
+        as_role(c, "pipeshub_query", A)
+        assert sorted(_ids(c, BY_NAME, "c1", "%pr%nter%jam%", 1000)) == [("recordGroups", "g1"), ("records", "r1"), ("records", "r2"), ("records", "r3"), ("records", "r9")]
+        assert _ids(c, BY_NAME, "c1", "%123%", 1000) == [("records", "r6")] and len(_ids(c, BY_NAME, "c1", "%nter%", 2)) == 2
+        as_role(c, "pipeshub_query", B)
+        assert ("records", "r2") not in _ids(c, BY_NAME, "c1", "%pr%nter%jam%", 1000)
+
+
+def test_the_name_search_reads_by_the_trigram_index_where_the_plain_statement_cannot(rdb):
+    """20,000 records in each of two connectors of the org (and 20,000 in another org): the function reaches nodes_record_name_trgm (no sequential scan) on the first
+    and the seventh call; the service's own statement of the same condition reaches the org's leaf only (the ILIKE is not leakproof)."""
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        for org in (A, B):
+            as_role(c, "pipeshub_connectors", org)
+            c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'connectorId', 'c' || (i %% 2), "
+                      "'recordName', 'item ' || i || ' handle') FROM generate_series(1, 40000) i", (org, org))
+        c.execute("RESET ROLE")
+        c.execute("ANALYZE graph.nodes")
+        plans = vetted_harness.plans_auto_explain(c, "pipeshub_query", A, "SELECT node_id FROM graph.records_by_name(%s, %s, %s)", ("c1", "%tem%12345%", 10001))
+        for i in (0, 6):
+            assert _uses(plans[i], "nodes_record_name_trgm") and "Seq Scan on" not in plans[i], (i, plans[i])
+        plain = vetted_harness.plans_auto_explain(c, "pipeshub_query", A, PLAIN_BY_NAME.replace("%s", "'c1'", 1).replace("%s", "'%%tem%%12345%%'"))
+        assert not any(_uses(p, "nodes_record_name_trgm") for p in plain), plain[0]
+        as_role(c, "pipeshub_query", A)
+        assert _ids(c, BY_NAME, "c1", "%tem%12345%", 10001) == [("records", "r12345")]
+
+
+IN_USE_DOCS = {      # id -> document: the two keys a record holds a virtual record by, live and trashed, and the shapes that hold nothing
+    "c1": {"virtualRecordId": "v1"}, "c2": {"virtualRecordId": "v2", "isDeleted": True}, "c3": {"virtualRecordId": "v3", "isDeleted": False},
+    "c4": {"virtualRecordId": "v4", "isDeleted": "true"},                                                      # not a json true: live
+    "p1": {"virtualRecordId": "x1", "pendingVirtualRecordId": "v5", "indexingStatus": "QUEUED"},
+    "p2": {"virtualRecordId": "x2", "pendingVirtualRecordId": "v6", "indexingStatus": "COMPLETED"},          # a finished run holds only its own
+    "p3": {"virtualRecordId": "x3", "pendingVirtualRecordId": "v7", "indexingStatus": "IN_PROGRESS", "isDeleted": True},
+}
+IN_USE_PLAIN = """SELECT DISTINCT w.v FROM unnest(%s::text[]) AS w(v) JOIN graph.nodes n ON n.org_id = current_setting('app.org_id') AND n.coll = 'records'
+    AND (n.doc->>'virtualRecordId' = w.v OR (n.doc ? 'pendingVirtualRecordId' AND n.doc->>'pendingVirtualRecordId' = w.v AND n.doc->>'indexingStatus' IN ('IN_PROGRESS', 'QUEUED', 'NOT_STARTED')))
+    AND (%s::int = 0 OR (n.doc @> '{"isDeleted": true}') = (%s::int = 2))"""
+
+
+def test_the_virtual_records_in_use_are_those_the_plain_statement_finds_and_only_in_its_org(rdb):
+    cluster, name = rdb
+    asked = ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "x2", "nope", "v1"]
+    with connect(cluster, name) as c:
+        as_role(c, "pipeshub_connectors", A)
+        for k, d in IN_USE_DOCS.items():
+            c.execute(NODE, (A, "records", k, json.dumps(d)))
+        c.execute(NODE, (A, "recordGroups", "g", json.dumps({"virtualRecordId": "v9"})))        # not a record
+        as_role(c, "pipeshub_connectors", B)
+        c.execute(NODE, (B, "records", "b1", json.dumps({"virtualRecordId": "v8"})))
+        as_role(c, "pipeshub_connectors", A)
+        want = {0: {"v1", "v2", "v3", "v4", "v5", "v7", "x2"}, 1: {"v1", "v3", "v4", "v5", "x2"}, 2: {"v2", "v7"}}
+        for vis, held in want.items():
+            got = _ids(c, "SELECT virtual_record_id FROM graph.virtual_record_ids_in_use(%s::text[], %s)", asked, vis)
+            assert sorted(got) == sorted(held), (vis, got)
+            assert sorted(_ids(c, IN_USE_PLAIN, asked, vis, vis)) == sorted(got), vis
+        assert _ids(c, "SELECT virtual_record_id FROM graph.virtual_record_ids_in_use('{v8,v9}', 0)") == []      # the other org's record, a group
+        as_role(c, "pipeshub_connectors", B)
+        assert _ids(c, "SELECT virtual_record_id FROM graph.virtual_record_ids_in_use('{v1,v8}', 0)") == ["v8"]
+        as_role(c, "pipeshub_connectors")
+        assert _ids(c, "SELECT virtual_record_id FROM graph.virtual_record_ids_in_use('{v1}', 0)") == []
+
+
+def test_the_virtual_records_in_use_read_refuses_a_bad_argument_and_only_the_graph_services_may_call_it(rdb):
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        as_role(c, "pipeshub_connectors", A)
+        for args in ((None, 0), ([None], 0), ([""], 0), (["v" * 201], 0), (["v"] * 1001, 0), (["v"], None), (["v"], -1), (["v"], 3)):
+            with pytest.raises(psycopg.errors.InvalidParameterValue):
+                c.execute("SELECT * FROM graph.virtual_record_ids_in_use(%s::text[], %s)", args)
+            c.execute("ROLLBACK")
+        for role, ok in (("pipeshub_connectors", True), ("pipeshub_indexing", True), ("pipeshub_query", True), ("pipeshub_node", False), ("pipeshub_jobs", False)):
+            has = c.execute("SELECT has_function_privilege(%s, 'graph.virtual_record_ids_in_use(text[], int)', 'EXECUTE')", (role,)).fetchone()[0]
+            assert has is ok, role
+
+
+def test_the_virtual_records_in_use_read_probes_both_indexes_per_id_where_the_plain_statement_reads_the_org(rdb):
+    """Row-level security leaves the plain statement only org_id: it read every record of the org per call, and a sweep over all of an org's vector points
+    made that a full read per page. The function probes nodes_record_vrid and nodes_record_pending_vrid once per id, whatever the number of ids."""
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        as_role(c, "pipeshub_connectors", A)
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'virtualRecordId', 'v' || i, 'indexingStatus', 'COMPLETED') "
+                  "|| CASE WHEN i %% 100 = 0 THEN jsonb_build_object('pendingVirtualRecordId', 'p' || i, 'indexingStatus', 'QUEUED') ELSE '{}'::jsonb END "
+                  "FROM generate_series(1, 100000) i", (A, A))
+        c.execute("RESET ROLE")
+        c.execute("ANALYZE graph.nodes")
+        # the leaf's own statistics (where a hashed arm would read the leaf once); then with plain index scans off, as on a leaf whose order does not
+        # follow the key's, where a probe by bitmap starts dearer than a scan priced to stop at the first of the default 0.5 % of matches; then a big leaf's
+        for stats in ("true", "bitmap probes only", "a large org's"):
+            c.execute(f"SET enable_indexscan = {'off' if stats == 'bitmap probes only' else 'on'}")
+            if stats == "a large org's":
+                _big_leaf(c, A)
+            for ids in (["v7"], [f"v{i}" for i in range(0, 12000, 12)], [f"p{i}" for i in range(0, 12000, 100)] + ["nope"]):
+                for vis in (0, 1, 2):
+                    plans = vetted_harness.plans_auto_explain(c, "pipeshub_connectors", A, "SELECT * FROM graph.virtual_record_ids_in_use(%s::text[], %s)", (ids, vis))
+                    for i in (0, 6):
+                        assert not _reads_by(plans[i], "", "irtualRecordId'"), (stats, len(ids), vis, i, plans[i])      # either key: 'virtualRecordId' or 'pendingVirtualRecordId'
+                        conds = "".join(x for x in plans[i].splitlines() if "Index Cond" in x)
+                        assert "'virtualRecordId'" in conds and "'pendingVirtualRecordId'" in conds, (stats, len(ids), vis, i, plans[i])
+        # the plain statement the provider sent before: under the service's role neither key reaches an index
+        plain = vetted_harness.plans_auto_explain(c, "pipeshub_connectors", A, IN_USE_PLAIN, (["v7"], 1, 1), calls=1)[0]
+        assert "virtualRecordId" not in "".join(x for x in plain.splitlines() if "Index Cond" in x), plain
+        as_role(c, "pipeshub_connectors", A)
+        many = [f"v{i}" for i in range(0, 12000, 12)] + [f"p{i}" for i in range(0, 12000, 100)]
+        for vis in (0, 1, 2):
+            assert sorted(_ids(c, "SELECT * FROM graph.virtual_record_ids_in_use(%s::text[], %s)", many[:1000], vis)) == sorted(_ids(c, IN_USE_PLAIN, many[:1000], vis, vis)), vis

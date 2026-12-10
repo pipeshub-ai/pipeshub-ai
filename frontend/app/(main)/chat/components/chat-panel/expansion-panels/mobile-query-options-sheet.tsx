@@ -1,19 +1,24 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { FilterPanelFooterExtras } from '@/config';
 import { MobileBottomSheet } from '@/app/components/ui/mobile-bottom-sheet';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { useChatStore, ctxKeyFromAgent, getEffectiveModel } from '@/chat/store';
 import type { ModelOverride, QueryMode } from '@/chat/types';
 import { CollectionsTab } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/collections-tab';
+import type { CollectionScopeSelection } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/collections-tab';
 import { AgentScopedResourcesPanel } from '@/chat/components/chat-panel/expansion-panels/agent-scoped-resources-panel';
 import { UniversalAgentResourcesPanel } from '@/chat/components/chat-panel/expansion-panels/universal-agent-resources-panel';
 import { ModelSelectorPanel } from '@/chat/components/chat-panel/expansion-panels/model-selector/model-selector-panel';
+import { ComposerFiltersPanel } from '@/chat/components/composer-filters/composer-filters-popover';
+import { useComposerFilters } from '@/chat/components/composer-filters/use-composer-filters';
+import { composerFilterCount } from '@/chat/stores/composer-filters-store';
 
-type ActivePanel = 'root' | 'models' | 'connectors' | 'agent-resources' | 'universal-agent-resources';
+type ActivePanel = 'root' | 'models' | 'connectors' | 'agent-resources' | 'universal-agent-resources' | 'filters';
 
 interface MobileQueryOptionsSheetProps {
   open: boolean;
@@ -22,6 +27,16 @@ interface MobileQueryOptionsSheetProps {
   isAgentChat?: boolean;
   /** Agent ID for filtering models to only those configured for the agent */
   agentId?: string | null;
+  /**
+   * The sources this composer's question is narrowed to, and where a change goes. Defaults to the chat's own filters.
+   * The Collections and All records dock passes its own, so a pick there scopes only the question it sends.
+   */
+  selection?: CollectionScopeSelection;
+  onSelectionChange?: (next: CollectionScopeSelection) => void;
+  /** Offer "Answer only from" (not in web search or while regenerating). */
+  showFilters?: boolean;
+  /** Open straight on the filters, as a chip above the message box does. */
+  initialPanel?: 'root' | 'filters';
 }
 
 /**
@@ -37,12 +52,21 @@ export function MobileQueryOptionsSheet({
   onOpenChange,
   isAgentChat = false,
   agentId,
+  selection: selectionProp,
+  onSelectionChange,
+  showFilters = false,
+  initialPanel = 'root',
 }: MobileQueryOptionsSheetProps) {
   const [activePanel, setActivePanel] = useState<ActivePanel>('root');
+  useEffect(() => {
+    if (open) setActivePanel(initialPanel === 'filters' && showFilters ? 'filters' : 'root');
+  }, [open, initialPanel, showFilters]);
   const { t } = useTranslation();
 
   const settings = useChatStore((s) => s.settings);
-  const setFilters = useChatStore((s) => s.setFilters);
+  const setChatFilters = useChatStore((s) => s.setFilters);
+  const selection = selectionProp ?? settings.filters;
+  const setFilters = onSelectionChange ?? setChatFilters;
   const setSelectedModelForCtx = useChatStore((s) => s.setSelectedModelForCtx);
 
   const modelCtxKey = ctxKeyFromAgent(agentId);
@@ -74,6 +98,7 @@ export function MobileQueryOptionsSheet({
     'universal-agent-resources': t('chat.agentResources.sheetTitle', {
       defaultValue: 'Connectors, collections & actions',
     }),
+    filters: t('chat.composerFilters.button'),
   };
 
   return (
@@ -88,8 +113,10 @@ export function MobileQueryOptionsSheet({
           queryMode={settings.queryMode}
           onNavigate={setActivePanel}
           isAgentChat={isAgentChat}
+          showFilters={showFilters}
         />
       )}
+      {activePanel === 'filters' && <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} />}
       {activePanel === 'models' && (
         <ModelSelectorPanel
           selectedModel={displayModel}
@@ -100,7 +127,11 @@ export function MobileQueryOptionsSheet({
         />
       )}
       {activePanel === 'connectors' && (
-        <CollectionsTab selection={settings.filters} onSelectionChange={setFilters} />
+        <>
+          <CollectionsTab selection={selection} onSelectionChange={setFilters} />
+          {/* The same footer the desktop filter panel draws, so a filter added there is reachable on a phone too. */}
+          <FilterPanelFooterExtras selection={selection} onSelectionChange={setFilters} />
+        </>
       )}
       {activePanel === 'agent-resources' && (
         <Flex
@@ -115,7 +146,7 @@ export function MobileQueryOptionsSheet({
           direction="column"
           style={{ flex: 1, minHeight: 0, maxHeight: 'min(70vh, 520px)', overflow: 'hidden' }}
         >
-          <UniversalAgentResourcesPanel />
+          <UniversalAgentResourcesPanel selection={selection} onSelectionChange={setFilters} />
         </Flex>
       )}
     </MobileBottomSheet>
@@ -130,10 +161,13 @@ interface RootPanelProps {
   queryMode: QueryMode;
   onNavigate: (panel: ActivePanel) => void;
   isAgentChat?: boolean;
+  showFilters?: boolean;
 }
 
-function RootPanel({ queryMode, onNavigate, isAgentChat }: RootPanelProps) {
+function RootPanel({ queryMode, onNavigate, isAgentChat, showFilters }: RootPanelProps) {
   const { t } = useTranslation();
+  const { filters } = useComposerFilters();
+  const setCount = composerFilterCount(filters);
 
   return (
     <Flex direction="column" gap="5">
@@ -148,6 +182,15 @@ function RootPanel({ queryMode, onNavigate, isAgentChat }: RootPanelProps) {
             label={t('chat.models', { defaultValue: 'Models' })}
             onClick={() => onNavigate('models')}
           />
+          {showFilters && (
+            <ManageRow
+              icon="filter_list"
+              label={t('chat.composerFilters.button')}
+              subtitle={setCount > 0 ? t('chat.composerFilters.setCount', { count: setCount }) : t('chat.composerFilters.title')}
+              onClick={() => onNavigate('filters')}
+              testId="mobile-composer-filters"
+            />
+          )}
           {!isAgentChat && (queryMode !== 'web-search' && queryMode !== 'agent') ? (
             <ManageRow
               icon="hub"
@@ -187,19 +230,31 @@ interface ManageRowProps {
   subtitle?: string;
   onClick?: () => void;
   disabled?: boolean;
+  testId?: string;
 }
 
-function ManageRow({ icon, label, subtitle, onClick, disabled }: ManageRowProps) {
+function ManageRow({ icon, label, subtitle, onClick, disabled, testId }: ManageRowProps) {
   const [isHovered, setIsHovered] = useState(false);
   return (
     <Flex
       align="center"
       justify="between"
+      role="button"
+      tabIndex={disabled ? -1 : 0}
+      aria-disabled={disabled || undefined}
+      data-testid={testId}
       onClick={disabled ? undefined : onClick}
+      onKeyDown={(e) => {
+        if (disabled || (e.key !== 'Enter' && e.key !== ' ')) return;
+        e.preventDefault();
+        onClick?.();
+      }}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{
         padding: 'var(--space-3) var(--space-4)',
+        minHeight: 44,
+        boxSizing: 'border-box',
         borderRadius: 'var(--radius-1)',
         border: '1px solid var(--olive-3)',
         backgroundColor: isHovered && !disabled ? 'var(--olive-3)' : 'var(--olive-2)',
@@ -215,13 +270,13 @@ function ManageRow({ icon, label, subtitle, onClick, disabled }: ManageRowProps)
             {label}
           </Text>
           {subtitle && (
-            <Text size="1" style={{ color: 'var(--gray-10)' }}>
+            <Text size="1" style={{ color: 'var(--gray-11)' }}>
               {subtitle}
             </Text>
           )}
         </Flex>
       </Flex>
-      <MaterialIcon name="chevron_right" size={ICON_SIZES.PRIMARY} color="var(--gray-9)" />
+      <MaterialIcon name="chevron_right" size={ICON_SIZES.PRIMARY} color="var(--gray-11)" />
     </Flex>
   );
 }

@@ -1,6 +1,8 @@
 name: E2E Smoke
 
 # The few most important browser tests (tagged @smoke), on every pull request.
+# A second lane runs the AI mode settings journey with the private AI modes
+# switched on (see the e2e-smoke job).
 #
 # Runs on pull_request, not pull_request_target: the pull request's own code is
 # built and run here, so the job gets no repository secrets, a read-only token,
@@ -11,15 +13,19 @@ name: E2E Smoke
 # the runner is self-hosted.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    # Heavy: on a pull request its jobs run only with the ci:full or ci:e2e label (CONTRIBUTING.md).
     branches:
       - 'main'
   workflow_dispatch:
+  schedule:
+    - cron: '10 5 * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: e2e-smoke-${{ github.event.pull_request.number || github.run_id }}
+  group: e2e-smoke-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
 env:
@@ -29,6 +35,11 @@ jobs:
   # Which of the jobs below this pull request's changes can affect
   # (scripts/pr_changes.py). Every other event runs them all.
   changes:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -47,15 +58,29 @@ jobs:
         uses: ./.github/actions/pr-changes
 
   e2e-smoke:
-    name: E2E smoke (browser)
+    # The smoke lane keeps its check name. The private-ai-modes lane runs the AI mode journey
+    # (tests/e2e/workspace/ai-mode.spec.ts) on its own fresh stack with PIPESHUB_PRIVATE_AI_MODES on.
+    # It cannot share the smoke lane's stack: with the switch on, onboarding gains a step the
+    # first-run test does not expect, and the embedding model that test saves is not local, which
+    # blocks the Private cards. Here the org is made through the API and no embedding model is
+    # added (the job has no AI key), so the built-in embedder, which counts as local, stays default.
+    name: ${{ matrix.lane == 'private-ai-modes' && 'E2E private AI modes (browser)' || 'E2E smoke (browser)' }}
     needs: changes
     # Self-hosted runner: never run a fork's code on it (same guard as published-hub-smoke.yml).
     # Skipped when the pull request changes only docs, which the stack never reads.
     if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))) &&
       needs.changes.outputs.e2e_smoke == 'true' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [smoke, private-ai-modes]
 
     steps:
       - name: Checkout code
@@ -84,7 +109,9 @@ jobs:
       - name: Install frontend deps and Playwright browsers
         working-directory: frontend
         run: |
-          npm ci
+          npm ci --ignore-scripts
+          echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/zzz-ci-retries >/dev/null
+          apt-config dump | grep -i 'Acquire::Retries'      # the runner image's own setting sorts before this file: show which one won
           npx playwright install chromium --with-deps
 
       # From GHCR so CI neither spends nor inflates Docker Hub pulls; the compose
@@ -104,11 +131,15 @@ jobs:
 
       - name: Build stack images
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml build
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml build
 
+      # A fresh install runs the hardened header set; browser-security-headers.spec.ts checks the UI works under it.
       - name: Start services
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml up -d
+        env:
+          STRICT_MODE: 'true'
+          PIPESHUB_PRIVATE_AI_MODES: ${{ matrix.lane == 'private-ai-modes' && 'true' || 'false' }}
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml up -d
 
       # Core services first (API, Mongo, Redis, the graph), then the Python
       # services; the second health endpoint answers 200 even while some of
@@ -143,6 +174,7 @@ jobs:
       # so the other browser tests still run; its failure is reported after them.
       - name: Sign up and onboard in the browser (fresh install)
         id: first_run
+        if: matrix.lane == 'smoke'
         continue-on-error: true
         working-directory: frontend
         env:
@@ -204,6 +236,7 @@ jobs:
             -d '{"status": "configured"}' > /dev/null
 
       - name: Run smoke browser tests
+        if: matrix.lane == 'smoke'
         working-directory: frontend
         env:
           CI: 'true'
@@ -213,9 +246,33 @@ jobs:
           TEST_USER_EMAIL: ${{ env.PIPESHUB_TEST_USER_EMAIL }}
           TEST_USER_PASSWORD: ${{ env.PIPESHUB_TEST_USER_PASSWORD }}
           # The stack's Mailpit catches invite emails; the invite test reads them back.
+          # A stack made for this run: specs tagged @disposable run on it (WP-71).
+          E2E_DISPOSABLE_STACK: '1'
           SMTP_HOST: mailpit
           SMTP_PORT: '1025'
         run: npm run test:e2e:smoke 2>&1
+
+      # The spec adds its own local model (the web-fixtures stand-in) and puts the mode, the roles, the
+      # default model and the model list back afterwards. E2E_PRIVATE_AI_MODES=1 makes a stack
+      # without the switch fail instead of skip.
+      - name: Run the AI mode browser test
+        if: matrix.lane == 'private-ai-modes'
+        working-directory: frontend
+        env:
+          CI: 'true'
+          PLAYWRIGHT_NO_SERVER: 'true'
+          BASE_URL: http://localhost:3000
+          NEXT_PUBLIC_API_BASE_URL: http://localhost:3000
+          TEST_USER_EMAIL: ${{ env.PIPESHUB_TEST_USER_EMAIL }}
+          TEST_USER_PASSWORD: ${{ env.PIPESHUB_TEST_USER_PASSWORD }}
+          WEB_FIXTURES_CONNECTOR_URL: http://web-fixtures:8080
+          E2E_PRIVATE_AI_MODES: '1'
+        run: npx playwright test --project=authenticated tests/e2e/workspace/ai-mode.spec.ts 2>&1
+
+      # A skipped journey would leave the step green: every case must have run and passed.
+      - name: Check the AI mode test ran and skipped nothing
+        if: matrix.lane == 'private-ai-modes'
+        run: python3 scripts/assert_no_skips.py frontend/test-results/playwright-junit.xml --min-tests 3 --expect-suite 'workspace/ai-mode.spec.ts=3'
 
       - name: Report the sign-up and onboarding result
         if: ${{ !cancelled() && steps.first_run.outcome == 'failure' }}
@@ -226,13 +283,13 @@ jobs:
       - name: Dump docker logs
         if: failure()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml logs --no-color --timestamps > ../../frontend/docker-logs.txt 2>&1 || true
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml logs --no-color --timestamps > ../../frontend/docker-logs.txt 2>&1 || true
 
       - name: Upload smoke report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-smoke-report
+          name: ${{ matrix.lane == 'private-ai-modes' && 'e2e-private-ai-modes-report' || 'e2e-smoke-report' }}
           path: |
             frontend/playwright-report
             frontend/test-results
@@ -244,4 +301,4 @@ jobs:
       - name: Tear down services
         if: always()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.neo4j.yml down -v
+        run: docker compose -f integration/docker-compose.integration.neo4j.yml down -v

@@ -40,6 +40,13 @@ export const isClientSafeError = (error: Error): boolean =>
  * a failing test here rather than as a mystery.
  */
 const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
+  // backend/python/app/api/routes/mcp_servers.py — the MCP routes' fixed 502
+  // sentences, which the MCP proxy passes on with the 502.
+  'Dynamic client registration with the OAuth provider failed. Ask an administrator to configure a static OAuth app instead.',
+  'Failed to refresh the OAuth token. Please try again or reconnect this MCP server.',
+  "We couldn't load this MCP server's tools. Please try again; if it keeps failing, contact your admin.",
+  "The server's sign-in address is not a web address, so it can't be opened.",
+  "The server's sign-in provider doesn't support PKCE with S256, which PipesHub requires, so it can't be used.",
   // backend/python/app/api/middlewares/auth.py — the 503 when Node can't be
   // reached to check an access token.
   "We couldn't confirm your sign-in just now. Please try again in a few seconds.",
@@ -56,12 +63,23 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   // (EMBEDDING_OUT_OF_CREDIT_MESSAGE) — the 503 when the embedding provider
   // refuses a search query because its account has no credit left.
   "Search can't run because the embedding model's provider account is out of credit. An admin can add credit with the provider, or choose another embedding model in Workspace > AI Models.",
+  // backend/python/app/modules/retrieval/retrieval_service.py
+  // (EMBEDDING_RATE_LIMITED_MESSAGE) — the 503 when the embedding provider
+  // keeps rate limiting a search query.
+  "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. Please try again in a minute.",
   // backend/python/app/api/routes/search.py (SEARCH_TIMED_OUT_MESSAGE) — the
   // 503 when a search runs past SEARCH_DEADLINE_SECONDS and is stopped.
   'This search took too long, so it was stopped and no results are shown. Try again, or narrow it with filters or a shorter date range.',
   // backend/python/app/utils/user_messages.py (DATABASE_UNREACHABLE) — the 503
   // when a route cannot read the calling user's record.
   "We couldn't reach PipesHub's database just now. Please try again in a few seconds.",
+  // backend/python/app/api/routes/chatbot.py (_begin_upload_marker) — the 503
+  // when a chat upload cannot record that it started: action_failed("upload these files").
+  "We couldn't upload these files. Please try again; if it keeps failing, contact your admin.",
+  // backend/python/app/connectors/core/registry/connector_registry.py
+  // (_CAP_CHECK_FAILED) — the 503 when a personal connector is not added
+  // because the per-source limit could not be checked.
+  "We couldn't check the limit on personal connectors just now, so this one was not added. Please try again in a moment.",
   // backend/nodejs/apps/src/modules/mail/types/mail-event.types.ts
   // (SMTP_PROBLEM_MESSAGES) — the 502 from the mail route when the SMTP server
   // rejected the sign-in or could not be reached.
@@ -69,14 +87,51 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   "The email wasn't sent because PipesHub couldn't reach the mail (SMTP) server. An admin can check the host and port in Workspace settings > Mail.",
 ]);
 
+/**
+ * Messages written for a reader that name the file they are about. Only the
+ * file name varies, and it is the one the reader uploaded, so it tells them
+ * nothing about PipesHub's machines. The Python sentences are f-strings, so
+ * backend/python/tests/unit/services/chat_attachments/test_reader_written_tails.py
+ * builds each one and fails when its tail and this list differ.
+ */
+const READER_WRITTEN_FILE_MESSAGES: readonly string[] = [
+  // backend/python/app/services/chat_attachments/presentations.py (busy,
+  // unavailable) — the 503 when a chat upload's deck cannot be read now.
+  "wasn't attached because other presentations are being read right now. Try again in a minute.",
+  "wasn't attached because presentations can't be read on this server right now. Try again later, or attach it as a PDF.",
+  // backend/python/app/services/chat_attachments/documents.py (_busy,
+  // _unavailable) — the same for a Word document.
+  "wasn't attached because other documents are being read right now. Try again in a minute.",
+  "wasn't attached because documents can't be read on this server right now. Try again later, or attach it as a PDF.",
+];
+
+// A file name as the upload sent it: one line, and not so long that the sentence is mostly name.
+const MAX_FILE_NAME_LENGTH = 512;
+
 const normalise = (text: string): string => text.trim().replace(/\s+/g, ' ');
+
+const isReaderWrittenAboutFile = (text: string): boolean =>
+  READER_WRITTEN_FILE_MESSAGES.some((tail) => {
+    const name = text.slice(0, -tail.length - 1);
+    return (
+      text.endsWith(` ${tail}`) &&
+      name.length > 0 &&
+      name.length <= MAX_FILE_NAME_LENGTH
+    );
+  });
 
 /**
  * True when this exact message is one a person wrote. An unknown message is
  * not client-safe, however readable it looks.
  */
-export const isReaderWritten = (text: string | undefined): boolean =>
-  typeof text === 'string' && READER_WRITTEN_MESSAGES.has(normalise(text));
+export const isReaderWritten = (text: string | undefined): boolean => {
+  if (typeof text !== 'string') return false;
+  const normalised = normalise(text);
+  return (
+    READER_WRITTEN_MESSAGES.has(normalised) ||
+    isReaderWrittenAboutFile(normalised)
+  );
+};
 
 /**
  * What a reader is told when something failed on PipesHub's side. The failure's

@@ -11,25 +11,36 @@
  */
 
 import { Router } from 'express';
+import { z } from 'zod';
 import { Container } from 'inversify';
-import multer from 'multer';
-import { createMulter } from '../../../libs/utils/multer.utils';
+import {
+  createMulter,
+  requestDiskStorage,
+} from '../../../libs/utils/multer.utils';
 
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
-import { createSkillsImportRateLimiter } from '../../../libs/middlewares/rate-limit.middleware';
+import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
+import {
+  createSkillCreateWithFilesRateLimiter,
+  createSkillFileUploadRateLimiter,
+  createSkillsImportRateLimiter,
+} from '../../../libs/middlewares/rate-limit.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { Logger } from '../../../libs/services/logger.service';
 import { AppConfig } from '../../tokens_manager/config/config';
 import {
   listSkills,
+  listOrgSkills,
   getSkillCategories,
   searchSkills,
   getSkill,
   createSkill,
+  createSkillWithFiles,
   updateSkill,
   patchSkillBody,
   deprecateSkill,
+  renameSkill,
   disableSkill,
   enableSkill,
   getSkillUsage,
@@ -37,8 +48,12 @@ import {
   listSkillVersions,
   getSkillVersion,
   rollbackSkill,
+  getCommandShareTargets,
+  getCommandProvenance,
+  publishCommand,
   getSkillResource,
   writeSkillResource,
+  uploadSkillResourceFile,
   removeSkillResource,
   getPendingSkillCandidates,
   approveSkillCandidate,
@@ -47,27 +62,96 @@ import {
   previewUrlSkillImport,
   previewUploadSkillImport,
   finalizeSkillImport,
+  saveNpmSkillImport,
+  saveUrlSkillImport,
+  saveUploadSkillImport,
   exportSkill,
+  decideSkillCandidateThroughWorkflow,
+  type CandidateWorkflowFactory,
 } from '../controller/skills.controller';
+import { CONTROL_PLANE_APPROVALS_FACTORY } from '../../agent-harness/composition';
+import type { RequestHandler } from 'express';
 import { guardPathParams } from '../../../libs/middlewares/safe-path-params.middleware';
 
-// A skill import archive is markdown + small scripts, never model weights —
-// mirrors the npm-tarball/URL-archive ceiling enforced server-side in
+// A skill import archive is markdown and scripts, and at most a few document
+// templates — mirrors the npm-tarball/URL-archive ceiling enforced server-side in
 // `package_importer.py` (`_MAX_ARCHIVE_BYTES`).
-const SKILL_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+const SKILL_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
+// One skill file — mirrors `MAX_RESOURCE_FILE_BYTES` in Python's skill validator.
+const SKILL_FILE_MAX_BYTES = 25 * 1024 * 1024;
+// A new skill's files, sent with it: at most the files a skill holds beside SKILL.md (Python's
+// `MAX_RESOURCE_FILES`, 499) and one to spare: past that the skills service answers 400 itself.
+const SKILL_CREATE_MAX_FILES = 500;
+// The skill's files are at most 50 MiB together, SKILL.md included; the rest is the fields and multipart framing.
+const SKILL_CREATE_MAX_REQUEST_BYTES = 66 * 1024 * 1024;
+// `payload` holds the SKILL.md body (up to 200,000 characters, Python's `MAX_BODY_LENGTH`) and `paths` the paths.
+const SKILL_CREATE_MAX_FIELD_BYTES = 2 * 1024 * 1024;
+
+/** UI-B4: the name people see, checked here as Python's `RenameRequest` checks it. */
+export const skillRenameSchema = z.object({
+  params: z.object({ name: z.string().min(1).max(200) }),
+  body: z
+    .object({ displayName: z.string().max(120).nullable().optional() })
+    .strict(),
+});
+
+/** Candidate review: the admin's own decision, or through configuration-change approvals where they are bound. */
+function candidateDecisions(
+  container: Container,
+  appConfig: AppConfig,
+): { approve: RequestHandler; reject: RequestHandler } {
+  if (!container.isBound(CONTROL_PLANE_APPROVALS_FACTORY)) {
+    return {
+      approve: approveSkillCandidate(appConfig) as RequestHandler,
+      reject: rejectSkillCandidate(appConfig) as RequestHandler,
+    };
+  }
+  const bound = container.get<CandidateWorkflowFactory>(
+    CONTROL_PLANE_APPROVALS_FACTORY,
+  );
+  return {
+    approve: decideSkillCandidateThroughWorkflow('approve')(
+      appConfig,
+      bound,
+    ) as RequestHandler,
+    reject: decideSkillCandidateThroughWorkflow('reject')(
+      appConfig,
+      bound,
+    ) as RequestHandler,
+  };
+}
 
 export function createSkillsRouter(container: Container): Router {
   const router = Router();
   guardPathParams(router, 'name', 'version', 'candidateId');
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor, and the route tests match the injected function itself
+  const { authenticate } = authMiddleware;
   const appConfig = container.get<AppConfig>('AppConfig');
   const logger = (container.get('Logger') as Logger | undefined)
     ?? Logger.getInstance({ service: 'SkillsRoutes' });
   const importLimiter = createSkillsImportRateLimiter(logger);
+  const fileUploadLimiter = createSkillFileUploadRateLimiter(logger);
+  const createWithFilesLimiter = createSkillCreateWithFilesRateLimiter(logger);
 
+  // Streamed to a private temporary folder, not held in memory, and streamed on to the skills service from there.
   const skillUpload = createMulter({
-    storage: multer.memoryStorage(),
+    storage: requestDiskStorage(),
     limits: { fileSize: SKILL_UPLOAD_MAX_BYTES, files: 1 },
+  });
+  const skillFileUpload = createMulter({
+    storage: requestDiskStorage(),
+    limits: { fileSize: SKILL_FILE_MAX_BYTES, files: 1 },
+  });
+  const skillCreateUpload = createMulter({
+    storage: requestDiskStorage(),
+    limits: {
+      fileSize: SKILL_FILE_MAX_BYTES,
+      files: SKILL_CREATE_MAX_FILES,
+      fields: 2,
+      fieldSize: SKILL_CREATE_MAX_FIELD_BYTES,
+    },
+    maxRequestBytes: SKILL_CREATE_MAX_REQUEST_BYTES,
   });
 
   // ---- Catalog / search --------------------------------------------------
@@ -75,12 +159,29 @@ export function createSkillsRouter(container: Container): Router {
   router.get('/', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), listSkills(appConfig));
   router.get('/categories', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), getSkillCategories(appConfig));
   router.get('/search', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), searchSkills(appConfig));
+  router.get(
+    '/admin/skills',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_READ),
+    listOrgSkills(appConfig),
+  );
 
   // ---- Learning-loop candidate review (before '/:name' so 'candidates' never matches as a skill name) --
 
   router.get('/candidates/pending', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), getPendingSkillCandidates(appConfig));
-  router.post('/candidates/:candidateId/approve', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), approveSkillCandidate(appConfig));
-  router.post('/candidates/:candidateId/reject', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), rejectSkillCandidate(appConfig));
+  const candidates = candidateDecisions(container, appConfig);
+  router.post(
+    '/candidates/:candidateId/approve',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    candidates.approve,
+  );
+  router.post(
+    '/candidates/:candidateId/reject',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    candidates.reject,
+  );
 
   // ---- Package import (same ordering guard — 'import' before '/:name') --
 
@@ -113,13 +214,82 @@ export function createSkillsRouter(container: Container): Router {
     importLimiter,
     finalizeSkillImport(appConfig),
   );
+  router.post(
+    '/import/npm/save',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    importLimiter,
+    saveNpmSkillImport(appConfig),
+  );
+  router.post(
+    '/import/url/save',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    importLimiter,
+    saveUrlSkillImport(appConfig),
+  );
+  router.post(
+    '/import/upload/save',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    importLimiter,
+    skillUpload.single('file'),
+    saveUploadSkillImport(appConfig),
+  );
 
   // ---- CRUD -----------------------------------------------------------------
 
-  router.post('/', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), createSkill(appConfig));
-  router.get('/:name', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), getSkill(appConfig));
-  router.put('/:name', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), updateSkill(appConfig));
-  router.patch('/:name/body', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), patchSkillBody(appConfig));
+  router.get(
+    '/commands/provenance',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_READ),
+    getCommandProvenance(appConfig),
+  );
+  router.get(
+    '/commands/share-targets',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_READ),
+    getCommandShareTargets(appConfig),
+  );
+  router.post(
+    '/',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    createSkill(appConfig),
+  );
+  router.post(
+    '/with-files',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    createWithFilesLimiter,
+    skillCreateUpload.array('files', SKILL_CREATE_MAX_FILES),
+    createSkillWithFiles(appConfig),
+  );
+  router.get(
+    '/:name',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_READ),
+    getSkill(appConfig),
+  );
+  router.put(
+    '/:name',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    updateSkill(appConfig),
+  );
+  router.patch(
+    '/:name/body',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    patchSkillBody(appConfig),
+  );
+  router.post(
+    '/:name/rename',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    ValidationMiddleware.validate(skillRenameSchema),
+    renameSkill(appConfig),
+  );
   router.post('/:name/deprecate', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), deprecateSkill(appConfig));
   router.post('/:name/disable', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), disableSkill(appConfig));
   router.post('/:name/enable', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), enableSkill(appConfig));
@@ -129,14 +299,43 @@ export function createSkillsRouter(container: Container): Router {
 
   // ---- Version history ------------------------------------------------------
 
-  router.get('/:name/versions', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), listSkillVersions(appConfig));
-  router.get('/:name/versions/:version', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), getSkillVersion(appConfig));
-  router.post('/:name/rollback', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), rollbackSkill(appConfig));
+  router.get(
+    '/:name/versions',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_READ),
+    listSkillVersions(appConfig),
+  );
+  router.get(
+    '/:name/versions/:version',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_READ),
+    getSkillVersion(appConfig),
+  );
+  router.post(
+    '/:name/rollback',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    rollbackSkill(appConfig),
+  );
+  router.post(
+    '/:name/publish',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    publishCommand(appConfig),
+  );
 
   // ---- Bundled resources ------------------------------------------------------
 
   router.get('/:name/resource', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), getSkillResource(appConfig));
   router.put('/:name/resource', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), writeSkillResource(appConfig));
+  router.put(
+    '/:name/resource/file',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    fileUploadLimiter,
+    skillFileUpload.single('file'),
+    uploadSkillResourceFile(appConfig),
+  );
   router.delete('/:name/resource', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), removeSkillResource(appConfig));
 
   return router;

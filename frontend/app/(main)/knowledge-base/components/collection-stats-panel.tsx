@@ -8,6 +8,7 @@ import { MaterialIcon } from '@/app/components/ui';
 import { IndexingStatsPanel } from '@/app/components/indexing-stats/indexing-stats-panel';
 import { useKnowledgeBaseStore } from '../store';
 import { KnowledgeBaseApi } from '../api';
+import { refusalMessage } from '@/lib/api/api-error';
 import { kbSessionToken } from '../utils/kb-session';
 import { useToastStore } from '@/lib/store/toast-store';
 import type { IndexingStatus } from '../types';
@@ -100,7 +101,7 @@ export function CollectionStatsPanel() {
       console.error('Failed to reindex failed records', { collectionId, error });
       addToast({
         variant: 'error',
-        title: t('collections.stats.reindexFailedError'),
+        title: refusalMessage(error) ?? t('collections.stats.reindexFailedError'),
       });
     } finally {
       setIsReindexFailedBusy(false);
@@ -121,7 +122,7 @@ export function CollectionStatsPanel() {
       console.error('Failed to start manual indexing', { collectionId, error });
       addToast({
         variant: 'error',
-        title: t('collections.stats.manualIndexError'),
+        title: refusalMessage(error) ?? t('collections.stats.manualIndexError'),
       });
     } finally {
       setIsManualIndexBusy(false);
@@ -142,7 +143,7 @@ export function CollectionStatsPanel() {
       console.error('Failed to retry classification', { collectionId, error });
       addToast({
         variant: 'error',
-        title: t('collections.stats.retryClassificationError'),
+        title: refusalMessage(error) ?? t('collections.stats.retryClassificationError'),
       });
     } finally {
       setIsRetryClassificationBusy(false);
@@ -163,7 +164,7 @@ export function CollectionStatsPanel() {
       console.error('Failed to retry entity extraction', { collectionId, error });
       addToast({
         variant: 'error',
-        title: t('collections.stats.retryEntitiesError'),
+        title: refusalMessage(error) ?? t('collections.stats.retryEntitiesError'),
       });
     } finally {
       setIsRetryEntitiesBusy(false);

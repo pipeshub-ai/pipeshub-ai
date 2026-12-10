@@ -652,3 +652,110 @@ def test_the_dates_are_the_sources_except_in_a_collection(
     for text in (neo4j._kh_v2_projection_cypher(), arango._kh_v2_projection_aql(), slim):
         assert "sourceCreatedAtTimestamp, " in text and "sourceLastModifiedTimestamp, " in text
         assert "connectorName" in text
+
+
+def test_builders_emit_author_condition_on_both(neo4j: Neo4jProvider, arango: ArangoHTTPProvider) -> None:
+    """The Author filter is one condition on both backends, read off the row's ``khAuthor`` (built from the real
+    record, since the row map has no ``_id``), with the ids and the registry's Author edges bound, never inlined."""
+    from app.services.graph_db.arango.arango_http_provider import _KH_AUTHOR_AQL
+    from app.services.graph_db.neo4j.neo4j_provider import _KH_AUTHOR_CYPHER
+    from app.services.graph_db.postgres.kg import listing as kgl
+
+    ids = ["priya-1", "mei-2"]
+    for provider, expected in (
+        (neo4j._kh_v2_filters_cypher, "(node.nodeType = 'record' AND node.khAuthor = true)"),
+        (arango._kh_v2_filters_aql, '(node.nodeType == "record" AND node.khAuthor == true)'),
+    ):
+        conditions, params = provider(author_ids=ids)
+        assert expected in conditions
+        assert params["kh_author_ids"] == ids and params["kh_author_edges"] == ["AUTHORED_BY"]
+        assert not any("priya-1" in c for c in conditions)
+        bare, bare_params = provider()
+        assert not any("khAuthor" in c for c in bare) and "kh_author_ids" not in bare_params
+
+    for text in (_KH_AUTHOR_CYPHER, _KH_AUTHOR_AQL):
+        assert "kh_author_ids" in text and "kh_author_edges" in text and "org_id" in text
+    assert "kh_n" in _KH_AUTHOR_AQL and "_id ==" not in _KH_AUTHOR_AQL
+
+    p = kgl.Params(["org", 1, None])
+    where = kgl.filters_sql({"author_ids": ids}, p)
+    assert "graph.edges e" in where and "e.org_id = r.org_id" in where and "graph.nodes n" in where
+    assert ids in p.values and ["AUTHORED_BY"] in p.values and "priya-1" not in where
+    assert "graph.edges" not in kgl.filters_sql({}, kgl.Params(["org", 1, None]))
+
+
+def test_one_rule_for_internal_and_placeholder_records_in_every_author_read() -> None:
+    """Review R1-3: the listing condition and the options' links leave out the same records on every store: no placeholder,
+    no internal record (PostgreSQL also no folder, and only rows no group hiding its children hides)."""
+    from app.services.graph_db.arango.arango_http_provider import _KH_AUTHOR_AQL
+    from app.services.graph_db.neo4j.neo4j_provider import _KH_AUTHOR_CYPHER
+    from app.services.graph_db.postgres.kg import listing as kgl
+
+    assert "isPlaceholder" in _KH_AUTHOR_CYPHER and "isInternal" in _KH_AUTHOR_CYPHER
+    assert "isPlaceholder" in _KH_AUTHOR_AQL and "isInternal" in _KH_AUTHOR_AQL
+    where = kgl.filters_sql({"author_ids": ["priya-1"]}, kgl.Params(["org", 1, None]))
+    for sql in (where, kgl.AUTHOR_ROWS):
+        assert "NOT r.placeholder" in sql and "'isInternal' = 'true'::jsonb" in sql and "NOT r.folder" in sql
+    assert kgl.not_hidden("r", "$5") in kgl.AUTHOR_ROWS
+
+
+def test_no_statement_carries_or_counts_a_set_of_hidden_rows() -> None:
+    """Review R3-1 and R3-2: the listing, the browse and the options decide what a group hiding its children hides by each row's own
+    ancestors (``kgl.hidden_row``), with no depth bound. No statement takes a list of hidden rows, the set form is gone, and no bound
+    on how many rows are hidden (a count that includes rows the reader cannot read) is left to refuse a listing."""
+    from app.services.graph_db.postgres import kh_listing
+    from app.services.graph_db.postgres.kg import listing as kgl
+
+    assert not hasattr(kgl, "HIDDEN") and not hasattr(kh_listing, "HIDDEN_MAX")
+    where = kh_listing.where_of("org", 7, {}, {}, 7)[1]
+    statements = {"where": where, "author rows": kgl.AUTHOR_ROWS, "linked": kgl.LINKED_CHILDREN,
+                  "child classes": kgl.CHILD_CLASSES, "children": kgl.children_of_sql(), "children bounded": kgl.children_of_sql(" AND r.folder", total=True),
+                  "arrows": kgl.arrows_sql("true"), "hidden of": kgl.HIDDEN_OF}
+    for name, sql in statements.items():
+        assert "<> ALL(" not in sql and "hz_h.hide_children" in sql, name
+        assert " u.h " not in sql and "< 50" not in sql, name      # no depth bound: the rule is the same at any depth
+    # the linked children of children_of_sql read the same rule on their own alias, not a renamed copy of the row's
+    assert kgl.not_hidden("c", "$4") in kgl.children_of_sql() and kgl.not_hidden("r", "$4") in kgl.children_of_sql()
+    assert kh_listing.where_of("org", 7, {}, {}, None)[1] == ""      # a connector with no hider walks nothing
+
+
+def test_the_slim_maps_build_khauthor_only_when_asked(neo4j: Neo4jProvider, arango: ArangoHTTPProvider) -> None:
+    conditions, _ = arango._kh_v2_filters_aql(author_ids=["priya-1"], placeholders_prefiltered=True)
+    assert "khAuthor:" in arango._kh_v3_slim_aql(tuple(conditions), "name")
+    assert "khAuthor" not in arango._kh_v3_slim_aql((), "name")
+
+
+def test_a_row_says_who_added_it(neo4j: Neo4jProvider, arango: ArangoHTTPProvider) -> None:
+    """A failure reason written for the person who added a collection file reads differently to anyone
+    else, so the listing carries who that was."""
+    assert "uploadedBy: node.uploadedBy" in neo4j._kh_v2_projection_cypher()
+    assert "uploadedBy: node.uploadedBy" in arango._kh_v2_projection_aql()
+
+    from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+        KnowledgeHubService,
+    )
+
+    service = KnowledgeHubService.__new__(KnowledgeHubService)
+    item = service._doc_to_node_item({"id": "r1", "name": "a.pdf", "nodeType": "record", "uploadedBy": "u-7"})
+    assert item.uploadedBy == "u-7"
+
+
+@pytest.mark.asyncio
+async def test_a_file_under_a_named_root_says_who_added_it() -> None:
+    """Files a connection-limited root names are listed from their stored doc, which must carry uploadedBy and reason."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.config.constants.arangodb import CollectionNames
+    from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+        KnowledgeHubService,
+    )
+    from app.modules.retrieval.selection_scope import _NAMED_FIELDS, NamedNode
+
+    assert {"uploadedBy", "reason"} <= set(_NAMED_FIELDS[CollectionNames.RECORDS.value])
+    service = KnowledgeHubService.__new__(KnowledgeHubService)
+    service.graph_provider = MagicMock()
+    service._resolve_user = AsyncMock(return_value=None)
+    named = [NamedNode(key="records", id="r1", doc={"recordName": "a.pdf", "uploadedBy": "u-7", "reason": "Indexing failed."})]
+    [item] = await service.named_node_items("u-1", "o-1", named)
+    assert item.uploadedBy == "u-7"
+    assert item.reason == "Indexing failed."

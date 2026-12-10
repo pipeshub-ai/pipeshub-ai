@@ -5,7 +5,8 @@ import { useTranslation } from 'react-i18next';
 import { Badge, Box, Button, Flex, SegmentedControl, Text, TextField, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { toast } from '@/lib/store/toast-store';
-import { isProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { McpServersApi } from '../api';
 import { ownRulesToSave, startingRule, toolDisplayName, toolRuleRows, type McpRuleTool, type ToolRuleSource } from '../tool-rules';
 import type { McpToolKind, McpToolRule, McpToolRules } from '../types';
@@ -22,10 +23,6 @@ const GROUPS: Array<{ id: GroupId; hint?: string }> = [
 ];
 // Fewer tools than this are easier to scan than to search.
 const SEARCH_FROM = 10;
-
-function errorDetail(error: unknown): string | undefined {
-  return isProcessedError(error) ? error.message : undefined;
-}
 
 function groupOf(row: McpRuleTool): GroupId {
   if (row.offered === false) return 'notOffered';
@@ -102,7 +99,10 @@ export function useToolRulesEditor(
         setCanEdit(saved.canEdit !== false);
       })
       .catch((error) => {
-        if (!cancelled) setLoadError(errorDetail(error) ?? t('workspace.mcpServers.toolRules.loadError'));
+        if (cancelled) return;
+        const fallback = t('workspace.mcpServers.toolRules.loadError');
+        // Only the server's words (filtered), never the text of an error our own code threw.
+        setLoadError(isProcessedError(error) ? getUserFacingErrorMessage(error, fallback) : fallback);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -128,8 +128,7 @@ export function useToolRulesEditor(
       toast.success(t('workspace.mcpServers.toolRules.saved'));
       return true;
     } catch (error) {
-      const detail = errorDetail(error);
-      toast.error(t('workspace.mcpServers.toolRules.saveError'), detail ? { description: detail } : undefined);
+      toastApiFailure(error, t('workspace.mcpServers.toolRules.saveError'));
       return false;
     } finally {
       setSaving(false);
@@ -164,7 +163,7 @@ function SearchField({ query, onChange }: { query: string; onChange: (value: str
   return (
     <TextField.Root size="2" placeholder={t('workspace.mcpServers.toolRules.search')} value={query} onChange={(e) => onChange(e.target.value)}>
       <TextField.Slot>
-        <MaterialIcon name="search" size={16} color="var(--gray-9)" />
+        <MaterialIcon name="search" size={16} color="var(--gray-11)" />
       </TextField.Slot>
     </TextField.Root>
   );
@@ -174,7 +173,7 @@ function NoMatch({ onClear }: { onClear: () => void }) {
   const { t } = useTranslation();
   return (
     <Flex direction="column" align="center" gap="2" style={{ padding: 'var(--space-4)' }}>
-      <Text size="2" style={{ color: 'var(--gray-10)' }}>
+      <Text size="2" style={{ color: 'var(--gray-11)' }}>
         {t('workspace.mcpServers.toolRules.noMatch')}
       </Text>
       <Button type="button" size="1" variant="ghost" onClick={onClear}>
@@ -214,7 +213,7 @@ function Groups({
                 · {members.length}
               </Text>
               {group.hint && (
-                <Text size="1" style={{ color: 'var(--gray-10)' }}>
+                <Text size="1" style={{ color: 'var(--gray-11)' }}>
                   {t(group.hint)}
                 </Text>
               )}
@@ -242,7 +241,7 @@ function ToolSummary({ row }: { row: McpRuleTool }) {
         {guessed && (
           <Tooltip content={t(`workspace.mcpServers.toolRules.kindSource.${row.kindSource}`)}>
             <span role="img" aria-label={t(`workspace.mcpServers.toolRules.kindSource.${row.kindSource}`)} style={{ display: 'inline-flex' }}>
-              <MaterialIcon name="info" size={14} color="var(--gray-9)" />
+              <MaterialIcon name="info" size={14} color="var(--gray-11)" />
             </span>
           </Tooltip>
         )}
@@ -284,7 +283,7 @@ export function McpToolRulesList({ editor, maxListHeight, toolsUnknown = false }
 
   if (editor.loading) {
     return (
-      <Text as="p" size="2" style={{ color: 'var(--slate-10)' }}>
+      <Text as="p" size="2" style={{ color: 'var(--slate-11)' }}>
         {t('workspace.mcpServers.toolRules.loading')}
       </Text>
     );
@@ -298,7 +297,7 @@ export function McpToolRulesList({ editor, maxListHeight, toolsUnknown = false }
   }
   if (editor.rows.length === 0) {
     return (
-      <Text size="2" style={{ color: 'var(--slate-10)' }}>
+      <Text size="2" style={{ color: 'var(--slate-11)' }}>
         {t('workspace.mcpServers.toolRules.empty')}
       </Text>
     );
@@ -359,7 +358,7 @@ export function McpToolList({ tools, maxListHeight }: { tools: McpRuleTool[]; ma
   const { query, setQuery, shown, searchable } = useSearch(tools);
   if (tools.length === 0) {
     return (
-      <Text size="2" style={{ color: 'var(--slate-10)' }}>
+      <Text size="2" style={{ color: 'var(--slate-11)' }}>
         {t('workspace.mcpServers.toolRules.noTools')}
       </Text>
     );

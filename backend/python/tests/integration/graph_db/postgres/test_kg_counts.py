@@ -14,6 +14,7 @@ import pytest
 from app.services.graph_db.postgres import kh_listing
 from app.services.graph_db.postgres.kg import counts
 from app.services.graph_db.postgres.kg import listing as kgl
+from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.kg.writers import KgWriter
 
 from .pg_support import new_org
@@ -35,9 +36,9 @@ def _keyed(rows) -> dict:
 
 
 async def state(p, org: str) -> tuple[dict, dict, int]:
-    """(count(*) by key, the counters by key, the deltas not folded), read when no write is running."""
+    """(count(*) by key, the counters by key, the deltas not folded), read when no write is running. The write marks (app_sk 0, kg_0034) are no counter."""
     async def go(tx) -> tuple:
-        return _keyed(await tx.fetch(TRUTH, org)), _keyed(await tx.fetch(HELD, org)), await tx.fetchval("SELECT count(*) FROM kg.counts WHERE org_id = $1 AND NOT folded", org)
+        return _keyed(await tx.fetch(TRUTH, org)), _keyed(await tx.fetch(HELD, org)), await tx.fetchval("SELECT count(*) FROM kg.counts WHERE org_id = $1 AND app_sk <> 0 AND NOT folded", org)
     with ctx(org):
         return await p._q(go, None)
 
@@ -175,6 +176,41 @@ async def test_the_counters_of_one_organisation_are_never_read_or_folded_by_anot
         assert await p._q(lambda tx: tx.fetchval("SELECT count(*) FROM kg.counts WHERE org_id = $1", b), None) == 0       # the row policy hides them
 
 
+async def test_the_write_marks_move_the_epoch_with_every_write_keep_it_through_the_fold_and_change_no_count(pg_db) -> None:
+    """kg_0034: the rows under app_sk 0 and facet 0 are write marks, not counts. Every write to kg.records or kg.links moves the org's epoch (their sum), the fold keeps
+    it, and no count, seed or check of any connector reads them: each connector's counters are still its rows, by the listing's read and by the check."""
+    p, org = prov(pg_db), new_org()
+    await world2(p, org)
+    await run(p, org, await everything2(p, org))
+    await counts.run(pg_db, org)
+
+    async def look(tx) -> tuple:
+        apps = [r["sk"] for r in await tx.fetch("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 ORDER BY sk", org)]
+        classes = [r["id"] for r in await tx.fetch("SELECT id FROM kg.scope_classes WHERE org_id = $1", org)]
+        listed = {a: await counts.class_rows(tx, org, a, classes) for a in apps}
+        recount = {a: {(r["kind"], r["folder"]): r["n"] for r in await tx.fetch(f"SELECT kind, folder, count(*) AS n FROM kg.records r WHERE org_id = $1 AND app_sk = $2 AND {kgl.LIVE} AND {kgl.DECIDED} GROUP BY 1, 2", org, a)} for a in apps}
+        unseeded = [r["app_sk"] for r in await tx.fetch(counts.UNSEEDED, org, 100)]
+        return await tx.fetchval(kg_read.EPOCH, org), apps, listed, recount, unseeded
+    with ctx(org):
+        epoch, apps, listed, recount, unseeded = await p._q(look, None)
+    assert epoch > 0 and 0 not in apps and unseeded == []
+    assert listed == recount and any(listed.values())
+    rng = random.Random(3)
+    for _ in range(4):
+        await run(p, org, await rng.choice(OPS)(p, org))
+        with ctx(org):
+            moved, apps, listed, recount, unseeded = await p._q(look, None)
+        assert moved > epoch and listed == recount and unseeded == []
+        await fold_all(pg_db, org)
+        with ctx(org):
+            folded, apps, listed, recount, unseeded = await p._q(look, None)
+            marks = await p._q(lambda tx: tx.fetch("SELECT folded, n FROM kg.counts WHERE org_id = $1 AND app_sk = 0", org), None)
+        assert folded == moved and listed == recount and [tuple(m) for m in marks] == [(True, moved)]
+        epoch = moved
+    for app in ("app1", "app2"):
+        assert await counts.check(pg_db, org, app) == []
+
+
 async def _group_world(p, db, org: str, n: int) -> None:
     """One connector of ``n`` records under a group that ``u1`` is granted on (every record inherits it); ``u2`` may use the connector and is granted nothing."""
     with ctx(org):
@@ -227,6 +263,53 @@ async def test_a_listing_counts_past_its_cap_from_the_counters_and_only_what_the
     assert filtered["total"] == 4 and filtered["totalCapped"] is True
 
 
+async def _hider(p, db, org: str, filled: bool) -> None:
+    """A group of the connector that hides its children, which ``u1`` is granted nothing on. ``filled``: it holds ``hx``, a record ``u1`` cannot read, and ``hr``, one ``u1`` could
+    read by the grant it inherits from ``g1`` (the counters count it with the rest of its class) but that the group hides."""
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "hid", "groupName": "Hider", "connectorId": "app1", "orgId": org, "hideChildren": True}], "recordGroups")
+        if filled:
+            await p.batch_upsert_nodes([{"_key": k, "recordName": k.upper(), "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"} for k in ("hx", "hr")], "records")
+            await p.batch_create_edges([edge(k, "records", "hid", "recordGroups") for k in ("hx", "hr")], "belongsTo")
+            await p.batch_create_edges([edge("hid", "recordGroups", k, "records", relationshipType="PARENT_CHILD") for k in ("hx", "hr")], "nodeRelations")
+            await p.batch_create_edges([edge("hr", "records", "g1", "recordGroups")], "inheritPermissions")
+    await flip(db, org)
+
+
+SCENARIOS = {
+    "type": {"filters": {"node_types": ["record"]}}, "date": {"filters": {"updated_at": {"lte": 2**40}}}, "search": {"filters": {"search_query": "R000"}},
+    "start": {"start_id": "g1", "start_type": "recordGroup"}, "start_page_2": {"start_id": "g1", "start_type": "recordGroup", "page": 2},
+}      # not the unfiltered first page and page 2: their total still says whether a hiding group has a row
+
+
+async def _scenario_page(p, org: str, name: str) -> dict:
+    kw = dict(SCENARIOS[name])
+    if kw.pop("page", None) == 2:      # the page after the first one's last row
+        first = await _page(p, org, "u1", **kw)
+        kw["after"] = {k: first["rows"][-1][k] for k in ("nullRank", "sortKey", "id")}
+    return await _page(p, org, "u1", **kw)
+
+
+@pytest.mark.parametrize("scenario", list(SCENARIOS))
+async def test_a_total_does_not_say_whether_a_group_the_viewer_cannot_read_hides_something(pg_db, monkeypatch, scenario: str) -> None:
+    """Two connectors alike for ``u1`` (12 records and the group it reads, more than the cap): in one an unreadable group that hides its children is empty, in the other it holds a
+    record ``u1`` cannot read and one it could, which the group hides. The total, its counts and whether it is capped are the same in both, for each filtered or scoped request (the unfiltered total is a follow-up). A flatten
+    below a start is counted by its own rows, never from the connector's counters (the group's 12 records, past the cap: a lower bound of 4, never the connector's 13)."""
+    monkeypatch.setattr(kh_listing, "COUNT_CAP", 4)
+    monkeypatch.delenv("PG_KG_COUNTERS", raising=False)
+    answers = []
+    for filled in (False, True):
+        p, org = prov(pg_db), new_org()
+        await _group_world(p, pg_db, org, 12)
+        await _hider(p, pg_db, org, filled)
+        await counts.run(pg_db, org)
+        page = await _scenario_page(p, org, scenario)
+        answers.append((page["total"], page["counts"], bool(page.get("totalCapped"))))
+    assert answers[0] == answers[1], answers
+    if scenario.startswith("start"):
+        assert answers[0][0] <= 12 and answers[0][2] is True, answers
+
+
 async def _own_records(p, org: str, n: int) -> list[str]:
     """``n`` records of the connector outside the group, each granted to ``u1`` alone: their rows need their own grant, so the scan counts them, never the counters."""
     ids = [f"o{i:04d}" for i in range(n)]
@@ -239,7 +322,7 @@ async def _own_records(p, org: str, n: int) -> list[str]:
 async def test_a_capped_listing_keeps_the_exact_class_count_and_its_counts_add_up_to_its_total_on_every_page(pg_db, monkeypatch) -> None:
     """12 rows the viewer reads by class (counted by the counters) and 6 records it reads by their own grant (plus the group, by its own): with the cap at 4 the scan of the
     own-grant rows stops at 4, so the total is 12 + 4, a lower bound that says so, and the counts by type add up to it. The service carries both on its cursor, so every
-    page of the listing reports the same total and counts."""
+    page of the listing reports the same counts, and the same total until the rows shown pass it: then the total is the rows shown, never fewer."""
     from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
         KnowledgeHubService,
     )
@@ -257,19 +340,20 @@ async def test_a_capped_listing_keeps_the_exact_class_count_and_its_counts_add_u
     assert sum(page["counts"].values()) == page["total"] and page["counts"]["record"] >= 12
 
     service = KnowledgeHubService(logging.getLogger("kg-counts"), p, _Config())
-    seen, cursor = [], None
+    seen, cursor, shown = [], None, 0
     for _ in range(10):
         with ctx(org):
             got = await service.get_nodes(user_id="user-1", org_id=org, parent_id="app1", parent_type="app", flattened=True, include=["counts"], limit=5,
                                           sort_by="name", sort_order="asc", **({"cursor": cursor} if cursor else {}))
         assert got.success, got
+        shown += len(got.items)
         seen.append((got.pagination.totalItems, got.pagination.totalCapped, got.counts.total, tuple(sorted((c.label, c.count) for c in got.counts.items))))
+        assert got.pagination.totalItems == got.counts.total == max(16, shown) and got.pagination.totalCapped is True, seen
         cursor = got.pagination.nextCursor
         if not cursor:
             break
-    assert len(seen) > 1 and len(set(seen)) == 1, seen                          # one total and one breakdown for the whole listing
-    total, capped, counted, items = seen[0]
-    assert total == counted == sum(n for _, n in items) == 16 and capped is True
+    assert len(seen) > 1 and len({items for *_, items in seen}) == 1, seen      # one breakdown for the whole listing
+    assert sum(n for _, n in seen[0][3]) == seen[0][0] == 16 and shown == 19
 
 
 async def test_a_restore_keeps_no_counter_and_the_seed_counts_the_restored_rows(pg_db) -> None:

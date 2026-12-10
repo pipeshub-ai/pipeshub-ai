@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -26,12 +25,22 @@ from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     shape_budget_reduction,
 )
 from app.agent_loop_lib.hooks.middleware.context import ModelCallContext
-from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
+)
 from app.models.blocks import BlockType, GroupType
 from app.utils.render_budget import resolve_render_budget
+from tests.support.knowledge_fetch import fetch as _fetch
+from tests.support.knowledge_fetch import fetch_context as _context
+from tests.support.knowledge_fetch import fetch_parts as _fetch_parts
+from tests.support.knowledge_fetch import hits as _hits
+from tests.support.knowledge_fetch import outcome as _outcome
+from tests.support.knowledge_fetch import records_part as _records_part
+from tests.support.knowledge_fetch import sheet as _sheet
+from tests.support.knowledge_fetch import shown as _shown
+from tests.support.knowledge_fetch import text_record as _text_record
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
-_CITE_RULE = "\n\nCite facts from the above"
-_PARA = re.compile(r"\b(\w+) para (\d+)\b")
 _GAP = re.compile(r"not shown — this record is too large to return in one read\. To read this part, call "
                   r"knowledgegraph__fetch_record again with start_block=(\d+)")
 
@@ -42,95 +51,6 @@ def _sized_by_the_shared_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     result cap, with the server's block cap. `test_fetch_size_by_chars`
     covers it on."""
     monkeypatch.setenv("FETCH_SIZE_BY_CHARS", "false")
-
-
-def _text_record(name: str, blocks: int, chars: int) -> dict[str, Any]:
-    return {
-        "id": f"rec-{name}",
-        "virtual_record_id": f"vr-{name}",
-        "record_name": f"Doc {name}",
-        "frontend_url": "https://app.test",
-        "context_metadata": f"Record ID: rec-{name}\nName: Doc {name}",
-        "block_containers": {
-            "blocks": [
-                {"index": i, "type": BlockType.TEXT.value,
-                 "data": (f"{name} para {i} " + "lorem ipsum " * (chars // 12 + 1))[:chars]}
-                for i in range(blocks)
-            ],
-            "block_groups": [],
-        },
-    }
-
-
-def _sheet(name: str, rows: int) -> dict[str, Any]:
-    record = _text_record(name, 0, 0)
-    record["block_containers"] = {
-        "blocks": [
-            {"index": i, "type": BlockType.TABLE_ROW.value, "parent_index": 0,
-             "data": {"row_natural_language_text": (f"row {i}: " + "cell value " * 10)[:50]}}
-            for i in range(rows)
-        ],
-        "block_groups": [{
-            "index": 0, "type": GroupType.TABLE.value, "data": {"table_summary": "Sheet1"},
-            "children": {"block_ranges": [{"start": 0, "end": rows - 1}]},
-        }],
-    }
-    return record
-
-
-def _hits(name: str, indices: list[int]) -> MagicMock:
-    service = MagicMock()
-    service.search_with_filters = AsyncMock(return_value={"searchResults": [
-        {"metadata": {"virtualRecordId": f"vr-{name}", "blockIndex": i}, "score": 1.0 - n / 100}
-        for n, i in enumerate(indices)
-    ]})
-    return service
-
-
-def _context(**overrides: object) -> SimpleNamespace:
-    graph = AsyncMock()
-    graph.config_service = MagicMock()
-    values: dict[str, Any] = {
-        "model_name": "gpt-4", "org_id": "org-1", "user_id": "user-1",
-        "graph_provider": graph, "full_records_fetched": set(), "tool_state": {},
-        "is_multimodal_llm": False, "context_length": 128_000, "query": "q",
-        "retrieval_service": None, "needs_whole_document": False,
-        "include_retrieval_context": True,
-    }
-    values.update(overrides)
-    return SimpleNamespace(**values)
-
-
-async def _fetch(context: SimpleNamespace, records: list[dict[str, Any]], **kwargs: object) -> str:
-    parts = await _fetch_parts(context, records, **kwargs)
-    return "".join(getattr(part, "text", part if isinstance(part, str) else "") or "" for part in parts)
-
-
-async def _fetch_parts(context: SimpleNamespace, records: list[dict[str, Any]], **kwargs: object) -> list:
-    """The fetch's output as a list: its text and any images it returned."""
-    structured = MagicMock()
-    structured.coroutine = AsyncMock(return_value={"ok": True, "records": records, "not_available_ids": []})
-    with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=structured):
-        output, mapper = await execute_fetch_record(
-            context=context, virtual_records={},
-            citation_ref_mapper=context.tool_state.get("citation_ref_mapper"),
-            record_ids=[r["id"] for r in records], reason="read it", **kwargs,
-        )
-    context.tool_state["citation_ref_mapper"] = mapper
-    data = output.data
-    return list(data) if isinstance(data, list) else [str(data)]
-
-
-def _shown(text: str, name: str) -> set[int]:
-    return {int(i) for n, i in _PARA.findall(text) if n == name}
-
-
-def _outcome(context: SimpleNamespace, record_id: str) -> dict[str, Any]:
-    return context.tool_state["fetch_render_outcomes"][record_id][-1]
-
-
-def _records_part(text: str) -> str:
-    return text[:text.index(_CITE_RULE)]
 
 
 class TestARecordThatFitsIsReadWhole:
@@ -418,14 +338,10 @@ class TestEntityNote:
     async def test_the_note_is_counted_and_the_reads_run_together(self) -> None:
         graph, state = self._graph(3)
         context = _context(query="")
-        context.tool_state.update({"graph_provider": graph, "config_service": MagicMock()})
+        context.tool_state.update({"graph_provider": graph, KNOWLEDGE_GRAPH_POLICY_STATE_KEY: full_mode()})
         records = [_text_record(f"t{i}", 200, 400) for i in range(3)]
 
-        with patch(
-            "app.services.featureflag.platform_settings.is_named_entity_extraction_enabled",
-            AsyncMock(return_value=True),
-        ):
-            text = await _fetch(context, records)
+        text = await _fetch(context, records)
 
         assert "Named entities on rec-t0" in text
         assert len(_records_part(text)) <= resolve_render_budget(128_000).max_chars
@@ -593,12 +509,8 @@ class TestEdgesOfACall:
         graph = AsyncMock()
         graph.get_named_entities_for_record = AsyncMock(side_effect=entities)
         context = _context(query="")
-        context.tool_state.update({"graph_provider": graph, "config_service": MagicMock()})
-        with patch(
-            "app.services.featureflag.platform_settings.is_named_entity_extraction_enabled",
-            AsyncMock(return_value=True),
-        ):
-            text = await _fetch(context, [_text_record(f"f{i}", 5, 100) for i in range(2)])
+        context.tool_state.update({"graph_provider": graph, KNOWLEDGE_GRAPH_POLICY_STATE_KEY: full_mode()})
+        text = await _fetch(context, [_text_record(f"f{i}", 5, 100) for i in range(2)])
 
         assert "Named entities on rec-f1: ORG:Harbor Bank" in text
         assert "Named entities on rec-f0" not in text

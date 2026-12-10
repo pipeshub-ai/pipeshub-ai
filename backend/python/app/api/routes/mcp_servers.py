@@ -16,7 +16,7 @@ import asyncio
 import logging
 import unicodedata
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal, NamedTuple, Optional
 
@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.agents.agent_loop import tool_approvals
+from app.agents.capability_sync import sync_capabilities
 from app.agents.constants.mcp_server_constants import (
     SIGN_IN_STATE_TTL_SECONDS,
     get_mcp_credentials_path,
@@ -42,15 +43,25 @@ from app.agents.mcp import logo as mcp_logo
 from app.agents.mcp import oauth_client as oauth_client_module
 from app.agents.mcp import service as mcp_service
 from app.agents.mcp import token_refresh as mcp_token_refresh
-from app.agents.mcp.client import MCPConnectionError
-from app.agents.mcp.discovery import cached_tools_for_owner, discover_tools_for_owner
-from app.agents.mcp.errors import MCPUrlBlockedError, insufficient_scope
+from app.agents.mcp.client import MCPConnectionError, typed_refusal
+from app.agents.mcp.discovery import (
+    cached_tools_for_owner,
+    credential_was_refused,
+    discover_tools_for_owner,
+)
+from app.agents.mcp.errors import (
+    MCPHttpStatusError,
+    MCPInsufficientScopeError,
+    MCPUrlBlockedError,
+    insufficient_scope,
+)
 from app.agents.mcp.failure import (
     SIGN_IN_FAILURES,
     MCPFailureReason,
     classify_mcp_failure,
     log_discover_end,
     mcp_error_class,
+    refused_address,
 )
 from app.agents.mcp.models import (
     DiscoveredOAuthMetadata,
@@ -64,15 +75,22 @@ from app.agents.mcp.models import (
 )
 from app.agents.mcp.naming import assign_namespaces
 from app.agents.mcp.registry import MCPRegistry
-from app.agents.mcp.service import template_connection_fields
+from app.agents.mcp.runner_fields import DECLARED_EGRESS_HOSTS
+from app.agents.mcp.service import mask_sent_credentials, template_connection_fields
 from app.agents.mcp.url_guard import (
     MCPUrlPolicy,
     check_mcp_url_at_save,
     private_network_allowed,
 )
 from app.agents.mcp.www_authenticate import challenge_scopes
-from app.api.middlewares.auth import require_scopes
-from app.api.middlewares.caller_role import CallerRoleStatus, fetch_caller_role
+from app.api.middlewares.auth import (
+    confirmed_role,
+    refuse_delegated_caller,
+    require_interactive_session,
+    require_interactive_session_except,
+    require_scopes,
+)
+from app.api.middlewares.caller_role import fetch_caller_role
 from app.api.middlewares.request_log import (
     add_request_log_fields,
     bind_request_log_fields,
@@ -82,10 +100,11 @@ from app.api.middlewares.request_log import (
 from app.config.configuration_service import (
     ConfigurationService,
     delete_config_confirmed,
+    delete_config_or_raise,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import DefaultEndpoints, OAuthScopes
-from app.core.org_context import current_org_id
+from app.core.org_context import current_org_id, org_of
 from app.edition_config import (
     build_schedule_refresh_kwargs,
     can_reveal_secrets,
@@ -96,6 +115,9 @@ from app.edition_config import (
     resolve_instance_owner_config_service,
     resolve_mcp_instances_with_inheritance,
 )
+from app.harness.credentials.legacy_records import legacy_records
+from app.harness.mcp_hub.settings import hub_enabled
+from app.harness.mcp_runner.settings import runners_enabled
 from app.utils import error_class
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.desktop_state import (
@@ -105,7 +127,11 @@ from app.utils.desktop_state import (
 from app.utils.env_utils import env_int
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_lookup import await_or_503
 from app.utils.user_messages import action_failed
+from harness_core.mcp_hub.errors import MCPHubRefused
+from harness_core.sandbox.mcp_runner.errors import MCPRunnerRefused
+from harness_core.sandbox.mcp_runner.policy import parse_egress_host
 
 logger = logging.getLogger(__name__)
 DEFAULT_ENDPOINTS_PATH = "/services/endpoints"
@@ -198,23 +224,12 @@ async def _check_user_is_admin(
     user_id: str,
     request: Request,
     config_service: ConfigurationService,
-    *,
-    require_known: bool = False,
 ) -> bool:
     """Admin gate for MCP routes: the live role Node reports for the caller's own token,
     never a client- or proxy-supplied flag. ``user_id`` is kept for existing callers.
-
-    An unconfirmed role counts as "not an administrator", which is the safe answer for a gate.
-    With ``require_known`` it is an error instead, for callers where "not an administrator"
-    would quietly do something else."""
+    No answer from Node is the sign-in 503."""
     del user_id
-    role = await fetch_caller_role(request, config_service)
-    if require_known and role.status is not CallerRoleStatus.VALID:
-        raise HTTPException(
-            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
-            detail="We couldn't confirm your role right now, so nothing was created. Please try again.",
-        )
-    return role.is_admin
+    return confirmed_role(await fetch_caller_role(request, config_service)).is_admin
 
 
 def _get_config_service(request: Request) -> ConfigurationService:
@@ -233,11 +248,12 @@ def _get_config_service(request: Request) -> ConfigurationService:
 
 async def _require_mcp_enabled(request: Request) -> None:
     """FastAPI dependency — rejects the request with 403 when the ``ENABLE_MCP``
-    platform feature flag is disabled for the calling org.  Applied to every MCP
+    platform feature flag is disabled for the calling org, and 503 when the store
+    could not answer the read.  Applied to every MCP
     endpoint so that visibility, auth, and runtime are gated consistently."""
     from app.agents.mcp.service import is_mcp_enabled
 
-    if not await is_mcp_enabled(_get_config_service(request)):
+    if not await await_or_503(is_mcp_enabled(_get_config_service(request), raise_on_error=True)):
         raise HTTPException(
             status_code=HttpStatusCode.FORBIDDEN.value,
             detail="MCP servers are disabled for this organization.",
@@ -258,14 +274,38 @@ _UPSTREAM_CLASSES = frozenset({"unavailable", "timeout", "upstream_5xx"})
 
 def _hand_over_mcp_failure(
     request: Request, e: BaseException, *, status: int, detail: str, reason: str, error_class: str | None = None,
+    coded: bool = False,
 ) -> HTTPException:
     """The HTTPException to raise ``from e`` for an MCP server's or OAuth provider's failure, marked for the
     request's line with what only this route knows: the MCP class, the reason, and that the cause's text (the
-    server's or provider's answer) stays off the line."""
-    http_exc = HTTPException(status_code=status, detail=detail)
+    server's or provider's answer) stays off the line. `coded`: the body carries the reason as `reasonCode`,
+    so a client can tell the server's failure from one of our own (an uncoded 5xx)."""
+    http_exc = HTTPException(status_code=status, detail={"reasonCode": reason, "message": detail} if coded else detail)
     mark_request_failure(request, http_exc, error_class=error_class or mcp_error_class(e), reason=reason,
                          include_error_text=False)
     return http_exc
+
+
+_ADDRESS_BLOCKED = (
+    "This MCP server's address points to a private or internal network and is blocked. "
+    "Ask an admin to change the server URL."
+)
+_SIGN_IN_ADDRESS_BLOCKED = (
+    "This MCP server's sign-in address points to a private or internal network and is blocked. "
+    "Ask an admin to change the server's OAuth settings."
+)
+_POLICY_REFUSED = "This server's settings aren't allowed on this deployment. Ask an admin to check them."
+
+
+def _refused_by_policy(request: Request, e: BaseException, *, reason: str, sign_in: bool = False) -> HTTPException:
+    """The HTTPException for a URL the guard refused or a launch the local-command policy refused
+    (`MCPFailureReason.BLOCKED`): 403, not 502, because only an administrator can fix it and the
+    gateway passes a 4xx's reason on. Never the refused address."""
+    if refused_address(e):
+        detail = _SIGN_IN_ADDRESS_BLOCKED if sign_in else _ADDRESS_BLOCKED
+    else:
+        detail = _POLICY_REFUSED
+    return _hand_over_mcp_failure(request, e, status=HttpStatusCode.FORBIDDEN.value, detail=detail, reason=reason)
 
 
 def _get_mcp_registry(request: Request) -> MCPRegistry:
@@ -345,7 +385,36 @@ def _dcr_client_fits(record: dict[str, Any], redirect_uri: str) -> bool:
 
 
 _load_org_instances = load_mcp_instances
-_get_org_instance = get_mcp_instance_resolved
+
+
+async def _get_org_instance(
+    instance_id: str, config_service: ConfigurationService, org_id: str, user_id: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """The instance as the caller sees it, or None; a store that could not answer is a 503, not "not found"."""
+    return await await_or_503(get_mcp_instance_resolved(instance_id, config_service, org_id, user_id, raise_on_error=True))
+
+
+async def _visible_instances(
+    config_service: ConfigurationService, org_id: str, user_id: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """The instances the caller sees; a store that cannot be read is 503 naming it, never an empty list (CPD-7 FB-3)."""
+    try:
+        return await resolve_mcp_instances_with_inheritance(config_service, org_id, user_id)
+    except mcp_service.MCPInstancesUnavailable as exc:
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
+            detail={"reasonCode": exc.reason_code, "message": "MCP servers can't be reached right now. Try again later."},
+        ) from exc
+
+
+async def _require_org_instance(
+    instance_id: str, config_service: ConfigurationService, user_context: dict[str, Any]
+) -> dict[str, Any]:
+    """The instance as the caller sees it; another org's answers 404 like a missing one."""
+    instance = await _get_org_instance(instance_id, config_service, current_org_id(), user_context["user_id"])
+    if not instance:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="MCP server instance not found.")
+    return instance
 
 MAX_PERSONAL_INSTANCES_ENV = "MCP_MAX_PERSONAL_INSTANCES"
 DEFAULT_MAX_PERSONAL_INSTANCES = 25
@@ -440,11 +509,25 @@ def _bad_request(detail: str) -> HTTPException:
     return HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=detail)
 
 
+def _check_declared_egress(payload: MCPServerInstanceConfig) -> None:
+    """The hosts a custom STDIO server's runner may reach, in the runner's own syntax; no other server declares any."""
+    if not payload.egress_hosts:
+        return
+    if payload.type_id or payload.transport != MCPTransport.STDIO:
+        raise _bad_request("Only a custom STDIO server lists the hosts it reaches.")
+    try:
+        for host in payload.egress_hosts:
+            parse_egress_host(host)
+    except MCPRunnerRefused as e:
+        raise _bad_request(str(e)) from e
+
+
 def _validate_instance_config(payload: MCPServerInstanceConfig, registry: MCPRegistry) -> None:
     """Cross-field validation the Pydantic model alone can't express, plus the STDIO
     launch policy (`app.agents.mcp.stdio_policy`). Shared by create and update."""
     if payload.use_admin_auth and payload.auth_mode not in (MCPAuthMode.API_TOKEN, MCPAuthMode.HEADERS):
         raise _bad_request("A shared admin credential applies only to API token or header sign-in.")
+    _check_declared_egress(payload)
     if payload.type_id:
         template = registry.get_template(payload.type_id)
         if not template:
@@ -550,11 +633,17 @@ def _build_instance_record(
             "args": list(payload.args or []),
             "requiredEnv": list(payload.required_env or []),
             "optionalEnv": [],
+            DECLARED_EGRESS_HOSTS: [h.strip() for h in payload.egress_hosts],
             "url": payload.url,
             "authorizationUrl": payload.authorization_url,
             "tokenUrl": payload.token_url,
             "scopes": list(payload.scopes or []),
         })
+    # Per-server settings an edition extension writes on its own routes (runner, boundary): an instance edit keeps
+    # them, so no edit form can mark a server as inside the organization on the side.
+    for kept in ("egressHosts", "runnerImage", "insideOrganization", "insideOrganizationSetBy", "insideOrganizationSetAt"):
+        if existing and kept in existing:
+            record[kept] = existing[kept]
     return record
 
 
@@ -613,8 +702,11 @@ async def list_popular_servers(request: Request, limit: int = Query(default=6, g
     Servers people reach through one shared credential, or with no sign-in, keep no per-person
     record, so they aren't ranked here.
     """
-    _get_user_context(request)
-    rows = await mcp_service.popular_org_servers(_get_config_service(request), current_org_id())
+    user_context = _get_user_context(request)
+    config_service = _get_config_service(request)
+    # Only the servers this person can see: an edition may keep an admin server from some members.
+    visible = await _visible_instances(config_service, current_org_id(), user_context["user_id"])
+    rows = await mcp_service.popular_org_servers(config_service, visible)
     return {"servers": rows[:limit]}
 
 
@@ -624,7 +716,7 @@ async def get_catalog_template(request: Request, type_id: str) -> dict[str, Any]
     registry = _get_mcp_registry(request)
     template = registry.get_template(type_id)
     if not template:
-        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=f"Unknown MCP server type: {type_id}")
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Unknown MCP server type.")
     return template.model_dump(by_alias=True)
 
 
@@ -642,7 +734,7 @@ async def list_instances(request: Request) -> dict[str, Any]:
     if not is_admin:
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail="Only administrators can list MCP server instances.")
 
-    instances = await resolve_mcp_instances_with_inheritance(config_service, user_context["org_id"])
+    instances = await _visible_instances(config_service, current_org_id())
 
     async def _mark_oauth_client_config(instance: dict[str, Any]) -> None:
         instance["scope"] = mcp_service.instance_scope(instance)
@@ -660,22 +752,45 @@ async def list_instances(request: Request) -> dict[str, Any]:
 
 # What a member sees of an org server is enough to connect to it and use it; how to reach it
 # stays with administrators, because a URL or argument can carry a credential.
-_ADMIN_ONLY_CONNECTION_FIELDS = frozenset({"url", "command", "args", "authorizationUrl", "tokenUrl", "scopes"})
+_ADMIN_ONLY_CONNECTION_FIELDS = frozenset({"url", "command", "args", "authorizationUrl", "tokenUrl", "scopes", DECLARED_EGRESS_HOSTS})
 
 
 def _without_connection_details(instance: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in instance.items() if k not in _ADMIN_ONLY_CONNECTION_FIELDS}
 
 
+def _refuse_delegated_stdio(request: Request, payload: MCPServerInstanceConfig) -> None:
+    """A STDIO server runs a command on the PipesHub host; setting one up takes an
+    interactive session, so a token cannot, whatever its scopes."""
+    if payload.transport == MCPTransport.STDIO:
+        refuse_delegated_caller(request)
+
+
+# What a token may send when it adds a server. Everything else (``url``,
+# ``authorizationUrl``, ``tokenUrl``, ``headerName``, the STDIO command fields, and any key added
+# later) sets where credentials are sent or what runs, so it takes an interactive session; a
+# catalog server takes those from its template. Allowed keys, and why each is safe:
+#   name, description: labels.
+#   typeId: which catalog server; its template fixes the URLs.
+#   scope: whose server it is (the handler checks the caller may use it).
+#   transport, authMode, useAdminAuth: how it connects and signs in; credentials are elsewhere.
+#   scopes: the OAuth scopes asked of the server's own sign-in.
+_MCP_INSTANCE_ALLOWED: dict[str, Any] = {
+    "name": True, "description": True, "typeId": True, "scope": True,
+    "transport": True, "authMode": True, "useAdminAuth": True, "scopes": True,
+}
+
+
 @router.post(
     "/instances",
     status_code=HttpStatusCode.CREATED.value,
-    dependencies=[Depends(require_scopes(OAuthScopes.MCP_WRITE))],
+    dependencies=[Depends(require_interactive_session_except(_MCP_INSTANCE_ALLOWED)), Depends(require_scopes(OAuthScopes.MCP_WRITE))],
 )
 async def create_instance(
     request: Request,
     payload: MCPServerInstanceConfig,
 ) -> dict[str, Any]:
+    _refuse_delegated_stdio(request, payload)
     config_service = _get_config_service(request)
     user_context = _get_user_context(request)
     org_id = user_context["org_id"]
@@ -687,7 +802,7 @@ async def create_instance(
     if payload.scope == mcp_service.SCOPE_PERSONAL:
         scope = mcp_service.SCOPE_PERSONAL
     else:
-        is_admin = await _check_user_is_admin(user_context["user_id"], request, config_service, require_known=True)
+        is_admin = await _check_user_is_admin(user_context["user_id"], request, config_service)
         scope = mcp_service.SCOPE_ORG if is_admin else mcp_service.SCOPE_PERSONAL
 
     registry = _get_mcp_registry(request)
@@ -715,6 +830,7 @@ async def create_instance(
     if not success:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to create MCP server instance.")
 
+    await sync_capabilities(config_service, current_org_id())
     return record
 
 
@@ -736,12 +852,15 @@ async def get_instance(request: Request, instance_id: str) -> dict[str, Any]:
     return instance
 
 
-@router.put("/instances/{instance_id}", dependencies=[Depends(require_scopes(OAuthScopes.MCP_WRITE))])
+# An edit replaces the whole record, so any body can change where credentials are sent or clear
+# the shared one; it takes an interactive session.
+@router.put("/instances/{instance_id}", dependencies=[Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.MCP_WRITE))])
 async def update_instance(
     request: Request,
     instance_id: str,
     payload: MCPServerInstanceConfig,
 ) -> dict[str, Any]:
+    _refuse_delegated_stdio(request, payload)
     config_service = _get_config_service(request)
     user_context = _get_user_context(request)
     org_id = user_context["org_id"]
@@ -773,17 +892,26 @@ async def update_instance(
 
     # Stored tokens, env values and refresh tokens were given for the old target; sending
     # them to a new URL, token endpoint or program would hand them to someone else. Purged
-    # before the new target is saved, so no request can pair the two.
+    # before the new target is saved, so no request can pair the two; a purge that cannot be
+    # confirmed leaves the old target in place (503 for an outage, 500 otherwise).
     credentials_reset = _connection_target_changed(existing, record)
     if credentials_reset:
-        await _purge_instance_credentials(config_service, instance_id)
+        await await_or_503(_purge_instance_credentials(config_service, existing, user_context["user_id"]))
     else:
         credentials_reset = await _settle_shared_credential(config_service, existing, record)
 
     success = await config_service.set_config(mcp_service.instance_record_path(record), record)
     if not success:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to update MCP server instance.")
+    await sync_capabilities(config_service, current_org_id())
     return {**record, "credentialsReset": credentials_reset}
+
+
+def _legacy_shared_creator(instance: dict[str, Any]) -> Optional[str]:
+    """The creator whose path holds a shared credential saved before it had its own slot."""
+    if instance.get(mcp_service.SHARED_CREDENTIAL_SLOT_MARKER):
+        return None
+    return instance.get("createdBy") or None
 
 
 async def _settle_shared_credential(
@@ -798,33 +926,58 @@ async def _settle_shared_credential(
     shared_before = mcp_service.uses_shared_credential(existing)
     shared_after = mcp_service.uses_shared_credential(record)
     if shared_before and shared_after:
-        # This edit marks the record as using the shared slot, so a credential still at the
-        # creator's legacy path has to move first or nobody would read it again.
-        await mcp_service.adopt_legacy_shared_credential(existing, config_service)
+        if not existing.get(mcp_service.SHARED_CREDENTIAL_SLOT_MARKER):
+            # A shared credential saved before the slot existed is read at the creator's path, and
+            # only while the record is unmarked; it is never moved, so the record stays unmarked.
+            record.pop(mcp_service.SHARED_CREDENTIAL_SLOT_MARKER, None)
         return False
     if shared_before == shared_after:
         return False
     shared_path = get_mcp_credentials_path(record["_id"], mcp_service.SHARED_CREDENTIAL_OWNER)
     removed = isinstance(await config_service.get_config(shared_path, default=None, use_cache=False), dict)
-    await config_service.delete_config(shared_path)
+    if shared_before and _legacy_shared_creator(existing):
+        # Sharing turned off: the shared credential still at the creator's path must not stay
+        # usable as the creator's own. Removed even when a read finds nothing, to finish a retry.
+        removed = removed or await await_or_503(
+            mcp_service.legacy_shared_credential(existing, config_service, raise_on_error=True)
+        ) is not None
+        await await_or_503(legacy_records(config_service).remove(
+            "mcp", org_of(record) or "", record["_id"], existing["createdBy"],
+        ))
+    await await_or_503(legacy_records(config_service).remove(
+        "mcp", org_of(record) or "", record["_id"], mcp_service.SHARED_CREDENTIAL_OWNER,
+    ))
     return removed and shared_before
 
 
-_CONNECTION_TARGET_FIELDS = ("typeId", "transport", "url", "command", "args", "authMode", "tokenUrl")
+# The runner hands a STDIO server's secrets to every host it may reach, so a new host is a new target too.
+_CONNECTION_TARGET_FIELDS = (
+    "typeId", "transport", "url", "command", "args", "authMode", "tokenUrl", DECLARED_EGRESS_HOSTS,
+)
+
+
+def _connection_target(instance: dict[str, Any]) -> dict[str, Any]:
+    """The fields `_connection_target_changed` compares, as a sign-in state stores them."""
+    return {field: instance.get(field) for field in _CONNECTION_TARGET_FIELDS}
 
 
 def _connection_target_changed(existing: dict[str, Any], record: dict[str, Any]) -> bool:
     fields = _CONNECTION_TARGET_FIELDS
     if not record.get("isCustom") and existing.get("typeId") == record.get("typeId"):
         # Same catalog type: runtime connects to the template's target whatever the stored copy
-        # says, so a copy that trails a release moves no credential. A new auth mode does.
-        fields = ("authMode",)
+        # says, so a copy that trails a release moves no credential. A new auth mode does, and so
+        # does a new URL when the template lets the admin type it (Okta).
+        # The global registry, like `instance_config_from_dict`: both must agree on whether `url` is locked.
+        template = mcp_service.catalog_template(record.get("typeId"))
+        fields = ("authMode", "url") if template and template.url_editable is True else ("authMode",)
     # `or None` so an older record's missing key and a new empty list compare equal.
     return any((existing.get(field) or None) != (record.get(field) or None) for field in fields)
 
 
-async def _purge_instance_credentials(config_service: ConfigurationService, instance_id: str) -> None:
-    await mcp_lifecycle.purge_instance_credentials(config_service, instance_id)
+async def _purge_instance_credentials(
+    config_service: ConfigurationService, existing: dict[str, Any], user_id: str,
+) -> None:
+    await mcp_lifecycle.purge_instance_credentials(config_service, existing, user_id=user_id)
 
 
 async def _assert_instance_not_in_use(request: Request, instance: dict[str, Any]) -> None:
@@ -868,7 +1021,11 @@ async def delete_instance(request: Request, instance_id: str) -> dict[str, Any]:
     if not await delete_config_confirmed(config_service, mcp_service.instance_record_path(instance)):
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to delete MCP server instance.")
     await mcp_lifecycle.delete_instance_data(config_service, instance)
+    from app.harness.mcp_hub.tool_admission import mcp_tool_admission
 
+    await mcp_tool_admission().forget(config_service, instance_id)
+
+    await sync_capabilities(config_service, current_org_id())
     return {"success": True, "_id": instance_id}
 
 
@@ -889,9 +1046,7 @@ async def get_logos(request: Request) -> dict[str, Any]:
     """The logos of the custom servers the caller can see, by instance id."""
     config_service = _get_config_service(request)
     user_context = _get_user_context(request)
-    instances = await resolve_mcp_instances_with_inheritance(
-        config_service, current_org_id(), user_context["user_id"],
-    )
+    instances = await _visible_instances(config_service, current_org_id(), user_context["user_id"])
 
     async def _logo_of(instance_id: str) -> tuple[str, Optional[str]]:
         owner_svc = await resolve_instance_owner_config_service(instance_id, config_service) or config_service
@@ -987,10 +1142,15 @@ async def _shared_aware_credential_path(
     instance: dict[str, Any], caller_id: str, config_service: ConfigurationService,
 ) -> str:
     """The credential path a disconnect clears. A shared credential still at the creator's
-    legacy path moves into the shared slot first, so deleting the slot really removes it."""
+    legacy path is removed there first; a failure raises, so the disconnect never reports
+    success while that copy can still be found."""
     owner_id = mcp_service.credential_owner_id(instance, caller_id)
-    if owner_id == mcp_service.SHARED_CREDENTIAL_OWNER:
-        await mcp_service.adopt_legacy_shared_credential(instance, config_service)
+    # Chosen from the record, not from a read: a retry after a partial removal reads nothing (the
+    # binding is revoked) while the raw copy may remain.
+    if owner_id == mcp_service.SHARED_CREDENTIAL_OWNER and _legacy_shared_creator(instance):
+        await await_or_503(legacy_records(config_service).remove(
+            "mcp", current_org_id(), instance["_id"], instance["createdBy"], user_id=caller_id
+        ))
     return get_mcp_credentials_path(instance["_id"], owner_id)
 
 
@@ -1012,11 +1172,28 @@ def _filter_stdio_env(
     return filtered
 
 
+# A server can echo the credential in its errors, and a sent value this short is masked there only
+# where it stands alone (log_redaction.redact_values), so it is refused here.
+_MIN_CREDENTIAL_CHARS = 4
+
+
+def _refuse_short_credential(field: str, value: Optional[str]) -> None:
+    """For a header value, its last word: the key part of ``Token <key>``, which may be echoed alone."""
+    words = (value or "").split()
+    if value and len((words or [""])[-1]) < _MIN_CREDENTIAL_CHARS:
+        what = f"The last word of {field}" if len(words) > 1 else field
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail=f"{what} must be at least {_MIN_CREDENTIAL_CHARS} characters.",
+        )
+
+
 def _build_credential_record(instance: dict[str, Any], payload: AuthenticateRequest, user_id: str, org_id: str) -> dict[str, Any]:
     auth_mode = instance.get("authMode")
     credentials: dict[str, Any] = {}
     if auth_mode == MCPAuthMode.API_TOKEN.value:
         filtered_env = _filter_stdio_env(instance, payload.env)
+        _refuse_short_credential("apiToken", payload.api_token)
         if payload.api_token:
             credentials["apiToken"] = payload.api_token
         if filtered_env:
@@ -1041,6 +1218,7 @@ def _build_credential_record(instance: dict[str, Any], payload: AuthenticateRequ
     elif auth_mode == MCPAuthMode.HEADERS.value:
         if not payload.header_value:
             raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="headerValue is required for this instance.")
+        _refuse_short_credential("headerValue", payload.header_value)
         credentials = {
             "headerName": instance.get("headerName") or "Authorization",
             "headerValue": payload.header_value,
@@ -1081,7 +1259,7 @@ async def authenticate_instance(
     owner_id = mcp_service.credential_owner_id(instance, user_id)
     record = _build_credential_record(instance, payload, owner_id, org_id)
 
-    success = await config_service.set_config(get_mcp_credentials_path(instance_id, owner_id), record)
+    success = await legacy_records(config_service).save("mcp", org_id, instance_id, owner_id, record, user_id=user_id)
     if not success:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to save credentials.")
     return {"success": True, "isAuthenticated": True}
@@ -1119,12 +1297,14 @@ async def remove_credentials(request: Request, instance_id: str) -> dict[str, An
     await _assert_admin_owns_shared_credential(instance, user_context, request, config_service)
 
     cred_path = await _shared_aware_credential_path(instance, user_id, config_service)
-    await config_service.delete_config(cred_path)
+    await await_or_503(legacy_records(config_service).remove(
+        "mcp", current_org_id(), instance_id, cred_path.rsplit("/", 1)[-1], user_id=user_id
+    ))
     if instance.get("authMode") == MCPAuthMode.OAUTH.value:
         # Mirrors `reauthenticate_instance` — only the legacy per-owner DCR client is this
         # caller's alone to clear; the shared per-instance DCR client survives for other
         # authenticated users/agents on this instance.
-        await config_service.delete_config(get_mcp_dcr_client_path(instance_id, user_id))
+        await await_or_503(delete_config_or_raise(config_service, get_mcp_dcr_client_path(instance_id, user_id)))
 
     from app.connectors.core.base.token_service.startup_service import startup_service
 
@@ -1150,7 +1330,9 @@ async def auto_authenticate_instance(request: Request, instance_id: str) -> dict
     if not mcp_service.uses_shared_credential(instance):
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="This instance does not use a shared admin credential.")
 
-    admin_record = await mcp_service.resolve_effective_user_auth(instance, user_context["user_id"], config_service)
+    admin_record = await await_or_503(
+        mcp_service.resolve_effective_user_auth(instance, user_context["user_id"], config_service, raise_on_error=True)
+    )
     if not isinstance(admin_record, dict) or not admin_record.get("isAuthenticated"):
         raise HTTPException(
             status_code=HttpStatusCode.CONFLICT.value,
@@ -1175,11 +1357,13 @@ async def reauthenticate_instance(request: Request, instance_id: str) -> dict[st
     await _assert_admin_owns_shared_credential(instance, user_context, request, config_service)
 
     cred_path = await _shared_aware_credential_path(instance, user_id, config_service)
-    await config_service.delete_config(cred_path)
+    await await_or_503(legacy_records(config_service).remove(
+        "mcp", current_org_id(), instance_id, cred_path.rsplit("/", 1)[-1], user_id=user_id
+    ))
     # Only the legacy per-owner DCR client is this caller's alone to clear — the shared
     # per-instance client (if this instance uses one) is relied on by every other
     # authenticated user/agent and must survive a single caller's reauthenticate.
-    await config_service.delete_config(get_mcp_dcr_client_path(instance_id, user_id))
+    await await_or_503(delete_config_or_raise(config_service, get_mcp_dcr_client_path(instance_id, user_id)))
 
     from app.connectors.core.base.token_service.startup_service import startup_service
 
@@ -1305,6 +1489,8 @@ async def _resolve_oauth_client(
             # `DCRError`'s message embeds the registration endpoint's raw response body (see
             # `dcr.register_dynamic_client`): it goes neither to our API caller nor on the line.
             # A provider that is down is degraded; any other refusal needs an administrator.
+            if classify_mcp_failure(e) is MCPFailureReason.BLOCKED:
+                raise _refused_by_policy(request, e, reason="dcr_failed", sign_in=True) from e
             cls = mcp_error_class(e)
             raise _hand_over_mcp_failure(
                 request, e, status=HttpStatusCode.BAD_GATEWAY.value,
@@ -1469,6 +1655,8 @@ async def _build_oauth_authorization_url(
         "redirectUri": redirect_uri,
         "resource": resource,
         "expiresAt": get_epoch_timestamp_in_ms() + SIGN_IN_STATE_TTL_SECONDS * 1000,
+        # The server as this sign-in found it: the callback saves nothing once its connection settings changed.
+        "target": _connection_target(instance),
     }
     if client.metadata_document and discovered is not None:
         # The callback remembers a refusal for this server, so its next sign-in registers instead.
@@ -1691,6 +1879,17 @@ def _callback_failure(
     return response
 
 
+def _server_changed(request: Request) -> dict[str, Any]:
+    return _callback_failure(request, {
+        "success": False,
+        "error": "server_changed",
+        "errorMessage": (
+            "This server was changed or removed while you were signing in, so the sign-in wasn't saved. "
+            "Please connect again."
+        ),
+    }, error_class="conflict")
+
+
 @router.get("/oauth/callback", dependencies=[Depends(require_scopes(OAuthScopes.MCP_WRITE))])
 async def handle_oauth_callback(
     request: Request,
@@ -1794,6 +1993,11 @@ async def handle_oauth_callback(
             "error": "instance_not_found",
             "errorMessage": "This MCP server no longer exists. Please refresh and try again.",
         }, error_class="not_found")
+    # A change of connection settings removes every sign-in for the old ones, so this one must not be saved after
+    # it. A state from an older server records no target: the server as read here stands in.
+    target = state_record.get("target") or _connection_target(instance)
+    if _connection_target_changed(target, instance):
+        return _server_changed(request)
 
     user_id = state_record["userId"]
     client_id = state_record["clientId"]
@@ -1842,6 +2046,10 @@ async def handle_oauth_callback(
             ),
         }, e, error_class=mcp_error_class(e))
     tokens = tokens.model_copy(update={"client_id": client_id})
+    # Again: the settings may have changed, or the server been removed, while the code was exchanged.
+    current = await _get_org_instance(instance_id, config_service, org_id, initiated_by)
+    if not current or _connection_target_changed(target, current):
+        return _server_changed(request)
 
     now_ms = get_epoch_timestamp_in_ms()
     record = {
@@ -1854,7 +2062,10 @@ async def handle_oauth_callback(
         "updatedAt": now_ms,
         "connectedAt": now_ms,
     }
-    if not await config_service.set_config(get_mcp_credentials_path(instance_id, user_id), record):
+    if state_record.get("ownerType") == "agent":
+        # Saved through the agent guard above, admin-only where agent credentials are.
+        record["setByAdmin"] = tool_approvals.agent_credentials_admin_only()
+    if not await legacy_records(config_service).save("mcp", org_id, instance_id, user_id, record, user_id=user_id):
         return _callback_failure(request, {
             "success": False,
             "error": "credentials_not_saved",
@@ -1888,7 +2099,9 @@ async def refresh_oauth_token(request: Request, instance_id: str) -> dict[str, A
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="MCP server instance not found.")
 
     try:
-        await mcp_token_refresh.refresh_credential_record(instance_id, user_id, config_service)
+        await mcp_token_refresh.refresh_credential_record(
+            instance_id, user_id, config_service, org_id=current_org_id()
+        )
     except mcp_token_refresh.MCPTokenRefreshError as e:
         # Covers "no credential record", "no refresh token", "no tokenUrl", and "no
         # resolvable OAuth client" — all mean the caller must re-authenticate or an admin
@@ -1905,10 +2118,13 @@ async def refresh_oauth_token(request: Request, instance_id: str) -> dict[str, A
             reason=classify_mcp_failure(e).value,
         ) from e
     except oauth_client_module.MCPOAuthError as e:
+        reason = classify_mcp_failure(e)
+        if reason is MCPFailureReason.BLOCKED:
+            raise _refused_by_policy(request, e, reason=reason.value, sign_in=True) from e
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value,
             detail="Failed to refresh the OAuth token. Please try again or reconnect this MCP server.",
-            reason=classify_mcp_failure(e).value,
+            reason=reason.value,
         ) from e
 
     return {"success": True}
@@ -1961,7 +2177,8 @@ def _mask_secret(value: Optional[str]) -> Optional[str]:
 
 @router.put(
     "/instances/{instance_id}/oauth-config",
-    dependencies=[Depends(require_scopes(OAuthScopes.MCP_WRITE))],
+    # An OAuth app holds a client secret, so setting one takes an interactive session.
+    dependencies=[Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.MCP_WRITE))],
 )
 async def update_oauth_config(
     request: Request,
@@ -2018,12 +2235,29 @@ def _asks_for_sign_in_without_auth(instance: dict[str, Any], error: Exception) -
     return instance.get("authMode") == MCPAuthMode.NONE.value and _failure_reason(instance, error) in SIGN_IN_FAILURES
 
 
-def _connection_error_text(error: Exception, *, is_admin: bool) -> str:
+# Errors whose text never names the server's address. Exact types: a subclass can name it
+# (`ProxyNameRefusedError` names the host).
+_ADDRESS_FREE_ERRORS = (MCPInsufficientScopeError, MCPUrlBlockedError)
+
+
+def _connection_error_text(
+    error: Exception, *, is_admin: bool, shows_address: bool, mask: Callable[[str], str],
+) -> str:
     """A STDIO server's stderr is what an administrator needs to fix a broken instance, but
-    it can echo environment values, so nobody else gets it."""
+    it can echo environment values, so nobody else gets it. A personal server can't be STDIO,
+    so its owner has no stderr to miss.
+
+    The error's own text can name the server's address, path included, and a path can carry a
+    key. A member is not shown an org server's address (`_ADMIN_ONLY_CONNECTION_FIELDS`), so
+    without `shows_address` the text says only what went wrong. `mask` runs only on the server's
+    text: a short saved credential would otherwise be masked inside our own fixed wording."""
     if isinstance(error, MCPConnectionError) and is_admin:
-        return error.detail
-    return str(error)
+        return mask(error.detail)
+    if shows_address or type(error) in _ADDRESS_FREE_ERRORS:
+        return mask(str(error))
+    if isinstance(error, MCPHttpStatusError):
+        return f"The MCP server answered HTTP {error.status_code}. An administrator can see the details."
+    return "The MCP server couldn't be reached. An administrator can see the details."
 
 
 class _ListingDiscovery:
@@ -2041,6 +2275,31 @@ class _ListingDiscovery:
         async with self._slots:
             remaining = self._deadline - asyncio.get_running_loop().time()
             yield min(LISTING_DISCOVERY_BUDGET_SECONDS, remaining) if remaining >= LISTING_DISCOVERY_MIN_SECONDS else 0
+
+
+def _discovery_error(error: BaseException) -> str:
+    """A runner's (P5.10) or the hub's (P2.8) typed refusal by its reason code, anything else as the client reported it."""
+    refused = typed_refusal(error)
+    if refused is None:
+        return str(error)
+    owner = "MCP runner" if isinstance(refused, MCPRunnerRefused) else "MCP hub"
+    return f"{owner} refused: {refused.reason_code}"
+
+
+async def _listed_tools(config_service: ConfigurationService, instance_id: str, tools: list[Any]) -> list[dict[str, Any]]:
+    """The tools as the builder shows them: with `MCP_HUB` on, each one's approval where the build's admission policy
+    has one to show (D-MCP-5), so a tool it holds is not offered as attachable."""
+    from app.harness.mcp_hub.tool_admission import mcp_tool_admission
+
+    listed = [t.model_dump(by_alias=True) for t in tools]
+    if hub_enabled():
+        admission = mcp_tool_admission()
+        if await admission.requires_admin_approval(current_org_id(), config_service):
+            standing = await admission.standing(config_service, instance_id, tools)
+            if standing is not None:
+                for entry, approval in zip(listed, standing, strict=True):
+                    entry["approval"] = approval
+    return listed
 
 
 def _report_listing_timeout(entry: dict[str, Any], *, cut_by_deadline: bool) -> None:
@@ -2084,7 +2343,7 @@ async def _discover_listing_tools(
         cached = None
     if cached is not None:
         tools, discovered_at = cached
-        entry["tools"] = [t.model_dump(by_alias=True) for t in tools]
+        entry["tools"] = await _listed_tools(config_service, instance["_id"], tools)
         entry["toolsCachedAt"] = int(discovered_at * 1000)
         return
     async with discovery.slot() as budget:
@@ -2097,16 +2356,25 @@ async def _discover_listing_tools(
                 discover_tools_for_owner(instance, effective_auth, credential_owner, config_service, namespace=namespace),
                 timeout=budget,
             )
-            entry["tools"] = [t.model_dump(by_alias=True) for t in tools]
+            entry["tools"] = await _listed_tools(config_service, instance["_id"], tools)
         except asyncio.TimeoutError as e:
             _report_listing_timeout(entry, cut_by_deadline=budget < LISTING_DISCOVERY_BUDGET_SECONDS)
             _log_listing_failure(instance, e, MCPFailureReason.TIMEOUT)
+        except (MCPRunnerRefused, MCPHubRefused) as e:
+            # The runner or the hub logged its typed refusal once; the entry names its reason code.
+            entry["toolsErrorCode"] = "refused"
+            entry["toolsError"] = _discovery_error(e)
         except MCPConnectionError as e:
             reason = _failure_reason(instance, e)
             entry["toolsErrorCode"] = reason.value
             entry["toolsError"] = (
                 _SIGN_IN_WITHOUT_AUTH if _asks_for_sign_in_without_auth(instance, e)
-                else _connection_error_text(e, is_admin=is_admin)
+                else _connection_error_text(
+                    e,
+                    is_admin=is_admin,
+                    shows_address=mcp_service.is_personal(instance),
+                    mask=lambda text: mask_sent_credentials(text, instance.get("authMode", ""), effective_auth),
+                )
             )
             _log_listing_failure(instance, e, reason)
         except (mcp_token_refresh.MCPTokenRefreshError, oauth_client_module.MCPOAuthError) as e:
@@ -2150,6 +2418,10 @@ async def _build_mcp_instance_entry(
     entry["isAuthenticated"] = bool(effective_auth is not None and (
         effective_auth == {} or effective_auth.get("isAuthenticated")
     ))
+    record = effective_auth if isinstance(effective_auth, dict) else {}
+    # Why the provider signed this credential out, so the list says "Reconnect" rather than "Connect".
+    deauth_reason = record.get("deauthReason")
+    entry["deauthReason"] = deauth_reason if isinstance(deauth_reason, str) and not entry["isAuthenticated"] else None
     entry["disabledReason"] = stdio_policy.instance_disabled_reason(instance)
     # When the sign-in was made, so a client that started another can tell it went through.
     connected_at = effective_auth.get("connectedAt") if isinstance(effective_auth, dict) else None
@@ -2163,7 +2435,15 @@ async def _build_mcp_instance_entry(
     # When the tools shown were discovered, if they came from the tool cache (epoch ms).
     entry["toolsCachedAt"] = None
 
-    if include_tools and entry["isAuthenticated"]:
+    # The provider refused to renew this sign-in, or the server refused its stored token: the cached
+    # tools would only hide that.
+    if entry["deauthReason"] or (entry["isAuthenticated"] and (
+        record.get(mcp_token_refresh.REJECTIONS_FIELD)
+        or await credential_was_refused(config_service, instance, owner_id, record)
+    )):
+        entry["toolsErrorCode"] = MCPFailureReason.AUTH_EXPIRED.value
+        entry["toolsError"] = _REAUTH_REQUIRED
+    elif include_tools and entry["isAuthenticated"]:
         await _discover_listing_tools(
             entry, instance, effective_auth or {}, owner_id, config_service, discovery or _ListingDiscovery(),
             is_admin=is_admin, namespace=namespace,
@@ -2180,7 +2460,7 @@ async def get_my_mcp_servers(
     user_context = _get_user_context(request)
     user_id = user_context["user_id"]
 
-    instances = await resolve_mcp_instances_with_inheritance(config_service, user_context["org_id"], user_context["user_id"])
+    instances = await _visible_instances(config_service, current_org_id(), user_context["user_id"])
     is_admin = await _check_user_is_admin(user_id, request, config_service)
     # The names chat uses for these same instances (see `get_authenticated_mcp_servers`), so a
     # tool picked here names exactly one instance.
@@ -2193,7 +2473,18 @@ async def get_my_mcp_servers(
         )
         for i in instances
     ])
-    return {"instances": list(entries)}
+    # The browser cannot read these deployment flags; the admin's page shows tool approval and the runner editor from them.
+    # The hub's harness default follows the org's harness (ADR-OPS-08), so an org with it off reads what an install
+    # with the switch off answers, even where an admin turned tool approval on while it was on.
+    from app.harness.mcp_hub.tool_admission import requires_admin_approval
+    from app.services.featureflag.platform_settings import is_agent_harness_on
+
+    hub = hub_enabled(harness=await is_agent_harness_on(config_service))
+    return {
+        "instances": list(entries), "mcpHub": hub, "mcpStdioRunners": runners_enabled(),
+        # D-MCP-5: whether a harness run uses only the tools an admin approved (an edition's setting; never in OSS).
+        "mcpToolApproval": hub and await requires_admin_approval(current_org_id(), config_service),
+    }
 
 
 @router.get(
@@ -2211,12 +2502,16 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
     if not instance:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="MCP server instance not found.")
 
-    effective_auth = await _resolve_effective_user_auth(instance, user_id, config_service)
+    effective_auth = await await_or_503(_resolve_effective_user_auth(instance, user_id, config_service, raise_on_error=True))
     if effective_auth is None:
         raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail="Not authenticated for this MCP server instance.")
 
     try:
-        visible = await resolve_mcp_instances_with_inheritance(config_service, user_context["org_id"], user_id)
+        try:
+            visible = await resolve_mcp_instances_with_inheritance(config_service, current_org_id(), user_id)
+        except mcp_service.MCPInstancesUnavailable:
+            # The listing only names the tools; the instance itself was read above.
+            visible = []
         namespace = assign_namespaces(visible).get(instance_id)
         owner_id = mcp_service.credential_owner_id(instance, user_id)
         hit = (
@@ -2225,9 +2520,18 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
         )
         if hit is not None:
             cached_tools, discovered_at = hit
-            return {"tools": [t.model_dump(by_alias=True) for t in cached_tools], "syncedAt": int(discovered_at * 1000)}
+            return {
+                "tools": await _listed_tools(config_service, instance_id, cached_tools),
+                "syncedAt": int(discovered_at * 1000),
+            }
         # Live (Refresh, or nothing cached), and what it finds replaces the cached tools.
         tools, _ = await discover_tools_for_owner(instance, effective_auth, owner_id, config_service, namespace=namespace)
+    except (MCPRunnerRefused, MCPHubRefused) as e:
+        # A typed refusal names its reason code; the runner or the hub logged it once.
+        raise _hand_over_mcp_failure(
+            request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=_discovery_error(e), reason="refused",
+            error_class="forbidden", coded=True,
+        ) from e
     except MCPConnectionError as e:
         reason = _failure_reason(instance, e)
         if reason in SIGN_IN_FAILURES:
@@ -2237,9 +2541,12 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
                 detail=_SIGN_IN_WITHOUT_AUTH if _asks_for_sign_in_without_auth(instance, e) else _REAUTH_REQUIRED,
                 reason=reason.value,
             ) from e
+        if reason is MCPFailureReason.BLOCKED:
+            raise _refused_by_policy(request, e, reason=reason.value) from e
+        # A typed refusal names its reason code; anything else gets fixed text, never the exception's (#3819).
+        detail = _discovery_error(e) if typed_refusal(e) is not None else action_failed("load this MCP server's tools")
         raise _hand_over_mcp_failure(
-            request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=action_failed("load this MCP server's tools"),
-            reason=reason.value,
+            request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=detail, reason=reason.value, coded=True,
         ) from e
     except (mcp_token_refresh.MCPTokenRefreshError, oauth_client_module.MCPOAuthError) as e:
         reason = classify_mcp_failure(e)
@@ -2247,12 +2554,14 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
             raise _hand_over_mcp_failure(
                 request, e, status=HttpStatusCode.CONFLICT.value, detail=_REAUTH_REQUIRED, reason=reason.value,
             ) from e
+        if reason is MCPFailureReason.BLOCKED:
+            raise _refused_by_policy(request, e, reason=reason.value, sign_in=True) from e
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=action_failed("load this MCP server's tools"),
-            reason=reason.value,
+            reason=reason.value, coded=True,
         ) from e
 
-    return {"tools": [t.model_dump(by_alias=True) for t in tools], "syncedAt": get_epoch_timestamp_in_ms()}
+    return {"tools": await _listed_tools(config_service, instance_id, tools), "syncedAt": get_epoch_timestamp_in_ms()}
 
 
 # ============================================================================
@@ -2297,7 +2606,7 @@ async def get_agent_mcp_servers(
     config_service = _get_config_service(request)
     user_context = _get_user_context(request)
 
-    instances = await resolve_mcp_instances_with_inheritance(config_service, user_context["org_id"])
+    instances = await _visible_instances(config_service, current_org_id())
     is_admin = await _check_user_is_admin(user_context["user_id"], request, config_service)
     namespaces = assign_namespaces(instances)
     discovery = _ListingDiscovery()
@@ -2338,8 +2647,11 @@ async def authenticate_agent_instance(
         )
     record = _build_credential_record(instance, payload, agent_key, org_id)
     record["agentKey"] = agent_key
+    record["setByAdmin"] = tool_approvals.agent_credentials_admin_only()
 
-    success = await config_service.set_config(get_mcp_credentials_path(instance_id, agent_key), record)
+    success = await legacy_records(config_service).save(
+        "mcp", org_id, instance_id, agent_key, record, user_id=user_context["user_id"]
+    )
     if not success:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to save agent credentials.")
     return {"success": True, "isAuthenticated": True}
@@ -2374,7 +2686,9 @@ async def remove_agent_instance_credentials(request: Request, agent_key: str, in
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="MCP server instance not found.")
 
     cred_path = get_mcp_credentials_path(instance_id, agent_key)
-    await config_service.delete_config(cred_path)
+    await await_or_503(legacy_records(config_service).remove(
+        "mcp", current_org_id(), instance_id, agent_key, user_id=user_context["user_id"]
+    ))
 
     from app.connectors.core.base.token_service.startup_service import startup_service
 
@@ -2400,10 +2714,12 @@ async def reauthenticate_agent_instance(request: Request, agent_key: str, instan
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="MCP server instance not found.")
 
     cred_path = get_mcp_credentials_path(instance_id, agent_key)
-    await config_service.delete_config(cred_path)
+    await await_or_503(legacy_records(config_service).remove(
+        "mcp", current_org_id(), instance_id, agent_key, user_id=user_context["user_id"]
+    ))
     # See per-user reauthenticate_instance above — only the legacy per-owner DCR client is
     # this agent's alone to clear; the shared per-instance client must survive.
-    await config_service.delete_config(get_mcp_dcr_client_path(instance_id, agent_key))
+    await await_or_503(delete_config_or_raise(config_service, get_mcp_dcr_client_path(instance_id, agent_key)))
 
     from app.connectors.core.base.token_service.startup_service import startup_service
 
@@ -2498,3 +2814,15 @@ async def update_my_tool_rules(request: Request, instance_id: str, payload: Tool
     ):
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to save the tool rules.")
     return {"tools": payload.tools}
+
+
+# Shared with `mcp_hub.py` (P2.8), so both route modules use one admin gate and one way to read an instance and
+# the caller's credential.
+check_user_is_admin = _check_user_is_admin
+get_config_service = _get_config_service
+require_org_instance = _require_org_instance
+get_user_context = _get_user_context
+require_mcp_enabled = _require_mcp_enabled
+resolve_effective_user_auth = _resolve_effective_user_auth
+instance_config_model_from_dict = _instance_config_model_from_dict
+credentials_to_discovery_dict = _credentials_to_discovery_dict

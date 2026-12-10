@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { LABS_SETTINGS_CHANGED } from '../../components/durable-default-notice';
 import { Theme } from '@radix-ui/themes';
 
 import en from '@/lib/i18n/locales/en-US.json';
@@ -9,6 +10,7 @@ type AvailableFlag = {
   key: string;
   label: string;
   description: string;
+  descriptionKey?: string;
   defaultEnabled: boolean;
   advanced?: boolean;
 };
@@ -17,7 +19,7 @@ const FLAGS: AvailableFlag[] = [
   { key: 'ENABLE_MCP', label: 'Enable MCP Servers', description: 'mcp', defaultEnabled: true },
   { key: 'ENABLE_ACTIONS', label: 'Enable Actions', description: 'actions', defaultEnabled: true },
   { key: 'ENABLE_PROJECTS', label: 'Enable Projects', description: 'projects', defaultEnabled: false },
-  { key: 'ENABLE_SKILLS', label: 'Enable Skills (Beta)', description: 'skills', defaultEnabled: true },
+  { key: 'ENABLE_SKILLS', label: 'Enable Skills', description: 'skills', defaultEnabled: true, beta: true },
   {
     key: 'ENABLE_VECTOR_STORE_REBUILD',
     label: 'Enable Vector Store Rebuild',
@@ -56,6 +58,7 @@ vi.mock('@/lib/store/user-store', () => ({
   useUserStore: (selector: (s: { isAdmin: boolean; isProfileInitialized: boolean }) => unknown) =>
     selector({ isAdmin: true, isProfileInitialized: true }),
   selectIsAdmin: (s: { isAdmin: boolean }) => s.isAdmin,
+  selectRefreshedIsAdmin: (s: { isAdmin: boolean }) => s.isAdmin,
   selectIsProfileInitialized: (s: { isProfileInitialized: boolean }) => s.isProfileInitialized,
 }));
 
@@ -69,8 +72,8 @@ vi.mock('@/lib/store/toast-store', () => ({
     selector({ addToast: vi.fn() }),
 }));
 
-vi.mock('@/app/components/ui/lottie-loader', () => ({
-  LottieLoader: () => <div>loading</div>,
+vi.mock('@/app/(main)/workspace/components/settings-skeletons', () => ({
+  LabsSkeleton: () => <div>loading</div>,
 }));
 
 vi.mock('../../connectors/components/vector-store-actions', () => ({
@@ -79,7 +82,8 @@ vi.mock('../../connectors/components/vector-store-actions', () => ({
 
 vi.mock('../../components', () => ({
   ConfirmationDialog: () => null,
-  SettingsSaveBar: () => null,
+  SettingsSaveBar: ({ visible, onSave }: { visible: boolean; onSave: () => void }) =>
+    visible ? <button onClick={onSave}>save-bar</button> : null,
   SettingsSection: ({
     children,
     title,
@@ -115,6 +119,12 @@ vi.mock('react-i18next', async () => {
   };
 });
 
+// The edition slot the page renders after the feature flags; a stand-in shows whether the page renders it at all.
+vi.mock('@/config', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  LabsExtras: () => <div data-testid="labs-extras-slot" />,
+}));
+
 vi.mock('../api', () => ({
   bytesToMb: (bytes: number) => Math.round(bytes / (1024 * 1024)),
   mbToBytes: (mb: number) => mb * 1024 * 1024,
@@ -140,7 +150,7 @@ const REGULAR_LABELS = [
   'Enable MCP Servers',
   'Enable Actions',
   'Enable Projects',
-  'Enable Skills (Beta)',
+  'Enable Skills',
 ];
 
 beforeEach(() => {
@@ -170,6 +180,15 @@ function renderPage() {
     </Theme>,
   );
 }
+
+describe('LabsPage edition slot', () => {
+  it('renders the edition sections after the feature flags', async () => {
+    renderPage();
+    const slot = await screen.findByTestId('labs-extras-slot');
+    const flags = await screen.findByTestId('labs-flags-section');
+    expect(flags.compareDocumentPosition(slot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
 
 describe('LabsPage feature flags', () => {
   it('shows regular flags and keeps advanced flags behind the accordion', async () => {
@@ -207,5 +226,112 @@ describe('LabsPage feature flags', () => {
       expect(screen.getByRole('switch', { name: label })).toBeTruthy();
     }
     expect(accordion.getAttribute('aria-expanded')).toBe('true');
+  });
+});
+
+describe('LabsPage flag descriptions', () => {
+  it("shows the server's description, or the translation a flag names instead", async () => {
+    vi.mocked(LabsApi.getAvailableFlags).mockResolvedValue([
+      ...FLAGS,
+      {
+        key: 'ENABLE_TRANSLATED',
+        label: 'Enable Translated',
+        description: 'English text from the server',
+        descriptionKey: 'workspace.labs.errors.fileSizeMax',
+        defaultEnabled: false,
+      },
+    ]);
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText('Enable Translated')).toBeTruthy();
+    });
+
+    expect(screen.getByText(en.workspace.labs.errors.fileSizeMax)).toBeTruthy();
+    expect(screen.queryByText('English text from the server')).toBeNull();
+    expect(screen.getByText('mcp')).toBeTruthy();
+  });
+});
+
+describe('LabsPage load failures', () => {
+  // What an earlier visit leaves behind: the store outlives the page, here with unsaved edits.
+  function leaveOldDirtyForm() {
+    useLabsStore.setState({
+      form: { fileSizeLimitMb: 5, featureFlags: {} },
+      savedForm: { fileSizeLimitMb: 30, featureFlags: {} },
+      availableFlags: FLAGS,
+      isLoading: false,
+    });
+  }
+
+  it.each(['getSettings', 'getAvailableFlags'] as const)(
+    'offers no form and no save when %s fails, and Retry reloads both',
+    async (failing) => {
+      leaveOldDirtyForm();
+      vi.mocked(LabsApi[failing]).mockRejectedValueOnce({ message: 'boom' });
+      vi.mocked(LabsApi.getSettings).mockClear();
+      vi.mocked(LabsApi.getAvailableFlags).mockClear();
+      renderPage();
+
+      expect((await screen.findByRole('alert')).textContent).toBe(
+        (en.workspace.labs as Record<string, unknown>).loadError ?? 'workspace.labs.loadError',
+      );
+      expect(screen.queryByRole('spinbutton')).toBeNull();
+      expect(screen.queryByRole('switch')).toBeNull();
+      expect(screen.queryByText('save-bar')).toBeNull();
+      expect(LabsApi.saveSettings).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: en.action.tryAgain }));
+
+      expect(((await screen.findByRole('spinbutton')) as HTMLInputElement).value).toBe('30');
+      expect(screen.getByText('Enable MCP Servers')).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.queryByText('save-bar')).toBeNull();
+      expect(LabsApi.getSettings).toHaveBeenCalledTimes(2);
+      expect(LabsApi.getAvailableFlags).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('does not offer an earlier visit\'s form while the new load is pending', () => {
+    leaveOldDirtyForm();
+    vi.mocked(LabsApi.getSettings).mockReturnValue(new Promise(() => {}));
+    renderPage();
+
+    expect(screen.getByText('loading')).toBeTruthy();
+    expect(screen.queryByText('save-bar')).toBeNull();
+  });
+
+  it('still saves the loaded values after a successful load', async () => {
+    vi.mocked(LabsApi.saveSettings).mockResolvedValue(undefined);
+    renderPage();
+
+    fireEvent.change(await screen.findByRole('spinbutton'), { target: { value: '40' } });
+    fireEvent.click(screen.getByText('save-bar'));
+
+    await waitFor(() =>
+      // Only what was changed is sent, with the value this page had loaded.
+      expect(LabsApi.saveSettings).toHaveBeenCalledWith({
+        fileUploadMaxSizeBytes: 40 * 1024 * 1024,
+        expected: { fileUploadMaxSizeBytes: 30 * 1024 * 1024 },
+      }),
+    );
+  });
+});
+
+describe('LabsPage reload after a failed load', () => {
+  it('keeps the error until a reload succeeds', async () => {
+    vi.mocked(LabsApi.getSettings).mockRejectedValueOnce({ message: 'boom' });
+    renderPage();
+    expect(await screen.findByRole('alert')).toBeTruthy();
+
+    let answer: (v: unknown) => void = () => {};
+    vi.mocked(LabsApi.getSettings).mockReturnValueOnce(new Promise((resolve) => { answer = resolve as (v: unknown) => void; }) as never);
+    act(() => { window.dispatchEvent(new Event(LABS_SETTINGS_CHANGED)); });
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.queryByText('save-bar')).toBeNull();
+
+    await act(async () => answer({ fileUploadMaxSizeBytes: 30 * 1024 * 1024, featureFlags: {} }));
+    expect(await screen.findByRole('spinbutton')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

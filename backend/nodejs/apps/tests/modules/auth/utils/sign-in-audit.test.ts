@@ -17,6 +17,7 @@ import { validateAzureAdUser } from '../../../../src/modules/auth/utils/azureAdT
 import * as credentialRepo from '../../../../src/libs/repositories/credential';
 import * as userRepo from '../../../../src/libs/repositories/user';
 import * as activityRepo from '../../../../src/libs/repositories/activity';
+import * as generateAuthTokenModule from '../../../../src/modules/auth/utils/generateAuthToken';
 import { runWithRequestContext, setContextIdentity } from '../../../../src/libs/context/request-context';
 
 const orgId = new mongoose.Types.ObjectId().toHexString();
@@ -111,7 +112,7 @@ describe('sign-in audit: reason lists and the sites a request cannot reach', () 
     const correctEmail = sinon.stub().resolves();
     sinon.stub(userRepo, 'getUserRepository').returns({ correctEmail } as any);
     const target = { _id: userId, orgId, email: EMAILS[1] };
-    await inRequest(() => controller().correctEmailFromToken({ email: EMAILS[0], preferred_username: EMAILS[1] }, target, 'Microsoft auth', true));
+    await inRequest(() => (controller() as any).correctEmailFromToken({ email: EMAILS[0], preferred_username: EMAILS[1] }, target, 'Microsoft auth', true));
     expect(correctEmail.calledOnce).to.equal(true);
     expect(audits()).to.deep.equal([['auth.email.change', 'success', 'sso_mail_claim', userId, null]]);
     noEmails();
@@ -119,7 +120,7 @@ describe('sign-in audit: reason lists and the sites a request cannot reach', () 
 
   it('T13 a correction that clashes with another account is one warning with the user id, without either address', async () => {
     sinon.stub(userRepo, 'getUserRepository').returns({ correctEmail: sinon.stub().rejects(new Error(`E11000 duplicate key: ${EMAILS[0]}`)) } as any);
-    await inRequest(() => controller().correctEmailFromToken({ email: EMAILS[0], preferred_username: EMAILS[1] }, { _id: userId, orgId, email: EMAILS[1] }, 'Microsoft auth', true));
+    await inRequest(() => (controller() as any).correctEmailFromToken({ email: EMAILS[0], preferred_username: EMAILS[1] }, { _id: userId, orgId, email: EMAILS[1] }, 'Microsoft auth', true));
     const warnings = records.filter((r) => r.level === 'warning');
     expect(warnings).to.have.length(1);
     expect(warnings[0]).to.include({ message: 'auth.email.correct_failed', user_id: userId });
@@ -131,6 +132,9 @@ describe('sign-in audit: reason lists and the sites a request cannot reach', () 
     const creds: Record<string, any> = { userId, orgId, isBlocked: false, wrongCredentialCount: 0, blockExpiresAt: null };
     sinon.stub(credentialRepo, 'getCredentialRepository').returns({ find: async () => ({ ...creds }), savePassword: async () => undefined } as any);
     sinon.stub(activityRepo, 'getActivityRepository').returns({ record: async () => undefined } as any);
+    // the profile update carries a session token minted for the stored account
+    sinon.stub(userRepo, 'getUserRepository').returns({ getLiveById: async () => ({ _id: userId, orgId, role: 'member' }) } as any);
+    sinon.stub(generateAuthTokenModule, 'generateAuthToken').resolves('a-session-token');
     const setup = async () => {
       const next = sinon.stub();
       const res = { status: () => res, json: () => res } as any;
@@ -155,7 +159,7 @@ describe('sign-in audit: reason lists and the sites a request cannot reach', () 
     const res = { status: () => res, json: () => res } as any;
     await inRequest(async () => {
       setContextIdentity({ orgId, userId: adminId });
-      await users.unblockUser({ params: { id: userId }, user: { orgId, userId: adminId } } as any, res, sinon.stub());
+      await users.unblockUser({ params: { id: userId }, user: { orgId, userId: adminId } } as any, res, sinon.stub() as any);
     });
     expect(audits()).to.deep.equal([['auth.account.unlock', 'success', 'admin', adminId, userId]]);
   });

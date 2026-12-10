@@ -112,6 +112,7 @@ def _make_connector():
     """Build a LinearConnector with all dependencies mocked."""
     logger = MagicMock()
     data_entities_processor = MagicMock()
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     data_entities_processor.org_id = "org-1"
     data_entities_processor.get_all_active_users = AsyncMock(return_value=[])
     data_entities_processor.on_new_app_users = AsyncMock()
@@ -2033,6 +2034,7 @@ class TestLinearFetchDocumentContent:
     ])
     async def test_failure_is_mapped_for_the_reader(self, response, expected_status, expected_calls) -> None:
         c = _make_connector()
+        c.config_service.get_config = AsyncMock(return_value={"auth": {"authType": "API_TOKEN"}})  # a key is not renewed
         c.data_source = MagicMock()
         mock_ds = MagicMock()
         mock_ds.document = AsyncMock(return_value=response)
@@ -2458,6 +2460,7 @@ class TestLinearCreateConnector:
     @pytest.mark.asyncio
     async def test_create_connector(self):
         processor = MagicMock()
+        processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
         processor.org_id = "org-1"
         connector = await LinearConnector.create_connector(
             logger=MagicMock(),

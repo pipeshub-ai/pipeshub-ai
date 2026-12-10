@@ -1,11 +1,16 @@
+import asyncio
 import contextlib
 import functools
 import json
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from enum import Enum
 from inspect import isawaitable, isclass
 from typing import Any, cast
 from uuid import uuid4
+
+import anyio
+from fastapi import HTTPException
 
 from app.config.constants.arangodb import (
     CollectionNames,
@@ -16,8 +21,18 @@ from app.config.constants.arangodb import (
 from app.telemetry.event_buffer import record_event
 from app.telemetry.identity import domain_from_email
 from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    PERSONAL_CAP_CHECK_FAILED,
+    PERSONAL_CONNECTOR_CAP,
+    PersonalConnectorCapReachedError,
+    PersonalConnectorCapUnavailableError,
+    permission_sync_licensed,
+    personal_cap_applies,
+    personal_cap_reached,
+)
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.containers.connector import ConnectorAppContainer
+from app.core.db.errors import ConnectionLost
 from app.core.org_jobs import for_each_org, of_org
 from app.models.entities import RecordType
 from app.services.graph_db.common.utils import (
@@ -29,8 +44,10 @@ from app.services.messaging.lanes.lifecycle import (
     assign_lane_to_new_connector,
     free_lane_of_deleted_connector,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import chain_link, log_failure
+from app.services.vector_db.rebuild_state import RebuildJobLock, redis_from_config_service
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_lookup import await_or_503, get_document_or_503
 
 
 # KB app documents store type == Connectors.KNOWLEDGE_BASE.value ("KB"), but the
@@ -38,6 +55,11 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 # app/connectors/sources/localKB/connector.py, KB_CONNECTOR_NAME) — so registry
 # lookups keyed directly on doc "type" miss KB instances entirely.
 _KB_REGISTRY_KEY = "Collections"
+
+# Long enough for the writes of one create; a crashed create frees the lock when it runs out.
+_CAP_LOCK_SECONDS = 60
+_CAP_LOCK_TRIES = 25
+_CAP_LOCK_WAIT_SECONDS = 0.2
 
 
 
@@ -87,7 +109,9 @@ def Connector(
     config: dict[str, Any] | None = None,
     connector_scopes: list[ConnectorScope] | None = None,
     connector_info: str | None = None,
-    resilience_config: dict[str, Any] | None = None
+    resilience_config: dict[str, Any] | None = None,
+    *,
+    is_code_repository: bool = False,
 ) -> Callable[[type], type]:
     """
     Decorator to register a connector with metadata and configuration schema.
@@ -103,6 +127,7 @@ def Connector(
         connector_scopes: List of scopes the connector supports ("personal", "team")
         connector_info: Optional info text to display on the frontend connector page
         resilience_config: Rate limit and retry budget, from ConnectorBuilder.with_resilience_config
+        is_code_repository: the connector syncs a code repository (its files are indexed as their own lines)
     Returns:
         Decorator function that marks a class as a connector
 
@@ -140,7 +165,8 @@ def Connector(
             "config": config or {},
             "connectorScopes": connector_scopes or [ConnectorScope.PERSONAL],  # Default to personal only
             "connectorInfo": connector_info,
-            "resilienceConfig": resilience_config or {}
+            "resilienceConfig": resilience_config or {},
+            "isCodeRepository": is_code_repository,
         }
 
         # Mark class as a connector
@@ -169,6 +195,33 @@ class ConnectorInstanceNotDeletedError(RuntimeError):
 
     def __init__(self, connector_id: str) -> None:
         super().__init__(f"Connector instance {connector_id} was not deleted")
+
+
+def _write_never_sent(error: BaseException) -> bool:
+    """Whether a failed write provably never reached the store: the OS refused every attempt's connection (each graph
+    driver chains its ConnectionRefusedError), or PostgreSQL lost it before COMMIT was sent (``ConnectionLost.retry_safe``)."""
+    lost = chain_link(error, ConnectionLost)
+    return _every_attempt_refused(error) or bool(lost is not None and lost.retry_safe)  # type: ignore[attr-defined]
+
+
+def _every_attempt_refused(error: BaseException) -> bool:
+    """Whether every attempt behind ``error`` was refused its connection: each exception among its causes and contexts
+    (suppressed ones too: a driver that retries, Neo4j's auto-commit, keeps the earlier attempts only there) is a
+    ConnectionRefusedError or names its own ``__cause__``. One without a cause began there, so a retry that reached the
+    store and failed unchained, which inherits the earlier refusal only as its context, is not taken for a refusal."""
+    refused = False
+    pending, seen = [error], set()
+    while pending:
+        link = pending.pop()
+        if link is None or id(link) in seen:
+            continue
+        seen.add(id(link))
+        if isinstance(link, ConnectionRefusedError):
+            refused = True
+        elif link.__cause__ is None:
+            return False
+        pending += [link.__cause__, link.__context__]
+    return refused
 
 
 class ConnectorRegistry:
@@ -348,10 +401,12 @@ class ConnectorRegistry:
         return True
 
     async def _org_id_from_edge(self, connector_instance: dict[str, Any]) -> str | None:
+        """The org on the app's org-app edge; an edge read the store could not answer just now is a 503 (other
+        failures are raised as they are)."""
         connector_id = connector_instance.get("_key") or connector_instance.get("id")
         if not connector_id:
             return None
-        return await org_id_from_app_edge(await self._get_graph_provider(), connector_id)
+        return await await_or_503(org_id_from_app_edge(await self._get_graph_provider(), connector_id, raise_on_error=True))
 
     async def _can_delete_connector(
         self,
@@ -413,6 +468,8 @@ class ConnectorRegistry:
 
             return False
 
+        except HTTPException:
+            raise
         except Exception as e:
             self.logger.error(f"Error checking connector access: {e}")
             return False
@@ -501,20 +558,76 @@ class ConnectorRegistry:
             connector_id: Unique key of the connector instance
 
         Returns:
-            Connector instance document or None if not found
+            Connector instance document, or None if there is none. A failed read is a 503, not None, so an outage is
+            not answered as a missing connector (404) or as an unlocked one.
         """
-        try:
-            graph_provider = await self._get_graph_provider()
-            return await graph_provider.get_document(
-                connector_id,
-                self._collection_name
-            )
+        # The first read builds the data store; a store that is down then is the same outage as a failed read.
+        graph_provider = await await_or_503(self._get_graph_provider())
+        return await get_document_or_503(graph_provider, connector_id, self._collection_name)
 
-        except Exception as e:
-            self.logger.debug(
-                f"Could not get connector instance {connector_id} from database: {e}"
-            )
+    async def _hold_personal_connector_cap(
+        self, connector_type: str, scope: str, created_by: str, org_id: str
+    ) -> Callable[[], Awaitable[None]] | None:
+        """Without a licence key, a personal connector of each source is limited to
+        PERSONAL_CONNECTOR_CAP people per install: each one brings in what others
+        shared with its owner, so one per employee would be permission-aware search.
+
+        Returns the release of a lock the caller holds until the new connector's
+        org edge is written (``None`` when no cap applies). The count only sees
+        connectors that edge points at, so two creates that both counted before
+        either wrote would both pass; the lock is shared by every connector process.
+        A check that cannot be made refuses the create rather than dropping the cap.
+        """
+        if scope != ConnectorScope.PERSONAL.value or not personal_cap_applies(connector_type):
             return None
+        config_service = self.container.config_service()
+        try:
+            if await permission_sync_licensed(config_service):
+                return None
+            redis = await redis_from_config_service(config_service)
+        except Exception as e:
+            raise PersonalConnectorCapUnavailableError(PERSONAL_CAP_CHECK_FAILED) from e
+        # shortcut: the lease is not renewed, so a create slower than it lets one more person in.
+        lock = RebuildJobLock(
+            redis, key=f"personal_connector_cap:{org_id}:{connector_type}", ttl_seconds=_CAP_LOCK_SECONDS
+        )
+
+        async def release() -> None:
+            # Shielded: a cancelled request (anyio, as the HTTP middleware runs it) cancels again at every await.
+            with anyio.CancelScope(shield=True):
+                try:
+                    await lock.release()
+                except Exception as exc:
+                    self.logger.warning("Personal connector cap lock not released (it expires): %s", exc)
+                finally:
+                    with contextlib.suppress(Exception):
+                        await redis.aclose()
+
+        try:
+            for _ in range(_CAP_LOCK_TRIES):
+                if await lock.try_acquire():
+                    break
+                await asyncio.sleep(_CAP_LOCK_WAIT_SECONDS)
+            else:
+                raise PersonalConnectorCapUnavailableError(PERSONAL_CAP_CHECK_FAILED)
+            graph_provider = await self._get_graph_provider()
+            apps = await graph_provider.get_org_apps(
+                org_id, active_only=False, app_type=connector_type, raise_on_error=True
+            )
+            if personal_cap_reached(created_by, apps):
+                raise PersonalConnectorCapReachedError(
+                    f"Without a licence key, up to {PERSONAL_CONNECTOR_CAP} people in an organisation can "
+                    f"connect their own {connector_type} account, and that many already have. "
+                    "Ask an admin to add a licence key to lift the limit."
+                )
+        except (PersonalConnectorCapReachedError, PersonalConnectorCapUnavailableError, asyncio.CancelledError):
+            # Cancelled too: the caller never got the release, so this one frees the lock and closes Redis.
+            await release()
+            raise
+        except Exception as e:
+            await release()
+            raise PersonalConnectorCapUnavailableError(PERSONAL_CAP_CHECK_FAILED) from e
+        return release
 
     async def _create_connector_instance(
         self,
@@ -524,7 +637,9 @@ class ConnectorRegistry:
         scope: str,
         created_by: str,
         org_id: str,
-        selected_auth_type: str | None = None
+        selected_auth_type: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
         """
         Create a new connector instance in the database.
@@ -538,8 +653,11 @@ class ConnectorRegistry:
             org_id: Organization ID
 
         Returns:
-            Created connector instance document or None if failed
+            Created connector instance document, or None if failed (with ``raise_on_error``, a store
+            failure raises unlogged after the half-written node is discarded)
         """
+        release_cap: Callable[[], Awaitable[None]] | None = None
+        node_sent = False
         node_written = False
         try:
             graph_provider = await self._get_graph_provider()
@@ -547,7 +665,8 @@ class ConnectorRegistry:
             # Verify organization exists
             organization = await graph_provider.get_document(
                 org_id,
-                CollectionNames.ORGS.value
+                CollectionNames.ORGS.value,
+                raise_on_error=raise_on_error,
             )
 
             if not organization:
@@ -572,6 +691,8 @@ class ConnectorRegistry:
                     f"Connector instance name '{instance_name}' already exists. "
                     f"Please choose a different name."
                 )
+
+            release_cap = await self._hold_personal_connector_cap(connector_type, scope, created_by, org_id)
 
             # Create connector instance document
             instance_key = str(uuid4())
@@ -626,6 +747,7 @@ class ConnectorRegistry:
             }
 
             # Create instance in database
+            node_sent = True
             created_instance = await graph_provider.batch_upsert_nodes(
                 [instance_document],
                 self._collection_name
@@ -661,23 +783,35 @@ class ConnectorRegistry:
             )
             return instance_document
 
-        except ValueError:
-            # Re-raise ValueError (name uniqueness, raised before the node is written) as-is
+        except (ValueError, PersonalConnectorCapUnavailableError):
+            # Re-raise ValueError (name uniqueness, raised before the node is written) and an uncheckable cap as-is
             if node_written:
                 await self._discard_unfinished_instance(instance_key, org_id)
             raise
         except Exception as e:
-            self.logger.error(
-                f"Error creating connector instance for {connector_type}: {e}"
-            )
-            if node_written:
-                await self._discard_unfinished_instance(instance_key, org_id)
+            if not raise_on_error:
+                self.logger.error(
+                    f"Error creating connector instance for {connector_type}: {e}"
+                )
+            if node_written or (node_sent and not _write_never_sent(e)):
+                # A node write that raised may have committed (a lost answer): left alone, it holds the name.
+                await self._discard_unfinished_instance(instance_key, org_id, maybe_absent=not node_written)
+            if raise_on_error:
+                raise
             return None
+        finally:
+            if release_cap is not None:
+                await release_cap()
 
-    async def _discard_unfinished_instance(self, connector_id: str, org_id: str) -> None:
+    async def _discard_unfinished_instance(self, connector_id: str, org_id: str, *, maybe_absent: bool = False) -> None:
         """Remove a node this create wrote but could not finish: alone it still holds the name, and without its org edge the
-        admin's list may not show it. Raises ConnectorInstanceNotDeletedError, logged once here, when it stays."""
+        admin's list may not show it. ``maybe_absent``: the write's answer was lost, so a read first decides whether it landed.
+        Raises ConnectorInstanceNotDeletedError, logged once here, when it stays or the read cannot tell."""
         try:
+            if maybe_absent and await (await self._get_graph_provider()).get_document(
+                connector_id, self._collection_name, raise_on_error=True,
+            ) is None:
+                return
             await self.discard_connector_instance(connector_id, org_id)
         except Exception as undo_error:
             log_failure(self.logger, "connector.route.failed", undo_error, include_error_text=False,
@@ -774,11 +908,64 @@ class ConnectorRegistry:
             )
         except Exception as e:
             self.logger.error(f"Error syncing registry with database: {e}")
+            await self._forget_install_affected()
             return False
         if failed:
+            await self._forget_install_affected()
             return False
+        await self._report_install_affected(graph_provider)
         self.logger.info("Successfully synced registry with database")
         return True
+
+    async def _report_install_affected(self, graph_provider: IGraphDBProvider) -> None:
+        """Writes ``install_affected`` for the Node licence check, only when every read succeeded: the org list and each
+        org's connectors are read with ``raise_on_error``, because Arango and Neo4j otherwise answer a failed read with
+        no rows, and a partial count could call an affected install unaffected. A failure is logged and removes the
+        last report (``_forget_install_affected``): Node then treats the install as affected."""
+        from app.connectors.core.base.data_processor.permission_sync_gate import (
+            INSTALL_AFFECTED_KEY,
+            install_affected,
+        )
+
+        apps_by_org: list[list[dict[str, Any]]] = []
+
+        async def read(org_id: str) -> None:
+            apps_by_org.append(
+                await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True)
+            )
+
+        try:
+            failed = await for_each_org(
+                graph_provider, "licence_install_affected", read, self.logger, raise_on_error=True
+            )
+            if failed:
+                self.logger.warning("Not reporting whether this install uses licensed features: an org could not be read")
+                await self._forget_install_affected()
+                return
+            facts = install_affected(apps_by_org)
+            facts["checkedAt"] = datetime.now(timezone.utc).isoformat()
+            if await self.container.config_service().set_config(INSTALL_AFFECTED_KEY, facts):
+                return
+            self.logger.warning("Could not report whether this install uses licensed features: the store refused it")
+        except Exception as e:
+            self.logger.warning(f"Could not report whether this install uses licensed features: {type(e).__name__}")
+        await self._forget_install_affected()
+
+    async def _forget_install_affected(self) -> None:
+        """Remove the last ``install_affected`` report when this start could not write a new one: a stored
+        ``affected: false`` would otherwise go on answering for an install nobody counted. Node reads a missing
+        report as affected. A failed delete is logged."""
+        from app.config.configuration_service import delete_config_confirmed
+        from app.connectors.core.base.data_processor.permission_sync_gate import (
+            INSTALL_AFFECTED_KEY,
+        )
+
+        try:
+            if await delete_config_confirmed(self.container.config_service(), INSTALL_AFFECTED_KEY):
+                return
+            self.logger.warning("The last report of licensed-feature use could not be removed")
+        except Exception as e:
+            self.logger.warning(f"The last report of licensed-feature use could not be removed: {type(e).__name__}")
 
     async def _sync_org_with_database(self, graph_provider: IGraphDBProvider, org_id: str) -> None:
         """One org's part of ``sync_with_database``, called under that org."""
@@ -789,7 +976,7 @@ class ConnectorRegistry:
 
             # Collect keys of instances that need to be deactivated
             keys_to_deactivate = []
-            stale_permission_models: list[tuple[str, str]] = []
+            stale_permission_models: list[tuple[str, str, Any]] = []
             needs_root_membership: list[str] = []
             for document in all_documents:
                 connector_type = document.get('type')
@@ -811,9 +998,16 @@ class ConnectorRegistry:
                     _KB_REGISTRY_KEY if is_kb else connector_type
                 )
                 if registered and doc_key:
-                    expected = self._permission_model_for(registered)
+                    # A limited instance (accessLimit, see AccessLimit) is held at
+                    # APP_LEVEL: putting its type's model back here would undo
+                    # the limit on every start.
+                    expected = (
+                        PermissionModel.APP_LEVEL.value
+                        if document.get('accessLimit')
+                        else self._permission_model_for(registered)
+                    )
                     if document.get('permissionModel') != expected:
-                        stale_permission_models.append((doc_key, expected))
+                        stale_permission_models.append((doc_key, expected, document.get('accessLimit')))
 
                     # Instances synced before rootRecordGroupId existed have no
                     # roots on their vector points, and search scopes these
@@ -842,11 +1036,17 @@ class ConnectorRegistry:
             # Backfill instances created before the flag existed, and pick up
             # reclassifications. Best-effort: a failure here only costs the
             # query service some cache sharing, never correctness.
-            for doc_key, expected in stale_permission_models:
+            for doc_key, expected, access_limit in stale_permission_models:
                 try:
-                    await graph_provider.update_node(
-                        doc_key, self._collection_name, {'permissionModel': expected}
-                    )
+                    # Only while the limit is the one the model was chosen from: a limit
+                    # set or cleared since then wrote its own model with it.
+                    if not await graph_provider.update_node_fields_if_match(
+                        doc_key, self._collection_name, {'permissionModel': expected},
+                        {'accessLimit': access_limit},
+                    ):
+                        self.logger.info(
+                            f"Left permissionModel of connector instance {doc_key}: its access limit changed"
+                        )
                 except Exception as e:
                     self.logger.warning(
                         f"Could not set permissionModel on connector instance {doc_key}: {e}"
@@ -876,9 +1076,49 @@ class ConnectorRegistry:
                     f"Backfilled permissionModel on {len(stale_permission_models)} connector instances"
                 )
 
+            await self._limit_unlicensed_connectors(org_id, all_documents)
+
         except Exception as e:
             self.logger.error(f"Error syncing registry with database org={org_id}: {e}")
             raise
+
+    async def _limit_unlicensed_connectors(self, org_id: str, documents: list[dict[str, Any]]) -> None:
+        """The startup half of the licence gate (``permission_sync_gate``): an unlicensed company-wide connector that
+        never syncs again is limited here, by the same rule as at sync start (``limit_unlicensed``): one already
+        limited has only its refreshes run again, so a limit whose refresh failed before a restart is made good. A failure is logged and leaves the rest of startup alone: the connector's next sync start raises instead,
+        and does not run."""
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+        from app.connectors.core.base.data_processor.permission_sync_gate import (
+            gated,
+            permission_sync_licensed,
+        )
+
+        limited = [doc for doc in documents if gated(doc)]
+        if not limited:
+            return
+        try:
+            config_service = self.container.config_service()
+            if await permission_sync_licensed(config_service):
+                return
+            # Built only for the write and its refreshes (set_access_limit); never initialized, so it publishes nothing.
+            processor = DataSourceEntitiesProcessor(self.logger, await self.container.data_store(), config_service)
+            processor.org_id = org_id
+        except Exception as e:
+            self.logger.error(f"Could not apply the licence gate at startup for org={org_id}: {e}")
+            return
+        failed = 0
+        for doc in limited:
+            key = doc.get('_key') or doc.get('id')
+            try:
+                await processor.limit_unlicensed(key, doc)
+            except Exception as e:
+                failed += 1
+                self.logger.error(f"Could not limit unlicensed connector {key}: {e}")
+        self.logger.info(
+            f"Unlicensed: {len(limited) - failed} company-wide connector(s) limited (accessLimit), {failed} failed"
+        )
 
     def _build_connector_info(
         self,
@@ -960,31 +1200,36 @@ class ConnectorRegistry:
                 'createdBy': instance_data.get('createdBy'),
                 'updatedBy': instance_data.get('updatedBy'),
                 'isLocked': instance_data.get('isLocked', False),
+                # Set: only whom the limit admits may open it (see AccessLimit); an admin's list marks it.
+                'accessLimit': instance_data.get('accessLimit'),
                 'ownerDeviceId': instance_data.get('ownerDeviceId'),
                 'ownerDeviceName': instance_data.get('ownerDeviceName'),
             })
 
         return connector_info
 
-    async def _get_all_connector_instances(self, user_id: str, org_id: str) -> list[dict[str, Any]]:
+    async def _get_all_connector_instances(self, user_id: str, org_id: str, *, is_admin: bool = False) -> list[dict[str, Any]]:
         """
         Get all connector instances from the database.
 
         Returns:
             - All personal connectors created by the user
-            - All team connectors in the organization (regardless of creator)
+            - All team connectors in the organization (regardless of creator),
+              except, for a member, a limited one its limit does not admit them to
         """
         connectors = []
-        graph_provider = await self._get_graph_provider()
+        graph_provider = await await_or_503(self._get_graph_provider())
 
         # Use graph provider method to get user's connector instances
-        documents = await graph_provider.get_user_connector_instances(
+        documents = await await_or_503(graph_provider.get_user_connector_instances(
             collection=self._collection_name,
             user_id=user_id,
             org_id=org_id,
             team_scope=ConnectorScope.TEAM.value,
             personal_scope=ConnectorScope.PERSONAL.value,
-        )
+            raise_on_error=True,
+            apply_access_limit=not is_admin,
+        ))
 
         for document in documents:
             doc_type = document.get('type')
@@ -1182,10 +1427,10 @@ class ConnectorRegistry:
         Returns:
             Dictionary with connector instances and pagination info
         """
-        graph_provider = await self._get_graph_provider()
+        graph_provider = await await_or_503(self._get_graph_provider())
 
         # Use graph provider method for filtered query with pagination
-        documents, total_count = await graph_provider.get_filtered_connector_instances(
+        documents, total_count = await await_or_503(graph_provider.get_filtered_connector_instances(
             collection=self._collection_name,
             edge_collection=CollectionNames.ORG_APP_RELATION.value,
             org_id=org_id,
@@ -1203,7 +1448,10 @@ class ConnectorRegistry:
             is_configured=is_configured,
             is_agent_active=is_agent_active,
             allowed_connector_types=list(self._connectors),
-        )
+            raise_on_error=True,
+            # A member does not see a connector they cannot open under its limit; an admin sees it, marked.
+            apply_access_limit=not is_admin,
+        ))
 
         connector_instances = []
 
@@ -1248,6 +1496,8 @@ class ConnectorRegistry:
         self,
         user_id: str,
         org_id: str,
+        *,
+        is_admin: bool = False,
     ) -> list[dict[str, Any]]:
         """
         Get all active connector instances (isActive = true) with scope-based filtering.
@@ -1255,10 +1505,11 @@ class ConnectorRegistry:
         Args:
             user_id: User ID requesting the instances
             org_id: Organization ID
+            is_admin: An admin sees every limited connector; a member only one its limit admits
         Returns:
             List of active connector instances
         """
-        result = await self._get_all_connector_instances(user_id, org_id)
+        result = await self._get_all_connector_instances(user_id, org_id, is_admin=is_admin)
 
         return [
             instance for instance in result
@@ -1303,6 +1554,8 @@ class ConnectorRegistry:
         self,
         user_id: str,
         org_id: str,
+        *,
+        is_admin: bool = False,
     ) -> list[dict[str, Any]]:
         """
         Get all inactive connector instances (isActive = false) with scope-based filtering.
@@ -1310,10 +1563,11 @@ class ConnectorRegistry:
         Args:
             user_id: User ID requesting the instances
             org_id: Organization ID
+            is_admin: An admin sees every limited connector; a member only one its limit admits
         Returns:
             List of inactive connector instances
         """
-        result = await self._get_all_connector_instances(user_id, org_id)
+        result = await self._get_all_connector_instances(user_id, org_id, is_admin=is_admin)
 
         return [
             instance for instance in result
@@ -1447,7 +1701,7 @@ class ConnectorRegistry:
             document = await self._get_connector_instance_from_db(connector_id)
 
             if not document:
-                self.logger.error(
+                self.logger.info(
                     f"Connector instance {connector_id} not found in database"
                 )
                 return None
@@ -1476,6 +1730,8 @@ class ConnectorRegistry:
             metadata = self._connectors[registry_key]
             return self._build_connector_info(connector_type, metadata, document)
 
+        except HTTPException:
+            raise
         except Exception as e:
             self.logger.error(
                 f"Error getting connector instance {connector_id}: {e}"
@@ -1575,6 +1831,7 @@ class ConnectorRegistry:
         *,
         is_admin: bool,
         selected_auth_type: str | None = None,
+        raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
         """
         Create a connector instance when it's being configured.
@@ -1589,6 +1846,7 @@ class ConnectorRegistry:
             org_id: Organization ID
             is_admin: Whether the user is an admin
             selected_auth_type: Auth type selected by the user (cannot be changed after creation)
+            raise_on_error: Raise a store failure instead of answering None, for a route that answers it
         Returns:
             Created connector instance document or None if failed
         Raises:
@@ -1606,7 +1864,8 @@ class ConnectorRegistry:
             scope,
             created_by,
             org_id,
-            selected_auth_type=selected_auth_type
+            selected_auth_type=selected_auth_type,
+            raise_on_error=raise_on_error,
         )
         if instance is not None:
             email = None
@@ -1635,6 +1894,7 @@ class ConnectorRegistry:
         *,
         is_admin: bool,
         transaction: str | None = None,
+        raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
         """
         Update a connector instance in the database with access control.
@@ -1646,6 +1906,8 @@ class ConnectorRegistry:
             org_id: Organization ID
             is_admin: Whether the user is an admin
             transaction: Read and write the instance inside this graph transaction
+            raise_on_error: Raise a store failure (the read or the write) unlogged instead of answering
+                None, for a route that answers it. Not found and no access are still None.
         Returns:
             Updated connector instance document or None if failed
         Raises:
@@ -1658,6 +1920,7 @@ class ConnectorRegistry:
                 connector_id,
                 self._collection_name,
                 transaction=transaction,
+                raise_on_error=raise_on_error,
             )
 
             if not existing_document:
@@ -1740,6 +2003,8 @@ class ConnectorRegistry:
             # Re-raise ValueError (name uniqueness) as-is
             raise
         except Exception as e:
+            if raise_on_error:
+                raise
             self.logger.error(
                 f"Error updating connector instance {connector_id}: {e}"
             )

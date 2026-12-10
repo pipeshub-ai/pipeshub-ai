@@ -103,13 +103,39 @@ export interface PlatformFeatureFlagDef {
    */
   hidden?: boolean;
   /**
+   * The release default before this one, when it changed (UX1). Settings saved
+   * before overrides were recorded stored every flag, so a stored previous
+   * default may not be a choice: it is kept, and the admin is asked once.
+   */
+  previousDefault?: boolean;
+  /**
    * When true, Labs keeps the flag off the main list and shows it only after
    * the admin opens "Show advanced feature flags".
    */
   advanced?: boolean;
+  /**
+   * A switch of the agent harness (ADR-OPS-06): while the install's harness switch
+   * (AGENT_HARNESS_WORKER_ENABLED) is off, Labs neither lists nor saves it and the
+   * effective flags leave it out, as a release without the harness.
+   */
+  requiresAgentHarness?: boolean;
+  /** Labs marks it **Beta**: a feature still in beta, whether or not it is the agent harness's. */
+  beta?: boolean;
 }
 
 export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
+  {
+    key: 'ENABLE_AGENT_HARNESS',
+    label: 'Agent harness',
+    description:
+      "Run agent chats on the agent harness: answers survive a reload or a restart, show their steps and plan as they work, can ask before they write, and offer suggested next questions. The default chat's Agent mode runs on it, and people a conversation is shared with for editing can send messages in it. Turn off to send every new chat to the standard path; chats already running finish where they are.",
+    // Off by default (BETA, 2026-11-20): the harness is in beta, so an admin turns it on for the org. On by default
+    // from DUR3 until then; an org that never saved a choice follows the new default and is off after the upgrade.
+    defaultEnabled: false,
+    previousDefault: true,
+    requiresAgentHarness: true,
+    beta: true,
+  },
   {
     key: 'ENABLE_BETA_CONNECTORS',
     label: 'Enable Beta Connectors',
@@ -155,24 +181,34 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
   },
   {
     key: 'ENABLE_CHAT_COMPARE',
-    label: 'Enable Compare Models in Chat (Beta)',
+    label: 'Enable Compare Models in Chat',
     description:
       'Let users send one question to two configured models at once and choose the better answer. Disable to hide Compare models in chat and reject its requests.',
     defaultEnabled: false,
+    beta: true,
+  },
+  {
+    key: 'ENABLE_PROMPT_LIBRARY',
+    label: 'Enable Prompt Library',
+    description:
+      'Let people save prompts and use them again from the chat box, and let admins publish their own to the organization. Disable to hide the prompt library button and reject its requests; saved prompts are kept.',
+    defaultEnabled: false,
+    beta: true,
   },
   {
     key: 'ENABLE_SKILLS',
-    label: 'Enable Skills (Beta)',
+    label: 'Enable Skills',
     description:
       'Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them. Disable to hide Skills everywhere and stop agents from loading skill tools.',
     defaultEnabled: true,
+    beta: true,
   },
   {
     key: 'ENABLE_SOFT_DELETE',
     label: 'Move Deleted Records to the Trash',
     description:
-      'When you delete a record, move it to the trash instead of removing it straight away. It disappears from search, chat and lists at once, and its search data is removed, but the record, its file and its sharing are kept. Files and folders deleted from a collection can be restored from its Recently deleted page (or the records API), and a record a connector sync put there comes back when the source has it again; restoring re-indexes it. Every two weeks a cleanup permanently removes records that have been in the trash for at least 14 days, with their files; this cannot be undone. Disable to delete records immediately, as before; records already in the trash are still removed on that schedule.',
-    defaultEnabled: false,
+      'When a connector sync finds an item deleted at the source, move its record to the trash instead of removing it straight away. It disappears from search, chat and lists at once, but the record, its search data and its sharing are kept, and it comes back when the source has it again. Deleting from a collection is always permanent. Every two weeks a cleanup permanently removes records that have been in the trash for at least 14 days; this cannot be undone. Disable to remove such records immediately; records already in the trash are still removed on that schedule.',
+    defaultEnabled: true,
     advanced: true,
   },
   {
@@ -188,6 +224,30 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     label: 'Classify Records When First Used',
     description:
       'Make records searchable without classifying them, and classify a record (summary, categories, topics, departments) the first time a search returns it. Saves the classification model calls for records nobody searches for; until then a record has no summary and does not match category or department filters. Disable to classify every record right after it is indexed; records already waiting then stay unclassified until they are reindexed.',
+    defaultEnabled: false,
+    advanced: true,
+  },
+  {
+    key: 'KNOWLEDGE_GRAPH_TOOLS',
+    label: 'Knowledge Graph Entity Tools',
+    description:
+      "Let agents look up the knowledge graph's entities (departments, topics, record groups, record titles) and list or search the records connected to one, and tell them how in their instructions. Disable to remove these tools and that guidance; agents still search, browse and read records.",
+    defaultEnabled: true,
+    advanced: true,
+  },
+  {
+    key: 'KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES',
+    label: 'People and Companies in the Knowledge Graph',
+    description:
+      'Let the knowledge graph entity tools also find colleagues and companies (and, with Extract Named Entities on, the organizations, products and places named in documents), and the records connected to them. Disable to limit those tools to departments, topics, record groups and record titles. Needs Knowledge Graph Entity Tools.',
+    defaultEnabled: true,
+    advanced: true,
+  },
+  {
+    key: 'KNOWLEDGE_GRAPH_RECORD_QUERY',
+    label: 'Exact Record Queries in the Knowledge Graph',
+    description:
+      'Let agents filter, count, total and group records exactly (for example by status, priority, dates, amount, person or organisation) with one tool that reads every record the user may open, instead of counting search results. Needs Knowledge Graph Entity Tools; not available when the knowledge graph is stored in PostgreSQL.',
     defaultEnabled: false,
     advanced: true,
   },
@@ -224,6 +284,23 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     advanced: true,
   },
   {
+    key: 'ENABLE_SCHEDULED_RUNS',
+    label: 'Scheduled and Triggered Agent Runs (Experimental)',
+    description:
+      'Let people run an agent on a schedule (for example every Monday at 9:00), once at a later time, or when a webhook or a connector event arrives. Each run acts as the person who created the schedule, with their access checked again every time; a run that needs an approval waits for them until its deadline. Runs use the agent harness where it is on for the organization and standard chat otherwise; a cost cap per run applies only on the agent harness.',
+    defaultEnabled: false,
+    beta: true,
+  },
+  {
+    key: 'ENABLE_KNOWLEDGE_PUBLICATIONS',
+    label: 'Knowledge Publications (Experimental)',
+    description:
+      'Let owners of a knowledge base or record group publish it to chosen people, teams or the whole organization, for answers only or with full access, until an expiry. Searches and agents then use what is published to the reader as well as what the reader can open; content published for answers only can be quoted in an answer but never opened, downloaded or shared beyond the audience. Service-account agents then answer each caller only from what that caller can read or was published to them.',
+    defaultEnabled: false,
+    requiresAgentHarness: true,
+    beta: true,
+  },
+  {
     key: 'ENABLE_RECORD_PREVIEW_CACHE',
     label: 'Reuse Record Previews in the Browser',
     description:
@@ -239,3 +316,9 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     defaultEnabled: false,
   },
 ];
+
+/** The Labs flags that exist only with the agent harness switched on (ADR-OPS-06). */
+export const AGENT_HARNESS_LABS_FLAGS: readonly string[] =
+  PLATFORM_FEATURE_FLAGS.filter(
+    (flag) => flag.requiresAgentHarness === true,
+  ).map((flag) => flag.key);

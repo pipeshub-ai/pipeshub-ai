@@ -21,7 +21,7 @@ import { MongoSemanticSearchRepository } from '../../src/libs/repositories/seman
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import type { ConversationRepository, NewMessage, SessionListQuery } from '../../src/libs/repositories/conversation';
 import type { SemanticSearchRepository } from '../../src/libs/repositories/semantic-search';
-import { HEX24, OrgLedger, PG_BINS, PgStack, haveStack, newId, scoped, startPgStack } from './pg-store-harness';
+import { HEX24, OrgLedger, PG_BINS, PgStack, haveStack, inOrg, newId, scoped, startPgStack } from './pg-store-harness';
 
 interface Repos {
   conv: ConversationRepository;
@@ -191,11 +191,12 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('deleteMessages', conv.deleteMessages([doomed[0]!._id], ORG));
 
   // ---- content search
-  await step('search content', sorted(conv.findIdsByContent(ORG, 'hello')));
-  await step('search content in an answer', sorted(conv.findIdsByContent(ORG, 'q3')));
-  await step('search content is case blind', sorted(conv.findIdsByContent(ORG, 'QUARTER')));
-  await step('search content escapes', sorted(conv.findIdsByContent(ORG, '100\\%')));
-  await step('search content other org', sorted(conv.findIdsByContent(OTHER_ORG, 'hello')));
+  await step('search content', sorted(conv.findIdsByContent(ORG, ALICE, 'hello')));
+  await step('search content in an answer', sorted(conv.findIdsByContent(ORG, ALICE, 'q3')));
+  await step('search content is case blind', sorted(conv.findIdsByContent(ORG, ALICE, 'QUARTER')));
+  await step('search content escapes', sorted(conv.findIdsByContent(ORG, ALICE, '100\\%')));
+  await step('search content other org', sorted(conv.findIdsByContent(OTHER_ORG, ALICE, 'hello')));
+  await step('search content of chats another user owns', sorted(conv.findIdsByContent(ORG, BOB, 'hello')));
   const marked = await step('append artifact markers', conv.appendMessages(s2._id, ORG, [botMsg('see ::artifact[a1] here'), botMsg('plain'), botMsg('and ::artifact[a2]')]));
   await step('listArtifactMarkerContents', conv.listArtifactMarkerContents(s2._id, ORG, 100));
   await step('listArtifactMarkerContents up to', conv.listArtifactMarkerContents(s2._id, ORG, 2));
@@ -206,14 +207,14 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('updateUserQueryContent unknown', conv.updateUserQueryContent(newId(), ORG, s3._id, 'x'));
 
   // ---- archive, delete, project links
-  await step('archive chat', conv.setArchived(CHAT, s2._id, { by: ALICE }));
-  await step('archive agent', conv.setArchived(agent('ag1'), a1._id, { by: ALICE }));
-  await step('archive agent 2', conv.setArchived(agent('ag2'), a2._id, { by: ALICE }));
+  await step('archive chat', conv.setArchived(CHAT, s2._id, ORG, { by: ALICE }));
+  await step('archive agent', conv.setArchived(agent('ag1'), a1._id, ORG, { by: ALICE }));
+  await step('archive agent 2', conv.setArchived(agent('ag2'), a2._id, ORG, { by: ALICE }));
   await step('list archived', conv.listSessions(q({ archived: 'only' })));
   await step('searchArchived', conv.searchArchived({ orgId: ORG, userId: ALICE, escapedSearch: 'a', contentMatchIds: [], deletedAgentKeys: ['ag2'], skip: 0, limit: 10 }));
   await step('searchArchived by content', conv.searchArchived({ orgId: ORG, userId: ALICE, escapedSearch: 'zzz', contentMatchIds: [s2._id], deletedAgentKeys: null, skip: 0, limit: 10 }));
   await step('listArchivedAgentGroups', conv.listArchivedAgentGroups({ orgId: ORG, userId: ALICE, deletedAgentKeys: null, agentSkip: 0, agentLimit: 10, chatsPerAgent: 3 }));
-  await step('unarchive', conv.setArchived(CHAT, s2._id, null));
+  await step('unarchive', conv.setArchived(CHAT, s2._id, ORG, null));
   await step('list after unarchive', conv.listSessions(q({ archived: 'no' })));
   // ---- pin
   const pinFirst = { isPinned: -1, lastActivityAt: -1, _id: -1 } as const;
@@ -223,9 +224,9 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('pin an agent chat', conv.setPinned(a1._id, actor(ALICE), true));
   await step('list pinned first', conv.listSessions(q({ sort: pinFirst })));
   await step('list shared hides the pin', conv.listSessions(q({ userId: BOB, owned: false, shared: true, omitSharedWith: true, sort: pinFirst })));
-  await step('archive a pinned chat', conv.setArchived(CHAT, s1._id, { by: ALICE }));
+  await step('archive a pinned chat', conv.setArchived(CHAT, s1._id, ORG, { by: ALICE }));
   await step('pin an archived chat', conv.setPinned(s1._id, actor(ALICE), true));
-  await step('unarchive does not bring the pin back', conv.setArchived(CHAT, s1._id, null));
+  await step('unarchive does not bring the pin back', conv.setArchived(CHAT, s1._id, ORG, null));
   await step('list after the pin cycle', conv.listSessions(q({ sort: pinFirst })));
   await step('pin s3', conv.setPinned(s3._id, actor(ALICE), true));
   await step('unpin s3', conv.setPinned(s3._id, actor(ALICE), false));
@@ -242,15 +243,16 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('read the copy', conv.listMessages(forkId, { orgId: ORG }));
   await step('softDelete the copy', conv.softDelete(forkId, actor(ALICE)));
 
-  await step('set project link', conv.setProjectLink(CHAT, s1._id, { projectId: PROJECT2, projectVisibility: 'private' }));
-  await step('set project visibility', conv.setProjectVisibility(CHAT, s1._id, 'project'));
+  // These act for the org the request runs as.
+  await step('set project link', inOrg(ORG, () => conv.setProjectLink(CHAT, s1._id, { projectId: PROJECT2, projectVisibility: 'private' })));
+  await step('set project visibility', inOrg(ORG, () => conv.setProjectVisibility(CHAT, s1._id, 'project')));
   await step('unlink from another project', conv.unlinkFromProject(ORG, s1._id, PROJECT));
   await step('unlink project', conv.unlinkProject(PROJECT));
   await step('after unlink', conv.listSessions(q({ projectFilter: { kind: 'unassigned' } })));
   await step('unshare', conv.setSharing(CHAT, s1._id, { isShared: false, sharedWith: [], clearShareLink: true }));
   await step('softDelete', conv.softDelete(s2._id, actor(ALICE)));
   await step('softDelete again', conv.softDelete(s2._id, actor(ALICE)).catch((e: Error) => `error: ${e.message}`));
-  await step('softDeleteAgent', conv.softDeleteAgent(a2._id, ALICE));
+  await step('softDeleteAgent', conv.softDeleteAgent(a2._id, ORG, ALICE, 'ag2'));
   await step('list after deletes', conv.listSessions(q({ archived: 'any', scope: agent('ag1') })));
 
   // ---- saved searches

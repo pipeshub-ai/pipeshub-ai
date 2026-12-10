@@ -1,9 +1,7 @@
 import asyncio
-import shutil
-import tempfile
 import uuid
 from logging import Logger
-from typing import TYPE_CHECKING, AsyncGenerator, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
@@ -74,6 +72,13 @@ from app.connectors.sources.google.drive.utils.folder_removal import remove_fold
 from app.connectors.sources.google.drive.utils.native_revisions import native_content_changed
 from app.connectors.sources.google.common.datasource_refresh import (
     refresh_google_datasource_credentials,
+)
+from app.connectors.core.base.source_metadata import (
+    HELD_DRIVE_METADATA,
+    DriveMetadata,
+    apply_source_metadata,
+    held_metadata,
+    source_metadata,
 )
 from app.connectors.sources.google.common.drive_file_fields import (
     DRIVE_DRIVES_LIST_FIELDS,
@@ -152,15 +157,18 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-from app.sources.client.google.google import GoogleClient, configure_google_http_timeout
+from app.sources.client.google.google import GOOGLE_HTTP_TIMEOUT_SECONDS, GoogleClient
+from app.sources.client.google.send_safe_http import install_send_safe_http
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     to_stream_error,
 )
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
+from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
@@ -186,6 +194,13 @@ _MEMBERSHIP_REQUIRED = "teamDriveMembershipRequired"
     .with_description("Sync files and folders from Google Drive")\
     .with_categories(["Storage"])\
     .with_scopes([ConnectorScope.PERSONAL.value])\
+    .with_resilience_config(
+        # The vendor's quota is the org's shared budget (app.services.rate_budget.families), which this policy
+        # takes from; the rate is this process's own cap when that budget is unreachable. Retries stay the
+        # connector's own (max_retries 0), as before.
+        rate_limit=100,
+        max_retries=0,
+    )\
     .with_permission_model(PermissionModel.APP_LEVEL)\
     .with_auth([
         AuthBuilder.type(AuthType.OAUTH).oauth(
@@ -413,10 +428,11 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 )
 
                 # Create Google Drive Data Source from the client
-                self.drive_data_source = GoogleDriveDataSource(
+                self.drive_data_source = self._with_metadata(GoogleDriveDataSource(
                     self.google_client.get_client(),
                     executor=self._drive_executor,
-                )
+                    resilience=self.resilience,
+                ))
 
                 self.logger.info(
                     "✅ Google Drive client and data source initialized successfully"
@@ -605,6 +621,10 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 md5_hash=metadata.get("md5Checksum", None),
                 is_shared=is_shared,
             )
+            held = held_metadata(existing_record)
+            if apply_source_metadata(file_record, existing_record, self._drive_metadata.fields_for(metadata, held)):
+                is_updated = True
+                metadata_changed = True
 
             if metadata.get("driveId"):
                 # Drive leaves `permissions` off shared-drive items; their own list says which grants were
@@ -1716,6 +1736,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
             message = message_for_connection_failure(e, personal=True)
             if message:
                 raise ConnectorInitError(message) from e
+            if is_source_outage(e):
+                raise
             return False
 
         if not (about or {}).get("user"):
@@ -1782,10 +1804,10 @@ class GoogleDriveIndividualConnector(BaseConnector):
             from googleapiclient.discovery import build
 
             service = build("drive", "v3", credentials=credentials)
-            configure_google_http_timeout(service)
+            install_send_safe_http(service, timeout=GOOGLE_HTTP_TIMEOUT_SECONDS)
             self._stream_service = service
             self._stream_data_source = GoogleDriveDataSource(
-                service, executor=self._drive_executor
+                service, executor=self._drive_executor, resilience=self.resilience
             )
         else:
             self._stream_service._http.credentials = credentials
@@ -1893,7 +1915,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
         record: Record,
     ) -> StreamingResponse:
         extension = resolve_extension(file_metadata) or "bin"
-        directory = tempfile.mkdtemp()
+        directory = owned_mkdtemp(CONVERSION_PREFIX, pin_while_alive=False)
         try:
             input_path = safe_conversion_input(directory, extension)
             try:
@@ -1920,8 +1942,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     )
                 raise
             pdf_path = await self._convert_to_pdf(input_path, directory)
-        except Exception:
-            shutil.rmtree(directory, ignore_errors=True)
+        except BaseException:  # cancellation too: a client that went away
+            remove_owned(directory)
             raise
 
         async def file_iterator() -> AsyncGenerator[bytes, None]:
@@ -1930,7 +1952,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     while chunk := await asyncio.to_thread(pdf_file.read, 1024 * 1024):
                         yield chunk
             finally:
-                shutil.rmtree(directory, ignore_errors=True)
+                remove_owned(directory)
 
         return create_stream_record_response(
             file_iterator(),
@@ -2344,6 +2366,30 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 sync_key, {"pageToken": current, **released(stored_point)}
             )
 
+    # The sync's source metadata reads, prepared once per sync (``source_metadata``).
+    _drive_metadata: DriveMetadata = HELD_DRIVE_METADATA
+
+    def _with_metadata(self, source: GoogleDriveDataSource) -> GoogleDriveDataSource:
+        """``source``, asking Drive for what the sync's metadata reads need where it needs it."""
+        return source_metadata().drive_source(source, lambda: self._drive_metadata)
+
+    async def _refresh_drive_metadata(self) -> None:
+        """The sync's metadata reads, prepared with the scopes the reader names; none when they are not granted."""
+
+        async def build(scopes: Sequence[str]) -> object:
+            client = await GoogleClient.build_from_services(
+                service_name="drivelabels",
+                logger=self.logger,
+                config_service=self.config_service,
+                is_individual=True,
+                version="v2",
+                connector_instance_id=self.connector_id,
+                delegated_scopes=list(scopes),
+            )
+            return client.get_client()
+
+        self._drive_metadata = await source_metadata().drive_metadata(build, self.logger)
+
     async def run_sync(self) -> None:
         """One run. A run that could not read part of Drive does everything else it can, then fails, so it is
         recorded as failed and nothing it did not read is treated as deleted; a sign-in Google no longer
@@ -2366,6 +2412,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
         await report.finish(complete=complete)
         if not complete:
             raise incomplete_run_error(self._sync_ledger)
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that left part of Drive unread must not have the links of what it did not see removed. Items it
@@ -2390,6 +2438,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
         self._unseen_folder_ids = set()
         self._sync_ledger = FullSyncLedger()
         self._shortcut_cache = {}
+        await self._refresh_drive_metadata()
         self._member_drive_ids = set()
         if self._folder_seed_ids:
             self.logger.info(

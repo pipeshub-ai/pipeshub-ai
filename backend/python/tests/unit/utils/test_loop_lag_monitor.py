@@ -7,7 +7,13 @@ import time
 
 import pytest
 
-from app.utils.loop_lag_monitor import LoopLagMonitor, loop_lag_monitor_from_env
+from app.utils import loop_lag_monitor
+from app.utils.loop_lag_monitor import (
+    LoopLagMonitor,
+    loop_held_seconds,
+    loop_lag_monitor_from_env,
+)
+from tests.support.loop_clock import holdable_loop_time
 
 
 class _Clock:
@@ -144,6 +150,111 @@ async def test_watchdog_thread_reports_a_blocked_loop(logger, caplog) -> None:
     stall_lines = [w for w in _warnings(caplog) if "has not run for" in w]
     assert len(stall_lines) == 1
     assert "test_watchdog_thread_reports_a_blocked_loop" in stall_lines[0]
+
+
+async def _yield_to_the_monitor() -> None:
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_hold_still_in_progress_counts_before_the_monitor_wakes(logger, monkeypatch) -> None:
+    hold = holdable_loop_time(monkeypatch)
+    loop = asyncio.get_running_loop()
+    monitor = LoopLagMonitor(logger, "worker", warn_after=100, stack_after=None, clock=loop.time)
+    monitor.start()
+    try:
+        await _yield_to_the_monitor()
+        start = loop.time()
+        hold(9.0)
+        # Its tick was due 0.5 s after the start; the hold is read from there.
+        assert loop_held_seconds(start) == pytest.approx(8.5)
+        assert monitor.samples == 0
+    finally:
+        monitor.stop()
+
+
+@pytest.mark.asyncio
+async def test_only_the_hold_that_just_ended_is_read(logger, monkeypatch) -> None:
+    hold = holdable_loop_time(monkeypatch)
+    loop = asyncio.get_running_loop()
+    monitor = LoopLagMonitor(logger, "worker", warn_after=100, stack_after=None, clock=loop.time)
+    monitor.start()
+    try:
+        await _yield_to_the_monitor()
+        start = loop.time()
+        hold(9.0)
+        assert loop_held_seconds(start) == pytest.approx(8.5)
+        await _yield_to_the_monitor()
+        # Recorded by the monitor's late tick: the same hold, not counted again.
+        assert monitor.samples == 1
+        assert loop_held_seconds(start) == pytest.approx(8.5)
+        # Followed by on-time ticks, it overlapped whatever was still waiting and delayed nothing.
+        await asyncio.sleep(0.6)
+        assert loop_held_seconds(start) == 0.0
+        # A later, shorter hold is read alone: neither the longest since the start nor the sum.
+        hold(3.0)
+        await _yield_to_the_monitor()
+        assert loop_held_seconds(start) == pytest.approx(2.6)
+        # A hold that ended before the call started says nothing about it.
+        assert loop_held_seconds(loop.time()) == 0.0
+    finally:
+        monitor.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_monitor_stays_registered(logger, monkeypatch) -> None:
+    hold = holdable_loop_time(monkeypatch)
+    loop = asyncio.get_running_loop()
+    monitor = LoopLagMonitor(logger, "worker", warn_after=100, stack_after=None, clock=loop.time)
+    monitor.start()
+    await _yield_to_the_monitor()
+    monitor.stop()
+    monitor.start()
+    try:
+        # The first task's cancellation lands now, after the restart.
+        await _yield_to_the_monitor()
+        start = loop.time()
+        hold(9.0)
+        assert loop_held_seconds(start) == pytest.approx(8.5)
+    finally:
+        monitor.stop()
+
+
+@pytest.mark.asyncio
+async def test_only_the_watched_loop_reads_the_monitor(logger) -> None:
+    clock = _Clock()
+    assert loop_held_seconds(clock.now) == 0.0
+    monitor = LoopLagMonitor(logger, "worker", warn_after=100, stack_after=None, clock=clock)
+    monitor.start()
+    try:
+        await _yield_to_the_monitor()
+        start = clock.now
+        clock.now += 9.0
+        assert loop_held_seconds(start) == pytest.approx(8.5)
+
+        async def read_on_another_loop() -> float:
+            return loop_held_seconds(start)
+
+        assert await asyncio.to_thread(asyncio.run, read_on_another_loop()) == 0.0
+    finally:
+        # From another thread, as the indexing consumers stop it.
+        await asyncio.to_thread(monitor.stop)
+    assert loop_held_seconds(start) == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_monitor_left_by_a_closed_loop_is_not_read(logger, monkeypatch) -> None:
+    clock = _Clock()
+    stale = LoopLagMonitor(logger, "worker", stack_after=None, clock=clock)
+    closed = asyncio.new_event_loop()
+    closed.close()
+    monkeypatch.setattr(stale, "_loop", closed)
+    monkeypatch.setattr(stale, "_due", clock.now)
+    monkeypatch.setitem(loop_lag_monitor._monitors, threading.get_ident(), stale)
+    clock.now += 60.0
+    assert stale.held_since(0.0) == 60.0
+    assert loop_held_seconds(0.0) == 0.0
 
 
 def test_interval_must_be_positive(logger) -> None:

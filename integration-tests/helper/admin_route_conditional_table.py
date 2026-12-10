@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from helper import suite_extensions
+from helper.admin_routes import PYTHON_APP
 
 ADMIN = "admin"
 # The member who created the target.
@@ -90,18 +91,37 @@ WORLD_GROUPS: dict[str, tuple[str, ...]] = {
     # An agent of the admin's, which nobody else can see, and one a member
     # made and may edit.
     "agents": ("admin_agent", "member_agent"),
+    # Service account agents, which carry credentials of their own: the admin's, shared with the org so
+    # a member who may not edit it still opens it, and one the creator made. With an agent sign-in's
+    # OAuth `state` for the admin's agent and the keyed `toolset`.
+    "service_agents": ("admin_service_agent", "member_service_agent", "admin_service_agent_state"),
     # A service account, waited for until it reaches the graph the directory
     # reads. Its address is what a listing is searched for, and `all_team` is
     # the organisation's All team, which it joins on the way in.
     "service_accounts": ("service_account", "service_account_email", "all_team"),
     # A team the creator made and owns; the other member has no role on it.
     "teams": ("creator_team",),
+    # A team connector of the admin's, limited to its creator (the admin) by the
+    # backend's own `set_access_limit`, since no route sets a limit; and an agent
+    # shared with the whole org that searches it.
+    "limited": ("limited_connector", "limited_connector_name", "limited_agent", "limited_agent_name"),
+    # Two team Web connectors of the admin's with sync switched on, crawling one
+    # page of the stack's web-fixtures site: one limited to its creator as in
+    # "limited", one not. Web is an open type, so a sync never sets or lifts the limit.
+    "active": ("active_limited", "active_team"),
+    # /commands: the creator's own, and one the admin made and shared with the whole org.
+    "commands": ("member_command", "org_command"),
+    # The creator's knowledge base above, with knowledge publications switched on.
+    "publications": ("published_kb",),
 }
 # Made new each time they are asked for: a connector, or an MCP server (the
 # admin's, or the creator's personal one) for a case that deletes it.
 FRESH_KEYS = frozenset({
     "fresh_team", "fresh_personal", "fresh_mcp", "fresh_personal_mcp",
     "fresh_toolset", "fresh_personal_toolset", "fresh_creator_team", "unique_name",
+    # The admin's own /command, one the admin shared with the org, and a publication of the
+    # creator's knowledge base, for a case that changes or revokes it.
+    "fresh_admin_command", "fresh_org_command", "fresh_publication",
 })
 DERIVED_KEYS = frozenset({"target", "target_name", "target_state"})
 
@@ -135,10 +155,17 @@ class ConditionalRoute:
     cases: tuple[Case, ...]
     params: dict[str, str] = field(default_factory=dict)
     body: Any = None
+    # A multipart upload, as `requests` takes it ({field: (filename, bytes, content type)}).
+    files: dict[str, tuple[str, bytes, str]] | None = None
     service: str = GATEWAY
     # Filled in when the handler asks who is calling but answers everyone the
     # same way. Such a route needs a member case and an admin case that match.
     same_for_everyone: str = ""
+    # The handler's own path, when the gateway serves it under another one and
+    # forwards the call there (the publications routes).
+    forwards_to: str = ""
+    # Served only while the agent harness is switched on; a stack without it skips the row.
+    needs_harness: bool = False
 
     @property
     def id(self) -> str:
@@ -260,7 +287,8 @@ def _create_body(scope: str) -> dict[str, str]:
 _MALFORMED_FILTERS = {"filters": {"sync": "it-not-an-object"}}
 _FILTERS_REFUSED = "filters.sync must be an object"
 _DELETING = "Connector deletion initiated"
-_NO_RECORD_ACCESS = "You do not have permission to access this record"
+# A record the caller can't open gets the answer an id that names no record gets.
+_RECORD_NOT_FOUND = "Record not found"
 _SERVICE_TOKEN_ONLY = "This route requires a service token"
 _ADMIN_ONLY_SKILL = "only an organization admin can change its availability"
 _WRONG_SKILL_STATE = "cannot transition"
@@ -285,9 +313,22 @@ _NO_SUCH_ACCOUNT = "was not found in this organisation"
 _NOT_A_SERVICE_AGENT = "Only a service agent searches as a service account"
 _TOOLSET_DELETED = "Toolset instance deleted successfully"
 _OAUTH = f"/api/v1/oauth/{OAUTH_CONNECTOR_TYPE}"
+# agent-harness/transport/harness-switch.ts: every harness path answers one of these while the harness
+# is off, for the whole install (the switch) or for the org (its Labs flag, off by default).
+HARNESS_OFF = "The agent harness is not enabled on this install."
+HARNESS_OFF_FOR_ORG = "The agent harness is not turned on for this organization."
+_SHARED_ORG_COMMAND = "This command is shared; only an organization admin can change it."
+_NOT_YOURS_TO_CHANGE = "You cannot change this skill."
+_NOT_YOUR_CANDIDATE = "Only the person it was learned for or an admin can decide this."
+# A well-formed id no proposal has.
+ABSENT_CANDIDATE = "65f0c0ffee00000000000002"
+_PUBLICATIONS = "/api/v1/agent-harness/publications"
+_KNOWLEDGE_PUBLICATIONS = "/api/v1/knowledge/publications"
+_NOT_THE_OWNER = "only an owner of the container or an org admin"
 
 
-_HIDE_SECRETS = os.getenv("HIDE_SECRET_CONFIG") == "true"
+# Masked unless the stack sets HIDE_SECRET_CONFIG=false, as the product defaults.
+_HIDE_SECRETS = os.getenv("HIDE_SECRET_CONFIG") != "false"
 
 
 def _secrets(name: str, module: str, path: str, shown: str, hidden: tuple[str, ...], *,
@@ -341,6 +382,42 @@ def _mcp_listing(name: str, path: str, target: str, refused: Case) -> Conditiona
     )
 
 
+def _agent_credentials_admin_only() -> bool:
+    """`agent_credentials_admin_only` as this tree's edition config sets it, which the stack under test runs."""
+    text = (PYTHON_APP / "edition_config.py").read_text(encoding="utf-8")
+    match = re.search(r"^agent_credentials_admin_only\s*=\s*(True|False)\b", text, re.MULTILINE)
+    return match is not None and match.group(1) == "True"
+
+
+# Whether only an org admin sets a service account agent's own credentials, or any editor of the agent.
+AGENT_CREDENTIALS_ADMIN_ONLY = _agent_credentials_admin_only()
+_NOT_AN_EDITOR = "You do not have permission to manage toolsets for this agent"
+_ADMIN_SETS_THEM = "Only an organization admin can manage toolsets credentials for a service account agent"
+_AGENT_SIGN_IN_REFUSED = "agent_permission_denied"
+_AGENT_TOOLSET = f"{_TOOLSETS}/agents/{{target}}/instances/{{toolset}}"
+
+
+def _agent_credentials(name: str, method: str, suffix: str, status: int, words: str,
+                       body: Any = None) -> ConditionalRoute:
+    """A service account agent's own credentials for the keyed toolset. The admin, who edits their
+    agent, gets past the check; another member, who may only open it, is no editor; and the creator
+    of their own agent is let through, or refused as no admin where the edition says so."""
+    creator = (
+        Case("member_service_agent", CREATOR, False, 403, _ADMIN_SETS_THEM, absent=(words,))
+        if AGENT_CREDENTIALS_ADMIN_ONLY
+        else Case("member_service_agent", CREATOR, True, status, words, absent=(_ADMIN_SETS_THEM,))
+    )
+    return ConditionalRoute(
+        f"api/routes/toolsets.py::{name}", method, f"{_AGENT_TOOLSET}{suffix}",
+        cases=(
+            Case("admin_service_agent", ADMIN, True, status, words, absent=(_ADMIN_SETS_THEM, _NOT_AN_EDITOR)),
+            Case("admin_service_agent", MEMBER, False, 403, _NOT_AN_EDITOR, absent=(words,)),
+            creator,
+        ),
+        body=body,
+    )
+
+
 CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
     # The test world creates the admin's team connector and the member's
     # personal one for real, which is the full proof that they may. Here the
@@ -366,6 +443,17 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             Case("fresh_personal", ADMIN, True, 202, _DELETING),
         ),
     ),
+    # Following a deletion has the delete's gate: the admin also on someone else's personal connector.
+    ConditionalRoute(
+        f"{_ROUTER}::get_connector_deletion_status", "GET", f"{_CONNECTORS}/{{target}}/deletion",
+        cases=(
+            Case("team", MEMBER, False, 404, NOT_YOURS),
+            Case("team", ADMIN, True, 200, "recordsLeft"),
+            Case("personal", CREATOR, True, 200, "recordsLeft"),
+            Case("personal", MEMBER, False, 404, NOT_YOURS),
+            Case("personal", ADMIN, True, 200, "recordsLeft"),
+        ),
+    ),
     _on_a_connector("get_connector_instance", "GET", "/{target}", 200),
     _on_a_connector("get_connector_instance_config", "GET", "/{target}/config", 200),
     # The plain connector has no saved settings, which this route lists filters from.
@@ -373,7 +461,7 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
                     "Configuration not found"),
     _on_a_connector("get_filter_field_options", "GET",
                     "/{target}/filters/it-no-such-filter/options", 404,
-                    "Filter field 'it-no-such-filter' not found"),
+                    "Filter field not found for connector"),
     _on_a_connector("save_connector_instance_filters", "POST", "/{target}/filters", 200,
                     "Filter selections saved",
                     body={"filters": {"it_probe": {"operator": "in", "value": ["x"]}}}),
@@ -398,11 +486,11 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
                     body={"instanceName": "{unique_name}"}),
     _on_a_connector("get_oauth_authorization_url", "GET", "/{target}/oauth/authorize", 400,
                     "does not support OAuth"),
-    # The connector's id travels in ``state``. The handler answers 200 with an
-    # error name either way, so the name is what tells the two apart.
-    _on_a_connector("handle_oauth_callback", "GET", "/oauth/callback", 200, '"success":false',
+    # The connector's id travels in ``state``. A failed sign-in answers an error
+    # status with an error name, and the name is what tells the two apart.
+    _on_a_connector("handle_oauth_callback", "GET", "/oauth/callback", 400, '"success":false',
                     params={"code": "it-code", "state": "{target_state}"},
-                    refusal=(200, "instance_not_found")),
+                    refusal=(400, "instance_not_found")),
     _on_a_connector("reindex_connector", "POST", "/{target}/reindex", 409, "currently disabled",
                     body={}),
     _on_a_connector("stop_connector_sync", "POST", "/{target}/sync/stop", 200,
@@ -441,7 +529,7 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
              params={"search": "{toolset_name}"}),
     _secrets("get_toolset_instance", "api/routes/toolsets.py", f"{_TOOLSETS}/instances/{{toolset}}",
              "{toolset_name}", ('"auth":', "{toolset_key}"), admin_sees='"auth":'),
-    # The admin is shown the client id, and the secret too unless HIDE_SECRET_CONFIG=true.
+    # The admin is shown the client id, and the secret too only when HIDE_SECRET_CONFIG=false.
     # Compose passes the same shell variable to the stack, and no test dotenv file sets it.
     _secrets("list_toolset_oauth_configs", "api/routes/toolsets.py",
              f"{_TOOLSETS}/oauth-configs/{OAUTH_TOOLSET_TYPE}", "{toolset_oauth_name}",
@@ -475,8 +563,8 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
         "GET", "/api/v1/knowledgeBase/knowledge-hub/nodes/app/{target}",
         # The member's own collection: its owner opens it, and being an admin opens nothing.
         cases=(
-            Case("member_kb", CREATOR, True, 200, '"items"'),
-            Case("member_kb", ADMIN, False, 404, "Node not found"),
+            Case("published_kb", CREATOR, True, 200, '"items"'),
+            Case("published_kb", ADMIN, False, 404, "Node not found"),
         ),
         params={"limit": "50"},
     ),
@@ -529,15 +617,38 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
         ),
         body={"tools": {}},
     ),
+    # Nothing is stored past the check: no credentials go with a save, the agents hold none to remove
+    # or clear, and the keyed toolset has no sign-in.
+    _agent_credentials("authenticate_agent_toolset", "POST", "/authenticate", 400, "Credentials are required",
+                       body={"auth": {}}),
+    _agent_credentials("update_agent_toolset_credentials", "PUT", "/credentials", 400, "Credentials are required",
+                       body={"auth": {}}),
+    _agent_credentials("remove_agent_toolset_credentials", "DELETE", "/credentials", 200,
+                       "Agent credentials removed successfully"),
+    _agent_credentials("reauthenticate_agent_toolset", "POST", "/reauthenticate", 200, "Agent credentials cleared",
+                       body={}),
+    _agent_credentials("get_agent_toolset_oauth_url", "GET", "/oauth/authorize", 400, "authentication, not OAuth"),
+    # The agent travels in `state`, and the handler answers 200 with an error name either way. Past the
+    # check the keyed toolset has no sign-in app. It refuses a creator who is no admin with the same name
+    # as a member who is no editor, so the rows above are where the edition's admin rule shows.
+    ConditionalRoute(
+        "api/routes/toolsets.py::handle_toolset_oauth_callback", "GET", f"{_TOOLSETS}/oauth/callback",
+        cases=(
+            Case("admin_service_agent", ADMIN, True, 200, '"success":false', absent=(_AGENT_SIGN_IN_REFUSED,)),
+            Case("admin_service_agent", MEMBER, False, 200, _AGENT_SIGN_IN_REFUSED),
+        ),
+        params={"code": "it-code", "state": "{admin_service_agent_state}"},
+    ),
     # Being an admin opens no record: the admin is refused a member's private
-    # note exactly as a member is refused the admin's.
+    # note exactly as a member is refused the admin's, and both get the answer an
+    # id that names no record gets (response-validation pins that the two match).
     ConditionalRoute(
         f"{_ROUTER}::stream_record", "GET", "/api/v1/knowledgeBase/stream/record/{target}",
         cases=(
-            Case("admin_record", MEMBER, False, 403, _NO_RECORD_ACCESS),
+            Case("admin_record", MEMBER, False, 404, _RECORD_NOT_FOUND),
             Case("admin_record", ADMIN, True, 200, "{admin_record_text}"),
             Case("member_record", CREATOR, True, 200, "{member_record_text}"),
-            Case("member_record", ADMIN, False, 403, _NO_RECORD_ACCESS),
+            Case("member_record", ADMIN, False, 404, _RECORD_NOT_FOUND),
         ),
     ),
     # A download link works only for the person it was made out to.
@@ -545,7 +656,7 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
         f"{_ROUTER}::download_file", "GET", "/api/v1/index/{org}/knowledgebase/record/{target}",
         cases=(
             Case("admin_record", ADMIN, True, 200, "{admin_record_text}"),
-            Case("admin_record", MEMBER, False, 404, "Record not found"),
+            Case("admin_record", MEMBER, False, 404, _RECORD_NOT_FOUND),
         ),
         params={"token": "{signed_token}"}, service=CONNECTOR_SERVICE,
     ),
@@ -568,7 +679,7 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             Case("admin_record", ADMIN, False, 403, _SERVICE_TOKEN_ONLY),
             Case("admin_record", MEMBER, False, 403, _SERVICE_TOKEN_ONLY),
             Case("admin_record", SERVICE_FOR_ADMIN, True, 200, "{admin_record_text}"),
-            Case("admin_record", SERVICE_FOR_MEMBER, False, 403, _NO_RECORD_ACCESS),
+            Case("admin_record", SERVICE_FOR_MEMBER, False, 404, _RECORD_NOT_FOUND),
         ),
         service=CONNECTOR_SERVICE,
     ),
@@ -684,6 +795,60 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
         ),
         body={"serviceAccountUserId": ABSENT_SERVICE_ACCOUNT},
     ),
+    # A connector limited to its creator (accessLimit) is kept from a member the
+    # limit refuses: named by its id among an agent's sources, and left out of the
+    # connector list. The admin sees it either way. The agent is shared with the
+    # org, so the member is shown the agent and its source, only not the name.
+    ConditionalRoute(
+        "api/routes/agent.py::get_agent", "GET", f"{_AGENTS}/{{target}}",
+        cases=(
+            Case("limited_agent", MEMBER, False, 200, "{limited_connector}",
+                 absent=("{limited_connector_name}",)),
+            Case("limited_agent", ADMIN, True, 200, "{limited_connector_name}"),
+        ),
+    ),
+    # An export names each source by its connector: one the limit refuses the member is
+    # left out, as a source that is gone. The draft is exported, so no version is needed.
+    ConditionalRoute(
+        "api/routes/agent.py::export_agent", "GET", f"{_AGENTS}/{{target}}/export",
+        cases=(
+            Case("limited_agent", MEMBER, False, 200, "{limited_agent_name}",
+                 absent=("{limited_connector_name}",)),
+            Case("limited_agent", ADMIN, True, 200, "{limited_connector_name}"),
+        ),
+        params={"version": "draft"},
+        needs_harness=True,
+    ),
+    ConditionalRoute(
+        "api/routes/agent.py::get_agents", "GET", f"{_AGENTS}/",
+        cases=(
+            Case("limited_agent", MEMBER, False, 200, "{limited_connector}",
+                 absent=("{limited_connector_name}",)),
+            Case("limited_agent", ADMIN, True, 200, "{limited_connector_name}"),
+        ),
+        params={"search": "{limited_agent_name}", "limit": "50"},
+    ),
+    # Never synced, so both connectors are on the inactive list. The unlimited
+    # team connector is the control: a member is shown every team connector but
+    # the limited one.
+    ConditionalRoute(
+        f"{_ROUTER}::get_inactive_connector_instances", "GET", f"{_CONNECTORS}/inactive",
+        cases=(
+            Case("limited_connector", MEMBER, False, 200, '"connectors":', absent=("{target}",)),
+            Case("limited_connector", ADMIN, True, 200, "{target}"),
+            Case("team", MEMBER, True, 200, "{target}"),
+        ),
+    ),
+    # The same rule on the active list. The unlimited active team connector is
+    # the control.
+    ConditionalRoute(
+        f"{_ROUTER}::get_active_connector_instances", "GET", f"{_CONNECTORS}/active",
+        cases=(
+            Case("active_limited", MEMBER, False, 200, '"connectors":', absent=("{target}",)),
+            Case("active_limited", ADMIN, True, 200, "{target}"),
+            Case("active_team", MEMBER, True, 200, "{target}"),
+        ),
+    ),
     # The directory behind the people screen. Every row carries the `userId`
     # that binds an agent to a service account, and the gateway attaches the
     # groups each one belongs to, so a member asking for machine identities is
@@ -765,6 +930,157 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             Case("fresh_creator_team", ADMIN, True, 200, "Team deleted successfully"),
         ),
         service=CONNECTOR_SERVICE,
+    ),
+    # A shared /command is changed by those who govern it: an org command by an org admin only.
+    # The member sees the org command, so a refusal is the rule and not a missing skill. The
+    # admin changes one made for the case; the patch, whose text is not in the body, changes nothing.
+    *(
+        ConditionalRoute(
+            f"api/routes/skills.py::{name}", method, f"{_SKILLS}/{{target}}{suffix}",
+            cases=(
+                Case(target, MEMBER, False, 403, _SHARED_ORG_COMMAND),
+                Case(target, ADMIN, True, status, words, absent=(_SHARED_ORG_COMMAND,)),
+            ),
+            body=body, params=params or {},
+        )
+        for name, method, suffix, target, status, words, body, params in (
+            ("update_skill", "PUT", "", "fresh_org_command", 200, "{target}",
+             {"description": "Changed by the conditional-admin tests.", "body": "Say hello again.",
+              "invocation": {"user": True, "model": False}}, None),
+            ("patch_skill_body", "PATCH", "/body", "org_command", 400, "Patch failed",
+             {"old_string": "it-cond-not-in-the-body", "new_string": "x"}, None),
+            ("rename_skill", "POST", "/rename", "fresh_org_command", 200, "{target}",
+             {"displayName": "{unique_name}"}, None),
+            ("deprecate_skill", "POST", "/deprecate", "fresh_org_command", 200, '"status":"success"',
+             {"reason": "Made by the conditional-admin tests."}, None),
+            ("delete_skill", "DELETE", "", "fresh_org_command", 200, '"status":"success"', None, None),
+            # No such version: past the check the rollback finds nothing to restore.
+            ("rollback_skill", "POST", "/rollback", "org_command", 404, "not found",
+             {"version": "999"}, None),
+            ("write_resource", "PUT", "/resource", "fresh_org_command", 200, '"status":"success"',
+             {"path": "notes.md", "content": "Made by the conditional-admin tests."}, None),
+            ("remove_resource", "DELETE", "/resource", "org_command", 404, "Resource not found for this skill",
+             None, {"path": "it-cond-absent.md"}),
+        )
+    ),
+    ConditionalRoute(
+        "api/routes/skills.py::upload_resource", "PUT", f"{_SKILLS}/{{target}}/resource/file",
+        cases=(
+            Case("fresh_org_command", MEMBER, False, 403, _SHARED_ORG_COMMAND),
+            Case("fresh_org_command", ADMIN, True, 200, '"status":"success"', absent=(_SHARED_ORG_COMMAND,)),
+        ),
+        params={"path": "notes.md"},
+        files={"file": ("notes.md", b"Made by the conditional-admin tests.", "text/plain")},
+    ),
+    # Only an org admin shares a /command with the whole org. The creator's own command is
+    # refused; the admin's is shared.
+    ConditionalRoute(
+        "api/routes/skills.py::publish_command", "POST", f"{_SKILLS}/{{target}}/publish",
+        cases=(
+            Case("member_command", CREATOR, False, 403, _NOT_YOURS_TO_CHANGE),
+            Case("fresh_admin_command", ADMIN, True, 200, "{target}", absent=(_NOT_YOURS_TO_CHANGE,)),
+        ),
+        body={"scope": "org"},
+    ),
+    # Where a /command may be shared: the org is offered to an org admin only.
+    ConditionalRoute(
+        "api/routes/skills.py::command_share_targets", "GET", f"{_SKILLS}/commands/share-targets",
+        cases=(
+            Case("org", MEMBER, False, 200, '"org":false', absent=('"org":true',)),
+            Case("org", ADMIN, True, 200, '"org":true', absent=('"org":false',)),
+        ),
+    ),
+    # The editor lists what the caller may change: an org command is left out for a member,
+    # who still finds it in the / menu. (The admin also authored it; the member side is the rule.)
+    ConditionalRoute(
+        "api/routes/skills.py::list_skills", "GET", f"{_SKILLS}/",
+        cases=(
+            Case("org_command", MEMBER, False, 200, "", absent=("{target}",)),
+            Case("org_command", ADMIN, True, 200, "{target}"),
+        ),
+        params={"q": "{target}"},
+    ),
+    # A learned proposal is decided by the person it was learned for or an org admin. A
+    # proposal comes from a run, which the test world cannot make, so these aim at one that
+    # is not there. The lookup comes first and is the org's own (skills.py _require_decider),
+    # so an id no proposal of the org has is a 404 whoever asks, before the decider check.
+    *(
+        ConditionalRoute(
+            f"api/routes/skills.py::{name}", "POST", f"{_SKILLS}/candidates/{ABSENT_CANDIDATE}/{step}",
+            cases=(
+                Case("org", MEMBER, True, 404, "Candidate not found", absent=(_NOT_YOUR_CANDIDATE,)),
+                Case("org", ADMIN, True, 404, "Candidate not found", absent=(_NOT_YOUR_CANDIDATE,)),
+            ),
+            body={},
+            same_for_everyone="a proposal comes from a run, which the test world cannot make, and an id "
+                              "the org has no proposal for is not found whoever asks",
+        )
+        for name, step in (("approve_candidate", "approve"), ("reject_candidate", "reject"))
+    ),
+    ConditionalRoute(
+        "api/routes/skills.py::get_pending_candidates", "GET", f"{_SKILLS}/candidates/pending",
+        cases=(
+            Case("org", MEMBER, True, 200, '"candidates"'),
+            Case("org", ADMIN, True, 200, '"candidates"'),
+        ),
+        same_for_everyone="an admin also sees others' proposals, which come from runs the test world cannot make",
+    ),
+    # An import never binds a service account (the portable form leaves it out), so nobody
+    # is refused for one; a document that is not an export is refused alike, and nothing is made.
+    ConditionalRoute(
+        "api/routes/agent.py::import_agent", "POST", f"{_AGENTS}/import",
+        cases=(
+            Case("org", MEMBER, True, 400, "not an agent export"),
+            Case("org", ADMIN, True, 400, "not an agent export"),
+        ),
+        body={"agent": {}},
+        same_for_everyone="an import never binds a service account",
+        needs_harness=True,
+    ),
+    # A rollback rewrites the draft, whose binding check needs an admin only for a service
+    # agent, which these tests do not make; an agent that is not there is not found alike.
+    ConditionalRoute(
+        "api/routes/agent.py::rollback_agent_version", "POST", f"{_AGENTS}/{{target}}/versions/1/rollback",
+        cases=(
+            Case("org", MEMBER, True, 404, "not found"),
+            Case("org", ADMIN, True, 404, "not found"),
+        ),
+        body={},
+        same_for_everyone="only a service agent's binding needs an admin, and these tests make none",
+    ),
+    # A knowledge base is published, and its publications listed or revoked, by an owner of
+    # it or an org admin. The gateway serves these under the harness and forwards them to
+    # the query service. The create's expiry is past, so whoever passes the check is
+    # refused for that and nothing is published.
+    ConditionalRoute(
+        "api/routes/knowledge_publications.py::create_publication", "POST", _PUBLICATIONS,
+        cases=(
+            Case("published_kb", MEMBER, False, 403, _NOT_THE_OWNER),
+            Case("published_kb", CREATOR, True, 422, "not in the future", absent=(_NOT_THE_OWNER,)),
+            Case("published_kb", ADMIN, True, 422, "not in the future", absent=(_NOT_THE_OWNER,)),
+        ),
+        body={"containerKind": "kb", "containerId": "{target}", "audience": {"org": True},
+              "mode": "answer_only", "expiresAt": 1},
+        forwards_to=_KNOWLEDGE_PUBLICATIONS, needs_harness=True,
+    ),
+    ConditionalRoute(
+        "api/routes/knowledge_publications.py::list_publications", "GET", _PUBLICATIONS,
+        cases=(
+            Case("published_kb", MEMBER, False, 403, _NOT_THE_OWNER),
+            Case("published_kb", CREATOR, True, 200, '"publications"', absent=(_NOT_THE_OWNER,)),
+            Case("published_kb", ADMIN, True, 200, '"publications"', absent=(_NOT_THE_OWNER,)),
+        ),
+        params={"containerKind": "kb", "containerId": "{target}"},
+        forwards_to=_KNOWLEDGE_PUBLICATIONS, needs_harness=True,
+    ),
+    ConditionalRoute(
+        "api/routes/knowledge_publications.py::revoke_publication", "DELETE", f"{_PUBLICATIONS}/{{target}}",
+        cases=(
+            Case("fresh_publication", MEMBER, False, 403, _NOT_THE_OWNER),
+            Case("fresh_publication", CREATOR, True, 200, "{target}"),
+            Case("fresh_publication", ADMIN, True, 200, "{target}"),
+        ),
+        forwards_to=f"{_KNOWLEDGE_PUBLICATIONS}/{{target}}", needs_harness=True,
     ),
 )
 

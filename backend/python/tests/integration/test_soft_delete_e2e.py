@@ -8,7 +8,7 @@ file that was already in the trash. A second file sits outside the folder.
 - A folder delete marks the folder and everything under it with one batch id,
   who deleted it and when, and keeps every node, edge and type doc.
 - The file already in the trash keeps its own batch.
-- Only ``softDeleteRecords`` is published, never ``deleteRecord``.
+- Nothing is published for indexing: no ``deleteRecord``, no ``softDeleteRecords``; vectors stay until the purge.
 - An attachments-only cascade and a single-record connector delete mark only
   what they reach.
 - A sync of an item the user deleted leaves it in the trash.
@@ -32,9 +32,10 @@ path only sets declared fields.
 Needs Docker services. A backend whose env var is set but cannot be reached
 fails, naming it; one that is not configured skips:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait neo4j-graph-it arango-graph-it
-  cd backend/python && pytest tests/integration/test_soft_delete_e2e.py -m integration
+  cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \
+    pytest tests/integration/test_soft_delete_e2e.py -m integration
 
 Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 """
@@ -72,6 +73,8 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.neo4j import neo4j_provider as neo4j_provider_module
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support import it_backends
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -80,9 +83,7 @@ if TYPE_CHECKING:
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
-NEO4J_URI = os.environ.get("NEO4J_IT_URI", "bolt://localhost:17687")
 NEO4J_PASSWORD = os.environ.get("NEO4J_IT_PASSWORD", "ensure-it-pass")
-ARANGO_URL = os.environ.get("ARANGO_IT_URL", "http://localhost:18529")
 ARANGO_PASSWORD = os.environ.get("ARANGO_IT_PASSWORD", "ensure-it-pass")
 ARANGO_DB = "soft_delete_it"
 
@@ -141,7 +142,8 @@ class _World:
 
 
 async def _connect_neo4j(monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:
-    monkeypatch.setenv("NEO4J_URI", NEO4J_URI)
+    neo4j_uri = it_backends.endpoint("NEO4J_IT_URI")
+    monkeypatch.setenv("NEO4J_URI", neo4j_uri)
     monkeypatch.setenv("NEO4J_USERNAME", "neo4j")
     monkeypatch.setenv("NEO4J_PASSWORD", NEO4J_PASSWORD)
     monkeypatch.setenv("NEO4J_DATABASE", "neo4j")
@@ -152,9 +154,10 @@ async def _connect_neo4j(monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:
 
 
 async def _connect_arango() -> IGraphDBProvider:
+    arango_url = it_backends.endpoint("ARANGO_IT_URL")
     config_service = MagicMock()
     config_service.get_config = AsyncMock(
-        return_value={"url": ARANGO_URL, "username": "root", "password": ARANGO_PASSWORD, "db": ARANGO_DB}
+        return_value={"url": arango_url, "username": "root", "password": ARANGO_PASSWORD, "db": ARANGO_DB}
     )
     provider = ArangoHTTPProvider(logger, config_service)
     if not await asyncio.wait_for(provider.connect(), timeout=60):
@@ -190,16 +193,13 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         try:
             graph = await (_connect_neo4j(monkeypatch) if request.param == "neo4j" else _connect_arango())
         except Exception as exc:
-            env = "NEO4J_IT_URI" if request.param == "neo4j" else "ARANGO_IT_URL"
-            if os.environ.get(env):
-                pytest.fail(f"{request.param} is configured ({env}) but not reachable: {exc!r}")
-            pytest.skip(f"{request.param} not configured ({env} unset) and not reachable locally: {exc!r}")
+            it_backends.unavailable("NEO4J_IT_URI" if request.param == "neo4j" else "ARANGO_IT_URL", exc)
         disconnect = getattr(graph, "disconnect", None)
         if disconnect is not None:
             cleanup.push_async_callback(disconnect)
         suffix = uuid.uuid4().hex[:10]
         producer = _Producer()
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.messaging_producer = producer
         w = _World(
             graph=graph, processor=processor, producer=producer,
@@ -346,11 +346,7 @@ async def test_a_folder_delete_moves_its_subtree_to_the_trash_as_one_batch(
     assert typed is not None and typed.is_deleted is True
 
     assert world.producer.of_type(EventTypes.DELETE_RECORD.value) == []
-    (event,) = world.producer.of_type(EventTypes.SOFT_DELETE_RECORDS.value)
-    assert set(event["payload"]["virtualRecordIds"]) == {
-        f"vr-{world.ids[n]}" for n in ("file_a", "file_b", "attachment")
-    }
-    assert event["payload"]["batchId"] == batches.pop()
+    assert world.producer.of_type(EventTypes.SOFT_DELETE_RECORDS.value) == []
 
 
 async def test_an_attachments_only_cascade_leaves_children_alone(
@@ -568,15 +564,14 @@ async def test_an_outlook_sync_delete_takes_the_message_and_its_attachments(
     docs = [await world.stored(n) for n in expected]
     assert {(d["deleteSource"], d.get("deletedByUserId")) for d in docs} == {("CONNECTOR", None)}
     assert len({d["deleteBatchId"] for d in docs}) == 1
-    (event,) = world.producer.of_type(EventTypes.SOFT_DELETE_RECORDS.value)
-    assert set(event["payload"]["virtualRecordIds"]) == {f"vr-{world.ids[n]}" for n in expected}
+    assert world.producer.of_type(EventTypes.SOFT_DELETE_RECORDS.value) == []
     assert world.producer.of_type(EventTypes.DELETE_RECORD.value) == []
 
     # The removal arriving again finds nothing live to act on.
     await world.processor.delete_record_by_external_id(
         world.mail_connector_id, f"ext-{world.ids['outlook_mail']}", world.user_id,
     )
-    assert len(world.producer.of_type(EventTypes.SOFT_DELETE_RECORDS.value)) == 1
+    assert {(await world.stored(n))["deleteBatchId"] for n in expected} == {docs[0]["deleteBatchId"]}
 
 
 @pytest.mark.parametrize("soft", [True, False], ids=["soft", "hard"])
@@ -655,8 +650,7 @@ async def test_a_folder_delete_takes_records_deeper_than_twenty_levels(
     assert result["success"] is True, result
     assert before - await _visible(world, names) == {"folder", "file_a", "file_b", "attachment", *levels, "deep_file"}
     if soft:
-        (event,) = world.producer.of_type(EventTypes.SOFT_DELETE_RECORDS.value)
-        assert f"vr-{world.ids['deep_file']}" in event["payload"]["virtualRecordIds"]
+        assert (await world.stored("deep_file"))["isDeleted"] is True
 
 
 # Neo4j only, and not collected for Arango at all: the graph jobs fail on any skip,

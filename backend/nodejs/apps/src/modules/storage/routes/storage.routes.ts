@@ -4,7 +4,6 @@ import { ValidationMiddleware } from '../../../libs/middlewares/validation.middl
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { AuthenticatedServiceRequest } from '../../../libs/middlewares/types';
 import { extensionToMimeType } from '../mimetypes/mimetypes';
-import { Logger } from '../../../libs/services/logger.service';
 import {
   UploadNewSchema,
   DocumentIdParams,
@@ -21,6 +20,7 @@ import {
   MoveTreeSchema,
   ConnectorIdParams,
   ConnectorVirtualRecordsSchema,
+  ConnectorDocumentsSchema,
   RelocateVirtualRecordsSchema,
   MissingDocumentsSchema,
   FlatRecordDocumentsQuery,
@@ -38,24 +38,28 @@ import {
   PurgePaidResultsSchema,
   PurgeBatchPaidResultsSchema,
   PurgeOrgPaidResultsSchema,
+  UploadsPageSchema,
 } from '../validators/validators';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { FileProcessorFactory } from '../../../libs/middlewares/file_processor/fp.factory';
 import { FileProcessorService } from '../../../libs/middlewares/file_processor/fp.service';
 import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.constant';
-import { getPlatformSettingsFromStore } from '../../configuration_manager/utils/util';
-import { KB_UPLOAD_LIMITS } from '../../knowledge_base/constants/kb.constants';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { StorageController } from '../controllers/storage.controller';
+import type { StorageControllerFactory } from '../container/storage.container';
 import { NotFoundError } from '../../../libs/errors/http.errors';
 import { AppConfig, loadAppConfig } from '../../tokens_manager/config/config';
 import { DefaultStorageConfig } from '../../tokens_manager/services/cm.service';
 import {
+  checkInternalUploadLimit,
+  internalUploadMaxBytes,
+} from '../utils/internal-upload-limit';
+import { orgHarnessOn } from '../../agent-harness/config';
+import {
   ARTIFACT_FILE_MAX_BYTES,
+  BUFFER_WRITE_MAX_BYTES,
   PAID_RESULT_FILE_MAX_BYTES,
 } from '../constants/constants';
-
-const logger = Logger.getInstance({ service: 'StorageRoutes' });
 
 // Service-token routes only. Storage scopes by org, not by record ACL, so a user
 // token must never reach these handlers; users go through /api/v1/knowledgeBase.
@@ -68,23 +72,20 @@ export function createStorageRouter(container: Container): Router {
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
   storageController.watchStorageType(keyValueStoreService);
 
-  // Resolve the platform-configured per-file upload cap so internal routes
-  // honour the same limit as the user-facing KB upload route.
-  const resolveMaxUploadSize = async (): Promise<number> => {
-    try {
-      const settings = await getPlatformSettingsFromStore(keyValueStoreService);
-      return settings.fileUploadMaxSizeBytes;
-    } catch {
-      return KB_UPLOAD_LIMITS.defaultMaxFileSizeBytes;
-    }
-  };
+  // J-26: a bad HARNESS_INPUT_MAX_MB stops the app at start, not at a run's first large input.
+  checkInternalUploadLimit();
 
   router.post(
     '/internal/upload',
     authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
     async (req: AuthenticatedServiceRequest, res: Response, next: NextFunction) => {
       try {
-        const maxFileSize = await resolveMaxUploadSize();
+        const orgId: unknown = req.tokenPayload?.orgId;
+        const maxFileSize = internalUploadMaxBytes(
+          // The same limit as the user-facing KB upload route.
+          await storageController.uploadSizeLimitBytes(req),
+          await orgHarnessOn(typeof orgId === 'string' ? orgId : null),
+        );
         const service = new FileProcessorService({
           fieldName: 'file',
           allowedMimeTypes: Object.values(extensionToMimeType),
@@ -623,6 +624,24 @@ export function createStorageRouter(container: Container): Router {
     },
   );
 
+  router.get(
+    '/internal/connector/:connectorId/documents',
+    authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
+    ValidationMiddleware.validate(ConnectorDocumentsSchema),
+    async (
+      req: AuthenticatedServiceRequest,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        await storageController.listConnectorDocuments(req, res, next);
+        return;
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   router.delete(
     '/internal/connector/:connectorId',
     authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
@@ -651,6 +670,24 @@ export function createStorageRouter(container: Container): Router {
     ): Promise<void> => {
       try {
         await storageController.findMissingDocuments(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get(
+    '/internal/uploads/page',
+    authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
+    ValidationMiddleware.validate(UploadsPageSchema),
+    async (
+      req: AuthenticatedServiceRequest,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        await storageController.pageUploads(req, res, next);
+        return;
       } catch (error) {
         next(error);
       }
@@ -701,7 +738,7 @@ export function createStorageRouter(container: Container): Router {
       maxFilesAllowed: 1,
       isMultipleFilesAllowed: false,
       processingType: FileProcessingType.BUFFER,
-      maxFileSize: 1024 * 1024 * 100,
+      maxFileSize: BUFFER_WRITE_MAX_BYTES,
       strictFileUpload: true,
     }).getMiddleware,
     ValidationMiddleware.validate(DocumentIdParams),
@@ -723,7 +760,7 @@ export function createStorageRouter(container: Container): Router {
     authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
     async (req: AuthenticatedServiceRequest, res: Response, next: NextFunction) => {
       try {
-        const maxFileSize = await resolveMaxUploadSize();
+        const maxFileSize = await storageController.uploadSizeLimitBytes(req);
         const service = new FileProcessorService({
           fieldName: 'file',
           allowedMimeTypes: Object.values(extensionToMimeType),
@@ -801,6 +838,24 @@ export function createStorageRouter(container: Container): Router {
   );
 
   router.post(
+    '/internal/:documentId/abandonUnstored',
+    authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
+    ValidationMiddleware.validate(DirectUploadSchema),
+    async (
+      req: AuthenticatedServiceRequest,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        await storageController.abandonUnstored(req, res, next);
+        return;
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
     '/internal/:documentId/directUpload',
     authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
     ValidationMiddleware.validate(DirectUploadSchema),
@@ -850,16 +905,17 @@ export function createStorageRouter(container: Container): Router {
           .rebind<DefaultStorageConfig>('StorageConfig')
           .toDynamicValue(() => storageConfig);
 
+        const controllerFactory = container.get<StorageControllerFactory>(
+          'StorageControllerFactory',
+        );
         container
           .rebind<StorageController>('StorageController')
-          .toDynamicValue(() => {
-            return new StorageController(
-              storageConfig,
-              logger,
-              keyValueStoreService,
-              updatedConfig.scopedJwtSecret,
-            );
-          });
+          .toDynamicValue(() =>
+            controllerFactory(storageConfig, updatedConfig),
+          );
+        // The handlers above hold this variable, so the new configuration
+        // reaches them only through it.
+        storageController = controllerFactory(storageConfig, updatedConfig);
         res.status(200).json({
           message: 'Storage configuration updated successfully',
         });

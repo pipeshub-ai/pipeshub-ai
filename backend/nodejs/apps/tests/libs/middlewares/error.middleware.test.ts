@@ -1,4 +1,10 @@
 import 'reflect-metadata'
+import http from 'http'
+import net from 'net'
+import { once } from 'events'
+import { AddressInfo } from 'net'
+import express from 'express'
+import multer from 'multer'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { envGuard } from '../../helpers/env-guard'
@@ -11,13 +17,25 @@ import {
   NotFoundError,
   InternalServerError,
   ServiceUnavailableError,
+  ExpectedRefusalError,
+  HttpError,
+  GoneError,
+  LargePayloadError,
+  ConflictError,
+  TooManyRequestsError,
+  BadGatewayError,
+  GatewayTimeoutError,
+  UnprocessableEntityError,
+  NotImplementedError,
 } from '../../../src/libs/errors/http.errors'
 import { ValidationError } from '../../../src/libs/errors/validation.error'
+import { StorageUrlParseError } from '../../../src/libs/errors/storage.errors'
+import { DomainHttpError, PublicDetailValue } from '../../../src/libs/errors/domain-http.error'
 import { markClientSafe } from '../../../src/libs/errors/reader-friendly'
 import { KafkaError } from '../../../src/libs/errors/kafka.errors'
 import { RedisServiceNotInitializedError } from '../../../src/libs/errors/redis.errors'
 import { ConnectionError } from '../../../src/libs/errors/database.errors'
-import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../src/libs/errors/backend-error'
+import { handleBackendError, SERVICE_UNAVAILABLE_MESSAGE } from '../../../src/libs/errors/backend-error'
 import { INVALID_PATH_SEGMENT_MESSAGE } from '../../../src/libs/middlewares/safe-path-params.middleware'
 import { Logger } from '../../../src/libs/services/logger.service'
 import { MongoNetworkError, MongoServerSelectionError } from 'mongodb'
@@ -59,6 +77,18 @@ function createMockResponse(): any {
 
 function createMockNext(): sinon.SinonStub {
   return sinon.stub()
+}
+
+class TestDomainError extends DomainHttpError {
+  constructor(
+    status: number,
+    code: string,
+    details?: Readonly<Record<string, PublicDetailValue>>,
+    metadata?: Record<string, unknown>,
+  ) {
+    super(code, 'This conversation is busy. Try again shortly.', status, details)
+    if (metadata) (this as { metadata?: unknown }).metadata = metadata
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -327,6 +357,94 @@ describe('ErrorMiddleware', () => {
     })
   })
 
+  describe('multer and busboy refusals of a multipart body', () => {
+    const TOO_LARGE = "The upload is too large: a file, or the number of files or fields, is over this route's limit."
+    const UNREADABLE = 'The upload could not be read. Send it as multipart/form-data with the expected file field.'
+
+    function answer(error: Error): { status: number; body: any } {
+      const res = createMockResponse()
+      handler(error, createMockRequest({ method: 'POST' }), res, createMockNext())
+      return { status: res.status.firstCall.args[0], body: res.json.firstCall.args[0] }
+    }
+
+    for (const code of [
+      'LIMIT_FILE_SIZE',
+      'LIMIT_FILE_COUNT',
+      'LIMIT_PART_COUNT',
+      'LIMIT_FIELD_KEY',
+      'LIMIT_FIELD_VALUE',
+      'LIMIT_FIELD_COUNT',
+    ] as const) {
+      it(`answers multer's ${code} with 413 and a fixed sentence`, () => {
+        const { status, body } = answer(new multer.MulterError(code, 'secretfieldxyz'))
+        expect(status).to.equal(413)
+        expect(body.error).to.include({ code: 'HTTP_PAYLOAD_TOO_LARGE', message: TOO_LARGE })
+        expect(JSON.stringify(body)).to.not.include('secretfieldxyz')
+      })
+    }
+
+    // multer 2.5's other codes, LIMIT_UNEXPECTED_FILE (a file under another part name) included, are the upload sent wrong.
+    for (const code of [
+      'LIMIT_UNEXPECTED_FILE',
+      'MISSING_FIELD_NAME',
+      'INVALID_FIELD_NAME',
+      'LIMIT_FIELD_NESTING',
+      'LIMIT_FIELD_ARRAY_INDEX',
+      'STREAM_DESTROYED',
+    ]) {
+      it(`answers multer's ${code} with 400 and a fixed sentence`, () => {
+        const { status, body } = answer(new multer.MulterError(code as multer.ErrorCode, 'secretfieldxyz'))
+        expect(status).to.equal(400)
+        expect(body.error).to.include({ code: 'HTTP_BAD_REQUEST', message: UNREADABLE })
+        expect(JSON.stringify(body)).to.not.include('secretfieldxyz')
+      })
+    }
+
+    for (const message of [
+      'Unexpected end of form',
+      'Unexpected end of file',
+      'Malformed part header',
+      'Multipart: Boundary not found',
+      'Malformed urlencoded form',
+      'Malformed content type',
+      'Missing Content-Type',
+      'Unsupported content type: multipart/mixed; secret=SECRET123',
+    ]) {
+      it(`answers busboy's "${message}" with 400 and does not echo it`, () => {
+        const { status, body } = answer(new Error(message))
+        expect(status).to.equal(400)
+        expect(body.error).to.include({ code: 'HTTP_BAD_REQUEST', message: UNREADABLE })
+        expect(JSON.stringify(body)).to.not.include('SECRET123')
+      })
+    }
+
+    it('logs a refusal once at warn as bad_request, without the library error', () => {
+      const error = new multer.MulterError('LIMIT_FILE_SIZE')
+
+      answer(error)
+
+      expect(loggerErrorStub.called).to.be.false
+      expect(loggerWarnStub.calledOnce).to.be.true
+      const fields = loggerWarnStub.firstCall.args[1]
+      expect(fields).to.include({ status: 413, error_class: 'bad_request', error_type: 'LargePayloadError' })
+      expect(fields.error).to.not.equal(error)
+    })
+
+    for (const [label, error] of [
+      ['a plain error', new Error('boom')],
+      ['a message that only starts like busboy\'s', new Error('Unexpected end of form data from the cache')],
+      ['a message that only mentions a content type', new Error('Bad content type from the provider')],
+      ['an error with no message', Object.assign(new Error(), { message: undefined })],
+    ] as const) {
+      it(`keeps ${label} on the 500 path`, () => {
+        const { status, body } = answer(error as Error)
+        expect(status).to.equal(500)
+        expect(body.error.code).to.equal('INTERNAL_ERROR')
+        expect(loggerErrorStub.calledOnce).to.be.true
+      })
+    }
+  })
+
   describe('BaseError handling', () => {
     it('should respond with correct status code for BadRequestError', () => {
       const error = new BadRequestError('Invalid input')
@@ -341,6 +459,48 @@ describe('ErrorMiddleware', () => {
       const response = res.json.firstCall.args[0]
       expect(response.error.code).to.equal('HTTP_BAD_REQUEST')
       expect(response.error.message).to.equal('Invalid input')
+    })
+
+    it('relays the reason a model check refused with, as its own field, capped', () => {
+      const error = new BadRequestError('The gateway refused the test call.', { reasonCode: 'budget_exceeded', reason: 'budget exceeded: 100.0048 >= 100.0000 dollars' })
+      const res = createMockResponse()
+
+      handler(error, createMockRequest(), res, createMockNext())
+
+      const response = res.json.firstCall.args[0]
+      expect(response.error.reason).to.equal('budget exceeded: 100.0048 >= 100.0000 dollars')
+      expect(response.error.reasonCode).to.equal('budget_exceeded')
+
+      const long = new BadRequestError('x', { reason: 'y'.repeat(2000) })
+      const res2 = createMockResponse()
+      handler(long, createMockRequest(), res2, createMockNext())
+      expect(res2.json.firstCall.args[0].error.reason).to.have.length(300)
+    })
+
+    it("relays an upper-case refusal code (a Private AI mode's), and never a mixed-case word or a sentence", () => {
+      const res = createMockResponse()
+      handler(new BadRequestError('Not local.', { reasonCode: 'AI_MODE_MODEL_NOT_LOCAL' }), createMockRequest(), res, createMockNext())
+      expect(res.json.firstCall.args[0].error.reasonCode).to.equal('AI_MODE_MODEL_NOT_LOCAL')
+      for (const notACode of ['Ai_Mode', 'two words', 'AI-MODE', 'a'.repeat(70)]) {
+        const r = createMockResponse()
+        handler(new BadRequestError('x', { reasonCode: notACode }), createMockRequest(), r, createMockNext())
+        expect(r.json.firstCall.args[0].error).to.not.have.property('reasonCode')
+      }
+    })
+
+    it('does not relay a reason that is not text, or one on a failure of our own plumbing', () => {
+      const res = createMockResponse()
+      handler(new BadRequestError('x', { reason: { nested: 'object' } }), createMockRequest(), res, createMockNext())
+      expect(res.json.firstCall.args[0].error).to.not.have.property('reason')
+      for (const notText of [42, true, ['a'], null]) {
+        const r = createMockResponse()
+        handler(new BadRequestError('x', { reason: notText }), createMockRequest(), r, createMockNext())
+        expect(r.json.firstCall.args[0].error).to.not.have.property('reason')
+      }
+
+      const res2 = createMockResponse()
+      handler(new KafkaError('broker host kafka-1:9092 refused', { reason: 'kafka-1:9092' } as any), createMockRequest(), res2, createMockNext())
+      expect(res2.json.firstCall.args[0].error).to.not.have.property('reason')
     })
 
     it('should respond with 401 for UnauthorizedError', () => {
@@ -378,6 +538,27 @@ describe('ErrorMiddleware', () => {
       handler(error, req, res, next)
 
       expect(res.status.calledWith(404)).to.be.true
+    })
+
+    it('logs an expected refusal at info with its code, not as an error with a stack', () => {
+      const res = createMockResponse()
+      handler(
+        new ExpectedRefusalError('AGENT_HARNESS_RUN_NOT_CLAIMABLE', 'Run is not claimable', 409),
+        createMockRequest({ method: 'POST', path: '/runs/r-1/claim', context: { requestId: 'req-9' } }),
+        res,
+        createMockNext(),
+      )
+
+      expect(res.status.calledWith(409)).to.be.true
+      expect(res.json.firstCall.args[0].error.code).to.equal('HTTP_AGENT_HARNESS_RUN_NOT_CLAIMABLE')
+      expect(loggerErrorStub.called).to.be.false
+      const info = (ErrorMiddleware as any).logger.info as sinon.SinonStub
+      expect(info.calledOnce).to.be.true
+      // The one line of a failed request (main #5516), at info: the request id comes from the request context.
+      const [message, meta] = info.firstCall.args
+      expect(message).to.equal('http.request.error')
+      expect(meta).to.include({ method: 'POST', status: 409, error_class: 'conflict', outcome: 'failure' })
+      expect(meta.error.code).to.equal('HTTP_AGENT_HARNESS_RUN_NOT_CLAIMABLE')
     })
 
     it('should respond with 500 for InternalServerError', () => {
@@ -437,6 +618,41 @@ describe('ErrorMiddleware', () => {
       expect(response.error.message).to.equal('Validation failed')
     })
 
+    it('should send field errors for a ValidationError, naming body fields as the form sent them', () => {
+      const error = new ValidationError('Name must be at most 100 characters.', [
+        { field: 'body.name', message: 'Name must be at most 100 characters.', code: 'TOO_BIG' },
+        { field: 'body.name', message: 'second message for the same field', code: 'X' },
+        { field: 'query.page', message: 'Page must be at least 1.', code: 'TOO_SMALL' },
+      ])
+      const res = createMockResponse()
+
+      handler(error, createMockRequest(), res, createMockNext())
+
+      const response = res.json.firstCall.args[0]
+      expect(response.error.fieldErrors).to.deep.equal([
+        { field: 'name', message: 'Name must be at most 100 characters.', code: 'TOO_BIG' },
+        { field: 'query.page', message: 'Page must be at least 1.', code: 'TOO_SMALL' },
+      ])
+    })
+
+    it('should send field errors a client error carries in metadata, and none for a 5xx', () => {
+      const dup = new BadRequestError('Group already exists', {
+        fieldErrors: [{ field: 'name', message: 'Group already exists', code: 'DUPLICATE' }],
+      })
+      const res = createMockResponse()
+      handler(dup, createMockRequest(), res, createMockNext())
+      expect(res.json.firstCall.args[0].error.fieldErrors).to.deep.equal([
+        { field: 'name', message: 'Group already exists', code: 'DUPLICATE' },
+      ])
+
+      const boom = new InternalServerError('x', {
+        fieldErrors: [{ field: 'name', message: 'secret internals' }],
+      })
+      const res5 = createMockResponse()
+      handler(boom, createMockRequest(), res5, createMockNext())
+      expect(res5.json.firstCall.args[0].error).to.not.have.property('fieldErrors')
+    })
+
     it('should include metadata in development mode', () => {
       process.env.NODE_ENV = 'development'
 
@@ -449,6 +665,19 @@ describe('ErrorMiddleware', () => {
 
       const response = res.json.firstCall.args[0]
       expect(response.error.metadata).to.deep.equal({ extra: 'info' })
+    })
+
+    it("never answers a storage vendor's text, in development either", () => {
+      process.env.NODE_ENV = 'development'
+      const error = new StorageUrlParseError('Invalid S3 URL format', { originalError: 'n5o-vendor-text bucket/org/report.pdf', code: 'ERR_INVALID_URL' })
+      const res = createMockResponse()
+
+      handler(error, createMockRequest(), res, createMockNext())
+
+      expect(res.status.calledWith(400)).to.be.true
+      const response = res.json.firstCall.args[0]
+      expect(response.error.metadata).to.include({ code: 'ERR_INVALID_URL' })
+      expect(JSON.stringify(response)).to.not.contain('n5o-vendor-text')
     })
 
     for (const mode of ['development', 'production']) {
@@ -977,6 +1206,313 @@ describe('ErrorMiddleware', () => {
         // (the error's own stack names mocha's files, so the user agent is checked on the fields)
         expect(JSON.stringify({ ...calls[0]!.args[1], error: undefined })).to.not.contain('mocha')
       })
+    }
+  })
+
+  // -----------------------------------------------------------------------
+  // today's bodies carry no `details` key
+  // -----------------------------------------------------------------------
+  describe('error bodies today (no details key)', () => {
+    const wording = 'We could not do that. Please try again.'
+    const cases: Array<[string, () => Error, number, string, string]> = [
+      ['BadRequestError', () => new BadRequestError(wording, { details: 'x' }), 400, 'HTTP_BAD_REQUEST', wording],
+      ['UnauthorizedError', () => new UnauthorizedError(wording), 401, 'HTTP_UNAUTHORIZED', wording],
+      ['ForbiddenError', () => new ForbiddenError(wording), 403, 'HTTP_FORBIDDEN', wording],
+      ['NotFoundError', () => new NotFoundError(wording), 404, 'HTTP_NOT_FOUND', wording],
+      ['ConflictError', () => new ConflictError(wording, { details: { a: 1 } }), 409, 'HTTP_CONFLICT', wording],
+      ['GoneError', () => new GoneError(wording), 410, 'HTTP_GONE', wording],
+      ['LargePayloadError', () => new LargePayloadError(wording), 413, 'HTTP_PAYLOAD_TOO_LARGE', wording],
+      ['UnprocessableEntityError', () => new UnprocessableEntityError(wording), 422, 'HTTP_UNPROCESSABLE_ENTITY', wording],
+      ['TooManyRequestsError', () => new TooManyRequestsError(wording), 429, 'HTTP_TOO_MANY_REQUESTS', wording],
+      ['InternalServerError', () => new InternalServerError(wording), 500, 'HTTP_INTERNAL_SERVER_ERROR', wording],
+      ['NotImplementedError', () => new NotImplementedError(wording), 501, 'HTTP_NOT_IMPLEMENTED', wording],
+      ['BadGatewayError', () => new BadGatewayError(wording), 502, 'HTTP_BAD_GATEWAY', wording],
+      ['ServiceUnavailableError', () => new ServiceUnavailableError(wording), 503, 'HTTP_SERVICE_UNAVAILABLE', wording],
+      ['GatewayTimeoutError', () => new GatewayTimeoutError(wording), 504, 'HTTP_GATEWAY_TIMEOUT', wording],
+      ['HttpError', () => new HttpError('CUSTOM', wording, 418), 418, 'HTTP_CUSTOM', wording],
+      ['ValidationError', () => new ValidationError('Bad input', []), 400, 'VALIDATION_ERROR', 'Bad input'],
+      ['KafkaError', () => new KafkaError('Error publishing'), 503, 'INTERNAL_ERROR', "Something went wrong on PipesHub's side. Please try again; if it keeps happening, ask your admin for help."],
+      ['ConnectionError', () => new ConnectionError('Failed to connect'), 503, 'INTERNAL_ERROR', "Something went wrong on PipesHub's side. Please try again; if it keeps happening, ask your admin for help."],
+    ]
+
+    for (const nodeEnv of ['development', 'production']) {
+      for (const [label, make, status, code, message] of cases) {
+        it(`${label} in ${nodeEnv}: same status, code and message, no details key`, () => {
+          process.env.NODE_ENV = nodeEnv
+          const res = createMockResponse()
+          handler(make(), createMockRequest({ context: { requestId: 'r-1' } }), res, createMockNext())
+
+          expect(res.status.firstCall.args[0]).to.equal(status)
+          const body = res.json.firstCall.args[0]
+          expect(Object.keys(body)).to.deep.equal(['error'])
+          expect(body.error).to.not.have.property('details')
+          expect(body.error.code).to.equal(code)
+          expect(body.error.message).to.equal(message)
+          expect(body.error.requestId).to.equal('r-1')
+          const allowed = nodeEnv === 'development'
+            ? ['code', 'message', 'requestId', 'metadata']
+            : ['code', 'message', 'requestId']
+          expect(Object.keys(body.error).every((k) => allowed.includes(k))).to.equal(true)
+        })
+      }
+    }
+  })
+
+  describe('DomainHttpError', () => {
+    const details = { activeRun: { userId: 'u1', startedAt: '2026-10-01T00:00:00.000Z' } }
+
+    it('sends the unprefixed code and details in production, without metadata', () => {
+      process.env.NODE_ENV = 'production'
+      const res = createMockResponse()
+      handler(
+        new TestDomainError(409, 'CONVERSATION_BUSY', details, { internal: 'x' }),
+        createMockRequest({ context: { requestId: 'r-9' } }),
+        res,
+        createMockNext(),
+      )
+
+      expect(res.status.firstCall.args[0]).to.equal(409)
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        error: {
+          code: 'CONVERSATION_BUSY',
+          message: 'This conversation is busy. Try again shortly.',
+          requestId: 'r-9',
+          details,
+        },
+      })
+    })
+
+    it('sends details and metadata in development', () => {
+      process.env.NODE_ENV = 'development'
+      const res = createMockResponse()
+      handler(
+        new TestDomainError(409, 'CONVERSATION_BUSY', details, { internal: 'x' }),
+        createMockRequest(),
+        res,
+        createMockNext(),
+      )
+      const body = res.json.firstCall.args[0].error
+      expect(body.details).to.deep.equal(details)
+      expect(body.metadata).to.deep.equal({ internal: 'x' })
+    })
+
+    it('omits details when the error has none', () => {
+      process.env.NODE_ENV = 'production'
+      const res = createMockResponse()
+      handler(new TestDomainError(409, 'CONVERSATION_BUSY'), createMockRequest(), res, createMockNext())
+      expect(res.json.firstCall.args[0].error).to.not.have.property('details')
+    })
+
+    it('keeps code and message of a 503 domain error; a 503 HttpError behaves as today', () => {
+      process.env.NODE_ENV = 'production'
+      const res = createMockResponse()
+      handler(
+        new TestDomainError(503, 'TEAM_RESOLUTION_UNAVAILABLE', { retryable: true }),
+        createMockRequest(),
+        res,
+        createMockNext(),
+      )
+      const body = res.json.firstCall.args[0].error
+      expect(res.status.firstCall.args[0]).to.equal(503)
+      expect(body.code).to.equal('TEAM_RESOLUTION_UNAVAILABLE')
+      expect(body.message).to.equal('This conversation is busy. Try again shortly.')
+      expect(body.details).to.deep.equal({ retryable: true })
+
+      const res2 = createMockResponse()
+      handler(new ServiceUnavailableError('down'), createMockRequest(), res2, createMockNext())
+      const body2 = res2.json.firstCall.args[0].error
+      expect(body2.code).to.equal('HTTP_SERVICE_UNAVAILABLE')
+      expect(body2).to.not.have.property('details')
+    })
+  })
+})
+
+// E5: a relayed Python refusal answers in the envelope with its words, its fields and its form errors.
+describe('ErrorMiddleware: relayed details', () => {
+  const env = envGuard()
+  let handler: ReturnType<typeof ErrorMiddleware.handleError>
+  let originalLogger: any
+
+  beforeEach(() => {
+    env.snapshot()
+    process.env.NODE_ENV = 'production'
+    originalLogger = (ErrorMiddleware as any).logger
+    ;(ErrorMiddleware as any).logger = { error: sinon.stub(), warn: sinon.stub(), info: sinon.stub(), debug: sinon.stub() }
+    handler = ErrorMiddleware.handleError()
+  })
+
+  afterEach(() => {
+    env.restore()
+    ;(ErrorMiddleware as any).logger = originalLogger
+    sinon.restore()
+  })
+
+  const answer = (error: Error): { status: number; body: any } => {
+    const res = createMockResponse()
+    handler(error, createMockRequest({ context: { requestId: 'r-5' } }), res, createMockNext())
+    return { status: res.status.firstCall.args[0], body: res.json.firstCall.args[0] }
+  }
+
+  it('a skill edit conflict: the message is the sentence and its fields are error.details', () => {
+    const { status, body } = answer(
+      handleBackendError(
+        {
+          response: {
+            status: 409,
+            data: { detail: { message: 'This skill was changed by someone else.', currentUpdatedAt: 99, currentVersion: '1.0.3' } },
+          },
+        },
+        'update skill',
+      ),
+    )
+    expect(status).to.equal(409)
+    expect(body).to.deep.equal({
+      error: {
+        code: 'HTTP_CONFLICT',
+        message: 'This skill was changed by someone else.',
+        requestId: 'r-5',
+        details: { currentUpdatedAt: 99, currentVersion: '1.0.3' },
+      },
+    })
+  })
+
+  it('a 422 list: the message names the fields and error.fieldErrors lets a form mark them', () => {
+    const { status, body } = answer(
+      handleBackendError(
+        {
+          statusCode: 422,
+          data: {
+            detail: [
+              { type: 'missing', loc: ['body', 'name'], msg: 'Field required' },
+              { type: 'missing', loc: ['body', 'email'], msg: 'Field required' },
+            ],
+          },
+        },
+        'create user',
+      ),
+    )
+    expect(status).to.equal(422)
+    expect(body.error.message).to.equal('Name: Field required; Email: Field required')
+    expect(body.error.fieldErrors).to.deep.equal([
+      { field: 'name', message: 'Field required' },
+      { field: 'email', message: 'Field required' },
+    ])
+  })
+
+  it('a 5xx never sends relayed details', () => {
+    const { body } = answer(new BadGatewayError('We could not do that.', { relayedDetails: { host: 'x' } }))
+    expect(body.error).to.not.have.property('details')
+  })
+
+  it('a relayed value that is not an object is not sent', () => {
+    const { body } = answer(new ConflictError('Taken.', { relayedDetails: ['a'] }))
+    expect(body.error).to.not.have.property('details')
+  })
+
+  it('a domain error keeps its own publicDetails', () => {
+    const { body } = answer(new TestDomainError(409, 'CONVERSATION_BUSY', { runId: 'r1' }, { relayedDetails: { other: 1 } }))
+    expect(body.error.details).to.deep.equal({ runId: 'r1' })
+  })
+})
+
+describe('ErrorMiddleware with a client that aborts its own request', () => {
+  let logged: Array<{ level: string; message: string }>
+  let originalLogger: any
+  let server: http.Server
+  let port: number
+  let handled: Promise<void>
+
+  beforeEach(async () => {
+    logged = []
+    originalLogger = (ErrorMiddleware as any).logger
+    const record = (level: string) => (message: string) => {
+      logged.push({ level, message })
+    }
+    ;(ErrorMiddleware as any).logger = {
+      error: record('error'),
+      warn: record('warn'),
+      info: record('info'),
+      debug: record('debug'),
+    }
+    let done!: () => void
+    handled = new Promise((resolve) => {
+      done = resolve
+    })
+    const app = express()
+    app.use(express.json())
+    app.post('/renew', (_req, res) => {
+      res.json({ ok: true })
+    })
+    const handle = ErrorMiddleware.handleError()
+    app.use((error: Error, req: any, res: any, next: any) => {
+      handle(error, req, res, next)
+      done()
+    })
+    server = app.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    port = (server.address() as AddressInfo).port
+  })
+
+  afterEach(async () => {
+    ;(ErrorMiddleware as any).logger = originalLogger
+    server.close()
+  })
+
+  it('logs the abort below ERROR: the client left, the server did not fail', async () => {
+    // A worker killed mid-renew: the headers promise a body that never arrives.
+    const socket = net.connect(port, '127.0.0.1')
+    await once(socket, 'connect')
+    socket.write(
+      'POST /renew HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 86\r\n\r\n{"fence":',
+    )
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    socket.destroy()
+    await handled
+
+    expect(logged.filter((l) => l.level === 'error')).to.deep.equal([])
+    expect(logged.map((l) => l.message)).to.include('Request aborted by the client')
+  })
+
+  it('answers a client that stays with a malformed body, and does not take it for an abort', async () => {
+    const response = await fetch(`http://127.0.0.1:${port}/renew`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"fence":',
+    })
+    await handled
+    expect(logged.some((l) => l.message === 'Request aborted by the client')).to.equal(false)
+    expect(response.status).to.be.greaterThanOrEqual(400)
+  })
+
+  it('answers a reset from a service the route called: the client is still there, so it is no abort', async () => {
+    const upstream = net.createServer((socket) => socket.destroy())
+    upstream.listen(0, '127.0.0.1')
+    await once(upstream, 'listening')
+    const upstreamPort = (upstream.address() as AddressInfo).port
+    const app = express()
+    app.use(express.json())
+    app.post('/relay', (_req, _res, next) => {
+      const call = net.connect(upstreamPort, '127.0.0.1')
+      call.on('connect', () => call.write('GET / HTTP/1.1\r\nHost: x\r\n\r\n'))
+      call.on('error', next)
+      call.on('close', () => next(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })))
+    })
+    const handle = ErrorMiddleware.handleError()
+    app.use((error: Error, req: any, res: any, next: any) => handle(error, req, res, next))
+    const relay = app.listen(0, '127.0.0.1')
+    await once(relay, 'listening')
+    try {
+      const response = await fetch(`http://127.0.0.1:${(relay.address() as AddressInfo).port}/relay`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{"a":1}',
+        signal: AbortSignal.timeout(5000),
+      })
+      expect(response.status).to.be.greaterThanOrEqual(500)
+      expect(logged.some((l) => l.message === 'Request aborted by the client')).to.equal(false)
+    } finally {
+      relay.close()
+      upstream.close()
     }
   })
 })

@@ -9,6 +9,7 @@ import pytest
 from app.agents.actions.knowledge_graph.ops import entity_discovery, entity_filters
 from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     INCOMPLETE_NOTE,
+    PREPARING_NOTE,
     execute_search_entities,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
@@ -17,6 +18,12 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
     LIMITED_SCOPE_NOTE,
     RECORD_SCOPED_ENTITY_CACHE_KEY,
 )
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KnowledgeGraphMode,
+    KnowledgeGraphPolicy,
+)
+from app.modules.agents.context.named_sources import NAMED_SOURCES_KEY, NamedSources
+from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     EntityAccessError,
@@ -28,6 +35,8 @@ from app.modules.retrieval.selection_scope import SelectionScope
 from app.modules.retrieval.title_hits import TITLE_SEARCH_TOP_K
 from tests.support.log_capture import assert_text_free
 from tests.support.provider_errors import SENTINELS, openai_error, with_cause
+from tests.support.settle import settle
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 CONTEXT = EntityAccessContext(
     org_id="org-1",
@@ -126,7 +135,7 @@ class TestGuards:
     async def test_a_named_entity_search_with_the_flag_off_does_not_search_every_type(
         self, patched, monkeypatch, ask,
     ) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=False))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False))
         ok, text = await execute_search_entities(_state(), "acme", **ask)
         assert ok is False
         assert json.loads(text)["message"] == entity_discovery.NAMED_ENTITIES_DISABLED_MSG
@@ -134,7 +143,7 @@ class TestGuards:
 
     @pytest.mark.asyncio
     async def test_the_flag_off_drops_only_the_named_entity_type(self, patched, monkeypatch) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=False))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False))
         ok, _ = await execute_search_entities(
             _state(), "acme", entity_types=["named_entity", "topic"], named_entity_kinds=["currency"],
         )
@@ -144,11 +153,13 @@ class TestGuards:
 
     @pytest.mark.asyncio
     async def test_a_kind_given_as_an_entity_type_searches_named_entities(self, patched, monkeypatch) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
         ok, text = await execute_search_entities(_state(), "ValeHealth", entity_types=["organization", "record"])
         assert ok is True
         assert "ignoredEntityTypes" not in json.loads(text)
         _, search_kwargs = patched[1].call_args_list[0]
+        # The extractor files a product as its company and back, so a kind
+        # filter reaches the related kind too (#5003).
         assert (search_kwargs["entity_types"], search_kwargs["kinds"]) == (
             ["organization", "record", "named_entity"], ["organization", "product"],
         )
@@ -157,7 +168,7 @@ class TestGuards:
     async def test_an_organisation_search_with_extraction_off_searches_the_organisation_entities(
         self, patched, monkeypatch,
     ) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=False))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False))
         ok, _ = await execute_search_entities(_state(), "Orrin Biotech", entity_types=["organization"])
         assert ok is True
         _, search_kwargs = patched[1].call_args_list[0]
@@ -170,7 +181,7 @@ class TestGuards:
         # "person" is both an entity type (the members records name) and a
         # named-entity kind: read as the kind alone, every people lookup failed
         # while extraction was off, the default.
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=False))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False))
         ok, _ = await execute_search_entities(_state(), "Mira Kowalski", entity_types=["person"])
         assert ok is True
         _, search_kwargs = patched[1].call_args_list[0]
@@ -180,7 +191,7 @@ class TestGuards:
     async def test_a_person_search_with_extraction_on_also_searches_named_people(
         self, patched, monkeypatch,
     ) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
         ok, _ = await execute_search_entities(_state(), "Mira Kowalski", entity_types=["person"])
         assert ok is True
         _, search_kwargs = patched[1].call_args_list[0]
@@ -191,11 +202,17 @@ class TestGuards:
     async def test_an_explicit_named_entity_search_is_not_narrowed_by_a_type_that_is_also_a_kind(
         self, patched, monkeypatch, entity_type,
     ) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
         ok, _ = await execute_search_entities(_state(), "Mira", entity_types=[entity_type, "named_entity"])
         assert ok is True
         _, search_kwargs = patched[1].call_args_list[0]
         assert (search_kwargs["entity_types"], search_kwargs["kinds"]) == ([entity_type, "named_entity"], None)
+    async def test_the_taxonomy_mode_does_not_search_people_as_entities(self, patched, monkeypatch) -> None:
+        taxonomy = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY)
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: taxonomy)
+        ok, _ = await execute_search_entities(_state(), "Mira Kowalski", entity_types=["person"])
+        assert ok is False
+        patched[1].assert_not_called()
 
     @pytest.mark.asyncio
     async def test_access_failure_is_a_failed_call_not_empty_results(self, patched) -> None:
@@ -241,6 +258,21 @@ class TestResultsTheDeadlineCutShort:
         assert payload["incomplete"] is True and "may be missing" in payload["incompleteNote"]
 
     @pytest.mark.asyncio
+    async def test_a_kind_search_while_facets_are_pending_says_the_kind_is_still_being_prepared(self, patched) -> None:
+        patched[1].return_value = EntitySearchHits([], preparing=True)
+        ok, text = await execute_search_entities(_state(), "atlas")
+        payload = json.loads(text)
+        assert ok is True and payload["results"] == []
+        assert payload["incomplete"] is True and payload["incompleteNote"] == PREPARING_NOTE
+        assert "still being prepared" in PREPARING_NOTE and "time ran out" not in PREPARING_NOTE.lower()
+
+    @pytest.mark.asyncio
+    async def test_a_search_both_cut_short_and_preparing_gives_both_reasons(self, patched) -> None:
+        patched[1].return_value = EntitySearchHits([], incomplete=True, preparing=True)
+        payload = json.loads((await execute_search_entities(_state(), "atlas"))[1])
+        assert INCOMPLETE_NOTE in payload["incompleteNote"] and PREPARING_NOTE in payload["incompleteNote"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("hits", [EntitySearchHits([_hit("t1", "topic")]), [_hit("t1", "topic")], []])
     async def test_a_finished_search_carries_no_flag(self, patched, hits) -> None:
         patched[1].return_value = hits
@@ -261,6 +293,135 @@ class TestResultsTheDeadlineCutShort:
         assert by_query["slow"]["incomplete"] is True
         assert "incomplete" not in by_query["fast"]
 
+
+
+class TestReadableMatchesCutAtTheLimit:
+    """#6827: an answer cut at the limit says so when the hits left out match the query,
+    so a missing entity is not read as absent."""
+
+    @pytest.mark.asyncio
+    async def test_a_same_name_entity_past_the_limit_is_counted(self, patched) -> None:
+        cut = [_hit("ne-vandelay", "named_entity"), *(_hit(f"n{i}", "topic") for i in range(30))]
+        patched[1].return_value = EntitySearchHits(
+            [_hit("o1", "organization"), _hit("rg-1", "record_group")], cut=cut,
+        )
+        state = _state(entity_vector_store=_matching_store("name o1", "name rg-1", "name ne-vandelay"))
+        ok, text = await execute_search_entities(state, "Vandelay", top_k=2)
+        payload = json.loads(text)
+        assert ok and [r["entityId"] for r in payload["results"]] == ["o1", "rg-1"]
+        assert payload["more"] is True and payload["moreByType"] == {"named_entity": 1}
+        assert payload["moreNote"] == entity_discovery.more_note({"named_entity": 1})
+        assert "narrowed to named_entity" in payload["moreNote"] and "incomplete" not in payload
+        # One comparison, over the best-ranked cut names only.
+        names = state["entity_vector_store"].dense_similarities.await_args.args[1]
+        assert names == [h.name for h in cut[: entity_discovery._MAX_COMPARED_CUT]]
+
+    @pytest.mark.asyncio
+    async def test_nearest_neighbours_past_the_limit_that_do_not_match_are_not_counted(self, patched) -> None:
+        """The vector search has no score floor: what ranks past the limit is mostly filler."""
+        patched[1].return_value = EntitySearchHits(
+            [_hit("o1", "organization")], cut=[_hit(f"n{i}", "topic") for i in range(30)],
+        )
+        state = _state(entity_vector_store=_matching_store("name o1"))
+        payload = json.loads((await execute_search_entities(state, "Vandelay", top_k=1))[1])
+        assert not {"more", "moreByType", "moreNote"} & set(payload)
+
+    @pytest.mark.asyncio
+    async def test_an_answer_with_nothing_cut_compares_nothing_and_carries_no_signal(self, patched) -> None:
+        patched[1].return_value = EntitySearchHits([_hit("o1", "organization")])
+        state = _state()
+        payload = json.loads((await execute_search_entities(state, "Vandelay"))[1])
+        assert not {"more", "moreByType", "moreNote"} & set(payload)
+        state["entity_vector_store"].dense_similarities.assert_not_awaited()
+        # A plain list (another caller's hits) is complete.
+        patched[1].return_value = [_hit("o1", "organization")]
+        assert "more" not in json.loads((await execute_search_entities(_state(), "Vandelay"))[1])
+
+    @pytest.mark.asyncio
+    async def test_a_failed_comparison_leaves_the_answer_as_it_was(self, patched) -> None:
+        patched[1].return_value = EntitySearchHits([_hit("o1", "organization")], cut=[_hit("o2", "organization")])
+        store = _matching_store()
+        store.dense_similarities = AsyncMock(side_effect=RuntimeError("embedding down"))
+        ok, text = await execute_search_entities(_state(entity_vector_store=store), "Vandelay", top_k=1)
+        payload = json.loads(text)
+        assert ok and [r["entityId"] for r in payload["results"]] == ["o1"] and "more" not in payload
+
+    @pytest.mark.asyncio
+    async def test_only_the_best_ranked_cut_names_are_compared(self, patched) -> None:
+        """A cut happens on most searches: the hint embeds a bounded batch of names."""
+        cut = [_hit(f"ne-{i}", "named_entity") for i in range(30)]
+        patched[1].return_value = EntitySearchHits([_hit("o1", "organization")], cut=cut)
+        state = _state()
+        payload = json.loads((await execute_search_entities(state, "Vandelay", top_k=1))[1])
+        names = state["entity_vector_store"].dense_similarities.await_args.args[1]
+        assert names == [h.name for h in cut[: entity_discovery._MAX_COMPARED_CUT]]
+        assert payload["moreByType"] == {"named_entity": entity_discovery._MAX_COMPARED_CUT}
+
+    @pytest.mark.asyncio
+    async def test_a_slow_comparison_gives_up_within_its_budget_and_adds_nothing(
+        self, patched, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import asyncio
+
+        cancelled = asyncio.Event()
+
+        async def _never(query: str, names: list[str]) -> list[float]:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            return [0.9] * len(names)
+
+        monkeypatch.setattr(entity_discovery, "_CUT_COMPARE_SECONDS", 0.05)
+        patched[1].return_value = EntitySearchHits([_hit("o1", "organization")], cut=[_hit("ne-1", "named_entity")])
+        store = _matching_store()
+        store.dense_similarities = AsyncMock(side_effect=_never)
+        ok, text = await settle(execute_search_entities(_state(entity_vector_store=store), "Vandelay", top_k=1))
+        # The comparison that never answers is given up on, not awaited: the answer comes back without it.
+        assert ok and "more" not in json.loads(text) and cancelled.is_set()
+
+    @pytest.mark.asyncio
+    async def test_a_search_that_used_its_whole_deadline_makes_no_comparison(
+        self, patched, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(entity_discovery, "SEARCH_DEADLINE_SECONDS", 0.0)
+        patched[1].return_value = EntitySearchHits([_hit("o1", "organization")], cut=[_hit("ne-1", "named_entity")])
+        state = _state()
+        payload = json.loads((await execute_search_entities(state, "Vandelay", top_k=1))[1])
+        assert "more" not in payload
+        state["entity_vector_store"].dense_similarities.assert_not_awaited()
+
+    def test_the_note_offers_narrowing_only_to_types_every_surface_can_filter(self) -> None:
+        assert entity_discovery.more_note({"organization": 2, "person": 1}).endswith("Ask for more results to see them.")
+        note = entity_discovery.more_note({"organization": 2, "record": 1})
+        assert "narrowed to record," in note and "organization," not in note.split("Search again")[1]
+
+    @pytest.mark.asyncio
+    async def test_other_type_matches_cut_at_the_limit_are_counted_too(self, patched) -> None:
+        epics = [_hit(f"epic-{i}", "record") for i in range(3)]
+        patched[1].side_effect = [
+            [_hit("rg-sd", "record_group")], EntitySearchHits(epics),
+        ]
+        state = _state(entity_vector_store=_matching_store(*(f"name epic-{i}" for i in range(3))))
+        payload = json.loads((await execute_search_entities(state, "SAAS", entity_types=["record_group"], top_k=1))[1])
+        assert [r["entityId"] for r in payload["otherTypeMatches"]] == ["epic-0"]
+        assert payload["moreByType"] == {"record": 2}
+
+    @pytest.mark.asyncio
+    async def test_other_type_matches_ranked_past_the_wider_search_are_counted(self, patched) -> None:
+        """The wider search reads its candidates and cuts the rest: a match in that cut was left out too."""
+        candidates = [_hit("epic-0", "record"), *(_hit(f"n{i}", "topic") for i in range(TITLE_SEARCH_TOP_K - 1))]
+        wider_cut = [_hit("rg-sd", "record_group"), _hit("epic-late", "record"),
+                     *(_hit(f"m{i}", "topic") for i in range(30))]
+        patched[1].side_effect = [[_hit("rg-sd", "record_group")], EntitySearchHits(candidates, cut=wider_cut)]
+        state = _state(entity_vector_store=_matching_store("name epic-0", "name epic-late"))
+        payload = json.loads((await execute_search_entities(state, "SAAS", entity_types=["record_group"], top_k=1))[1])
+        assert [r["entityId"] for r in payload["otherTypeMatches"]] == ["epic-0"]
+        assert payload["moreByType"] == {"record": 1}
+        # One batch: the candidates, then the best-ranked cut names not already shown.
+        names = state["entity_vector_store"].dense_similarities.await_args_list[1].args[1]
+        assert names == [h.name for h in candidates] + [h.name for h in wider_cut[1:][: entity_discovery._MAX_COMPARED_CUT]]
 
 
 class TestATypeFilterThatMatchesNoName:
@@ -422,7 +583,7 @@ class TestATypeFilterThatMatchesNoName:
     async def test_named_entities_asked_for_only_by_unservable_kinds_stay_out_of_the_fallback(
         self, patched, monkeypatch,
     ) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
         patched[1].side_effect = [self.UNRELATED, [self.EPIC]]
         state = _state(entity_vector_store=_matching_store(*self._names("epic-1")))
 
@@ -467,6 +628,7 @@ class TestATypeFilterThatMatchesNoName:
 
         payload = json.loads((await execute_search_entities(state, "SAAS Launch", entity_types=["record_group"]))[1])
 
+        # wall-clock-ok: a hang guard: the fallback search is instant, a stuck one waits out its 30 s budget
         assert asyncio.get_running_loop().time() - started < 2
         assert [r["entityId"] for r in payload["results"]] == ["rg-sd", "rg-es"]
         assert payload["incomplete"] is True
@@ -634,6 +796,140 @@ class TestStrictAndExcludedScope:
         store.search_entities.assert_not_called()
 
 
+class _Shown(LabelLedger):
+    """A ledger that only keeps what a writer showed the model."""
+
+    labels = True
+
+    def __init__(self) -> None:
+        self.records: set[str] = set()
+        self.nodes: set[str] = set()
+
+    def shown(self, *, records=(), vrids=(), nodes=(), call_id=None) -> None:
+        self.records.update(records)
+        self.nodes.update(nodes)
+
+
+class TestTheAppsItNames:
+    """Each entity lists the apps its records are in. An app named for records the result does not show is a
+    source named by the tool, so the answer's label lists it; the shown records cover their own apps."""
+
+    @pytest.mark.asyncio
+    async def test_an_app_named_for_records_it_does_not_show_is_labelled(self, patched) -> None:
+        patched[0].return_value = replace(CONTEXT, app_names={**CONTEXT.app_names, "drive-9": "Team Drive"})
+        patched[1].return_value = [
+            *(_hit(f"t{i}", "topic", records=[_row(f"r{i}")]) for i in range(1, 4)),
+            _hit("c1", "category", records=[_row("r5", "drive-9")]),
+        ]
+        ledger = _Shown()
+
+        with bind_ledger(ledger):
+            _, text = await execute_search_entities(_state(), "legal")
+
+        listed = json.loads(text)["results"][3]
+        assert listed["apps"] == ["Team Drive"] and "records" not in listed
+        assert "drive-9" in ledger.nodes
+        assert ledger.records == {"r1", "r2", "r3"}
+        assert "conf-1" not in ledger.nodes
+
+    def test_the_app_a_native_kind_names_alone_is_labelled(self) -> None:
+        hit = replace(_hit("rb1", "named_entity"), custom_kind="runbook", custom_kind_app_id="conf-1")
+        results, shown, named_alone = entity_discovery._render_hits([hit], CONTEXT, None, with_kind=True)
+        assert results[0]["apps"] == ["Confluence"] and shown == []
+        assert named_alone == ["conf-1"]
+
+
+class TestInATurnOthersRead:
+    """The run may name only the sources its prompts name: an entity lists the others without their names, and
+    the label needs no node for them."""
+
+    @staticmethod
+    def _limited(*named: str) -> dict:
+        return _state(**{NAMED_SOURCES_KEY: NamedSources(knowledge=tuple({"connectorId": c} for c in named), limited=True)})
+
+    @pytest.mark.asyncio
+    async def test_an_app_it_may_not_name_is_counted_not_named(self, patched) -> None:
+        patched[1].return_value = [
+            _hit("t1", "topic", records=[_row("r1"), _row("r2", "kb-1")]),
+            *(_hit(f"t{i}", "topic", records=[_row(f"r{i}")]) for i in range(2, 4)),
+            _hit("c1", "category", records=[_row("r5", "kb-1")]),
+        ]
+        ledger = _Shown()
+
+        with bind_ledger(ledger):
+            _, text = await execute_search_entities(self._limited("conf-1"), "legal")
+
+        results = json.loads(text)["results"]
+        assert results[0]["apps"] == ["Confluence"] and results[0]["otherSources"] == 1
+        assert "app" not in results[0]["records"][1]
+        assert "apps" not in results[3] and results[3]["otherSources"] == 1
+        assert "Team KB" not in text and "kb-1" not in text
+        assert "kb-1" not in ledger.nodes
+        assert ledger.records == {"r1", "r2", "r3"}
+
+    @pytest.mark.asyncio
+    async def test_a_collection_it_may_not_name_is_left_out_and_counted(self, patched) -> None:
+        # A collection is a record group: its own hit carries its name and id.
+        patched[1].return_value = [
+            _hit("kb-9", "record_group", records=[_row("r1", "kb-1")]),
+            _hit("t1", "topic", records=[_row("r2")]),
+        ]
+        state = self._limited("conf-1")
+        ledger = _Shown()
+
+        with bind_ledger(ledger):
+            ok, text = await execute_search_entities(state, "private notes")
+
+        payload = json.loads(text)
+        assert ok and [r["entityId"] for r in payload["results"]] == ["t1"]
+        assert "kb-9" not in text and "r1" not in text
+        assert payload["note"].startswith("1 other source not listed")
+        assert "kb-9" not in (state.get(ENTITY_ID_FILTER_KEY_CACHE_KEY) or {})
+        assert "kb-9" not in (state.get(RECORD_SCOPED_ENTITY_CACHE_KEY) or {})
+        assert ledger.records == {"r2"} and not ledger.nodes
+
+    @pytest.mark.asyncio
+    async def test_a_picked_collection_and_a_group_in_a_picked_app_are_listed(self, patched) -> None:
+        patched[1].return_value = [
+            _hit("kb-9", "record_group", records=[_row("r1", "kb-1")]),
+            _hit("g-1", "record_group", records=[_row("r2")]),
+            _hit("g-2", "record_group", records=[_row("r3", "slack-1")]),
+            _hit("g-3", "record_group"),
+        ]
+
+        _, text = await execute_search_entities(self._limited("kb-9", "conf-1"), "notes")
+
+        payload = json.loads(text)
+        assert [r["entityId"] for r in payload["results"]] == ["kb-9", "g-1"]
+        assert "g-2" not in text and "g-3" not in text
+        assert payload["note"].startswith("2 other sources not listed")
+
+    @pytest.mark.asyncio
+    async def test_when_it_may_name_no_hit_it_says_what_it_left_out(self, patched) -> None:
+        patched[1].return_value = [_hit("kb-9", "record_group", records=[_row("r1", "kb-1")])]
+
+        ok, text = await execute_search_entities(self._limited(), "private notes")
+
+        payload = json.loads(text)
+        assert ok and payload["results"] == [] and "kb-9" not in text
+        assert payload["note"].startswith("1 other source not listed")
+        assert "message" not in payload
+
+    @pytest.mark.asyncio
+    async def test_a_run_nobody_else_reads_names_them_as_before(self, patched) -> None:
+        patched[1].return_value = [
+            _hit("t1", "topic", records=[_row("r1"), _row("r2", "kb-1")]),
+            _hit("kb-9", "record_group", records=[_row("r3", "kb-1")]),
+        ]
+
+        _, text = await execute_search_entities(_state(), "legal")
+
+        payload = json.loads(text)
+        topic, collection = payload["results"]
+        assert topic["apps"] == ["Confluence", "Team KB"] and "otherSources" not in topic
+        assert collection["name"] == "name kb-9" and "note" not in payload
+
+
 @pytest.mark.asyncio
 async def test_aliases_are_not_shown(patched) -> None:
     """KG-17: an alias is a spelling from some record, possibly one the user
@@ -650,7 +946,7 @@ class TestWhereEntitySearchIsOffered:
 
     @pytest.fixture(autouse=True)
     def _extraction_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
 
     @staticmethod
     async def _offered(**kwargs) -> tuple[bool, dict]:
@@ -783,7 +1079,7 @@ class TestWithoutEntitySearch:
 
     @pytest.fixture(autouse=True)
     def _extraction_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(entity_discovery, "_named_entities_enabled", AsyncMock(return_value=True))
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
 
     @pytest.mark.asyncio
     async def test_kinds_go_to_the_search_with_the_kinds_their_names_are_filed_under(self, patched) -> None:
@@ -925,3 +1221,17 @@ async def test_a_failed_query_embedding_is_logged_by_type_without_the_provider_t
         logging.WARNING, "EntityAccessError", "RateLimitError", None,
     )
     assert_text_free(caplog.records, *SENTINELS)
+class TestOnePersonManyNodes:
+    @pytest.mark.asyncio
+    async def test_a_person_found_as_several_nodes_is_one_result_with_every_id(self, patched) -> None:
+        ann = replace(_hit("u-ann", "person", records=[_row("r1")]), entity_ids=("u-ann", "u-ann-zd"))
+        patched[1].return_value = [ann, _hit("u-bob", "person")]
+        state = _state()
+
+        ok, text = await execute_search_entities(state, "ann")
+
+        results = json.loads(text)["results"]
+        assert ok and len(results) == 2
+        assert results[0]["entityId"] == "u-ann" and results[0]["entityIds"] == ["u-ann", "u-ann-zd"]
+        assert "entityIds" not in results[1]
+        assert {"u-ann", "u-ann-zd"} <= set(state[ENTITY_INDEX_CACHE_KEY])

@@ -7,19 +7,49 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 
 ## Contents
 
+- [Installer flags](#installer-flags)
 - [Standalone one-command install](#standalone-one-command-install)
 - [Deployment types (slim vs. full vs. eval)](#deployment-types-slim-vs-full-vs-eval)
 - [Environment overrides for CI / scripted installs](#environment-overrides-for-ci--scripted-installs)
 - [Upgrading an existing Compose install](#upgrading-an-existing-compose-install)
+- [MongoDB replica set](#mongodb-replica-set)
+- [Qdrant storage upgrades](#qdrant-storage-upgrades)
 - [A second instance on the same host](#a-second-instance-on-the-same-host)
 - [Manual deployment with Compose profiles](#manual-deployment-with-compose-profiles)
+- [Durable agent harness topology](#durable-agent-harness-topology)
+- [Code execution: sandbox broker and egress proxy](#code-execution-sandbox-broker-and-egress-proxy)
+- [Remote access and HTTPS](#remote-access-and-https)
 - [Secrets and configuration](#secrets-and-configuration)
+- [Store credentials](#store-credentials)
 - [OAuth dynamic registration and device grant](#oauth-dynamic-registration-and-device-grant)
 - [Runtime tuning (workers and query-service flags)](#runtime-tuning-workers-and-query-service-flags)
 - [Code sandbox capacity](#code-sandbox-capacity)
 - [Container outbound connectivity](#container-outbound-connectivity)
 - [Developer / local build](#developer--local-build)
 - [Soak-testing adaptive concurrency](#soak-testing-adaptive-concurrency)
+
+---
+
+## Installer flags
+
+`install.sh` (and the one-command installer, which runs it) accepts:
+
+| Flag | Description |
+|------|-------------|
+| `-y` / `--yes` | Accept all defaults; skip interactive prompts (CI-friendly) |
+| `--version TAG` | Pin a specific image tag, e.g. `--version 0.7.0` |
+| `--reconfigure` | Re-run the wizard and overwrite an existing `.env` |
+| `--print-env-only` | Write `.env` and print the compose command without starting containers |
+| `--build` | Build images from your checkout instead of pulling prebuilt ones (cloned repository only) |
+| `--no-pull` | Start from the locally cached image instead of refreshing it (air-gapped hosts, or to keep a known-good image) |
+| `--upgrade` | Pull or rebuild images and recreate containers; data is preserved |
+| `--rotate-signing-secrets` | Replace the JWT, scoped JWT and cookie signing secrets. Every session, refresh token, password-reset link and in-flight service token stops working. Needs an existing `.env`; combine with `--upgrade` to rotate during an image refresh |
+| `--stop` | Stop the running stack; data is preserved |
+| `--uninstall` | Stop the stack and remove its data volumes (irreversible). The PostgreSQL data volume is kept with `--yes`; an interactive run asks |
+| `--delete-postgres` | With `--uninstall`: also remove the PostgreSQL data volume |
+| `-h` / `--help` | Print the options and the environment overrides |
+
+`install.sh` refuses `--rotate-signing-secrets` together with `--stop` or `--uninstall` and exits with an error. `--stop` and `--uninstall` act on the existing stack and exit without installing, so install and upgrade flags passed with them have no effect (`--yes` still skips the uninstall confirmation). Given both, `--stop` runs and `--uninstall` does not.
 
 ---
 
@@ -65,7 +95,7 @@ requires a full clone — see [Developer / local build](#developer--local-build)
 | Graph DB (default) | Neo4j | Neo4j | Neo4j (required) |
 | Broker (default) | Redis Streams | Kafka + Zookeeper | Redis Streams |
 | KV store (default) | Redis | Redis | Redis |
-| Coding sandbox | Pulled (`sandbox` profile) | Pulled | **Omitted** — `run_code` unavailable |
+| Coding sandbox | Sandbox broker + egress proxy (`sandbox` profile) | Same | **Omitted** — `run_code` unavailable |
 | Slack bot process | Starts | Starts | Skipped (`PIPESHUB_SKIP_SLACKBOT=true`) |
 | RAM class | 16 GB host / 8 GB Docker VM | 16 GB+ | 8 GB-class laptop |
 | Recommended for | Laptops, servers | Production, air-gapped | MCP search/ask demos |
@@ -104,6 +134,7 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | `PIPESHUB_PORT` | host port | `3000` (`3200` for a second copy) |
 | `PIPESHUB_PROJECT` | Compose project name | `pipeshub-ai` |
 | `PIPESHUB_PUBLIC_URL` | public HTTPS URL | _(none)_ |
+| `PIPESHUB_GVISOR` | `auto` (ask; `--yes` skips) \| `install` (same as `--install-gvisor`) \| `skip` (same as `--skip-gvisor`) | `auto` |
 | `APP_MEMORY_LIMIT` | memory ceiling for the app container | derived from the machine (see below) |
 | `APP_MEMSWAP_LIMIT` | combined memory+swap ceiling | `APP_MEMORY_LIMIT` + 6G |
 | `QDRANT_MEMORY_LIMIT` | memory ceiling for the Qdrant container; size it from [vector DB sizing](../../docs/deployment/vector-db-sizing.md) | `6G` |
@@ -215,6 +246,140 @@ Your existing data was written with whatever values the stack ran with. Do not g
 
 ---
 
+## MongoDB replica set
+
+The `mongodb` service runs a single-node replica set named `rs0`, so the app can
+use multi-document transactions (`REPLICA_SET_AVAILABLE=true`, and `MONGO_URI`
+carries `replicaSet=rs0&w=majority`). The build, legacy, beta and hot-reload
+presets extend the same service. Memory is unchanged: the WiredTiger cache
+(`MONGO_CACHE_GB`, 1 GB) and container limit (`MONGO_MEMORY_LIMIT`, 2 GB) are
+the same flags as before; the oplog takes up to 1 GB of disk.
+
+How it starts:
+
+1. Before the image entrypoint runs, the container writes the internal-auth key
+   to the `mongodb_replset_key` volume if it is empty (from
+   `MONGO_REPLICA_SET_KEY` when set, otherwise random) and makes it owner-only.
+2. `mongod` starts with authentication, `--replSet rs0`, `--oplogSize 1024` and
+   the key file.
+3. The healthcheck runs `rs.initiate` when the member has no config yet, and
+   reports healthy only once it is a writable primary. The app waits for that.
+
+Host tools that connect through a published 27017 port (hot-reload presets)
+need `directConnection=true`: the member advertises `mongodb:27017`, which only
+resolves inside the Compose network. To use an external MongoDB instead, set
+`MONGO_URI`; if that server is standalone, also set `REPLICA_SET_AVAILABLE=false`.
+
+### Upgrading a standalone install
+
+Installs from before this change have a standalone data volume. `./install.sh`
+(any mode that starts the stack, including `--upgrade`) converts it in place
+before starting anything:
+
+1. Stops the app and the standalone `mongodb`, then opens the volume with a
+   throwaway `mongod` (no port, no credentials needed).
+2. Prints the backup command and asks `Back up MongoDB before converting? [Y/n]`.
+   With `--yes` it takes the backup without asking. The archive is written to
+   `deployment/docker-compose/backups/mongodb-<project>-<timestamp>.archive.gz`
+   (mode 600):
+
+   ```bash
+   docker exec <project>-mongodb-rs-migrate mongodump --archive --gzip > backups/mongodb-<project>-<timestamp>.archive.gz
+   ```
+
+3. Records the document count of every collection, starts `mongodb` as `rs0`,
+   waits for a writable primary, and compares the counts. A mismatch stops the
+   installer and prints the backup path.
+
+Re-running the installer is a no-op once the volume is a replica-set member.
+Starting the new compose file directly (`docker compose up -d`) also converts
+the volume, because the healthcheck initiates the set, but without the backup
+or the count check. Take a backup first in that case.
+
+To restore an archive into the running service:
+
+```bash
+docker compose -p pipeshub-ai exec -T mongodb mongorestore --archive --gzip --drop \
+  --username admin --password '<MONGO_PASSWORD from .env>' --authenticationDatabase admin \
+  < backups/mongodb-pipeshub-ai-<timestamp>.archive.gz
+```
+
+To go back to an older release, restore its compose file and start it: a
+standalone `mongod` opens a single-node replica-set volume (it logs a warning
+about the replica-set config and runs without transactions).
+
+### Backup
+
+- Use `mongodump --archive --gzip --oplog` against the service for a
+  point-in-time dump (`--oplog` needs the replica set).
+- Back up the `mongodb_replset_key` volume or keep `MONGO_REPLICA_SET_KEY` in
+  your secret store. A single-node set starts with a new key if the volume is
+  lost, but every member of a multi-node set must share the same key.
+- Back up `.env` (it holds `MONGO_PASSWORD`).
+
+## Qdrant storage upgrades
+
+Qdrant converts its storage one minor release at a time (the latest patch of each) and cannot downgrade it. An
+older release still opens newer storage without an error and runs on it, so the volume records the release that
+last started on it in `/qdrant/storage/.pipeshub-qdrant-version`, and every Compose file's `qdrant` command runs a
+storage guard (`deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh`) before Qdrant. A start can die while
+Qdrant migrates, so a second record, `/qdrant/storage/.pipeshub-qdrant-opened`, names the release that last
+*finished* opening the volume: a watcher the guard starts beside Qdrant writes it once Qdrant answers `/readyz`. The
+guard:
+
+- starts Qdrant and rewrites the record when the image is the recorded release, a newer patch of it, or one minor
+  newer than a release that finished opening the volume;
+- refuses (exit 78, reason in `docker compose -p <project> logs qdrant`) an image older than the record (an older
+  patch included), more than one minor newer, or one minor newer than a release that started and never finished
+  opening it (start that release again until it is ready first);
+- refuses a volume that has collections but no record unless the image is Qdrant 1.16 or older: such a volume
+  comes from before the record, when PipesHub shipped 1.15. If a later release opened it, set
+  `PIPESHUB_QDRANT_STORAGE_VERSION` in `.env` to that release; it is read only while the volume has no record;
+- records the image on a volume without collections.
+
+The watcher checks `/readyz` every 5 seconds, so the finished record can trail readiness by that much. Before you
+stop a Qdrant you started to step a volume by hand, wait until it is written:
+`docker compose -p <project> exec qdrant cat /qdrant/storage/.pipeshub-qdrant-opened` names the running release.
+Stopping earlier loses nothing, but the next minor is refused until that release has started again and become
+ready. `./install.sh` writes the record itself after each step it runs.
+
+`./install.sh` (and `--upgrade`) walks an older volume to the pinned release before starting anything:
+
+1. Takes the volume's release from its record; without one, from `PIPESHUB_QDRANT_STORAGE_VERSION` (what you say
+   opened it, the same setting the guard reads), then `QDRANT_STORAGE_VERSION` in `.env` (what the installer last
+   recorded), then the image of the project's existing `qdrant` container (only if its command is Qdrant itself, an
+   install from before the guard, and it was ever started; a guarded container with no record on the volume never
+   opened it), and otherwise 1.15.5. A recorded release that never finished opening the volume is opened again
+   first, and an image older than the recorded release (an older patch included) stops the install.
+2. If the pinned release is more than one minor newer, stops the app and Qdrant, offers a copy of the volume in
+   `backups/`, and opens the volume with each release in between (1.16.3, 1.17.1, 1.18.3, 1.19.2) and then the
+   pinned one, in a throwaway container with no network, each until every collection has loaded. The volume
+   records each release before it opens it, so a rerun after a failed or interrupted step resumes from that
+   release and never opens the volume with an older one.
+3. Counts the points of every collection under the release it started from and under the pinned release, and
+   stops before starting PipesHub if they differ. A release in between that counts differently is reported and the
+   walk goes on: 1.18.3 has reported fewer points than 1.17.1 and 1.19.2 on the same storage. The starting counts
+   are kept on the volume (`/qdrant/storage/.pipeshub-qdrant-upgrade-baseline`) until the pinned release counts the
+   same, so a rerun after an interruption or a stop compares against them again before it starts PipesHub.
+
+Starting a Compose file directly (`docker compose up -d`) gets the guard but not the walk: on an older volume it
+refuses, and `./install.sh --upgrade` does the walk. A Compose file from before the guard has no check at all, so do
+not start one on a volume a newer release opened.
+
+`./install.sh` walks only the volume of the project it manages (`pipeshub-ai`, or `PIPESHUB_PROJECT`). A hot-reload
+stack (`hot-reload/docker-compose.dev.*.yml`) is its own Compose project, so when its guard refuses an older volume,
+`./install.sh --upgrade` does not reach that volume, and pointing `PIPESHUB_PROJECT` at the hot-reload project would
+start the base stack on its data. The volume holds development data, so the supported path is to remove it and
+index again. Removing it deletes every collection in it for good, so copy anything you need first:
+
+1. Find the hot-reload project's name before you stop anything: `docker compose ls -a` lists every project,
+   stopped ones included, with the compose files each was started from.
+2. Stop it by that name: `docker compose -p <project> -f hot-reload/docker-compose.dev.<store>.yml down`.
+3. Remove its Qdrant volume: `docker volume rm <project>_qdrant_storage`. This cannot be undone.
+4. Start the hot-reload stack again and index the sources again.
+
+---
+
 ## A second instance on the same host
 
 The first install is always Compose project `pipeshub-ai` on port `3000` (or the next free port). The installer does **not** ask new users for a project name.
@@ -291,7 +456,7 @@ docker compose -p pipeshub-ai exec -T pipeshub-ai bash
 | `graph-neo4j` | Neo4j | `DATA_STORE=neo4j` |
 | `kv-etcd` | etcd | `KV_STORE_TYPE=etcd` |
 | `broker-kafka` | Kafka + Zookeeper | `MESSAGE_BROKER=kafka` |
-| `sandbox` | coding-sandbox image pull + `docker-socket-proxy` (the only container with the Docker socket) | slim/full; **eval omits this** |
+| `sandbox` | sandbox image pull, `docker-socket-proxy` (the only container with the Docker socket), `sandbox-broker`, `egress-proxy`; `-f docker-compose.sandbox-legacy.yml` (`SANDBOX_MODE=docker`) lets the app reach the same proxy | `SANDBOX_MODE=broker` (slim/full); **eval omits this** |
 
 Always-on services (no profile needed): `redis`, `mongodb`, `qdrant`.
 
@@ -315,7 +480,140 @@ Always-on services (no profile needed): `redis`, `mongodb`, `qdrant`.
 > from the installer's choice and is due to be aligned; until then, set the variable
 > explicitly whenever you drive Compose by hand.
 
+### Durable agent harness topology
+
+The agent harness (Beta) runs by default (ADR-OPS-06, amended 2026-11-20): with
+`AGENT_HARNESS_WORKER_ENABLED` unset or `true` the worker and its gateways start and
+stay idle until an org admin turns on **Agent harness** in Labs, which is off by
+default. `AGENT_HARNESS_WORKER_ENABLED=false` in `.env`
+(`PIPESHUB_AGENT_HARNESS=off ./install.sh` writes it) starts no worker or gateway
+and serves no harness route, Labs flag or screen. `./install.sh --upgrade` keeps
+the choice an `.env` already holds. What the switch
+covers, and what changed for every install whatever it says:
+[HARNESS-OFF.md](../../docs/agent-harness-v2/guides/HARNESS-OFF.md).
+
+Durable run admission needs MongoDB transactions, which the base file already
+provides (see [MongoDB replica set](#mongodb-replica-set)). The overlay
+starts the relay and trusted worker inside the app container:
+
+```bash
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.agent-harness.yml \
+  -p pipeshub-ai up -d
+```
+
+With the switch on, Labs' **Agent harness** then decides per organisation. The replica-set transaction path, including the Node
+admission store, is exercised by
+`deployment/docker-compose/tests/agent_harness_replset_test.sh`.
+
+## Code execution: sandbox broker and egress proxy
+
+With the `sandbox` profile (slim and full), three more containers start from the
+app image. None publishes a port.
+
+| Container | Role | Networks | Docker socket |
+|---|---|---|---|
+| `docker-socket-proxy` | The Docker API policy proxy: admits only the calls the broker makes on this install's sandboxes (no privileged, host-mount or host-network container, no exec outside a sandbox), with the broker's own credential (`DOCKER_PROXY_BROKER_TOKEN`, generated by `install.sh`). Runs as uid 1000 in the socket's group (`DOCKER_GID`) | `sandbox_docker` (internal: the broker alone) | **yes, the only one** |
+| `sandbox-broker` | Starts, runs and removes every code sandbox (`run_code`, agent engines). The app reaches it at `sandbox-broker:8095` with the per-deployment worker credential | `pipeshub`, `sandbox_plane`, `sandbox_docker` | no: through `docker-socket-proxy` |
+| `egress-proxy` | The only way out of a sandbox that has an egress allowlist: forwards to the model and tool gateways, swapping the sandbox's placeholder for a short-lived token | `sandbox_plane`, `sandbox_kv` (both internal: no route off the host) | no |
+
+The app container has **no Docker socket**. `SANDBOX_MODE=broker` selects this
+path; a blank `SANDBOX_MODE=` turns code execution off (eval).
+
+**Isolation.** On a Linux Docker Engine, `install.sh` installs gVisor (`runsc`)
+and registers it with Docker, so sandboxes get their own kernel; it asks first
+when interactive and is skipped with `--skip-gvisor` or `PIPESHUB_GVISOR=skip`.
+Installing it edits `/etc/docker/daemon.json` and reloads Docker, so `--yes` alone
+never does it: pass `--install-gvisor` (or `PIPESHUB_GVISOR=install`) to opt in.
+It does not run on macOS, Windows, WSL, Docker Desktop, rootless Docker or a
+remote daemon, and needs root or sudo. Without `runsc`, sandboxes run on
+hardened runc (read-only root, all capabilities dropped, no network by default),
+which shares the host kernel: the installer summary calls this **reduced
+isolation**. To install gVisor yourself, register the `runsc` runtime in
+`/etc/docker/daemon.json` (`sudo runsc install`) and reload Docker; the broker
+finds it on its own. **Coding engines (Codex, Claude Code, opencode) require
+gVisor**: without `runsc` they are refused, and only a dev or test install may
+run them on hardened runc with `PIPESHUB_ENGINES_WITHOUT_GVISOR=true`. See
+[GVISOR.md](./GVISOR.md).
+
+**Addresses.** The app tells Node where the broker, the proxy's control plane
+and the gateways are (`SANDBOX_BROKER_BACKEND`, `EGRESS_PROXY_CONTROL_BACKEND`,
+`MODEL_GATEWAY_BACKEND`, `TOOL_GATEWAY_BACKEND`); Node writes them into
+`/services/endpoints`. If `10.213.0.0/16` overlaps a network this host routes
+to, set `SANDBOX_EGRESS_SUBNETS` in `.env`; if `10.212.0.0/16` does (the bridge
+that sandboxes with open egress share), set `SANDBOX_OPEN_EGRESS_SUBNETS`.
+
+**Forward proxy and private hosts.** A sandbox still reaches only the hosts its own
+allowlist names (an MCP server's hosts, a repository). Two settings on the
+`egress-proxy` service change *how* it gets there; set them in `.env`:
+
+| Setting | What it does |
+|---|---|
+| `EGRESS_UPSTREAM_PROXY` | Your forward proxy, `http://host:port` (no credentials in it). Every public destination goes through it: plain HTTP as an absolute-form request, HTTPS as a `CONNECT`. The proxy is asked for the address PipesHub resolved and checked, never the name, so it cannot be steered somewhere PipesHub refuses; the name still travels in `Host` and in TLS. The model and tool gateways never go through it |
+| `EGRESS_UPSTREAM_PROXY_AUTH` | `user:password` for it (`Proxy-Authorization: Basic`). Only your proxy receives it; a sandbox never holds it and it is never logged |
+| `EGRESS_UPSTREAM_NO_PROXY` | Public hosts dialled direct: names, `.domain` suffixes, networks. `*` is refused |
+| `EGRESS_PRIVATE_ALLOW` | Private destinations, comma-separated: `git.corp.example:443`, `10.1.2.3:443`, `10.1.0.0/16:8443`, `[fd12::1]:443`. Private, CGNAT and other non-public addresses stay refused unless an entry names the host and port (or the address's network and port); listed ones are dialled direct, not through the upstream proxy |
+
+What no entry opens: loopback, link-local and cloud metadata addresses, and
+PipesHub's own (the egress proxy and the Docker host's address on each of its
+networks, the gateways, Node, the broker, Redis and etcd, both sandbox pools).
+The proxy cannot see this host's LAN address or a cluster's pod and service
+ranges from inside: list those in `EGRESS_BLOCKED_CIDRS`, which wins over every
+entry. A malformed setting stops the proxy at start, naming the setting.
+
+The proxy's own networks are internal, so to reach your forward proxy or a
+private host it needs a route off the host: add
+`-f docker-compose.egress-tunnels.yml` (it also turns on HTTPS tunnels).
+
+**Upgrading an install that used `SANDBOX_MODE=docker`** (or had no
+`SANDBOX_MODE`, which meant docker): `./install.sh --upgrade` pulls the new
+image, starts the broker and the proxy first, and switches to
+`SANDBOX_MODE=broker` once the broker is healthy. If it does not become healthy
+within 3 minutes, the app keeps creating sandboxes itself, through the Docker API policy proxy that
+`docker-compose.sandbox-legacy.yml` adds (never the socket), and code keeps running the old way; the
+installer says so, and the next run retries. Without the installer:
+
+```bash
+# keep the old path for now
+docker compose -f docker-compose.yml -f docker-compose.sandbox-legacy.yml -p pipeshub-ai up -d
+# switch: set SANDBOX_MODE=broker in .env (keep the sandbox profile), then
+docker compose -f docker-compose.yml -p pipeshub-ai up -d
+```
+
 ---
+
+## Remote access and HTTPS
+
+The app port is published on `127.0.0.1` by default: only this machine can reach `http://localhost:3000`. Docker
+publishes ports through its own NAT rules, which bypass `ufw` and `firewalld`, so the bind address is what keeps a
+port local. A host firewall does not.
+
+`APP_BIND_ADDRESS` in `.env` sets it. `install.sh` writes it once: `0.0.0.0` when you give it a public URL whose host
+is not `localhost`, otherwise `127.0.0.1`. `PIPESHUB_BIND_ADDRESS` (environment) or an existing value in `.env`
+always wins. An `.env` written before this setting existed is given the same rule on the next `./install.sh`, which
+says so when it closes a port that used to be open.
+
+The port speaks plain HTTP. Sign-in passwords and session tokens must not cross a network in the clear, so put HTTPS
+in front before anyone reaches the app from another machine:
+
+- **HTTPS proxy on this machine (recommended).** Keep `APP_BIND_ADDRESS=127.0.0.1` and point the proxy at
+  `localhost:${APP_PORT}`. With [Caddy](https://caddyserver.com), which gets and renews the certificate itself:
+
+  ```caddyfile
+  pipeshub.example.com {
+      reverse_proxy localhost:3000
+  }
+  ```
+
+  Then set `FRONTEND_PUBLIC_URL=https://pipeshub.example.com` and `TRUST_PROXY=1`, and run `./install.sh`.
+- **Cloudflare Tunnel.** `cloudflared` on this machine connects out, so no port is opened at all. Keep
+  `APP_BIND_ADDRESS=127.0.0.1` and route the tunnel's hostname to `http://localhost:3000`.
+- **A load balancer or proxy on another machine.** Set `APP_BIND_ADDRESS=0.0.0.0` (or the one interface it reaches
+  you on). Then restrict port `${APP_PORT}` to that machine where Docker cannot bypass it: a cloud security group,
+  or the `DOCKER-USER` iptables chain. `ufw` rules alone do not apply to published container ports.
+
+`install.sh` warns when the app listens on every interface, and warns again when the public URL is `http://`.
 
 ## Secrets and configuration
 
@@ -342,6 +640,32 @@ Worth knowing:
 - `--reconfigure` saves timestamped `.env.bak.*` backups (also owner-only). These
   contain previous secrets — remove ones you no longer need.
 
+### Store credentials
+
+Every store starts only with its credential, and the app refuses to start against one that answers without it
+(SEC-D-06, ADR-OPS-03):
+
+| Store | Credential | Notes |
+|---|---|---|
+| Redis | `REDIS_PASSWORD` | `--requirepass` always; `docker compose exec redis redis-cli` signs in by itself (`REDISCLI_AUTH`). |
+| Qdrant | `QDRANT_API_KEY` | |
+| MongoDB | `MONGO_PASSWORD` | Kept on the volume: never change it in `.env` alone. |
+| Kafka (`broker-kafka`) | `KAFKA_PASSWORD` (user `KAFKA_USERNAME`, default `pipeshub`) | SCRAM-SHA-512. `kafka-init` writes the user at each start, so changing the password and restarting rotates it. ZooKeeper is reachable by Kafka alone. |
+| etcd (`kv-etcd`) | client certificates | TLS with `--client-cert-auth`. `etcd-tls` keeps a CA in its own volume and gives the app, the egress proxy and the sandbox broker one certificate each, renewed before expiry on any start. |
+
+Compose refuses to render with an empty `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` or `KAFKA_PASSWORD`.
+`KAFKA_PASSWORD` is required even with Redis Streams, because Compose renders every profile. `install.sh` generates all
+of them. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
+database's passwords are the exception, because those stores keep theirs on their volume.
+
+**Upgrading a manual (`cp env.template .env`) install:** set the missing values, each from `openssl rand -hex 24`,
+then `docker compose up -d`. Redis, Qdrant and Kafka take the new value on restart, and no data is lost. etcd moves to
+TLS by itself.
+
+**An external store protected another way** (a private network with no login): the app refuses it by default and
+names what to set. If you accept that, set `STORE_AUTH_CHECK=warn`: the app then starts and logs each finding.
+For an external Kafka without SASL, also set `KAFKA_USERNAME=` (empty).
+
 ### Using an external secrets manager (optional, for stricter environments)
 
 The defaults above are appropriate for most self-hosted, single-tenant
@@ -353,6 +677,23 @@ containers at runtime. The Compose services read standard environment variables,
 so any tool that can populate the container environment will work.
 
 ---
+
+### Internal routes and public access
+
+`INTERNAL_ROUTES_PUBLIC_ACCESS` controls requests that reach `/internal/` API routes from outside. `log` (the default) records them and lets them through. `deny` answers 404.
+
+A request counts as internal only when its source address is loopback (`127.0.0.0/8`, `::1`) or inside `INTERNAL_ROUTES_TRUSTED_CIDRS`, and it carries no `Forwarded`, `X-Forwarded-For` or `X-Real-IP` header. Everything else is public. `log` records the request and lets it through; `deny` answers 404. A private address that is not loopback, such as the Docker gateway that a published port shows for an outside client, is public unless you list it.
+
+`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Malformed entries are ignored with a warning and never widen access.
+
+- The all-in-one image and the Compose files in this repo run the services in one container and call each other over loopback, so they need nothing.
+- If your services call the API across a network, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to the ranges they come from before you set `deny`. Check the `log` output first: a service address that is logged would be refused.
+
+A reverse proxy or tunnel that runs on the same host or in the same container reaches the API over loopback. It must set `X-Forwarded-For` (or `Forwarded` or `X-Real-IP`), as nginx, Traefik, Caddy and most load balancers do when configured for it. A proxy that strips these headers makes every public request look internal.
+
+The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as `log`.
+
+These routes also require their scoped token.
 
 ## OAuth dynamic registration and device grant
 
@@ -468,6 +809,8 @@ not documented here.
 | `PIPESHUB_RECORD_CACHE_BYTES` | bytes per worker, capped at 512 MiB; `0` turns the cache off (`redis` too) | 512 MiB |
 | `GREP_THREADS` | threads per search, capped at half the container's CPUs | half the CPUs |
 | `PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS` | characters, `0` removes the limit | `1000000` |
+| `PIPESHUB_AGENT_MAX_TURNS` | turns, `1` to `200` | `15` |
+| `PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH` | turns, `1` to `200` | `30` |
 
 `direct` calls model providers without the LangChain layer. A provider with no direct
 transport, or with credentials it cannot use, falls back to LangChain for that turn
@@ -496,6 +839,14 @@ CPU for answering, and defaults to that cap.
 3600-second signing lifetime so a URL handed out at the end of its cached life still has
 time left to use. A value that is not a number falls back to the default rather than
 failing to start.
+
+`PIPESHUB_AGENT_MAX_TURNS` and `PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH` cap the model turns one agent chat
+takes before it must answer (deep research uses the second). Raise them for long tasks such
+as coding work; each turn is a model call. They are read on every request, a value above 200
+is lowered to 200, and a value that is not a whole number of at least 1 is ignored (logged
+once) in favour of the default. They apply to the classic chat path only: a run on the agent
+harness keeps the turn budget of its policy (`budgets.maxTurns`, 15 in the release), which
+these settings do not change.
 
 `PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS` is a safety net for a model that never stops
 writing, most often one stuck repeating itself inside a tool call on a gateway or local
@@ -609,7 +960,7 @@ Not counted: waits for one organisation's own share of sandboxes (a bigger machi
 
 The cooldown is kept in the configuration store, so restarts do not resend. `SANDBOX_ALERT_SCOPE` names the machine whose sandboxes are counted; leave it unset in Compose. Stacks whose services run directly on one host as one user need their own `SANDBOX_STATE_ID` (above), or they share one evaluator.
 
-Delivery limits: the in-app notification is sent every time an alert fires; the email is sent at most once a day per level (the cooldown above). The Node service that delivers alerts also caps them per hour, as a guard against floods: at most 30 alerts of one type and 4 alert emails of one level per host, and 120 alerts of a type and 12 emails of a level across all hosts. Later alerts are dropped, and later emails are skipped while the in-app notification is still sent. Only delivered alerts count; an alert that fails to store, or has no recipients, does not. These limits are kept in memory per Node process, so a restart clears them and each replica applies its own. Alert events are not signed. When envelope signing is enforced (`ENVELOPE_CTX_REQUIRED=true`, or `ENVELOPE_SIGN=true` with `ORG_CONTEXT_MODE=enforce`), alerts are dropped and Node and the query service each log one error at startup; this lasts until alerts can be signed without an organisation.
+Delivery limits: the in-app notification is sent every time an alert fires; the email is sent at most once a day per level (the cooldown above). The Node service that delivers alerts also caps them per hour, as a guard against floods: at most 30 alerts of one type and 4 alert emails of one level per host, and 120 alerts of a type and 12 emails of a level across all hosts. Later alerts are dropped, and later emails are skipped while the in-app notification is still sent. Only delivered alerts count; an alert that fails to store, or has no recipients, does not. These limits are kept in memory per Node process, so a restart clears them and each replica applies its own. With `ENVELOPE_SIGN=true` the query service sends each active organisation its own copy of an alert, signed under that organisation, and Node delivers it to that organisation's admins only, once. With signing off the one copy is unsigned and Node delivers it to the admins of every organisation; if `ENVELOPE_CTX_REQUIRED=true` is set without `ENVELOPE_SIGN=true`, unsigned alerts are dropped and Node and the query service each log one error at startup.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -631,6 +982,28 @@ PipesHub starts and indexes documents **without** outbound internet when models 
 already cached locally. The default **slim** image downloads the embedding model
 on first use, so leave `HF_HUB_OFFLINE` unset there. Set `HF_HUB_OFFLINE=1` only
 on air-gapped hosts that already have the models (or use the full `latest` image).
+
+In a **Private AI mode** (`PIPESHUB_AI_MODE` set to `cpu`, `gpu_small` or `gpu_large`) the container turns
+the model hub clients offline itself and never downloads a model at run time. This is a setting of the whole
+install: it follows `PIPESHUB_AI_MODE` (what `install.sh --ai-mode` saves), not the mode an admin picks for an
+organization in the settings, because every organization shares the same model processes. An install without
+`PIPESHUB_AI_MODE` keeps downloading models on first use.
+
+`install.sh` fetches the models before it starts the stack (any Private mode, `--model-url` included). A re-run
+whose volume already holds them downloads nothing; if the fetch fails, the install stops before anything starts
+and prints the command below. To fetch the embedder, the reranker and Docling's layout and table models into the
+model volume by hand, where huggingface.co is reachable:
+
+```bash
+docker compose -p <project> run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh \
+  -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'
+```
+
+Both also fetch or check the embedding model the install will use when it is not the pinned one: the saved embedding model when the bundled server runs it. With none saved the app uses `BAAI/bge-m3` in a Private mode, which is already in the pinned set, so nothing extra is fetched. Settings that cannot be read count as none saved on a new install, before its stack has first started (the installer passes `-e PIPESHUB_PREFETCH_NEW_INSTALL=true`), and where no stack exists (a CI job or an image build, which pass nothing). On an existing install (`-e PIPESHUB_PREFETCH_NEW_INSTALL=false`) whose settings store is not running, both fetch or check the rest and exit 2: the saved embedding model was not checked, and the installer says so and goes on. `python -m app.ai_mode.prefetch --check` lists what is missing. On an air-gapped host, run the fetch on a
+connected machine with `HF_HOME` set to an empty folder and copy that folder into the `<project>_pipeshub_hf_cache` volume; the installer's check then finds the models and
+downloads nothing. A missing model fails its component with an `ai_mode.model_missing` log line that names the
+command.
+
 **Cloud LLMs** (Gemini, OpenAI,
 Anthropic, …) and **external connectors** (Google, Slack, Microsoft, …) require
 the **`pipeshub-ai` container** to reach the public internet — not just your

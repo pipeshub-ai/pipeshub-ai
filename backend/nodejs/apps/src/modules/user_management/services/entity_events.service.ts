@@ -20,9 +20,12 @@ export enum EventType {
   OrgCreatedEvent = 'orgCreated',
   OrgUpdatedEvent = 'orgUpdated',
   OrgDeletedEvent = 'orgDeleted',
+  /** Asks the connectors service to erase a deleted organisation past its grace window. */
+  OrgPurgedEvent = 'orgPurged',
   NewUserEvent = 'userAdded',
   UpdateUserEvent = 'userUpdated',
   DeleteUserEvent = 'userDeleted',
+  PurgeUserEvent = 'userPurged',
 }
 
 export interface Event {
@@ -31,9 +34,11 @@ export interface Event {
   payload:
     | OrgAddedEvent
     | OrgDeletedEvent
+    | OrgPurgedEvent
     | OrgUpdatedEvent
     | UserAddedEvent
     | UserDeletedEvent
+    | UserPurgedEvent
     | UserUpdatedEvent;
 }
 
@@ -50,6 +55,13 @@ export interface OrgUpdatedEvent {
 
 export interface OrgDeletedEvent {
   orgId: string;
+}
+
+export interface OrgPurgedEvent {
+  orgId: string;
+  /** True: count only. */
+  dryRun: boolean;
+  requestedAt: number;
 }
 
 export interface UserAddedEvent {
@@ -81,12 +93,37 @@ export interface UserAddedEvent {
    * about this — a rename, say — cannot switch an account back on.
    */
   isDisabled?: boolean;
+  /** A removed account brought back inside its grace window: the connectors service gives back what its delete handed over. */
+  restored?: boolean;
 }
 
 export interface UserDeletedEvent {
   orgId: string;
   userId: string;
   email: string;
+  /** Absent (older publishers, service accounts): only the graph user is switched off, as before. */
+  reason?: 'delete' | 'suspend' | 'orgDeleted';
+  /** The admin who took over what the person owned (`delete` only). */
+  heirUserId?: string | null;
+  /** Epoch ms of the removal (`delete` only). */
+  deletedAt?: number;
+  /** `delete` only: hand over only what others reach; the purge deletes the rest. */
+  deleteData?: boolean;
+}
+
+/** A removed account past its grace window: the connectors service erases what it holds for it and writes a result. */
+export interface UserPurgedEvent {
+  orgId: string;
+  userId: string;
+  email: string;
+  heirUserId: string | null;
+  deletedAt: number;
+  /** Count only, change nothing. */
+  dryRun: boolean;
+  /** The personal connectors the previous answer said were deleting; one that is back to normal had its delete fail. */
+  connectorDeletes?: string[];
+  /** Delete what only the person reached (knowledge bases, agents, templates, skills) instead of handing it over. */
+  deleteData?: boolean;
 }
 
 export interface UserUpdatedEvent {
@@ -103,9 +140,10 @@ export interface UserUpdatedEvent {
    * the permission graph has no other way to learn it: it lives in this
    * collection, and the services that read the graph cannot reach it.
    *
-   * Optional, and only ever sent for a service account. The consumer leaves
-   * the stored value alone when it is absent, so an event that says nothing
-   * about this — a rename, say — cannot switch an account back on.
+   * Optional: sent when a service account changes and when a person is
+   * deactivated or reactivated. The consumer leaves the stored value alone
+   * when it is absent, so an event that says nothing about this — a rename,
+   * say — cannot switch an account back on.
    */
   isDisabled?: boolean;
 }
@@ -136,6 +174,26 @@ export function orderingKeyFor(event: Event): string {
   if (user !== '') return `user:${org}:${user}`;
   if (org !== '') return `org:${org}`;
   return 'global';
+}
+
+/** Writes an `entity-events` event to the outbox (see `EntitiesEventProducer.publishEvent`), for callers outside the container. */
+export async function appendEntityEvent(event: Event, tx?: Tx): Promise<void> {
+  await getOutboxRepository().append(
+    {
+      topic: 'entity-events',
+      key: event.eventType,
+      orderingKey: orderingKeyFor(event),
+      value: JSON.stringify(event),
+      headers: {
+        eventType: event.eventType,
+        timestamp: event.timestamp.toString(),
+      },
+      status: 'pending' as const,
+      attempts: 0,
+      nextAttemptAt: new Date(),
+    },
+    tx,
+  );
 }
 
 @injectable()
@@ -187,21 +245,7 @@ export class EntitiesEventProducer {
    * has not fully happened, and the caller should hear about it.
    */
   async publishEvent(event: Event, tx?: Tx): Promise<void> {
-    const doc = {
-      topic: this.topic,
-      key: event.eventType,
-      orderingKey: orderingKeyFor(event),
-      value: JSON.stringify(event),
-      headers: {
-        eventType: event.eventType,
-        timestamp: event.timestamp.toString(),
-      },
-      status: 'pending' as const,
-      attempts: 0,
-      nextAttemptAt: new Date(),
-    };
-
-    await getOutboxRepository().append(doc, tx);
+    await appendEntityEvent(event, tx);
 
     this.logger.debug('Event queued for delivery', {
       eventType: event.eventType,

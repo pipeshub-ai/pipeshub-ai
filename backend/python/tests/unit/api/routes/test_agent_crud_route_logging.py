@@ -16,6 +16,7 @@ import pytest
 from app.api.middlewares.request_log import install_request_logging
 from app.config.constants.service import config_node_constants
 from app.schema.node_validator import SchemaValidationError
+from app.services.featureflag.config.config import CONFIG
 from app.utils import error_class
 from app.utils.logger import log_record_fields
 from tests.support.agent_routes import (
@@ -25,6 +26,7 @@ from tests.support.agent_routes import (
     as_user,
     make_client,
 )
+from tests.support.config_service import RIG_PLATFORM_FLAGS
 from tests.support.log_capture import assert_not_logged, failure_line
 
 if TYPE_CHECKING:
@@ -70,6 +72,12 @@ def _client(graph: InMemoryGraph, config: FakeConfigService | None = None) -> Te
 
 
 @pytest.fixture(autouse=True)
+def _labs_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The routes' own lines, on an org whose harness is off (ADR-OPS-08): what a release without the harness logs."""
+    monkeypatch.setitem(RIG_PLATFORM_FLAGS, CONFIG.ENABLE_AGENT_HARNESS, False)
+
+
+@pytest.fixture(autouse=True)
 def capture(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
     caplog.set_level(logging.DEBUG)
     return caplog
@@ -99,7 +107,6 @@ def _end(caplog: pytest.LogCaptureFixture) -> tuple[logging.LogRecord, dict[str,
     ("GET", "/private", None),
     ("PUT", "/private", {"name": "renamed"}),
     ("DELETE", "/private", None),
-    ("GET", "/sa/internal/service-account", None),
 ])
 def test_the_request_line_names_the_agent(graph: InMemoryGraph, caplog, method: str, path: str, body: dict | None) -> None:
     response = _client(graph).request(method, BASE + path, headers=as_user("alice"), json=body)
@@ -142,7 +149,6 @@ _OUTAGES = [
     ("PUT", "/template/tpl", {"name": "T2"}, "update_agent_template"),
     ("POST", "/template/create", {"name": "T", "description": "d", "systemPrompt": "p"}, "batch_upsert_nodes"),
     ("POST", "/create", {"name": "Helper"}, "batch_upsert_nodes"),
-    ("GET", "/sa/internal/service-account", None, "get_agent"),
     ("GET", "/web-search-usage/duckduckgo", None, "get_agents_by_web_search_provider"),
     ("GET", "/model-usage/m1", None, "get_agents_by_model_key"),
     ("GET", "/private", None, "check_agent_permission"),
@@ -154,8 +160,15 @@ _OUTAGES = [
 
 @pytest.mark.parametrize(("method", "path", "body", "failing"), _OUTAGES, ids=[f"{m} {p}" for m, p, _, _ in _OUTAGES])
 def test_a_graph_outage_is_one_classed_text_free_line(
-    graph: InMemoryGraph, caplog, method: str, path: str, body: dict | None, failing: str,
+    graph: InMemoryGraph, caplog, monkeypatch: pytest.MonkeyPatch, method: str, path: str, body: dict | None,
+    failing: str,
 ) -> None:
+    if "-usage/" in path:
+        # The usage lookups are admin-only: the caller is an admin, so the outage still reaches the store.
+        async def is_admin(*_args: object) -> bool:
+            return True
+
+        monkeypatch.setattr("app.edition_config.check_user_is_admin", is_admin)
     graph.fail(failing, ConnectionError(SENTINEL))
 
     response = _client(graph).request(method, BASE + path, headers=as_user("alice"), json=body)
@@ -181,7 +194,7 @@ def test_a_failed_toolset_replace_is_logged_once(graph: InMemoryGraph, caplog) -
         {"name": "Slack", "instanceId": "inst-1", "tools": [{"name": "send"}]},
     ]})
 
-    assert response.status_code == 500
+    assert response.status_code == 503
     assert _loud(caplog) == [EVENT], f"one failure, logged by {_loud(caplog)}"
     failure_line(_records(caplog), EVENT, "unavailable", logging.WARNING, SENTINEL)
     assert _end(caplog)[1].get("agent_id") == "private"
@@ -365,6 +378,20 @@ def test_service_account_knowledge_that_cannot_be_checked_is_a_text_free_503(gra
     failure_line(_records(caplog), EVENT, "unavailable", logging.WARNING, SENTINEL)
 
 
+def test_knowledge_that_cannot_be_checked_is_a_text_free_503(graph: InMemoryGraph, caplog) -> None:
+    # Any agent's knowledge is checked to exist, not only a service agent's.
+    graph.fail("get_org_apps", ConnectionError(SENTINEL))
+
+    response = _client(graph).post(f"{BASE}/create", headers=as_user("alice"), json={
+        "name": "Helper", "knowledge": [{"connectorId": "c1"}],
+    })
+
+    assert response.status_code == 503
+    assert SENTINEL not in response.text
+    assert _loud(caplog) == [EVENT]
+    failure_line(_records(caplog), EVENT, "unavailable", logging.WARNING, SENTINEL)
+
+
 def test_an_mcp_write_failing_on_update_keeps_its_cause(graph: InMemoryGraph, caplog) -> None:
     real = graph.batch_upsert_nodes
 
@@ -378,7 +405,7 @@ def test_an_mcp_write_failing_on_update_keeps_its_cause(graph: InMemoryGraph, ca
         {"instanceId": "i1", "name": "github", "tools": [{"name": "issues"}]},
     ]})
 
-    assert response.status_code == 500
+    assert response.status_code == 503
     assert _loud(caplog) == [EVENT]
     fields = failure_line(_records(caplog), EVENT, "unavailable", logging.WARNING, SENTINEL)
     assert fields.get("cause_type") == "ConnectionError"
@@ -416,7 +443,7 @@ def test_a_rollback_that_fails_after_a_failed_save_is_its_own_line(graph: InMemo
 
     response = _client(graph).put(f"{BASE}/private", headers=as_user("alice"), json=_SLACK)
 
-    assert response.status_code == 500
+    assert response.status_code == 503
     assert sorted(_loud(caplog)) == [ROUTE_FAILED, EVENT]
     fields = failure_line(_records(caplog), ROUTE_FAILED, "unavailable", logging.WARNING, SENTINEL)
     assert (fields.get("op"), fields.get("agent_id")) == ("rollback", "private")
@@ -428,7 +455,7 @@ def test_a_cleanup_that_fails_after_a_failed_save_is_its_own_line(graph: InMemor
 
     response = _client(graph).put(f"{BASE}/private", headers=as_user("alice"), json=_SLACK)
 
-    assert response.status_code == 500
+    assert response.status_code == 503
     cleanups = [r for r in _records(caplog) if r.getMessage() == ROUTE_FAILED]
     assert cleanups and set(_loud(caplog)) == {ROUTE_FAILED, EVENT}
     for record in cleanups:
@@ -475,6 +502,7 @@ def test_a_service_agents_credentials_that_cannot_be_removed_leave_the_delete_do
 
 
 def test_a_knowledge_limit_that_cannot_be_sized_does_not_block_the_create(graph: InMemoryGraph, caplog) -> None:
+    graph.add_apps("c1")
     graph.get_selection_nodes = AsyncMock(side_effect=ConnectionError(SENTINEL))
 
     response = _client(graph).post(f"{BASE}/create", headers=as_user("alice"), json={
@@ -482,8 +510,11 @@ def test_a_knowledge_limit_that_cannot_be_sized_does_not_block_the_create(graph:
     })
 
     assert response.status_code == 200
-    fields = failure_line(_records(caplog), ROUTE_FAILED, "unavailable", logging.WARNING, SENTINEL, "org-1")
+    fields = failure_line(_records(caplog), ROUTE_FAILED, "unavailable", logging.WARNING, SENTINEL)
     assert fields.get("op") == "size_knowledge_limit"
+    # the org is named only by the context field every line carries (docs/logging.md, "Context and fields"),
+    # which the request's bound org context sets; the failure itself names it nowhere else
+    assert [k for k, v in fields.items() if "org-1" in str(v) and k != "org_id"] == []
 
 
 # --- what the line says on success ----------------------------------------------------------------------------------

@@ -3,9 +3,9 @@
 import asyncio
 import contextlib
 import contextvars
+import gc
 import json
 import logging
-import sys
 import types
 from collections.abc import AsyncIterator, Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -21,6 +21,14 @@ from tests.support.host_header import POISONED_HOSTS, request_with_host
 @pytest.fixture(autouse=True)
 def _no_inherited_worker_healthcheck_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("UVICORN_WORKER_HEALTHCHECK_TIMEOUT_SECONDS", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _gc_threshold_left_as_found() -> Iterator[None]:
+    """The lifespan sets the collector's thresholds, which are the process's: a test worker keeps its own."""
+    was = gc.get_threshold()
+    yield
+    gc.set_threshold(*was)
 
 
 
@@ -920,11 +928,18 @@ class TestShutdownContainerResources:
 # ---------------------------------------------------------------------------
 # lifespan
 # ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _no_heap_freeze() -> Iterator[MagicMock]:
+    """The lifespan freezes the process's heap for good; a test worker's heap stays collectable."""
+    with patch("app.connectors_main.freeze_startup_heap") as freeze:
+        yield freeze
+
+
 class TestLifespan:
     """Tests for lifespan() context manager."""
 
     @pytest.mark.parametrize("exit_with", [None, RuntimeError("serving failed"), asyncio.CancelledError()])
-    async def test_loop_lag_monitor_runs_while_serving_and_always_stops(self, exit_with: BaseException | None) -> None:
+    async def test_loop_lag_monitor_runs_while_serving_and_always_stops(self, exit_with: BaseException | None, _no_heap_freeze: MagicMock) -> None:
         """Started before the app serves; stopped however the lifespan exits, as its watchdog is a thread."""
         from app.connectors_main import lifespan
 
@@ -936,9 +951,10 @@ class TestLifespan:
         toolsets = MagicMock()
         toolsets.list_toolsets.return_value = []
         monitor = MagicMock()
+        froze_first: list[bool] = []
 
         with (
-            patch("app.connectors_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.connectors_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container) as init,
             patch("app.connectors_main.initialize_connector_registry", new_callable=AsyncMock, return_value=registry),
             patch("app.connectors_main.startup_service.initialize", new_callable=AsyncMock),
             patch("app.connectors_main.start_messaging_producer", new_callable=AsyncMock),
@@ -949,9 +965,16 @@ class TestLifespan:
             patch("app.connectors_main.get_toolset_registry", return_value=toolsets),
             patch("app.connectors_main.get_oauth_config_registry", return_value=MagicMock()),
             patch("app.connectors_main.loop_lag_monitor_from_env", return_value=monitor) as from_env,
+            patch("app.connectors_main.configure_envelope", new_callable=AsyncMock) as envelope,
         ):
             with contextlib.suppress(RuntimeError, asyncio.CancelledError):
+                init.side_effect = lambda: froze_first.append(_no_heap_freeze.call_count) or mock_container
+                envelope.side_effect = lambda *_: froze_first.append(_no_heap_freeze.call_count)
                 async with lifespan(mock_app):
+                    # The imports are frozen before the container exists, and what it built right after, before the next await
+                    # lets the background tasks it scheduled run: no work in flight is frozen with either.
+                    assert froze_first == [1, 2]
+                    assert _no_heap_freeze.call_count == 2
                     monitor.start.assert_called_once()
                     monitor.stop.assert_not_called()
                     if exit_with is not None:
@@ -987,6 +1010,9 @@ class TestLifespan:
             patch("app.connectors_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
             patch("app.connectors_main.shutdown_container_resources", new_callable=AsyncMock) as mock_shutdown,
             patch("os.getenv", side_effect=_mock_os_getenv("arangodb")),
+            # Where the lifespan reads them: connectors_main binds both at import. Swapping their modules in
+            # sys.modules missed that, and its restore dropped every module the lifespan imported (about 700),
+            # so the next import of each made a second copy beside the first.
             patch("app.connectors_main.get_toolset_registry", return_value=mock_toolset_registry),
             patch("app.connectors_main.get_oauth_config_registry", return_value=mock_oauth_registry),
         ):
@@ -1394,7 +1420,7 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=mock_authenticated_request):
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=mock_authenticated_request):
             result = await authenticate_requests(mock_request, mock_call_next)
 
         mock_call_next.assert_awaited_once_with(mock_authenticated_request)
@@ -1416,8 +1442,8 @@ class TestAuthenticateRequestsMiddleware:
 
         refusal = HTTPException(status_code=401, detail="Unauthorized")
         with (
-            patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, side_effect=refusal),
-            patch("app.connectors_main.mark_request_failure") as hand_over,
+            patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, side_effect=refusal),
+            patch("app.api.middlewares.service_auth.mark_request_failure") as hand_over,
         ):
             result = await authenticate_requests(mock_request, mock_call_next)
 
@@ -1439,7 +1465,7 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, side_effect=RuntimeError("unexpected")):
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, side_effect=RuntimeError("unexpected")):
             with pytest.raises(RuntimeError, match="unexpected"):
                 await authenticate_requests(mock_request, mock_call_next)
 
@@ -1458,7 +1484,7 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=mock_request) as mock_auth:
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=mock_request) as mock_auth:
             await authenticate_requests(mock_request, mock_call_next)
 
         mock_auth.assert_awaited_once_with(mock_request)
@@ -1472,7 +1498,7 @@ class TestAuthenticateRequestsMiddleware:
         mock_call_next = AsyncMock(return_value=MagicMock(spec=JSONResponse))
         app.container = MagicMock()
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=request) as mock_auth:
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=request) as mock_auth:
             await authenticate_requests(request, mock_call_next)
 
         mock_auth.assert_awaited_once_with(request)
@@ -1485,7 +1511,7 @@ class TestAuthenticateRequestsMiddleware:
         mock_call_next = AsyncMock(return_value=MagicMock(spec=JSONResponse))
         app.container = MagicMock()
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock) as mock_auth:
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock) as mock_auth:
             await authenticate_requests(request, mock_call_next)
 
         mock_auth.assert_not_awaited()
@@ -1501,7 +1527,7 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=request):
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=request):
             with pytest.raises(asyncio.CancelledError):
                 await authenticate_requests(request, mock_call_next)
 
@@ -1563,7 +1589,7 @@ class TestAuthenticateRequestsThroughStarlette:
         container = MagicMock()
         container.logger.return_value = logging.getLogger(self.LOGGER_NAME)
         with patch.object(cm.app, "container", container, create=True), patch(
-            "app.connectors_main.authMiddleware", new_callable=AsyncMock, side_effect=lambda request: request
+            "app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, side_effect=lambda request: request
         ) as auth:
             with TestClient(mini, raise_server_exceptions=True) as test_client:
                 yield test_client, auth, routes_run
@@ -1690,6 +1716,8 @@ class TestConnectorHealthCheck:
             result = await health_check()
 
         assert result.status_code == 200
+        with patch("app.connectors_main.document_conversion_available", return_value=False):
+            assert json.loads((await health_check()).body)["documentConversion"] == "unavailable"
 
     async def test_health_check_exception(self):
         """Health check returns fail status on exception."""
@@ -1971,34 +1999,37 @@ class TestGraphDbHealthCheck:
         assert response.status_code == 503
         assert json.loads(response.body)["error"] == "PostgreSQL graph health check failed"
 
-    @pytest.mark.asyncio
-    async def test_graph_db_health_postgres_hanging_ping_answers_503_at_the_deadline(self) -> None:
+    def test_graph_db_health_postgres_hanging_ping_answers_503_at_the_deadline(self) -> None:
         """A ping stuck on a saturated pool answers 503 within the deadline instead of outlasting the caller's timeout."""
-        import time
-
         from app.connectors_main import graph_db_health_check
+        from harness_core.testing.virtual_time import run_on_virtual_time
 
-        stop, pings = asyncio.Event(), []
+        ping_ended = asyncio.Event()
 
-        async def hang() -> None:  # ignores cancellation, as a unit waiting on its rollback does, until the test lets it go
-            pings.append(asyncio.current_task())
-            end = time.monotonic() + 10  # bounds a hang
-            while not stop.is_set() and time.monotonic() < end:
+        async def hang() -> None:  # ignores cancellation, as a unit waiting on its rollback does
+            loop = asyncio.get_running_loop()
+            end = loop.time() + 2
+            while loop.time() < end:
                 with contextlib.suppress(asyncio.CancelledError):
                     await asyncio.sleep(0.05)
+            ping_ended.set()
 
         request = MagicMock()
         request.app.state.graph_provider = MagicMock(ping=hang)
 
-        with patch("app.connectors_main.os.getenv", return_value="postgres"), \
-             patch("app.connectors_main.PG_PROBE_TIMEOUT_SEC", 0.05):
-            response = await graph_db_health_check(request)
+        async def main() -> None:
+            loop = asyncio.get_running_loop()
+            t0 = loop.time()
+            with patch("app.connectors_main.os.getenv", return_value="postgres"), \
+                 patch("app.connectors_main.PG_PROBE_TIMEOUT_SEC", 0.05):
+                response = await graph_db_health_check(request)
 
-        assert not pings[0].done(), "the answer waited for the ping to finish"
-        stop.set()
-        await asyncio.wait(pings)
-        assert response.status_code == 503
-        assert json.loads(response.body)["error"] == "PostgreSQL graph health check failed"
+            assert response.status_code == 503
+            assert loop.time() - t0 == pytest.approx(0.05)
+            assert not ping_ended.is_set()
+            assert json.loads(response.body)["error"] == "PostgreSQL graph health check failed"
+
+        run_on_virtual_time(main)
 
     @pytest.mark.asyncio
     async def test_graph_db_health_postgres_cancelled_handler_cancels_the_ping(self) -> None:

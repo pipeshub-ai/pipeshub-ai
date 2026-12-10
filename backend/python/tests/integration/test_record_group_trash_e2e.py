@@ -20,9 +20,10 @@ creates, and calls the connectors' own removal methods.
 Needs Docker services. A backend whose env var is set but cannot be reached
 fails, naming it; one that is not configured skips:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait neo4j-graph-it arango-graph-it
-  cd backend/python && pytest tests/integration/test_record_group_trash_e2e.py -m integration
+  cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \
+    pytest tests/integration/test_record_group_trash_e2e.py -m integration
 
 Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 """
@@ -60,7 +61,10 @@ from app.connectors.sources.postgres.connector import PostgreSQLConnector
 from app.models.entities import FileRecord, RecordGroupType, RecordType, SQLTableRecord
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support import it_backends
 from tests.support.edition_defaults import postgres_sync_state
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -70,9 +74,7 @@ if TYPE_CHECKING:
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
-NEO4J_URI = os.environ.get("NEO4J_IT_URI", "bolt://localhost:17687")
 NEO4J_PASSWORD = os.environ.get("NEO4J_IT_PASSWORD", "ensure-it-pass")
-ARANGO_URL = os.environ.get("ARANGO_IT_URL", "http://localhost:18529")
 ARANGO_PASSWORD = os.environ.get("ARANGO_IT_PASSWORD", "ensure-it-pass")
 ARANGO_DB = "record_group_trash_it"
 
@@ -98,7 +100,8 @@ class _World:
 
 
 async def _connect_neo4j(monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:
-    monkeypatch.setenv("NEO4J_URI", NEO4J_URI)
+    neo4j_uri = it_backends.endpoint("NEO4J_IT_URI")
+    monkeypatch.setenv("NEO4J_URI", neo4j_uri)
     monkeypatch.setenv("NEO4J_USERNAME", "neo4j")
     monkeypatch.setenv("NEO4J_PASSWORD", NEO4J_PASSWORD)
     monkeypatch.setenv("NEO4J_DATABASE", "neo4j")
@@ -109,9 +112,10 @@ async def _connect_neo4j(monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:
 
 
 async def _connect_arango() -> IGraphDBProvider:
+    arango_url = it_backends.endpoint("ARANGO_IT_URL")
     config_service = MagicMock()
     config_service.get_config = AsyncMock(
-        return_value={"url": ARANGO_URL, "username": "root", "password": ARANGO_PASSWORD, "db": ARANGO_DB}
+        return_value={"url": arango_url, "username": "root", "password": ARANGO_PASSWORD, "db": ARANGO_DB}
     )
     provider = ArangoHTTPProvider(logger, config_service)
     if not await asyncio.wait_for(provider.connect(), timeout=60):
@@ -154,15 +158,12 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         try:
             graph = await (_connect_neo4j(monkeypatch) if request.param == "neo4j" else _connect_arango())
         except Exception as exc:
-            env = "NEO4J_IT_URI" if request.param == "neo4j" else "ARANGO_IT_URL"
-            if os.environ.get(env):
-                pytest.fail(f"{request.param} is configured ({env}) but not reachable: {exc!r}")
-            pytest.skip(f"{request.param} not configured ({env} unset) and not reachable locally: {exc!r}")
+            it_backends.unavailable("NEO4J_IT_URI" if request.param == "neo4j" else "ARANGO_IT_URL", exc)
         disconnect = getattr(graph, "disconnect", None)
         if disconnect is not None:
             cleanup.push_async_callback(disconnect)
         suffix = uuid.uuid4().hex[:10]
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.messaging_producer = AsyncMock()
         w = _World(graph=graph, processor=processor, org_id=f"org-rgt-{suffix}", connector_id=f"conn-rgt-{suffix}")
         processor.org_id = w.org_id
@@ -302,3 +303,64 @@ async def test_a_deleted_group_takes_its_live_records_with_it(
     assert await world.processor.on_record_group_deleted("staging", world.connector_id) is True
 
     await _assert_kept_or_gone(world, table.id, group, "staging", trash_on)
+
+
+async def _viewer(w: _World) -> str:
+    """A user of the org who has the connector's App and a READER grant on every group of it; returns the user's key."""
+    now = get_epoch_timestamp_in_ms()
+    key = f"viewer-{w.connector_id}"
+    await w.graph.batch_upsert_nodes([{"id": key, "userId": f"uid-{key}", "orgId": w.org_id, "email": f"{key}@example.com", "fullName": "Viewer",
+                                       "isActive": True, "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.USERS.value)
+    await w.graph.batch_upsert_nodes([{"id": w.connector_id, "name": "Shop", "type": "PostgreSQL", "appGroup": "Databases", "scope": "team",
+                                       "isActive": True, "orgId": w.org_id, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+                                     collection=CollectionNames.APPS.value)
+
+    def edge(frm: str, fc: str, to: str, tc: str, **extra: object) -> dict:
+        return {"from_id": frm, "from_collection": fc, "to_id": to, "to_collection": tc, "createdAtTimestamp": now, "updatedAtTimestamp": now, **extra}
+    users, apps = CollectionNames.USERS.value, CollectionNames.APPS.value
+    await w.graph.batch_create_edges([edge(key, users, w.connector_id, apps, syncState="COMPLETED", lastSyncUpdate=now)],
+                                     collection=CollectionNames.USER_APP_RELATION.value)
+    groups = [g.get("_key") or g["id"] for g in await w.graph.get_documents_paginated(GROUPS, filters={"connectorId": w.connector_id}, limit=50)]
+    await w.graph.batch_create_edges([edge(key, users, g, GROUPS, type="USER", role="READER") for g in groups],
+                                     collection=CollectionNames.PERMISSION.value)
+    return key
+
+
+async def _drop_viewer(w: _World, key: str) -> None:
+    if isinstance(w.graph, Neo4jProvider):
+        await w.graph.client.execute_query("MATCH (n) WHERE n.id IN $ids DETACH DELETE n", parameters={"ids": [key, w.connector_id]})
+        return
+    for collection, node in ((CollectionNames.USERS.value, key), (CollectionNames.APPS.value, w.connector_id)):
+        await w.graph.http_client.execute_aql(f"FOR d IN {collection} FILTER d._key == @k REMOVE d IN {collection}", {"k": node})
+    for edges in (CollectionNames.PERMISSION.value, CollectionNames.USER_APP_RELATION.value):
+        await w.graph.http_client.execute_aql(
+            f"FOR e IN {edges} FILTER e._from == @u REMOVE e IN {edges}", {"u": f"{CollectionNames.USERS.value}/{key}"})
+
+
+async def test_a_group_kept_for_the_trash_is_not_listed_and_does_not_open(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A group the source deleted, kept while its records are in the trash (``isDeletedAtSource``), is neither listed in the knowledge hub nor opened
+    by the access check; a live group of the same connector is both."""
+    _trash(monkeypatch, True)
+    kept = await _synced(world, _table(world, "kept", "orders"))
+    gone = await _synced(world, _table(world, "gone", "events"))
+    kept_id, gone_id = kept.get("_key") or kept["id"], gone.get("_key") or gone["id"]
+    key = await _viewer(world)
+    try:
+        assert await world.processor.on_record_group_deleted("gone", world.connector_id) is True
+        assert (await world.group("gone") or {}).get("isDeletedAtSource") is True     # premise: kept for the trash
+
+        g, org = world.graph, world.org_id
+        checked = await g.check_access(key, org, node_ids=[kept_id, gone_id])
+        assert set(checked.node_ids) == {kept_id}
+        assert await g.get_knowledge_hub_node_access(gone_id, key, org, [MimeTypes.FOLDER.value]) is None
+        assert await g.get_knowledge_hub_node_access(kept_id, key, org, [MimeTypes.FOLDER.value]) is not None
+
+        acc = await g.get_knowledge_hub_access_v3(key, org)
+        kw = {"grantee_ids": acc["grantee_ids"], "gated_app_ids": acc["gated_app_ids"], "grants_by_connector": acc["by_connector"], "user_key": key}
+        for flatten in (False, True):
+            page = await g.get_knowledge_hub_connector_page_v3(world.connector_id, org, limit=50, flatten=flatten, start_id=world.connector_id,
+                                                               start_type="app", **kw)
+            ids = {r["id"] for r in page["rows"]}
+            assert kept_id in ids and gone_id not in ids, (flatten, ids)
+    finally:
+        await _drop_viewer(world, key)

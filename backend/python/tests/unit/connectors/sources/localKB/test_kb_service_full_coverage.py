@@ -5,7 +5,9 @@ import pytest
 from app.config.constants.arangodb import DeleteSource
 
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
-from app.utils.user_messages import action_failed
+from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
+
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
 
 
 # Fixtures live in conftest.py
@@ -114,13 +116,20 @@ class TestCreateKnowledgeBase:
         service.graph_provider.rollback_transaction.assert_called_once_with("txn1")
 
     @pytest.mark.asyncio
-    async def test_a_failed_user_lookup_answers_a_plain_500(self, service):
+    async def test_a_failed_user_lookup_is_a_503_and_writes_nothing(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(
             side_effect=Exception("unexpected")
         )
         result = await service.create_knowledge_base("user1", "org1", "KB")
-        assert result == {"success": False, "code": 500, "reason": action_failed("create this knowledge base")}
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
         service.graph_provider.begin_transaction.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_unexpected_failure_after_the_lookup_answers_a_plain_500(self, service) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1", "_key": "uk1"})
+        service.graph_provider.begin_transaction = AsyncMock(side_effect=Exception("unexpected"))
+        result = await service.create_knowledge_base("user1", "org1", "KB")
+        assert result == {"success": False, "code": 500, "reason": action_failed("create this knowledge base")}
 
 
 class TestGetKnowledgeBase:
@@ -169,11 +178,10 @@ class TestGetKnowledgeBase:
         assert result["id"] == "kb1"
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
         result = await service.get_knowledge_base("kb1", "user1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestListUserKnowledgeBases:
@@ -253,11 +261,10 @@ class TestListUserKnowledgeBases:
         assert result["filters"]["applied"] == {}
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
         result = await service.list_user_knowledge_bases("user1", "org1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestUpdateKnowledgeBase:
@@ -316,11 +323,10 @@ class TestUpdateKnowledgeBase:
         assert "updatedAtTimestamp" in updates
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.update_knowledge_base("kb1", "user1", {})
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestDeleteKnowledgeBase:
@@ -605,11 +611,10 @@ class TestUpdateFolder:
         assert result["code"] == 500
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.updateFolder("f1", "kb1", "user1", "Name")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestDeleteFolder:
@@ -661,11 +666,10 @@ class TestDeleteFolder:
         assert result["code"] == 500
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.delete_folder("kb1", "f1", "user1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestUpdateRecord:
@@ -825,11 +829,10 @@ class TestDeleteRecordsInKb:
         assert result["code"] == 500
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.delete_records_in_kb("kb1", ["r1"], "user1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestDeleteRecordsInFolder:
@@ -880,11 +883,10 @@ class TestDeleteRecordsInFolder:
         assert result["code"] == 500
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.delete_records_in_folder("kb1", "f1", ["r1"], "user1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 def _mock_mongo_to_graph(user_ids, org_id=None, chunk_size=500):
@@ -1256,11 +1258,10 @@ class TestUpdateKbPermission:
         assert result["success"] is False
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.update_kb_permission("kb1", "req1", ["u1"], [], "READER")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
     @pytest.mark.asyncio
@@ -1397,11 +1398,10 @@ class TestRemoveKbPermission:
         assert result["success"] is False
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestListKbPermissions:
@@ -1432,11 +1432,10 @@ class TestListKbPermissions:
         assert result["code"] == 404
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.list_kb_permissions("kb1", "req1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 
@@ -1457,6 +1456,22 @@ class TestGetKbChildren:
         assert result["userPermission"]["canUpload"] is True
         assert result["userPermission"]["canDelete"] is True
         assert result["pagination"]["totalItems"] == 3
+        assert result["pagination"]["totalCapped"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["get_kb_children", "get_folder_children"])
+    async def test_a_total_past_the_cap_is_reported_capped_and_the_next_page_still_exists(self, service, method) -> None:
+        """A listing's total stops at 10,000 and says so, as the knowledge hub's does; the pages it names stop there too, and a next page is the exact answer."""
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="READER")
+        service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=True)
+        args = ("kb1", "f1", "user1") if method == "get_folder_children" else ("kb1", "user1")
+        for total, page, want in ((50_001, 500, (10_000, 500, True, True)), (10_000, 500, (10_000, 500, False, False)), (10_001, 501, (10_000, 500, False, True)),
+                                  (0, 1, (0, 0, False, False))):
+            setattr(service.graph_provider, method, AsyncMock(return_value={"success": True, "totalCount": total, "counts": {"folders": 0, "records": 0},
+                                                                            "availableFilters": {}}))
+            got = (await getattr(service, method)(*args, page=page, limit=20))["pagination"]
+            assert (got["totalItems"], got["totalPages"], got["hasNext"], got["totalCapped"]) == want, (total, page)
 
     @pytest.mark.asyncio
     async def test_user_not_found(self, service):
@@ -1515,10 +1530,18 @@ class TestGetKbChildren:
         assert result["userPermission"]["canManagePermissions"] is False
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(
             side_effect=Exception("psycopg2.OperationalError: err")
         )
+        result = await service.get_kb_children("kb1", "user1")
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
+
+    @pytest.mark.asyncio
+    async def test_exception(self, service) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="READER")
+        service.graph_provider.get_kb_children = AsyncMock(side_effect=Exception("psycopg2.OperationalError: err"))
         result = await service.get_kb_children("kb1", "user1")
         assert result["success"] is False
         assert result["code"] == 500
@@ -1619,10 +1642,18 @@ class TestGetFolderChildren:
         assert result["code"] == 404
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(
             side_effect=Exception("psycopg2.OperationalError: err")
         )
+        result = await service.get_folder_children("kb1", "f1", "user1")
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
+
+    @pytest.mark.asyncio
+    async def test_exception(self, service) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="READER")
+        service.graph_provider.get_folder_children = AsyncMock(side_effect=Exception("psycopg2.OperationalError: err"))
         result = await service.get_folder_children("kb1", "f1", "user1")
         assert result["success"] is False
         assert result["code"] == 500
@@ -1676,19 +1707,19 @@ class TestUploadRecords:
     @pytest.mark.asyncio
     async def test_upload_to_kb(self, service):
         service._upload_records = AsyncMock(return_value={"success": True, "totalCreated": 1})
-        result = await service.upload_records_to_kb("kb1", "user1", "org1", [{"name": "f.txt"}])
+        result = await service.upload_records_to_kb("kb1", "user1", "org1", [{"name": "f.txt"}], {"rec-1": "d1"})
         assert result["success"] is True
         service._upload_records.assert_awaited_once_with(
-            "kb1", "user1", "org1", [{"name": "f.txt"}], parent_folder_id=None
+            "kb1", "user1", "org1", [{"name": "f.txt"}], parent_folder_id=None, granted_documents={"rec-1": "d1"}
         )
 
     @pytest.mark.asyncio
     async def test_upload_to_folder(self, service):
         service._upload_records = AsyncMock(return_value={"success": True, "totalCreated": 1})
-        result = await service.upload_records_to_folder("kb1", "f1", "user1", "org1", [{"name": "f.txt"}])
+        result = await service.upload_records_to_folder("kb1", "f1", "user1", "org1", [{"name": "f.txt"}], {"rec-1": "d1"})
         assert result["success"] is True
         service._upload_records.assert_awaited_once_with(
-            "kb1", "user1", "org1", [{"name": "f.txt"}], parent_folder_id="f1"
+            "kb1", "user1", "org1", [{"name": "f.txt"}], parent_folder_id="f1", granted_documents={"rec-1": "d1"}
         )
 
 
@@ -2228,7 +2259,7 @@ class TestValidationFailuresReachingThePerson:
             "reason": "psycopg2.OperationalError: could not connect to server",
         })
 
-        result = await service._upload_records("kb1", "user1", "org1", [], None)
+        result = await service._upload_records("kb1", "user1", "org1", [], None, {})
         assert result["code"] == 500
         assert result["reason"] == action_failed("upload these files")
         assert result["valid"] is False

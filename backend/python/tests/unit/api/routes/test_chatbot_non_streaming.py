@@ -3,10 +3,14 @@ route Node's `createConversation` / `addMessage` call. It must run the same
 agent-loop stream `/chat/stream` runs and return only its final result."""
 
 import json
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
+from starlette.datastructures import QueryParams
+
+from tests.support.ai_mode_config import cloud_mode
 
 
 def _request(body: dict | None = None, *, json_error: bool = False) -> MagicMock:
@@ -18,6 +22,13 @@ def _request(body: dict | None = None, *, json_error: bool = False) -> MagicMock
     request.state.user = {"orgId": "org-1", "userId": "user-1", "email": "u@corp.com"}
     request.is_disconnected = AsyncMock(return_value=False)
     return request
+
+
+def _live_graph() -> MagicMock:
+    """A graph whose caller record is a live person, as the route checks before it runs."""
+    graph = MagicMock()
+    graph.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1", "email": "u@example.com"})
+    return graph
 
 
 def _registry(active: bool = False) -> MagicMock:
@@ -42,7 +53,7 @@ async def _call(request, registry=None, frames=()):
         response = await askAI(
             request,
             retrieval_service=MagicMock(),
-            graph_provider=MagicMock(),
+            graph_provider=_live_graph(),
             config_service=MagicMock(),
             cancellation_registry=registry or _registry(),
         )
@@ -140,7 +151,7 @@ class TestAgentLoopStreamClosing:
                 closed.append(True)
 
         request = _request()
-        request.query_params = {}
+        request.query_params = QueryParams()
         request.headers = {}
         request.app.container.logger.return_value = MagicMock()
         llm_bundle = (MagicMock(), {"provider": "openai", "isMultimodal": False, "contextLength": 8000}, {})
@@ -157,3 +168,10 @@ class TestAgentLoopStreamClosing:
             await stream.aclose()
 
             assert closed == [True]
+
+
+@pytest.fixture(autouse=True)
+def _cloud_mode() -> Iterator[None]:
+    """These tests are about the route, not AI modes: the org reads as cloud (`tests/support/ai_mode_config`)."""
+    with cloud_mode():
+        yield

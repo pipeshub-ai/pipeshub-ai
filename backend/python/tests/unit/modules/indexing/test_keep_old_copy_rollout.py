@@ -26,6 +26,7 @@ def _paged_graph(rows: list[dict]) -> AsyncMock:
         return set()  # nothing holds any of them
 
     graph.get_documents_paginated = AsyncMock(side_effect=paged)
+    graph.get_virtual_record_mappings_page = AsyncMock(side_effect=lambda org_id, after_key, limit: [r for r in rows if r["_key"] > (after_key or "")][:limit])
 
     async def one(key: str, collection: str, **_: object) -> dict | None:
         return next((r for r in rows if r["_key"] == key), None)

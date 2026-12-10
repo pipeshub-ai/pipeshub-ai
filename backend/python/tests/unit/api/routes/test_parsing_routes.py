@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -18,13 +19,20 @@ from app.api.middlewares.auth import authMiddleware
 from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.middlewares.request_context import RequestContextMiddleware
 from app.api.routes.parsing import router as parsing_router
+from app.exceptions.indexing_exceptions import ProviderRateLimitedTooLongError
 from app.models.blocks import BlocksContainer
+from app.modules.indexing.rate_limit_deferral import provider_refusal_wait
 from app.services.base_client import ServiceCallError
 from app.services.docling.client import DoclingNotServing, DoclingUnavailableError
+from app.services.llm_gateway.gateway import ProviderUnavailableError
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
+)
+from app.services.messaging.provider_rate_limit import (
+    ProviderRateLimitRequeue,
+    ProviderRefusalRequeue,
 )
 from app.services.parsing.client import ParsingClient, ParsingClientError
 from app.services.parsing.interface import (
@@ -39,8 +47,13 @@ from app.services.parsing.registry import ParserRegistry
 from app.services.resource_governor import Pool, ResourceGovernor
 from app.services.resource_governor.models import ResourceSnapshot
 from app.utils.error_class import log_failure
+from app.utils.llm import LLMUnavailableError
 from tests.support.log_capture import assert_text_free, failure_line
 from tests.support.provider_errors import SENTINELS, openai_error
+from tests.support.record_event_harness import Harness
+from tests.support.record_event_harness import make_payload as _payload
+from tests.support.record_event_harness import make_record as _record
+from tests.support.settle import settle
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -363,15 +376,81 @@ def test_no_model_that_reads_images_is_a_422_carrying_the_reason_to_store() -> N
 
 
 def test_any_other_document_processing_error_is_still_a_500() -> None:
-    """Reading the AI settings can fail during an outage; that stays retryable."""
+    """A parser's plain DocumentProcessingError (here: a model client VLM OCR could not build) stays a 500."""
     from app.exceptions.indexing_exceptions import DocumentProcessingError
 
     response = _post_pdf_to_parser_raising(
-        DocumentProcessingError("Failed to get multimodal LLM: store unavailable")
+        DocumentProcessingError("Failed to get multimodal LLM: unknown model")
     )
 
     assert response.status_code == 500
     assert response.json()["error"]["message"] == "Unexpected error while parsing the document"
+
+
+def test_ai_settings_that_cannot_be_read_are_answered_424_without_a_sent_flag(caplog: pytest.LogCaptureFixture) -> None:
+    """No ``sent``: the indexer counts the retry, as it does in process (a ``sent: false`` would hand it back uncounted).
+    Logged once at WARNING without the store's error text, which can name its host."""
+    from app.exceptions.indexing_exceptions import AISettingsUnavailableError
+
+    outage = AISettingsUnavailableError("Could not read the workspace's AI settings", details={"error": "kv-host-7 refused"})
+    outage.__cause__ = ConnectionError("kv-host-7 refused")
+    with caplog.at_level(logging.DEBUG, logger="app.api.routes.parsing"):
+        response = _post_pdf_to_parser_raising(outage)
+
+    assert response.status_code == 424
+    error = response.json()["error"]
+    assert error["code"] == ParseErrorCode.PARSE_BACKPRESSURE.value
+    assert error["message"] == "The workspace's AI settings could not be read; retry later"
+    assert list(error["details"]) == ["requestId"]
+    (line,) = [r for r in caplog.records if r.name == "app.api.routes.parsing" and r.levelno >= logging.WARNING]
+    assert line.levelno == logging.WARNING and line.exc_info is None
+    assert line.getMessage() == "Parse deferred: provider=default, the AI settings could not be read"
+    assert_text_free(caplog.records, "kv-host-7", "Could not read the workspace")
+
+
+_ONE_MULTIMODAL_MODEL = {
+    "llm": [{"provider": "openai", "isDefault": True, "isMultimodal": True, "configuration": {"model": "gpt-4o"}}],
+}
+
+
+def _ocr_resolving_its_model(settings: AsyncMock) -> MagicMock:
+    """A parser that is VLM OCR picking its model from the org's AI settings, the step before any page."""
+    from app.modules.parsers.pdf.vlm_ocr_strategy import VLMOCRStrategy
+
+    async def parse(*_args: object, **_kwargs: object) -> None:
+        await VLMOCRStrategy(logging.getLogger("ocr"), settings)._get_multimodal_llm()
+
+    parser = MagicMock()
+    parser.parse = parse
+    return parser
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store", ["placement", "ai_settings"])
+async def test_a_model_lookup_whose_store_does_not_answer_is_answered_once_and_not_charged_to_the_parsing_breaker(
+    store: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """VLM OCR cannot read the org's placement rule or AI settings to pick its model. As a 500 the client re-sent the
+    parse and charged its breaker, which, open, fails every parse of every file type. Retried and counted, as in process."""
+    from tests.support.model_placement import placement_unreadable
+
+    if store == "placement":
+        placement_unreadable(monkeypatch)
+        settings = AsyncMock(get_config=AsyncMock(return_value=_ONE_MULTIMODAL_MODEL))
+    else:
+        settings = AsyncMock(get_config=AsyncMock(side_effect=ConnectionError("store unreachable")))
+    parser = _ocr_resolving_its_model(settings)
+    statuses: list[int] = []
+    client = _indexer_client(parser, statuses)
+
+    for _ in range(client.circuit_breaker.failure_threshold + 1):
+        _, raised = await _indexer_parses(parser, client)
+        assert isinstance(raised, ParsingClientError) and raised.code == ParseErrorCode.PARSE_BACKPRESSURE
+        assert not isinstance(raised, RequeueWithoutAttempt)
+        assert MessageErrorClassifier.classify_by_exception(raised) == MessageErrorType.TRANSIENT
+
+    assert statuses == [424] * (client.circuit_breaker.failure_threshold + 1)
+    assert not client.circuit_breaker.is_open
 
 
 # ---------------------------------------------------------------------------
@@ -403,14 +482,19 @@ def test_list_providers_endpoint() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _slow_parser(release_event: asyncio.Event, hold_seconds: float = 0.0) -> MagicMock:
+def _slow_parser(
+    release_event: asyncio.Event, hold_seconds: float = 0.0, entered: asyncio.Event | None = None
+) -> MagicMock:
     """A stub IParser whose .parse() blocks until *release_event* is set (or
     *hold_seconds* elapses, whichever comes first) so tests can control
-    exactly how long a "slot" stays held.
+    exactly how long a "slot" stays held. *entered* is set once .parse() runs,
+    which the route does only while it holds the gate slot.
     """
     mock_parser = MagicMock()
 
     async def _parse(*_args: object, **_kwargs: object) -> ParseResult:
+        if entered is not None:
+            entered.set()
         try:
             await asyncio.wait_for(release_event.wait(), timeout=hold_seconds or None)
         except asyncio.TimeoutError:
@@ -433,8 +517,9 @@ async def test_second_request_waits_then_succeeds_once_slot_frees(monkeypatch: p
     monkeypatch.setattr(parsing_routes, "PARSE_GATE_TIMEOUT_SECONDS", 5.0)
 
     release_event = asyncio.Event()
+    entered = asyncio.Event()
     registry = MagicMock(spec=ParserRegistry)
-    registry.resolve = MagicMock(return_value=_slow_parser(release_event))
+    registry.resolve = MagicMock(return_value=_slow_parser(release_event, entered=entered))
 
     app = _build_app(registry, heavy_limit=1)
 
@@ -446,7 +531,7 @@ async def test_second_request_waits_then_succeeds_once_slot_frees(monkeypatch: p
                 data={"mime_type": "application/pdf", "extension": "pdf", "provider": "default"},
             )
         )
-        await asyncio.sleep(0.05)  # let the first request acquire the slot
+        await asyncio.wait_for(entered.wait(), timeout=10)  # the first request holds the slot
 
         second = asyncio.create_task(
             client.post(
@@ -477,8 +562,9 @@ async def test_second_request_gets_429_backpressure_after_gate_timeout(
     monkeypatch.setattr(parsing_routes, "PARSE_GATE_TIMEOUT_SECONDS", 0.1)
 
     release_event = asyncio.Event()  # held during the assertions, then set to let the first request drain before the client closes
+    entered = asyncio.Event()
     registry = MagicMock(spec=ParserRegistry)
-    registry.resolve = MagicMock(return_value=_slow_parser(release_event, hold_seconds=1.0))
+    registry.resolve = MagicMock(return_value=_slow_parser(release_event, hold_seconds=30.0, entered=entered))
 
     app = _build_app(registry, heavy_limit=1)
 
@@ -490,7 +576,7 @@ async def test_second_request_gets_429_backpressure_after_gate_timeout(
                 data={"mime_type": "application/pdf", "extension": "pdf", "provider": "default"},
             )
         )
-        await asyncio.sleep(0.05)  # let the first request acquire the slot
+        await asyncio.wait_for(entered.wait(), timeout=10)  # the first request holds the slot
 
         second_response = await client.post(
             "/api/v1/parse",
@@ -520,12 +606,13 @@ async def test_light_request_proceeds_while_heavy_pool_saturated(monkeypatch: py
     monkeypatch.setattr(parsing_routes, "PARSE_GATE_TIMEOUT_SECONDS", 5.0)
 
     heavy_release = asyncio.Event()  # held during the assertions, then set to let the heavy request drain before the client closes
+    entered = asyncio.Event()
     light_parser = MagicMock()
     light_parser.parse = AsyncMock(return_value=_ok_result())
 
     def _resolve(_mime: str, extension: str, _provider: object) -> MagicMock:
         if extension == "pdf":
-            return _slow_parser(heavy_release, hold_seconds=1.0)
+            return _slow_parser(heavy_release, entered=entered)
         return light_parser
 
     registry = MagicMock(spec=ParserRegistry)
@@ -541,16 +628,17 @@ async def test_light_request_proceeds_while_heavy_pool_saturated(monkeypatch: py
                 data={"mime_type": "application/pdf", "extension": "pdf", "provider": "default"},
             )
         )
-        await asyncio.sleep(0.05)  # let the heavy request saturate the heavy-parse gate
+        await asyncio.wait_for(entered.wait(), timeout=10)  # the heavy request holds the heavy-parse slot
 
-        light_response = await asyncio.wait_for(
+        light_response = await settle(
             client.post(
                 "/api/v1/parse",
                 files={"file": ("b.csv", b"a,b\n1,2", "text/csv")},
                 data={"mime_type": "text/csv", "extension": "csv", "provider": "default"},
             ),
-            timeout=1.0,
         )
+        # Answered while the heavy parse still held its slot, not after it.
+        assert not heavy_task.done()
 
         heavy_release.set()
         await heavy_task
@@ -564,8 +652,9 @@ async def test_health_stays_responsive_while_parse_in_flight() -> None:
     respond even while the single heavy-parse slot is held by an in-flight
     request."""
     release_event = asyncio.Event()
+    entered = asyncio.Event()
     registry = MagicMock(spec=ParserRegistry)
-    registry.resolve = MagicMock(return_value=_slow_parser(release_event, hold_seconds=1.0))
+    registry.resolve = MagicMock(return_value=_slow_parser(release_event, entered=entered))
 
     app = _build_app(registry, heavy_limit=1)
 
@@ -577,9 +666,10 @@ async def test_health_stays_responsive_while_parse_in_flight() -> None:
                 data={"mime_type": "application/pdf", "extension": "pdf", "provider": "default"},
             )
         )
-        await asyncio.sleep(0.05)  # let the parse request acquire the slot and start "working"
+        await asyncio.wait_for(entered.wait(), timeout=10)  # the parse request holds the slot
 
-        health_response = await asyncio.wait_for(client.get("/health"), timeout=1.0)
+        health_response = await settle(client.get("/health"))
+        assert not parse_task.done()
         assert health_response.status_code == 200
         assert health_response.json()["status"] == "ok"
 
@@ -602,7 +692,7 @@ class _SecretsConfigService:
 
 def _sign(claims: dict, secret: str = SCOPED_SECRET) -> str:
     now = int(time.time())
-    return jwt.encode({"iat": now, "exp": now + 3600, **claims}, secret, algorithm="HS256")
+    return jwt.encode({"iat": now, "sst": now * 1000, "exp": now + 3600, **claims}, secret, algorithm="HS256")
 
 
 def _parse_token(**claims) -> str:
@@ -902,8 +992,14 @@ async def test_docling_outages_do_not_open_the_parsing_breaker() -> None:
 
 @pytest.mark.parametrize(
     "details",
-    [{"reason": "cpu_lane"}, {}, None],
-    ids=["other-reason", "no-reason", "no-details"],
+    [
+        {"reason": "cpu_lane"},
+        {},
+        None,
+        {"error_type": "ProviderUnavailableError"},  # a model outage answered by a service from before ``sent``
+        *({"sent": sent, "retry_after": 25} for sent in (None, 0, [], "false", True)),
+    ],
+    ids=["other-reason", "no-reason", "no-details", "no-sent", "sent-null", "sent-zero", "sent-list", "sent-str", "sent"],
 )
 @pytest.mark.asyncio
 async def test_backpressure_for_any_other_reason_stays_a_parsing_client_error(details: dict | None) -> None:
@@ -920,6 +1016,7 @@ async def test_backpressure_for_any_other_reason_stays_a_parsing_client_error(de
 
     assert raised.value.code == ParseErrorCode.PARSE_BACKPRESSURE
     assert not isinstance(raised.value, RequeueWithoutAttempt)
+    assert provider_refusal_wait(raised.value) is None  # only a JSON false is a refusal the record may wait for
 
 
 def test_an_older_indexer_reads_the_docling_outage_answer_as_a_transient_failure() -> None:
@@ -930,6 +1027,36 @@ def test_an_older_indexer_reads_the_docling_outage_answer_as_a_transient_failure
     )
 
     assert MessageErrorClassifier.classify_by_exception(older) == MessageErrorType.TRANSIENT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outage",
+    [
+        ProviderUnavailableError("p could not serve the call", provider="p"),
+        LLMUnavailableError("could not serve"),
+        ProviderUnavailableError("p is failing; not calling it", provider="p", retry_after=25.0, sent=False),
+    ],
+    ids=["gateway_outage", "base_outage_type", "refusal"],
+)
+async def test_a_model_outage_during_ocr_is_answered_once_and_not_charged_to_the_parsing_breaker(
+    outage: LLMUnavailableError,
+) -> None:
+    """VLM OCR in the parsing service meets a provider that could not serve. As a 500 the client re-sent the whole parse
+    (its model calls too) and charged the parsing breaker, which, open, fails every parse of every file type."""
+    parser = MagicMock()
+    parser.parse = AsyncMock(side_effect=outage)
+    statuses: list[int] = []
+    client = _indexer_client(parser, statuses)
+
+    for _ in range(client.circuit_breaker.failure_threshold + 1):
+        _, raised = await _indexer_parses(parser, client)
+        assert isinstance(raised, ParsingClientError) and raised.code == ParseErrorCode.PARSE_BACKPRESSURE
+        assert not isinstance(raised, RequeueWithoutAttempt)  # the record handler decides whether it waits (below)
+        assert MessageErrorClassifier.classify_by_exception(raised) == MessageErrorType.TRANSIENT
+
+    assert statuses == [424] * (client.circuit_breaker.failure_threshold + 1)
+    assert not client.circuit_breaker.is_open
 
 
 def _parsing_answers(*answers: Response) -> ParsingClient:
@@ -976,3 +1103,176 @@ async def test_a_docling_outage_as_the_first_answer_is_waited_for() -> None:
     assert earlier_attempt_delivered(first) is False
     with pytest.raises(DoclingNotServing):
         await client.parse(file_content=b"%PDF-1.4", record_name="report.pdf", mime_type="application/pdf", extension="pdf")
+
+
+# ---------------------------------------------------------------------------
+# A model provider that refused before any request left (its circuit open): the record waits for it, uncounted, as in
+# process. Counted, the indexer's retries came inside the breaker's cooldown and used up every delivery in about 25 s.
+# ---------------------------------------------------------------------------
+
+_COOLDOWN_S = 25.0
+
+
+def _model_refusal() -> ProviderUnavailableError:
+    return ProviderUnavailableError(
+        "p is failing; not calling it until its cooldown ends", provider="p", retry_after=_COOLDOWN_S, sent=False
+    )
+
+
+def _failing_parser(error: Exception) -> MagicMock:
+    parser = MagicMock()
+    parser.parse = AsyncMock(side_effect=error)
+    return parser
+
+
+async def _handler_outcome(raised: Exception, *, final: bool = False, **record: object) -> tuple[BaseException, Harness]:
+    """What the record handler does with the parse error ``raised`` (the service pipeline lets it through unwrapped)."""
+    harness = Harness(_record(indexingStatus="QUEUED", **record))
+    harness.fail_with = raised
+    with pytest.raises(BaseException) as outcome:
+        await harness.run(_payload(parseNow=False, is_final_failure=final))
+    return outcome.value, harness
+
+
+def _never_failed(harness: Harness) -> bool:
+    return all(write.get("indexingStatus") != "FAILED" for write in harness.writes())
+
+
+def _backpressure(details: dict) -> dict:
+    return {"success": False, "error": {"code": ParseErrorCode.PARSE_BACKPRESSURE.value, "message": "x", "details": details}}
+
+
+async def _client_raises(*answers: Response) -> ParsingClientError:
+    with pytest.raises(ParsingClientError) as raised:
+        await _parsing_answers(*answers).parse(
+            file_content=b"%PDF-1.4", record_name="report.pdf", mime_type="application/pdf", extension="pdf"
+        )
+    return raised.value
+
+
+@pytest.mark.asyncio
+async def test_a_model_refusal_is_answered_424_with_whether_anything_was_sent_and_the_wait() -> None:
+    registry = MagicMock(spec=ParserRegistry)
+    registry.resolve = MagicMock(return_value=_failing_parser(_model_refusal()))
+
+    async with AsyncClient(transport=ASGITransport(app=_build_app(registry)), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/parse",
+            files={"file": ("a.pdf", b"%PDF-1.4", "application/pdf")},
+            data={"mime_type": "application/pdf", "extension": "pdf", "provider": "default"},
+        )
+
+    error = response.json()["error"]
+    assert response.status_code == 424 and "Retry-After" not in response.headers
+    assert error["code"] == ParseErrorCode.PARSE_BACKPRESSURE.value
+    assert (error["details"]["sent"], error["details"]["retry_after"]) == (False, _COOLDOWN_S)
+    assert error["details"]["error_type"] == "ProviderUnavailableError" and "reason" not in error["details"]
+
+
+@pytest.mark.parametrize("final", [False, True], ids=["not-final", "final-attempt"])
+@pytest.mark.asyncio
+async def test_a_model_refusal_through_the_parse_route_is_handed_back_without_an_attempt(
+    final: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RECORD_DEFERRAL_FIELDS_WRITE", "true")
+    statuses, raised = await _indexer_parses(_failing_parser(_model_refusal()))
+
+    outcome, harness = await _handler_outcome(raised, final=final)
+
+    assert statuses == [424]  # answered once, not re-sent
+    assert isinstance(raised, ParsingClientError) and provider_refusal_wait(raised) == _COOLDOWN_S
+    assert isinstance(outcome, ProviderRateLimitRequeue)
+    assert outcome.delay_s >= 30.0  # the hand-back's first step, past the 25 s the breaker has left
+    assert _never_failed(harness)
+    assert any(write.get("rateLimitedSinceMs") for write in harness.writes())  # what bounds the wait
+
+
+@pytest.mark.asyncio
+async def test_without_the_deferral_fields_a_model_refusal_waits_on_the_delivery_backstop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RECORD_DEFERRAL_FIELDS_WRITE", "false")
+    _, raised = await _indexer_parses(_failing_parser(_model_refusal()))
+
+    outcome, harness = await _handler_outcome(raised, final=True)
+
+    assert isinstance(outcome, ProviderRefusalRequeue) and outcome.counts_toward_backstop is True
+    assert _never_failed(harness)
+
+
+@pytest.mark.asyncio
+async def test_a_model_refusal_waited_on_past_the_wall_time_limit_fails_the_record_with_a_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RECORD_DEFERRAL_FIELDS_WRITE", "true")
+    _, raised = await _indexer_parses(_failing_parser(_model_refusal()))
+
+    outcome, _ = await _handler_outcome(raised, rateLimitedSinceMs=1_000)
+
+    assert isinstance(outcome, ProviderRateLimitedTooLongError)
+    assert "not available" in str(outcome)
+
+
+@pytest.mark.asyncio
+async def test_a_model_outage_after_a_request_went_out_is_still_counted_by_the_indexer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The document may have caused it, as in process."""
+    monkeypatch.setenv("RECORD_DEFERRAL_FIELDS_WRITE", "true")
+    sent = ProviderUnavailableError("503 from the provider", provider="p", retry_after=_COOLDOWN_S, sent=True)
+    _, raised = await _indexer_parses(_failing_parser(sent))
+
+    outcome, _ = await _handler_outcome(raised)
+
+    assert provider_refusal_wait(raised) is None
+    assert not isinstance(outcome, RequeueWithoutAttempt)
+    assert MessageErrorClassifier.classify_by_exception(outcome) == MessageErrorType.TRANSIENT
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_on_the_file_never_waits_whatever_its_details_say(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RECORD_DEFERRAL_FIELDS_WRITE", "true")
+    body = {"success": False, "error": {"code": ParseErrorCode.PARSE_FAILED.value, "message": "x",
+                                        "details": {"sent": False, "retry_after": _COOLDOWN_S}}}
+    raised = await _client_raises(Response(422, json=body))
+
+    outcome, _ = await _handler_outcome(raised)
+
+    assert provider_refusal_wait(raised) is None
+    assert MessageErrorClassifier.classify_by_exception(outcome) == MessageErrorType.TERMINAL
+
+
+@pytest.mark.asyncio
+async def test_a_model_refusal_answer_after_a_5xx_of_the_same_parse_stays_counted() -> None:
+    """The 500 may have sent the file's model calls, as with a Docling outage answer."""
+    raised = await _client_raises(
+        Response(500, json={"detail": "boom"}), Response(424, json=_backpressure({"sent": False, "retry_after": _COOLDOWN_S}))
+    )
+
+    assert provider_refusal_wait(raised) is None
+    assert raised.code == ParseErrorCode.PARSE_BACKPRESSURE
+
+
+@pytest.mark.asyncio
+async def test_a_model_refusal_answer_after_a_429_with_retry_after_still_waits() -> None:
+    """A 429 with Retry-After is the service declining before any work: nothing of the file was sent."""
+    raised = await _client_raises(
+        Response(429, headers={"Retry-After": "0"}, json={"success": False}),
+        Response(424, json=_backpressure({"sent": False, "retry_after": _COOLDOWN_S})),
+    )
+
+    assert provider_refusal_wait(raised) == _COOLDOWN_S
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "wait"),
+    [("25", 0.0), ("soon", 0.0), (float("nan"), 0.0), (-3, 0.0), (True, 0.0), (1e12, 3600.0), (None, 0.0)],
+    ids=["numeric-str", "str", "nan", "negative", "bool", "huge", "none"],
+)
+@pytest.mark.asyncio
+async def test_an_untrusted_retry_after_in_a_refusal_never_breaks_the_wait(retry_after: object, wait: float) -> None:
+    """Ignored unless a finite number, capped at an hour: the hand-back's own backoff then sets the wait."""
+    raw = json.dumps(_backpressure({"sent": False, "retry_after": retry_after}))  # NaN as raw JSON: httpx's json= refuses it
+    raised = await _client_raises(Response(424, content=raw.encode(), headers={"content-type": "application/json"}))
+
+    assert provider_refusal_wait(raised) == wait

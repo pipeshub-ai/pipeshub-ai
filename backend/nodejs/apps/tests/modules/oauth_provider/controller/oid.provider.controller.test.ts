@@ -35,8 +35,8 @@ describe('OIDCProviderController', () => {
     mockFirstPartyDeviceAppService = {
       getOrCreate: sinon.stub().resolves('pipeshub-agent'),
     }
-    // Built as the Enterprise edition does, so the shared discovery logic is
-    // exercised; the Community answer has its own test below.
+    // Built with discovery offered, so the shared discovery logic is
+    // exercised; the answer when it is not offered has its own test below.
     controller = new OIDCProviderController(
       mockOAuthTokenService,
       mockScopeValidatorService,
@@ -76,6 +76,16 @@ describe('OIDCProviderController', () => {
         '/device_authorization',
       )
       expect(config.token_endpoint_auth_methods_supported).to.include('none')
+      expect(config.revocation_endpoint_auth_methods_supported).to.deep.equal([
+        'none',
+        'client_secret_basic',
+        'client_secret_post',
+      ])
+      expect(config.introspection_endpoint_auth_methods_supported).to.deep.equal([
+        'none',
+        'client_secret_basic',
+        'client_secret_post',
+      ])
     })
 
     it('does not advertise delegation where the edition does not offer it', async () => {
@@ -366,6 +376,44 @@ describe('OIDCProviderController', () => {
       expect(userInfo.name).to.equal('John Doe')
       expect(userInfo.email).to.equal('john@example.com')
       expect(userInfo.email_verified).to.be.true
+    })
+
+    const profileFor = async (user: Record<string, unknown>) => {
+      const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
+      sinon.stub(Users, 'findById').resolves({ _id: 'user-1', ...user })
+      const req = {
+        oauth: { scopes: ['openid', 'profile'], payload: { userId: 'user-1' } },
+      } as any
+      await controller.userInfo(req, mockRes, mockNext)
+      return mockRes.json.firstCall.args[0]
+    }
+
+    it('names a user who has only a full name by that full name, without guessing given or family names', async () => {
+      const userInfo = await profileFor({ fullName: 'Test Person' })
+      expect(userInfo.name).to.equal('Test Person')
+      expect(userInfo).to.not.have.property('given_name')
+      expect(userInfo).to.not.have.property('family_name')
+    })
+
+    it('prefers the first and last names over the full name when both are stored', async () => {
+      const userInfo = await profileFor({ firstName: 'John', lastName: 'Doe', fullName: 'Johnny D' })
+      expect(userInfo.name).to.equal('John Doe')
+      expect(userInfo.given_name).to.equal('John')
+      expect(userInfo.family_name).to.equal('Doe')
+    })
+
+    it('gives only the name part that is stored', async () => {
+      const userInfo = await profileFor({ firstName: 'John', fullName: 'John Doe' })
+      expect(userInfo.name).to.equal('John')
+      expect(userInfo.given_name).to.equal('John')
+      expect(userInfo).to.not.have.property('family_name')
+    })
+
+    it('gives an empty name when no name is stored', async () => {
+      const userInfo = await profileFor({ fullName: '   ' })
+      expect(userInfo.name).to.equal('')
+      expect(userInfo).to.not.have.property('given_name')
+      expect(userInfo).to.not.have.property('family_name')
     })
   })
 })

@@ -63,8 +63,8 @@ describe('ConnectorScheduleSweepService', () => {
 
     expect(summary.repaired).to.equal(1)
     const [schedule] = schedulesFor('c1')
-    expect(schedule.every).to.equal(String(DAY * 60_000))
-    const run = store.pending().find((j) => j.opts.repeatJobKey === schedule.key)
+    expect(schedule!.every).to.equal(String(DAY * 60_000))
+    const run = store.pending().find((j) => j.opts.repeatJobKey === schedule!.key)
     expect(run?.data.orgId).to.equal('org-b')
   })
 
@@ -293,7 +293,7 @@ describe('ConnectorScheduleSweepService', () => {
     await seed(record('c1'))
     const [matching] = schedulesFor('c1')
     store.repeatables.set('stale-key', {
-      ...matching,
+      ...matching!,
       key: 'stale-key',
       every: String(5 * 60_000),
     })
@@ -302,7 +302,7 @@ describe('ConnectorScheduleSweepService', () => {
     const summary = await sweeper.sweep()
 
     expect(summary.driftFixed).to.equal(1)
-    expect(schedulesFor('c1').map((r) => r.key)).to.deep.equal([matching.key])
+    expect(schedulesFor('c1').map((r) => r.key)).to.deep.equal([matching!.key])
   })
 
   it('keeps the schedule of a listed connector that fails before its job name is built', async () => {
@@ -315,6 +315,124 @@ describe('ConnectorScheduleSweepService', () => {
     expect(summary.orphansRemoved).to.equal(0)
     expect(schedulesFor('c1')).to.have.length(1)
     expect(schedulesFor('c2')).to.have.length(1)
+  })
+
+  describe('schedules of deleted connectors', () => {
+    const GONE = '11111111-2222-4333-8444-555555555555'
+    const LIVE = '66666666-7777-4888-9999-aaaaaaaaaaaa'
+    let fetchByIds: sinon.SinonStub
+
+    const cron = (key: string, connectorId: string) => {
+      store.repeatables.set(key, {
+        key,
+        name: scheduler.jobNameFor('Web', connectorId),
+        id: null,
+        endDate: null,
+        tz: 'UTC',
+        pattern: '0 2 * * *',
+        every: null,
+        next: Date.now(),
+      })
+    }
+    const state = (connectorId: string, extra: Partial<ScheduledConnectorRecord>) => ({
+      ...record(connectorId),
+      ...extra,
+    })
+
+    beforeEach(() => {
+      fetchByIds = sinon.stub(scheduledConnectorsClient, 'fetchScheduledConnectorsPage')
+    })
+
+    it('removes a cron schedule of a missing connector', async () => {
+      await seed(record('c1'))
+      cron('cron-gone', GONE)
+      fetchByIds.resolves({ items: [{ connectorId: GONE, missing: true }], hasMore: false, partial: false })
+      fetchAll.resolves(listed([record('c1')]))
+
+      const summary = await sweeper.sweep()
+
+      expect(fetchByIds.firstCall.args[2]).to.deep.equal([GONE])
+      expect(summary.deletedRemoved).to.equal(1)
+      expect(store.repeatables.has('cron-gone')).to.be.false
+      expect(schedulesFor('c1')).to.have.length(1)
+    })
+
+    it('removes the schedule of a connector being deleted', async () => {
+      await seed(record(GONE))
+      fetchByIds.resolves({ items: [state(GONE, { deleting: true, isActive: false })], hasMore: false, partial: false })
+      fetchAll.resolves(listed([], true))
+
+      const summary = await sweeper.sweep()
+
+      expect(summary.deletedRemoved).to.equal(1)
+      expect(schedulesFor(GONE)).to.be.empty
+    })
+
+    it('keeps a schedule when the connector state is unreadable', async () => {
+      cron('cron-live', LIVE)
+      await seed(record(GONE))
+      fetchByIds.resolves({ items: [state(GONE, { unreadable: true }), state(LIVE, { unreadable: true })], hasMore: false, partial: false })
+      fetchAll.resolves(listed([record('c1')]))
+
+      const summary = await sweeper.sweep()
+
+      expect(summary.deletedRemoved).to.equal(0)
+      expect(summary.orphansRemoved).to.equal(0)
+      expect(schedulesFor(GONE)).to.have.length(1)
+      expect(store.repeatables.has('cron-live')).to.be.true
+    })
+
+    it('keeps schedules when the lookup by id fails', async () => {
+      cron('cron-gone', GONE)
+      fetchByIds.rejects(new Error('connector service down'))
+      fetchAll.resolves(listed([record('c1')]))
+
+      const summary = await sweeper.sweep()
+
+      expect(summary.errors).to.equal(1)
+      expect(store.repeatables.has('cron-gone')).to.be.true
+    })
+
+    it('checks by id when the listing is empty or partial', async () => {
+      await seed(record(GONE), record(LIVE))
+      fetchByIds.resolves({ items: [state(GONE, { missing: true }), state(LIVE, {})], hasMore: false, partial: false })
+
+      fetchAll.resolves(listed([]))
+      const empty = await sweeper.sweep()
+      expect(empty.deletedRemoved).to.equal(1)
+      expect(empty.orphansRemoved).to.equal(0)
+      expect(schedulesFor(GONE)).to.be.empty
+      expect(schedulesFor(LIVE)).to.have.length(1)
+
+      await seed(record(GONE), record(LIVE))
+      fetchAll.resolves(listed([], true))
+      const partial = await sweeper.sweep()
+      expect(partial.deletedRemoved).to.equal(1)
+      expect(schedulesFor(GONE)).to.be.empty
+      expect(schedulesFor(LIVE)).to.have.length(1)
+    })
+
+    it('keeps a cron schedule of a connector that still exists', async () => {
+      cron('cron-live', LIVE)
+      fetchByIds.resolves({ items: [state(LIVE, { isActive: false })], hasMore: false, partial: false })
+      fetchAll.resolves(listed([record('c1')]))
+
+      const summary = await sweeper.sweep()
+
+      expect(summary.deletedRemoved).to.equal(0)
+      expect(store.repeatables.has('cron-live')).to.be.true
+    })
+
+    it('keeps names without a uuid suffix out of the lookup', async () => {
+      cron('cron-plain', 'not-a-uuid')
+      fetchAll.resolves(listed([], true))
+
+      const summary = await sweeper.sweep()
+
+      expect(fetchByIds.called).to.be.false
+      expect(summary.deletedRemoved).to.equal(0)
+      expect(store.repeatables.has('cron-plain')).to.be.true
+    })
   })
 
   it('does not start when the interval is 0', async () => {

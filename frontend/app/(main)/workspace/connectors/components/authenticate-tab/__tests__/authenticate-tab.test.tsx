@@ -255,6 +255,16 @@ describe('AuthenticateTab: OAuth app', () => {
     expect(await screen.findByText('Could not load OAuth apps for this connector.')).toBeTruthy();
   });
 
+  it("adds the server's reason when it refused the list of OAuth apps", async () => {
+    listOAuthConfigs.mockRejectedValue({ type: 'AUTHORIZATION_ERROR', message: 'Only admins can list OAuth apps', statusCode: 403, requestId: 'req-o1' });
+    openCreate(makeSchema({ OAUTH: oauthFields }));
+    renderInTheme(<AuthenticateTab />);
+
+    expect(
+      await screen.findByText('Could not load OAuth apps for this connector. Only admins can list OAuth apps. Reference: req-o1')
+    ).toBeTruthy();
+  });
+
   it('shows the OAuth app error the save step raised', async () => {
     signInAs('member');
     listOAuthConfigs.mockResolvedValue({

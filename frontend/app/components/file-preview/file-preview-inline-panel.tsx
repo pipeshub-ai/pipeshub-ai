@@ -10,11 +10,12 @@ import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { FilePreviewTabs } from './file-preview-tabs';
 import { FilePreviewRenderer } from './renderers/file-preview-renderer';
 import { FileDetailsTab } from './file-details-tab';
+import { RecordMetadataPanel } from '@/app/(main)/record/components/record-metadata-panel';
 import { CitationsPanel } from './citations-panel';
 import { VersionSwitcher } from './version-switcher';
 import { useCitationSync } from './use-citation-sync';
 import { usePdfZoom } from './use-pdf-zoom';
-import { downloadPreviewFile, getTabsForSource, shouldShowPagination, resolvePreviewIconExtension } from './utils';
+import { downloadPreviewFile, getTabsForSource, isNonFileRecord, tabAfterTabsChange, shouldShowPagination, resolvePreviewIconExtension } from './utils';
 import { resolveWebUrl } from './resolve-web-url';
 import { useOrgHref } from '@/lib/navigation';
 import { PDF_ZOOM_MAX, PDF_ZOOM_MIN } from './types';
@@ -100,12 +101,16 @@ export function FilePreviewInlinePanel({
   const [currentPage, setCurrentPage] = useState(initialPage ?? 1);
   const [totalPages, setTotalPages] = useState<number | null>(null);
 
-  const { pdfScale, setPdfScale, handlePdfZoomIn, handlePdfZoomOut, isZoomLocked, toggleZoomLock } =
+  const { pdfScale, pdfScaleValue, setPdfScale, handlePdfZoomIn, handlePdfZoomOut, isZoomLocked, toggleZoomLock } =
     usePdfZoom(file.id, file.url, initialPage);
 
+  // Connector records such as Jira tickets open the source site from the web icon, so the
+  // /record page's details are shown here instead of making users type the record URL.
+  const showRecordDetails = !hideFileDetails && isNonFileRecord(recordDetails);
+
   const tabs = useMemo(
-    () => getTabsForSource(source, { hideFileDetails }),
-    [source, hideFileDetails],
+    () => getTabsForSource(source, { hideFileDetails, showRecordDetails }),
+    [source, hideFileDetails, showRecordDetails],
   );
 
   const paginationVisibility = shouldShowPagination(
@@ -124,8 +129,8 @@ export function FilePreviewInlinePanel({
 
   // If the active tab disappears (e.g. artifacts have no file-details), fall back to preview
   useEffect(() => {
-    const stillVisible = tabs.some((t) => t.id === activeTab && t.visible);
-    if (!stillVisible) setActiveTab('preview');
+    const next = tabAfterTabsChange(activeTab, tabs);
+    if (next !== activeTab) setActiveTab(next);
   }, [tabs, activeTab]);
 
   const handleTotalPagesDetected = useCallback((numPages: number) => {
@@ -172,7 +177,7 @@ export function FilePreviewInlinePanel({
     totalPages,
     onPageChange: handlePageChange,
     onTotalPagesDetected: handleTotalPagesDetected,
-    scale: pdfScale,
+    scale: pdfScaleValue,
     onScaleChange: setPdfScale,
   };
 
@@ -201,7 +206,7 @@ export function FilePreviewInlinePanel({
       >
         <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
           <FileIcon
-            extension={resolvePreviewIconExtension(recordDetails, file.type)}
+            extension={resolvePreviewIconExtension(recordDetails, file.type, file.sourceType)}
             filename={file.name}
             mimeType={file.type}
             size={ICON_SIZES.FILE_ICON_LARGE}
@@ -231,11 +236,11 @@ export function FilePreviewInlinePanel({
                 alignItems: 'center',
                 justifyContent: 'center',
                 flexShrink: 0,
-                color: 'var(--accent-9)',
+                color: 'var(--accent-11)',
                 lineHeight: 0,
               }}
             >
-              <MaterialIcon name="open_in_new" size={ICON_SIZES.FILE_ICON_SMALL} color="var(--accent-9)" />
+              <MaterialIcon name="open_in_new" size={ICON_SIZES.FILE_ICON_SMALL} color="var(--accent-11)" />
             </a>
           )}
           {file.version !== undefined && onVersionChange && (
@@ -250,7 +255,7 @@ export function FilePreviewInlinePanel({
 
         <Flex align="center" gap="2">
           {onChat && (
-            <Button size="1" variant="surface" onClick={onChat}>
+            <Button size="1" variant="soft" onClick={onChat} style={{ fontWeight: 500, gap: 'var(--space-1)', cursor: 'pointer' }}>
               <MaterialIcon name="assistant" size={16} />
               {t('kb.chatWithSelection')}
             </Button>
@@ -298,6 +303,8 @@ export function FilePreviewInlinePanel({
           paddingTop: 'var(--space-4)',
           paddingLeft: 'var(--space-4)',
           paddingRight: 'var(--space-4)',
+          display: 'flex',
+          justifyContent: 'center',
         }}
       >
         <FilePreviewTabs tabs={tabs} activeTab={activeTab} onTabChange={handleTabChange} />
@@ -366,7 +373,7 @@ export function FilePreviewInlinePanel({
                   gap="3"
                   style={{ height: '100%', padding: 'var(--space-6)' }}
                 >
-                  <MaterialIcon name="error_outline" size={48} color="var(--red-9)" />
+                  <MaterialIcon name="error_outline" size={48} color="var(--red-11)" />
                   <Text size="3" weight="medium" color="red">
                     {error}
                   </Text>
@@ -396,6 +403,8 @@ export function FilePreviewInlinePanel({
                 />
               ) : activeTab === 'file-details' ? (
                 <FileDetailsTab recordDetails={recordDetails ?? null} />
+              ) : activeTab === 'record-details' && recordDetails ? (
+                <RecordMetadataPanel recordDetails={recordDetails} />
               ) : null}
             </Box>
 
@@ -463,13 +472,14 @@ export function FilePreviewInlinePanel({
                   <MaterialIcon
                     name={isZoomLocked ? 'lock' : 'lock_open'}
                     size={ICON_SIZES.SECONDARY}
-                    color={isZoomLocked ? 'var(--accent-9)' : undefined}
+                    color={isZoomLocked ? 'var(--accent-11)' : undefined}
                   />
                 </IconButton>
 
                 <Box style={PREVIEW_TOOLBAR_DIVIDER} aria-hidden />
 
                 <IconButton
+                  aria-label={t('common.previousPage')}
                   variant="ghost"
                   color="gray"
                   size="1"
@@ -487,6 +497,7 @@ export function FilePreviewInlinePanel({
                 </Box>
 
                 <IconButton
+                  aria-label={t('common.nextPage')}
                   variant="ghost"
                   color="gray"
                   size="1"

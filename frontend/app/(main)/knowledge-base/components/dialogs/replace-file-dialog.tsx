@@ -3,12 +3,13 @@
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { sidePanelFrame } from '@/app/components/ui/responsive';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { Dialog, Flex, Box, Text, Button, IconButton, VisuallyHidden } from '@radix-ui/themes';
+import { Dialog, Flex, Box, Text, Button, IconButton } from '@radix-ui/themes';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import type { KnowledgeHubNode } from '../../types';
 import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
+import { useTranslation } from 'react-i18next';
 
 // File type to MIME type mapping
 const FILE_TYPE_MIME_MAP: Record<string, string[]> = {
@@ -54,8 +55,10 @@ export function ReplaceFileDialog({
   onReplace,
   isReplacing = false,
 }: ReplaceFileDialogProps) {
+  const { t } = useTranslation();
   const isMobile = useIsMobile();
   const [replacementFile, setReplacementFile] = useState<File | null>(null);
+  const [rejection, setRejection] = useState<{ reason: 'type' | 'size'; name: string } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [isCurrentFileHovered, setIsCurrentFileHovered] = useState(false);
   const [isReplacementFileHovered, setIsReplacementFileHovered] = useState(false);
@@ -80,9 +83,27 @@ export function ReplaceFileDialog({
   useEffect(() => {
     if (!open) {
       setReplacementFile(null);
+      setRejection(null);
       setIsDragOver(false);
     }
   }, [open]);
+
+  // Only a size rejection depends on the limit; a wrong type still explains why Save is off.
+  useEffect(() => setRejection((r) => (r?.reason === 'size' ? null : r)), [maxFileSizeBytes]);
+
+  const pickFile = useCallback(
+    (file: File) => {
+      if (!isAcceptedFile(file)) {
+        setRejection({ reason: 'type', name: file.name });
+      } else if (file.size > maxFileSizeBytes) {
+        setRejection({ reason: 'size', name: file.name });
+      } else {
+        setRejection(null);
+        setReplacementFile(file);
+      }
+    },
+    [isAcceptedFile, maxFileSizeBytes]
+  );
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -104,13 +125,10 @@ export function ReplaceFileDialog({
 
       const files = e.dataTransfer.files;
       if (files.length > 0) {
-        const file = files[0];
-        if (file.size <= maxFileSizeBytes && isAcceptedFile(file)) {
-          setReplacementFile(file);
-        }
+        pickFile(files[0]);
       }
     },
-    [isAcceptedFile]
+    [pickFile]
   );
 
   const handleClick = useCallback(() => {
@@ -121,14 +139,11 @@ export function ReplaceFileDialog({
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const files = e.target.files;
       if (files && files.length > 0) {
-        const file = files[0];
-        if (file.size <= maxFileSizeBytes && isAcceptedFile(file)) {
-          setReplacementFile(file);
-        }
+        pickFile(files[0]);
       }
       e.target.value = '';
     },
-    [isAcceptedFile]
+    [pickFile]
   );
 
   const handleSave = useCallback(() => {
@@ -141,6 +156,7 @@ export function ReplaceFileDialog({
     (isOpen: boolean) => {
       if (!isOpen) {
         setReplacementFile(null);
+        setRejection(null);
         setIsDragOver(false);
       }
       onOpenChange(isOpen);
@@ -155,6 +171,7 @@ export function ReplaceFileDialog({
   return (
     <Dialog.Root open={open} onOpenChange={handleOpenChange}>
       <Dialog.Content
+        className="side-panel-slide"
         style={{
           ...sidePanelFrame(isMobile),
           padding: 0,
@@ -168,13 +185,8 @@ export function ReplaceFileDialog({
           display: 'flex',
           flexDirection: 'column',
           transform: 'none',
-          animation: 'slideInFromRight 0.2s ease-out',
         }}
       >
-        <VisuallyHidden>
-          <Dialog.Title>Replace File</Dialog.Title>
-        </VisuallyHidden>
-
         {/* Header */}
         <Flex
           align="center"
@@ -188,11 +200,12 @@ export function ReplaceFileDialog({
         >
           <Flex align="center" gap="2">
             <MaterialIcon name="drive_folder_upload" size={24} color="var(--slate-12)" />
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              Replace File
-            </Text>
+            <Dialog.Title size="2" weight="medium" mb="0" style={{ color: 'var(--slate-12)' }}>
+              {t('dialog.replaceFile')}
+            </Dialog.Title>
           </Flex>
           <IconButton
+            aria-label={t('common.close')}
             variant="ghost"
             color="gray"
             size="2"
@@ -218,7 +231,7 @@ export function ReplaceFileDialog({
             {/* Name Field */}
             <Flex direction="column" gap="2">
               <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                Name
+                {t('form.name')}
               </Text>
               <Box
                 style={{
@@ -282,7 +295,7 @@ export function ReplaceFileDialog({
                     >
                       {item.name}
                     </Text>
-                    <Text size="1" style={{ color: 'var(--slate-9)' }}>
+                    <Text size="1" style={{ color: 'var(--slate-11)' }}>
                       {formatSize(item.sizeInBytes ?? undefined)}
                     </Text>
                   </Flex>
@@ -324,9 +337,16 @@ export function ReplaceFileDialog({
                 <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
                   Replace File
                 </Text>
-                <Text size="1" style={{ color: 'var(--slate-9)' }}>
+                <Text size="1" style={{ color: 'var(--slate-11)' }}>
                   You can upload files up to the limit of {maxFileSizeMB} MB
                 </Text>
+                {rejection && (
+                  <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
+                    {rejection.reason === 'size'
+                      ? t('chat.attachments.fileTooLarge', { names: rejection.name, maxMb: maxFileSizeMB })
+                      : t('kb.replaceFileWrongType', { extension: fileType.toLowerCase() })}
+                  </Text>
+                )}
               </Flex>
               <Box style={{ height: '1px', background: 'var(--olive-3)' }} />
 
@@ -375,12 +395,13 @@ export function ReplaceFileDialog({
                       >
                         {replacementFile.name}
                       </Text>
-                      <Text size="1" style={{ color: 'var(--slate-9)' }}>
+                      <Text size="1" style={{ color: 'var(--slate-11)' }}>
                         {formatSize(replacementFile.size)}
                       </Text>
                     </Flex>
                   </Flex>
                   <IconButton
+                    aria-label={t('action.remove')}
                     variant="ghost"
                     color="gray"
                     size="1"
@@ -433,13 +454,13 @@ export function ReplaceFileDialog({
                     <MaterialIcon
                       name="add"
                       size={24}
-                      color={isDragOver ? 'var(--accent-9)' : 'var(--slate-9)'}
+                      color={isDragOver ? 'var(--accent-11)' : 'var(--slate-11)'}
                     />
                     <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                      Upload
+                      {t('action.upload')}
                     </Text>
                     <Text size="1" weight="light" style={{ color: 'var(--slate-12)' }}>
-                      Supports: Only {fileType}
+                      {t('dialog.replaceFileSupports', { fileType })}
                     </Text>
                   </Flex>
                 </Box>
@@ -472,7 +493,7 @@ export function ReplaceFileDialog({
               // border: '1px solid var(--slate-a8)',
             }}
           >
-            Cancel
+            {t('action.cancel')}
           </Button>
           <LoadingButton
             variant={isSaveDisabled ? 'soft' : 'solid'}
@@ -480,10 +501,10 @@ export function ReplaceFileDialog({
             onClick={handleSave}
             disabled={!replacementFile}
             loading={isReplacing}
-            loadingLabel="Saving..."
+            loadingLabel={t('common.saving')}
             style={{backgroundColor: isSaveDisabled ? 'var(--slate-a3)' : 'var(--emerald-10)'}}
           >
-            Save
+            {t('action.save')}
           </LoadingButton>
         </Flex>
       </Dialog.Content>

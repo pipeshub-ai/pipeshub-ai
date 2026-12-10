@@ -9,6 +9,7 @@ Exit codes: 0 done | 1 a migration failed | 2 bad configuration | 3 lock wait ti
 import contextlib
 import functools
 import os
+import re
 import sys
 import threading
 import time
@@ -109,7 +110,7 @@ def _ensure_kernel_schema(conn: psycopg.Connection) -> None:
 
 
 def kv_access_mode() -> str | None:
-    """``PG_KV_ACCESS``: ``shadow`` logs key-value access outside a service role's prefixes, ``enforce`` refuses it; unset keeps the stored mode."""
+    """``PG_KV_ACCESS``: ``enforce`` (the default since platform_0014) refuses key-value access outside a service role's prefixes, ``shadow`` only logs it; unset keeps the stored mode."""
     raw = os.environ.get("PG_KV_ACCESS", "").strip()
     if raw not in ("", "shadow", "enforce"):
         raise RunnerError(EXIT_CONFIG, f"PG_KV_ACCESS must be shadow or enforce (or unset to keep the stored mode), got {raw!r}")
@@ -124,6 +125,17 @@ def _set_kv_access(conn: psycopg.Connection, mode: str) -> None:
     finally:
         conn.execute("RESET ROLE")
     log(f"key-value access by prefix: {mode}")
+
+
+def _warn_kv_shadow(conn: psycopg.Connection) -> None:
+    conn.execute(f"SET ROLE {OWNER_ROLE}")
+    try:
+        enforce = conn.execute("SELECT enforce FROM platform.kv_access").fetchone()[0]
+    finally:
+        conn.execute("RESET ROLE")
+    if enforce is False:
+        log("WARNING key-value access by prefix is in shadow mode: each service role may read and write every key, and access outside "
+            "its prefixes is only logged; set PG_KV_ACCESS=enforce and run this job again to refuse it")
 
 
 def alembic_config(url: str) -> Config:
@@ -205,6 +217,49 @@ def _progress(c: Connection, qname: str) -> Iterator[None]:
     finally:
         stop.set()
         t.join(timeout=10)
+
+
+# The type of an ONLINE_COLUMNS entry: a type name (with an optional array suffix or one size), nothing that could carry a default, a constraint or a
+# generation expression, so that the column is nullable and added without a rewrite of the table or a check of its rows.
+_ONLINE_TYPE = re.compile(r"[a-z][a-z0-9_ ]*(\(\d+\))?(\[\])?")
+_ONLINE_REFUSED = re.compile(r"\b(default|not|null|generated|constraint|check|references|primary|unique|collate|identity|(small|big)?serial[248]?)\b")      # a serial type is a default and NOT NULL
+
+
+def _online_column(col: dict) -> tuple[str, str, str]:
+    """An ONLINE_COLUMNS entry (``table``, ``name``, ``type``) as (table, column, type), refused unless it is a nullable column with no default."""
+    if set(col) != {"table", "name", "type"}:
+        raise RunnerError(EXIT_CONFIG, f"ONLINE_COLUMNS entry {col!r}: takes exactly table, name and type (a nullable column with no default)")
+    table, name, type_ = ddl._ident(col["table"]), ddl._ident(col["name"]), str(col["type"]).strip().lower()
+    if not _ONLINE_TYPE.fullmatch(type_) or _ONLINE_REFUSED.search(type_):
+        raise RunnerError(EXIT_CONFIG, f"ONLINE_COLUMNS entry {col!r}: the type must be a bare type name; a default, NOT NULL or any constraint "
+                                       "cannot be added online (add such a column in the revision)")
+    return table, name, type_
+
+
+def _add_online(c: Connection, modules: list, started: list[tuple[str, str]]) -> None:
+    """Add the ``ONLINE_COLUMNS`` of the pending revisions before their transaction: nullable, no default, so each ADD COLUMN changes the catalog only
+    (no rewrite, no scan) under ddl._retry's 2 s lock_timeout, and an ONLINE_INDEXES entry of the same revisions can key on it. The revision's own
+    ``ADD COLUMN IF NOT EXISTS`` then does nothing. A table a pending revision creates is skipped, as is a column that exists. ``started`` receives the
+    columns added, which are dropped again if the upgrade does not commit (they are lines of the security surface, as the indexes are)."""
+    for table, name, type_ in [_online_column(col) for m in modules for col in getattr(m, "ONLINE_COLUMNS", ())]:      # every entry checked before any is added
+        if c.exec_driver_sql("SELECT to_regclass(%s) IS NULL", (table,)).scalar():
+            continue
+        if c.exec_driver_sql("SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = %s::regclass AND attname = %s AND NOT attisdropped)", (table, name)).scalar():
+            continue
+        started.append((table, name))      # before the ALTER: one that commits and then fails to answer is still dropped (DROP COLUMN IF EXISTS)
+        ddl._retry(c, lambda t=table, n=name, ty=type_: c.exec_driver_sql(f"ALTER TABLE {t} ADD COLUMN IF NOT EXISTS {n} {ty}"))
+        log(f"column {table}.{name}: added online")
+
+
+def _drop_columns(engine: Engine, cols: list[tuple[str, str]], why: str, hint: str) -> None:
+    """Drop the columns the online step added for an upgrade that did not commit. A failure is logged with ``hint``, never raised."""
+    for table, name in cols:
+        try:
+            with engine.connect() as c:
+                ddl._retry(c, lambda t=table, n=name: c.exec_driver_sql(f"ALTER TABLE {t} DROP COLUMN IF EXISTS {n}"))
+            log(f"column {table}.{name}: dropped ({why})")
+        except Exception as exc:
+            log(f"WARNING column {table}.{name} was not dropped ({why}): {str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__}; {hint}")
 
 
 def _build_online(c: Connection, modules: list, started: list[str]) -> None:
@@ -356,6 +411,7 @@ def _report(conn: psycopg.Connection, retiring: frozenset[str] = frozenset()) ->
     if rows:
         for row in rows:
             log(f"VIOLATION {row}")
+            print(f"migrate: VIOLATION {row}", file=sys.stderr, flush=True)       # a caller that keeps only stderr (the CI harness) still sees which
         if any("sysfuncs@" in str(r) for r in rows):
             log("HINT the built-in functions match no reviewed sysfuncs line for this PostgreSQL major; a new minor release can add one. "
                 "Start a stock server of a reviewed minor, run  PG_ADMIN_URL=<this server> python -m db.surface --sysfuncs <stock server URL>  "
@@ -407,6 +463,7 @@ def run(argv: list[str]) -> None:
                 log(ahead)
                 if kv_mode:            # the newer schema is compatible (checked above), and it holds the mode table this build knows
                     _set_kv_access(conn, kv_mode)
+                _warn_kv_shadow(conn)
                 return
             engine = _online(url, memory)
             try:
@@ -414,23 +471,29 @@ def run(argv: list[str]) -> None:
                     retiring = _retiring(cfg, conn)
                     cfg.attributes["verify"] = functools.partial(_report, retiring=retiring)
                     started: list[str] = []
+                    columns: list[tuple[str, str]] = []
                     before = dict(conn.execute("SELECT branch, epoch FROM kernel.schema_epoch").fetchall())
                     try:
                         with engine.connect() as c:
-                            _build_online(c, _modules(cfg, conn, pending=True), started)
+                            pending = _modules(cfg, conn, pending=True)
+                            _add_online(c, pending, columns)
+                            _build_online(c, pending, started)
                         _upgrade_with_retries(cfg, "heads")
                     except Exception:
-                        committed = _committed(engine, before, cfg.attributes.get("upgrade_pid")) if started else False
+                        committed = _committed(engine, before, cfg.attributes.get("upgrade_pid")) if started or columns else False
                         if committed is False:
-                            # Nothing of the upgrade stays, so neither do the indexes built for it: the build this one replaces refuses
-                            # them (unexpected surface lines) and would not start again.
+                            # Nothing of the upgrade stays, so neither do the indexes and columns added for it: the build this one replaces
+                            # refuses them (unexpected surface lines) and would not start again. The indexes first: one may key on a column.
                             _drop_all(engine, started, "the upgrade did not commit",
                                       "an earlier build refuses it as unexpected: run this build again, or drop it before going back")
+                            _drop_columns(engine, columns, "the upgrade did not commit",
+                                          "an earlier build refuses it as unexpected: run this build again, or drop it before going back")
                         elif committed:     # its revisions own them now; the next run finds nothing pending and builds nothing
-                            log(f"the upgrade committed although it raised: the {len(started)} indexes built for it stay; run this build again")
+                            log(f"the upgrade committed although it raised: the {len(started)} indexes and {len(columns)} columns added for it stay; run this build again")
                         else:
-                            log(f"WARNING could not tell whether the upgrade committed: the {len(started)} indexes built for it stay. Run this "
-                                "build again (it finds them valid); to go back instead, check kernel.schema_epoch and drop them if it did not")
+                            log(f"WARNING could not tell whether the upgrade committed: the {len(started)} indexes and {len(columns)} columns added for it stay "
+                                f"({', '.join(q for q in started) or 'no index'}; {', '.join(f'{t}.{n}' for t, n in columns) or 'no column'}). Run this build again "
+                                "(it finds them in place); to go back instead, check kernel.schema_epoch and, if it did not commit, drop the indexes and then the columns")
                         raise
                 else:           # an empty database has nothing to protect, and all revisions in one transaction hold ~6,600 locks
                     _upgrade_with_retries(cfg, "heads")
@@ -441,6 +504,7 @@ def run(argv: list[str]) -> None:
                 engine.dispose()
             if kv_mode:
                 _set_kv_access(conn, kv_mode)
+            _warn_kv_shadow(conn)
         elif cmd == "current":
             command.current(cfg, verbose=True)
         elif cmd == "downgrade" and len(argv) == 2:

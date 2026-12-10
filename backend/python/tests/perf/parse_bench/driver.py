@@ -402,6 +402,19 @@ def scan_handler(route: str, plumber: Any, ocr: Any) -> Any:  # noqa: ANN401
     return plumber if route == "layout" else ocr
 
 
+class NoModelSettings:
+    """The AI settings the layout parsers run with here: no model configured.
+
+    Pages without a text layer are still looked for (that cost is measured), and are left as parsed, as on a deployment
+    with no multimodal model. Without settings at all, a PDF with such a page would stop at reading them.
+    """
+
+    async def get_config(self, key: str, *_args: object, **_kwargs: object) -> object:
+        from app.config.constants.service import config_node_constants
+
+        return {"llm": [], "ocr": []} if key == config_node_constants.AI_MODELS.value else None
+
+
 def build_registry(pdf_parser: str, ocr_latency: float, scan_route: str = "ocr") -> Any:  # noqa: ANN401
     from app.modules.parsers.json.json_parser import JSONParser
     from app.modules.parsers.markdown.docling_markdown_parser import (
@@ -422,7 +435,7 @@ def build_registry(pdf_parser: str, ocr_latency: float, scan_route: str = "ocr")
     registry = ParserRegistry()
     md = MarkdownItParser()
     docling = LocalDoclingParser(DoclingProcessor(logger=log, config=None))
-    plumber = PdfPlumberParser(PDFPlumberOpenCVProcessor(log, None))  # type: ignore[arg-type]
+    plumber = PdfPlumberParser(PDFPlumberOpenCVProcessor(log, NoModelSettings()))  # type: ignore[arg-type]
     # As parsing_main.py:151: each OCR page goes through the Docling markdown parser, not markdown-it.
     ocr = OCRParser(_build_ocr(ocr_latency), DoclingMarkdownParser(log, None))
     ocr = scan_handler(scan_route, plumber, ocr)
@@ -898,7 +911,7 @@ def main(argv: list[str] | None = None) -> int:
     apply_onnx_threads(args.onnx_threads)
     # The default of the code under test is "on"; make the setting explicit either way.
     os.environ["ENABLE_PDFPLUMBER_PROCESSOR"] = "true" if args.pdf_parser == "pdfplumber" else "false"
-    os.environ.setdefault("SECRET_KEY", "bench-only-not-a-secret-0123456789abcdef")
+    os.environ.setdefault("SECRET_KEY", "0495805f29099e4e52a46b4d0f4ca628766a7c8af0eb91f23424076c8f0a438c")
     os.environ.setdefault("TELEMETRY_COLLECTION_FLAG", "false")
     if args.cgroup == "auto":
         own = report.in_own_cgroup(Path("/proc/self/cgroup").read_text())

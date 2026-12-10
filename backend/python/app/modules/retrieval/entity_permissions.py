@@ -25,13 +25,26 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from app.config.constants.arangodb import CollectionNames, Connectors, PermissionModel
 from app.core.org_context import spawn_in_request
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.models.entities import facet_value
+from app.modules.indexing.entity_facets import (
+    EntityFacetsState,
+    facets_complete,
+    has_item_type,
+    item_types_of,
+)
+from app.modules.record_index.packs import KindRule, pack_registry
+from app.modules.retrieval.person_identity import expand_person_nodes, people_of
 from app.modules.retrieval.selection_scope import (
     SelectionScope,
+    candidate_filters,
     limits_rows,
     resolve_request_scopes,
     row_limit_key,
 )
-from app.modules.transformers.entity_vectorstore import EntitySearchPass
+from app.modules.transformers.entity_vectorstore import (
+    EntityFacetRequest,
+    EntitySearchPass,
+)
 from app.services.graph_db.common.record_visibility import is_searchable_record
 from app.services.graph_db.common.utils import (
     PERSON_EDGES_FROM_USER,
@@ -45,7 +58,10 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Coroutine, Iterable, Mapping
 
     from app.modules.transformers.entity_vectorstore import EntityVectorStore
-    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.services.graph_db.interface.graph_db_provider import (
+        IGraphDBProvider,
+        RowScope,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +69,7 @@ RECORD_ENTITY_TYPE = "record"
 RECORD_GROUP_ENTITY_TYPE = "record_group"
 # An external organisation (a CRM account), reached through its records (KG-13).
 ORGANIZATION_ENTITY_TYPE = "organization"
+NAMED_ENTITY_TYPE = "named_entity"
 TAXONOMY_ENTITY_TYPES: frozenset[str] = frozenset(
     {"department", "category", "subcategory", "topic", "language"}
 )
@@ -61,7 +78,7 @@ SEARCHABLE_ENTITY_TYPES: frozenset[str] = TAXONOMY_ENTITY_TYPES | {
     RECORD_GROUP_ENTITY_TYPE,
     PERSON_ENTITY_TYPE,
     ORGANIZATION_ENTITY_TYPE,
-    "named_entity",
+    NAMED_ENTITY_TYPE,
 }
 # Named by the records extracted into them; departments are the org's list.
 EXTRACTED_ENTITY_TYPES: frozenset[str] = TAXONOMY_ENTITY_TYPES - {"department"}
@@ -76,10 +93,15 @@ SEARCH_DEADLINE_SECONDS = 4.0
 # On a large entity collection under load the vector search alone can use the
 # whole deadline, leaving no time for a single permission probe.
 PROBE_MIN_SECONDS = 1.5
+# The user's grants are one statement, which a graph store plans cold after a
+# restart or a plan-cache eviction: seconds on Neo4j. A search reads them while
+# the vector request runs and waits for what is left at most this long, outside
+# SEARCH_DEADLINE_SECONDS, so a cold plan does not leave the probes no time.
+# Past it the search fails closed (EntitySearchTimedOut).
+ACCESS_RESOLVE_CAP_SECONDS = 20.0
 # Probes may use the whole deadline; the spellings of the records they found
 # are still looked up, as one keyed query.
 NAME_LOOKUP_MIN_SECONDS = 1.0
-NAMED_ENTITY_TYPE = "named_entity"
 # A listing scans in batches; past this it returns what it found with a
 # cursor to continue from, instead of running batch after batch.
 LISTING_DEADLINE_SECONDS = 8.0
@@ -126,10 +148,12 @@ class EntityAccessContext:
     record_level_app_ids: frozenset[str]
     record_group_ids: frozenset[str]
     app_names: Mapping[str, str]
+    # Each app's connector (``JIRA``, ``LINEAR``, ...), which domain packs declare kinds by.
+    app_types: Mapping[str, str] = field(default_factory=dict)
     # The turn's limit (a selection below app level, a saved agent's or a
     # project's sources): a record is used only when every scope admits it.
     # Empty when the turn reaches whole apps.
-    row_scopes: tuple[SelectionScope, ...] = ()
+    row_scopes: tuple[RowScope, ...] = ()
     # The user's grants as the access check resolves them, read once for the
     # request this context lives in and reused by every check of it.
     _resolved_access: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
@@ -141,7 +165,7 @@ class EntityAccessContext:
     @property
     def limited_group_ids(self) -> frozenset[str]:
         """Record groups the turn's limit names (selection or bound), nested ones included."""
-        return frozenset(g for scope in self.row_scopes for g in scope.groups)
+        return frozenset(g for scope in self.row_scopes if hasattr(scope, "groups") for g in scope.groups)
 
     def connector_scope(self, entity_type: str, entity_id: str) -> list[str]:
         """Connectors whose records may be listed for this entity. A record
@@ -171,6 +195,18 @@ class EntityHit:
     indexed: bool = True
     """False for a record hit whose content search cannot read yet. A graph row
     without the status key (an older provider) counts as indexed."""
+    entity_ids: tuple[str, ...] = ()
+    """Every node id of a person found as several (``person_identity``),
+    ``entity_id`` first; empty when the hit is one node."""
+    custom_kind: str = ""
+    """The domain-pack kind a record or record group hit
+    was found as, its graph row deciding; empty unless kinds were asked for."""
+    custom_kind_app_id: str = ""
+    """The app a kind hit's node belongs to, from the same row."""
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        return self.entity_ids or (self.entity_id,)
 
     @property
     def graph_filter_name(self) -> str:
@@ -180,16 +216,30 @@ class EntityHit:
 class EntitySearchHits(list[EntityHit]):
     """The entities an entity search confirmed the user can reach, best first.
 
-    ``incomplete``: the deadline passed before some vector matches were
-    checked at all, so a match the user can reach may be missing. Every hit
-    listed passed the access check either way; an unchecked match is left
-    out, never guessed. Never set by what the check refused, which would
+    ``incomplete``: a match the user can reach may be missing, for one of two
+    reasons, each its own flag. ``timed_out``: the deadline passed before some
+    vector matches were checked at all. ``preparing``: an app's kind facets are
+    still being prepared, so its points were searched unfiltered, and the top
+    ones checked filled the request: an entity of the kind may rank below them.
+    Every hit listed passed the access check either way; an unchecked match is
+    left out, never guessed. Never set by what the check refused, which would
     reveal that an entity the user cannot read matched.
+
+    ``cut``: confirmed hits that ranked past the limit, best first. Only
+    confirmed hits, so they say nothing of an entity the user cannot reach;
+    but the vector search has no score floor, so most are nearest neighbours,
+    not matches, until a caller compares their names with the query.
     """
 
-    def __init__(self, hits: Iterable[EntityHit] = (), *, incomplete: bool = False) -> None:
+    def __init__(
+        self, hits: Iterable[EntityHit] = (), *, incomplete: bool = False, preparing: bool = False,
+        cut: Iterable[EntityHit] = (),
+    ) -> None:
         super().__init__(hits)
-        self.incomplete = incomplete
+        self.timed_out = incomplete
+        self.preparing = preparing
+        self.incomplete = incomplete or preparing
+        self.cut: list[EntityHit] = list(cut)
 
 
 @dataclass(frozen=True)
@@ -304,11 +354,13 @@ async def _load_access_context(
     app_level: set[str] = set()
     record_level: set[str] = set()
     app_names: dict[str, str] = {}
+    app_types: dict[str, str] = {}
     for app in raw.get("apps") or []:
         app_id = app.get("id")
         if not app_id:
             continue
         app_names[app_id] = app.get("name") or app.get("type") or app_id
+        app_types[app_id] = str(app.get("type") or "")
         if (
             app.get("type") == Connectors.KNOWLEDGE_BASE.value
             or app.get("permissionModel") == PermissionModel.APP_LEVEL.value
@@ -324,12 +376,13 @@ async def _load_access_context(
         record_level_app_ids=frozenset(record_level),
         record_group_ids=frozenset(r for r in raw.get("record_group_ids") or [] if r),
         app_names=app_names,
+        app_types=app_types,
     )
 
 
 async def _row_scopes(
     graph_provider: "IGraphDBProvider", context: EntityAccessContext, filters: Mapping[str, Any] | None,
-) -> tuple[SelectionScope, ...]:
+) -> tuple[RowScope, ...]:
     try:
         _, scopes = await resolve_request_scopes(graph_provider, context.user_key, context.org_id, filters)
     except PermissionVerificationUnavailableError as exc:
@@ -341,7 +394,8 @@ async def _row_scopes(
     # sources already limit; only scopes that cut into an app narrow anything.
     return tuple(
         scope for scope in scopes
-        if scope.groups or scope.records or not context.app_ids <= scope.app_ids
+        if not isinstance(scope, SelectionScope)
+        or scope.groups or scope.records or not context.app_ids <= scope.app_ids
     )
 
 
@@ -355,11 +409,36 @@ async def _fetch_permitted(
     offset: int,
     window: int,
     deadline: float,
+    any_order: bool = False,
+    listed: bool = False,
 ) -> dict[tuple[str, str], PermittedEntityRows]:
     """The first ``limit_per_entity`` rows the access check admits in one
-    candidate window per ref. The query only pages: it is given every
+    candidate window per ref (``any_order``: the store's first ``window``
+    candidates, unsorted, from offset 0). The query only pages: it is given every
     connector of the refs, so each window comes back whole and in order, and
     one ``check_access`` decides all of its rows."""
+    found = await _candidate_windows(
+        graph_provider, context, refs, record_types=record_types, offset=offset, window=window, deadline=deadline,
+        any_order=any_order, listed=listed,
+    )
+    return await _admit_windows(graph_provider, context, found, limit_per_entity=limit_per_entity)
+
+
+async def _candidate_windows(
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    refs: list[dict[str, Any]],
+    *,
+    record_types: list[str] | None,
+    offset: int,
+    window: int,
+    deadline: float,
+    any_order: bool = False,
+    by_key: bool = False,
+    listed: bool = False,
+) -> dict[tuple[str, str], PermittedEntityRows]:
+    """One candidate window per ref, not yet access-checked (``by_key``: the next ``window`` in record id order after
+    each ref's ``after``)."""
     timeout = max(0.0, deadline - time.monotonic()) + SERVER_TIMEOUT_GRACE_SECONDS
     try:
         found = await graph_provider.get_permitted_entity_records(
@@ -368,11 +447,14 @@ async def _fetch_permitted(
             context.user_key,
             app_level_connector_ids=sorted({c for ref in refs for c in ref.get("connectorIds") or ()}),
             record_types=record_types,
-            within=[scope.candidate_filter() for scope in context.row_scopes] or None,
+            within=candidate_filters(context.row_scopes),
             limit_per_entity=window,
             offset=offset,
             window=window,
             timeout_seconds=timeout,
+            **({"any_order": True} if any_order else {}),
+            **({"by_key": True} if by_key else {}),
+            **({"listed": True} if listed else {}),
         )
     except Exception as exc:
         raise EntityAccessError("Entity record lookup failed") from exc
@@ -383,6 +465,17 @@ async def _fetch_permitted(
                 f"Entity record lookup returned {len(rows)} of {rows.window_size} candidates "
                 f"for {entity_type}/{entity_id}"
             )
+    return found
+
+
+async def _admit_windows(
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    found: dict[tuple[str, str], PermittedEntityRows],
+    *,
+    limit_per_entity: int,
+) -> dict[tuple[str, str], PermittedEntityRows]:
+    """The rows of each candidate window the access check admits, first ``limit_per_entity`` kept."""
     admitted = await admitted_node_ids(
         graph_provider, context, (str(row.get("_key") or "") for rows in found.values() for row in rows),
     )
@@ -406,13 +499,9 @@ async def admitted_node_ids(
     if not ids:
         return frozenset()
     try:
-        resolved = context._resolved_access
-        if "access" not in resolved:
-            resolved["access"] = await graph_provider.get_knowledge_hub_access_v3(
-                context.user_key, context.org_id,
-            )
+        access = await _user_access(graph_provider, context)
         check = await graph_provider.check_access(
-            context.user_key, context.org_id, node_ids=ids, access=resolved["access"],
+            context.user_key, context.org_id, node_ids=ids, access=access,
             scopes=context.row_scopes,
         )
         return frozenset(check.node_ids_in_scope if context.row_scopes else check.node_ids)
@@ -420,11 +509,108 @@ async def admitted_node_ids(
         raise EntityAccessError("Entity access check failed") from exc
 
 
+# The loop holds tasks weakly: a grants read is held here until it ends, also after its context let it go.
+_ACCESS_READS: set[asyncio.Task] = set()
+
+
+def _join_grants_read(graph_provider: "IGraphDBProvider", context: EntityAccessContext) -> asyncio.Task:
+    """The context's one grants read, started when there is none or the last one failed or was stopped
+    (decided here, when joining, so nobody joins a read that already failed). The caller counts as
+    needing it until ``_leave_grants_read``. The statement is bounded by ``ACCESS_RESOLVE_CAP_SECONDS``
+    in the store. Searches of one context run at once: entity linking searches every mention on one."""
+    resolved = context._resolved_access
+    task = resolved.get("read")
+    if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+        task = spawn_in_request(graph_provider.get_knowledge_hub_access_v3(
+            context.user_key, context.org_id, timeout=ACCESS_RESOLVE_CAP_SECONDS,
+        ))
+        _ACCESS_READS.add(task)
+        task.add_done_callback(_ACCESS_READS.discard)
+        # A failure nobody waited for is retrieved, so it is not logged as lost.
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        resolved["read"], resolved["users"] = task, 0
+    resolved["users"] += 1
+    return task
+
+
+def _leave_grants_read(context: EntityAccessContext, task: asyncio.Task) -> None:
+    """The caller no longer needs ``task``. The last one to leave a read still running detaches it from
+    the context, then stops it; a read that finished stays for the next check."""
+    resolved = context._resolved_access
+    if resolved.get("read") is not task:      # replaced since: it failed or was stopped
+        return
+    resolved["users"] -= 1
+    if resolved["users"] == 0 and not task.done():
+        del resolved["read"]
+        task.cancel()
+
+
+@dataclass
+class _Grants:
+    """The grants read a search started or joined, awaited when an access decision first needs it, at most
+    ``ACCESS_RESOLVE_CAP_SECONDS``. ``waited`` is not charged to the search's deadline. Held here, so the
+    search sees its own read fail even after the context dropped it for the next check."""
+
+    read: asyncio.Task | None
+    waited: float = 0.0
+    _awaited: bool = False
+
+    @property
+    def pending(self) -> bool:
+        """Whether an access decision still has to wait for the read."""
+        return self.read is not None and not self._awaited
+
+    async def ready(self) -> None:
+        if not self.pending:
+            return
+        self._awaited = True
+        started = time.monotonic()
+        try:
+            await asyncio.wait_for(asyncio.shield(self.read), ACCESS_RESOLVE_CAP_SECONDS)
+        except TimeoutError as exc:
+            raise EntitySearchTimedOut(
+                "Entity search timed out before it could check the matches the user may reach"
+            ) from exc
+        except Exception as exc:
+            raise EntityAccessError("Entity access check failed") from exc
+        finally:
+            self.waited = time.monotonic() - started
+
+
+async def _user_access(
+    graph_provider: "IGraphDBProvider", context: EntityAccessContext, timeout: float | None = None,
+) -> Any:  # noqa: ANN401 - the provider's access object
+    """The user's grants, read once per context: the context's read when one is running or succeeded,
+    else a read of the caller's own, bounded by ``timeout`` when given."""
+    resolved = context._resolved_access
+    if "access" in resolved:
+        return resolved["access"]
+    task = resolved.get("read")
+    if task is not None and not task.done():
+        task = _join_grants_read(graph_provider, context)
+        try:
+            # Shielded: this wait cut short leaves the read to the others that need it.
+            access = await asyncio.wait_for(asyncio.shield(task), timeout)
+        finally:
+            _leave_grants_read(context, task)
+    elif task is not None and not task.cancelled() and task.exception() is None:
+        access = task.result()
+    elif timeout is None:
+        access = await graph_provider.get_knowledge_hub_access_v3(context.user_key, context.org_id)
+    else:      # bounded in the store and here, as the context's read is
+        access = await asyncio.wait_for(
+            graph_provider.get_knowledge_hub_access_v3(context.user_key, context.org_id, timeout=timeout), timeout,
+        )
+    resolved["access"] = access
+    return access
+
+
 async def _run_probes(
     graph_provider: "IGraphDBProvider",
     context: EntityAccessContext,
     probes: list[_Probe],
     deadline: float,
+    grants: _Grants | None = None,
 ) -> tuple[int, bool]:
     """Find permitted records for every probe in rounds, one candidate query
     and one access check per round, each walking a wider window of the newest
@@ -434,15 +620,21 @@ async def _run_probes(
 
     A record group the user reaches is first asked of the access check: an
     admitted one is kept without records, a refused one is probed like any
-    other entity."""
+    other entity. The wait for ``grants`` is not charged to ``deadline``."""
+    grants = grants or _Grants(None)
+
+    def until() -> float:
+        return deadline + grants.waited
+
     reachable = [
         p for p in probes
         if p.entity_type == RECORD_GROUP_ENTITY_TYPE and p.entity_id in context.record_group_ids
     ]
     if reachable:
+        await grants.ready()
         try:
             admitted = await _within(
-                deadline, admitted_node_ids(graph_provider, context, (p.entity_id for p in reachable)),
+                until(), admitted_node_ids(graph_provider, context, (p.entity_id for p in reachable)),
             )
         except TimeoutError:
             return 0, True
@@ -458,7 +650,7 @@ async def _run_probes(
         ]
         if not pending:
             break
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= until():
             timed_out = True
             break
         rounds += 1
@@ -466,17 +658,31 @@ async def _run_probes(
         # Undecided probes have walked the same windows so far, so one offset
         # serves them all.
         offset = pending[0].walked
+        # One timer for the round's query and access check, as when they were one call; it is paused while
+        # the round waits for the grants, so that wait is not charged to it.
+        loop = asyncio.get_running_loop()
         try:
-            by_entity = await _within(deadline, _fetch_permitted(
-                graph_provider,
-                context,
-                [{"id": p.entity_id, "type": p.entity_type, "connectorIds": p.connector_ids} for p in pending],
-                record_types=None,
-                limit_per_entity=PREVIEW_RECORD_COUNT + 1,
-                offset=offset,
-                window=window,
-                deadline=deadline,
-            ))
+            async with asyncio.timeout_at(loop.time() + max(0.0, until() - time.monotonic())) as timer:
+                found = await _candidate_windows(
+                    graph_provider,
+                    context,
+                    [{"id": p.entity_id, "type": p.entity_type, "connectorIds": p.connector_ids} for p in pending],
+                    record_types=None,
+                    offset=offset,
+                    window=window,
+                    deadline=until(),
+                )
+                # an entity with no candidates needs no grants
+                if grants.pending and any(len(rows) for rows in found.values()):
+                    left = (timer.when() or loop.time()) - loop.time()
+                    if left <= 0:      # the round's time is spent: it ends undecided, without waiting for grants
+                        raise TimeoutError
+                    timer.reschedule(None)
+                    await grants.ready()
+                    timer.reschedule(loop.time() + max(0.0, left))
+                by_entity = await _admit_windows(
+                    graph_provider, context, found, limit_per_entity=PREVIEW_RECORD_COUNT + 1,
+                )
         except TimeoutError:
             timed_out = True
             break
@@ -599,6 +805,159 @@ def _search_passes(context: EntityAccessContext) -> list[tuple[str, frozenset[st
     return passes
 
 
+@dataclass(frozen=True)
+class _KindPlan:
+    """How a search for kinds runs: the asked kinds in order, each app's
+    rules for them, and the vector requests that find their candidates."""
+
+    kinds: tuple[str, ...]
+    rules: Mapping[str, tuple[KindRule, ...]]
+    requests: tuple[EntityFacetRequest, ...]
+    # Apps whose points do not all carry facets yet: their kinds are searched unfiltered.
+    pending_apps: frozenset[str] = frozenset()
+
+    @property
+    def pending_requests(self) -> frozenset[int]:
+        """The positions in ``requests`` of the unfiltered requests of pending apps."""
+        return frozenset(i for i, request in enumerate(self.requests) if not request.facets)
+
+
+def kind_rules_of(context: EntityAccessContext) -> dict[str, tuple[KindRule, ...]]:
+    """The kinds the domain packs declare in each app the user reaches, by app id; empty without packs."""
+    registry = pack_registry()
+    if not registry.packs():
+        return {}
+    return {
+        app_id: found
+        for app_id in sorted(context.app_ids)
+        if (found := tuple(registry.kinds(context.org_id, context.app_types.get(app_id, ""), app_id)))
+    }
+
+
+def kind_names(rules: Mapping[str, tuple[KindRule, ...]]) -> tuple[str, ...]:
+    """Every kind ``rules`` declare, sorted."""
+    return tuple(sorted({r.kind for found in rules.values() for r in found}))
+
+
+async def _kind_plan(
+    graph_provider: "IGraphDBProvider", context: EntityAccessContext, app_rules: Mapping[str, tuple[KindRule, ...]],
+    kinds: tuple[str, ...], allowed: frozenset[str],
+) -> _KindPlan:
+    """The requests for ``kinds`` across the apps the user reaches. The apps
+    whose facet backfill is done get requests that filter on facets; the apps
+    still pending (or whose backfill gave up) get one request of every point
+    of the type, scoped to them, where the graph row of each hit decides. That
+    finds the same entities, only from fewer candidates, and only for those
+    apps: one app's backfill never takes the filter away from the others."""
+    rules = {
+        app_id: found
+        for app_id, declared in app_rules.items()
+        if (found := tuple(r for r in declared if r.kind in kinds))
+    }
+    record_apps = {a for a, found in rules.items() if any(r.record_types or r.item_types for r in found)}
+    group_apps = {a for a, found in rules.items() if any(r.group_types for r in found)}
+    if RECORD_ENTITY_TYPE not in allowed:
+        record_apps = set()
+    if RECORD_GROUP_ENTITY_TYPE not in allowed:
+        group_apps = set()
+    pending = frozenset()
+    if record_apps or group_apps:
+        try:
+            docs = await graph_provider.get_nodes_by_field_in(
+                CollectionNames.APPS.value, "id", sorted(record_apps | group_apps),
+                return_fields=["id", EntityFacetsState.STATE, EntityFacetsState.EXHAUSTED], raise_on_error=True,
+            )
+        except Exception as exc:
+            raise EntityAccessError("Could not read which apps carry entity facets") from exc
+        done = {str(d.get("id") or d.get("_key")) for d in docs or [] if facets_complete(d)}
+        pending = frozenset((record_apps | group_apps) - done)
+    requests: list[EntityFacetRequest] = []
+    # One request per set of apps whose rules give the same types: a type one app maps a kind to must not fill the
+    # bounded candidates with another app's points of that type, which no rule of theirs makes the kind.
+    for (record_types, item_types), apps in _apps_by_types(rules, record_apps - pending, "record_types", "item_types"):
+        if record_types:
+            requests.append(EntityFacetRequest(RECORD_ENTITY_TYPE, (("recordType", record_types),), apps))
+        if item_types:
+            requests.append(EntityFacetRequest(RECORD_ENTITY_TYPE, (("itemType", item_types),), apps))
+    if record_apps & pending:
+        requests.append(EntityFacetRequest(RECORD_ENTITY_TYPE, (), frozenset(record_apps & pending)))
+    for (group_types,), apps in _apps_by_types(rules, group_apps - pending, "group_types"):
+        requests.append(EntityFacetRequest(RECORD_GROUP_ENTITY_TYPE, (("groupType", group_types),), apps))
+    if group_apps & pending:
+        requests.append(EntityFacetRequest(RECORD_GROUP_ENTITY_TYPE, (), frozenset(group_apps & pending)))
+    return _KindPlan(kinds, rules, tuple(requests), pending)
+
+
+def _apps_by_types(
+    rules: Mapping[str, tuple[KindRule, ...]], apps: set[str], *fields: str,
+) -> list[tuple[tuple[tuple[str, ...], ...], frozenset[str]]]:
+    """``apps`` grouped by the types their rules give in each of ``fields`` (``record_types``, ...), sorted."""
+    grouped: dict[tuple[tuple[str, ...], ...], set[str]] = {}
+    for app_id in apps:
+        key = tuple(tuple(sorted({t for r in rules[app_id] for t in getattr(r, name)})) for name in fields)
+        grouped.setdefault(key, set()).add(app_id)
+    return [(key, frozenset(grouped[key])) for key in sorted(grouped)]
+
+
+def _kind_of(
+    plan: _KindPlan, app_id: object, *, record_type: object = None, item_type: object = None, group_type: object = None,
+) -> str:
+    """The first asked kind the app's rules give a node of these types, or ""."""
+    values = {"record": facet_value(record_type), "item": facet_value(item_type), "group": facet_value(group_type)}
+    for kind in plan.kinds:
+        for rule in plan.rules.get(str(app_id or ""), ()):
+            if rule.kind == kind and (
+                (values["record"] and values["record"] in rule.record_types)
+                or (values["item"] and values["item"] in rule.item_types)
+                or (values["group"] and values["group"] in rule.group_types)
+            ):
+                return kind
+    return ""
+
+
+def _asks_item_types(plan: _KindPlan, app_id: object) -> bool:
+    """Whether an asked kind is held, in this app, by ticket item types."""
+    return any(r.item_types for r in plan.rules.get(str(app_id or ""), ()) if r.kind in plan.kinds)
+
+
+async def _kinds_of_probes(
+    graph_provider: "IGraphDBProvider", plan: _KindPlan, probes: list[_Probe],
+) -> dict[tuple[str, str], tuple[str, str]]:
+    """``(kind, app id)`` of each record and record group probe, from its
+    graph node: the record row the probe read (and its Ticket node's item
+    type), or the group node. A probe of no asked kind is left out."""
+    kinds: dict[tuple[str, str], tuple[str, str]] = {}
+    typed: list[tuple[_Probe, dict[str, Any]]] = []
+    for probe in probes:
+        if probe.entity_type != RECORD_ENTITY_TYPE or not probe.permitted:
+            continue
+        row = probe.permitted[0]
+        kind = _kind_of(plan, row.get("connectorId"), record_type=row.get("recordType"))
+        if kind:
+            kinds[(probe.entity_type, probe.entity_id)] = (kind, str(row.get("connectorId") or ""))
+        elif has_item_type(row.get("recordType")) and _asks_item_types(plan, row.get("connectorId")):
+            typed.append((probe, row))
+    groups = [p.entity_id for p in probes if p.entity_type == RECORD_GROUP_ENTITY_TYPE]
+    try:
+        item_types = await item_types_of(graph_provider, (p.entity_id for p, _ in typed)) if typed else {}
+        group_rows = await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORD_GROUPS.value, "id", sorted(set(groups)),
+            return_fields=["id", "groupType", "connectorId"], raise_on_error=True,
+        ) if groups else []
+    except Exception as exc:
+        raise EntityAccessError("Could not read the kinds of the entities found") from exc
+    for probe, row in typed:
+        kind = _kind_of(plan, row.get("connectorId"), item_type=item_types.get(probe.entity_id))
+        if kind:
+            kinds[(probe.entity_type, probe.entity_id)] = (kind, str(row.get("connectorId") or ""))
+    for row in group_rows or []:
+        group_id = str(row.get("id") or row.get("_key") or "")
+        kind = _kind_of(plan, row.get("connectorId"), group_type=row.get("groupType"))
+        if kind and group_id:
+            kinds[(RECORD_GROUP_ENTITY_TYPE, group_id)] = (kind, str(row.get("connectorId") or ""))
+    return kinds
+
+
 async def search_entities_for_user(
     entity_vector_store: "EntityVectorStore",
     graph_provider: "IGraphDBProvider",
@@ -607,8 +966,10 @@ async def search_entities_for_user(
     *,
     entity_types: list[str] | None = None,
     kinds: list[str] | None = None,
+    custom_kinds: list[str] | None = None,
     top_k: int = 10,
     include_named: bool = True,
+    allowed_types: frozenset[str] = SEARCHABLE_ENTITY_TYPES,
 ) -> EntitySearchHits:
     """Vector search in widening passes, keeping only entities the graph
     confirms the user can reach, best score first.
@@ -636,89 +997,208 @@ async def search_entities_for_user(
     refused answers exactly as no match, even when later rounds did not
     finish: flagging it would tell the caller that an entity they cannot
     read matched.
+
+    Only ``allowed_types`` are searched or returned (named entities also
+    only with ``include_named``); asked-for types outside them are dropped,
+    and nothing is searched when none is left.
+
+    ``custom_kinds`` also find the records and record groups the domain
+    packs say are of those kinds in the apps the user reaches, each
+    confirmed from its graph node (``EntityHit.custom_kind``); with no
+    ``entity_types`` they are all that is searched.
     """
+    allowed = allowed_types & SEARCHABLE_ENTITY_TYPES
+    if not include_named:
+        allowed -= {NAMED_ENTITY_TYPE}
+    include_named = NAMED_ENTITY_TYPE in allowed
+    kind_rules = kind_rules_of(context) if custom_kinds else {}
+    declared_kinds = kind_names(kind_rules)
+    asked_kinds = tuple(dict.fromkeys(k for k in custom_kinds or () if k in declared_kinds))
+    if entity_types:
+        entity_types = [t for t in entity_types if t in allowed]
+        if not entity_types and not asked_kinds:
+            return EntitySearchHits()
+    elif asked_kinds:
+        entity_types = None
+    elif allowed - {NAMED_ENTITY_TYPE} != SEARCHABLE_ENTITY_TYPES - {NAMED_ENTITY_TYPE}:
+        # "Every type" would let the left-out types take candidate slots.
+        entity_types = sorted(allowed)
     started = time.monotonic()
     deadline = started + SEARCH_DEADLINE_SECONDS
     fetch_k = min(max(top_k * OVERFETCH_FACTOR, top_k), OVERFETCH_CAP)
     passes = _search_passes(context)
     if not passes or time.monotonic() >= deadline:
         return EntitySearchHits()
+    plan = await _kind_plan(graph_provider, context, kind_rules, asked_kinds, allowed) if asked_kinds else None
+    if plan is not None and not plan.requests and not entity_types:
+        return EntitySearchHits()
+    read = None if "access" in context._resolved_access else _join_grants_read(graph_provider, context)
+    grants = _Grants(read)
     try:
-        per_pass = await entity_vector_store.search_entities_passes(
-            query,
-            context.org_id,
-            [EntitySearchPass(rg_ids, connector_ids, org_wide) for _, rg_ids, connector_ids, org_wide in passes],
-            entity_types=entity_types,
-            kinds=kinds,
-            top_k=fetch_k,
-            include_named=include_named,
-        )
-    except Exception as exc:
-        raise EntityAccessError("Entity vector search failed") from exc
+        try:
+            per_pass = await entity_vector_store.search_entities_passes(
+                query,
+                context.org_id,
+                [EntitySearchPass(rg_ids, connector_ids, org_wide) for _, rg_ids, connector_ids, org_wide in passes],
+                entity_types=entity_types or None,
+                kinds=kinds,
+                top_k=fetch_k,
+                include_named=include_named,
+                facet_requests=list(plan.requests) if plan is not None else None,
+            )
+        except Exception as exc:
+            raise EntityAccessError("Entity vector search failed") from exc
 
-    seen: set[tuple[str, str]] = set()
-    probes: list[_Probe] = []
-    stats: list[str] = []
-    for (pass_name, *_), hits in zip(passes, per_pass):
-        added = 0
-        for hit in hits:
-            entity_id = hit.get("entityId")
-            entity_type = hit.get("entityType")
-            if not entity_id or entity_type not in SEARCHABLE_ENTITY_TYPES:
-                continue
-            if entity_type == NAMED_ENTITY_TYPE and not include_named:
-                continue
-            if (entity_type, entity_id) in seen or len(probes) >= MAX_EVALUATED_HITS:
-                continue
-            seen.add((entity_type, entity_id))
-            added += 1
-            probes.append(_Probe(
-                hit=hit,
-                entity_id=entity_id,
-                entity_type=entity_type,
-                connector_ids=context.connector_scope(entity_type, entity_id),
-            ))
-        stats.append(f"{pass_name}=hits:{len(hits)},new:{added}")
+        seen: set[tuple[str, str]] = set()
+        probes: list[_Probe] = []
+        stats: list[str] = []
+        over_cap = False
+        for (pass_name, *_), hits in zip(passes, per_pass):
+            added = 0
+            for hit in hits:
+                entity_id = hit.get("entityId")
+                entity_type = hit.get("entityType")
+                if not entity_id or entity_type not in allowed:
+                    continue
+                if (entity_type, entity_id) in seen:
+                    continue
+                if len(probes) >= MAX_EVALUATED_HITS:
+                    over_cap = True
+                    continue
+                seen.add((entity_type, entity_id))
+                added += 1
+                probes.append(_Probe(
+                    hit=hit,
+                    entity_id=entity_id,
+                    entity_type=entity_type,
+                    connector_ids=context.connector_scope(entity_type, entity_id),
+                ))
+            stats.append(f"{pass_name}=hits:{len(hits)},new:{added}")
 
-    deadline = max(deadline, time.monotonic() + PROBE_MIN_SECONDS)
-    rounds, timed_out = await _run_probes(graph_provider, context, probes, deadline) if probes else (0, False)
-    kept_probes = [probe for probe in probes if _is_kept(probe)]
-    shown_names, naming_timed_out = await _names_from_permitted_records(
-        graph_provider, context, kept_probes, deadline,
-    )
-    kept = [
-        EntityHit(
-            entity_id=probe.entity_id,
-            entity_type=probe.entity_type,
-            name=shown_names[(probe.entity_type, probe.entity_id)],
-            score=float(probe.hit.get("score") or 0.0),
-            records=probe.permitted[:PREVIEW_RECORD_COUNT],
-            more_records=(
-                len(probe.permitted) > PREVIEW_RECORD_COUNT
-                or not probe.exhausted
-                or probe.capped
-            ),
-            filter_name=_stored_name(probe),
-            kind=str(probe.hit.get("kind") or ""),
-            **_record_indexing(probe),
+        deadline = max(deadline, time.monotonic() + PROBE_MIN_SECONDS)
+        rounds, timed_out = (
+            await _run_probes(graph_provider, context, probes, deadline, grants) if probes else (0, False)
         )
-        for probe in kept_probes
-        if (probe.entity_type, probe.entity_id) in shown_names
-    ]
-    kept.sort(key=lambda h: h.score, reverse=True)
-    undecided = [p for p in probes if not _is_kept(p) and not p.exhausted] if timed_out else []
-    # Only these may change the answer: an undecided match that was walked had
-    # its candidates refused, and must read as no match (see the docstring).
-    unchecked = sum(1 for p in undecided if p.walked == 0)
-    logger.info(
-        "entity search org=%s passes=[%s] evaluated=%d rounds=%d kept=%d deadline_hit=%s "
-        "undecided=%d unchecked=%d naming_timed_out=%s latency_ms=%d",
-        context.org_id, "; ".join(stats), len(probes), rounds, len(kept), timed_out,
-        len(undecided), unchecked, naming_timed_out, int((time.monotonic() - started) * 1000),
+        deadline += grants.waited      # not charged to the search
+        kept_probes = [probe for probe in probes if _is_kept(probe)]
+        found_kinds: dict[tuple[str, str], tuple[str, str]] = {}
+        if plan is not None:
+            try:
+                found_kinds = await _within(
+                    max(deadline, time.monotonic() + NAME_LOOKUP_MIN_SECONDS),
+                    _kinds_of_probes(graph_provider, plan, kept_probes),
+                )
+            except TimeoutError as exc:
+                raise EntitySearchTimedOut(
+                    "Entity search timed out before confirming the kinds of its matches"
+                ) from exc
+            plain = set(entity_types or ())
+            kept_probes = [
+                p for p in kept_probes if p.entity_type in plain or (p.entity_type, p.entity_id) in found_kinds
+            ]
+        shown_names, naming_timed_out = await _names_from_permitted_records(
+            graph_provider, context, kept_probes, deadline,
+        )
+        kept = [
+            EntityHit(
+                entity_id=probe.entity_id,
+                entity_type=probe.entity_type,
+                name=shown_names[(probe.entity_type, probe.entity_id)],
+                score=float(probe.hit.get("score") or 0.0),
+                records=probe.permitted[:PREVIEW_RECORD_COUNT],
+                more_records=(
+                    len(probe.permitted) > PREVIEW_RECORD_COUNT
+                    or not probe.exhausted
+                    or probe.capped
+                ),
+                filter_name=_stored_name(probe),
+                kind=str(probe.hit.get("kind") or ""),
+                custom_kind=found_kinds.get((probe.entity_type, probe.entity_id), ("", ""))[0],
+                custom_kind_app_id=found_kinds.get((probe.entity_type, probe.entity_id), ("", ""))[1],
+                **_record_indexing(probe),
+            )
+            for probe in kept_probes
+            if (probe.entity_type, probe.entity_id) in shown_names
+        ]
+        kept.sort(key=lambda h: h.score, reverse=True)
+        kept = await _one_hit_per_person(graph_provider, context, kept)
+        undecided = [p for p in probes if not _is_kept(p) and not p.exhausted] if timed_out else []
+        # Only these may change the answer: an undecided match that was walked had
+        # its candidates refused, and must read as no match (see the docstring).
+        unchecked = sum(1 for p in undecided if p.walked == 0)
+        # Only an unfiltered request of a pending app can have left an entity of the kind unchecked, when it came back
+        # full or when the probe cap cut its candidates; a filtered request holds only points of the kind, and one that
+        # was neither full nor cut had every point it returned checked.
+        preparing = plan is not None and (
+            any(plan.pending_requests & getattr(hits, "full_facet_requests", frozenset()) for hits in per_pass)
+            or (over_cap and bool(plan.pending_requests))
+        )
+        logger.info(
+            "entity search org=%s passes=[%s] evaluated=%d rounds=%d kept=%d deadline_hit=%s "
+            "undecided=%d unchecked=%d naming_timed_out=%s custom_kinds=%s facets_pending_apps=%d "
+            "facets_pending_full=%s latency_ms=%d",
+            context.org_id, "; ".join(stats), len(probes), rounds, len(kept), timed_out,
+            len(undecided), unchecked, naming_timed_out,
+            ",".join(asked_kinds) or "-", len(plan.pending_apps) if plan is not None else 0, preparing,
+            int((time.monotonic() - started) * 1000),
+        )
+        if not kept and (unchecked or (naming_timed_out and kept_probes)):
+            raise EntitySearchTimedOut("Entity search timed out before it could check the matches the user may reach")
+        return EntitySearchHits(
+            kept[:top_k], incomplete=bool(unchecked) or naming_timed_out, preparing=preparing, cut=kept[top_k:],
+        )
+    finally:
+        # Whichever way the search ends, a grants read only it still needs does not outlive it.
+        if read is not None:
+            _leave_grants_read(context, read)
+
+
+async def _one_hit_per_person(
+    graph_provider: "IGraphDBProvider", context: EntityAccessContext, hits: list[EntityHit],
+) -> list[EntityHit]:
+    """Person hits that are one person (``person_identity``) as one hit, in
+    the best one's place, carrying every id among them and their records.
+    Only ids already confirmed reachable are carried. When the lookup fails
+    the hits stay as they are: separate, never dropped."""
+    person_ids = [h.entity_id for h in hits if h.entity_type == PERSON_ENTITY_TYPE]
+    if len(person_ids) < 2:
+        return hits
+    try:
+        people = await people_of(graph_provider, context.org_id, person_ids)
+    except Exception:
+        logger.warning("entity search: person lookup failed org=%s; people left as found", context.org_id,
+                       exc_info=True)
+        return hits
+    person_of = {i: p.key for p in people for i in p.ids}
+    merged: dict[str, list[EntityHit]] = {}
+    out: list[EntityHit | str] = []
+    for hit in hits:
+        key = person_of.get(hit.entity_id) if hit.entity_type == PERSON_ENTITY_TYPE else None
+        if key is None:
+            out.append(hit)
+            continue
+        if key not in merged:
+            out.append(key)
+        merged.setdefault(key, []).append(hit)
+
+    def one(group: list[EntityHit]) -> EntityHit:
+        best = group[0]
+        if len(group) == 1:
+            return best
+        records = list({r["_key"]: r for h in group for r in h.records if r.get("_key")}.values())
+        return replace(
+            best,
+            entity_ids=tuple(dict.fromkeys(h.entity_id for h in group)),
+            records=records[:PREVIEW_RECORD_COUNT],
+            more_records=len(records) > PREVIEW_RECORD_COUNT or any(h.more_records for h in group),
+        )
+
+    collapsed = [one(merged[item]) if isinstance(item, str) else item for item in out]
+    logger.debug(
+        "entity search org=%s person hits=%d people=%d", context.org_id, len(person_ids),
+        sum(1 for item in out if isinstance(item, str)),
     )
-    if not kept and (unchecked or (naming_timed_out and kept_probes)):
-        raise EntitySearchTimedOut("Entity search timed out before it could check the matches the user may reach")
-    return EntitySearchHits(kept[:top_k], incomplete=bool(unchecked) or naming_timed_out)
+    return collapsed
 
 
 async def readable_spellings(
@@ -906,7 +1386,7 @@ def _decode_cursor_json(raw: str) -> int | None:
     try:
         padded = raw + "=" * (-len(raw) % 4)
         candidates.append(base64.urlsafe_b64decode(padded.encode()).decode())
-    except Exception:  # noqa: BLE001 - any malformed input is simply not a cursor
+    except Exception:
         pass
     for candidate in candidates:
         try:
@@ -955,17 +1435,29 @@ async def list_accessible_entity_records(
     limit: int = 20,
     cursor: str | None = None,
     max_scan: int = MAX_SCAN_PER_CALL,
+    allowed_types: frozenset[str] = SEARCHABLE_ENTITY_TYPES,
 ) -> EntityRecordPage:
     """Records connected to one entity that the user can access, newest
     first. ``next_cursor`` is an offset into the org- and connector-scoped
     candidate list; every row is decided by the access check, so a forged
     cursor exposes nothing. The page carries no total (see
     ``count_accessible_entity_records``). ``capped`` is set when the
-    provider's scan of the entity hit its cap (see ``EntityRecordPage``)."""
-    if entity_type not in SEARCHABLE_ENTITY_TYPES:
+    provider's scan of the entity hit its cap (see ``EntityRecordPage``).
+    An ``entity_type`` outside ``allowed_types`` is refused like an unknown one."""
+    if entity_type not in SEARCHABLE_ENTITY_TYPES or entity_type not in allowed_types:
         raise ValueError(f"Unsupported entity type {entity_type!r}")
+    ref: dict[str, Any] = {"id": entity_id, "type": entity_type}
+    if entity_type == PERSON_ENTITY_TYPE:
+        # Every node of the person; the cursor offsets this set, which the
+        # same id resolves to again on the next page.
+        try:
+            nodes = await expand_person_nodes(graph_provider, context.org_id, [entity_id])
+        except Exception as exc:
+            raise EntityAccessError("Person lookup failed") from exc
+        ref["userIds"] = [i for c, i in nodes if c == CollectionNames.USERS.value]
+        ref["personIds"] = [i for c, i in nodes if c == CollectionNames.PEOPLE.value]
     return await _list_ref_records(
-        graph_provider, context, {"id": entity_id, "type": entity_type},
+        graph_provider, context, ref,
         record_types=record_types, limit=limit, cursor=cursor, max_scan=max_scan,
     )
 
@@ -1025,8 +1517,8 @@ async def list_accessible_person_records(
     cursor: str | None = None,
 ) -> EntityRecordPage:
     """Records linked to a person (one or more User or Person nodes of one
-    email, as ``(collection, id)``) by
-    ``edge_types`` that the user can access, paged and decided exactly as
+    email, as ``(collection, id)``) by ``edge_types`` in either direction
+    that the user can access, paged and decided exactly as
     :func:`list_accessible_entity_records`. Edge types outside the
     person allow-list are dropped."""
     return await _list_ref_records(
@@ -1071,6 +1563,35 @@ async def first_readable_offsets(
     must treat the two alike, since telling them apart says the ref has
     records the user cannot read.
     """
+    probe = await probe_first_readable(
+        graph_provider, context, refs, record_types=record_types, offset=offset, deadline_seconds=deadline_seconds,
+    )
+    return probe.found
+
+
+@dataclass(frozen=True)
+class ReadableProbe:
+    """What :func:`probe_first_readable` decided. ``found`` as :func:`first_readable_offsets` returns it.
+    ``complete`` is False when a ref was left undecided: the deadline or the round budget stopped it, or its candidates
+    ran past the provider's scan cap before a readable one. An incomplete probe says nothing about the refs it left out,
+    so a caller that must not let unreadable records decide an answer gives up on the whole answer instead."""
+
+    found: dict[tuple[str, str], int]
+    complete: bool
+
+
+async def probe_first_readable(
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    refs: list[dict[str, Any]],
+    *,
+    record_types: list[str] | None = None,
+    offset: int = 0,
+    deadline_seconds: float | None = None,
+    max_rounds: int | None = None,
+) -> ReadableProbe:
+    """:func:`first_readable_offsets`, also saying whether every ref was decided (see :class:`ReadableProbe`).
+    ``max_rounds`` bounds the candidate queries and access checks beside the deadline."""
     budget = LISTING_DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
     deadline = time.monotonic() + max(0.0, budget)
     pending: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1081,8 +1602,9 @@ async def first_readable_offsets(
     found: dict[tuple[str, str], int] = {}
     walked = max(0, offset)
     round_index = 0
+    complete = True
     while pending:
-        if round_index and time.monotonic() >= deadline:
+        if round_index and (time.monotonic() >= deadline or (max_rounds is not None and round_index >= max_rounds)):
             break
         planned_window = PROBE_WINDOWS[min(round_index, len(PROBE_WINDOWS) - 1)]
         window = max(1, min(planned_window, PROBE_ROUND_BUDGET // len(pending)))
@@ -1099,16 +1621,107 @@ async def first_readable_offsets(
                 found[key] = walked + rows.examined - 1
                 del pending[key]
             elif rows.window_size < window:
+                # Past the scan cap the candidates were a sample: none readable among them decides nothing.
+                complete = complete and not rows.capped
                 del pending[key]
         # Every ref still pending found nothing, so it walked the whole window.
         walked += window
         round_index += 1
     if pending:
+        complete = False
         logger.info(
-            "readable-record probe stopped at its deadline org=%s undecided=%d rounds=%d",
+            "readable-record probe stopped at its budget org=%s undecided=%d rounds=%d",
             context.org_id, len(pending), round_index,
         )
-    return found
+    return ReadableProbe(found=found, complete=complete)
+
+
+# Candidates the any-order round of ``probe_any_readable`` reads per entity at most.
+ANY_ORDER_WINDOW = 20
+# Candidates per entity of each round of its by-key walk; the last repeats. One round's candidates over all entities
+# stay within ``PROBE_ROUND_BUDGET``.
+BY_KEY_WINDOWS = (200, 1000, PROBE_ROUND_BUDGET)
+
+
+async def probe_any_readable(
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    refs: list[dict[str, Any]],
+    *,
+    record_types: list[str] | None = None,
+    deadline_seconds: float,
+) -> ReadableProbe:
+    """Which refs link to a record the user can read: :func:`probe_first_readable`'s answer, without its newest-first
+    walk where it is not needed. First one round over each ref's first candidates in whatever order the store finds
+    them (``any_order``), so a ref with a readable record among them costs no more than that window however many
+    records it has. Every row that round finds is decided by the same access check, so a ref is found only through a
+    record the user can read, and a ref whose candidates all fit in the window (fewer came back) and none passed has
+    none. Every other ref is walked in record id order (``by_key``), one window per round from where its last window
+    ended, until a candidate passes or the candidates run out: no count of candidates, so no scan cap, decides a ref;
+    only the deadline stops the walk (``complete`` False). Memory is one window per ref. ``found`` is used as a set
+    (offsets are 0).
+
+    The first round's candidates are the records the Knowledge listing shows, indexed or not (``listed``): a person is
+    offered by the same records the listing's Author filter finds, never only by those search has indexed."""
+    deadline = time.monotonic() + max(0.0, deadline_seconds)
+    pending: dict[tuple[str, str], dict[str, Any]] = {}
+    for ref in refs:
+        connector_ids = context.connector_scope(ref["type"], ref["id"])
+        if connector_ids:
+            pending.setdefault((ref["type"], ref["id"]), {**ref, "connectorIds": connector_ids})
+    if not pending:
+        return ReadableProbe(found={}, complete=True)
+    # At least 2: a window of 1 is always full, so it could never show a person's only candidate is all they have.
+    window = max(2, min(ANY_ORDER_WINDOW, PROBE_ROUND_BUDGET // len(pending)))
+    found: dict[tuple[str, str], int] = {}
+    try:
+        by_entity = await _within(deadline, _fetch_permitted(
+            graph_provider, context, list(pending.values()), record_types=record_types,
+            limit_per_entity=1, offset=0, window=window, deadline=deadline, any_order=True, listed=True,
+        ))
+    except TimeoutError:
+        return ReadableProbe(found={}, complete=False)
+    rest: dict[tuple[str, str], dict[str, Any]] = {}
+    for key, ref in pending.items():
+        rows = _rows_for(by_entity, *key)
+        if rows:
+            found[key] = 0
+        elif rows.window_size >= window:
+            rest[key] = {k: v for k, v in ref.items() if k != "after"}
+    round_index = 0
+    while rest:
+        if time.monotonic() >= deadline:
+            logger.info("readable-record walk stopped at its deadline org=%s undecided=%d rounds=%d",
+                        context.org_id, len(rest), round_index)
+            return ReadableProbe(found=found, complete=False)
+        planned = BY_KEY_WINDOWS[min(round_index, len(BY_KEY_WINDOWS) - 1)]
+        # At least 2 for the same reason as above.
+        window = max(2, min(planned, PROBE_ROUND_BUDGET // len(rest)))
+        try:
+            candidates = await _within(deadline, _candidate_windows(
+                graph_provider, context, list(rest.values()), record_types=record_types,
+                offset=0, window=window, deadline=deadline, by_key=True, listed=True,
+            ))
+            by_entity = await _within(deadline, _admit_windows(graph_provider, context, candidates, limit_per_entity=1))
+        except TimeoutError:
+            return ReadableProbe(found=found, complete=False)
+        for key in list(rest):
+            rows = _rows_for(by_entity, *key)
+            if rows:
+                found[key] = 0
+                del rest[key]
+            elif rows.window_size < window:
+                del rest[key]
+            else:
+                # Every candidate of the window was decided and none passed: the next window starts after the last.
+                window_rows = candidates.get(key)
+                last = str(window_rows[-1].get("_key") or "") if window_rows else ""
+                if not last:
+                    # Fail closed: without the cursor the next window could only repeat or skip candidates.
+                    raise EntityAccessError("Entity record walk got a full window without a cursor")
+                rest[key] = {**rest[key], "after": last}
+        round_index += 1
+    return ReadableProbe(found=found, complete=True)
 
 
 async def readable_person_offsets(
@@ -1227,6 +1840,7 @@ __all__ = [
     "EntitySearchHits",
     "PREVIEW_RECORD_COUNT",
     "RECORD_ENTITY_TYPE",
+    "NAMED_ENTITY_TYPE",
     "ORGANIZATION_ENTITY_TYPE",
     "PERSON_ENTITY_TYPE",
     "RECORD_GROUP_ENTITY_TYPE",
@@ -1237,6 +1851,9 @@ __all__ = [
     "TAXONOMY_ENTITY_TYPES",
     "admitted_node_ids",
     "first_readable_offsets",
+    "probe_any_readable",
+    "probe_first_readable",
+    "ReadableProbe",
     "get_entity_access_context",
     "list_accessible_entity_records",
     "list_accessible_person_records",

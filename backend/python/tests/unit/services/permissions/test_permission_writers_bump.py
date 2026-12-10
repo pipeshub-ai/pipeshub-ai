@@ -17,15 +17,23 @@ import fakeredis
 from app.services.cache import invalidation_hooks as hooks
 from app.services.messaging.kafka.handlers import entity as entity_events
 from app.services.permissions.cache import ViewerScopeCache
+from tests.edition_overlay import extended
+from tests.support.edition_defaults import (
+    graph_provider_dirs_extra,
+    permission_edge_delete_exemptions_extra,
+)
 
 APP = Path(__file__).resolve().parents[4] / "app"
+# The graph providers hold the edge writers themselves; the guard is about the code outside them.
+PROVIDER_DIRS = ("services/graph_db/", *graph_provider_dirs_extra())
 BUMPS = {"notify_principals_changed", "notify_connector_permissions_changed", "notify_connector_sync_completed",
          "notify_kb_records_changed"}
 # The processor's own helpers that call `notify_connector_permissions_changed` (checked by the test of `_access_changed`),
 # and the team routes' wrapper of `notify_principals_changed`.
 PROCESSOR_BUMPS = {"_access_changed", "_drop_access_after", "_principals_changed"}
 # Entity events that change no one's access (an organisation appearing or being renamed).
-NO_ACCESS_CHANGE = {"orgCreated", "orgUpdated"}
+# orgPurged: the org has been inactive since its delete, so erasing it changes no one's access.
+NO_ACCESS_CHANGE = {"orgCreated", "orgUpdated", "orgPurged"}
 
 
 def _tree(rel: str) -> ast.Module:
@@ -136,10 +144,12 @@ DELETE_CALLS = {"batch_delete_edges", "delete_edge", "delete_edges_from", "delet
 # Provider methods that remove edges or nodes people read through (a connector with its apps, a group, a role, a record
 # group, a team's or a knowledge base's members): every caller outside the providers is flagged like a direct edge delete.
 COMPOUND_DELETES = {"delete_connector_instance", "delete_user_group_by_id", "remove_user_access_to_connector",
-                    "remove_unlinked_user_access_to_connector",
+                    "remove_unlinked_user_access_to_connector", "remove_grants_on_records_owned_by",
                     "remove_kb_permission", "delete_team_member_edges", "delete_all_team_permissions", "delete_kb_hub_app",
                     "reap_stale_external_app_relations"}
-# `delete_nodes_and_edges` is flagged when it removes nodes that hold or carry access.
+# `delete_nodes_and_edges` and `delete_node_if_match` (which also removes every edge of the node) are flagged when
+# they remove nodes that hold or carry access.
+NODE_DELETES = ("delete_nodes_and_edges", "delete_node_if_match", "delete_nodes_if")
 ACCESS_NODE_COLLECTIONS = ("GROUPS", "ROLES", "RECORD_GROUPS", "APPS", "TEAMS")
 SYNC = "connector writer: its sync end (`notify_connector_sync_completed`) or the permission hook (`_access_changed`) bumps"
 STORE = "pass-through wrapper of the data store: its callers are listed or bump"
@@ -148,9 +158,10 @@ AGENT = "agent and skill edges, not records: no viewer scope reads them"
 # with a literal, without bumping itself. An entry that no longer matches a flagged function fails the test.
 NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_sync_relation_edges": AGENT,
-    "agents/agent_loop/skills/graph_store.py::detach_from_agents": AGENT,
-    "api/routes/agent.py::update_agent": "agent sharing edges, not records: no viewer scope reads them",
+    "agents/agent_loop/skills/graph_store.py::remove_candidate": "a learning-loop candidate, which holds no edges",
+    "modules/agents/service/agent_service.py::update": "agent sharing edges, not records: no viewer scope reads them",
     "connectors/core/base/data_processor/data_source_entities_processor.py::_drop_shared_groups": SYNC,
+    "connectors/core/sync/shares_outside_window.py::settle_shares_outside_window": SYNC,
     "connectors/core/registry/connector_registry.py::discard_connector_instance":
         "takes back an instance its own create just wrote: it holds no permission edge yet and the create never bumped",
     "connectors/core/base/data_processor/pr_links.py::write_modifies":
@@ -165,6 +176,21 @@ NO_BUMP = {
     "connectors/core/base/data_store/graph_data_store.py::delete_edges_to_groups": STORE,
     "connectors/core/base/data_store/graph_data_store.py::delete_inherit_permissions_relation_record": STORE,
     "agents/agent_loop/skills/graph_store.py::delete_skill": AGENT,
+    "agents/agent_loop/skills/graph_store.py::create_skill": AGENT,  # undoes its own insert when its edges fail
+    "agents/agent_purge.py::purge_agent": AGENT,
+    "agents/agent_purge.py::purge_template": AGENT,
+    "agents/knowledge_cleanup.py::_drop_one": AGENT,
+    "agents/agent_loop/skills/graph_store.py::_erase_skill": AGENT,
+    "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
+    "agents/agent_loop/skills/graph_store.py::transfer_skill_author": AGENT,
+    "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
+        "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
+    ),
+    # The harness's versioned agents (update_agent writes through the draft).
+    "harness/knowledge/directory.py::_erase": (
+        "publication edges of a container being deleted or an org being erased; no viewer scope reads publications "
+        "(retrieval reads them on every search)"
+    ),
     "api/routes/chatbot.py::_rollback_attachment_records":
         "rolls back attachment records the same request just created: nothing could have been cached for them",
     "api/routes/entity.py::write_update": "update_team's write block; update_team itself bumps after it",
@@ -173,21 +199,29 @@ NO_BUMP = {
     "connectors/core/base/data_store/graph_data_store.py::reap_stale_external_app_relations": STORE,
     "connectors/core/base/data_store/graph_data_store.py::remove_user_access_to_connector": STORE,
     "connectors/core/base/data_store/graph_data_store.py::remove_unlinked_user_access_to_connector": STORE,
+    "connectors/core/base/data_store/graph_data_store.py::remove_grants_on_records_owned_by": STORE,
     "migrations/kb_apps_migration.py::_migrate_org":
         "one-off startup migration of legacy knowledge bases; a scope cached before it expires with its entry TTL",
     "scripts/connector_deletion_integration_test.py::run_deletion_test": "a manual test script, not run by a service",
-    "connectors/sources/bookstack/connector.py::_handle_user_upsert_event": SYNC,
-    "connectors/sources/bookstack/connector.py::_withdraw_user_roles": SYNC,
+    "ee/permission_sync/bookstack.py::_handle_user_upsert_event": SYNC,
+    "ee/permission_sync/bookstack.py::_withdraw_user_roles": SYNC,
+    "connectors/sources/microsoft/outlook/connector.py::_stop_unlisted_folders_inheriting": SYNC,
     "connectors/sources/notion/connector.py::_remove_departed_workspace_users": SYNC,
     "connectors/sources/notion/connector.py::remove_leavers": SYNC,
-    "connectors/sources/salesforce/connector.py::write_permissions": "connector writer: the sync bumps for the orgs it narrowed",
+    "ee/permission_sync/salesforce.py::write_permissions": "connector writer: the sync bumps for the orgs it narrowed",
     "migrations/nextcloud_user_app_edges_migration.py::migrate":
         "one-off startup repair of a connector's user edges; a scope cached before it expires with its entry TTL",
     "migrations/nextcloud_user_app_edges_migration.py::migrate_org":
         "one-off startup repair of a connector's user edges; a scope cached before it expires with its entry TTL",
     "modules/transformers/edge_reconciler.py::reconcile": "record enrichment edges (topics, entities), not permissions",
-    "modules/transformers/graphdb.py::_reconcile_edges": "record enrichment edges (topics, entities), not permissions",
+    "modules/transformers/graphdb.py::_apply_edges": "record enrichment edges (topics, entities), not permissions",
+    **permission_edge_delete_exemptions_extra(),
 }
+
+
+def _in_a_provider(rel: str) -> bool:
+    """A graph provider's module: under ``services/graph_db/``, here or in a package that subclasses the providers."""
+    return rel.startswith("services/graph_db/") or "/services/graph_db/" in rel
 
 
 def _flagged_delete_functions() -> dict[str, bool]:
@@ -196,10 +230,10 @@ def _flagged_delete_functions() -> dict[str, bool]:
     flagged: dict[str, bool] = {}
     for path in APP.rglob("*.py"):
         rel = str(path.relative_to(APP))
-        if rel.startswith("services/graph_db/"):
+        if _in_a_provider(rel) or rel.startswith(PROVIDER_DIRS):
             continue
         source = path.read_text(encoding="utf-8-sig")
-        if not any(name in source for name in (*DELETE_CALLS, *COMPOUND_DELETES, "delete_nodes_and_edges")):
+        if not any(name in source for name in (*DELETE_CALLS, *COMPOUND_DELETES, *NODE_DELETES)):
             continue
         for fn in _enclosing_functions(ast.parse(source)):
             for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)):
@@ -209,7 +243,7 @@ def _flagged_delete_functions() -> dict[str, bool]:
                 elif call.func.attr in COMPOUND_DELETES:
                     receiver = ast.unparse(call.func.value)
                     hit = any(w in receiver for w in ("graph", "store", "provider"))     # not a service in front of it
-                elif call.func.attr == "delete_nodes_and_edges":
+                elif call.func.attr in NODE_DELETES:
                     hit = any(f"CollectionNames.{c}." in text for c in ACCESS_NODE_COLLECTIONS) or "CollectionNames." not in text
                 else:
                     continue
@@ -220,9 +254,11 @@ def _flagged_delete_functions() -> dict[str, bool]:
 
 def test_every_permission_edge_delete_outside_the_providers_bumps_or_is_listed_with_a_reason() -> None:
     flagged = _flagged_delete_functions()
-    unlisted = sorted(k for k, bumps in flagged.items() if not bumps and k not in NO_BUMP)
+    # An edition overlay's entries (``tests/edition_overlay.py``, ``permission_writers.json``) are listed too.
+    listed = extended(NO_BUMP, "permission_writers", "no_bump")
+    unlisted = sorted(k for k, bumps in flagged.items() if not bumps and k not in listed)
     assert unlisted == [], f"bump (notify_principals_changed) or list with a reason in NO_BUMP: {unlisted}"
-    stale = sorted(k for k in NO_BUMP if k not in flagged or flagged[k])
+    stale = sorted(k for k in listed if k not in flagged or flagged[k])
     assert stale == [], f"stale NO_BUMP entries (not flagged any more, or they bump now): {stale}"
 
 
@@ -236,7 +272,11 @@ def _flagged_create_functions() -> dict[str, bool]:
     flagged: dict[str, bool] = {}
     for path in APP.rglob("*.py"):
         rel = str(path.relative_to(APP))
-        if rel.startswith("services/graph_db/") or not any(name in (source := path.read_text(encoding="utf-8-sig")) for name in CREATE_CALLS):
+        if (
+            _in_a_provider(rel)
+            or rel.startswith(PROVIDER_DIRS)
+            or not any(name in (source := path.read_text(encoding="utf-8-sig")) for name in CREATE_CALLS)
+        ):
             continue
         for fn in _enclosing_functions(ast.parse(source)):
             for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)):
@@ -251,18 +291,22 @@ NEW_RECORD = "owner edge of a record or artifact created in the same request: no
 HELPER = "helper: every route or method that calls it bumps (checked by the guard on its callers)"
 CREATE_NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_create_owner_permission_edge": AGENT,
+    "agents/agent_loop/skills/graph_store.py::transfer_skill_author": AGENT,
+    "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
+        "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
+    ),
     "api/routes/agent.py::clone_agent_template": AGENT,
-    "api/routes/agent.py::create_agent": AGENT,
     "api/routes/agent.py::create_agent_template": AGENT,
-    "api/routes/agent.py::update_agent": AGENT,
-    "api/routes/agent.py::write_agent": AGENT,
-    "api/routes/chatbot.py::_upload_chat_attachments": NEW_RECORD,
+    "modules/agents/service/agent_service.py::_create_once": AGENT,
+    "modules/agents/service/agent_service.py::update": AGENT,
+    "modules/agents/service/agent_service.py::write_agent": AGENT,
+    "services/chat_attachments/uploads.py::write_attachment_graph": NEW_RECORD,
     "api/routes/entity.py::write_team": HELPER,
     "api/routes/entity.py::write_update": HELPER,
     "services/artifact_registry/versioning.py::create": NEW_RECORD,
     "services/artifact_registry/versioning.py::create_from_existing_document": NEW_RECORD,
     "connectors/sources/localKB/handlers/kb_service.py::write_kb": HELPER,
-    "connectors/sources/salesforce/connector.py::write_permissions": SYNC,
+    "ee/permission_sync/salesforce.py::write_permissions": SYNC,
     **{f"connectors/core/base/data_processor/data_source_entities_processor.py::{f}": SYNC for f in (
         "_give_every_copy_all_stored_members", "_link_kb_record_to_app", "_write_permission_edges",
         "migrate_group_permissions_to_user", "upsert_permission_edge")},
@@ -274,9 +318,10 @@ CREATE_NO_BUMP = {
 
 def test_every_grant_creator_outside_the_providers_bumps_or_is_listed_with_a_reason() -> None:
     flagged = _flagged_create_functions()
-    unlisted = sorted(k for k, bumps in flagged.items() if not bumps and k not in CREATE_NO_BUMP)
+    listed = extended(CREATE_NO_BUMP, "permission_writers", "create_no_bump")
+    unlisted = sorted(k for k, bumps in flagged.items() if not bumps and k not in listed)
     assert unlisted == [], f"bump (notify_principals_changed) or list with a reason in CREATE_NO_BUMP: {unlisted}"
-    stale = sorted(k for k in CREATE_NO_BUMP if k not in flagged or flagged[k])
+    stale = sorted(k for k in listed if k not in flagged or flagged[k])
     assert stale == [], f"stale CREATE_NO_BUMP entries: {stale}"
 
 

@@ -1,0 +1,342 @@
+"""Erasing one deleted org from everything this service reaches, once its grace window is over.
+
+Node selects the org (deleted, past the window) and publishes ``orgPurged``; ``purge_org`` runs one bounded pass and
+answers ``done``, ``busy`` (run again later), ``refused``, ``failed`` or ``dryRun``. Every step selects only what is
+left, so a pass that stopped part way resumes on the next one, and the graph goes last: it is how a retry finds the
+rest. Node removes its own documents, files and keys only after a ``done``.
+"""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from app.config.configuration_service import delete_config_or_raise
+from app.config.constants.arangodb import CollectionNames, Connectors, ProgressStatus
+from app.connectors.services import late_write_sweep, storage_release
+from app.connectors.services.connector_intents import ConnectorIntentStore
+from app.connectors.sources.local_repo import store as local_repo_store
+from app.modules.indexing.deleted_org import settle_deleted_org_records
+from app.services.principal_lifecycle.purge_results import org_purge_requested
+from app.services.vector_db.collection_epoch import (
+    EPOCH_DIRECTORY,
+    sweep_window_seconds,
+)
+from app.services.vector_db.collection_pin import PIN_DIRECTORY
+from app.services.vector_db.org_delete import count_org_vectors, delete_org_vectors
+from app.utils.env_config import env_seconds
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+    from logging import Logger
+
+    from app.config.configuration_service import ConfigurationService
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+GRAPH_PAGE = 2000
+# Nodes one pass removes before it answers busy; Node asks again on its next run.
+GRAPH_BUDGET = 50_000
+# The intents this purge settles itself (storage by the knowledge base deletes and Node's file delete, late writes by the
+# graph sweep). Entity cleanups stay: the indexing service settles them, and it may hold the only entity index.
+_INTENT_DIRECTORIES = (
+    storage_release.PENDING_DIRECTORY,
+    late_write_sweep.PENDING_DIRECTORY,
+)
+# How long a pass waits for the org's records to leave the indexing queue before it erases them anyway: a record stuck
+# QUEUED or IN_PROGRESS (its event lost, its worker gone) would otherwise hold the erase forever.
+DEFAULT_INDEXING_WAIT_SECONDS = 6 * 3600.0
+INDEXING_WAIT_PREFIX = "/services/janitor/orgPurge/indexingWait/"
+# Stuck records named in the result and the log.
+_STUCK_SAMPLE = 20
+
+
+class OrgPurgeExtension:
+    """What an edition erases for an org beyond the shared steps (``edition_services.org_purge_extension``)."""
+
+    async def erase_kv(self, config_service: ConfigurationService, org_id: str) -> int:
+        """Delete the org's own key-value entries; returns how many are left. Default: none beyond the shared steps,
+        because the settings outside the per-connector and per-toolset keys are the install's."""
+        return 0
+
+    async def after_done(self, org_id: str) -> None:
+        """Runs once a pass answered done."""
+
+
+@dataclass
+class OrgPurgeDeps:
+    logger: Logger
+    graph: IGraphDBProvider
+    config_service: ConfigurationService
+    kb_service: Any
+    release_storage: Callable[[str], Awaitable[bool]]
+    registry: Any
+    vector_db: Any
+    entity_store: Any
+    purge_paid_results: Callable[[str], Awaitable[None]]
+    # Starts the normal delete of one connector (``connector_delete_request.request_connector_delete``).
+    request_connector_delete: Callable[[str, dict[str, Any]], Awaitable[None]]
+    # Re-runs the delete-time removal of the org's toolset, MCP and API toolset entries.
+    remove_org_kv: Callable[[str], Awaitable[None]]
+    extension: OrgPurgeExtension = field(default_factory=OrgPurgeExtension)
+    local_repo_base: Any = None
+
+
+def _id(doc: dict[str, Any]) -> str:
+    return str(doc.get("_key") or doc.get("id") or "")
+
+
+async def _indexing_in_flight(graph: IGraphDBProvider, org_id: str) -> bool:
+    for status in (ProgressStatus.QUEUED.value, ProgressStatus.IN_PROGRESS.value):
+        if await graph.has_nodes_by_filters(CollectionNames.RECORDS.value, filters={"orgId": org_id, "indexingStatus": status}):
+            return True
+    return False
+
+
+def _no_run_is_stale(_record: dict[str, Any]) -> bool:
+    """A record in progress may have a live run: the bounded wait decides about it, not this pass."""
+    return False
+
+
+def indexing_wait_key(org_id: str) -> str:
+    return f"{INDEXING_WAIT_PREFIX}{org_id}"
+
+
+async def _stuck_records(graph: IGraphDBProvider, org_id: str) -> list[str]:
+    keys: list[str] = []
+    for status in (ProgressStatus.QUEUED.value, ProgressStatus.IN_PROGRESS.value):
+        rows = await graph.get_documents_paginated(
+            CollectionNames.RECORDS.value, limit=_STUCK_SAMPLE, filters={"orgId": org_id, "indexingStatus": status},
+            return_fields=["_key"], raise_on_error=True,
+        )
+        keys += [str(k) for r in rows or [] if (k := r.get("_key") or r.get("id"))]
+    return keys[:_STUCK_SAMPLE]
+
+
+async def _indexing_gate(deps: OrgPurgeDeps, org_id: str, now: int) -> dict[str, Any] | None:
+    """None when the pass may go on; otherwise its ``busy`` answer.
+
+    The first pass that finds the org's records in the indexing queue notes when; one that still finds them
+    ``ORG_PURGE_INDEXING_WAIT_SECONDS`` later goes on and names what it found (``indexingSkipped``). Once the graph
+    has none of the org's records, an event still queued for one finds it gone and is dropped; only a run already past
+    that read can still write, so ``_settle`` holds the ``done`` back for as long as such a run can last.
+
+    A QUEUED record has no run, so it is marked not indexed here and does not hold the erase: the indexing service's
+    recovery does the same for a deleted org, but only for one whose node it lists."""
+    if not await _indexing_in_flight(deps.graph, org_id):
+        return None
+    try:
+        settled = await settle_deleted_org_records(deps.graph, org_id, _no_run_is_stale, deps.logger)
+    except Exception as e:
+        # The bounded wait below still ends it.
+        deps.logger.warning("Org purge of %s could not mark its queued records not indexed: %s: %s", org_id, type(e).__name__, e)
+        settled = 0
+    if settled and not await _indexing_in_flight(deps.graph, org_id):
+        return None
+    key = indexing_wait_key(org_id)
+    state = await deps.config_service.get_config(key, use_cache=False)
+    state = state if isinstance(state, dict) else {}
+    since = state.get("since")
+    if not isinstance(since, (int, float)):
+        await deps.config_service.set_config(key, {"since": now}, keep_in_cache=False)
+        return {"state": "busy", "at": now, "reason": "indexing", "waitingSince": now}
+    wait_ms = env_seconds("ORG_PURGE_INDEXING_WAIT_SECONDS", DEFAULT_INDEXING_WAIT_SECONDS) * 1000
+    if now - since < wait_ms:
+        return {"state": "busy", "at": now, "reason": "indexing", "waitingSince": since}
+    stuck = await _stuck_records(deps.graph, org_id)
+    deps.logger.warning(
+        "Org purge of %s goes on after waiting %ds for its records to leave the indexing queue; still queued or in progress: %s",
+        org_id, int((now - since) / 1000), stuck,
+    )
+    if not state.get("skipped"):
+        await deps.config_service.set_config(key, {"since": since, "skipped": stuck}, keep_in_cache=False)
+    return None
+
+
+async def _settle(deps: OrgPurgeDeps, org_id: str, now: int) -> dict[str, Any] | None:
+    """After a pass that went on past records still being indexed: ``busy`` until a run that had read one of them before
+    the graph lost it can no longer write (``sweep_window_seconds``), so the residual check sees any late points."""
+    key = indexing_wait_key(org_id)
+    state = await deps.config_service.get_config(key, use_cache=False)
+    if not isinstance(state, dict) or not state.get("skipped"):
+        return None
+    settle_from = state.get("settleFrom")
+    if not isinstance(settle_from, (int, float)):
+        await deps.config_service.set_config(key, {**state, "settleFrom": now}, keep_in_cache=False)
+        settle_from = now
+    if now - settle_from < sweep_window_seconds() * 1000:
+        return {"state": "busy", "at": now, "reason": "indexingSettle", "indexingSkipped": state["skipped"]}
+    return None
+
+
+async def _apps(
+    graph: IGraphDBProvider, org_id: str, *, has_org_node: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    # Without the org node its app edges are gone too; the apps still carry the org id.
+    apps = (
+        await graph.get_org_apps(org_id, active_only=False, raise_on_error=True) if has_org_node
+        else await graph.get_nodes_by_filters(CollectionNames.APPS.value, {"orgId": org_id}, raise_on_error=True)
+    )
+    kb = Connectors.KNOWLEDGE_BASE.value
+    return [a for a in apps if a.get("type") != kb], [a for a in apps if a.get("type") == kb]
+
+
+async def _counts(deps: OrgPurgeDeps, org_id: str) -> dict[str, int]:
+    return {
+        "graph": await deps.graph.count_org_nodes(org_id),
+        "vector": await count_org_vectors(org_id, deps.registry, deps.vector_db, deps.entity_store),
+    }
+
+
+async def _delete_kbs(deps: OrgPurgeDeps, org_id: str, kbs: list[dict[str, Any]]) -> None:
+    for kb in kbs:
+        kb_id = _id(kb)
+        if not kb_id:
+            continue
+        if await deps.kb_service._mark_deleting(kb_id) is not None:
+            deleted = await deps.kb_service.finish_delete(org_id, kb_id)
+            if not deleted.get("success"):
+                raise RuntimeError(f"knowledge base {kb_id} not deleted: {deleted.get('reason')}")
+        if not await deps.release_storage(kb_id):
+            raise RuntimeError(f"storage of knowledge base {kb_id} not released")
+
+
+def org_keyed_directories() -> tuple[str, ...]:
+    """Directories in which the key ``<directory><org>``, and every key under ``<directory><org>/``, belongs to that
+    org alone. A test checks that every key this service writes named by an org is under one of them or is removed by
+    another step of the erase."""
+    # Deferred: these modules import widely.
+    from app.api.middlewares.auth import SESSION_ENDED_PREFIX
+    from app.connectors.services.flat_storage_migration import PROGRESS_DIRECTORY
+    from app.harness.credentials.vault import VAULT_ROOT
+    from app.modules.demo_data.access import DEMO_DATA_DIRECTORY
+    from app.modules.indexing.points_repair import STATE_DIRECTORY
+    from app.modules.record_index.stores import CATALOG_ROOT, CHECKPOINT_ROOT
+    from app.services.principal_lifecycle.user_handover import HANDOVER_DIRECTORY
+
+    return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY, SESSION_ENDED_PREFIX,
+            f"{CATALOG_ROOT}/", f"{CHECKPOINT_ROOT}/")
+
+
+async def delete_org_global_keys(config_service: ConfigurationService, org_id: str) -> None:
+    """Keys outside the org's own prefix that are named by it: those of ``org_keyed_directories`` (points repair and
+    storage migration state, demo data choices, harness credentials, session ends, the record index's attribute catalog
+    and backfill checkpoints), and the epoch state and precision pins of the
+    org's collections and its pins in shared collections (``<collection>/<org>``). Org ids are unique tokens, so a
+    collection whose name carries the id is the org's."""
+    for directory in org_keyed_directories():
+        # Checked: a delete the store failed raises, so the pass fails and is retried instead of answering done.
+        await delete_config_or_raise(config_service, f"{directory}{org_id}")
+        # A listed key is deleted as listed: a store may list it under a namespace of its own.
+        for key in await config_service.list_keys_in_directory(f"{directory}{org_id}/"):
+            await delete_config_or_raise(config_service, key)
+    base = f"{EPOCH_DIRECTORY}/"
+    for key in await config_service.list_keys_in_directory(base):
+        if key.startswith(base) and org_id in key[len(base):].split("/", 1)[0]:
+            await config_service.delete_config(key)
+    base = f"{PIN_DIRECTORY}/"
+    for key in await config_service.list_keys_in_directory(base):
+        collection, _, org = key[len(base):].partition("/") if key.startswith(base) else ("", "", "")
+        if org_id in collection or org == org_id:
+            await config_service.delete_config(key)
+
+
+async def _clear_intents(config_service: ConfigurationService, org_id: str) -> int:
+    return sum([
+        await ConnectorIntentStore(directory, RuntimeError, "intent").clear_for_org(config_service, org_id)
+        for directory in _INTENT_DIRECTORIES
+    ])
+
+
+async def purge_org(
+    deps: OrgPurgeDeps, org_id: str, *, dry_run: bool, connectors_in_graph: bool = False,
+) -> dict[str, Any]:
+    """One pass; never raises (a failure is the ``failed`` result, which Node retries).
+
+    Refused unless the graph's org node says the org is inactive, which the org-deleted event wrote, so an org someone
+    undeleted by hand is never erased. With no org node at all (an earlier pass removed it last, or it was lost) a live
+    pass goes on only when Node marked the request (``org_purge_requested``). ``done`` only once nothing of the org is
+    left in the graph or the vectors. ``connectors_in_graph``: skip the per-connector deletes
+    (vendor clean-up, per-connector storage release) and let the graph sweep take the connectors' nodes; for an org
+    whose connectors never reached a vendor worth cleaning up."""
+    now = get_epoch_timestamp_in_ms()
+    if not org_id:
+        return {"state": "failed", "at": now, "error": "no orgId"}
+    log = deps.logger
+    try:
+        org = await deps.graph.get_document(org_id, CollectionNames.ORGS.value, raise_on_error=True)
+        if org is None:
+            if not dry_run and not await org_purge_requested(deps.config_service, org_id):
+                counts = await _counts(deps, org_id)
+                if not any(counts.values()):
+                    # A redelivered request for an org an earlier pass finished.
+                    return {"state": "done", "at": now, **counts, "kv": 0}
+                log.warning("Org purge refused: org %s has no graph node and Node did not ask for it", org_id)
+                return {"state": "refused", "at": now, "reason": "noOrgNode", **counts}
+        elif org.get("isActive") is not False:
+            log.warning("Org purge refused: the graph says org %s is active", org_id)
+            return {"state": "refused", "at": now, "reason": "orgActive"}
+        if dry_run:
+            # A dry run only reads, so it reports even while records of the org are being indexed; a live pass waits.
+            indexing = await _indexing_in_flight(deps.graph, org_id)
+            connectors, kbs = await _apps(deps.graph, org_id, has_org_node=org is not None)
+            return {
+                "state": "dryRun", "at": now,
+                "counts": {
+                    "connectors": len(connectors), "knowledgeBases": len(kbs), **await _counts(deps, org_id),
+                    "localRepoBytes": local_repo_store.org_dir_bytes(org_id, deps.local_repo_base),
+                    "indexingInFlight": int(indexing),
+                },
+            }
+        if (waiting := await _indexing_gate(deps, org_id, now)) is not None:
+            return waiting
+        connectors, kbs = await _apps(deps.graph, org_id, has_org_node=org is not None)
+
+        if not connectors_in_graph and connectors:
+            for app in connectors:
+                if app.get("status") != "DELETING":
+                    await deps.request_connector_delete(org_id, app)
+            log.info("Org purge of %s waits for %d connector delete(s)", org_id, len(connectors))
+            return {"state": "busy", "at": now, "reason": "connectors", "pending": len(connectors)}
+
+        await _delete_kbs(deps, org_id, kbs)
+        # Latest point it can be seen: the graph step below removes the records themselves.
+        if (waiting := await _indexing_gate(deps, org_id, now)) is not None:
+            return waiting
+
+        await delete_org_vectors(log, org_id, deps.registry, deps.vector_db, deps.entity_store)
+        await deps.purge_paid_results(org_id)
+        await asyncio.to_thread(local_repo_store.remove_org_dir, org_id, deps.local_repo_base)
+        intents = await _clear_intents(deps.config_service, org_id)
+        await deps.remove_org_kv(org_id)
+        await delete_org_global_keys(deps.config_service, org_id)
+        kv_left = await deps.extension.erase_kv(deps.config_service, org_id)
+
+        removed = 0
+        while removed < GRAPH_BUDGET:
+            page = await deps.graph.delete_org_data_page(org_id, GRAPH_PAGE)
+            if not page:
+                break
+            removed += page
+        else:
+            log.info("Org purge of %s removed %d graph nodes this pass; more are left", org_id, removed)
+            return {"state": "busy", "at": now, "reason": "graph", "graphRemoved": removed}
+
+        counts = await _counts(deps, org_id)
+        if any(counts.values()):
+            # Late writes, or nodes the sweep does not reach: Node keeps its own data and asks again.
+            log.warning("Org purge of %s left %s; the next pass goes on", org_id, counts)
+            return {"state": "busy", "at": now, "reason": "residual", **counts, "graphRemoved": removed}
+        if (settling := await _settle(deps, org_id, now)) is not None:
+            return settling
+        wait = await deps.config_service.get_config(indexing_wait_key(org_id), use_cache=False)
+        result = {"state": "done", "at": now, **counts, "kv": kv_left,
+                  "graphRemoved": removed, "intentsCleared": intents}
+        if isinstance(wait, dict) and wait.get("skipped"):
+            result["indexingSkipped"] = wait["skipped"]
+        await deps.config_service.delete_config(indexing_wait_key(org_id))
+        await deps.extension.after_done(org_id)
+        return result
+    except Exception as e:
+        log.exception("Purging org %s failed", org_id)
+        return {"state": "failed", "at": now, "error": type(e).__name__}

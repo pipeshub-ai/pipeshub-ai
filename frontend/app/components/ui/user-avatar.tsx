@@ -38,16 +38,20 @@ function toRadixSize(px: number): React.ComponentProps<typeof Avatar>['size'] {
   return '5';
 }
 
-/** First character of a string as a full Unicode code point (emoji-safe), or '' if empty. */
-function firstChar(s: string): string {
-  for (const char of s) {
-    return char;
-  }
-  return '';
+const graphemes =
+  typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+
+/** The first `n` characters of a string as a reader sees them (a letter and its accent are one), joined. */
+function firstChars(s: string, n = 1): string {
+  const chars = graphemes ? Array.from(graphemes.segment(s), (g) => g.segment) : Array.from(s);
+  return chars.slice(0, n).join('');
 }
+const firstChar = (s: string): string => firstChars(s);
 
 // Built at runtime: the tsconfig target rejects the `u` flag in a regex literal.
 const NON_LETTERS = new RegExp('[^\\p{L}]+', 'gu');
+const LETTER_FIRST = new RegExp('^\\p{L}', 'u');
+const RTL_FIRST = new RegExp('^[\\p{Script=Arabic}\\p{Script=Hebrew}]', 'u');
 
 /**
  * Derive initials from a free-form name string by splitting on separators.
@@ -55,10 +59,14 @@ const NON_LETTERS = new RegExp('[^\\p{L}]+', 'gu');
  * e.g. "Acme Corporation" → "AC", "Pipeshub Inc." → "PI", "sofia.chen" → "SC", .
  */
 function initialsFromName(name: string): string {
-  const parts = name.split(/[\s._-]+/).filter(Boolean);
+  // Only words that start with a letter: an emoji or a number is no initial.
+  const parts = name.split(/[\s._-]+/).filter((part) => LETTER_FIRST.test(part));
   if (parts.length === 0) return '';
-  if (parts.length === 1) return Array.from(parts[0].toUpperCase()).slice(0, 2).join('');
-  return firstChar(parts[0].toUpperCase()) + firstChar(parts[parts.length - 1].toUpperCase());
+  if (parts.length === 1) return firstChars(parts[0].toUpperCase(), 2);
+  // The last word written in the first one's direction: an Arabic name with a Latin word after it is not "مL".
+  const rtl = RTL_FIRST.test(parts[0]);
+  const last = parts.slice(1).reverse().find((part) => RTL_FIRST.test(part) === rtl);
+  return firstChar(parts[0].toUpperCase()) + (last ? firstChar(last.toUpperCase()) : '');
 }
 
 /**
@@ -114,6 +122,8 @@ export function UserAvatar({
         radius={radius}
         fallback={getInitials({ fullName, firstName, lastName, email })}
         src={src}
+        // Decorative: every caller shows the name beside it or sits inside a labelled control.
+        alt=""
         style={{ width: `${size}px`, height: `${size}px`, flexShrink: 0 }}
       />
     );
@@ -123,7 +133,8 @@ export function UserAvatar({
     <Badge
       style={{
         backgroundColor: 'var(--accent-a3)',
-        color: 'var(--accent-a11)',
+        // accent-a11 on accent-a3 is 4.2:1 at this size, under WCAG AA's 4.5:1.
+        color: 'var(--accent-12)',
         padding: 'var(--space-1)',
         borderRadius: 'var(--radius-2)',
         flexShrink: 0,

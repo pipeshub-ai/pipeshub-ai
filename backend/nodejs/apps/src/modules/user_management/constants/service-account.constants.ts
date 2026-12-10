@@ -1,3 +1,5 @@
+import { BadRequestError } from '../../../libs/errors/http.errors';
+
 /**
  * Service accounts are user records that no person signs in as. Automation
  * authenticates as one, and it reads with its own permissions rather than
@@ -40,12 +42,21 @@ export const SERVICE_ACCOUNT_ROLE = 'member' as const;
 export const SERVICE_ACCOUNT_ADMIN_ROLE_MESSAGE =
   'A service account cannot be an administrator';
 
+/**
+ * The request asked for something the rule forbids, so it is the caller's 400
+ * with this sentence, not a plain Error that the error middleware would answer
+ * as a 500 "Something went wrong on PipesHub's side".
+ */
+export function serviceAccountAdminRoleError(): BadRequestError {
+  return new BadRequestError(SERVICE_ACCOUNT_ADMIN_ROLE_MESSAGE);
+}
+
 export function assertServiceAccountRole(
   kind: string | undefined,
   role: string | undefined,
 ): void {
   if (kind === 'service' && role === 'admin') {
-    throw new Error(SERVICE_ACCOUNT_ADMIN_ROLE_MESSAGE);
+    throw serviceAccountAdminRoleError();
   }
 }
 
@@ -135,12 +146,17 @@ export function serviceAccountSlugFromEmail(
 export const SERVICE_ACCOUNT_RESERVED_DOMAIN_MESSAGE =
   `Only a service account can use an address at ${SERVICE_ACCOUNT_EMAIL_DOMAIN}`;
 
+/** A 400 for the same reason as {@link serviceAccountAdminRoleError}. */
+export function reservedEmailDomainError(): BadRequestError {
+  return new BadRequestError(SERVICE_ACCOUNT_RESERVED_DOMAIN_MESSAGE);
+}
+
 export function assertReservedEmailDomainBelongsToServiceAccount(
   kind: string | undefined,
   email: string | undefined | null,
 ): void {
   if (isServiceAccountEmail(email) && kind !== 'service') {
-    throw new Error(SERVICE_ACCOUNT_RESERVED_DOMAIN_MESSAGE);
+    throw reservedEmailDomainError();
   }
 }
 

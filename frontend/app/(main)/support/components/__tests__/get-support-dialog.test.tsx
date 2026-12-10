@@ -292,14 +292,15 @@ describe('GetSupportDialog', { timeout: 15000 }, () => {
 
   it('lets the person email support when the server cannot take the request at all', async () => {
     mocks.getContext.mockResolvedValue(context(true));
-    mocks.submit.mockRejectedValue({ statusCode: 503, message: 'Service unavailable' });
+    mocks.submit.mockRejectedValue({ type: 'SERVER_ERROR', statusCode: 503, message: 'Service unavailable' });
     renderAndOpen();
     await chooseArea('other');
     typeDescription('Something is off here');
 
     fireEvent.click(screen.getByRole('button', { name: 'support.send' }));
 
-    await screen.findByText('support.errors.send');
+    // The generic line, then the server's reason.
+    await screen.findByText('Support.errors.send. Service unavailable.');
     fireEvent.click(screen.getByRole('button', { name: /support.errors.emailInstead/ }));
 
     expect(screen.getByText('support.email.unsaved')).toBeTruthy();
@@ -309,14 +310,14 @@ describe('GetSupportDialog', { timeout: 15000 }, () => {
 
   it('sends an edited request under a new key, and an unchanged retry under the same one', async () => {
     mocks.getContext.mockResolvedValue(context(true));
-    mocks.submit.mockRejectedValue({ statusCode: 503, message: 'Service unavailable' });
+    mocks.submit.mockRejectedValue({ type: 'SERVER_ERROR', statusCode: 503, message: 'Service unavailable' });
     renderAndOpen();
     await chooseArea('other');
     typeDescription('Something is off here');
     const keys = () => mocks.submit.mock.calls.map(([payload]) => (payload as { requestKey: string }).requestKey);
 
     fireEvent.click(screen.getByRole('button', { name: 'support.send' }));
-    await screen.findByText('support.errors.send');
+    await screen.findByText(/support\.errors\.send/i);
     fireEvent.click(screen.getByRole('button', { name: 'support.send' }));
     await waitFor(() => expect(mocks.submit).toHaveBeenCalledTimes(2));
     typeDescription('Something is off here, with more detail');
@@ -328,17 +329,57 @@ describe('GetSupportDialog', { timeout: 15000 }, () => {
     expect(third).not.toBe(first);
   });
 
-  it('shows the server message for a rejected field and offers no email detour for it', async () => {
+  it.each([400, 413])('shows the server message and its reference for a %i refusal and offers no email detour for it', async (statusCode) => {
     mocks.getContext.mockResolvedValue(context(true));
-    mocks.submit.mockRejectedValue({ statusCode: 400, message: 'Attachments can total up to 8 MB' });
+    mocks.submit.mockRejectedValue({
+      type: 'VALIDATION_ERROR',
+      statusCode,
+      message: 'Attachments can total up to 8 MB',
+      requestId: 'req-8',
+    });
     renderAndOpen();
     await chooseArea('other');
     typeDescription('Something is off here');
 
     fireEvent.click(screen.getByRole('button', { name: 'support.send' }));
 
-    await screen.findByText('Attachments can total up to 8 MB');
+    await screen.findByText('Attachments can total up to 8 MB. Reference: req-8');
     expect(screen.queryByRole('button', { name: /support.errors.emailInstead/ })).toBeNull();
+  });
+
+  it('never shows technical text for a 400: the generic line instead', async () => {
+    mocks.getContext.mockResolvedValue(context(true));
+    mocks.submit.mockRejectedValue({
+      type: 'VALIDATION_ERROR',
+      statusCode: 400,
+      message: "TypeError: Cannot read properties of undefined (reading 'files')",
+    });
+    renderAndOpen();
+    await chooseArea('other');
+    typeDescription('Something is off here');
+
+    fireEvent.click(screen.getByRole('button', { name: 'support.send' }));
+
+    await screen.findByText('Support.errors.send.');
+    expect(screen.queryByText(/TypeError/)).toBeNull();
+  });
+
+  it("says why a refusal other than 400/413 happened, with its reference, and still offers email", async () => {
+    mocks.getContext.mockResolvedValue(context(true));
+    mocks.submit.mockRejectedValue({
+      type: 'AUTHORIZATION_ERROR',
+      statusCode: 403,
+      message: 'Support requests are turned off for your organization',
+      requestId: 'req-7',
+    });
+    renderAndOpen();
+    await chooseArea('other');
+    typeDescription('Something is off here');
+
+    fireEvent.click(screen.getByRole('button', { name: 'support.send' }));
+
+    await screen.findByText('Support.errors.send. Support requests are turned off for your organization. Reference: req-7');
+    expect(screen.getByRole('button', { name: /support.errors.emailInstead/ })).toBeTruthy();
   });
 
   it('refuses files that together are more than one email can carry, and says the email fallback has no files', async () => {

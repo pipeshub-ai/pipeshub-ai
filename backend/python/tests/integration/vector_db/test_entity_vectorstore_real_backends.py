@@ -25,13 +25,14 @@ Embeddings are a deterministic stub (no model download). Each backend is
 its own fixture, so the suite runs on whichever services are up and skips
 the rest:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml \\
     up -d --wait redis-vector-it opensearch-vector-it
-  docker run -d --name qdrant-it -p 6343:6333 qdrant/qdrant:v1.15
-  cd backend/python && pytest tests/integration/vector_db/test_entity_vectorstore_real_backends.py -m integration
+  docker run -d --name qdrant-it -p 6343:6333 qdrant/qdrant:v1.20
+  cd backend/python && QDRANT_HOST=localhost REDIS_VECTOR_HOST=localhost OPENSEARCH_HOST=localhost \\
+    pytest tests/integration/vector_db/test_entity_vectorstore_real_backends.py -m integration
 
-Environment: QDRANT_HTTP_PORT (6343), REDIS_VECTOR_HOST/PORT (6399),
-OPENSEARCH_HOST/PORT (9299).
+Environment: QDRANT_HOST, QDRANT_HTTP_PORT (6343), REDIS_VECTOR_HOST, REDIS_VECTOR_PORT (6399),
+OPENSEARCH_HOST, OPENSEARCH_PORT (9299). A backend whose host is unset is skipped.
 """
 from __future__ import annotations
 
@@ -51,6 +52,7 @@ from app.modules.transformers.entity_vectorstore import (
     EntityVectorStore,
 )
 from app.services.vector_db.models import HealthStatus
+from tests.support import it_backends
 from tests.support.embedding_config import config_service as embedding_config_service
 from tests.support.entity_vector_db import recreate_lock_redis
 
@@ -106,9 +108,10 @@ async def _qdrant() -> IVectorDBService:
     from app.services.vector_db.qdrant.config import QdrantConfig
     from app.services.vector_db.qdrant.qdrant import QdrantService
 
+    host = it_backends.endpoint("QDRANT_HOST")
     # HTTP only: with gRPC the client always dials 6334, whatever `port` says.
     port = int(os.environ.get("QDRANT_HTTP_PORT", "6343"))
-    service = QdrantService(QdrantConfig.from_dict({"host": "localhost", "port": port, "prefer_grpc": False}))
+    service = QdrantService(QdrantConfig.from_dict({"host": host, "port": port, "prefer_grpc": False}))
     await _connect(service, f"Qdrant:{port}")
     return service
 
@@ -118,7 +121,7 @@ async def _redis() -> IVectorDBService:
     from app.services.vector_db.redis.config import RedisVectorConfig
     from app.services.vector_db.redis.redis_vector import RedisVectorService
 
-    host = os.environ.get("REDIS_VECTOR_HOST", "localhost")
+    host = it_backends.endpoint("REDIS_VECTOR_HOST")
     port = int(os.environ.get("REDIS_VECTOR_PORT", "6399"))
     service = RedisVectorService(RedisVectorConfig(host=host, port=port))
     await _connect(service, f"Redis:{port}")
@@ -130,7 +133,7 @@ async def _opensearch() -> IVectorDBService:
     from app.services.vector_db.opensearch.config import OpenSearchConfig
     from app.services.vector_db.opensearch.opensearch import OpenSearchService
 
-    host = os.environ.get("OPENSEARCH_HOST", "localhost")
+    host = it_backends.endpoint("OPENSEARCH_HOST")
     port = int(os.environ.get("OPENSEARCH_PORT", "9299"))
     service = OpenSearchService(OpenSearchConfig(
         host=host, port=port, username="admin", password="admin", use_ssl=False, verify_certs=False,
@@ -645,6 +648,34 @@ class TestRebuildSupport:
         payload = await _point(store, org, "topic", "t1")
         assert payload["metadata"]["embeddingModel"] == f"other:model:{DIM}"
 
+    async def test_the_same_model_from_another_provider_is_not_a_change(self, store: EntityVectorStore) -> None:
+        """What the server hands back must compare as the same model after a move to a gateway."""
+        org = f"org-{uuid.uuid4().hex[:6]}"
+        store._model_id = "azureOpenAI:text-embedding-3-small"
+        entity = _entity("t1", org=org, connectors=["c1"])
+        await store.upsert_entities_batch([entity], merge_membership=False)
+        await _publish_writes(store)
+        moved = EntityVectorStore(
+            logger=logger, config_service=embedding_config_service(), vector_db_service=store.vector_db_service,
+            collection_name=store.collection_name, recreate_on_dimension_mismatch=True,
+        )
+
+        async def _stub(embedding_configs: list | None = None) -> None:
+            moved._dense_embeddings = _StubEmbeddings()
+            moved._embedding_size = DIM
+            moved._model_id = "openAICompatible:azure/text-embedding-3-small"
+
+        moved._init_embeddings = _stub  # type: ignore[method-assign]
+        await moved._ensure_initialized()
+        outcome = await moved.upsert_entities_batch(
+            [entity, _entity("t2", org=org, connectors=["c1"])], merge_membership=False,
+        )
+        await _publish_writes(store)
+
+        assert (outcome.written, outcome.unchanged, outcome.failed) == (1, 1, 0)
+        [found] = await moved.find_candidates([entity.name], org, "topic")
+        assert "t1" in {match["entityId"] for match in found}
+
     async def test_dimension_change_recreates_only_when_enabled(self, store: EntityVectorStore) -> None:
         org = f"org-{uuid.uuid4().hex[:6]}"
         await store.upsert_entities_batch([_entity("t1", org=org, connectors=["c1"])])
@@ -896,3 +927,58 @@ class TestSearchPasses:
             entity_types=["named_entity"], kinds=["organization"], score_threshold=0.0,
         )
         assert {h["entityId"] for h in hits} == {"acme-org"}
+
+
+class TestFacets:
+    """Record and group points carry the facets entity search filters work kinds on."""
+
+    async def test_the_backfill_merges_facets_into_metadata_and_keeps_the_rest(self, store: EntityVectorStore) -> None:
+        org = f"org-{uuid.uuid4().hex[:6]}"
+        await store.upsert_entities_batch([
+            EntityRecord.for_record("r1", "Atlas", org, "c1", "g1"),
+        ], merge_membership=False)
+        store.vector_db_service.upsert_points = AsyncMock(wraps=store.vector_db_service.upsert_points)
+
+        assert await store.update_entity_facets(org, "record", {
+            "r1": {"recordType": "PROJECT"}, "never-written": {"recordType": "PROJECT"},
+        }) == 1
+
+        store.vector_db_service.upsert_points.assert_not_awaited()
+        payload = await _point(store, org, "record", "r1")
+        meta = payload["metadata"]
+        assert meta["recordType"] == "PROJECT"
+        # A literal "metadata.recordType" key, or a replaced metadata object, would lose these.
+        assert (meta["entityId"], meta["name"], meta["orgId"]) == ("r1", "Atlas", org)
+        assert payload["connectorIds"] == ["c1"] and payload["page_content"] == "Atlas"
+        assert await _point(store, org, "record", "never-written") is None
+
+    async def test_a_kind_filter_finds_only_points_of_that_kind(self, store: EntityVectorStore) -> None:
+        from app.modules.transformers.entity_vectorstore import (
+            EntityFacetRequest,
+            EntitySearchPass,
+        )
+
+        org = f"org-{uuid.uuid4().hex[:6]}"
+        await store.upsert_entities_batch([
+            EntityRecord.for_record("p1", "Atlas", org, "wiki", None, record_type="WEBPAGE"),
+            EntityRecord.for_record("t1", "Atlas checklist", org, "wiki", None, record_type="TICKET"),
+            EntityRecord.for_record("e1", "Atlas incident", org, "desk", None, record_type="TICKET", item_type="Incident"),
+            EntityRecord.for_record_group("g1", "Atlas", org, "desk", group_type="KB"),
+            EntityRecord.for_record_group("g2", "Atlas wiki KB", org, "wiki", group_type="KB"),
+        ], merge_membership=False)
+        # A point written before facets, given them by the backfill.
+        await store.upsert_entities_batch([EntityRecord.for_record("p2", "Atlas two", org, "wiki", None)],
+                                          merge_membership=False)
+        await store.update_entity_facets(org, "record", {"p2": {"recordType": "WEBPAGE"}})
+        await _publish_writes(store)
+
+        (hits,) = await store.search_entities_passes(
+            "atlas", org, [EntitySearchPass(org_wide=True)], top_k=20,
+            facet_requests=[
+                EntityFacetRequest("record", (("recordType", ("WEBPAGE",)),)),
+                EntityFacetRequest("record", (("itemType", ("INCIDENT", "PROBLEM")),)),
+                EntityFacetRequest("record_group", (("groupType", ("KB",)),), frozenset({"desk"})),
+            ],
+        )
+
+        assert {h["entityId"] for h in hits} == {"p1", "p2", "e1", "g1"}

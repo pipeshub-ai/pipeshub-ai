@@ -7,6 +7,8 @@ These tests go through the real routes and lookups against one in-memory store.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,13 +17,15 @@ from fastapi import HTTPException
 from starlette.datastructures import QueryParams
 
 from app.agents import toolset_store
-from app.api.middlewares.caller_role import CallerRoleStatus
-from app.api.routes import toolsets
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
+from app.api.routes import toolset_resolvers, toolsets
 from app.api.routes.toolset_resolvers import (
     get_oauth_credentials_for_toolset,
     get_toolset_by_id,
 )
+from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
 from app.utils.url_fetcher import FetchError
+from tests.support.bound_org import bind_test_org
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
 
 if TYPE_CHECKING:
@@ -107,7 +111,7 @@ def _as(store: FakeConfigService, user_id: str, body: dict[str, Any] | None = No
 
 class _RecordDeleteAnswersFalse(FakeConfigService):
     """Deleting alice-jira's record answers False: ``removed`` says whether it really went (etcd: a delete
-    retried after its answer was lost); ``unreadable`` fails the read-back that checks."""
+    retried after its answer was lost); ``unreadable`` fails the read-back that checks, after the delete."""
 
     RECORD = USER_PATH.format("u-alice", "alice-jira")
 
@@ -125,7 +129,7 @@ class _RecordDeleteAnswersFalse(FakeConfigService):
 
     async def get_config(self, key: str, default: Any = None, use_cache: bool = False, *,  # noqa: ANN401
                          raise_on_error: bool = False, keep_in_cache: bool = True) -> Any:  # noqa: ANN401
-        if key == self.RECORD and raise_on_error and self.unreadable:
+        if key == self.RECORD and raise_on_error and self.unreadable and self.deletes:
             raise ConnectionError("store down")
         return await super().get_config(key, default, use_cache, raise_on_error=raise_on_error, keep_in_cache=keep_in_cache)
 
@@ -141,9 +145,20 @@ def _roles() -> Iterator[None]:
     async def _is_admin(user_id: str, *_args: object, **_kwargs: object) -> bool:
         return user_id == "admin-1"
 
-    with patch.object(toolsets, "_check_user_is_admin", new=_is_admin), \
-         patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=MagicMock(status=CallerRoleStatus.VALID))):
+    with patch.object(toolsets, "_check_user_is_admin", new=_is_admin):
         yield
+
+
+_REAL_CHECK_USER_IS_ADMIN = toolsets._check_user_is_admin
+
+
+@contextmanager
+def _node_answers(status: CallerRoleStatus) -> Iterator[AsyncMock]:
+    """The real admin check, with Node's answer about an administrator's token faked."""
+    lookup = AsyncMock(return_value=CallerRole(status, "admin"))
+    with patch.object(toolsets, "_check_user_is_admin", new=_REAL_CHECK_USER_IS_ADMIN), \
+         patch.object(toolset_resolvers, "fetch_caller_role", new=lookup):
+        yield lookup
 
 
 @pytest.fixture(autouse=True)
@@ -272,11 +287,20 @@ class TestAMemberAddsTheirOwn:
         # Someone else's name is free: nobody else sees it.
         await toolsets.create_toolset_instance(_as(store, "u-carol", _jira("alice-jira")), config_service=store)
 
-    async def test_an_unconfirmed_role_creates_nothing(self) -> None:
+    async def test_no_answer_from_node_creates_nothing(self) -> None:
+        """Read as "member", an administrator's new instance would become personal for good."""
         store = _store()
-        with patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=MagicMock(status=CallerRoleStatus.UNKNOWN))):
-            assert await _status(toolsets.create_toolset_instance(_as(store, "u-carol", _jira()), config_service=store)) == 503
+        with _node_answers(CallerRoleStatus.UNKNOWN):
+            assert await _status(toolsets.create_toolset_instance(_as(store, "admin-1", _jira()), config_service=store)) == 503
         assert store.writes == []
+
+    async def test_a_token_node_refuses_gets_a_personal_instance_after_one_lookup(self) -> None:
+        store = _store()
+        with _node_answers(CallerRoleStatus.REJECTED) as lookup:
+            created = await toolsets.create_toolset_instance(_as(store, "admin-1", _jira()), config_service=store)
+
+        assert created["instance"]["scope"] == "personal"
+        lookup.assert_awaited_once()
 
 
 async def _my_toolsets(store: FakeConfigService, user_id: str, scope: str | None = None) -> list[dict[str, Any]]:
@@ -374,13 +398,18 @@ class TestTheOwnerManagesIt:
         assert await _status(toolsets.delete_toolset_instance("alice-jira", _as(store, "u-alice"), config_service=store)) == 500
         assert RULES_PATH.format("alice-jira") in store.data
 
-    async def test_deleting_it_when_the_check_cannot_read_raises_and_keeps_its_rules(self) -> None:
+    async def test_deleting_it_when_the_check_cannot_read_is_503_and_keeps_its_rules(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv(CONTROL_PLANE_CREDENTIALS, raising=False)
         store = _RecordDeleteAnswersFalse(
             _store(**{RULES_PATH.format("alice-jira"): {"tools": {}}}), removed=False, unreadable=True,
         )
 
-        with pytest.raises(ConnectionError):
+        with pytest.raises(HTTPException) as exc:
             await toolsets.delete_toolset_instance("alice-jira", _as(store, "u-alice"), config_service=store)
+        assert exc.value.status_code == 503
+        assert exc.value.headers == {"Retry-After": "5"}
         assert RULES_PATH.format("alice-jira") in store.data
 
     async def test_a_new_one_is_found_by_its_id_without_listing_anyones(self) -> None:
@@ -532,3 +561,55 @@ class TestCleanup:
         assert await toolset_store.remove_org_personal_instances(store, "org-1") == 3  # type: ignore[arg-type]
         assert not [key for key in store.data if key.startswith("/services/toolset-user-instances/")]
         assert [i["_id"] for i in store.data[ORG_LIST]] == ["org-jira"]
+
+
+class TestTheControlPlaneFollows:
+    """SYNCFIX1: like an org instance, a personal one is synced into the control plane on every change,
+    and the facts it is synced from name its owner, so it installs as theirs alone."""
+
+    @staticmethod
+    async def _owners(store: FakeConfigService) -> dict[str, str | None]:
+        from app.agents.legacy_capabilities import LegacyCapabilityReader
+
+        async def none(*_args: object) -> list[Any]:
+            return []
+
+        reader = LegacyCapabilityReader(
+            MagicMock(), store,  # type: ignore[arg-type]
+            provider_of=lambda _kind: None, mcp_instances=none, read_manifest=none, skill_digest=none,  # type: ignore[arg-type]
+        )
+        facts = await reader.read("org-1", agents=False)
+        dumped = facts.model_dump(mode="json", by_alias=True)["toolsetInstances"]
+        return {i["instanceId"]: i["ownerId"] for i in dumped}
+
+    async def test_creating_editing_and_deleting_one_syncs_the_org_and_the_facts_name_its_owner(self) -> None:
+        store = _store()
+        sync = AsyncMock(return_value=True)
+        with patch.object(toolsets, "sync_capabilities", sync):
+            created = await toolsets.create_toolset_instance(_as(store, "u-carol", _jira()), config_service=store)
+            mine = created["instance"]["_id"]
+            assert (await self._owners(store))[mine] == "u-carol"
+            assert await self._owners(store) == {
+                "org-jira": None, "alice-jira": "u-alice", "alice-gmail": "u-alice", "bob-jira": "u-bob", mine: "u-carol",
+            }
+
+            await toolsets.update_toolset_instance(mine, _as(store, "u-carol", {"instanceName": "Renamed"}), config_service=store)
+            await toolsets.delete_toolset_instance(mine, _as(store, "u-carol"), config_service=store)
+
+        assert [c.args for c in sync.await_args_list] == [(store, "org-1")] * 3
+        assert mine not in await self._owners(store)
+
+    async def test_a_refused_change_syncs_nothing(self) -> None:
+        store = _store()
+        sync = AsyncMock(return_value=True)
+        with patch.object(toolsets, "sync_capabilities", sync):
+            body = _jira(authConfig={"baseUrl": "https://jira.corp.internal"})
+            assert await _status(toolsets.create_toolset_instance(_as(store, "u-carol", body), config_service=store)) == 400
+            assert await _status(toolsets.delete_toolset_instance("alice-jira", _as(store, "u-bob"), config_service=store)) == 403
+        sync.assert_not_awaited()
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[str]:
+    """The auth middleware binds the verified token's org; these tests call the route functions directly."""
+    yield from bind_test_org("org-1")

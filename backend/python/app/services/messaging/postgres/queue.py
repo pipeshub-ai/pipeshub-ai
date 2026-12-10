@@ -20,6 +20,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.core.db import notify
 from app.services.pg_runtime import QUEUE_CHANNEL, RuntimeDb
 from app.utils.log_redaction import redact_secrets_in_text
 
@@ -35,7 +36,6 @@ WITH m AS (
   RETURNING id, msg_key)
 INSERT INTO platform.queue_deliveries (group_id, topic, message_id, msg_key)
 SELECT g, $1, m.id, m.msg_key FROM m CROSS JOIN unnest($4::text[]) AS g"""
-_NOTIFY = "/* pipeshub:queue.notify */ SELECT pg_notify('pipeshub_queue', $1)"  # QUEUE_CHANNEL
 _LOCK_GROUPS = """/* pipeshub:queue.lockgroups */
 LOCK TABLE platform.queue_groups IN EXCLUSIVE MODE"""
 _ADD_GROUP = """/* pipeshub:queue.addgroup */
@@ -49,7 +49,7 @@ DELETE FROM platform.queue_deliveries WHERE group_id = $1 AND topic = $2"""
 _DROP_GROUP = """/* pipeshub:queue.dropgroup */
 DELETE FROM platform.queue_groups WHERE group_id = $1 AND topic = $2"""
 _TOUCH = """/* pipeshub:queue.touch */
-UPDATE platform.queue_groups SET seen_at = now() WHERE group_id = $1 AND topic = ANY($2::text[]) AND ephemeral"""
+UPDATE platform.queue_groups SET seen_at = now() WHERE group_id = $1 AND topic = ANY($2::text[])"""
 _CLAIM = """/* pipeshub:queue.claim */
 WITH picked AS (
   SELECT group_id, topic, message_id FROM platform.queue_deliveries
@@ -129,6 +129,23 @@ _SWEEP_GROUPS = """/* pipeshub:queue.sweepgroups */
 WITH gone AS (DELETE FROM platform.queue_groups WHERE ephemeral AND seen_at < now() - make_interval(secs => $1::double precision)
               RETURNING group_id, topic)
 DELETE FROM platform.queue_deliveries d USING gone WHERE d.group_id = gone.group_id AND d.topic = gone.topic"""
+# A durable group nobody has read for $1 seconds: not refreshed (consumers touch every group they read) and nothing of it
+# claimed, or claimed within that time (a claim sets locked_until a visibility timeout ahead).
+_STALE_DURABLE = """/* pipeshub:queue.staledurable */
+SELECT g.topic, g.group_id FROM platform.queue_groups g
+WHERE NOT g.ephemeral AND g.seen_at < now() - make_interval(secs => $1::double precision)
+  AND NOT EXISTS (SELECT 1 FROM platform.queue_deliveries d WHERE d.group_id = g.group_id AND d.topic = g.topic
+    AND (d.status = 'claimed' OR d.locked_until > now() - make_interval(secs => $1::double precision)))
+ORDER BY g.topic, g.group_id LIMIT $2"""
+_STILL_STALE = """EXISTS (SELECT 1 FROM platform.queue_groups g WHERE g.group_id = $1 AND g.topic = $2 AND NOT g.ephemeral
+  AND g.seen_at < now() - make_interval(secs => $3::double precision))"""
+_DROP_STALE_DELIVERIES = f"""/* pipeshub:queue.dropstaledeliveries */
+DELETE FROM platform.queue_deliveries WHERE (group_id, topic, message_id) IN (
+  SELECT group_id, topic, message_id FROM platform.queue_deliveries WHERE group_id = $1 AND topic = $2 LIMIT $4)
+  AND {_STILL_STALE}"""
+_DROP_STALE_GROUP = """/* pipeshub:queue.dropstalegroup */
+DELETE FROM platform.queue_groups WHERE group_id = $1 AND topic = $2 AND NOT ephemeral
+  AND seen_at < now() - make_interval(secs => $3::double precision)"""
 _BACKLOG = """/* pipeshub:queue.backlog */
 SELECT status, count(*) AS n FROM platform.queue_deliveries WHERE group_id = $1 AND topic = ANY($2::text[]) GROUP BY status"""
 _TOPICS = """/* pipeshub:queue.topics */
@@ -197,7 +214,7 @@ class PgQueue:
         # message, never neither.
         groups = [r["group_id"] for r in await tx.fetch(_GROUPS, topic)]
         await tx.execute(_INSERT, topic, [k for k, _ in items], [v for _, v in items], groups)
-        await tx.execute(_NOTIFY, topic)  # sent at COMMIT, so a consumer wakes only for what committed
+        await notify(tx, QUEUE_CHANNEL, topic)  # sent at COMMIT, so a consumer wakes only for what committed
 
     async def ensure_group(
         self, topic: str, group_id: str, *, from_start: bool, ephemeral: bool = False
@@ -361,15 +378,40 @@ class PgQueue:
         kind loops, one short transaction per batch, while batches come back full, so the sweep keeps up with a burst."""
         async with await self._write() as tx:
             await tx.execute(_SWEEP_GROUPS, ephemeral_stale_s)
-        for sql, retention in (
-            (_SWEEP_DEAD, dead_retention_s),
-            (_SWEEP_MESSAGES, orphan_retention_s),
-        ):
+        await self._sweep_batches(_SWEEP_DEAD, dead_retention_s)
+        await self._sweep_batches(_SWEEP_MESSAGES, orphan_retention_s)
+
+    async def _sweep_batches(self, sql: str, retention: float) -> None:
+        for _ in range(self.SWEEP_MAX_BATCHES):
+            async with await self._write() as tx:
+                done = await tx.execute(sql, retention, self.SWEEP_BATCH)
+            if int(done.rsplit(" ", 1)[-1]) < self.SWEEP_BATCH:
+                break
+
+    async def sweep_durable(self, stale_s: float, *, dry_run: bool, limit: int = 100) -> list[tuple[str, str]]:
+        """Drop durable groups nobody has read for ``stale_s`` seconds, with their deliveries, so the finished-message sweep can
+        remove what only they held. Returns ``(topic, group_id)`` of each group dropped (or, with ``dry_run``, that would be).
+        A group whose consumer comes back meanwhile is left alone: every statement re-checks ``seen_at``."""
+        async with (await self.rt.db()).runtime_uow() as tx:
+            stale = [(r["topic"], r["group_id"]) for r in await tx.fetch(_STALE_DURABLE, stale_s, limit)]
+        if dry_run:
+            return stale
+        dropped: list[tuple[str, str]] = []
+        for topic, group_id in stale:
             for _ in range(self.SWEEP_MAX_BATCHES):
                 async with await self._write() as tx:
-                    done = await tx.execute(sql, retention, self.SWEEP_BATCH)
+                    done = await tx.execute(_DROP_STALE_DELIVERIES, group_id, topic, stale_s, self.SWEEP_BATCH)
                 if int(done.rsplit(" ", 1)[-1]) < self.SWEEP_BATCH:
                     break
+            else:
+                continue  # more deliveries than one call removes; the next call carries on
+            async with await self._write() as tx:
+                gone = (await tx.execute(_DROP_STALE_GROUP, group_id, topic, stale_s)).endswith(" 1")
+                if gone:
+                    await tx.execute(_DROP_GROUP_DELIVERIES, group_id, topic)
+            if gone:
+                dropped.append((topic, group_id))
+        return dropped
 
     async def backlog(self, group_id: str, topics: list[str]) -> dict[str, int]:
         async with (await self.rt.db()).runtime_uow() as tx:

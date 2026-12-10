@@ -48,6 +48,7 @@ import {
   setOneDriveCredentials,
   getConnectorConfig,
   getPlatformSettings,
+  getJanitorStatus,
   setPlatformSettings,
   getAvailablePlatformFeatureFlags,
   getEffectivePlatformFeatureFlags,
@@ -124,8 +125,21 @@ import { FileProcessorFactory } from '../../../libs/middlewares/file_processor/f
 import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.constant';
 
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
+import {
+  decideSlackLinkRequest,
+  inspectSlackLinkRequest,
+  listSlackIdentityLinks,
+  resolveSlackCaller,
+  revokeSlackIdentityLink,
+  slackCallerSchema,
+  slackLinkDecisionSchema,
+  slackLinkRevokeSchema,
+  slackLinkTokenSchema,
+} from '../slack-identity/slack-identity.controller';
+import { slackIdentityLinks } from '../slack-identity/slack-linked-account';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { AppConfig } from '../../tokens_manager/config/config';
 import {
@@ -141,11 +155,36 @@ import {
 import { guardPathParams } from '../../../libs/middlewares/safe-path-params.middleware';
 import { auditedConfigStore } from '../utils/config-audit';
 import {
+  ControlPlaneTransaction,
+  createDeploymentRevision,
+  DeploymentRevision,
+} from '../../control-plane';
+import { auditedAiModelsSave } from '../utils/ai-models-save';
+import { Logger } from '../../../libs/services/logger.service';
+import { harnessEdition } from '../../../config';
+import {
+  createHarnessRollout,
+  harnessOrgStops,
+} from '../../agent-harness/composition';
+import {
+  CONTROL_PLANE_DEPLOYMENT_REVISION,
+  CONTROL_PLANE_TRANSACTION,
+  createControlPlaneTransaction,
+} from '../../agent-harness/composition';
+import {
   getMcpAccessPolicy,
   listMcpAccessTools,
   putMcpAccessPolicy,
   putMcpAccessPolicySchema,
 } from '../../mcp/routes/mcp-access.routes';
+import {
+  aiModePreviewSchema,
+  aiModeUpdateSchema,
+  getAiMode,
+  previewAiMode,
+  updateAiMode,
+} from '../../ai_mode/ai-mode.controller';
+import { aiModeWriteGuards } from '../../../edition';
 
 export function createConfigurationManagerRouter(container: Container): Router {
   const router = Router();
@@ -170,6 +209,21 @@ export function createConfigurationManagerRouter(container: Container): Router {
   );
   const configService = container.get<ConfigService>('ConfigService');
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
+  const controlPlane = container.isBound(CONTROL_PLANE_TRANSACTION)
+    ? container.get<ControlPlaneTransaction>(CONTROL_PLANE_TRANSACTION)
+    : createControlPlaneTransaction(
+        container.isBound('Logger')
+          ? container.get<Logger>('Logger')
+          : undefined,
+      );
+  // Every AI-model save is one audited control-plane write that moves the head pins are cached under.
+  const saveAiModels = auditedAiModelsSave(
+    adminStore,
+    controlPlane,
+    container.isBound(CONTROL_PLANE_DEPLOYMENT_REVISION)
+      ? container.get<DeploymentRevision>(CONTROL_PLANE_DEPLOYMENT_REVISION)
+      : createDeploymentRevision(),
+  );
   // storage config routes
 
   /**
@@ -182,6 +236,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/storageConfig',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(storageValidationSchema),
@@ -219,6 +274,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/smtpConfig',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(smtpConfigSchema),
@@ -236,7 +292,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
       if (!req.tokenPayload) {
         throw new NotFoundError('User not found');
       }
-      return getAtlassianOauthConfig(serviceStore)(req, res, next);
+      return getAtlassianOauthConfig(serviceStore, false)(req, res, next);
     },
   );
 
@@ -256,6 +312,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/connectors/atlassian/config',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(atlassianCredentialsSchema),
@@ -344,6 +401,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/connectors/sharepoint/config',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(sharepointCredentialsSchema),
@@ -358,6 +416,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/connectors/onedrive/config',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(onedriveCredentialsSchema),
@@ -391,6 +450,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     '/smtpConfig',
     // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     deleteSmtpConfig(
@@ -408,6 +468,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     '/smtpConfig/enabled',
     // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(smtpEnabledSchema),
@@ -452,9 +513,12 @@ export function createConfigurationManagerRouter(container: Container): Router {
     getMicrosoftAuthConfig(serviceStore, false),
   );
 
+  // Settings that decide how people sign in, where sign-in and reset links point and
+  // where mail is sent change only from an interactive session.
   router.post(
     '/authConfig/microsoft',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(azureAdConfigSchema),
@@ -477,6 +541,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/authConfig/google',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(googleAuthConfigSchema),
@@ -487,10 +552,11 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/platform/settings',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(platformSettingsSchema),
-    setPlatformSettings(adminStore),
+    setPlatformSettings(adminStore, controlPlane),
   );
 
   router.get(
@@ -499,6 +565,15 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
     getPlatformSettings(serviceStore),
+  );
+
+  router.get(
+    '/platform/janitor',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.CONFIG_READ),
+    userAdminCheck,
+    getJanitorStatus(serviceStore),
   );
 
   router.get(
@@ -514,7 +589,14 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.get(
     '/platform/feature-flags/effective',
     authMiddleware.authenticate,
-    getEffectivePlatformFeatureFlags(serviceStore),
+    getEffectivePlatformFeatureFlags(
+      serviceStore,
+      createHarnessRollout(
+        serviceStore,
+        undefined,
+        harnessOrgStops(harnessEdition, serviceStore),
+      ),
+    ),
   );
 
   router.get(
@@ -529,6 +611,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.get(
     '/slack-bot',
     authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
     getSlackBotConfigs(serviceStore),
   );
@@ -541,6 +624,8 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/slack-bot',
     authMiddleware.authenticate,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(createSlackBotConfigSchema),
     createSlackBotConfig(adminStore),
@@ -549,6 +634,8 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.put(
     '/slack-bot/:configId',
     authMiddleware.authenticate,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(updateSlackBotConfigSchema),
     updateSlackBotConfig(adminStore),
@@ -557,9 +644,50 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.delete(
     '/slack-bot/:configId',
     authMiddleware.authenticate,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(deleteSlackBotConfigSchema),
     deleteSlackBotConfig(adminStore),
+  );
+
+  // Slack identity links (ADR-SLACKID-01): a Slack person acts as the PipesHub account they linked once.
+  const links = slackIdentityLinks(serviceStore);
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor, and the route tests match the injected function itself
+  const { authenticate } = authMiddleware;
+  router.post(
+    '/internal/slack-bot/identity',
+    authMiddleware.scopedTokenValidator(TokenScopes.SLACK_BOT_VERIFY),
+    ValidationMiddleware.validate(slackCallerSchema),
+    resolveSlackCaller(serviceStore, links, () => appConfig.frontendUrl),
+  );
+  router.post(
+    '/slack-bot/identity-links/requests/inspect',
+    authenticate,
+    requireSessionAuth,
+    ValidationMiddleware.validate(slackLinkTokenSchema),
+    inspectSlackLinkRequest(links),
+  );
+  router.post(
+    '/slack-bot/identity-links/requests/decide',
+    authenticate,
+    requireSessionAuth,
+    ValidationMiddleware.validate(slackLinkDecisionSchema),
+    decideSlackLinkRequest(links),
+  );
+  router.get(
+    '/slack-bot/identity-links',
+    authenticate,
+    userAdminCheck,
+    listSlackIdentityLinks(links),
+  );
+  router.delete(
+    '/slack-bot/identity-links/:teamId/:slackUserId',
+    authenticate,
+    requireSessionAuth,
+    userAdminCheck,
+    ValidationMiddleware.validate(slackLinkRevokeSchema),
+    revokeSlackIdentityLink(links),
   );
 
   // Custom System Prompt routes
@@ -574,6 +702,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.put(
     '/prompts/system',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     setCustomSystemPrompt(adminStore),
@@ -590,6 +719,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/connectors/googleWorkspaceCredentials',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ...FileProcessorFactory.createJSONUploadProcessor({
@@ -673,6 +803,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
         serviceStore,
         req.tokenPayload.userId,
         req.tokenPayload.orgId,
+        false,
       )(req, res, next);
     },
   );
@@ -715,6 +846,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/connectors/googleWorkspaceOauthConfig',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(googleWorkspaceConfigSchema),
@@ -733,7 +865,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.get(
     '/internal/connectors/googleWorkspaceOauthConfig',
     authMiddleware.scopedTokenValidator(TokenScopes.FETCH_CONFIG),
-    getGoogleWorkspaceOauthConfig(serviceStore),
+    getGoogleWorkspaceOauthConfig(serviceStore, false),
   );
 
   router.post(
@@ -763,10 +895,16 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/aiModelsConfig',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(aiModelsConfigSchema),
-    createAIModelsConfig(adminStore, aiConfigEventService, appConfig),
+    createAIModelsConfig(
+      adminStore,
+      aiConfigEventService,
+      appConfig,
+      saveAiModels,
+    ),
   );
 
   /**
@@ -857,9 +995,10 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.put(
     '/ai-models/roles',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
-    updateModelRoles(adminStore),
+    updateModelRoles(adminStore, saveAiModels),
   );
 
   /**
@@ -884,6 +1023,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/ai-models/discover',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(discoverModelsRequestSchema),
@@ -893,19 +1033,55 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/ai-models/providers/batch',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(batchAddModelsRequestSchema),
-    batchAddAIModels(adminStore, aiConfigEventService, appConfig),
+    batchAddAIModels(adminStore, aiConfigEventService, appConfig, saveAiModels),
+  );
+
+  // The AI mode: a preset over the AI models document, stored in it as `aiMode`.
+  // The same function every route uses (bound in AuthMiddleware's constructor): route guards check it by identity.
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const authenticateAiMode = authMiddleware.authenticate;
+  router.get(
+    '/ai-mode',
+    authenticateAiMode,
+    requireScopes(OAuthScopeNames.CONFIG_READ),
+    userAdminCheck,
+    getAiMode(serviceStore),
+  );
+
+  router.post(
+    '/ai-mode/preview',
+    authenticateAiMode,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
+    userAdminCheck,
+    ...aiModeWriteGuards,
+    ValidationMiddleware.validate(aiModePreviewSchema),
+    previewAiMode(serviceStore),
+  );
+
+  router.put(
+    '/ai-mode',
+    authenticateAiMode,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
+    userAdminCheck,
+    ...aiModeWriteGuards,
+    ValidationMiddleware.validate(aiModeUpdateSchema),
+    updateAiMode(adminStore, saveAiModels, aiConfigEventService, appConfig),
   );
 
   router.put(
     '/ai-models/connections/:connectionId/credentials',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(rotateConnectionCredentialsSchema),
-    rotateConnectionCredentials(adminStore, appConfig),
+    rotateConnectionCredentials(adminStore, appConfig, saveAiModels),
   );
 
   // AuthMiddleware binds `authenticate` in its constructor, so passing the
@@ -914,6 +1090,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.put(
     '/ai-models/connections/:connectionId/identity-forwarding',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(connectionIdentityForwardingSchema),
@@ -938,6 +1115,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     '/mcp/access',
     // eslint-disable-next-line @typescript-eslint/unbound-method -- the route guards compare this exact function, as on every route here
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(putMcpAccessPolicySchema),
@@ -964,6 +1142,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.put(
     '/ai-models/identity-policy',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(identityPolicySchema),
@@ -1013,10 +1192,16 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/ai-models/providers',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(addProviderRequestSchema),
-    addAIModelProvider(adminStore, aiConfigEventService, appConfig),
+    addAIModelProvider(
+      adminStore,
+      aiConfigEventService,
+      appConfig,
+      saveAiModels,
+    ),
   );
 
   /**
@@ -1029,6 +1214,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/ai-models/prepare-model',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     prepareEmbeddingModel(),
@@ -1044,10 +1230,16 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.put(
     '/ai-models/providers/:modelType/:modelKey',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(updateProviderRequestSchema),
-    updateAIModelProvider(adminStore, aiConfigEventService, appConfig),
+    updateAIModelProvider(
+      adminStore,
+      aiConfigEventService,
+      appConfig,
+      saveAiModels,
+    ),
   );
 
   /**
@@ -1060,10 +1252,16 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.delete(
     '/ai-models/providers/:modelType/:modelKey',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(deleteProviderSchema),
-    deleteAIModelProvider(adminStore, aiConfigEventService, appConfig),
+    deleteAIModelProvider(
+      adminStore,
+      aiConfigEventService,
+      appConfig,
+      saveAiModels,
+    ),
   );
 
   /**
@@ -1076,10 +1274,16 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.put(
     '/ai-models/default/:modelType/:modelKey',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(updateDefaultModelSchema),
-    updateDefaultAIModel(adminStore, aiConfigEventService, appConfig),
+    updateDefaultAIModel(
+      adminStore,
+      aiConfigEventService,
+      appConfig,
+      saveAiModels,
+    ),
   );
 
   // Web Search provider routes
@@ -1103,6 +1307,8 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.put(
     '/web-search/settings',
     authMiddleware.authenticate,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(updateWebSearchSettingsSchema),
     updateWebSearchSettings(adminStore),
@@ -1116,6 +1322,8 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/web-search/providers',
     authMiddleware.authenticate,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(addWebSearchProviderSchema),
     addWebSearchProvider(adminStore, appConfig),
@@ -1130,6 +1338,8 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.put(
     '/web-search/providers/:providerKey',
     authMiddleware.authenticate,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(updateWebSearchProviderSchema),
     updateWebSearchProvider(adminStore, appConfig),
@@ -1144,6 +1354,8 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.delete(
     '/web-search/providers/:providerKey',
     authMiddleware.authenticate,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(deleteWebSearchProviderSchema),
     deleteWebSearchProvider(adminStore, appConfig),
@@ -1158,6 +1370,8 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.put(
     '/web-search/default/:providerKey',
     authMiddleware.authenticate,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(updateDefaultWebSearchProviderSchema),
     updateDefaultWebSearchProvider(adminStore, appConfig),
@@ -1178,6 +1392,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/frontendPublicUrl',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(urlSchema),
@@ -1194,6 +1409,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.post(
     '/connectorPublicUrl',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(urlSchema),
@@ -1204,6 +1420,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.put(
     '/metricsCollection/toggle',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(metricsCollectionToggleSchema),
@@ -1228,6 +1445,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.patch(
     '/metricsCollection/pushInterval',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(metricsCollectionPushIntervalSchema),
@@ -1237,6 +1455,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.patch(
     '/metricsCollection/serverUrl',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(metricsCollectionRemoteServerSchema),

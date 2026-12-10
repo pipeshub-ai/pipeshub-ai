@@ -130,6 +130,36 @@ def as_base_record(record: Record) -> Record:
     return Record.model_validate(record.model_dump(include=set(Record.model_fields)))
 
 
+class FakeGrantEdges:
+    """``DataStoreProvider.transaction()`` of a ``FakeRecordsDb`` for its permission edges: an edge into a record per
+    stored grant. ``fail`` makes the read fail as the real providers do: it raises with ``raise_on_error`` and
+    otherwise returns no edges."""
+
+    def __init__(self, db: "FakeRecordsDb") -> None:
+        self.db = db
+        self.fail = False
+
+    @asynccontextmanager
+    async def transaction(self, explicit: bool | None = None) -> AsyncIterator["FakeGrantEdges"]:
+        yield self
+
+    async def get_edges_to_node(self, node_id: str, edge_collection: str, *, raise_on_error: bool = False) -> list[dict]:
+        from app.config.constants.arangodb import CollectionNames
+
+        if self.fail:
+            if raise_on_error:
+                raise RuntimeError("database unavailable")
+            return []
+        assert edge_collection == CollectionNames.PERMISSION.value
+        collection, _, key = node_id.partition("/")
+        assert collection == CollectionNames.RECORDS.value
+        return [
+            {"_from": f"grantee/{i}", "_to": node_id}
+            for external_id, record in self.db.records.items() if record.id == key
+            for i, _ in enumerate(self.db.record_permissions.get(external_id) or [])
+        ]
+
+
 class FakeRecordsDb:
     """In-memory stand-in for ``DataSourceEntitiesProcessor``.
 
@@ -137,6 +167,9 @@ class FakeRecordsDb:
     so a second sync run sees records written by the first. Only the methods
     the Atlassian connectors call are implemented; anything else raises.
     """
+
+    async def skips_permission_writes(self, connector_id: str | None) -> bool:
+        return False  # licensed: the licence gate has its own tests
 
     def __init__(self, org_id: str = "org-1", creator_email: Optional[str] = "owner@example.com") -> None:
         self.org_id = org_id
@@ -155,6 +188,10 @@ class FakeRecordsDb:
         self.permission_updates: list[tuple[Any, list[Any]]] = []
         self.reindexed: list[Any] = []
         self.fail_lookup_for: set[str] = set()
+        # Stored records the typed read cannot build: Neo4j and ArangoDB answer None for them, even with raise_on_error.
+        self.typed_unbuildable: set[str] = set()
+        # Records whose write the processor quarantined (schema refused): not stored, not raised, not seen.
+        self.quarantined: set[str] = set()
         self.fail_delete_for: set[str] = set()
         self.fail_stored_permission_reads = False
         self.kept_records: list[str] = []
@@ -162,8 +199,9 @@ class FakeRecordsDb:
         self.unlinked_record_groups: list[str] = []
         self.fail_group_listing = False
         self.fail_note_kept_group = False
+        self.data_store_provider = FakeGrantEdges(self)
 
-    async def get_user_by_user_id(self, user_id: str) -> Optional[SimpleNamespace]:
+    async def get_user_by_user_id(self, user_id: str, *, org_id: str | None = None) -> Optional[SimpleNamespace]:
         if not self.creator_email:
             return None
         return SimpleNamespace(email=self.creator_email, id=user_id)
@@ -192,6 +230,8 @@ class FakeRecordsDb:
         for record, permissions in records_with_permissions:
             self.records[record.external_record_id] = record
             self.record_permissions[record.external_record_id] = list(permissions)
+            # A lookup failure fails the build; the close of the failed record is read back after its write.
+            self.fail_lookup_for.discard(record.external_record_id)
 
     async def on_new_record_groups(self, groups: list[tuple[Any, list[Any]]]) -> None:
         for group, permissions in groups:
@@ -339,9 +379,13 @@ class FakeRecordsDb:
             record.to_kafka_record()
         self.reindexed.extend(records)
 
-    async def get_typed_record_by_external_id(self, connector_id: str, external_record_id: str) -> Optional[Record]:
+    async def get_typed_record_by_external_id(
+        self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False,
+    ) -> Optional[Record]:
         if external_record_id in self.fail_lookup_for:
             raise RuntimeError(f"database unavailable for {external_record_id}")
+        if external_record_id in self.typed_unbuildable:
+            return None
         return self.records.get(external_record_id)
 
 
@@ -383,11 +427,27 @@ class FakeConfigService:
     def __init__(self, connector_id: str, config: dict[str, Any]) -> None:
         self.connector_id = connector_id
         self.config = config
+        self.saved: dict[str, object] = {}
 
     async def get_config(self, path: str, default: object = None, **_: object) -> object:
         if path == f"/services/connectors/{self.connector_id}/config":
             return self.config
-        return default
+        return self.saved.get(path, default)
+
+    async def set_config(self, path: str, value: object, **_: object) -> bool:
+        self.saved[path] = value
+        return True
+
+    async def compare_and_set_config(self, path: str, expected: object, new: object) -> bool:
+        if await self.get_config(path) != expected:
+            return False
+        return await self.set_config(path, new)
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.saved if k.startswith(directory)]
+
+    async def delete_config(self, path: str) -> bool:
+        return self.saved.pop(path, None) is not None
 
 
 async def run_full_sync(connector: Any, db: "FakeRecordsDb") -> AsyncMock:  # noqa: ANN401
@@ -415,9 +475,10 @@ async def run_full_sync(connector: Any, db: "FakeRecordsDb") -> AsyncMock:  # no
         collection, key = tracked[name]
 
         async def write(items: list[tuple[Any, list[Any]]]) -> None:
-            for item, _ in items:
-                seen.add(collection, key(item))
             await originals[name](items)
+            for item, _ in items:  # as the processor notes them: once the write commits
+                if name != "on_new_records" or key(item) not in db.quarantined:
+                    seen.add(collection, key(item))
 
         return write
 

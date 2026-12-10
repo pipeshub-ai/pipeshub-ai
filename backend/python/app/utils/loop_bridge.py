@@ -9,10 +9,14 @@ the loop that owns the client instead.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from app.utils import db_query_log, graph_call_metrics
+
 if TYPE_CHECKING:
+    import concurrent.futures
     from collections.abc import Coroutine
 
 logger = logging.getLogger(__name__)
@@ -42,7 +46,7 @@ async def run_on_loop(
         _close(coro)
         raise RuntimeError("The event loop that owns this client is not running")
     try:
-        future = asyncio.run_coroutine_threadsafe(coro, loop)
+        future = _hand_over(coro, loop)
     except BaseException:
         _close(coro)
         raise
@@ -60,6 +64,21 @@ async def run_on_loop(
     except BaseException:
         wrapped.add_done_callback(_consume_orphaned_result)
         raise
+
+
+# Modules between a caller and the coroutine it hands over: not the code a database record or a graph metric names.
+_BRIDGE_SKIP = (__name__, "app.services.messaging.consumer_concurrency")
+
+
+def _hand_over(coro: Coroutine[Any, Any, T], loop: asyncio.AbstractEventLoop) -> "concurrent.futures.Future[T]":
+    """``coro`` scheduled on ``loop`` as it is, in a copy of this context that carries the caller's frame: the task the owning loop makes
+    takes its context from the callback, so a graph call made there is named after the method that asked for it (and not left anonymous),
+    and the caller's own context is not touched. ``coro`` is the task's own coroutine (not wrapped in another), so a task cancelled
+    before its first step closes it."""
+    context = contextvars.copy_context()
+    if graph_call_metrics.metrics_enabled() and (origin := db_query_log.caller_origin(_BRIDGE_SKIP)) is not None:
+        context.run(db_query_log.CALLER_FRAME.set, origin)
+    return context.run(asyncio.run_coroutine_threadsafe, coro, loop)
 
 
 def _close(coro: object) -> None:

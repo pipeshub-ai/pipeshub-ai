@@ -35,6 +35,9 @@ const mailSchema = new Schema<MailInfo>(
   { timestamps: true },
 );
 
+// The retention purge reads the oldest entries first.
+mailSchema.index({ createdAt: 1 });
+
 // Create and export the model
 export const MailModel = mongoose.model<MailInfo>(
   'mailInfo',

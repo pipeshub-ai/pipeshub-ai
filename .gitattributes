@@ -1,0 +1,9 @@
+# Generated from the test tree; regenerate after a merge instead of merging by hand.
+# linguist-generated: collapsed in PR diffs, and left out of indexing by the repo and local-repo connectors.
+docs/test-plan/generated/** merge=regen linguist-generated
+
+# The schema pin ledger is append-only: a rebase keeps both sides' new lines, and the duplicate check then fails.
+backend/python/tests/unit/schema/schema_pins.ledger merge=union
+
+# Generated test PDFs: binary, so a diff of them is never decoded as text.
+integration-tests/parsers/fixtures/*.pdf binary

@@ -6,14 +6,16 @@ caller (``knowledge_search._entity_state``): their access, and the limit of the
 connected app making the request. Listings come back as the agent reads them,
 in ``text``, without the Citation IDs only a chat answer can resolve.
 
-What a deployment serves differs, and is decided here as the agent decides it:
+What a deployment serves differs, and is decided here as the agent decides it,
+from the request's ``KnowledgeGraphPolicy`` (the Labs knowledge-graph flags):
 
-- entity search and an entity's records need the org's entity store;
+- entity search and an entity's records need the org's entity store and the
+  entity tools;
 - the named-entity type, co-mentions and typed values need named-entity
   extraction (``HIGH_ACCURACY_MODE`` or the org's Labs flag);
 - searching inside the records that mention names needs, besides both, the
   ``ENTITY_SEARCH_TOOL`` switch;
-- a person's records need neither.
+- a person's records need people and companies on (the default), and no store.
 
 ``GET /search/entities/capabilities`` reports which hold for the caller, so a
 client lists only what it can call; every route still checks its own gate,
@@ -25,7 +27,7 @@ import asyncio
 import time
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -60,15 +62,13 @@ from app.agents.actions.knowledge_graph.ops.values import (
     NAME_TOO_SLOW_MSG,
     execute_find_records_by_value,
 )
-from app.agents.agent_loop.entity_search_tool import (
-    ENTITY_SEARCH_OFFERED_STATE_KEY,
-    NAMED_ENTITIES_ENABLED_STATE_KEY,
-)
+from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.api.connection_limit import (
     hide_record_parents_outside_connection,
     hide_record_source_paths,
 )
 from app.api.middlewares.auth import connection_limit, require_scopes
+from app.api.middlewares.identified_caller import require_live_person
 from app.api.routes.knowledge_search import (
     SEARCH_SCOPES,
     _entity_state,
@@ -82,6 +82,8 @@ from app.api.routes.search import (
     _retrieve_chunks,
     _retrieve_fetch_limit,
 )
+from app.config.constants.arangodb import CollectionNames
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.linking.mentions import MAX_MENTIONS, parse_mentions
 from app.modules.named_entities.linking.records import readable_records
@@ -89,12 +91,28 @@ from app.modules.retrieval.entity_permissions import (
     SEARCHABLE_ENTITY_TYPES,
     EntityAccessError,
 )
+from app.modules.retrieval.people_lookup import (
+    MAX_LIMIT as PEOPLE_MAX_LIMIT,
+)
+from app.modules.retrieval.people_lookup import (
+    MIN_QUERY_CHARS as PEOPLE_MIN_QUERY_CHARS,
+)
+from app.modules.retrieval.people_lookup import lookup_readable_people, narrowed
+from app.modules.retrieval.person_roles import (
+    AUTHOR_FACET_ROLES,
+    LAST_MODIFIED_FACET_ROLES,
+)
 from app.modules.retrieval.retrieval_service import (
     RetrievalService,  # noqa: TC001 - FastAPI reads the annotation
 )
-from app.modules.retrieval.selection_scope import within_connection
+from app.modules.retrieval.selection_scope import (
+    SelectionNotReadyError,
+    SelectionTooLargeError,
+    within_connection,
+)
 from app.services.graph_db.interface.graph_db_provider import (
-    IGraphDBProvider,  # noqa: TC001 - FastAPI reads the annotation
+    STRICT_SCOPE_FILTER_KEY,
+    IGraphDBProvider,
 )
 from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
@@ -104,6 +122,7 @@ from app.utils.user_messages import action_failed
 router = APIRouter(tags=["Search"])
 
 NOT_OFFERED_MSG = "Searching inside the records that mention names is not enabled in this deployment."
+PEOPLE_OFF_MSG = "Finding a person's records is not enabled for this organization."
 ENTITY_STORE_MISSING_MSG = "Entity lookup is not available: nothing has been indexed into the entity store yet."
 # What the operations answer when they could not run, as opposed to a request
 # they refuse: a retry may succeed, so these are 503s, never 400s.
@@ -121,16 +140,17 @@ MAX_PASSAGES = 50
 
 def capabilities_of(state: dict[str, Any]) -> dict[str, bool]:
     """What this caller can be served, from one state: see the module docstring."""
-    store = bool(state.get("entity_vector_store"))
-    named = bool(state.get(NAMED_ENTITIES_ENABLED_STATE_KEY))
+    policy = knowledge_graph_policy_in(state)
+    store = bool(state.get("entity_vector_store")) and policy.entity_tools
+    named = policy.named_entities
     return {
         "entitySearch": store,
         "entityRecords": store,
         "namedEntities": named,
         "coMentions": named,
         "recordsByValue": named,
-        "recordsByEntities": bool(state.get(ENTITY_SEARCH_OFFERED_STATE_KEY)),
-        "recordsByPerson": True,
+        "recordsByEntities": policy.search_by_entities,
+        "recordsByPerson": policy.people_and_companies,
     }
 
 
@@ -191,10 +211,9 @@ async def entity_records(
     caps = capabilities_of(state)
     _require(caps["entityRecords"], ENTITY_STORE_MISSING_MSG)
     entity_type = body.entityType.strip().lower()
-    if entity_type not in SEARCHABLE_ENTITY_TYPES:
-        raise HTTPException(
-            status_code=400, detail=f"Unsupported entityType; use one of {sorted(SEARCHABLE_ENTITY_TYPES)}.",
-        )
+    allowed = SEARCHABLE_ENTITY_TYPES & (knowledge_graph_policy_in(state).entity_types | {NAMED_ENTITY_TYPE})
+    if entity_type not in allowed:
+        raise HTTPException(status_code=400, detail=f"Unsupported entityType; use one of {sorted(allowed)}.")
     if entity_type == NAMED_ENTITY_TYPE and not caps["namedEntities"]:
         raise HTTPException(status_code=400, detail=NAMED_ENTITIES_DISABLED_MSG)
     return _text(await execute_find_records_by_entity(
@@ -246,10 +265,153 @@ async def records_by_person(
     """The readable records the connectors link to a person by role, newest first.
     ``person`` is a full name, an email, or "me"."""
     state = await _entity_state(request, graph_provider)
+    _require(capabilities_of(state)["recordsByPerson"], PEOPLE_OFF_MSG)
     return _text(await execute_find_records_by_person(
         state, person=body.person, roles=body.roles, record_types=body.recordTypes,
         limit=body.limit, cursor=body.cursor,
     ))
+
+
+# ---------------------------------------------------------------------------
+# people to pick in a people filter
+# ---------------------------------------------------------------------------
+PEOPLE_QUERY_TOO_SHORT_MSG = f"Type at least {PEOPLE_MIN_QUERY_CHARS} characters of a name or a whole email."
+PEOPLE_LOOKUP_FAILED_MSG = "People could not be looked up right now; try again."
+PEOPLE_AGENT_TOO_LARGE_MSG = "This agent's knowledge is too large to search."
+PEOPLE_MAX_CONNECTOR_IDS = 100
+PEOPLE_CONNECTOR_IDS_MAX_LENGTH = 8000
+PEOPLE_TOO_MANY_CONNECTORS_MSG = f"Name at most {PEOPLE_MAX_CONNECTOR_IDS} sources."
+_CONNECTOR_IDS_PATTERN = r"^[A-Za-z0-9_\-:.,]*$"
+_PEOPLE_ROLES = {"author": AUTHOR_FACET_ROLES, "editor": LAST_MODIFIED_FACET_ROLES}
+# The agent keys that mean "no saved agent": the default assistant reads whatever the caller reads.
+_NO_AGENT_KEYS = frozenset({"agentIdPlaceholder"})
+
+
+class PersonOption(BaseModel):
+    id: str
+    name: str
+    isCurrentUser: bool
+
+
+async def _agent_filters(
+    request: Request, graph_provider: IGraphDBProvider, org_id: str, user_id: str, agent_key: str,
+) -> dict[str, Any]:
+    """The turn filters a chat with ``agent_key`` would search, for the caller, as the agent chat route resolves
+    them; a 404 for an agent the caller cannot use, whatever the reason."""
+    from app.agents.run_definition import ASSISTANT_AGENT_KEY
+    from app.api.middlewares.identified_caller import refuse_unidentified_caller
+    from app.api.routes.agent import (
+        AgentNotFoundError,
+        _assert_agent_belongs_to_caller_org,
+        _get_user_document,
+        _require_live_person,
+        _resolve_turn_filters,
+        agent_for_chat,
+    )
+
+    container = request.app.container
+    logger = container.logger()
+    user = request.state.user or {}
+    refuse_unidentified_caller(user)
+    if agent_key == ASSISTANT_AGENT_KEY:
+        raise AgentNotFoundError(agent_key)
+    agent = await graph_provider.get_agent(agent_key, org_id)
+    if not agent:
+        raise AgentNotFoundError(agent_key)
+    await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_id, agent_key)
+    user_doc = await _get_user_document(user_id, graph_provider, logger)
+    _require_live_person(user_doc)
+    if not await graph_provider.check_agent_permission(agent_key, user_doc["_key"], org_id):
+        raise AgentNotFoundError(agent_key)
+    agent = await agent_for_chat(agent, graph_provider, org_id, agent_key, container.config_service())
+    # Read as the caller, never as an agent's service account: the list names only people the caller can read.
+    filters = await _resolve_turn_filters(
+        agent_id=agent_key,
+        agent_knowledge=agent.get("knowledge") or [],
+        requested_filters=None,
+        graph_provider=graph_provider,
+        caller_user_id=user_id,
+        org_id=org_id,
+        logger=logger,
+        connection_sources=connection_limit(user),
+        retrieval_user_id=user_id,
+        admit_project_collections=False,
+    )
+    # An agent left with no source reads nothing, never everything the caller reads.
+    return {**filters, STRICT_SCOPE_FILTER_KEY: True}
+
+
+async def _caller_nodes(
+    graph_provider: IGraphDBProvider, org_id: str, user_id: str,
+) -> tuple[str, list[tuple[str, str]], dict[str, Any]]:
+    """The caller's graph key in the org, their user nodes (their own and any other of their email) and their user
+    document. The user is read by id; a document of another org, or none, is unknown state."""
+    users = CollectionNames.USERS.value
+    try:
+        doc = await graph_provider.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id) or {}
+        key = str(doc.get("_key") or doc.get("id") or "")
+        if not key or doc.get("orgId") != org_id:
+            raise PermissionVerificationUnavailableError()
+        email = (doc.get("email") or "").strip()
+        same = await graph_provider.find_users(org_id, email, limit=PEOPLE_MAX_LIMIT) if email else []
+    except PermissionVerificationUnavailableError:
+        raise
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc
+    nodes = [(users, key), *((users, u["id"]) for u in same if (u.get("email") or "").casefold() == email.casefold() and u.get("id"))]
+    return key, list(dict.fromkeys(nodes)), doc
+
+
+@router.get(
+    "/search/people", dependencies=[Depends(require_scopes(*SEARCH_SCOPES))], response_model=list[PersonOption],
+)
+async def search_people(
+    request: Request,
+    q: str = Query("", max_length=200),
+    agentKey: str | None = Query(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-:.]+$"),
+    role: Literal["author", "editor"] = "author",
+    limit: int = Query(PEOPLE_MAX_LIMIT, ge=1, le=PEOPLE_MAX_LIMIT),
+    connectorIds: str | None = Query(None, max_length=PEOPLE_CONNECTOR_IDS_MAX_LENGTH, pattern=_CONNECTOR_IDS_PATTERN),
+    graph_provider: IGraphDBProvider = Depends(_graph_provider),
+) -> list[PersonOption]:
+    """People to pick in an Author (or, with ``role=editor``, a Last modified by) filter: those whose name starts with
+    ``q`` (or whose email is ``q``) and who are linked by that role to a record the caller can read, inside the
+    agent's knowledge when ``agentKey`` is given and inside ``connectorIds`` (apps or collections) when given. An empty
+    ``q`` lists only the caller."""
+    org_id, user_id = _user(request)
+    asked = " ".join(q.split())
+    if asked and len(asked) < PEOPLE_MIN_QUERY_CHARS:
+        raise HTTPException(status_code=400, detail=PEOPLE_QUERY_TOO_SHORT_MSG)
+    within = None if connectorIds is None else [c for c in connectorIds.split(",") if c]
+    if within is not None and len(within) > PEOPLE_MAX_CONNECTOR_IDS:
+        raise HTTPException(status_code=400, detail=PEOPLE_TOO_MANY_CONNECTORS_MSG)
+    logger = request.app.container.logger()
+    state = await _entity_state(request, graph_provider)
+    if agentKey and agentKey not in _NO_AGENT_KEYS:
+        try:
+            state["filters"] = await _agent_filters(request, graph_provider, org_id, user_id, agentKey)
+        except SelectionTooLargeError as exc:
+            raise HTTPException(status_code=400, detail=PEOPLE_AGENT_TOO_LARGE_MSG) from exc
+        except (SelectionNotReadyError, PermissionVerificationUnavailableError) as exc:
+            raise HTTPException(status_code=503, detail=PEOPLE_LOOKUP_FAILED_MSG) from exc
+    try:
+        me_key, mine, me = await _caller_nodes(graph_provider, org_id, user_id)
+        # A removed or switched-off account lists no one, even on a session that has not expired yet.
+        require_live_person(me)
+        if not asked:
+            name = (me.get("fullName") or "").strip() or (me.get("email") or "").strip()
+            return [PersonOption(id=me_key, name=name, isCurrentUser=True)] if name else []
+        try:
+            context = narrowed(await load_entity_access_context(state), within)
+        except (EntityAccessError, SelectionNotReadyError) as exc:
+            raise PermissionVerificationUnavailableError() from exc
+        people = await lookup_readable_people(
+            graph_provider, context, q=asked, roles=_PEOPLE_ROLES[role], limit=limit, caller_nodes=mine,
+        )
+    except PermissionVerificationUnavailableError as exc:
+        logger.warning("search_people.lookup_failed", extra={"error_class": type(exc).__name__})
+        raise HTTPException(status_code=503, detail=PEOPLE_LOOKUP_FAILED_MSG) from exc
+    return [PersonOption(**p) for p in people]
 
 
 # ---------------------------------------------------------------------------
@@ -376,6 +538,8 @@ async def records_by_entities(
 
         searched = question or " ".join(result.mention.name for result in linking.results)
         try:
+            # No ``code_vector_scope``: this route is a tool call with its own body, not a chat turn, and it searches the records the
+            # named entities already select, so it reads every point of them whatever the chat's ``codeVectorScope`` is.
             results = await retrieval_service.search_with_filters(
                 queries=_queries_for_search(searched, None, None),
                 org_id=org_id,

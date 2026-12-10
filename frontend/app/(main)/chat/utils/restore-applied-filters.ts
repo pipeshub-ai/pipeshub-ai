@@ -1,6 +1,7 @@
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
 import { bucketFor, SELECTION_KEYS } from '@/chat/utils/tree-selection';
+import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 
 const BUCKETS = SELECTION_KEYS;
 
@@ -13,11 +14,14 @@ const LEGACY_COLLECTIONS_APP_PREFIX = 'knowledgeBase_';
 const hasId = (node: AppliedFilterNode | null | undefined): node is AppliedFilterNode =>
   typeof node?.id === 'string' && node.id !== '';
 
+// A source the question named with @ scoped that question only: it was never part of the chat's selection.
+const selected = (nodes: AppliedFilterNode[]): AppliedFilterNode[] => nodes.filter((node) => node.mentioned !== true);
+
 function restorable(applied: AppliedFilters): AppliedFilters {
   const kept = { ...applied };
   for (const bucket of BUCKETS) {
     const nodes = applied[bucket];
-    if (nodes) kept[bucket] = nodes.filter(hasId);
+    if (nodes) kept[bucket] = selected(nodes.filter(hasId));
   }
   return {
     ...kept,
@@ -96,4 +100,34 @@ export function appliedFiltersFromNodes(nodes: AppliedFilterNode[]): AppliedFilt
   >;
   for (const node of nodes) applied[bucketFor(node.nodeType)].push(node);
   return applied;
+}
+
+/**
+ * Put a loaded conversation's "Answer only from" filters back in its composer: from the latest question the viewer
+ * asked, as it was sent. A question with none means the person had removed them. Another person's question in a
+ * shared chat is never replayed, nor does it clear the viewer's own filters (`isOwnQuestion`). A slot the person
+ * already changed in this session is left as it is.
+ */
+export function replayComposerFilters<M extends { _id?: string; messageType?: string; appliedFilters?: AppliedFilters | null }>(
+  slotId: string,
+  messages: ReadonlyArray<M>,
+  isOwnQuestion: (message: M) => boolean,
+): void {
+  const last = [...messages].reverse().find((msg) => msg.messageType === 'user_query' && isOwnQuestion(msg));
+  // The question's id lets a refetch (invalidateConversation) replay a newer question asked elsewhere.
+  useComposerFiltersStore.getState().replay(slotId, last?.appliedFilters ?? null, last?._id ?? (last ? '' : undefined));
+}
+
+/**
+ * The latest question in `messages` was asked from this device (its answer just landed): mark it replayed, so a
+ * refetch of the same question does not put back a filter the person removed since. Only a newer question, asked
+ * elsewhere, replays. Like the replay, it looks only at the viewer's own questions (`isOwnQuestion`).
+ */
+export function noteQuestionsSentHere<M extends { _id?: string; messageType?: string }>(
+  slotId: string,
+  messages: ReadonlyArray<M>,
+  isOwnQuestion: (message: M) => boolean,
+): void {
+  const last = [...messages].reverse().find((msg) => msg.messageType === 'user_query' && isOwnQuestion(msg));
+  if (last?._id) useComposerFiltersStore.getState().markReplayed(slotId, last._id);
 }

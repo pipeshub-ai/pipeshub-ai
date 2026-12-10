@@ -16,6 +16,7 @@ import { neutralizeDocxSymbols } from '../renderers/docx-renderer';
 import type { PreviewCitation } from '../types';
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) => {
       const template = opts?.defaultValue as string | undefined;

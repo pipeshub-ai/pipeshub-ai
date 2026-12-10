@@ -44,6 +44,7 @@ from app.sources.external.github.github_async import GhObject
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors, PermissionModel
 from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.core.base.connector.failure_notices import reports_failed_sync
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -73,7 +74,12 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.sources.github.common.apps import GithubApp
-from app.connectors.sources.github_teams.connector import AUTHORIZE_URL, TOKEN_URL, GitHubTeamsConnector
+from app.connectors.sources.github_teams.connector import (
+    AUTHORIZE_URL,
+    TOKEN_URL,
+    GitHubSyncIncompleteError,
+    GitHubTeamsConnector,
+)
 from app.connectors.sources.github_teams.common.utils import updated_since_filter_field
 from app.connectors.sources.github_teams.projects import ProjectsSync
 from app.models.permission import Permission
@@ -171,6 +177,7 @@ class GitHubPersonalProjectsSync(ProjectsSync):
 
 @(
     ConnectorBuilder("Github")
+    .as_code_repository()
     .in_group("Github")
     .with_description("Sync content from your Github instance")
     .with_categories(["Knowledge Management"])
@@ -282,6 +289,7 @@ class GithubConnector(GitHubTeamsConnector):
         # Replace the default ProjectsSync with the personal variant so repo
         # discovery and permission-building route through ConnectorGroup.
         self.projects = GitHubPersonalProjectsSync(self)
+        self.repo_scope.hides_by_grants = False  # app-level: every record is readable to the connector's users
 
     def creator_user_permission(self) -> Permission | None:
         """Override: emit a GROUP permission on the shared ConnectorGroup.
@@ -295,6 +303,7 @@ class GithubConnector(GitHubTeamsConnector):
         """
         return self._connector_group_permission
 
+    @reports_failed_sync("GitHub")
     async def run_sync(self) -> None:
         """Sync every repo the configured account reaches; skip org member/email sync."""
         try:
@@ -327,7 +336,7 @@ class GithubConnector(GitHubTeamsConnector):
             await self.projects.sync_all_repos()
             self.repos.timestamps.schedule()
             if self.projects.failures:
-                raise RuntimeError(
+                raise GitHubSyncIncompleteError(
                     "GitHub Personal sync did not complete: " + "; ".join(self.projects.failures[:10])
                 )
         except Exception as e:

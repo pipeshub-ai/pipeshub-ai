@@ -63,6 +63,7 @@ export function getConnectorConfig(connector: string, instanceName?: string): Co
   let label = connector ? titleCaseConnectorKey(connector) : i18n.t('filter.source');
   if (isCollections) label = i18n.t('nav.collections');
   if (isLocalFs) label = i18n.t('connectorTypes.localFs');
+  if (resolved === 'repository') label = i18n.t('connectorTypes.repository');
   return {
     label,
     sourceLabel: namedSource(instanceName, isCollections) || label,
@@ -73,6 +74,29 @@ export function getConnectorConfig(connector: string, instanceName?: string): Co
 // ---------------------------------------------------------------------------
 // Build citation maps from the *complete* response (CitationApiResponse[])
 // ---------------------------------------------------------------------------
+
+/**
+ * A citation of a source the shared viewer cannot read now. It keeps its
+ * `[N]` so the answer's markers still line up, and is left out of the
+ * Sources list: there is no record to group it under.
+ */
+function unavailableCitation(citationId: string, chunkIndex: number): CitationData {
+  return {
+    citationId,
+    content: '',
+    chunkIndex,
+    recordId: '',
+    recordName: '',
+    connector: '',
+    recordType: '',
+    mimeType: '',
+    extension: '',
+    previewRenderable: false,
+    hideWeburl: true,
+    citationType: '',
+    unavailable: true,
+  };
+}
 
 export function buildCitationMapsFromApi(
   rawCitations: CitationApiResponse[]
@@ -85,6 +109,13 @@ export function buildCitationMapsFromApi(
   for (const raw of rawCitations) {
     const citationId = raw.citationId;
     const data = raw.citationData;
+    if (data?.unavailable) {
+      if (typeof data.chunkIndex === 'number') {
+        citations[citationId] = unavailableCitation(citationId, data.chunkIndex);
+        citationsOrder[data.chunkIndex] = citationId;
+      }
+      continue;
+    }
     if (!data) continue;
 
     const metadata = data.metadata;
@@ -112,6 +143,7 @@ export function buildCitationMapsFromApi(
       boundingBox: (metadata as Record<string, unknown>).bounding_box as Array<{ x: number; y: number }> | undefined,
       // Not data.updatedAt: that is when the answer was saved, not when the record last synced.
       updatedAt: metadata.updatedAt || undefined,
+      ...provenanceOf(metadata),
     };
 
     citations[citationId] = normalized;
@@ -130,6 +162,27 @@ export function buildCitationMapsFromApi(
 // Build citation maps from *streaming* chunk citations
 // ---------------------------------------------------------------------------
 
+type ProvenanceKeys = 'sourceCreatedAtTimestamp' | 'sourceLastModifiedTimestamp' | 'location' | 'author' | 'lastModifiedBy';
+
+const personOf = (value: unknown): CitationData['author'] => {
+  const p = value as { id?: unknown; name?: unknown; isCurrentUser?: unknown } | null | undefined;
+  if (!p || typeof p.id !== 'string' || !p.id || typeof p.name !== 'string' || !p.name) return null;
+  return { id: p.id, name: p.name, isCurrentUser: p.isCurrentUser === true };
+};
+const epochOf = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+
+/** Source dates, folder trail and people, when the server sends them on a citation's metadata; null otherwise. */
+export function provenanceOf(metadata: unknown): Pick<CitationData, ProvenanceKeys> {
+  const m = (metadata ?? {}) as Record<string, unknown>;
+  return {
+    sourceCreatedAtTimestamp: epochOf(m.sourceCreatedAtTimestamp),
+    sourceLastModifiedTimestamp: epochOf(m.sourceLastModifiedTimestamp),
+    location: Array.isArray(m.location) ? m.location.filter((s): s is string => typeof s === 'string') : null,
+    author: personOf(m.author),
+    lastModifiedBy: personOf(m.lastModifiedBy),
+  };
+}
+
 export function buildCitationMapsFromStreaming(
   rawCitations: StreamingCitationData[]
 ): CitationMaps {
@@ -140,6 +193,13 @@ export function buildCitationMapsFromStreaming(
 
   for (const raw of rawCitations) {
     const tempId = `streaming-${raw.chunkIndex}`;
+    if (raw.unavailable) {
+      if (typeof raw.chunkIndex === 'number') {
+        citations[tempId] = unavailableCitation(tempId, raw.chunkIndex);
+        citationsOrder[raw.chunkIndex] = tempId;
+      }
+      continue;
+    }
     const metadata = raw.metadata;
     if (!metadata) continue;
 
@@ -164,6 +224,7 @@ export function buildCitationMapsFromStreaming(
       origin: metadata.origin,
       boundingBox: metadata.bounding_box,
       updatedAt: metadata.updatedAt || undefined,
+      ...provenanceOf(metadata),
     };
 
     citations[tempId] = normalized;
@@ -205,30 +266,6 @@ export function getCitationCopyHref(citation: CitationData): string | undefined 
 // ---------------------------------------------------------------------------
 // Derived helpers
 // ---------------------------------------------------------------------------
-
-/**
- * Format an ISO date string as a relative "Synced X ago" label.
- */
-export function formatSyncLabel(isoDate?: string): string | undefined {
-  if (!isoDate) return undefined;
-  const time = new Date(isoDate).getTime();
-  if (Number.isNaN(time)) return undefined;
-  const diff = Date.now() - time;
-  const synced = (age: string) => i18n.t('chat.recordActions.syncedAgo', { age });
-  if (diff < 0) return i18n.t('chat.recordActions.syncedJustNow');
-  const seconds = Math.floor(diff / 1000);
-  if (seconds < 60) return i18n.t('chat.recordActions.syncedJustNow');
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return synced(`${minutes}m`);
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return synced(`${hours}h`);
-  const days = Math.floor(hours / 24);
-  if (days < 30) return synced(`${days}d`);
-  const months = Math.floor(days / 30);
-  if (months < 12) return synced(`${months}mo`);
-  const years = Math.floor(months / 12);
-  return synced(`${years}y`);
-}
 
 /**
  * Count how many citations reference each source (recordId).

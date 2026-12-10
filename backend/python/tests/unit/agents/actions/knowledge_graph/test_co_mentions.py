@@ -10,7 +10,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.agents.actions.knowledge_graph.ops import co_mentions
-from app.modules.retrieval.entity_permissions import EntityAccessError, EntityRecordPage
+from app.modules.retrieval.entity_permissions import (
+    SEARCHABLE_ENTITY_TYPES,
+    EntityAccessError,
+    EntityRecordPage,
+)
+from tests.support.settle import settle
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 ACME = "e-acme"
 
@@ -41,11 +47,13 @@ _ROWS = [
 @pytest.fixture
 def listing(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(co_mentions, "load_entity_access_context", AsyncMock(return_value=MagicMock(org_id="org")))
-    monkeypatch.setattr(co_mentions, "_named_entities_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(co_mentions, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
     monkeypatch.setattr(co_mentions, "resolve_frontend_url", AsyncMock(return_value=None))
     page = AsyncMock(return_value=EntityRecordPage(records=[_record("r1"), _record("r2"), _record("r3")], next_cursor=None))
     monkeypatch.setattr(co_mentions, "list_accessible_entity_records", page)
     monkeypatch.setattr(co_mentions, "record_line", lambda record, *_: f"- {record['_key']}")
+    # No other type has a readable record unless a test says so.
+    monkeypatch.setattr(co_mentions, "first_readable_offsets", AsyncMock(return_value={}), raising=False)
     return page
 
 
@@ -166,7 +174,7 @@ async def test_a_slow_later_id_keeps_the_records_already_listed_as_a_sample(
 async def test_extraction_off_or_no_ids_is_refused(listing: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
     ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[" "])
     assert not ok and "entity_ids" in body
-    monkeypatch.setattr(co_mentions, "_named_entities_enabled", AsyncMock(return_value=False))
+    monkeypatch.setattr(co_mentions, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False))
     assert await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME]) == (
         False, co_mentions.NAMED_ENTITIES_DISABLED_MSG,
     )
@@ -237,3 +245,282 @@ async def test_a_bare_kind_and_a_text_limit_are_read(listing: AsyncMock) -> None
 async def test_an_invalid_kind_error_lists_contact_kinds_too(listing: AsyncMock) -> None:
     ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME], kinds=["people"])
     assert not ok and "email" in body.split("Pass kinds from:")[1]
+
+
+ACCOUNT = "org-vandelay"
+
+
+def _typed_listing(listing: AsyncMock, readable_type: str, records: list[dict[str, Any]]) -> None:
+    """Only a listing of ``readable_type`` finds ``records``; one of any other type finds nothing."""
+
+    async def _list(*_: object, entity_type: str, **__: object) -> EntityRecordPage:
+        return EntityRecordPage(records=records if entity_type == readable_type else [], next_cursor=None)
+
+    listing.side_effect = _list
+
+
+def _remember(state: dict[str, Any], entity_id: str, entity_type: str, name: str) -> None:
+    from app.agents.actions.knowledge_graph.ops.entity_filters import remember_entities
+
+    remember_entities(state, [{"entityId": entity_id, "entityType": entity_type, "name": name}])
+
+
+_ACCOUNT_ROWS = [
+    _mention("r1", "p-jane", "person", "Jane Doe"),
+    _mention("r2", "p-jane", "person", "Jane Doe"),
+    _mention("r2", "ne-vandelay", "organization", "Vandelay"),
+]
+
+
+async def test_an_organisation_search_returned_is_listed_through_its_own_records(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#6826: search_entities returns CRM organisations beside named entities, and the tool
+    says to pass its ids: their records are reached through the organisation's own edges."""
+    probe = AsyncMock(return_value={})
+    monkeypatch.setattr(co_mentions, "first_readable_offsets", probe, raising=False)
+    _typed_listing(listing, "organization", [_record("r1"), _record("r2")])
+    state = _state(_ACCOUNT_ROWS)
+    _remember(state, ACCOUNT, "organization", "Vandelay Industries")
+
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[ACCOUNT])
+
+    assert ok and body.splitlines()[0] == (
+        'Entities mentioned with "Vandelay Industries", counted over all 2 readable records '
+        "that mention or are linked to it:"
+    )
+    assert "- Jane Doe (person) | entity_id=p-jane | 2 records" in body
+    # The account's records name it too: that named entity is the subject, not a co-mention.
+    assert "ne-vandelay" not in body
+    assert [call.kwargs["entity_type"] for call in listing.await_args_list] == ["organization"]
+    probe.assert_not_awaited()  # the type was known: nothing to resolve
+
+
+async def test_an_id_no_search_in_the_request_returned_is_listed_as_the_type_its_readable_records_link(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The HTTP route and MCP tool answer each call with a fresh state, so the id's type is
+    resolved by the access-checked probe once the named-entity listing finds nothing."""
+    probe = AsyncMock(return_value={("organization", ACCOUNT): 4})
+    monkeypatch.setattr(co_mentions, "first_readable_offsets", probe, raising=False)
+    _typed_listing(listing, "organization", [_record("r1"), _record("r2")])
+    state = _state(_ACCOUNT_ROWS)
+    # Named as a readable record links it, since this call was never shown the name.
+    state["graph_provider"].get_record_organizations = AsyncMock(
+        return_value=[{"id": "org-other", "name": "Globex"}, {"id": ACCOUNT, "name": "Vandelay Industries"}],
+    )
+
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[ACCOUNT])
+
+    assert ok and body.startswith('Entities mentioned with "Vandelay Industries", counted over all 2 readable records')
+    assert "Jane Doe" in body and "ne-vandelay" not in body
+    assert state["graph_provider"].get_record_organizations.await_args.args == ("r1", "org")
+    calls = [(c.kwargs["entity_type"], c.kwargs.get("cursor")) for c in listing.await_args_list]
+    assert calls == [("named_entity", None), ("organization", "4")]
+    refs = probe.await_args.args[2]
+    assert {ref["id"] for ref in refs} == {ACCOUNT}
+    assert {ref["type"] for ref in refs} == SEARCHABLE_ENTITY_TYPES - {"named_entity"}
+
+
+async def test_an_unreachable_organisation_reads_exactly_as_an_unknown_id(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(co_mentions, "first_readable_offsets", AsyncMock(return_value={}), raising=False)
+    listing.return_value = EntityRecordPage(records=[], next_cursor=None)
+    remembered = _state()
+    _remember(remembered, ACCOUNT, "organization", "Vandelay Industries")
+    for state, ids in ((_state(), [ACCOUNT]), (remembered, [ACCOUNT]), (_state(), ["unknown"])):
+        assert await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=ids) == (True, co_mentions.NO_RECORDS_MSG)
+        state["graph_provider"].get_named_entity_mentions_from_records.assert_not_awaited()
+
+
+async def test_a_named_entity_with_readable_records_is_never_probed_for_another_type(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The common path costs what it did: one listing per id."""
+    probe = AsyncMock(return_value={})
+    monkeypatch.setattr(co_mentions, "first_readable_offsets", probe, raising=False)
+    ok, _ = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME])
+    assert ok
+    probe.assert_not_awaited()
+    # A named entity whose records exist but none is readable in the scan is not another type either.
+    listing.return_value = EntityRecordPage(records=[], next_cursor="2000")
+    assert await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME]) == (True, co_mentions.NO_RECORDS_MSG)
+    probe.assert_not_awaited()
+
+
+async def test_ids_of_several_types_are_listed_each_through_its_own_edges(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe = AsyncMock(return_value={("record_group", "rg-1"): 0})
+    monkeypatch.setattr(co_mentions, "first_readable_offsets", probe, raising=False)
+
+    async def _list(*_: object, entity_id: str, entity_type: str, **__: object) -> EntityRecordPage:
+        found = {("organization", ACCOUNT): [_record("r1")], ("record_group", "rg-1"): [_record("r2")]}
+        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_cursor=None)
+
+    listing.side_effect = _list
+    state = _state(_ACCOUNT_ROWS)
+    _remember(state, ACCOUNT, "organization", "Vandelay Industries")
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[ACCOUNT, "rg-1"])
+    assert ok and "counted over all 2 readable records" in body
+    assert {ref["id"] for ref in probe.await_args.args[2]} == {"rg-1"}
+
+
+async def test_an_organisation_whose_name_cannot_be_read_is_still_listed(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        co_mentions, "first_readable_offsets", AsyncMock(return_value={("organization", ACCOUNT): 0}), raising=False,
+    )
+    _typed_listing(listing, "organization", [_record("r1"), _record("r2")])
+    state = _state(_ACCOUNT_ROWS)
+    state["graph_provider"].get_record_organizations = AsyncMock(side_effect=RuntimeError("down"))
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[ACCOUNT])
+    assert ok and body.startswith("Entities mentioned with that entity, counted over all 2 readable records")
+    assert "Jane Doe" in body
+
+
+async def test_a_named_entity_subject_keeps_its_wording_and_never_looks_up_an_organisation(listing: AsyncMock) -> None:
+    state = _state()
+    state["graph_provider"].get_record_organizations = AsyncMock(return_value=[])
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[ACME])
+    assert ok and body.splitlines()[0].endswith("readable records that mention it:")
+    state["graph_provider"].get_record_organizations.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("subject", "name", "kind", "same"), [
+    ("Vandelay Industries", "Vandelay", "organization", True),
+    ("Vandelay Industries Inc.", "vandelay industries", "organization", True),
+    ("Northwind Traders", "Northwind", "organization", False),
+    ("Google", "Google Cloud", "product", False),
+    ("Sales EMEA", "sales emea", "topic", True),
+    ("Sales EMEA", "Sales", "person", False),
+])
+def test_the_subjects_own_name_is_told_apart_from_other_names(subject: str, name: str, kind: str, same: bool) -> None:
+    assert co_mentions._same_name(subject, name, kind) is same
+
+
+async def test_the_organisation_is_named_from_a_record_that_links_it_whatever_the_order_of_ids(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first record listed may be another id's: it says nothing of the account."""
+    monkeypatch.setattr(
+        co_mentions, "first_readable_offsets", AsyncMock(return_value={("organization", ACCOUNT): 0}), raising=False,
+    )
+
+    async def _list(*_: object, entity_id: str, entity_type: str, **__: object) -> EntityRecordPage:
+        found = {("named_entity", ACME): [_record("r1")], ("organization", ACCOUNT): [_record("r2")]}
+        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_cursor=None)
+
+    listing.side_effect = _list
+    state = _state(_ACCOUNT_ROWS)
+    links = {"r2": [{"id": ACCOUNT, "name": "Vandelay Industries"}]}
+    state["graph_provider"].get_record_organizations = AsyncMock(side_effect=lambda record, org: links.get(record, []))
+
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[ACME, ACCOUNT])
+
+    assert ok and "ne-vandelay" not in body
+    assert state["graph_provider"].get_record_organizations.await_args.args == ("r2", "org")
+
+
+
+_TWO_ACCOUNTS_ROWS = [
+    *_ACCOUNT_ROWS,
+    _mention("r1", "ne-globex", "organization", "Globex"),
+    _mention("r1", "ne-initech", "organization", "Initech"),
+]
+
+
+async def _two_accounts(listing: AsyncMock, state: dict[str, Any]) -> str:
+    async def _list(*_: object, entity_id: str, entity_type: str, **__: object) -> EntityRecordPage:
+        found = {("organization", ACCOUNT): [_record("r2")], ("organization", "org-globex"): [_record("r1")]}
+        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_cursor=None)
+
+    listing.side_effect = _list
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[ACCOUNT, "org-globex"])
+    assert ok
+    return body
+
+
+async def test_every_linked_subject_is_left_out_of_its_own_co_mentions(listing: AsyncMock) -> None:
+    """One entity can have several ids (the same account in two CRMs): each id's own named
+    entity is the subject, not one mentioned with it, whatever its name."""
+    state = _state(_TWO_ACCOUNTS_ROWS)
+    _remember(state, ACCOUNT, "organization", "Vandelay Industries")
+    _remember(state, "org-globex", "organization", "Globex Corporation")
+    body = await _two_accounts(listing, state)
+    assert body.startswith('Entities mentioned with "Vandelay Industries"')
+    assert "ne-vandelay" not in body and "ne-globex" not in body
+    assert "- Initech (organization) | entity_id=ne-initech" in body and "Jane Doe" in body
+
+
+async def test_every_organisation_not_shown_is_named_from_its_own_record(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe = AsyncMock(return_value={("organization", ACCOUNT): 0, ("organization", "org-globex"): 0})
+    monkeypatch.setattr(co_mentions, "first_readable_offsets", probe, raising=False)
+    state = _state(_TWO_ACCOUNTS_ROWS)
+    links = {"r2": [{"id": ACCOUNT, "name": "Vandelay Industries"}], "r1": [{"id": "org-globex", "name": "Globex"}]}
+    state["graph_provider"].get_record_organizations = AsyncMock(side_effect=lambda record, org: links.get(record, []))
+    # One id was shown by an earlier search, the other was not.
+    _remember(state, ACCOUNT, "organization", "Vandelay Industries")
+    body = await _two_accounts(listing, state)
+    assert "ne-vandelay" not in body and "ne-globex" not in body and "Initech" in body
+    assert [c.args for c in state["graph_provider"].get_record_organizations.await_args_list] == [("r1", "org")]
+
+
+async def test_one_failed_name_lookup_cancels_the_others(listing: AsyncMock) -> None:
+    """A lookup left running after another failed would outlive the names' budget."""
+    cancelled = asyncio.Event()
+
+    async def _lookup(record: str, org: str) -> list[dict[str, Any]]:
+        if record == "r1":
+            raise RuntimeError("down")
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return []
+
+    state = _state(_TWO_ACCOUNTS_ROWS)
+    state["graph_provider"].get_record_organizations = AsyncMock(side_effect=_lookup)
+    readable = co_mentions._Readable(
+        types={ACCOUNT: "organization", "org-globex": "organization"},
+        first_record={ACCOUNT: "r2", "org-globex": "r1"},
+    )
+    names = await settle(co_mentions._organization_names(
+        state["graph_provider"], MagicMock(org_id="org"), [ACCOUNT, "org-globex"], readable,
+    ))
+    assert names == {} and cancelled.is_set()
+
+
+async def test_an_id_whose_type_is_not_found_leaves_the_count_a_sample(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe leaves out an id its deadline stopped, as it does one with no readable
+    record: either way the records listed may not be all of them, and both read alike."""
+    async def _list(*_: object, entity_id: str, entity_type: str, **__: object) -> EntityRecordPage:
+        found = {("named_entity", ACME): [_record("r1"), _record("r2")]}
+        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_cursor=None)
+
+    listing.side_effect = _list
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME, ACCOUNT])
+    assert ok and "counted over a sample of 2 readable records" in body
+    # One id, or every id typed: nothing undecided, so the count stays whole.
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME])
+    assert ok and "counted over all 2 readable records" in body
+
+
+async def test_with_record_query_on_the_next_step_names_find_records(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """find_records_by_entity is withdrawn there, so the hint must not send the model to it."""
+    from dataclasses import replace
+
+    monkeypatch.setattr(
+        co_mentions, "knowledge_graph_policy_in", lambda _state: replace(full_mode(named_entities=True), record_query=True),
+    )
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME])
+    assert ok and "knowledgegraph__find_records(where=" in body and "find_records_by_entity" not in body

@@ -15,6 +15,7 @@ import { attachContainerMiddleware } from '../../auth/middlewares/attachContaine
 import { FileProcessorFactory } from '../../../libs/middlewares/file_processor/fp.factory';
 import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.constant';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { emailCheck } from '../../../libs/utils/zod-formats';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
@@ -39,6 +40,8 @@ export const OrgCreationBody = z
     // Where the signup came from; a malformed value is dropped, never a 400.
     ref: z.string().optional().catch(undefined),
     referrerDomain: z.string().optional().catch(undefined),
+    // The admin ticked "Don't email me" in the sign-up notice; a malformed value is dropped, never a 400.
+    contactOptOut: z.boolean().optional().catch(undefined),
     permanentAddress: z
       .object({
         addressLine1: z.string().optional(),
@@ -170,6 +173,7 @@ export function createOrgRouter(container: Container) {
   router.delete(
     '/',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.ORG_ADMIN),
     userAdminCheck,
     async (

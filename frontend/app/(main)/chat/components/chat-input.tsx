@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useComposerResizeAnimation } from '../hooks/use-composer-resize-animation';
+import { useRotatingHint } from '../hooks/use-rotating-hint';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { Spinner } from '@/app/components/ui/spinner';
-import { Flex, Box, Text, IconButton, Tooltip, Popover } from '@radix-ui/themes';
+import { Flex, Box, Text, Button, IconButton, Tooltip, Popover, VisuallyHidden } from '@radix-ui/themes';
 import { getMimeTypeExtension } from '@/lib/utils/file-icon-utils';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { ChatInputExpansionPanel } from '@/chat/components/chat-panel/expansion-panels/chat-input-expansion-panel';
@@ -20,8 +21,10 @@ import { formatQuotedSelection, parseQuotedSelection } from '@/chat/utils/quoted
 import {
   ModelSelectorPanel,
   getAppliedReasoningEffortLabel,
+  getReasoningEffortLabel,
 } from '@/chat/components/chat-panel/expansion-panels/model-selector/model-selector-panel';
-import { SelectedCollections } from '@/chat/components/selected-collections';
+import { useCoarsePointer } from '@/chat/components/selected-collections';
+import { removeSelectedToolGroup, useSelectedToolGroups } from '@/chat/components/selected-tool-chips';
 import { useCompareAvailable } from '@/chat/compare/components/compare-picker-toggle';
 import { useCompareStore } from '@/chat/compare/compare-store';
 import { MAX_COMPARE_MODELS } from '@/chat/compare/types';
@@ -29,39 +32,112 @@ import { resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
 import {
   AgentStrategyModeSwitcher,
   AgentStrategyModePanel,
+  COMPOSER_POPOVER_FITS_VIEWPORT,
   PlusMenuButton,
   PlusMenuSheet,
   PlusMenuTriggerIcon,
   hasNonDefaultSearchCapabilities,
 } from '@/chat/components/chat-panel';
 import { MobileQueryOptionsSheet } from '@/chat/components/chat-panel/expansion-panels/mobile-query-options-sheet';
-import { WebSearchSetupDialog } from '@/chat/components/chat-panel/web-search-setup-dialog';
-import { useWebSearchConfigured } from '@/chat/hooks/use-web-search-configured';
-import { getQueryModeConfig } from '@/chat/constants';
+import { ComposerFiltersButton } from '@/chat/components/composer-filters/composer-filters-button';
+import { ComposerFiltersPanel, ComposerFiltersPopover } from '@/chat/components/composer-filters/composer-filters-popover';
+import { ComposerFiltersRow } from '@/chat/components/composer-filters/composer-filters-row';
+import { COMPOSER_PANEL_WIDTH } from '@/chat/components/composer-filters/constants';
+import { useComposerFilters, useNewChatStartsEmpty } from '@/chat/components/composer-filters/use-composer-filters';
+import {
+  composerFilterCount,
+  composerFiltersOffered,
+  turnComposerScope,
+  useComposerFiltersStore,
+} from '@/chat/stores/composer-filters-store';
+import {
+  WebSearchSetupDialog,
+} from '@/chat/components/chat-panel/web-search-setup-dialog';
+import { useWebSearchConfigured, useWebSearchOrgOff, useWebSearchSwitchedOff } from '@/chat/hooks/use-web-search-configured';
+import {
+  getQueryModeConfig,
+  PROVIDER_FRIENDLY_NAMES,
+  humanizeProviderKey,
+} from '@/chat/constants';
 import {
   useChatStore,
   ctxKeyFromAgent,
   getEffectiveModel,
   isModelReasoningCapable,
+  isModelLocal,
   getModelDefaultReasoningEffort,
   projectCapabilitiesKey,
 } from '@/chat/store';
-import { chatModelOptions } from '@/config';
+import { chatModelOptions, SelectedFiltersRow, useAuthStore, useHasExtraFilterChips } from '@/config';
+import { pillStripVisible } from '@/chat/hooks/use-extra-filter-chips';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
+import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
+import { PromptLibraryDialog } from '@/chat/components/prompt-library/prompt-library-dialog';
 import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
-import { useCommandStore } from '@/lib/store/command-store';
-import { toast } from '@/lib/store/toast-store';
+import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
+import { isToastActive, toast } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { canSteerSlot, steerRunningTask, untilSlotIdle } from '@/chat/steering';
+import { slotWaitingCount } from '@/chat/interactions';
+import { composerCommandState, useCommandCatalog, type MenuEntry } from '@/chat/commands';
+import {
+  BuiltinCommandBar,
+  CommandArgsBar,
+  SLASH_MENU_ID,
+  SlashCommandMenu,
+  builtinReasonText,
+  slashOptionId,
+} from '@/chat/components/chat-panel/slash-command-menu';
+import {
+  BUILTIN_BUS,
+  builtinReason,
+  findBuiltin,
+  repoBuiltinReason,
+  isPromptBuiltin,
+  takesArgsFirst,
+  type BuiltinCommand,
+  type BuiltinContext,
+} from '@/chat/builtin-commands';
+import { runBuiltin } from '@/chat/builtin-actions';
+import { runCodeOf, useSandboxViews } from '@/chat/sandbox-commands';
+import { NEW_CHAT_KEY, useBuiltinResults, useBuiltinRows, useWorkspaceHeads, type BuiltinRow } from '@/chat/builtin-results';
+import { BuiltinResultRows } from '@/chat/components/message-area/builtin-result-rows';
+import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { attachmentErrorMessage } from '@/chat/utils/attachment-error';
 import { showRemoteRunInProgressToast } from '@/chat/utils/remote-run-toast';
 import { streamRegenerateForSlot, cancelStreamForSlot } from '@/chat/streaming';
+import { isRemoteRunStoppable } from '@/chat/utils/remote-run';
 import { useTranslation } from 'react-i18next';
-import { useAuthStore } from '@/lib/store/auth-store';
+import { chatHarnessField, conversationHarness, harnessSwitchLock, harnessSwitchOn } from '@/chat/assistant-harness';
+import { agentGateLocks, useRunGatesStore } from '@/chat/run-gates';
+import { RunGateChips, useRunGateChipsShown } from './chat-panel/run-gate-chips';
+import {
+  selectAgentHarnessEnabled,
+  selectAgentHarnessOn,
+  selectAgentHarnessResumeEnabled,
+  selectMcpEnabled,
+  selectPromptLibraryEnabled,
+  selectSkillsEnabled,
+  useFeatureFlagsStore,
+} from '@/lib/store/feature-flags-store';
 import { getUserIdFromToken } from '@/lib/utils/jwt';
 import { useComposerDraft } from '@/chat/hooks/use-composer-draft';
 import { buildDraftKey } from '@/chat/utils/composer-draft';
 import { useChatSpeechRecognition } from '@/lib/hooks/use-chat-speech-recognition';
 import { PastedTextChip } from '@/chat/components/pasted-text-chip';
+import { PendingEngineChip } from '@/chat/components/chat-panel/pending-engine-chip';
+import { RepositoryChip, useRepositoryChipShown } from '@/chat/components/chat-panel/repository-chip';
+import { RepositoryPickerDialog } from '@/chat/components/chat-panel/repository-picker-dialog';
+import { useRepositoryMenu } from '@/chat/hooks/use-repository-menu';
+import { useRepositoryStore } from '@/chat/repository-store';
 import { TextPreviewDialog } from '@/chat/components/text-preview-dialog';
+import { PastedSecretDialog, PERSONAL_CREDENTIALS_PATH } from '@/chat/components/pasted-secret-dialog';
+import { findPastedSecrets, redactPastedSecrets } from '@/chat/pasted-secrets';
+import { chatSlots } from '@/config';
+import { fetchOrgWithLogo } from '@/chat/api';
+import type { ComposerSendExtra } from '../chat-extension';
+import type { ComposerInputHandle } from './composer/composer-input.types';
 import {
   isLargePaste,
   createPastedTextFile,
@@ -76,16 +152,23 @@ import type {
   AppliedFilters,
   AttachmentRef,
 } from '@/chat/types';
-import { CHAT_ATTACHMENT_MAX_BYTES, CHAT_ATTACHMENT_MAX_FILES, buildAssistantApiFilters } from '@/chat/types';
-import type { ChatKnowledgeFilters } from '@/chat/types';
-import { MentionComposerField, type MentionParent } from '@/chat/components/mention-composer-field';
+import {
+  CHAT_ATTACHMENT_MAX_FILES,
+  DEFAULT_REASONING_EFFORT,
+  buildAssistantApiFilters,
+} from '@/chat/types';
+import type { ChatKnowledgeFilters, ChatSlot } from '@/chat/types';
+import { type MentionParent } from '@/chat/components/mention-composer-field';
+import type { ComposerMentionContext } from '@/chat/components/composer/composer-input.types';
+import { MENTION_SOURCES_MAX, sourcesOverCap } from '@/chat/utils/mention-groups';
+import { useQueuedSendComposer } from '@/chat/hooks/use-queued-send-composer';
 import { useSelectionPlaces } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import {
   mentionMeta,
-  mergeMentionFilters,
   retainedMentions,
   stripMentionPads,
   unembedMention,
+  withSourceChips,
   type MentionNode,
 } from '@/chat/utils/node-mentions';
 import {
@@ -101,12 +184,14 @@ import {
   SUPPORTED_FILE_TYPES,
   ACCEPTED_MIME_TYPES,
   ACCEPTED_EXTENSIONS,
+  attachmentMaxBytes,
   isFileTypeSupported,
   pasteFallbackExtension,
 } from '../utils/attachment-file-types';
 
 type ChatInputVariant = 'full' | 'widget';
 
+const NO_ROWS: BuiltinRow[] = [];
 /** A chip for a file already stored with the question being edited. */
 function chipForStoredFile(ref: AttachmentRef): UploadedFile {
   return {
@@ -124,6 +209,31 @@ function chipForStoredFile(ref: AttachmentRef): UploadedFile {
 const sameFiles = (a: AttachmentRef[], b: AttachmentRef[]): boolean =>
   a.length === b.length && a.every((file) => b.some((other) => other.recordId === file.recordId));
 
+/** A past answer's scope in the form the stream request takes, with the question's Author. */
+const appliedFiltersToApi = (af: AppliedFilters | undefined) =>
+  af
+    ? {
+        ...buildAssistantApiFilters({
+          apps: (af.apps ?? []).map((a) => a.id),
+          kb: (af.kb ?? []).map((k) => k.id),
+          recordGroups: (af.recordGroups ?? []).map((g) => g.id),
+          records: (af.records ?? []).map((r) => r.id),
+          recordsExact: (af.recordsExact ?? []).map((r) => r.id),
+        }),
+        ...turnComposerScope(af)?.filters,
+      }
+    : undefined;
+
+/** Whether the reply holds a question card, whose answers Regenerate lets a person change before the re-run. */
+function replyHoldsQuestionCard(slot: Pick<ChatSlot, 'messages' | 'pendingAskUserQuestion'>, messageId: string): boolean {
+  if (slot.pendingAskUserQuestion?.assistantMessageId === messageId) return true;
+  return slot.messages.some((m) => {
+    if (m.role !== 'assistant') return false;
+    const custom = m.metadata?.custom as { messageId?: string; persistedAskUserQuestion?: unknown } | undefined;
+    return (m.id === messageId || custom?.messageId === messageId) && Boolean(custom?.persistedAskUserQuestion);
+  });
+}
+
 interface ChatInputProps {
   /**
    * Called when the user submits. `attachments` only contains the
@@ -135,6 +245,7 @@ interface ChatInputProps {
     message: string,
     attachments?: AttachmentRef[],
     mentions?: MentionNode[],
+    extra?: ComposerSendExtra,
   ) => void | boolean | Promise<void | boolean>;
   /** `@` searches node names under this parent. Omitted, search is global. */
   mentionParent?: MentionParent | null;
@@ -171,7 +282,24 @@ interface ChatInputProps {
   prefill?: { text: string; key: number } | null;
   /** Keep unsent text per conversation across reloads and navigation (main chat only). */
   persistDraft?: boolean;
+  /**
+   * The box is outside the chat page and its send starts a new chat there (a collection's widget, a project's
+   * workspace). It is not the box of the chat left open on the chat page: it never takes that chat's kept or
+   * given-back text, and never keeps its own text on that chat.
+   */
+  startsNewChat?: boolean;
+  /** Send stays (no Stop in its place) and submits go through while the chat's answer streams. */
+  sendDuringRun?: boolean;
+  /** While the chat's answer streams, a send joins the chat's queue: Send shows once the box holds something, Stop otherwise. */
+  queueDuringRun?: boolean;
+  /**
+   * With no `placeholder` given, a chat without an agent reads "Ask or search anything on <workspace>...", and
+   * "Ask about the pasted content..." while a paste waits in an empty box. Only the main chat sets it.
+   */
+  useWorkspacePlaceholder?: boolean;
 }
+
+type PasteIntent = { kind: 'files'; files: File[] } | { kind: 'text'; text: string };
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -191,19 +319,12 @@ interface SpeechInputButtonProps {
   style?: React.CSSProperties;
 }
 
+/** The stop square: an 8px outlined frame, drawn in the button's text colour. */
 function StopMark() {
   return (
-    <span
-      aria-hidden
-      style={{
-        width: 8,
-        height: 8,
-        boxSizing: 'border-box',
-        border: '1.5px solid currentColor',
-        borderRadius: 1,
-        display: 'block',
-      }}
-    />
+    <svg width={8} height={8} viewBox="0 0 8 8" aria-hidden="true" style={{ display: 'block' }}>
+      <path d="M6.66667 1.33333V6.66667H1.33333V1.33333H6.66667ZM8 0H0V8H8V0Z" fill="currentColor" />
+    </svg>
   );
 }
 
@@ -249,7 +370,8 @@ function SpeechInputButton({
           name="mic"
           size={16}
           color={
-            isDisabled ? 'var(--slate-9)' : isListening ? 'var(--red-11)' : activeIconColor
+            // Disabled, the glyph takes Radix's disabled colour from the button.
+            isDisabled ? undefined : isListening ? 'var(--red-11)' : activeIconColor
           }
         />
       </IconButton>
@@ -269,11 +391,21 @@ export function ChatInput({
   agentId,
   prefill,
   persistDraft = false,
+  startsNewChat = false,
   mentionParent,
+  sendDuringRun = false,
+  queueDuringRun = false,
+  useWorkspacePlaceholder = false,
 }: ChatInputProps) {
   const router = useRouter();
   const agentDeprecatedToolNames = useChatStore((s) => s.agentDeprecatedToolNames);
   const [message, setMessage] = useState('');
+  // SEC-CR-07: a message holding a secret waits for the person's choice; `secretCleared` lets that one send through.
+  const [secretFound, setSecretFound] = useState(false);
+  const [sendWithoutSecret, setSendWithoutSecret] = useState(false);
+  const secretCleared = useRef(false);
+  const messageRef = useRef(message);
+  messageRef.current = message;
   const [mentions, setMentions] = useState<MentionNode[]>([]);
   const [showUploadArea, setShowUploadArea] = useState(false);
   const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>([]);
@@ -286,20 +418,32 @@ export function ChatInput({
   /** Agent chat: Connectors / Collections / Actions (Figma agent input). */
   const [isAgentResourcesPanelOpen, setIsAgentResourcesPanelOpen] = useState(false);
   const [isModelPanelOpen, setIsModelPanelOpen] = useState(false);
-  const [isModelButtonHovered, setIsModelButtonHovered] = useState(false);
-  const [isAddFileButtonHovered, setIsAddFileButtonHovered] = useState(false);
   const [isMobileOptionsOpen, setIsMobileOptionsOpen] = useState(false);
+  // Where the phone's options sheet and the compact overflow open: their root list or the filters.
+  const [mobileOptionsPanel, setMobileOptionsPanel] = useState<'root' | 'filters'>('root');
+  const [compactMenuView, setCompactMenuView] = useState<'root' | 'filters'>('root');
+  const [isComposerFiltersOpen, setIsComposerFiltersOpen] = useState(false);
   /** "+" menu — Attach files & Internal Search / Web Search capability toggles. */
   const [isPlusMenuOpen, setIsPlusMenuOpen] = useState(false);
   const [isMobilePlusMenuOpen, setIsMobilePlusMenuOpen] = useState(false);
+  const [isPromptLibraryOpen, setIsPromptLibraryOpen] = useState(false);
+  // Stays mounted a moment after it closes, so the library closes with its animation.
+  const promptLibraryShown = useLingeringValue(isPromptLibraryOpen || null);
+  const isPromptLibraryEnabled = useFeatureFlagsStore(selectPromptLibraryEnabled);
   const [isWebSearchSetupOpen, setIsWebSearchSetupOpen] = useState(false);
   // Only an unconfigured org (known, not merely loading) blocks the switch. A chat with its own agent
   // searches with the provider that agent was built with, whatever the org default is.
   const webSearchNotSetUp = useWebSearchConfigured() === false && !isAgentChat;
+  // The org switch also takes web search from an agent chat: its own provider is not used while it is off.
+  const agentChatWebSearchOff = useWebSearchOrgOff() && isAgentChat;
+  const webSearchSwitchedOff = (useWebSearchSwitchedOff() && !isAgentChat) || agentChatWebSearchOff;
   const [isCompactToolbar, setIsCompactToolbar] = useState(false);
   const [isCompactMenuOpen, setIsCompactMenuOpen] = useState(false);
   const [isInputFocused, setIsInputFocused] = useState(false);
   const isMobile = useIsMobile();
+  // 44 px targets are for fingers: a narrow window driven by a mouse keeps the 32 px controls and the 94 px shell.
+  const coarse = useCoarsePointer();
+  const touch = isMobile && coarse;
   // ── Message action state (local — NOT in Zustand store) ──
   const [activeMessageAction, setActiveMessageAction] = useState<ActiveMessageAction>(null);
   const [quotedExcerpt, setQuotedExcerpt] = useState<string | null>(null);
@@ -339,7 +483,9 @@ export function ChatInput({
   });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<ComposerInputHandle>(null);
+  /** The box around the field and its /command menu: a click there keeps the menu open. */
+  const composerBoxRef = useRef<HTMLDivElement>(null);
   const chipsScrollRef = useRef<HTMLDivElement>(null);
 
   // `prefill` seeds the composer from an external suggestion chip. Keyed by
@@ -350,20 +496,24 @@ export function ChatInput({
     if (!prefill || prefill.key === lastPrefillKeyRef.current) return;
     lastPrefillKeyRef.current = prefill.key;
     setMessage(prefill.text);
-    setTimeout(() => textareaRef.current?.focus(), 0);
+    setTimeout(() => composerRef.current?.focus(), 0);
   }, [prefill]);
 
+  // Updated only when the kept list differs: a call on every keystroke queues a render per key even when it keeps the
+  // list, and fast input (a paste, dictation) then trips React's nested-update limit. It runs on text changes alone,
+  // since two chips of one label can swap owners on each pass, and the updater keeps a chip added in the same batch.
+  const mentionsRef = useRef(mentions);
+  mentionsRef.current = mentions;
   useEffect(() => {
-    setMentions((prev) => {
-      const next = retainedMentions(message, prev);
-      if (next.length === prev.length && next.every((node, index) => node.id === prev[index]?.id)) {
-        return prev;
-      }
-      return next;
-    });
+    const kept = (list: MentionNode[]) => {
+      const next = retainedMentions(message, list);
+      return next.length === list.length && next.every((node, index) => node.id === list[index]?.id) ? list : next;
+    };
+    if (kept(mentionsRef.current) === mentionsRef.current) return;
+    setMentions(kept);
   }, [message]);
-  const [canScrollLeft, setCanScrollLeft] = useState(false);
-  const [canScrollRight, setCanScrollRight] = useState(false);
+  const hasFileChips = uploadedFiles.length > 0;
+  const { start: canScrollLeft, end: canScrollRight } = useScrollEdges(chipsScrollRef, hasFileChips);
   /**
    * Per-file AbortController keyed by `UploadedFile.id`. Held in a ref (not
    * state) because controllers are imperative — they belong outside the
@@ -382,7 +532,55 @@ export function ChatInput({
   /** id of the `UploadedFile` currently shown in the text preview dialog (composer, pre-send). */
   const [textPreviewFileId, setTextPreviewFileId] = useState<string | null>(null);
   const { t, i18n } = useTranslation();
-  const resolvedPlaceholder = placeholder ?? t('chat.askAnything');
+  // Enter while a file uploads says why nothing was sent: one hint at a time, however often it is pressed, and again
+  // once that one has gone (closed, timed out or replaced). Once the uploads are done, a hint still up or waiting its
+  // turn behind another toast goes: it would only say something no longer true.
+  const uploading = uploadedFiles.some((f) => f.status === 'uploading');
+  const uploadHint = useRef<string | null>(null);
+  const waitForUploads = (): boolean => {
+    if (!uploading) return false;
+    if (uploadHint.current === null || !isToastActive(uploadHint.current)) {
+      uploadHint.current = toast.info(t('chat.waitingForUpload'));
+    }
+    return true;
+  };
+  useEffect(() => {
+    if (uploading || uploadHint.current === null) return;
+    toast.dismiss(uploadHint.current);
+    uploadHint.current = null;
+  }, [uploading]);
+  // UXINT-5: while a card waits, the box says so; what is typed steers the run and the card stays.
+  // A question ended its run: typing starts a new one and skips it (D6). An approval holds a running task: typing steers it.
+  const waitingForYou = useChatStore((s) => {
+    const slot = variant !== 'widget' && s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
+    if (!slot || slotWaitingCount(slot) === 0) return null;
+    return slot.isStreaming ? 'interaction.composerWaiting' : 'interaction.composerQuestion';
+  });
+  // A temporary chat's box wears a dashed orange edge, so the mode shows where the person types.
+  const temporaryChat = useChatStore((s) =>
+    variant !== 'widget' && s.activeSlotId ? Boolean(s.slots[s.activeSlotId]?.isTemporaryChat) : false,
+  );
+  // The workspace's name, from the org request the sidebar already made (memoised: no second request).
+  const [workspaceName, setWorkspaceName] = useState<string | null>(null);
+  const wantsWorkspaceName = useWorkspacePlaceholder && placeholder === undefined && !isAgentChat;
+  useEffect(() => {
+    if (!wantsWorkspaceName) return;
+    let cancelled = false;
+    void fetchOrgWithLogo().then(({ org }) => {
+      const name = org?.shortName?.trim() || org?.registeredName?.trim() || null;
+      if (!cancelled) setWorkspaceName(name);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [wantsWorkspaceName]);
+  const resolvedPlaceholder =
+    placeholder ??
+    (waitingForYou
+      ? t(waitingForYou)
+      : wantsWorkspaceName && workspaceName
+        ? t('chat.askOrSearchWorkspace', { workspace: workspaceName })
+        : t('chat.askAnything'));
 
   const {
     isListening,
@@ -395,9 +593,20 @@ export function ChatInput({
     unavailableReason: speechUnavailableReason,
   } = useChatSpeechRecognition({
     lang: i18n.language,
-    onError: (error) => {
-      if (error === 'not-allowed') {
+    onError: (error, refusal, cause) => {
+      if (refusal) {
+        toast.error(refusal);
+      } else if (error === 'not-allowed' || error === 'audio-capture') {
         toast.error(t('chat.voiceError'));
+      } else if (error === 'not-supported') {
+        toast.error(t('chat.voiceInputNotSupported'));
+      } else if (error === 'audio-too-large') {
+        toast.error(t('chat.voiceTooLong'));
+      } else if (error === 'transcription-failed') {
+        // The server's reason when it wrote one for a reader; otherwise our own line.
+        toast.error(getUserFacingErrorMessage(cause, t('chat.voiceTranscriptionFailed')));
+      } else {
+        toast.error(t('chat.voiceFailed'));
       }
     },
   });
@@ -432,6 +641,14 @@ export function ChatInput({
   // "+" menu capability toggles — universal agent uses settings.agentCapabilities;
   // scoped custom agents use their own per-agent capabilities map.
   const setAgentCapabilities = useChatStore((s) => s.setAgentCapabilities);
+  const harnessOffered = useFeatureFlagsStore(selectAgentHarnessEnabled);
+  const harnessOn = useFeatureFlagsStore(selectAgentHarnessOn);
+  const newHarness = useChatStore((s) => s.settings.newHarness);
+  const setNewHarness = useChatStore((s) => s.setNewHarness);
+  const agentNeedsHarness = useChatStore((s) => s.agentNeedsHarness);
+  const activeConversationHarness = useChatStore((s) =>
+    conversationHarness(s.activeSlotId ? s.slots[s.activeSlotId] : undefined),
+  );
   const agentHasWebSearch = useChatStore((s) => s.agentHasWebSearch);
   const scopedAgentCapabilities = useChatStore((s) =>
     agentId ? s.scopedAgentCapabilities[agentId] : undefined
@@ -462,28 +679,35 @@ export function ChatInput({
    */
   const usesScopedPanel = isAgentChat || (isProjectChat && settings.queryMode !== 'web-search');
 
-  // Shared capability wiring for the desktop "+" popover (PlusMenuButton) and
-  // the mobile "+" sheet (PlusMenuSheet) — kept in one place so the two
-  // surfaces can't drift. `isAgentChat` and `agentId` come from the same
+  // Capability wiring for the "+" menu (PlusMenuButton), the same menu at every
+  // width. `isAgentChat` and `agentId` come from the same
   // `effectiveAgentId` at the only real call site today, but `ChatInput`
   // still declares them as independent props, so a scoped chat without a
   // resolved `agentId` disables the toggles instead of silently no-op'ing.
   const plusMenuCapabilities = useMemo(() => {
     const canPersistScoped = isAgentChat && Boolean(agentId);
+    const harnessChoice = {
+      queryMode: settings.queryMode,
+      scopedAgent: isAgentChat,
+      offered: harnessOffered,
+      conversation: activeConversationHarness,
+      chosen: newHarness,
+      needsHarness: isAgentChat && agentNeedsHarness,
+    };
     // A project chat keeps its own choice (on by default) instead of the global one.
     const ownCaps = projectCapsKey
       ? { internalSearch: projectCaps?.internalSearch ?? true, webSearch: projectCaps?.webSearch ?? true }
       : settings.agentCapabilities;
     return {
       internalSearch: isAgentChat ? scopedInternalSearch : ownCaps.internalSearch,
-      webSearch: isAgentChat ? scopedWebSearch : ownCaps.webSearch && !webSearchNotSetUp,
+      webSearch: isAgentChat ? scopedWebSearch && !agentChatWebSearchOff : ownCaps.webSearch && !webSearchNotSetUp,
       onToggleInternalSearch: (enabled: boolean) => {
         if (canPersistScoped) setScopedAgentCapabilities(agentId as string, { internalSearch: enabled });
         else if (projectCapsKey) setScopedAgentCapabilities(projectCapsKey, { internalSearch: enabled });
         else if (!isAgentChat) setAgentCapabilities({ internalSearch: enabled });
       },
       onToggleWebSearch: (enabled: boolean) => {
-        if (enabled && webSearchNotSetUp) {
+        if (enabled && (webSearchNotSetUp || agentChatWebSearchOff)) {
           setIsPlusMenuOpen(false);
           setIsMobilePlusMenuOpen(false);
           setIsWebSearchSetupOpen(true);
@@ -499,9 +723,30 @@ export function ChatInput({
       agentHasWebSearch: isAgentChat
         ? (agentHasWebSearch && canPersistScoped ? undefined : false)
         : undefined,
-      webSearchNotSetUp,
+      webSearchNotSetUp: webSearchNotSetUp || agentChatWebSearchOff,
+      // A project chat always runs on the classic loop (its knowledge is the loop's), so it shows no switch. With
+      // the org's harness on but new runs refused, the switch stays and says why, instead of vanishing.
+      ...(!isProjectChat && (harnessOffered || harnessOn)
+        ? {
+            harness: harnessOffered
+              ? {
+                  checked: harnessSwitchOn(harnessChoice),
+                  locked: harnessSwitchLock(harnessChoice),
+                  onCheckedChange: setNewHarness,
+                }
+              : { checked: false, locked: 'paused' as const, onCheckedChange: setNewHarness },
+          }
+        : {}),
     };
   }, [
+    harnessOffered,
+    harnessOn,
+    isProjectChat,
+    settings.queryMode,
+    activeConversationHarness,
+    newHarness,
+    agentNeedsHarness,
+    setNewHarness,
     isAgentChat,
     agentId,
     scopedInternalSearch,
@@ -514,11 +759,12 @@ export function ChatInput({
     agentHasInternalSearch,
     agentHasWebSearch,
     webSearchNotSetUp,
+    agentChatWebSearchOff,
   ]);
-  // Web search that is off only because nobody set it up is not a filter the user chose.
+
   const showPlusMenuFilterBadge = hasNonDefaultSearchCapabilities(
     plusMenuCapabilities.internalSearch,
-    plusMenuCapabilities.webSearch || webSearchNotSetUp,
+    plusMenuCapabilities.webSearch || webSearchNotSetUp || agentChatWebSearchOff,
   );
 
   // Context key for the active (agent-scoped or assistant) chat. All
@@ -551,6 +797,8 @@ export function ChatInput({
   // toolbar shows what's actually applied without opening the panel, the same
   // way Claude's model picker shows "Sonnet 5 · High" inline.
   const activeModelSupportsReasoning = isModelReasoningCapable(modelCtxKey, displayModel);
+  // A self-hosted model with no effort chosen does not think: the chip names no level.
+  const activeModelIsLocal = isModelLocal(modelCtxKey, displayModel);
   const reasoningEffortOverride = settings.reasoningEffort[modelCtxKey] ?? null;
   const agentDefault = useChatStore((s) => s.settings.agentDefaultReasoningEffort[modelCtxKey] ?? null);
   const reasoningEffortLabel = activeModelSupportsReasoning
@@ -558,8 +806,35 @@ export function ChatInput({
         picked: reasoningEffortOverride,
         agentDefault,
         modelDefault: getModelDefaultReasoningEffort(modelCtxKey, displayModel),
+        local: activeModelIsLocal,
       })
     : null;
+  // The chip names the level the chat actually runs with ("High"), never "Default (High)".
+  const appliedReasoningEffort = activeModelSupportsReasoning
+    ? (reasoningEffortOverride ??
+      agentDefault ??
+      getModelDefaultReasoningEffort(modelCtxKey, displayModel) ??
+      (activeModelIsLocal ? null : DEFAULT_REASONING_EFFORT))
+    : null;
+  const reasoningEffortLevelLabel = appliedReasoningEffort ? getReasoningEffortLabel(t, appliedReasoningEffort) : null;
+  const modelProviderLabel = useMemo(() => {
+    const raw = displayModel?.modelProvider?.trim();
+    if (!raw) return null;
+    const key = Object.keys(PROVIDER_FRIENDLY_NAMES).find((k) => k.toLowerCase() === raw.toLowerCase());
+    return key ? PROVIDER_FRIENDLY_NAMES[key] : humanizeProviderKey(raw);
+  }, [displayModel?.modelProvider]);
+  const modelChipAriaLabel = !displayModel
+    ? t('chat.aiModelsTooltip')
+    : reasoningEffortLevelLabel
+      ? t('chat.modelChip.ariaLabel', { name: displayModelLabel, effort: reasoningEffortLevelLabel })
+      : t('chat.modelChip.ariaLabelNoEffort', { name: displayModelLabel });
+  const modelChipTooltip = !displayModel || !modelProviderLabel
+    ? displayModelLabel
+    : reasoningEffortLevelLabel
+      ? t('chat.modelChip.tooltip', { name: displayModelLabel, provider: modelProviderLabel, effort: reasoningEffortLevelLabel })
+      : t('chat.modelChip.tooltipNoEffort', { name: displayModelLabel, provider: modelProviderLabel });
+  const modelChipRef = useRef<HTMLButtonElement>(null);
+  const modelPanelId = `chat-model-panel-${React.useId().replace(/:/g, '')}`;
 
   // Expansion panel view mode (inline vs overlay) from store
   const expansionViewMode = useChatStore((s) => s.expansionViewMode);
@@ -567,22 +842,58 @@ export function ChatInput({
 
   // Active slot ID for regenerate/edit flows
   const activeSlotId = useChatStore((s) => s.activeSlotId);
+  // The chat whose text this box holds. The chat page's last open chat stays active after the page unmounts, until
+  // a box outside it has mounted, and that chat's unsent text is kept on it then: bound to it, such a box would
+  // show that text as its own.
+  const boxSlotId = startsNewChat ? null : activeSlotId;
+  const composerInput = chatSlots.useComposerInput({
+    composerRef,
+    message,
+    setMessage,
+    slotId: boxSlotId,
+    attachmentCount: uploadedFiles.filter((f) => f.status !== 'error').length,
+    files: { list: uploadedFiles, set: setUploadedFiles },
+  });
+  // A chat a build always runs on the classic chat shows no "New agent harness" switch, as a project chat doesn't.
+  const menuCapabilities = useMemo(
+    () => (composerInput.classicOnly ? { ...plusMenuCapabilities, harness: undefined } : plusMenuCapabilities),
+    [composerInput.classicOnly, plusMenuCapabilities],
+  );
+  // A text given back fills only an empty box: a draft restored in the same commit (`useComposerDraft`) stays.
+  const fillEmptyComposer = useCallback((text: string) => setMessage((current) => current || text), []);
+  useQueuedSendComposer(boxSlotId, message, fillEmptyComposer);
 
   // Is the active slot currently streaming? The widget composer starts a new
   // chat, so a run left going on the chat page is not its run.
   const isStreaming = useChatStore((s) =>
     variant !== 'widget' && s.activeSlotId ? (s.slots[s.activeSlotId]?.isStreaming ?? false) : false
   );
+  // Streaming a durable run that can still take a message (steering, T2).
+  const canSteer = useChatStore((s) =>
+    s.activeSlotId ? canSteerSlot(s.slots[s.activeSlotId]) : false
+  );
   // True from the moment Stop is clicked until the run actually ends —
   // disables the stop button so a second click can't fire another cancel
   // POST / restart the grace timer (see `cancelStreamForSlot`).
-  const isStopping = useChatStore((s) =>
-    variant !== 'widget' && s.activeSlotId ? (s.slots[s.activeSlotId]?.stopping ?? false) : false
-  );
+  const isStopping = useChatStore((s) => {
+    const slot = variant !== 'widget' && s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
+    return Boolean(slot?.stopping || slot?.remoteStopRequested);
+  });
+  // A run that outlived a reload is still this person's to stop: its Stop needs the id the loaded question carries.
+  const remoteRunStoppable = useChatStore((s) => {
+    const slot = variant !== 'widget' && s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
+    return isRemoteRunStoppable(slot);
+  });
+  // The run holds the composer: Stop replaces Send and submits wait.
+  const runBusy = (isStreaming && !sendDuringRun) || remoteRunStoppable;
+
+  /** Whether keyboard focus sat on Stop, so it can land in the editor rather than the page if Stop goes away. */
+  const stopHadFocusRef = useRef(false);
 
   const handleStopStream = useCallback(() => {
     const sid = useChatStore.getState().activeSlotId;
-    if (!sid || useChatStore.getState().slots[sid]?.stopping) return;
+    const slot = sid ? useChatStore.getState().slots[sid] : undefined;
+    if (!sid || slot?.stopping || slot?.remoteStopRequested) return;
     cancelStreamForSlot(sid);
     toast.info(t('chat.toasts.stopStreamTitle'), {
       description: t('chat.toasts.stopStreamDescription'),
@@ -593,10 +904,30 @@ export function ChatInput({
     setExpansionViewMode(expansionViewMode === 'inline' ? 'overlay' : 'inline');
   }, [expansionViewMode, setExpansionViewMode]);
 
+  // Once open, the Collections and All records dock is the chat composer: same surface, same toolbar, apps included.
+  // Only its one-line resting state, its placeholder and the scope its question carries are its own.
   const showFullUI = variant === 'full' || isExpanded;
-  const dockGlass = variant === 'widget';
-  // The dock is already scoped to the folder it sits in; narrowing happens with @.
-  const showResourcesControl = variant !== 'widget';
+  // "Answer only from" applies wherever the turn reads knowledge: not the widget, not web search, not the search
+  // view (its results page has its own filter row).
+  const showComposerFilters =
+    variant !== 'widget' &&
+    composerFiltersOffered({
+      isAgent: isAgentChat,
+      agentKnowledgeDefaults,
+      queryMode: settings.queryMode,
+      searchMode: settings.mode === 'search',
+    });
+  // A new chat's filters belong to its place, so the assistant's never reach an agent's or a project's.
+  const composerContextAgentId = isAgentChat ? (agentId ?? null) : null;
+  const composerContextProjectId = isProjectChat ? (projectScope?.projectId ?? null) : null;
+  useLayoutEffect(() => {
+    useComposerFiltersStore
+      .getState()
+      .setNewChatContext({ agentId: composerContextAgentId, projectId: composerContextProjectId });
+  }, [composerContextAgentId, composerContextProjectId]);
+  const { key: composerFiltersKey, filters: composerFilterState } = useComposerFilters();
+  useNewChatStartsEmpty(composerFiltersKey);
+  const composerFiltersSet = composerFilterCount(composerFilterState);
   const resolvedWidgetPlaceholder = widgetPlaceholder || resolvedPlaceholder;
 
   const isSearchMode = settings.mode === 'search' && !isAgentChat;
@@ -606,6 +937,26 @@ export function ChatInput({
   // Agent and project chats narrow their own sources; there the menu only inserts mentions.
   const mentionSelection = isAgentChat || isProjectChat ? undefined : composerFilters;
   const onMentionSelectionChange = isAgentChat || isProjectChat ? undefined : variant === 'widget' ? setWidgetFilters : setFilters;
+  // An agent's or a project's own sources come first in the @ menu, where their names are known here; a search
+  // still reaches every source.
+  const mentionScopeDefaults = isAgentChat ? agentKnowledgeDefaults : isProjectChat ? projectScope.knowledgeDefaults : null;
+  // What an agent or a project chat sends its question scoped to; plain chats carry theirs as `mentionSelection`.
+  const mentionSourceScope = isAgentChat
+    ? (agentKnowledgeScope ?? agentKnowledgeDefaults)
+    : isProjectChat
+      ? (projectKnowledgeScope ?? projectScope.knowledgeDefaults)
+      : null;
+  const mentionContext = useMemo<ComposerMentionContext>(() => {
+    const preferredSources = mentionScopeDefaults
+      ? selectedIds(mentionScopeDefaults).flatMap((id) => {
+          const meta = collectionMetaCache[id];
+          const name = collectionNamesCache[id] || meta?.name;
+          if (!name) return [];
+          return [{ id, name, nodeType: meta?.nodeType || 'app', connector: meta?.connector ?? '', extension: meta?.extension, mimeType: meta?.mimeType }];
+        })
+      : null;
+    return { surface: variant === 'widget' ? 'widget' : 'chat', preferredSources, sourcesFirst: variant === 'widget', sourceScope: mentionSourceScope };
+  }, [mentionScopeDefaults, mentionSourceScope, collectionMetaCache, collectionNamesCache, variant]);
   const agentResourcesCustomized =
     isAgentChat &&
     (agentKnowledgeScope !== null ||
@@ -643,6 +994,10 @@ export function ChatInput({
   /** Assistant collections overlay is active (web search never uses this chrome). */
   const assistantCollectionsOverlayActive =
     !usesScopedPanel && isCollectionsPanelOpen && settings.queryMode !== 'web-search';
+  /** This composer's own larger apps panel is showing. The view mode is shared chat state: on its own it does not say
+   *  whether this composer opened it, and it outlives the composer that set it. */
+  const ownOverlayOpen =
+    expansionViewMode === 'overlay' && (assistantCollectionsOverlayActive || (usesScopedPanel && isAgentResourcesPanelOpen));
   const modeColors = activeQueryConfig.colors;
   const agentQueryToolbarConfig = getQueryModeConfig('agent')!;
   const agentStrategyToolbarColors = agentQueryToolbarConfig.colors;
@@ -666,6 +1021,259 @@ export function ChatInput({
   useEffect(() => {
     dismissExpansionPanelsRef.current = dismissExpansionPanels;
   }, [dismissExpansionPanels]);
+
+  // SLASH1/SLASH2: `/` at the start of the composer names a built-in or one of the user's commands.
+  const commandCatalog = useCommandCatalog((s) => s.commands);
+  const commandBodies = useCommandCatalog((s) => s.bodies);
+  const [menuIndex, setMenuIndex] = useState(0);
+  const [dismissedMenuText, setDismissedMenuText] = useState<string | null>(null);
+  const [showAllBuiltins, setShowAllBuiltins] = useState(false);
+  const [menuAnnouncement, setMenuAnnouncement] = useState<string | null>(null);
+  const isAdmin = useUserStore(selectIsAdmin) === true;
+  const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
+  const memoryEnabled = useFeatureFlagsStore(selectAgentHarnessResumeEnabled);
+  const skillsEnabled = useFeatureFlagsStore(selectSkillsEnabled);
+  // A finished last answer registers `/copy`'s handler; "Continue privately" registers `/fork`'s.
+  const hasAnswer = useCommandStore((s) => Boolean(s.handlers[BUILTIN_BUS.copyLastAnswer]));
+  const forkable = useCommandStore((s) => Boolean(s.handlers[BUILTIN_BUS.continuePrivately]));
+  const workspaceHead = useWorkspaceHeads((s) => (draftConvId ? (s.heads[draftConvId]?.head ?? 0) : 0));
+  const agentEditor = useChatStore((s) => Boolean(s.agentContextAccess?.canEdit));
+  const answers = useBuiltinResults((s) => s.pairs[activeSlotId ?? NEW_CHAT_KEY] ?? 0);
+  // Unknown (null) until the conversation loads: the server's 404 is the backstop.
+  const notOwner = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.isOwner === false : false));
+  const sandboxView = useSandboxViews((s) => (draftConvId ? s.views[draftConvId]?.view : undefined));
+  // `/run` runs where the agent's next turn could run code: an agent chat, or the assistant's Agent mode (SD2).
+  const runCode = runCodeOf(isAgentChat || settings.queryMode === 'agent', sandboxView);
+  const agentEngineCount = useChatStore((s) => s.agentEngines.length);
+  // `/engine` (SD5): an agent's chat chooses among the engines its profile lists; the assistant in Agent mode only.
+  const engineChoice = isAgentChat
+    ? agentEngineCount >= 2
+      ? 'choose'
+      : 'fixed'
+    : settings.queryMode === 'agent'
+      ? 'choose'
+      : 'quickChat';
+  // A chat with no message yet is on the harness when its first message will be (CMDUI2: `/engine` before it).
+  const newChatNoMessage = useChatStore((s) => {
+    const slot = s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
+    return !slot || (!slot.convId && slot.messages.length === 0 && !slot.isStreaming);
+  });
+  const firstTurnOnHarness =
+    newChatNoMessage &&
+    (isAgentChat
+      ? agentNeedsHarness
+      : chatHarnessField({
+          queryMode: settings.queryMode,
+          scopedAgent: false,
+          offered: harnessOffered,
+          conversation: 'new',
+          chosen: newHarness,
+          needsHarness: false,
+        }).harness === 'durable');
+  // "Work on a repository" (WP-26): the chat's own, on the agent harness, like `/engine`.
+  const repoThreadAgent = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.threadAgentId : undefined));
+  const repoSessionAgent = repoThreadAgent ?? agentId ?? undefined;
+  const repoSession = useMemo(
+    () => (draftConvId ? { ...(repoSessionAgent ? { agentId: repoSessionAgent } : {}), sessionId: draftConvId } : null),
+    [draftConvId, repoSessionAgent],
+  );
+  // Never in a chat a build always runs on the classic chat: the harness would not serve it.
+  const repoMenuEnabled =
+    variant !== 'widget' &&
+    (activeConversationHarness === 'durable' || firstTurnOnHarness) &&
+    !notOwner &&
+    !composerInput.classicOnly;
+  const repoMenu = useRepositoryMenu({
+    enabled: repoMenuEnabled,
+    session: repoSession,
+    agentId: agentId ?? null,
+    agentChat: isAgentChat,
+    engineChoice,
+    running: isStreaming,
+  });
+  const repoReasonValues = useMemo(() => ({ repository: repoMenu.repository ?? '' }), [repoMenu.repository]);
+  const repositoryMenuEntry = useMemo(() => {
+    if (!repoMenuEnabled) return undefined;
+    const command = findBuiltin('repo');
+    const reason = repoBuiltinReason(repoMenu.reason);
+    return {
+      reason: command && reason ? builtinReasonText(t, command, reason, repoReasonValues) : null,
+      onSelect: () => useRepositoryStore.getState().openPicker(),
+    };
+  }, [repoMenuEnabled, repoMenu.reason, repoReasonValues, t]);
+  const repoChipShown = useRepositoryChipShown(repoSession, agentId ?? null) && repoMenuEnabled;
+  // Run gates (WP-31 A): this message's dry run, plan approval and checks, where the repository menu is offered.
+  const gatesEnabled = repoMenuEnabled;
+  const gateTurn = useRunGatesStore((s) => s.turn);
+  const setGate = useRunGatesStore((s) => s.set);
+  const agentGates = useChatStore((s) => (isAgentChat ? s.agentGates : null));
+  const gatesMenuEntry = useMemo(
+    () => (gatesEnabled ? { turn: gateTurn, locks: agentGateLocks(agentGates), onToggle: setGate } : undefined),
+    [gatesEnabled, gateTurn, agentGates, setGate],
+  );
+  const gateChipsShown = useRunGateChipsShown(gatesEnabled, isAgentChat);
+  useEffect(() => {
+    // Only the agent harness serves a gate: a chat it does not serve sends none.
+    if (!gatesEnabled) useRunGatesStore.getState().clear();
+  }, [gatesEnabled]);
+  const pendingEngineShown = useChatStore(
+    (s) => newChatNoMessage && s.pendingCodingEngine !== null && s.pendingCodingEngine.agentId === (agentId ?? null),
+  );
+  const refreshRepoMenu = repoMenu.refresh;
+  const typingSlash = harnessOn && message.startsWith('/');
+  useEffect(() => {
+    if (isPlusMenuOpen || isMobilePlusMenuOpen || typingSlash) refreshRepoMenu();
+  }, [isPlusMenuOpen, isMobilePlusMenuOpen, typingSlash, refreshRepoMenu]);
+  const builtinContext = useMemo<BuiltinContext>(
+    () => ({
+      running: isStreaming,
+      conversation: draftConvId !== null,
+      answer: hasAnswer,
+      harness: activeConversationHarness === 'durable' || firstTurnOnHarness,
+      forkable,
+      reasoningModel: activeModelSupportsReasoning,
+      planStrategy: isAgentChat && !agentNeedsHarness,
+      mcp: mcpEnabled,
+      knowledge: variant !== 'widget' && (isAgentChat ? agentHasInternalSearch : settings.queryMode !== 'web-search'),
+      memory: memoryEnabled,
+      skills: skillsEnabled,
+      workspace: workspaceHead > 0,
+      agentChat: isAgentChat,
+      agentEditor,
+      answers,
+      notOwner,
+      runCode,
+      engineChoice,
+      repo: repoMenu.reason,
+    }),
+    [
+      isStreaming,
+      draftConvId,
+      hasAnswer,
+      activeConversationHarness,
+      firstTurnOnHarness,
+      forkable,
+      activeModelSupportsReasoning,
+      isAgentChat,
+      agentNeedsHarness,
+      mcpEnabled,
+      variant,
+      agentHasInternalSearch,
+      settings.queryMode,
+      memoryEnabled,
+      skillsEnabled,
+      workspaceHead,
+      agentEditor,
+      answers,
+      notOwner,
+      runCode,
+      engineChoice,
+      repoMenu.reason,
+    ],
+  );
+  // `/` commands came with the agent harness: off for the org, a message starting with `/` is sent as typed (ADR-OPS-08).
+  const commandState = useMemo<ReturnType<typeof composerCommandState>>(
+    () =>
+      harnessOn
+        ? composerCommandState(message, commandCatalog, commandBodies, {
+            reason: (command) => builtinReason(command, builtinContext),
+            showAll: showAllBuiltins,
+          })
+        : { phase: 'none' },
+    [harnessOn, message, commandCatalog, commandBodies, builtinContext, showAllBuiltins],
+  );
+  const slashMenuOpen = commandState.phase === 'menu' && dismissedMenuText !== message;
+  const slashEntries = commandState.phase === 'menu' ? commandState.entries : [];
+  const activeCommandName = commandState.phase === 'args' ? commandState.command.name : null;
+  const commandBlocked =
+    commandState.phase === 'args' && commandState.preview !== null && !commandState.preview.ok;
+  // Cleared only when set, as the mentions above: a call on every keystroke queues a render per key even when it keeps
+  // the value, and fast typing then trips React's nested-update limit.
+  const commandMenuRef = useRef({ menuAnnouncement, showAllBuiltins });
+  commandMenuRef.current = { menuAnnouncement, showAllBuiltins };
+  useEffect(() => {
+    if (harnessOn && message.startsWith('/')) void useCommandCatalog.getState().load();
+    if (commandMenuRef.current.menuAnnouncement !== null) setMenuAnnouncement(null);
+    if (message === '' && commandMenuRef.current.showAllBuiltins) setShowAllBuiltins(false);
+  }, [harnessOn, message]);
+  useEffect(() => {
+    if (activeCommandName) void useCommandCatalog.getState().loadBody(activeCommandName);
+  }, [activeCommandName]);
+  // Whether `/diff`, `/undo` and `/review` apply: asked only once `/` is typed, never on chat open (O8).
+  const typingCommand = message.startsWith('/');
+  const threadAgentId = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.threadAgentId : undefined));
+  useEffect(() => {
+    if (!typingCommand || !draftConvId || activeConversationHarness !== 'durable') return;
+    const owner = threadAgentId ?? agentId;
+    void useWorkspaceHeads.getState().load({ ...(owner ? { agentId: owner } : {}), sessionId: draftConvId });
+    void useSandboxViews.getState().load({ ...(owner ? { agentId: owner } : {}), sessionId: draftConvId });
+  }, [typingCommand, draftConvId, activeConversationHarness, threadAgentId, agentId]);
+  const slashQuery = commandState.phase === 'menu' ? commandState.query : null;
+  useEffect(() => setMenuIndex(0), [slashQuery]);
+
+  /** Runs a built-in with the same actions its buttons use (SLASH2); never sent, never steered. */
+  const runBuiltinCommand = (command: BuiltinCommand, args: string, as: string = command.name) => {
+    composerRef.current?.clear();
+    const state = useChatStore.getState();
+    const slot = state.activeSlotId ? state.slots[state.activeSlotId] : undefined;
+    const rowKey = state.activeSlotId ?? NEW_CHAT_KEY;
+    void runBuiltin(command, args, {
+      t,
+      rowKey,
+      afterPairs: useBuiltinResults.getState().pairs[rowKey] ?? 0,
+      slot,
+      agentId: slot?.threadAgentId ?? agentId ?? null,
+      running: isStreaming,
+      harness: activeConversationHarness === 'durable',
+      isAdmin,
+      models: state.settings.availableModels[modelCtxKey]?.models ?? [],
+      currentModel: displayModel,
+      selectModel: handleModelSelect,
+      setEffort: (effort) => state.setReasoningEffortForCtx(modelCtxKey, effort),
+      setStrategy: setAgentStrategy,
+      modeLabel: t(activeQueryConfig.toolbarLabel),
+      openModelPanel: () => {
+        dismissExpansionPanels();
+        setIsModelPanelOpen(true);
+      },
+      openKnowledgePanel: () => {
+        dismissExpansionPanels();
+        if (usesScopedPanel) setIsAgentResourcesPanelOpen(true);
+        else setIsCollectionsPanelOpen(true);
+      },
+      knowledgeSelection: selectedCollections.map((c) => c.name),
+      stop: handleStopStream,
+      navigate: (href) => router.push(href),
+      isMobile,
+    }, as);
+  };
+
+  // An empty chat has no message list: its built-in rows show above the composer (SLASH2 §3).
+  const emptyChat = useChatStore((s) => {
+    const slot = s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
+    return !slot || (slot.messages.length === 0 && !slot.isStreaming);
+  });
+  const ownRows = useBuiltinRows(activeSlotId ?? NEW_CHAT_KEY);
+  const emptyChatRows = variant === 'full' && emptyChat ? ownRows : NO_ROWS;
+
+  const selectCommand = (entry: MenuEntry) => {
+    if (entry.kind === 'more') {
+      setShowAllBuiltins(true);
+      return;
+    }
+    if (entry.kind === 'builtin') {
+      if (entry.reason) {
+        setMenuAnnouncement(builtinReasonText(t, entry.command, entry.reason, repoReasonValues));
+        return;
+      }
+      if (!takesArgsFirst(entry.command)) {
+        runBuiltinCommand(entry.command, '', entry.alias);
+        return;
+      }
+    }
+    setMessage(`/${entry.command.name} `);
+    setTimeout(() => composerRef.current?.focus(), 0);
+  };
 
   // Build selected collections from store (roots → apps API; record groups → kb API).
   // Includes connector metadata so pills show the right icon per source type.
@@ -725,7 +1333,7 @@ export function ChatInput({
         : composerFilters;
     const hubApps = source?.apps ?? [];
     const groups = source?.kb ?? [];
-    // Nodes embedded with @ join the scope when the message is sent; until then they show here too.
+    // Nodes named with @ scope the message they are sent with; they show here too until then.
     const scoped = new Set(selectedIds(source ?? { apps: [], kb: [] }));
     const embedded = mentions
       .filter((node) => !scoped.has(node.id))
@@ -805,8 +1413,33 @@ export function ChatInput({
     t,
   ]);
 
-  const showSelectedCollectionsRow =
-    selectedCollections.length > 0 && !isCollectionsPanelOpen && !modeChromeOpen;
+  // Shown while a filter panel is open too, so what is chosen stays in view as it changes.
+  // The universal agent's hand-picked actions and MCP tools, shown beside the sources.
+  const selectedToolGroups = useSelectedToolGroups(
+    !isAgentChat && !isProjectChat && !isRegenerateMode && variant !== 'widget' && settings.queryMode === 'agent'
+  );
+  const hasExtraFilterChips = useHasExtraFilterChips();
+  const showSelectedCollectionsRow = selectedCollections.length > 0 || selectedToolGroups.length > 0;
+
+  /**
+   * The apps button's dot says the sources or tools are narrowed. Sources shown as chips already say it, so the dot
+   * stays only for what has no chip: narrowed actions and MCP tools (or a narrowing that left no source).
+   */
+  const sourcesShownAsChips = selectedCollections.length > 0;
+  const scopedToolsCustomized = isAgentChat
+    ? agentStreamToolsSel !== null &&
+      agentToolCatalogLen > 0 &&
+      (agentStreamToolsSel.length === 0 || agentStreamToolsSel.length < agentToolCatalogLen)
+    : isProjectChat &&
+      projectStreamToolsSel !== null &&
+      projectToolCatalogLen > 0 &&
+      (projectStreamToolsSel.length === 0 || projectStreamToolsSel.length < projectToolCatalogLen);
+  const scopedKnowledgeCustomized = isAgentChat ? agentKnowledgeScope !== null : isProjectChat && projectKnowledgeScope !== null;
+  const showAppsButtonDot = usesScopedPanel
+    ? scopedToolsCustomized || (scopedKnowledgeCustomized && !sourcesShownAsChips)
+    : settings.queryMode === 'agent'
+      ? universalAgentStreamTools !== null || (selectedKbCount > 0 && !sourcesShownAsChips)
+      : selectedKbCount > 0 && !sourcesShownAsChips;
 
   const handleRemoveCollection = useCallback(
     (id: string) => {
@@ -852,7 +1485,8 @@ export function ChatInput({
     ]
   );
 
-  // Toolbar icon color follows the active query mode / search-view state.
+  // The compact overflow menu's glyphs follow the active query mode. The toolbar itself is the brand emerald at
+  // every width (toolbarIconColor), so a phone's +, More and mic match the desktop's.
   const activeIconColor = isSearchMode
     ? 'var(--mode-search-icon)'
     : modeColors.icon;
@@ -931,14 +1565,31 @@ export function ChatInput({
 
   const handleShowRegenBar = useCallback((payload?: unknown) => {
     if (typeof payload !== 'object' || payload === null) return;
-    const { messageId, text, appliedFilters } = payload as { messageId: string; text?: string; appliedFilters?: AppliedFilters };
+    const { messageId, text, appliedFilters, slotId } = payload as {
+      messageId: string;
+      text?: string;
+      appliedFilters?: AppliedFilters;
+      slotId?: string;
+    };
     if (!messageId) return;
+    // Regenerate re-runs the question at once. Only a reply that holds a question card opens the bar: its answers
+    // can be changed there before the run.
+    const targetSlotId = slotId ?? useChatStore.getState().activeSlotId;
+    const targetSlot = targetSlotId ? useChatStore.getState().slots[targetSlotId] : undefined;
+    if (targetSlotId && targetSlot && !replyHoldsQuestionCard(targetSlot, messageId)) {
+      if (targetSlot.isStreaming || targetSlot.stopping) return;
+      dismissExpansionPanels();
+      useChatStore.getState().setRegenAnswers(null);
+      streamRegenerateForSlot(targetSlotId, messageId, undefined, appliedFiltersToApi(appliedFilters));
+      return;
+    }
     dismissExpansionPanels();
     setRegenModelOverride(null);
     leaveEditFiles(false);
     useChatStore.getState().setRegenAnswers(null);
     stashDraftBeforeAction();
-    setActiveMessageAction({ type: 'regenerate', messageId, appliedFilters });
+    setActiveMessageAction({ type: 'regenerate', messageId, appliedFilters, ...(slotId ? { slotId } : {}) });
+    // Pre-fill the field so the user can see what will be regenerated (shown dimmed/disabled)
     setMessage(applyQuotedPayload(text));
   }, [applyQuotedPayload, dismissExpansionPanels, leaveEditFiles, stashDraftBeforeAction]);
 
@@ -950,20 +1601,24 @@ export function ChatInput({
       payload === null ||
       typeof (payload as Record<string, unknown>).messageId !== 'string'
     ) return;
-    const { messageId, text, appliedFilters, attachments } = payload as {
+    const { messageId, text, appliedFilters, attachments, slotId } = payload as {
       messageId: string;
       text: string;
       appliedFilters?: AppliedFilters;
       attachments?: AttachmentRef[];
+      slotId?: string;
     };
     dismissExpansionPanels();
     setRegenModelOverride(null);
     useChatStore.getState().setRegenAnswers(null);
     enterEditFiles(attachments ?? []);
     stashDraftBeforeAction();
-    setActiveMessageAction({ type: 'editQuery', messageId, text, appliedFilters, attachments });
-    setMessage(applyQuotedPayload(text));
-    setTimeout(() => textareaRef.current?.focus(), 0);
+    setActiveMessageAction({ type: 'editQuery', messageId, text, appliedFilters, attachments, ...(slotId ? { slotId } : {}) });
+    // Populate the field with the original question so the user can edit it, each source it named as its chip.
+    const restored = withSourceChips(applyQuotedPayload(text), appliedFilters);
+    setMentions(restored.mentions);
+    setMessage(restored.text);
+    setTimeout(() => composerRef.current?.focus(), 0);
   }, [applyQuotedPayload, dismissExpansionPanels, enterEditFiles, stashDraftBeforeAction]);
 
   const handleShowQuoteBar = useCallback((payload?: unknown) => {
@@ -986,7 +1641,7 @@ export function ChatInput({
     }
     setQuotedExcerpt(excerpt);
     setQuotedExcerptTruncated(Boolean(truncated));
-    setTimeout(() => textareaRef.current?.focus(), 0);
+    setTimeout(() => composerRef.current?.focus(), 0);
   }, [activeMessageAction, dismissExpansionPanels, expandable, leaveEditFiles]);
 
   const handleDismissQuote = useCallback(() => {
@@ -1007,6 +1662,15 @@ export function ChatInput({
     setMentions([]);
   }, [leaveEditFiles]);
 
+  // A suggested next step lands here to be edited or sent by the person; it is never sent for them (UX5 FU-6).
+  const handleFillComposer = useCallback((payload?: unknown) => {
+    const text = typeof payload === 'object' && payload !== null ? (payload as { text?: unknown }).text : undefined;
+    if (typeof text !== 'string') return;
+    setActiveMessageAction(null);
+    setRegenModelOverride(null);
+    setMessage(text);
+    setTimeout(() => composerRef.current?.focus(), 0);
+  }, []);
   // While the bar is open, the reply's question card can be answered again (ChatResponse reads this).
   const regenTargetMessageId = activeMessageAction?.type === 'regenerate' ? activeMessageAction.messageId : null;
   useEffect(() => {
@@ -1020,12 +1684,14 @@ export function ChatInput({
     register('showRegenBar', handleShowRegenBar);
     register('showEditQuery', handleShowEditQuery);
     register('showQuoteBar', handleShowQuoteBar);
+    register(FILL_COMPOSER_COMMAND, handleFillComposer);
     return () => {
       unregister('showRegenBar');
       unregister('showEditQuery');
       unregister('showQuoteBar');
+      unregister(FILL_COMPOSER_COMMAND);
     };
-  }, [handleShowRegenBar, handleShowEditQuery, handleShowQuoteBar]);
+  }, [handleShowRegenBar, handleShowEditQuery, handleShowQuoteBar, handleFillComposer]);
 
   // Dismiss message action on slot switch
   useEffect(() => {
@@ -1049,15 +1715,8 @@ export function ChatInput({
     // An empty edit has no question to answer; stay in edit mode so the text can be fixed.
     if (isEdit && !nextQuery.trim()) return;
     const modelOverride = regenModelOverride ?? undefined;
-    const originalFilters = af
-      ? buildAssistantApiFilters({
-          apps: af.apps.map((a) => a.id),
-          kb: af.kb.map((k) => k.id),
-          recordGroups: (af.recordGroups ?? []).map((g) => g.id),
-          records: (af.records ?? []).map((r) => r.id),
-          recordsExact: (af.recordsExact ?? []).map((r) => r.id),
-        })
-      : undefined;
+    // The question's Author goes with it again, as Ask again sends it (`appliedFiltersToApi`).
+    const originalFilters = appliedFiltersToApi(af);
     // Only what changed is sent; an unchanged edit is a plain regenerate.
     const storedFiles = isEdit ? (activeMessageAction.attachments ?? []) : [];
     const editedFiles = uploadedFiles
@@ -1075,8 +1734,10 @@ export function ChatInput({
     setQuotedExcerpt(null);
     setQuotedExcerptTruncated(false);
     setMessage('');
-    if (activeSlotId) {
-      const target = [activeSlotId, activeMessageAction.messageId, modelOverride, originalFilters] as const;
+    // An answer in an agent thread or a private thread is re-asked on its own slot, an Edit as a Regenerate.
+    const regenSlotId = activeMessageAction.slotId ?? activeSlotId;
+    if (regenSlotId) {
+      const target = [regenSlotId, activeMessageAction.messageId, modelOverride, originalFilters] as const;
       // Kept until the re-run ends, so the card shows the answers it is running with.
       const regenAnswers = useChatStore.getState().regenAnswers;
       const answers =
@@ -1094,14 +1755,43 @@ export function ChatInput({
     return () => unregister('runRegenerate');
   }, [executeMessageAction]);
 
+  const submitRef = useRef<((e: React.SyntheticEvent) => void) | null>(null);
+
   const handleSubmit = (e: React.SyntheticEvent) => {
     e.preventDefault();
 
     if (isListening) stopSpeech();
 
+    // A built-in is never sent and never steered into a running task (SLASH2 §2.3).
+    if (commandState.phase === 'builtin' && !activeMessageAction) {
+      const { command, typed, args, reason } = commandState;
+      if (reason) {
+        setMenuAnnouncement(builtinReasonText(t, command, reason, repoReasonValues));
+        return;
+      }
+      // A prompt command (`/review`, `/init`) goes as the next message; the server expands it (SLASH1 D2).
+      if (!isPromptBuiltin(command)) {
+        if (!(takesArgsFirst(command) && !args.trim())) runBuiltinCommand(command, args, typed);
+        return;
+      }
+    }
+    if (commandBlocked) return;
+    if (harnessOn && !secretCleared.current && findPastedSecrets(message).length > 0) {
+      setSecretFound(true);
+      return;
+    }
+    secretCleared.current = false;
     const sid = variant === 'widget' ? null : useChatStore.getState().activeSlotId;
     const liveSlot = sid ? useChatStore.getState().slots[sid] : undefined;
-    if ((liveSlot?.isStreaming && !liveSlot.stopping) || isUniversalAgentLoading) return;
+    if (sid && canSteerSlot(liveSlot) && !activeMessageAction) {
+      // A /command never joins a running task (SLASH1 D5): it runs as the next turn.
+      if (commandState.phase === 'args') queueCommand(sid, commandState.command.name);
+      else sendToRunningTask(sid);
+      return;
+    }
+    // While the answer runs, a question can still join the queue; a regenerate or edit cannot.
+    const runHolds = Boolean(liveSlot?.isStreaming && !liveSlot.stopping);
+    if ((runHolds && !sendDuringRun && !(queueDuringRun && !activeMessageAction)) || isUniversalAgentLoading) return;
     if (liveSlot?.remoteRunInProgress) {
       showRemoteRunInProgressToast();
       return;
@@ -1109,7 +1799,7 @@ export function ChatInput({
     // Block submit while any chip is still uploading — every chip must be
     // either `uploaded` (forwarded as a ref) or removed by the user before
     // we hand off to the runtime.
-    if (uploadedFiles.some((f) => f.status === 'uploading')) return;
+    if (waitForUploads()) return;
 
     // ── Message action intercept ──────────────────────────────
     if (activeMessageAction) {
@@ -1233,6 +1923,15 @@ export function ChatInput({
         .filter((f) => f.status === 'uploaded' && f.ref)
         .map((f) => f.ref!);
       const kept = retainedMentions(message, mentions);
+      if (sourcesOverCap(kept.length) > 0) {
+        toast.error(t('chat.atMenu.tooManySources', { max: MENTION_SOURCES_MAX, defaultValue: 'A message can name up to {{max}} sources.' }));
+        return;
+      }
+      const resolved = composerInput.resolveSend(message, () => submitRef.current?.(e));
+      if (!resolved) return;
+      // What the box holds as it goes: resolving may rewrite it (a typed name becomes its chip), and a send the host
+      // confirms later must not take that rewrite for more typing and leave the sent text in the box.
+      const sentBox = composerRef.current?.getValue?.().text ?? message;
       const sent = variant === 'widget'
         ? [
             ...kept,
@@ -1251,62 +1950,142 @@ export function ChatInput({
               }),
           ]
         : kept;
-      if (variant !== 'widget' && kept.length > 0) {
+      // The sources a message names scope that question only (the request adds them, see `runtime`): the chat's own
+      // selection stays as the "+" panel set it. Their names are kept so the sent question shows them as chips.
+      if (kept.length > 0) {
         const store = useChatStore.getState();
         const { names, meta } = mentionMeta(kept);
         store.setCollectionNamesCache({ ...store.collectionNamesCache, ...names });
         store.setCollectionMetaCache({ ...store.collectionMetaCache, ...meta });
-        if (isAgentChat) {
-          store.setAgentKnowledgeScope(
-            mergeMentionFilters(
-              store.agentKnowledgeScope ?? { apps: [], kb: [] },
-              kept,
-            ),
-          );
-        } else if (isProjectChat) {
-          // A project chat is scoped by its own selection, not the assistant's filters.
-          store.setProjectKnowledgeScope(mergeMentionFilters(store.projectKnowledgeScope ?? { apps: [], kb: [] }, kept));
-        } else {
-          store.setFilters(mergeMentionFilters(store.settings.filters, kept));
-        }
       }
+      const sentFiles = new Set(uploadedFiles.filter((f) => f.status === 'uploaded'));
+      // A send the host confirms later may land after the person typed on: only what was sent leaves the box.
       const clearDraft = () => {
+        const now = messageRef.current;
+        // Typed on while the send was out (the box empties as it goes): only what was sent leaves.
+        if (now !== '' && now !== message && now !== sentBox) {
+          setUploadedFiles((files) => files.filter((f) => !sentFiles.has(f)));
+          if (now.startsWith(sentBox)) composerRef.current?.setText(now.slice(sentBox.length).trimStart());
+          return;
+        }
         setMessage('');
         setMentions([]);
         setUploadedFiles([]);
         setShowUploadArea(false);
         setQuotedExcerpt(null);
         setQuotedExcerptTruncated(false);
-        if (textareaRef.current) {
-          textareaRef.current.style.height = 'auto';
-        }
+        composerRef.current?.clear();
       };
+      // The text leaves the box before the send: the page may swap this composer for another while it is in flight.
       const sentText = message;
       draft.markSent();
-      const questionText = stripMentionPads(message, kept);
-      const sending = onSend(
-        quotedExcerpt ? formatQuotedSelection(quotedExcerpt, questionText) : questionText,
-        refs.length > 0 ? refs : undefined,
-        sent.length > 0 ? sent : undefined,
-      );
+      const text = stripMentionPads(resolved.text, kept);
+      const question = quotedExcerpt ? formatQuotedSelection(quotedExcerpt, text) : text;
+      const files = refs.length > 0 ? refs : undefined;
+      const nodes = sent.length > 0 ? sent : undefined;
+      setMessage('');
+      const putBack = () => {
+        setMessage((current) => (current === '' ? sentText : current));
+        draft.unmarkSent(sentText);
+      };
+      // A fourth argument only when there is something extra, so a caller sees the usual three-argument call.
+      const sending = resolved.extra ? onSend(question, files, nodes, resolved.extra) : onSend(question, files, nodes);
       if (sending instanceof Promise) {
-        // The host said why it refused (or failed); the draft stays for another try.
-        void sending.then(
-          (ok) => {
-            if (ok !== false) clearDraft();
-            else draft.unmarkSent(sentText);
-          },
-          () => draft.unmarkSent(sentText),
-        );
+        // The host said why it refused (or failed); the text comes back, and stays the draft, for another try.
+        void sending.then((ok) => (ok !== false ? clearDraft() : putBack()), putBack);
       } else if (sending !== false) {
         clearDraft();
       } else {
-        draft.unmarkSent(sentText);
+        putBack();
       }
     }
   };
 
+  // Before the effects below: the secret prompt's resend must run this render's handleSubmit, with the draft it
+  // left (the secret taken out), never the one before it.
+  useEffect(() => {
+    submitRef.current = handleSubmit;
+  });
+
+  /** A /command sent while a task runs: sent as the next turn once that task ends. */
+  const queueCommand = (slotId: string, name: string) => {
+    const text = message.trim();
+    composerRef.current?.clear();
+    toast.success(t('slashCommands.queued', { name }), { description: t('slashCommands.queuedDescription') });
+    void untilSlotIdle(slotId, Infinity).then(() => onSend?.(text));
+  };
+
+  useEffect(() => {
+    if (!sendWithoutSecret) return;
+    setSendWithoutSecret(false);
+    submitRef.current?.({ preventDefault: () => undefined } as React.SyntheticEvent);
+  }, [sendWithoutSecret]);
+  const removeSecretFromDraft = () => {
+    setMessage((current) => redactPastedSecrets(current).text);
+    setSecretFound(false);
+  };
+  const sendWithSecretRemoved = () => {
+    removeSecretFromDraft();
+    secretCleared.current = true;
+    setSendWithoutSecret(true);
+  };
+  const saveSecretAsCredential = () => {
+    removeSecretFromDraft();
+    window.open(PERSONAL_CREDENTIALS_PATH, '_blank', 'noopener');
+  };
+
+  /** A message while a durable run streams joins that running task (T2), with its files (C-21). */
+  const sendToRunningTask = (slotId: string) => {
+    const text = message.trim();
+    if (waitForUploads()) return;
+    const files = uploadedFiles;
+    const refs = files.filter((f) => f.status === 'uploaded' && f.ref).map((f) => f.ref!);
+    if (!text && refs.length === 0) return;
+    composerRef.current?.clear();
+    setUploadedFiles([]);
+    setShowUploadArea(false);
+    void steerRunningTask(slotId, text, refs).then((outcome) => {
+      if (outcome.status === 'queued') {
+        // UXINT-5: shown in the reply at once, queued, until the run reads it; a toast alone was gone in seconds.
+        const queued = useChatStore.getState().slots[slotId];
+        if (queued) {
+          useChatStore.getState().updateSlot(slotId, {
+            queuedSteers: [...(queued.queuedSteers ?? []), { messageSeq: outcome.messageSeq, text }],
+          });
+        }
+        toast.success(t('chat.steering.added'), { description: t('chat.steering.addedDescription') });
+      } else if (outcome.status === 'next_run') {
+        toast.success(t('chat.steering.nextRun'), { description: t('chat.steering.nextRunDescription') });
+      } else if (outcome.status === 'not_active') {
+        // The task finished meanwhile: this message starts the next one.
+        onSend?.(text, refs.length > 0 ? refs : undefined);
+      } else {
+        toast.error(t('chat.steering.failed'));
+        setMessage((current) => (current.trim() ? current : text));
+        setUploadedFiles((current) => (current.length > 0 ? current : files));
+      }
+    });
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (slashMenuOpen && slashEntries.length > 0) {
+      const count = slashEntries.length;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMenuIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : count - 1)) % count);
+        return;
+      }
+      if ((e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) || e.key === 'Tab') {
+        e.preventDefault();
+        selectCommand(slashEntries[Math.min(menuIndex, count - 1)]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setDismissedMenuText(message);
+        return;
+      }
+    }
     // Escape cancels whichever action mode is active (edit or regenerate)
     if (e.key === 'Escape' && isActionMode) {
       handleDismissAction();
@@ -1399,19 +2178,29 @@ export function ChatInput({
     }
 
     const sizeValid: File[] = [];
-    const sizeRejected: File[] = [];
+    // By the cap of each file's type: a presentation may be larger than the rest.
+    const sizeRejected = new Map<number, File[]>();
     for (const f of typeValid) {
-      if (f.size > CHAT_ATTACHMENT_MAX_BYTES) {
-        sizeRejected.push(f);
+      const maxBytes = attachmentMaxBytes(f);
+      if (f.size > maxBytes) {
+        sizeRejected.set(maxBytes, [...(sizeRejected.get(maxBytes) ?? []), f]);
       } else {
         sizeValid.push(f);
       }
     }
-    if (sizeRejected.length > 0) {
+    // One toast for every limit: a second toast would replace the first, and its files would vanish unexplained.
+    const sizeGroups = Array.from(sizeRejected, ([maxBytes, rejected]) => ({
+      names: rejected.map((f) => f.name).join(', '),
+      maxMb: Math.round(maxBytes / (1024 * 1024)),
+    }));
+    if (sizeGroups.length === 1) {
+      toast.error(t('chat.attachments.fileTooLarge', sizeGroups[0]));
+    } else if (sizeGroups.length > 1) {
       toast.error(
-        t('chat.attachments.fileTooLarge', {
-          names: sizeRejected.map((f) => f.name).join(', '),
-          maxMb: Math.round(CHAT_ATTACHMENT_MAX_BYTES / (1024 * 1024)),
+        t('chat.attachments.filesTooLarge', {
+          groups: sizeGroups
+            .map((group) => t('chat.attachments.filesTooLargeGroup', group))
+            .join(t('chat.attachments.filesTooLargeSeparator')),
         })
       );
     }
@@ -1424,9 +2213,7 @@ export function ChatInput({
     // produce duplicate chips and duplicate upload calls.
     const currentCount = uploadedFiles.length;
     const remaining = CHAT_ATTACHMENT_MAX_FILES - currentCount;
-    if (remaining <= 0) return;
-
-    const toAdd = sizeValid.slice(0, remaining);
+    const toAdd = sizeValid.slice(0, Math.max(0, remaining));
     if (toAdd.length < sizeValid.length) {
       toast.error(
         t('chat.attachments.tooManyFiles', {
@@ -1434,6 +2221,7 @@ export function ChatInput({
         })
       );
     }
+    if (toAdd.length === 0) return;
 
     const newFiles: UploadedFile[] = toAdd.map((file) => ({
       id: `${file.name}-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
@@ -1582,12 +2370,12 @@ export function ChatInput({
    * Both paths use the same gating as the attach control: enterprise search
    * (`mode === 'search'`) and web search do not accept attachments.
    */
-  const handlePaste = useCallback((e: React.ClipboardEvent) => {
+  const classifyPaste = useCallback((data: DataTransfer | null | undefined): PasteIntent | null => {
     if (isRegenerateMode || isSearchMode || settings.queryMode === 'web-search') {
-      return;
+      return null;
     }
-    const items = e.clipboardData?.items;
-    if (!items) return;
+    const items = data?.items;
+    if (!data || !items) return null;
 
     const fileItems: File[] = [];
     let hasFileItem = false;
@@ -1614,30 +2402,37 @@ export function ChatInput({
       }
     }
 
-    if (fileItems.length > 0) {
-      // Stop the event here — without this, bubbling causes the handler to fire
-      // once for each ancestor that also has onPaste registered, producing
-      // duplicate chips for the same paste action.
-      e.stopPropagation();
-      // Prevent the browser from trying to render the raw image data as text.
-      e.preventDefault();
-      processFiles(fileItems, { source: 'paste' });
-      return;
-    }
+    if (fileItems.length > 0) return { kind: 'files', files: fileItems };
 
     // No file items — check whether the plain text itself is large enough
     // to collapse into an attachment. Held Shift bypasses this entirely.
-    if (hasFileItem || shiftKeyHeldRef.current) return;
-    const text = e.clipboardData?.getData('text/plain') ?? '';
-    if (!text || !isLargePaste(text)) return;
+    if (hasFileItem || shiftKeyHeldRef.current) return null;
+    const text = data.getData('text/plain') ?? '';
+    return text && isLargePaste(text) ? { kind: 'text', text } : null;
+  }, [isRegenerateMode, isSearchMode, settings.queryMode]);
 
+  const handlePaste = useCallback((e: React.ClipboardEvent) => {
+    const intent = classifyPaste(e.clipboardData);
+    if (!intent) return;
+
+    // Stop the event here — without this, bubbling causes the handler to fire
+    // once for each ancestor that also has onPaste registered, producing
+    // duplicate chips for the same paste action. preventDefault keeps the
+    // browser from rendering raw image data (or the large text) into the field.
     e.stopPropagation();
     e.preventDefault();
+
+    if (intent.kind === 'files') {
+      processFiles(intent.files, { source: 'paste' });
+      return;
+    }
+
+    const { text } = intent;
     const file = createPastedTextFile(text, {
       ...DEFAULT_PASTE_ATTACHMENT_CONFIG,
       truncationNotice: t('chat.attachments.pasteTruncated', {
         defaultValue:
-          '\n\n[Content truncated — pasted text exceeded the maximum attachment size.]',
+          '\n\n[Content truncated: pasted text exceeded the maximum attachment size.]',
       }),
     });
     processFiles([file], {
@@ -1646,7 +2441,13 @@ export function ChatInput({
       pasteCharCount: text.length,
       pasteLineCount: text.split('\n').length,
     });
-  }, [processFiles, isRegenerateMode, isSearchMode, settings.queryMode]);
+  }, [processFiles, classifyPaste, t]);
+
+  /** The rich editor asks before inserting a paste: the container owns attachment and pasted-text chips. */
+  const shouldDeferPaste = useCallback(
+    (data: DataTransfer | null) => classifyPaste(data) !== null,
+    [classifyPaste],
+  );
 
   /**
    * "Show in text field" — moves a pasted-text chip's content back into the
@@ -1658,9 +2459,15 @@ export function ChatInput({
     void file.file.text().then((text) => {
       setMessage((prev) => (prev.trim() ? `${prev}\n\n${text}` : text));
       removeFile(file.id);
-      setTimeout(() => textareaRef.current?.focus(), 0);
+      setTimeout(() => composerRef.current?.focus(), 0);
     });
   }, [removeFile]);
+
+  // Added after what is already typed, never over it; nothing is sent.
+  const handleInsertPrompt = useCallback((content: string) => {
+    setMessage((prev) => (prev.trim() ? `${prev}\n\n${content}` : content));
+    setTimeout(() => composerRef.current?.focus(), 0);
+  }, []);
 
   // Track Shift key state for the paste-as-plain-text bypass (see handlePaste).
   // ClipboardEvent carries no modifier state, so it has to be tracked globally.
@@ -1695,19 +2502,6 @@ export function ChatInput({
     };
   }, []);
 
-  // Keep scroll-arrow visibility in sync with the chips container scroll state.
-  const updateChipsScrollState = useCallback(() => {
-    const el = chipsScrollRef.current;
-    if (!el) return;
-    setCanScrollLeft(el.scrollLeft > 0);
-    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
-  }, []);
-
-  // Re-check whenever the file list changes (chips added / removed).
-  useEffect(() => {
-    updateChipsScrollState();
-  }, [uploadedFiles, updateChipsScrollState]);
-
   const scrollChips = useCallback((direction: 'left' | 'right') => {
     const el = chipsScrollRef.current;
     if (!el) return;
@@ -1732,17 +2526,73 @@ export function ChatInput({
   };
 
   const hasSendableAttachment = uploadedFiles.some((f) => f.status === 'uploaded');
+  const pastedTextFiles = uploadedFiles.filter((f) => f.source === 'paste-text');
+  const uploadedNonPasteFiles = uploadedFiles.filter((f) => f.source !== 'paste-text');
+  /** A panel shown in place of the text: the attachment rail steps aside with the text. */
+  const inlinePanelOpen =
+    (isAgentChat && isAgentStrategyPanelOpen) ||
+    isModelPanelOpen ||
+    (expansionViewMode === 'inline' &&
+      ((usesScopedPanel && isAgentResourcesPanelOpen) ||
+        (!usesScopedPanel && settings.queryMode === 'agent' && isCollectionsPanelOpen) ||
+        (hubFilterQueryMode && isCollectionsPanelOpen)));
+  /** An inline filter panel keeps the chosen sources and tools in view above it; the model and strategy panels do not. */
+  const inlineFilterPanelOpen = inlinePanelOpen && !isModelPanelOpen && !(isAgentChat && isAgentStrategyPanelOpen);
+  // A paste waiting in an empty box is what the next question is about.
+  const fieldPlaceholder =
+    wantsWorkspaceName &&
+    !isActionMode &&
+    !message.trim() &&
+    uploadedFiles.some((f) => f.source === 'paste-text')
+      ? t('chat.askAboutPaste')
+      : resolvedPlaceholder;
+  // The empty chat box teaches what it takes, one hint at a time after its placeholder: `@` for sources while the
+  // field mentions them, an edition's own (people, agents, a shared chat's), and `/` while commands are on.
+  const editionHints = composerInput.hints;
+  const composerHints = useMemo(() => {
+    if (!useWorkspacePlaceholder) return [];
+    // Where `@` is off (an agent's or a project's own chat) only a list that replaces the plain chat's is taught.
+    const mentionHints = editionHints?.only
+      ? editionHints.list
+      : mentionsOff
+        ? []
+        : [t('chat.hints.sources'), ...(editionHints?.list ?? [])];
+    const commands = !editionHints?.only && harnessOn ? [t('chat.hints.commands')] : [];
+    return [...mentionHints, ...commands];
+  }, [useWorkspacePlaceholder, editionHints, mentionsOff, harnessOn, t]);
+  const hintList = useMemo(() => [fieldPlaceholder, ...composerHints], [fieldPlaceholder, composerHints]);
+  const rotatingPlaceholder = useRotatingHint(
+    hintList,
+    fieldPlaceholder === resolvedPlaceholder &&
+      !waitingForYou &&
+      !message &&
+      !interimTranscript &&
+      !isListening &&
+      !isActionMode &&
+      !quotedExcerpt,
+  );
   const hasContent = Boolean(message.trim()) || hasSendableAttachment || isListening || Boolean(quotedExcerpt);
   const hasUploadingAttachments = uploadedFiles.some((f) => f.status === 'uploading');
   const canSubmit =
     (hasContent || activeMessageAction !== null) &&
     !isUniversalAgentLoading &&
-    !hasUploadingAttachments;
+    !hasUploadingAttachments &&
+    !commandBlocked;
+  // Stop gives way to Send while there is a question to queue behind the running answer. A run that takes a
+  // message into it keeps Stop: the steer button sends then.
+  const showStop = runBusy && !(queueDuringRun && hasContent && activeMessageAction === null && !canSteer);
+  /** Optical pull for the toolbar's first control: its 16px glyph then sits on the text's left edge. */
+  const firstToolbarControlPull = touch ? 0 : 'calc(var(--space-1) / 4 - var(--space-2))';
 
-  // Display value combines committed text with interim speech so users see real-time feedback
-  const displayValue = interimTranscript
-    ? message + (message.length > 0 ? ' ' : '') + interimTranscript
-    : message;
+  // Send takes Stop's place in the same button, so focus normally stays put. If the button was
+  // replaced instead and focus fell to the page, it goes back to the editor.
+  useEffect(() => {
+    if (showStop || !stopHadFocusRef.current) return;
+    stopHadFocusRef.current = false;
+    if (typeof document !== 'undefined' && (document.activeElement === document.body || !document.activeElement)) {
+      composerRef.current?.focus();
+    }
+  }, [showStop]);
 
   const speechTooltip =
     speechUnavailableReason === 'stt-not-configured'
@@ -1776,9 +2626,16 @@ export function ChatInput({
     if (!modeChromeOpen && !isCollectionsPanelOpen && !isModelPanelOpen && !showUploadArea) return;
     function handleClickOutside(e: MouseEvent) {
       if (expansionViewMode === 'overlay') return;
-      // A dialog opened from a panel (an MCP server's key) is portaled outside the input; closing
-      // the panel on a click inside it would unmount the dialog under the person typing.
-      if ((e.target as Element | null)?.closest?.('[role="dialog"], [role="alertdialog"]')) return;
+      // A dialog or menu opened from a panel (an MCP server's key, a row's actions) is portaled outside
+      // the input; closing the panel on a click inside it would unmount what it opened.
+      if (
+        (e.target as Element | null)?.closest?.(
+          '[role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]'
+        )
+      )
+        return;
+      // While a modal opened from a panel is up, a click beside it only closes that modal.
+      if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) return;
 
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         dismissExpansionPanelsRef.current();
@@ -1789,9 +2646,10 @@ export function ChatInput({
   }, [modeChromeOpen, isCollectionsPanelOpen, isModelPanelOpen, showUploadArea, expansionViewMode]);
 
   // All Records dock: shrink when the click lands outside it. Draft text and
-  // applied filters stay; only the open panels close.
+  // applied filters stay; only the open panels close. Like the chat composer's own outside click, a click in the
+  // larger apps panel or in a dialog opened from a panel belongs to the composer: both are portaled outside it.
   useEffect(() => {
-    if (variant !== 'widget' || !expandable) return;
+    if (variant !== 'widget' || !expandable || ownOverlayOpen) return;
     const shrink = () => {
       setIsExpanded(false);
       setIsCollectionsPanelOpen(false);
@@ -1811,7 +2669,16 @@ export function ChatInput({
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
-  }, [variant, expandable]);
+  }, [variant, expandable, ownOverlayOpen]);
+
+  // When this composer's larger apps panel stops showing, for whatever reason (closed, collapsed, or the composer
+  // left the page), the shared view mode goes back to inline: a composer opened later must not inherit it.
+  useEffect(() => {
+    if (!ownOverlayOpen) return;
+    return () => {
+      if (useChatStore.getState().expansionViewMode === 'overlay') setExpansionViewMode('inline');
+    };
+  }, [ownOverlayOpen, setExpansionViewMode]);
 
   const handleExpand = () => {
     if (expandable && !isExpanded) {
@@ -1829,7 +2696,8 @@ export function ChatInput({
       isCollectionsPanelOpen,
       expansionViewMode,
       showUploadArea,
-      uploadedFiles.length > 0,
+      uploadedNonPasteFiles.length > 0,
+      pastedTextFiles.length > 0,
       showSelectedCollectionsRow,
       Boolean(quotedExcerpt),
     ].join('|'),
@@ -1837,8 +2705,8 @@ export function ChatInput({
 
   // Auto-focus the textarea when expanding from widget to full
   useEffect(() => {
-    if (isExpanded && variant === 'widget' && textareaRef.current) {
-      textareaRef.current.focus();
+    if (isExpanded && variant === 'widget') {
+      composerRef.current?.focus();
     }
   }, [isExpanded, variant]);
 
@@ -1873,8 +2741,8 @@ export function ChatInput({
           maxWidth: '100%',
           margin: '0 auto',
           pointerEvents: 'auto',
-          background: 'color-mix(in srgb, var(--olive-1) 42%, transparent)',
-          border: '1px solid var(--olive-3)',
+          background: 'color-mix(in srgb, var(--surface-raised) 42%, transparent)',
+          border: '1px solid var(--border-subtle)',
           backdropFilter: 'var(--frost-filter)',
           WebkitBackdropFilter: 'var(--frost-filter)',
           borderRadius: 'var(--radius-1)',
@@ -1890,7 +2758,7 @@ export function ChatInput({
           justify="between"
           gap="1"
           onClick={isMobile ? (event) => { if (event.target === event.currentTarget) handleExpand(); } : undefined}
-          style={{ height: isMobile ? TOUCH_TARGET_PX : 26 }}
+          style={{ height: touch ? TOUCH_TARGET_PX : 26 }}
         >
           {!isAgentChat && (
             <IconButton
@@ -1899,44 +2767,57 @@ export function ChatInput({
               size="2"
               onClick={handleExpand}
               aria-label={t('chat.expandComposer', { defaultValue: 'Expand composer' })}
-              style={{ margin: 0, cursor: 'pointer', flexShrink: 0, width: 26, height: 26, minWidth: 26, minHeight: 26, padding: 0, ...touchTarget(isMobile) }}
+              style={{ margin: 0, cursor: 'pointer', flexShrink: 0, width: 26, height: 26, minWidth: 26, minHeight: 26, padding: 0, ...touchTarget(touch) }}
             >
-              <MaterialIcon name="add" size={16} color="var(--neutral-11)" />
+              <MaterialIcon name="add" size={16} color="var(--text-secondary)" />
             </IconButton>
           )}
 
-          {/* Input field */}
-          <MentionComposerField
-            value={displayValue}
-            mentions={mentions}
-            onChange={setMessage}
-            onMentionsChange={setMentions}
-            onKeyDown={handleKeyDown}
-            onFocus={handleExpand}
-            placeholder={resolvedWidgetPlaceholder}
-            parent={mentionParent}
-            selection={mentionSelection}
-            mentionsOff={mentionsOff}
-            onSelectionChange={onMentionSelectionChange}
-            aria-label={resolvedWidgetPlaceholder}
-            style={{
-              flex: 1,
-              fontSize: 'var(--font-size-2)',
-              fontFamily: 'Manrope, sans-serif',
-              lineHeight: '20px',
-              minWidth: 0,
-              height: 20,
-              overflow: 'hidden',
-            }}
-          />
+          {/* Input field: the same field as expanded, one line tall, so the draft and its chips mean the same in both. */}
+          <div style={{ flex: 1, minWidth: 0, height: 20, overflow: 'hidden' }}>
+            <chatSlots.ComposerField
+              rich={composerInput.rich}
+              ref={composerRef}
+              value={message}
+              interim={interimTranscript}
+              onChange={setMessage}
+              mentions={mentions}
+              onMentionsChange={setMentions}
+              onKeyDown={handleKeyDown}
+              onFocus={handleExpand}
+              placeholder={resolvedWidgetPlaceholder}
+              ariaLabel={resolvedWidgetPlaceholder}
+              maxHeightPx={20}
+              mentionParent={mentionParent}
+              mentionSelection={mentionSelection}
+              onMentionSelectionChange={onMentionSelectionChange}
+              mentionContext={mentionContext}
+              mentionsOff={mentionsOff}
+            />
+          </div>
 
           {/* Send / Stop — same contract as full composer */}
-          {isStreaming ? (
+          {canSteer && (message.trim() || hasSendableAttachment) && (
+            <IconButton
+              variant="solid"
+              size="2"
+              onClick={handleSubmit}
+              aria-label={t('chat.steering.send')}
+              data-testid="chat-steer-button"
+              style={{ margin: 0, backgroundColor: activeToggleColor }}
+            >
+              <MaterialIcon name="arrow_upward" size={ICON_SIZES.PRIMARY} color="white" />
+            </IconButton>
+          )}
+          {showStop ? (
+            // aria-disabled, not disabled, once Stop is pressed: a disabled button drops keyboard focus to the page.
             <IconButton
               variant="solid"
               size="2"
               onClick={handleStopStream}
-              disabled={isStopping}
+              onFocus={() => { stopHadFocusRef.current = true; }}
+              onBlur={() => { stopHadFocusRef.current = false; }}
+              aria-disabled={isStopping || undefined}
               aria-label={t('chat.stopGenerating', { defaultValue: 'Stop generating' })}
               data-testid="chat-stop-button"
               style={{
@@ -1945,19 +2826,18 @@ export function ChatInput({
                 height: 26,
                 minWidth: 26,
                 padding: 0,
-                ...touchTarget(isMobile),
+                ...touchTarget(touch),
                 borderRadius: 'var(--radius-2)',
-                backgroundColor: 'var(--emerald-9)',
-                color: 'white',
-                opacity: isStopping ? 0.6 : 1,
                 cursor: isStopping ? 'default' : 'pointer',
               }}
             >
               <StopMark />
             </IconButton>
           ) : (
+            // Quiet while there is nothing to send, the brand solid once there is.
             <IconButton
-              variant="solid"
+              variant={canSubmit ? 'solid' : 'ghost'}
+              color={canSubmit ? undefined : 'gray'}
               size="2"
               onClick={(event) => {
                 if (!canSubmit) {
@@ -1974,57 +2854,44 @@ export function ChatInput({
                 height: 26,
                 minWidth: 26,
                 padding: 0,
-                ...touchTarget(isMobile),
+                ...touchTarget(touch),
                 borderRadius: 'var(--radius-2)',
-                backgroundColor: canSubmit ? 'var(--emerald-9)' : 'transparent',
-                color: canSubmit ? 'white' : 'var(--neutral-11)',
-                opacity: 1,
                 cursor: canSubmit ? 'pointer' : 'default',
+                transition: 'background-color var(--motion-micro) var(--motion-ease)',
               }}
             >
-              <MaterialIcon
-                name="arrow_upward"
-                size={16}
-                color={canSubmit ? 'white' : 'var(--neutral-11)'}
-              />
+              <MaterialIcon name="arrow_upward" size={16} />
             </IconButton>
           )}
         </Flex>
+        <PastedSecretDialog
+          open={secretFound}
+          onSendWithout={sendWithSecretRemoved}
+          onSaveAsCredential={saveSecretAsCredential}
+          onKeepEditing={() => setSecretFound(false)}
+        />
       </Flex>
     );
   }
 
   const composerActive =
-    !isStreaming && (isInputFocused || message.trim() || isEditMode || isListening);
-
-  const textareaLayoutStyle: React.CSSProperties = {
-    width: '100%',
-    backgroundColor: 'transparent',
-    outline: 'none',
-    border: 'none',
-    fontSize: 'var(--font-size-2)',
-    lineHeight: '20px',
-    letterSpacing: 0,
-    resize: 'none',
-    maxHeight: '160px',
-    fontFamily: 'Manrope, sans-serif',
-    height: 'auto',
-    overflow: 'auto',
-    padding: 0,
-    margin: 0,
-  };
-
-  const syncTextareaHeight = (e: React.FormEvent<HTMLTextAreaElement>) => {
-    const target = e.currentTarget;
-    target.style.height = 'auto';
-    target.style.height = `${Math.min(target.scrollHeight, 160)}px`;
-  };
+    !showStop && (isInputFocused || message.trim() || isEditMode || isListening);
+  // A panel shown in the composer reads on an opaque shell, as the design does above phone widths. Border and
+  // shadow still follow focus: a panel opening is not the reader typing.
+  const opaqueShell = composerActive || message.trim() || isListening || (!isMobile && inlinePanelOpen);
 
   return (
     <>
+    {emptyChatRows.length > 0 ? (
+      <Box style={{ width: '100%' }}>
+        <BuiltinResultRows rows={emptyChatRows} rowKey={activeSlotId ?? NEW_CHAT_KEY} afterPairs={0} last />
+      </Box>
+    ) : null}
     <Flex
       ref={containerRef}
       data-composer-shell=""
+      // Lets a popover from an extension line up with the composer card.
+      data-composer-card
       direction="column"
       align="stretch"
       onPaste={handlePaste}
@@ -2038,59 +2905,52 @@ export function ChatInput({
         boxSizing: 'border-box',
         overflow: 'hidden',
         pointerEvents: 'auto',
-        fontFamily: 'Manrope, sans-serif',
-        backdropFilter:
-          dockGlass || !(composerActive || message.trim() || isListening) ? 'var(--frost-filter)' : 'none',
-        WebkitBackdropFilter:
-          dockGlass || !(composerActive || message.trim() || isListening) ? 'var(--frost-filter)' : 'none',
-        background: dockGlass
-          ? 'color-mix(in srgb, var(--olive-1) 42%, transparent)'
-          : composerActive || message.trim() || isListening
-            ? 'var(--olive-2)'
-            : 'var(--effects-translucent)',
+        fontFamily: 'var(--default-font-family)',
+        backdropFilter: opaqueShell ? 'none' : 'var(--frost-filter)',
+        WebkitBackdropFilter: opaqueShell ? 'none' : 'var(--frost-filter)',
+        background: opaqueShell ? 'var(--surface-subtle)' : 'var(--effects-translucent)',
         boxShadow:
           composerActive || message.trim() || isListening
             ? '0 12px 32px -16px rgba(0, 9, 50, 0.12), 0 12px 60px 0 rgba(0, 0, 0, 0.15)'
             : 'none',
-        transition: 'background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease',
-        // The dock sits over a table; a full-strength accent line reads heavier there than in chat.
+        transition:
+          'background-color var(--motion-micro) var(--motion-ease), border-color var(--motion-micro) var(--motion-ease), box-shadow var(--motion-micro) var(--motion-ease)',
         border: composerActive
-          ? `1px solid ${dockGlass ? 'var(--accent-a7)' : 'var(--accent-11)'}`
-          : '1px solid var(--olive-3)',
+          ? '1px solid var(--accent-11)'
+          : temporaryChat
+            ? '1px dashed var(--orange-8)'
+            : '1px solid var(--border-subtle)',
         borderRadius: 'var(--radius-1)',
       }}
     >
-      {/* Selected filters — same horizontal padding as the textarea/toolbar */}
-      {showSelectedCollectionsRow && (
-        <Flex
-          align="center"
-          style={{
-            width: '100%',
-            minWidth: 0,
-            boxSizing: 'border-box',
-            backgroundColor: dockGlass ? 'transparent' : 'var(--slate-1)',
-            borderBottom: '1px solid var(--olive-3)',
-            padding: 8,
+      {/* Editing or regenerating resends the turn's own filters, so the composer's chips would not apply. */}
+      {showComposerFilters && !activeMessageAction && (
+        <ComposerFiltersRow
+          onOpenFilters={() => {
+            if (isMobile) {
+              setMobileOptionsPanel('filters');
+              setIsMobileOptionsOpen(true);
+            } else if (isCompactToolbar) {
+              setCompactMenuView('filters');
+              setIsCompactMenuOpen(true);
+            } else {
+              setIsComposerFiltersOpen(true);
+            }
           }}
-        >
-          <SelectedCollections
-            collections={selectedCollections}
-            removable={!isRegenerateMode}
-            onRemove={isRegenerateMode ? undefined : handleRemoveCollection}
-          />
-        </Flex>
+          onEmptied={() => composerRef.current?.focus()}
+        />
       )}
 
-      {/* Uploaded Files Preview — inside the same bordered composer */}
-      {uploadedFiles.length > 0 && (
+      {/* Uploaded Files Preview — inside the same bordered composer. Pastes ride on the chip rail instead. */}
+      {uploadedNonPasteFiles.length > 0 && (
         <Flex
           align="center"
           style={{
             width: '100%',
             minWidth: 0,
             boxSizing: 'border-box',
-            backgroundColor: dockGlass ? 'transparent' : 'var(--slate-1)',
-            borderBottom: '1px solid var(--olive-3)',
+            backgroundColor: 'var(--surface-raised)',
+            borderBottom: '1px solid var(--border-subtle)',
             padding: 'var(--space-3) var(--space-4)',
             gap: 'var(--space-1)',
           }}
@@ -2106,20 +2966,19 @@ export function ChatInput({
                 justifyContent: 'center',
                 width: 24,
                 height: 24,
-                borderRadius: 'var(--radius-round)',
-                backgroundColor: 'var(--slate-4)',
+                borderRadius: '50%',
+                backgroundColor: 'var(--fill-hover)',
                 cursor: 'pointer',
               }}
               aria-label={t('chat.scrollAttachmentsLeft')}
             >
-              <MaterialIcon name="chevron_left" size={16} color="var(--slate-11)" />
+              <MaterialIcon name="chevron_left" size={16} color="var(--text-secondary)" />
             </Box>
           )}
 
           {/* Scrollable chips row */}
           <Box
             ref={chipsScrollRef}
-            onScroll={updateChipsScrollState}
             style={{
               flex: 1,
               overflowX: 'auto',
@@ -2129,28 +2988,18 @@ export function ChatInput({
             className="no-scrollbar"
           >
           <Flex gap="2" style={{ minWidth: 'max-content' }}>
-            {uploadedFiles.map((file) => (
-              file.source === 'paste-text' ? (
-                <PastedTextChip
-                  key={file.id}
-                  file={file}
-                  onPreview={() => setTextPreviewFileId(file.id)}
-                  onShowInTextField={() => handleShowInTextField(file)}
-                  onRemove={() => removeFile(file.id)}
-                  onRetry={() => retryFile(file.id)}
-                />
-              ) : (
+            {uploadedNonPasteFiles.map((file) => (
               <Box
                 key={file.id}
                 style={{
                   flexShrink: 0,
                   width: '196px',
                   padding: 'var(--space-2)',
-                  backgroundColor: 'var(--olive-a2)',
+                  backgroundColor: 'var(--surface-subtle)',
                   border:
                     file.status === 'error'
                       ? '1px solid var(--red-7)'
-                      : '1px solid var(--olive-3)',
+                      : '1px solid var(--border-subtle)',
                   borderRadius: 'var(--radius-1)',
                 }}
               >
@@ -2187,7 +3036,7 @@ export function ChatInput({
                           <Spinner
                             size={14}
                             thickness={1.5}
-                            color="var(--slate-11)"
+                            color="var(--text-secondary)"
                             ariaLabel={`Uploading ${file.name}`}
                           />
                         </Box>
@@ -2224,7 +3073,7 @@ export function ChatInput({
                           <MaterialIcon
                             name="close"
                             size={ICON_SIZES.SECONDARY}
-                            color="var(--slate-11)"
+                            color="var(--text-secondary)"
                           />
                         </IconButton>
                       </Flex>
@@ -2237,7 +3086,7 @@ export function ChatInput({
                       size="1"
                       weight="medium"
                       style={{
-                        color: 'var(--slate-12)',
+                        color: 'var(--text-primary)',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap'
@@ -2248,7 +3097,7 @@ export function ChatInput({
                     <Text
                       size="1"
                       style={{
-                        color: file.status === 'error' ? 'var(--red-11)' : 'var(--slate-11)',
+                        color: file.status === 'error' ? 'var(--red-11)' : 'var(--text-secondary)',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
@@ -2264,29 +3113,8 @@ export function ChatInput({
                   </Flex>
                 </Flex>
               </Box>
-              )
             ))}
 
-            {/* Add Button */}
-            <Box
-              onClick={() => fileInputRef.current?.click()}
-              style={{
-                flexShrink: 0,
-                width: '76px',
-                border: '1px dashed var(--accent-9)',
-                borderRadius: 'var(--radius-1)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                transition: 'background-color 0.15s',
-                backgroundColor: isAddFileButtonHovered ? 'var(--accent-a2)' : 'transparent',
-              }}
-              onMouseEnter={() => setIsAddFileButtonHovered(true)}
-              onMouseLeave={() => setIsAddFileButtonHovered(false)}
-            >
-              <MaterialIcon name="add" size={24} color="var(--accent-9)" />
-            </Box>
           </Flex>
           </Box>
 
@@ -2301,13 +3129,13 @@ export function ChatInput({
                 justifyContent: 'center',
                 width: 24,
                 height: 24,
-                borderRadius: 'var(--radius-round)',
-                backgroundColor: 'var(--slate-4)',
+                borderRadius: '50%',
+                backgroundColor: 'var(--fill-hover)',
                 cursor: 'pointer',
               }}
               aria-label={t('chat.scrollAttachmentsRight')}
             >
-              <MaterialIcon name="chevron_right" size={16} color="var(--slate-11)" />
+              <MaterialIcon name="chevron_right" size={16} color="var(--text-secondary)" />
             </Box>
           )}
         </Flex>
@@ -2320,8 +3148,8 @@ export function ChatInput({
             width: '100%',
             minWidth: 0,
             boxSizing: 'border-box',
-            background: 'var(--olive-1)',
-            borderBottom: '1px solid var(--olive-5)',
+            background: 'var(--surface-raised)',
+            borderBottom: '1px solid var(--border-strong)',
             padding: 'var(--space-3) var(--space-4)',
           }}
         >
@@ -2359,10 +3187,26 @@ export function ChatInput({
         minWidth: 0,
         boxSizing: 'border-box',
         position: 'relative',
-        // Bottom matches the sides so the toolbar buttons sit the same distance from both edges.
-        padding: '12px 16px 16px',
+        // 10px above and below, 16px at the sides: with the 20px text line and the 40px toolbar
+        // row the resting composer is 94px tall.
+        padding: 'calc(var(--space-2) + var(--space-1) / 2) var(--space-4)',
       }}
     >
+      {pendingEngineShown || repoChipShown || gateChipsShown ? (
+        <Flex gap="2" wrap="wrap" style={{ minWidth: 0 }}>
+          {gateChipsShown ? <RunGateChips agentScoped={isAgentChat} /> : null}
+          {newChatNoMessage ? <PendingEngineChip agentId={agentId ?? null} /> : null}
+          {repoMenuEnabled ? <RepositoryChip session={repoSession} agentId={agentId ?? null} /> : null}
+        </Flex>
+      ) : null}
+      {repoMenuEnabled ? <RepositoryPickerDialog session={repoSession} agentId={agentId ?? null} /> : null}
+      <PastedSecretDialog
+        open={secretFound}
+        onSendWithout={sendWithSecretRemoved}
+        onSaveAsCredential={saveSecretAsCredential}
+        onKeepEditing={() => setSecretFound(false)}
+      />
+
       {/* Hidden file input - always rendered so add button can access it */}
       <input
         ref={fileInputRef}
@@ -2399,7 +3243,7 @@ export function ChatInput({
               <MaterialIcon
                 name={isDragging ? 'file_upload' : 'add'}
                 size={isDragging ? 32 : 24}
-                color={isDragging ? 'var(--accent-9)' : 'var(--slate-9)'}
+                color={isDragging ? 'var(--accent-11)' : 'var(--slate-11)'}
               />
               <Text
                 size="2"
@@ -2411,7 +3255,7 @@ export function ChatInput({
               <Text size="1" style={{ color: 'var(--slate-11)' }}>
                 {t('chat.supportsFileTypes', { types: SUPPORTED_FILE_TYPES.join(', ') })}
               </Text>
-              <Text size="1" style={{ color: 'var(--slate-10)' }}>
+              <Text size="1" style={{ color: 'var(--slate-11)' }}>
                 {uploadedFiles.length > 0
                   ? t('chat.uploadFilesRemaining', {
                       remaining: CHAT_ATTACHMENT_MAX_FILES - uploadedFiles.length,
@@ -2422,6 +3266,33 @@ export function ChatInput({
             </Flex>
           </Box>
         </Flex>
+      )}
+
+      {/* Attachments ride inside the bar as the first row of the text column, 12px above the text: the selected
+          sources and pastes on one rail. */}
+      {pillStripVisible({ inlineFilterPanelOpen, inlinePanelOpen, showSelectedCollectionsRow, hasExtraFilterChips, pastedTextCount: pastedTextFiles.length }) && (
+        <SelectedFiltersRow
+          collections={showSelectedCollectionsRow ? selectedCollections : []}
+          removable={!isRegenerateMode}
+          onRemove={isRegenerateMode ? undefined : handleRemoveCollection}
+          selection={isRegenerateMode ? undefined : mentionSelection}
+          onSelectionChange={isRegenerateMode ? undefined : onMentionSelectionChange}
+          toolGroups={showSelectedCollectionsRow ? selectedToolGroups : []}
+          onRemoveToolGroup={removeSelectedToolGroup}
+          onEmptied={() => composerRef.current?.focus()}
+        >
+          {/* Pastes ride with the text, so they step aside with it. */}
+          {!inlinePanelOpen &&
+            pastedTextFiles.map((file) => (
+              <PastedTextChip
+                key={file.id}
+                file={file}
+                onPreview={() => setTextPreviewFileId(file.id)}
+                onRemove={() => removeFile(file.id)}
+                onRetry={() => retryFile(file.id)}
+              />
+            ))}
+        </SelectedFiltersRow>
       )}
 
       {/* Input or expansion panel (mutually exclusive) */}
@@ -2442,10 +3313,14 @@ export function ChatInput({
         </ChatInputExpansionPanel>
       ) : isModelPanelOpen ? (
         <ChatInputExpansionPanel
+          id={modelPanelId}
           open={isModelPanelOpen}
-          onClose={() => setIsModelPanelOpen(false)}
+          onClose={() => {
+            // Escape: the panel goes and focus goes back to the chip that opened it.
+            setIsModelPanelOpen(false);
+            modelChipRef.current?.focus();
+          }}
           height="auto"
-          maxHeight="380px"
         >
           <ModelSelectorPanel
             selectedModel={displayModel}
@@ -2470,16 +3345,25 @@ export function ChatInput({
         </ChatInputExpansionPanel>
       ) : !usesScopedPanel && settings.queryMode === 'agent' && isCollectionsPanelOpen && expansionViewMode === 'inline' ? (
         <ChatInputExpansionPanel
+          // The apps panel is 392px tall in both tabs.
+          height="392px"
           open={isCollectionsPanelOpen}
           onClose={() => {
             setIsCollectionsPanelOpen(false);
             setExpansionViewMode('inline');
           }}
         >
-          <UniversalAgentResourcesPanel viewMode="inline" onToggleView={handleToggleView} />
+          <UniversalAgentResourcesPanel
+            viewMode="inline"
+            onToggleView={handleToggleView}
+            selection={composerFilters}
+            onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
+            onClose={dismissExpansionPanels}
+          />
         </ChatInputExpansionPanel>
       ) : hubFilterQueryMode && isCollectionsPanelOpen && expansionViewMode === 'inline' ? (
         <ChatInputExpansionPanel
+          height="392px"
           open={isCollectionsPanelOpen}
           onClose={() => {
             setIsCollectionsPanelOpen(false);
@@ -2489,6 +3373,7 @@ export function ChatInput({
           <ConnectorsCollectionsPanel
             selection={composerFilters}
             onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
+            onClose={dismissExpansionPanels}
             viewMode="inline"
             onToggleView={handleToggleView}
           />
@@ -2496,54 +3381,82 @@ export function ChatInput({
       ) : ((usesScopedPanel && isAgentResourcesPanelOpen) || assistantCollectionsOverlayActive) &&
         expansionViewMode === 'overlay' ? (
         /* Render textarea underneath while overlay is open */
-        <MentionComposerField
+        <chatSlots.ComposerField
+          rich={composerInput.rich}
+          shouldDeferPaste={shouldDeferPaste}
           value={message}
-          mentions={mentions}
           onChange={setMessage}
+          mentions={mentions}
           onMentionsChange={setMentions}
           onKeyDown={handleKeyDown}
           onFocus={() => setIsInputFocused(true)}
           onBlur={() => setIsInputFocused(false)}
           placeholder={resolvedPlaceholder}
-          parent={mentionParent}
-          selection={mentionSelection}
+          ariaLabel={resolvedPlaceholder}
+          mentionParent={mentionParent}
+          mentionSelection={mentionSelection}
+          onMentionSelectionChange={onMentionSelectionChange}
+          mentionContext={mentionContext}
           mentionsOff={mentionsOff}
-          onSelectionChange={onMentionSelectionChange}
-          multiline
-          style={{ ...textareaLayoutStyle, color: 'var(--slate-11)' }}
-          onInput={syncTextareaHeight}
+          muted
         />
       ) : !showUploadArea || isActionMode ? (
         // isActionMode keeps the textarea visible even when showUploadArea is true,
         // so the user can see / edit their query during edit or regenerate flows.
         // In regenerate mode the textarea is disabled and text is rendered dimmed;
         // in edit mode it is fully editable (focused immediately on activation).
-        <MentionComposerField
-          ref={textareaRef}
-          value={displayValue}
-          mentions={mentions}
-          onChange={setMessage}
-          onMentionsChange={setMentions}
-          onKeyDown={handleKeyDown}
-          onFocus={() => setIsInputFocused(true)}
-          onBlur={() => setIsInputFocused(false)}
-          placeholder={isListening ? t('chat.listening') : resolvedPlaceholder}
-          readOnly={isRegenerateMode}
-          parent={mentionParent}
-          selection={mentionSelection}
-          mentionsOff={mentionsOff}
-          onSelectionChange={onMentionSelectionChange}
-          multiline
-          style={{
-            ...textareaLayoutStyle,
-            color: isRegenerateMode ? 'var(--slate-a8)' : 'var(--neutral-12)',
-          }}
-          onInput={syncTextareaHeight}
-        />
+        <Box ref={composerBoxRef} style={{ position: 'relative', width: '100%' }}>
+          <SlashCommandMenu
+            open={slashMenuOpen && !isActionMode}
+            entries={slashEntries}
+            highlighted={menuIndex}
+            onHighlight={setMenuIndex}
+            onSelect={selectCommand}
+            onDismiss={() => setDismissedMenuText(message)}
+            inputRef={composerBoxRef}
+            announcement={menuAnnouncement}
+            reasonValues={repoReasonValues}
+          />
+          <chatSlots.ComposerField
+            rich={composerInput.rich}
+            shouldDeferPaste={shouldDeferPaste}
+            ref={composerRef}
+            value={message}
+            interim={interimTranscript}
+            onChange={setMessage}
+            mentions={mentions}
+            onMentionsChange={setMentions}
+            onKeyDown={handleKeyDown}
+            onFocus={() => setIsInputFocused(true)}
+            onBlur={() => setIsInputFocused(false)}
+            placeholder={isListening ? t('chat.listening') : rotatingPlaceholder}
+            ariaLabel={isListening ? t('chat.listening') : fieldPlaceholder}
+            ariaDescription={!isActionMode && composerHints.length > 0 ? composerHints.join('. ') : undefined}
+            readOnly={isRegenerateMode}
+            mentionParent={mentionParent}
+            mentionSelection={mentionSelection}
+            onMentionSelectionChange={onMentionSelectionChange}
+            mentionContext={mentionContext}
+            mentionsOff={mentionsOff}
+            listboxControls={slashMenuOpen ? SLASH_MENU_ID : undefined}
+            listboxActiveDescendant={
+              slashMenuOpen && slashEntries[menuIndex] ? slashOptionId(slashEntries[menuIndex].id) : undefined
+            }
+          />
+          {commandState.phase === 'args' && !isActionMode ? <CommandArgsBar state={commandState} /> : null}
+          {(commandState.phase === 'builtin' || commandState.phase === 'word') && !isActionMode && !slashMenuOpen ? (
+            <BuiltinCommandBar state={commandState} announcement={menuAnnouncement} reasonValues={repoReasonValues} />
+          ) : null}
+        </Box>
       ) : null}
 
-      {/* Bottom controls — fixed 32px row so left/right share one baseline */}
-      <Flex align="center" justify="between" style={{ width: '100%', minWidth: 0, minHeight: 32 }}>
+      {composerInput.overlay}
+
+      {/* Bottom controls: one 40px row (the model group's height) so left/right share one baseline, phones included;
+          44px touch targets make it taller. */}
+      {/* The first control's box is pulled 7px left so its glyph, not its box, lines up with the text above.
+          Not on touch screens, where the controls grow to 44px and there is no space to hang off the edge. */}
+      <Flex align="center" justify="between" style={{ width: '100%', minWidth: 0, minHeight: 'var(--space-7)' }}>
         {/* Left side — search-view toggle (hidden for agent-scoped chats, which don't
             support the keyword-search-results view), plus the "+" attach & capabilities button. */}
         <Flex align="center" gap="1" style={{ minWidth: 0 }}>
@@ -2574,7 +3487,12 @@ export function ChatInput({
                         setMode('search');
                       }
                 }
-                style={{ ...composerIconButtonStyle, ...touchTarget(isMobile), cursor: isRegenerateMode ? 'default' : 'pointer' }}
+                style={{
+                  ...composerIconButtonStyle,
+                  ...touchTarget(touch),
+                  marginLeft: firstToolbarControlPull,
+                  cursor: isRegenerateMode ? 'default' : 'pointer',
+                }}
               >
                 <MaterialIcon
                   name={isSearchMode ? 'chat' : 'search'}
@@ -2627,9 +3545,43 @@ export function ChatInput({
                 disabled={isRegenerateMode}
                 activeIconColor={toolbarIconColor}
                 onAttachFiles={toggleUploadArea}
-                {...plusMenuCapabilities}
+                // Agent chats have no search toggle, so the + is the first control and takes the pull.
+                triggerStyle={{ ...touchTarget(touch), ...(isAgentChat ? { marginLeft: firstToolbarControlPull } : null) }}
+                {...menuCapabilities}
+                repository={repositoryMenuEntry}
+                gates={gatesMenuEntry}
               />
             )
+          )}
+
+          {isPromptLibraryEnabled && !isSearchMode && (
+            <Tooltip content={t('chat.promptLibrary.title')} side="top">
+              <IconButton
+                type="button"
+                className="touch-size"
+                variant="ghost"
+                color="gray"
+                size="2"
+                disabled={isRegenerateMode}
+                aria-label={t('chat.promptLibrary.title')}
+                onClick={() => {
+                  // an open panel or upload area hides the text field the prompt goes into
+                  dismissExpansionPanels();
+                  setIsPromptLibraryOpen(true);
+                }}
+                style={{ ...composerIconButtonStyle, ...touchTarget(isMobile), cursor: isRegenerateMode ? 'default' : 'pointer' }}
+              >
+                <MaterialIcon name="bookmarks" size={16} color={isRegenerateMode ? 'var(--slate-5)' : toolbarIconColor} />
+              </IconButton>
+            </Tooltip>
+          )}
+          {isPromptLibraryEnabled && promptLibraryShown.value && (
+            <PromptLibraryDialog
+              open={promptLibraryShown.open}
+              onOpenChange={setIsPromptLibraryOpen}
+              draft={message}
+              onInsert={handleInsertPrompt}
+            />
           )}
         </Flex>
 
@@ -2639,14 +3591,17 @@ export function ChatInput({
             /* Mobile: meatball opens bottom sheet; mic stays inline (attach files lives in the + menu). */
             <Flex align="center" gap="1">
               <IconButton
+                aria-label={t('common.moreOptions')}
                 variant="ghost"
                 color="gray"
                 size="2"
-                aria-label={t('common.moreOptions')}
-                onClick={() => setIsMobileOptionsOpen(true)}
-                style={{ margin: 0, ...touchTarget(isMobile), cursor: 'pointer' }}
+                onClick={() => {
+                  setMobileOptionsPanel('root');
+                  setIsMobileOptionsOpen(true);
+                }}
+                style={{ margin: 0, ...touchTarget(touch), cursor: 'pointer' }}
               >
-                <MaterialIcon name="more_horiz" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
+                <MaterialIcon name="more_horiz" size={ICON_SIZES.PRIMARY} color={toolbarIconColor} />
               </IconButton>
               <SpeechInputButton
                 tooltip={speechTooltip}
@@ -2655,14 +3610,20 @@ export function ChatInput({
                 isSupported={isSpeechSupported}
                 isDisabled={isSpeechButtonDisabled}
                 isRegenerateMode={isRegenerateMode}
-                activeIconColor={activeIconColor}
+                activeIconColor={toolbarIconColor}
                 onToggle={toggleSpeech}
-                style={touchTarget(isMobile)}
+                style={touchTarget(touch)}
               />
             </Flex>
           ) : isCompactToolbar ? (
             /* Compact desktop: overflow popover with all secondary controls */
-            <Popover.Root open={isCompactMenuOpen} onOpenChange={setIsCompactMenuOpen}>
+            <Popover.Root
+              open={isCompactMenuOpen}
+              onOpenChange={(open) => {
+                setIsCompactMenuOpen(open);
+                if (!open) setCompactMenuView('root');
+              }}
+            >
               <Popover.Trigger>
                 <IconButton
                   variant={isCompactMenuOpen ? 'soft' : 'ghost'}
@@ -2679,17 +3640,68 @@ export function ChatInput({
                 side="top"
                 align="end"
                 style={{
+                  ...COMPOSER_POPOVER_FITS_VIEWPORT,
                   padding: 'var(--space-2)',
                   minWidth: '220px',
+                  ...(compactMenuView === 'filters'
+                    ? { width: `min(${COMPOSER_PANEL_WIDTH}, calc(100vw - var(--space-6)))`, padding: 'var(--space-3)' }
+                    : {}),
                   backgroundColor: 'var(--color-panel-solid)',
                   borderRadius: 'var(--radius-3)',
                   boxShadow: 'var(--shadow-4)',
                 }}
               >
+                {compactMenuView === 'filters' ? (
+                  <Flex direction="column" gap="2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      color="gray"
+                      size="1"
+                      onClick={() => setCompactMenuView('root')}
+                      style={{ alignSelf: 'flex-start', cursor: 'pointer', margin: 0 }}
+                    >
+                      <MaterialIcon name="chevron_left" size={16} color="currentColor" />
+                      {t('common.back')}
+                    </Button>
+                    <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} />
+                  </Flex>
+                ) : (
                 <Flex direction="column" gap="1">
+                  {/* Answer only from */}
+                  {showComposerFilters && !isRegenerateMode && (
+                    <Flex
+                      asChild
+                      align="center"
+                      gap="2"
+                      style={{
+                        padding: 'var(--space-2) var(--space-2)',
+                        borderRadius: 'var(--radius-2)',
+                        cursor: 'pointer',
+                        border: 'none',
+                        background: composerFiltersSet > 0 ? 'var(--olive-3)' : 'transparent',
+                        width: '100%',
+                        textAlign: 'left',
+                        font: 'inherit',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        data-testid="compact-composer-filters"
+                        onClick={() => setCompactMenuView('filters')}
+                      >
+                        <MaterialIcon name="filter_list" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
+                        <Text size="2" style={{ color: 'var(--slate-12)' }}>
+                          {composerFiltersSet > 0
+                            ? t('chat.composerFilters.buttonWithCount', { count: composerFiltersSet })
+                            : t('chat.composerFilters.button')}
+                        </Text>
+                      </button>
+                    </Flex>
+                  )}
 
                   {/* Collections / Connectors */}
-                  {showResourcesControl && settings.queryMode !== 'web-search' && (
+                  {settings.queryMode !== 'web-search' && (
                     <Flex
                       align="center"
                       gap="2"
@@ -2783,7 +3795,7 @@ export function ChatInput({
                     {reasoningEffortLabel && (
                       <Text
                         size="2"
-                        style={{ color: 'var(--slate-10)', whiteSpace: 'nowrap', flexShrink: 0 }}
+                        style={{ color: 'var(--slate-11)', whiteSpace: 'nowrap', flexShrink: 0 }}
                       >
                         · {reasoningEffortLabel}
                       </Text>
@@ -2819,16 +3831,77 @@ export function ChatInput({
                     </Flex>
                   )}
                 </Flex>
+                )}
               </Popover.Content>
             </Popover.Root>
           ) : (
             /* Desktop: full controls */
             <>
 
-              {/* Action buttons group */}
-              <Flex align="center" gap="1">
+              {/* Model, apps and mic share one padded group, which makes the toolbar row 40px. */}
+              <Flex align="center" gap="1" p="1">
                   
-                {!showResourcesControl ? null : !usesScopedPanel && settings.queryMode !== 'web-search' ? (
+                {/* Model chip: which model answers, and at what effort. First in the cluster, so it reads as context for
+                    the controls after it. Ghost at rest, soft brand while its panel is open, the 32px toolbar height. */}
+                <Tooltip content={modelChipTooltip} side="top">
+                  <Button
+                    ref={modelChipRef}
+                    type="button"
+                    className="touch-size"
+                    variant={isModelPanelOpen ? 'soft' : 'ghost'}
+                    color={isModelPanelOpen ? undefined : 'gray'}
+                    size="2"
+                    m="0"
+                    aria-expanded={isModelPanelOpen}
+                    aria-controls={isModelPanelOpen ? modelPanelId : undefined}
+                    aria-label={modelChipAriaLabel}
+                    data-testid="chat-model-selector"
+                    onClick={() => {
+                      const next = !isModelPanelOpen;
+                      dismissExpansionPanels();
+                      setIsModelPanelOpen(next);
+                    }}
+                    style={{
+                      // Radix trims a ghost button to its content; give the toolbar box back.
+                      margin: 0,
+                      boxSizing: 'border-box',
+                      height: 'var(--base-button-height)',
+                      paddingBlock: 0,
+                      paddingInline: 'var(--space-2)',
+                      gap: 'var(--space-1)',
+                      fontWeight: 'var(--font-weight-regular)',
+                      maxWidth: reasoningEffortLevelLabel ? '220px' : '180px',
+                      flexShrink: 0,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <MaterialIcon name="memory" size={14} color={toolbarIconColor} style={{ flexShrink: 0 }} />
+                    <Text
+                      size="1"
+                      style={{
+                        color: toolbarIconColor,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        minWidth: 0,
+                        opacity: displayModel ? 1 : 0.7,
+                      }}
+                    >
+                      {displayModelLabel}
+                    </Text>
+                    {reasoningEffortLevelLabel && (
+                      <>
+                        <Text size="1" aria-hidden style={{ color: 'var(--gray-a11)', flexShrink: 0 }}>
+                          ·
+                        </Text>
+                        <Text size="1" style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                          {reasoningEffortLevelLabel}
+                        </Text>
+                      </>
+                    )}
+                  </Button>
+                </Tooltip>
+                {!usesScopedPanel && settings.queryMode !== 'web-search' ? (
                   <Tooltip
                   content={
                     settings.queryMode === 'agent'
@@ -2860,14 +3933,14 @@ export function ChatInput({
                       }}
                       style={{
                         ...composerIconButtonStyle,
-                        ...touchTarget(isMobile),
+                        ...touchTarget(touch),
                         cursor: isRegenerateMode ? 'default' : 'pointer',
-                        backgroundColor: isCollectionsPanelOpen ? 'var(--olive-3)' : undefined,
+                        backgroundColor: isCollectionsPanelOpen ? 'var(--fill-muted)' : undefined,
                       }}
                     >
                       <Box style={{ position: 'relative', display: 'inline-flex' }}>
-                        <MaterialIcon name="apps" size={16} color={isRegenerateMode ? 'var(--slate-5)' : toolbarIconColor} />
-                        {showResourcesFilterBadge && !isCollectionsPanelOpen && (
+                        <MaterialIcon name="apps" size={16} color={isRegenerateMode ? undefined : toolbarIconColor} />
+                        {showAppsButtonDot && !isCollectionsPanelOpen && (
                           <Box
                             aria-hidden
                             style={{
@@ -2919,14 +3992,14 @@ export function ChatInput({
                       }}
                       style={{
                         ...composerIconButtonStyle,
-                        ...touchTarget(isMobile),
+                        ...touchTarget(touch),
                         cursor: isRegenerateMode ? 'default' : 'pointer',
-                        backgroundColor: isAgentResourcesPanelOpen ? 'var(--olive-3)' : undefined,
+                        backgroundColor: isAgentResourcesPanelOpen ? 'var(--fill-muted)' : undefined,
                       }}
                     >
                       <Box style={{ position: 'relative', display: 'inline-flex' }}>
-                        <MaterialIcon name="apps" size={16} color={isRegenerateMode ? 'var(--slate-5)' : toolbarIconColor} />
-                        {showResourcesFilterBadge && !isAgentResourcesPanelOpen && (
+                        <MaterialIcon name="apps" size={16} color={isRegenerateMode ? undefined : toolbarIconColor} />
+                        {showAppsButtonDot && !isAgentResourcesPanelOpen && (
                           <Box
                             aria-hidden
                             style={{
@@ -2946,77 +4019,19 @@ export function ChatInput({
                     </IconButton>
                   </Tooltip>
                 ) : null}
-                {/* Model selector button — icon + current model name so the active model is always visible */}
-                <Tooltip content={t('chat.aiModelsTooltip')} side="top">
-                  <Flex
-                    asChild
-                    align="center"
-                    gap="1"
+                {showComposerFilters && !isRegenerateMode && (
+                  <ComposerFiltersPopover
+                    open={isComposerFiltersOpen}
+                    onOpenChange={setIsComposerFiltersOpen}
+                    agentKey={isAgentChat ? agentId : null}
                   >
-                  <button
-                    type="button"
-                    className="touch-size"
-                    aria-label={t('chat.aiModelsTooltip')}
-                    data-testid="chat-model-selector"
-                    onClick={() => {
-                      const next = !isModelPanelOpen;
-                      dismissExpansionPanels();
-                      setIsModelPanelOpen(next);
-                    }}
-                    style={{
-                      height: 28,
-                      padding: '0 8px',
-                      borderRadius: 'var(--radius-2)',
-                      cursor: 'pointer',
-                      backgroundColor: isModelPanelOpen
-                        ? 'var(--accent-a3)'
-                        : isModelButtonHovered
-                          ? 'var(--olive-3)'
-                          : 'transparent',
-                      transition: 'background-color 0.12s ease',
-                      border: 'none',
-                      font: 'inherit',
-                      maxWidth: isMobile ? '32px' : (reasoningEffortLabel ? '220px' : '180px'),
-                      flexShrink: 0,
-                    }}
-                    onMouseEnter={() => setIsModelButtonHovered(true)}
-                    onMouseLeave={() => setIsModelButtonHovered(false)}
-                  >
-                    <MaterialIcon name="memory" size={14} color={toolbarIconColor} />
-                    {!isMobile && (
-                      <Flex align="center" gap="1" style={{ overflow: 'hidden' }}>
-                        <Text
-                          size="1"
-                          weight="regular"
-                          style={{
-                            color: toolbarIconColor,
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            maxWidth: reasoningEffortLabel ? '120px' : '140px',
-                            opacity: displayModel ? 1 : 0.7,
-                          }}
-                        >
-                          {displayModelLabel}
-                        </Text>
-                        {reasoningEffortLabel && (
-                          <Text
-                            size="1"
-                            weight="regular"
-                            style={{
-                              color: 'var(--neutral-a10)',
-                              whiteSpace: 'nowrap',
-                              flexShrink: 0,
-                            }}
-                          >
-                            · {reasoningEffortLabel}
-                          </Text>
-                        )}
-                      </Flex>
-                    )}
-                  </button>
-                  </Flex>
-                </Tooltip>
+                    <ComposerFiltersButton
+                      iconColor={toolbarIconColor}
+                      active={isComposerFiltersOpen}
+                      style={{ ...composerIconButtonStyle, ...touchTarget(touch) }}
+                    />
+                  </ComposerFiltersPopover>
+                )}
                 <SpeechInputButton
                   tooltip={speechTooltip}
                   ariaLabel={speechTooltip}
@@ -3032,31 +4047,45 @@ export function ChatInput({
             </>
           )}
 
-          {/* Send / Stop button */}
-          {isStreaming ? (
+          {/* Send / Stop button; while a durable run streams, a message joins it */}
+          {canSteer && (message.trim() || hasSendableAttachment) && (
+            <IconButton
+              variant="solid"
+              size="2"
+              onClick={handleSubmit}
+              aria-label={t('chat.steering.send')}
+              data-testid="chat-steer-button"
+              style={{ margin: 0, backgroundColor: activeToggleColor }}
+            >
+              <MaterialIcon name="arrow_upward" size={ICON_SIZES.PRIMARY} color="white" />
+            </IconButton>
+          )}
+          {showStop ? (
+            // aria-disabled, not disabled, once Stop is pressed: a disabled button drops keyboard focus to the page.
             <IconButton
               className="touch-size"
               variant="solid"
               size="2"
               onClick={handleStopStream}
-              disabled={isStopping}
+              onFocus={() => { stopHadFocusRef.current = true; }}
+              onBlur={() => { stopHadFocusRef.current = false; }}
+              aria-disabled={isStopping || undefined}
               aria-label={t('chat.stopGenerating', { defaultValue: 'Stop generating' })}
               data-testid="chat-stop-button"
               style={{
                 ...composerIconButtonStyle,
-                ...touchTarget(isMobile),
-                backgroundColor: 'var(--emerald-9)',
-                color: 'white',
-                opacity: isStopping ? 0.6 : 1,
+                ...touchTarget(touch),
                 cursor: isStopping ? 'default' : 'pointer',
               }}
             >
               <StopMark />
             </IconButton>
           ) : (
+            // Soft gray while there is nothing to send, the brand solid once there is.
             <IconButton
               className="touch-size"
-              variant="solid"
+              variant={canSubmit ? 'solid' : 'soft'}
+              color={canSubmit ? undefined : 'gray'}
               size="2"
               onClick={(event) => {
                 if (!canSubmit) {
@@ -3069,19 +4098,15 @@ export function ChatInput({
               aria-label={t('chat.sendMessage')}
               style={{
                 ...composerIconButtonStyle,
-                ...touchTarget(isMobile),
-                backgroundColor: canSubmit ? 'var(--emerald-9)' : 'var(--neutral-a3)',
-                color: canSubmit ? 'white' : 'var(--neutral-11)',
-                opacity: 1,
+                ...touchTarget(touch),
                 cursor: canSubmit ? 'pointer' : 'default',
-                transition: 'background-color 120ms ease',
-              }}
+                transition: 'background-color var(--motion-micro) var(--motion-ease)',
+                // Radix draws a soft button's focus outline in --accent-8 (a pale gray here); every other variant
+                // uses the product focus ring. Point it there so the ring reads the same at rest and when sendable.
+                '--accent-8': 'var(--focus-ring)',
+              } as React.CSSProperties}
             >
-              <MaterialIcon
-                name="arrow_upward"
-                size={16}
-                color={canSubmit ? 'white' : 'var(--neutral-11)'}
-              />
+              <MaterialIcon name="arrow_upward" size={16} />
             </IconButton>
           )}
         </Flex>
@@ -3106,14 +4131,14 @@ export function ChatInput({
             pointerEvents: 'none',
           }}
         >
-          <MaterialIcon name="file_upload" size={36} color="var(--accent-9)" />
+          <MaterialIcon name="file_upload" size={36} color="var(--accent-11)" />
           <Text size="3" weight="medium" style={{ color: 'var(--accent-11)' }}>
             {t('chat.dropFilesHere')}
           </Text>
           <Text size="1" style={{ color: 'var(--slate-11)' }}>
             {t('chat.supportsFileTypes', { types: SUPPORTED_FILE_TYPES.join(', ') })}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-10)' }}>
+          <Text size="1" style={{ color: 'var(--slate-11)' }}>
             {uploadedFiles.length > 0
               ? t('chat.uploadFilesRemaining', {
                   remaining: CHAT_ATTACHMENT_MAX_FILES - uploadedFiles.length,
@@ -3137,7 +4162,7 @@ export function ChatInput({
           onOpenChange={(open) => {
             if (!open) setTextPreviewFileId(null);
           }}
-          title={previewFile.pastePreview || previewFile.name}
+          title={t('chat.attachments.pastedText', { defaultValue: 'Pasted text' })}
           loadText={() => previewFile.file.text()}
           onShowInTextField={() => handleShowInTextField(previewFile)}
         />
@@ -3150,24 +4175,31 @@ export function ChatInput({
       onOpenChange={setIsMobileOptionsOpen}
       isAgentChat={isAgentChat}
       agentId={agentId}
+      selection={composerFilters}
+      onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
+      showFilters={showComposerFilters && !isRegenerateMode}
+      initialPanel={mobileOptionsPanel}
     />
 
-    <WebSearchSetupDialog open={isWebSearchSetupOpen} onOpenChange={setIsWebSearchSetupOpen} />
+    <WebSearchSetupDialog
+      open={isWebSearchSetupOpen}
+      onOpenChange={setIsWebSearchSetupOpen}
+      switchedOff={webSearchSwitchedOff}
+    />
 
     {/* Mobile "+" menu sheet — attach files & Internal Search / Web Search toggles */}
     <PlusMenuSheet
       open={isMobilePlusMenuOpen}
       onOpenChange={setIsMobilePlusMenuOpen}
       onAttachFiles={toggleUploadArea}
-      {...plusMenuCapabilities}
+      {...menuCapabilities}
+      repository={repositoryMenuEntry}
+      gates={gatesMenuEntry}
     />
 
     {/* Overlay panel — collections (assistant) or agent resources (overlay mode) */}
     <ChatInputOverlayPanel
-      open={
-        expansionViewMode === 'overlay' &&
-        (assistantCollectionsOverlayActive || (usesScopedPanel && isAgentResourcesPanelOpen))
-      }
+      open={ownOverlayOpen}
       onCollapse={() => setExpansionViewMode('inline')}
     >
       {usesScopedPanel ? (
@@ -3177,7 +4209,13 @@ export function ChatInput({
           scope={isAgentChat ? 'agent' : 'project'}
         />
       ) : settings.queryMode === 'agent' ? (
-        <UniversalAgentResourcesPanel viewMode="overlay" onToggleView={handleToggleView} />
+        <UniversalAgentResourcesPanel
+          viewMode="overlay"
+          onToggleView={handleToggleView}
+          selection={composerFilters}
+          onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
+          onClose={dismissExpansionPanels}
+        />
       ) : hubFilterQueryMode ? (
         <ConnectorsCollectionsPanel
           selection={composerFilters}

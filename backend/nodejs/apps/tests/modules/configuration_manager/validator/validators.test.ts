@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
+import { ValidationMiddleware } from '../../../../src/libs/middlewares/validation.middleware'
 import {
   baseStorageSchema,
   s3ConfigSchema,
@@ -13,6 +14,10 @@ import {
   configurationSchema,
   githubAuthConfigSchema,
   rotateConnectionCredentialsSchema,
+  aiModelsConfigSchema,
+  updateProviderRequestSchema,
+  rateLimitSchema,
+  RATE_LIMIT_MAX,
 } from '../../../../src/modules/configuration_manager/validator/validators'
 
 describe('configuration_manager/validator/validators', () => {
@@ -335,7 +340,7 @@ describe('configuration_manager/validator/validators', () => {
       if (result.success) {
         expect(result.data.body.configuration.modelFriendlyName).to.equal(undefined)
         expect(result.data.body.configuration.apiKey).to.equal('sk')
-        expect(result.data.body.models[0].modelFriendlyName).to.equal('Bee')
+        expect(result.data.body.models[0]!.modelFriendlyName).to.equal('Bee')
       }
     })
 
@@ -356,6 +361,94 @@ describe('configuration_manager/validator/validators', () => {
     })
   })
 
+  describe('configurationSchema Bedrock endpoint_url', () => {
+    it('is optional and nullable: absent, null and blank all validate', () => {
+      for (const value of [undefined, null, '', 'https://vpce-0a1.bedrock-runtime.eu-west-1.vpce.amazonaws.com']) {
+        const result = configurationSchema.safeParse(
+          value === undefined ? { region: 'eu-west-1' } : { region: 'eu-west-1', endpoint_url: value },
+        );
+        expect(result.success, String(value)).to.be.true;
+      }
+    });
+
+    it('trims surrounding whitespace', () => {
+      const result = configurationSchema.safeParse({ endpoint_url: '  https://vpce.example.internal ' });
+      expect(result.success).to.be.true;
+      if (result.success) expect(result.data.endpoint_url).to.equal('https://vpce.example.internal');
+    });
+
+    it('rejects a non-string value', () => {
+      expect(configurationSchema.safeParse({ endpoint_url: 5 }).success).to.be.false;
+    });
+  });
+
+  describe('configurationSchema region and location', () => {
+    it('accepts region names and blanks', () => {
+      for (const value of ['us-gov-west-1', 'europe-west4', 'global', '']) {
+        expect(
+          configurationSchema.safeParse({ region: value, location: value })
+            .success,
+          value,
+        ).to.be.true;
+      }
+    });
+
+    it('rejects values that could redirect the host', () => {
+      expect(configurationSchema.safeParse({ region: 'evil.test/x' }).success)
+        .to.be.false;
+      expect(configurationSchema.safeParse({ location: 'evil.test/x' }).success)
+        .to.be.false;
+    });
+
+    it('trims surrounding whitespace before use', () => {
+      const result = configurationSchema.safeParse({
+        region: '  us-east-1 ',
+        location: '\teurope-west4\n',
+      });
+      expect(result.success).to.be.true;
+      if (result.success) {
+        expect(result.data.region).to.equal('us-east-1');
+        expect(result.data.location).to.equal('europe-west4');
+      }
+    });
+
+    it('refuses only characters that could change a host', () => {
+      for (const value of [
+        'a.b',
+        'a/b',
+        'a\\b',
+        'a@b',
+        'a:b',
+        'a b',
+        'a\tb',
+        'a\u0000b',
+        'a\u007fb',
+      ]) {
+        expect(
+          configurationSchema.safeParse({ region: value }).success,
+          JSON.stringify(value),
+        ).to.be.false;
+        expect(
+          configurationSchema.safeParse({ location: value }).success,
+          JSON.stringify(value),
+        ).to.be.false;
+      }
+      expect(configurationSchema.safeParse({ region: 'us_east~1' }).success).to
+        .be.true;
+    });
+
+    it('refuses URL delimiters that could end a host early', () => {
+      for (const value of ['us-east-1#', 'us-east-1?x', 'us%2eeast']) {
+        expect(configurationSchema.safeParse({ region: value }).success, value)
+          .to.be.false;
+        expect(
+          configurationSchema.safeParse({ location: value }).success,
+          value,
+        ).to.be.false;
+      }
+    });
+  });
+
   describe('configurationSchema defaultReasoningEffort', () => {
     it('should keep a valid default so it is saved with the model', () => {
       const result = configurationSchema.safeParse({ model: 'qwen', defaultReasoningEffort: 'low' })
@@ -374,8 +467,8 @@ describe('configuration_manager/validator/validators', () => {
       const result = configurationSchema.safeParse({ model: 'qwen', defaultReasoningEffort: 'extreme' })
       expect(result.success).to.be.false
       if (!result.success) {
-        expect(result.error.issues[0].path).to.deep.equal(['defaultReasoningEffort'])
-        expect(result.error.issues[0].message).to.equal(
+        expect(result.error.issues[0]!.path).to.deep.equal(['defaultReasoningEffort'])
+        expect(result.error.issues[0]!.message).to.equal(
           'Default reasoning effort must be low, medium, high or max. Leave it empty to use the platform default.',
         )
       }
@@ -419,6 +512,222 @@ describe('configuration_manager/validator/validators', () => {
         },
       })
       expect(result.success).to.be.false
+    })
+  })
+  // The provider's own per-minute limits for an embedding model (a beta setting).
+  describe('rateLimit', () => {
+    const parse = (rateLimit: unknown) => configurationSchema.safeParse({ model: 'text-embedding-3-small', rateLimit })
+    const messagesOf = (rateLimit: unknown): string[] => {
+      const result = parse(rateLimit)
+      return result.success ? [] : result.error.issues.map((issue) => issue.message)
+    }
+    const wholeNumber = (key: string) =>
+      `rateLimit.${key} must be a whole number from 1 to ${RATE_LIMIT_MAX}, or null for no limit.`
+    const shape = 'rateLimit must be an object with requestsPerMinute and/or tokensPerMinute, or null.'
+
+    it('accepts an old payload with no rateLimit, and keeps the key out of the output', () => {
+      const result = configurationSchema.safeParse({ model: 'm', apiKey: 'k' })
+      expect(result.success).to.equal(true)
+      if (result.success) expect('rateLimit' in result.data).to.equal(false)
+    })
+
+    for (const [name, value] of [
+      ['null', null],
+      ['an empty object', {}],
+      ['every key null', { requestsPerMinute: null, tokensPerMinute: null }],
+      ['requests only', { requestsPerMinute: 3000 }],
+      ['tokens only', { tokensPerMinute: 1000000 }],
+      ['both', { requestsPerMinute: 3000, tokensPerMinute: 1000000 }],
+      ['the smallest and the largest value', { requestsPerMinute: 1, tokensPerMinute: RATE_LIMIT_MAX }],
+    ] as const) {
+      it(`accepts ${name}, and stores it as sent`, () => {
+        const result = parse(value)
+        expect(result.success).to.equal(true)
+        if (result.success) expect(result.data.rateLimit).to.deep.equal(value)
+      })
+    }
+
+    it('accepts 3000.0 as 3000 (a JSON number with a fraction part of zero)', () => {
+      const body = JSON.parse('{"requestsPerMinute": 3000.0, "tokensPerMinute": 1000000}')
+      const result = parse(body)
+      expect(result.success).to.equal(true)
+      if (result.success) expect(result.data.rateLimit?.requestsPerMinute).to.equal(3000)
+    })
+
+    it('keeps the other configuration keys', () => {
+      const result = configurationSchema.safeParse({ model: 'm', project: 'p', rateLimit: { requestsPerMinute: 5 } })
+      expect(result.success && result.data.project).to.equal('p')
+    })
+
+    for (const [name, value] of [
+      ['zero', 0],
+      ['a negative number', -1],
+      ['a fraction', 1.5],
+      ['a string', '100'],
+      ['an empty string', ''],
+      ['one over the maximum', RATE_LIMIT_MAX + 1],
+      ['1e400, which JSON.parse reads as Infinity', JSON.parse('1e400')],
+      ['NaN', Number.NaN],
+      ['a boolean', true],
+    ] as const) {
+      for (const key of ['requestsPerMinute', 'tokensPerMinute']) {
+        it(`rejects ${name} for ${key} with the whole-number message`, () => {
+          expect(messagesOf({ [key]: value })).to.deep.equal([wholeNumber(key)])
+        })
+      }
+    }
+
+    it('rejects an unknown key, naming it and the allowed ones', () => {
+      expect(messagesOf({ tokenPerMinute: 1 })).to.deep.equal([
+        'rateLimit has unknown key(s): tokenPerMinute. Allowed keys: requestsPerMinute, tokensPerMinute.',
+      ])
+      expect(messagesOf({ rpm: 1, tpm: 2 })).to.deep.equal([
+        'rateLimit has unknown key(s): rpm, tpm. Allowed keys: requestsPerMinute, tokensPerMinute.',
+      ])
+    })
+
+    for (const [name, value] of [
+      ['a bare number', 3000],
+      ['a string', 'fast'],
+      ['a boolean', true],
+      ['an array', [1, 2]],
+    ] as const) {
+      it(`rejects ${name} with the shape message`, () => {
+        expect(messagesOf(value)).to.deep.equal([shape])
+      })
+    }
+
+    it('is exported as one schema that accepts null and absent', () => {
+      expect(rateLimitSchema.safeParse(undefined).success).to.equal(true)
+      expect(rateLimitSchema.safeParse(null).success).to.equal(true)
+    })
+
+    it('is kept by the update schema inside configuration, and a top-level rateLimit is dropped', () => {
+      const result = updateProviderRequestSchema.safeParse({
+        params: { modelType: 'embedding', modelKey: 'k' },
+        body: {
+          provider: 'openAI',
+          configuration: { model: 'm', rateLimit: { requestsPerMinute: 5000 } },
+          rateLimit: { requestsPerMinute: 1 },
+        },
+      })
+      expect(result.success).to.equal(true)
+      if (result.success) {
+        expect(result.data.body.configuration.rateLimit).to.deep.equal({ requestsPerMinute: 5000 })
+        expect('rateLimit' in result.data.body).to.equal(false)
+      }
+    })
+  })
+
+  // Embedding models only: nothing is stored for another type that PipesHub does not act on.
+  describe('rateLimit model type', () => {
+    const limit = { requestsPerMinute: 5000 }
+    const refused = 'rateLimit is supported for embedding models only.'
+    const issuesOf = (result: { success: boolean; error?: { issues: { message: string; path: PropertyKey[] }[] } }) =>
+      result.success ? [] : result.error!.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+
+    for (const type of ['llm', 'ocr']) {
+      it(`add: refuses a non-null rateLimit on ${type}`, () => {
+        const result = addProviderRequestSchema.safeParse({
+          body: { modelType: type, provider: 'openAI', configuration: { model: 'm', rateLimit: limit } },
+        })
+        expect(issuesOf(result)).to.deep.equal([`body.configuration.rateLimit: ${refused}`])
+      })
+
+      it(`update: refuses it on ${type}, through the real validation middleware (type in params)`, async () => {
+        const req: any = {
+          params: { modelType: type, modelKey: 'k' },
+          query: {},
+          body: { provider: 'openAI', configuration: { model: 'm', rateLimit: limit } },
+        }
+        const next = sinon.stub()
+        await ValidationMiddleware.validate(updateProviderRequestSchema)(req, {} as any, next)
+        expect(next.calledOnce).to.equal(true)
+        const error = next.firstCall.args[0]
+        expect(error, 'a refusal').to.be.an('error')
+        expect(String(error.message)).to.include(refused)
+      })
+
+      it(`batch: refuses it in the shared configuration and in a model's own, on ${type}`, () => {
+        const shared = batchAddModelsRequestSchema.safeParse({
+          body: { modelType: type, provider: 'openAI', configuration: { rateLimit: limit }, models: [{ model: 'a' }] },
+        })
+        expect(issuesOf(shared)).to.deep.equal([`body.configuration.rateLimit: ${refused}`])
+        const perModel = batchAddModelsRequestSchema.safeParse({
+          body: {
+            modelType: type,
+            provider: 'openAI',
+            configuration: {},
+            models: [{ model: 'a' }, { model: 'b', configuration: { rateLimit: limit } }],
+          },
+        })
+        expect(issuesOf(perModel)).to.deep.equal([`body.models.1.configuration.rateLimit: ${refused}`])
+      })
+
+      it(`bulk (POST /aiModelsConfig): refuses it on ${type}, by the entry's position`, () => {
+        const result = aiModelsConfigSchema.safeParse({
+          body: {
+            [type]: [
+              { provider: 'openAI', configuration: { model: 'a' } },
+              { provider: 'openAI', configuration: { model: 'b', rateLimit: limit } },
+            ],
+          },
+        })
+        expect(issuesOf(result)).to.deep.equal([`body.${type}.1.configuration.rateLimit: ${refused}`])
+      })
+    }
+
+    it('accepts null and an absent rateLimit on every type, in every schema', () => {
+      for (const configuration of [{ model: 'm', rateLimit: null }, { model: 'm' }]) {
+        expect(
+          addProviderRequestSchema.safeParse({ body: { modelType: 'llm', provider: 'p', configuration } }).success,
+        ).to.equal(true)
+        expect(
+          updateProviderRequestSchema.safeParse({
+            params: { modelType: 'llm', modelKey: 'k' },
+            body: { provider: 'p', configuration },
+          }).success,
+        ).to.equal(true)
+        expect(
+          batchAddModelsRequestSchema.safeParse({
+            body: { modelType: 'llm', provider: 'p', configuration, models: [{ model: 'a', configuration }] },
+          }).success,
+        ).to.equal(true)
+        expect(aiModelsConfigSchema.safeParse({ body: { llm: [{ provider: 'p', configuration }] } }).success).to.equal(true)
+      }
+    })
+
+    it('accepts a valid rateLimit on embedding in every schema', () => {
+      const configuration = { model: 'm', rateLimit: limit }
+      expect(
+        addProviderRequestSchema.safeParse({ body: { modelType: 'embedding', provider: 'p', configuration } }).success,
+      ).to.equal(true)
+      expect(
+        updateProviderRequestSchema.safeParse({
+          params: { modelType: 'embedding', modelKey: 'k' },
+          body: { provider: 'p', configuration },
+        }).success,
+      ).to.equal(true)
+      expect(
+        batchAddModelsRequestSchema.safeParse({
+          body: { modelType: 'embedding', provider: 'p', configuration: {}, models: [{ model: 'a', configuration: { rateLimit: limit } }] },
+        }).success,
+      ).to.equal(true)
+      expect(aiModelsConfigSchema.safeParse({ body: { embedding: [{ provider: 'p', configuration }] } }).success).to.equal(true)
+    })
+
+    it('batch: a malformed per-model rateLimit is refused with its own message, at its position', () => {
+      const result = batchAddModelsRequestSchema.safeParse({
+        body: {
+          modelType: 'embedding',
+          provider: 'p',
+          configuration: {},
+          models: [{ model: 'a', configuration: { rateLimit: { requestsPerMinute: 0 } } }],
+        },
+      })
+      expect(issuesOf(result)).to.deep.equal([
+        `body.models.0.configuration.rateLimit.requestsPerMinute: rateLimit.requestsPerMinute must be a whole number from 1 to ${RATE_LIMIT_MAX}, or null for no limit.`,
+      ])
     })
   })
 })

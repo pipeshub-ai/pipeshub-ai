@@ -6,7 +6,7 @@ them back. Only the model, the agent's app scope and the per-record permission
 answer are fakes; the real permission query is covered by
 ``test_record_visibility_e2e.test_search_permission_checks``.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_named_entity_indexing_e2e.py -m integration
 """
@@ -37,6 +37,7 @@ from tests.integration.graph_db.test_named_entity_graph_contract import (  # noq
     _records,
     graph,
 )
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 from tests.unit.agents.adapter.support.scripted_transport import (
     ScriptedStep,
     ScriptedTransport,
@@ -134,7 +135,7 @@ async def test_indexed_values_are_queryable_and_only_for_readable_in_scope_recor
     user_graph = _UserGraph(provider, {readable, other_app})
     state = {"graph_provider": user_graph, "org_id": org_id, "user_id": "u"}
     with (
-        patch.object(values, "_named_entities_enabled", AsyncMock(return_value=True)),
+        patch.object(values, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True)),
         patch.object(values, "load_entity_access_context", AsyncMock(return_value=_agent_scope(f"{org_id}-conn", org_id=org_id))),
         patch.object(values, "resolve_frontend_url", AsyncMock(return_value=None)),
     ):

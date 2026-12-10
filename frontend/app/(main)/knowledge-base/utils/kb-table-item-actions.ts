@@ -58,6 +58,11 @@ export function isPlaceholderHubRecord(item: KbTableItem): boolean {
   );
 }
 
+/** Which tab the preview panel opens on (the row menu's Details opens the file details). */
+export interface KbPreviewOptions {
+  tab?: 'preview' | 'file-details';
+}
+
 /**
  * Row ⋮ menu Download: collection file records only (not connector-sourced records).
  */
@@ -69,6 +74,11 @@ export function shouldShowDownloadForTableItem(item: KbTableItem): boolean {
     return item.type === 'file';
   }
   return item.nodeType === 'record' && item.origin === 'COLLECTION';
+}
+
+/** Which tab the preview panel opens on (the row menu's Details opens the file details). */
+export interface KbPreviewOptions {
+  tab?: 'preview' | 'file-details';
 }
 
 /**

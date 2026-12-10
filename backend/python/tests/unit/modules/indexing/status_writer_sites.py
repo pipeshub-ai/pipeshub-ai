@@ -33,6 +33,8 @@ CLASSES = {QUEUE, STATUS_VAR, ATTEMPT_START, FAILED, CAS, START, SINK_END, NO_RU
 SITES: dict[tuple[str, str, str], str] = {
     ("events/events.py", "EventProcessor._persist_parsing_completed", "update_node_if_unchanged"): NO_RUN_FIELDS,
     ("events/events.py", "EventProcessor._write_page_count", "update_node_fields_if_match"): NO_RUN_FIELDS,
+    ("services/parsing/wait_reason.py", "_write", "update_node_fields_if_match"): NO_RUN_FIELDS,  # the wait text, only while IN_PROGRESS
+    ("services/parsing/wait_reason.py", "settle_wait_reason", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("events/events.py", "EventProcessor._restore_indexed_fields", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("events/events.py", "EventProcessor._restore_identity_after_failed_attach", "update_node"): NO_RUN_FIELDS,
     ("events/events.py", "EventProcessor._reuse_finished_duplicate", "update_record_fields"): NO_RUN_FIELDS,
@@ -47,12 +49,15 @@ SITES: dict[tuple[str, str, str], str] = {
     ("modules/indexing/duplicate_reconcile.py", "_retry_one", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/indexing/duplicate_reconcile.py", "rearm_failed_reconcile", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/transformers/pipeline.py", "IndexingPipeline.apply", "update_node"): NO_RUN_FIELDS,
-    ("modules/transformers/sink_orchestrator.py", "SinkOrchestrator._update_indexing_status", "batch_update_nodes"): NO_RUN_FIELDS,
-    ("modules/transformers/swap_commit.py", "SwapCommitter.commit", "update_node"): NO_RUN_FIELDS,  # the retired mark on the old copy's mapping row, not a record write
+    ("modules/transformers/sink_orchestrator.py", "SinkOrchestrator._update_indexing_status", "update_node_fields_if"): NO_RUN_FIELDS,
+    ("modules/transformers/swap_commit.py", "SwapCommitter.commit", "update_node_fields_if"): NO_RUN_FIELDS,  # the sink's status fields, as in _update_indexing_status
+    ("modules/transformers/swap_commit.py", "SwapCommitter._confirm_after_commit", "update_node_fields_if"): NO_RUN_FIELDS,  # the status is only a condition
+    ("modules/transformers/swap_commit.py", "SwapCommitter._repoint_twins.one", "update_node_fields_if"): NO_RUN_FIELDS,  # the status is only a condition
     ("services/graph_db/arango/arango_http_provider.py", "ArangoHTTPProvider.update_queued_duplicates_status", "batch_update_nodes"): STATUS_VAR,
     ("services/graph_db/neo4j/neo4j_provider.py", "Neo4jProvider.update_queued_duplicates_status", "batch_update_nodes"): STATUS_VAR,
     ("connectors/api/router.py", "reindex_single_record", "reindex_single_record"): DELEGATE,
     ("connectors/api/router.py", "reindex_single_record", "compare_and_set_indexing_status"): CAS,
+    ("connectors/api/router.py", "reindex_single_record", "update_indexing_status_for_record_ids"): STATUS_VAR,
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._process_record_body", "restore_records"): START,
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._reset_indexing_status_to_queued", "batch_update_nodes"): DEAD,
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.drop_indexed_copies", "batch_update_nodes"): QUEUE,
@@ -75,23 +80,22 @@ SITES: dict[tuple[str, str, str], str] = {
     ("events/events.py", "EventProcessor._dispatch_event", "update_record_fields"): ATTEMPT_START,
     ("indexing_main.py", "_sweep_queued_records_for_inactive_connectors", "update_node"): NO_RUN_FIELDS,
     ("migrations/file_type_requeue/migration.py", "_walk_connector", "transition_unsupported"): STATUS_VAR,
+    ("modules/indexing/points_repair.py", "_requeue", "compare_and_set_indexing_status"): CAS,
     ("migrations/file_type_requeue/migration.py", "_move_and_send", "transition_unsupported"): STATUS_VAR,
-    ("modules/pipeline/duplicates.py", "QueuedCopies._release_one", "update_queued_duplicates_status"): STATUS_VAR,
+    ("modules/pipeline/duplicates.py", "release_queued_copies", "update_queued_duplicates_status"): STATUS_VAR,
+    ("modules/pipeline/owed_repair.py", "_mark", "update_node_fields_if_match"): NO_RUN_FIELDS,
+    ("modules/pipeline/followers.py", "FollowerEnrichment.reowe_finalised_copies", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/pipeline/state.py", "GraphHeadlineStatusWriter.set_headline", "compare_and_set_record_fields"): STATUS_VAR,
     ("modules/transformers/sink_orchestrator.py", "SinkOrchestrator.index", "batch_update_nodes"): SINK_END,
-    ("services/graph_db/arango/arango_http_provider.py", "ArangoHTTPProvider.reindex_single_record", "update_indexing_status_for_record_ids"): STATUS_VAR,
-    ("services/graph_db/neo4j/neo4j_provider.py", "Neo4jProvider.reindex_single_record", "update_indexing_status_for_record_ids"): STATUS_VAR,
-    ("services/graph_db/postgres/trash.py", "TrashMixin.reindex_single_record", "update_indexing_status_for_record_ids"): STATUS_VAR,
     ("services/messaging/kafka/handlers/entity.py", "EntityEventService._handle_app_disabled", "reset_indexing_status_for_connector"): STATUS_VAR,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_message_abandoned", "compare_and_set_indexing_status"): CAS,
-    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._defer_rate_limited_record", "__update_document_status"): FAILED,
+    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._defer_for_rate_limit", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._index_from_blob._fail", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._refuse_too_large", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_message_abandoned", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_recovery_exhausted", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.process_event", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._propagate_primary_failure_to_queued_duplicates", "update_queued_duplicates_status"): STATUS_VAR,
-    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._release_queued_copies", "update_queued_duplicates_status"): STATUS_VAR,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._trigger_next_queued_duplicate", "update_queued_duplicates_status"): STATUS_VAR,
 }
 
@@ -99,7 +103,7 @@ SITES: dict[tuple[str, str, str], str] = {
 # (enclosing function suffix) -> class; the helper body carries the rule.
 HELPER_WRITERS: dict[tuple[str, str], str] = {
     # builds the record the upload route writes (a new record: it starts its run); tests/unit/events/test_record_diagnostics_call_sites.py
-    ("api/routes/chatbot.py", "attachment_record_doc"): START,
+    ("services/chat_attachments/uploads.py", "attachment_record_doc"): START,
     ("modules/transformers/sink_orchestrator.py", "sink_only_end_fields"): SINK_END,
     ("services/messaging/kafka/handlers/record.py", "requeue_updates"): QUEUE,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.__update_document_status"): FAILED,
@@ -132,9 +136,12 @@ TX_OWNERS: dict[tuple[str, str], tuple[str, str]] = {
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_records_moved"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.restore_trashed_records"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_records_detached_from_parent"): (RETRY, "itself"),
+    ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._detach_live_children"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.batch_upsert_records"): (RETRY, "itself"),
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.restore_records"): (DELEGATE, "the caller of the transaction store"),
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.batch_upsert_records"): (DELEGATE, "the caller of the transaction store"),
+    # an empty conditional write that locks the record for the classify write (modules/transformers/graphdb.py)
+    ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.lock_record_if_present"): (DELEGATE, "the caller of the transaction store"),
     ("connectors/core/sql/sync_lifecycle.py", "SqlSyncLifecycleMixin._move_renamed_tables"): (EXECUTE, "sync_lifecycle.py execute_in_transaction"),
     ("connectors/core/sql/sync_lifecycle.py", "SqlSyncLifecycleMixin._move_renamed_columns"): (EXECUTE, "sync_lifecycle.py execute_in_transaction"),
     ("connectors/sources/gitlab/repos.py", "ReposSync._run_code_file_timestamp_backfill"): (EXECUTE, "repos.py execute_in_transaction"),

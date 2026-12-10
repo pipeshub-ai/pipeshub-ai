@@ -42,6 +42,7 @@ async function boundedEnd(
   orgId: string,
   id: string,
   token: string,
+  expiresAt: number,
 ): Promise<void> {
   const attempts = (async () => {
     let last: unknown;
@@ -66,13 +67,40 @@ async function boundedEnd(
         timer.unref();
       }),
     ]);
-  } catch (error) {
-    // The token stays until it expires: the document is simply untrusted for that long. Never thrown over the write's own outcome.
-    logger.error('Could not end a write window', {
-      documentId: id,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    attempts.catch(() => undefined);
+  } catch {
+    // Past the budget the response stops waiting, but the end goes on: its outcome is logged when it settles, so a slow database
+    // (an end that finishes late) is not reported as a failure. Only an end that fails leaves the token to expire, the document
+    // untrusted for that long. Never thrown over the write's own outcome.
+    const started = Date.now();
+    // An end still unsettled when the token expires (a hung call) is logged once then, so it is never silent.
+    const hung = setTimeout(
+      () => {
+        logger.error('A write window did not finish ending', {
+          documentId: id,
+          elapsedMs: Date.now() - started,
+        });
+      },
+      Math.max(0, expiresAt - started),
+    );
+    hung.unref();
+    attempts
+      .then(
+        () => {
+          logger.warn('A write window ended after the response', {
+            documentId: id,
+            lateMs: Date.now() - started,
+          });
+        },
+        (error: unknown) => {
+          logger.error('Could not end a write window', {
+            documentId: id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      )
+      .finally(() => {
+        clearTimeout(hung);
+      });
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -80,7 +108,7 @@ async function boundedEnd(
 
 /**
  * Runs `write` (the byte writes and the save of the row) inside a writer window of `document`. Throws NotFoundError before any
- * byte when the row is gone, and the store's own 503 (busy, clock unavailable) before any byte.
+ * byte when the row is gone, and the store's own 503 (busy, clock unavailable) or 504 (store timeout) before any byte.
  */
 export async function withWriteWindow<T>(
   document: { _id: string; orgId: string },
@@ -91,6 +119,8 @@ export async function withWriteWindow<T>(
   const id = document._id;
   const window = writeWindowMs();
   const token = randomBytes(16).toString('hex');
+  // The token's expiry estimated on this pod's clock (the store's clock decides), from when each begin or successful renew was sent.
+  let expiresAt = Date.now() + window;
   if (!(await repo.beginWrite(orgId, id, token, window)))
     throw new NotFoundError('Document does not exist');
   writeWindowHooks.onBegin?.({ documentId: id, orgId, token });
@@ -109,9 +139,13 @@ export async function withWriteWindow<T>(
           kind: 'service',
           source: 'storage_write_window',
         });
+        const sent = Date.now();
         void runWithOrgContext(ctx, () =>
           repo.renewWrite(orgId, id, token, window),
         )
+          .then(() => {
+            expiresAt = sent + window;
+          })
           .catch((error: unknown) => {
             logger.warn('Could not renew a write window', {
               documentId: id,
@@ -132,6 +166,6 @@ export async function withWriteWindow<T>(
     return await write();
   } finally {
     stopBeat?.();
-    await boundedEnd(repo, orgId, id, token);
+    await boundedEnd(repo, orgId, id, token, expiresAt);
   }
 }

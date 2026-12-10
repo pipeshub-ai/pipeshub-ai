@@ -21,6 +21,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -133,7 +134,9 @@ class _SyncPoints:
         return self.data.get(key)
 
     async def update_sync_point(self, key: str, value: dict) -> None:
-        self.data[key] = value
+        # Merged, a null clearing a field, as every graph store does (Neo4j SET +=, ArangoDB UPDATE, PostgreSQL ||).
+        merged = {**self.data.get(key, {}), **value}
+        self.data[key] = {k: v for k, v in merged.items() if v is not None}
 
 
 def _connector(gh: RepoWithHistory, sync_filters: FilterCollection | None) -> MagicMock:
@@ -146,6 +149,15 @@ def _connector(gh: RepoWithHistory, sync_filters: FilterCollection | None) -> Ma
     c.comments = CommentsHelper(c)
     c.issues = IssuesSync(c)
     c.pull_requests = PullRequestsSync(c)
+
+    async def stored_record(_connector_id: str, external_id: str) -> Any:  # noqa: ANN401
+        # What the graph holds: the records the syncs have stored so far, at their stored revision.
+        for rec in reversed(_stored(c)):
+            if rec.external_record_id == external_id:
+                return rec
+        return None
+
+    c.data_entities_processor.get_record_by_external_id = AsyncMock(side_effect=stored_record)
     return c
 
 
@@ -308,7 +320,8 @@ class TestWindowAndCheckpoint:
         checkpoint = NOW - timedelta(days=3)
         gh, c = await self._second_sync_after(checkpoint, _window(self.START))
 
-        assert set(gh.list_issues_since) == {checkpoint}
+        # The issues listing asks from the checkpoint; the pull requests' look for comment-only changes, a second earlier.
+        assert set(gh.list_issues_since) == {checkpoint, checkpoint - timedelta(seconds=1)}
         prs = [r for r in _stored(c) if isinstance(r, PullRequestRecord)]
         assert len(prs) == _in_window(gh.pulls, checkpoint + timedelta(milliseconds=1))
         assert gh.calls["list_pulls"] == 1
@@ -348,13 +361,15 @@ class TestSavings:
 
         # Listing: /issues pages over issues and PRs (2,190 -> 361 items), and
         # /pulls stops on the page that crosses the window (11 pages -> 2).
-        assert (listing_before, listing_after) == (22 + 11, 4 + 2)
+        # The windowed sync also lists /issues once more from the window start, to find pull requests whose only
+        # change was a comment (4 more pages); an unwindowed first sync has no bound and does not.
+        assert (listing_before, listing_after) == (22 + 11, 4 + 4 + 2)
         # Indexing: a PR costs 6 requests (its diffs come with the file list, so
         # none of its 5 changed files is downloaded in full) and an issue
         # 2; the repository lookup is made once. 1,095 of each before; 180 PRs
         # and 181 issues after.
         assert total_before == 33 + 1_095 * 6 + 1_095 * 2 + 1 == 8_794
-        assert total_after == 6 + 180 * 6 + 181 * 2 + 1 == 1_449
+        assert total_after == 10 + 180 * 6 + 181 * 2 + 1 == 1_453
 
 
 class TestFilterField:

@@ -2,6 +2,8 @@ import { Request, Response, NextFunction } from 'express';
 import xss from 'xss';
 import { Logger } from '../services/logger.service';
 import { BadRequestError } from '../errors/http.errors';
+import { DROPPED_KEYS } from '../utils/dropped-keys';
+import { pathForLog } from './access-log.middleware';
 import {
   containsEncodedScriptTag,
   containsHTMLTag,
@@ -33,9 +35,37 @@ import {
  * @param value - The string to sanitize
  * @returns Sanitized string with HTML tags removed
  */
-function sanitizeString(value: string): string {
+/**
+ * SEC-C-17: what one request may hand the sanitizer in strings that hold `<` or `>`. The sanitizer is linear but
+ * costs about 200 ns a character, and this middleware runs before authentication on every route, so a 10 MB body
+ * of `<` would hold the event loop for seconds. No legitimate request sends megabytes of such text here: a tag is
+ * refused by the check before it, and the routes that take free text are exempt above.
+ */
+export const XSS_MARKUP_BUDGET_CHARS = 2 * 1024 * 1024;
+
+export class MarkupBudgetExceeded extends BadRequestError {
+  constructor() {
+    super(
+      'This request holds more than 2 MiB of text with < or > in it. Send it in smaller parts.',
+    );
+  }
+}
+
+interface MarkupBudget {
+  left: number;
+}
+
+function sanitizeString(value: string, budget?: MarkupBudget): string {
   if (typeof value !== 'string' || value.length === 0) {
     return value;
+  }
+  // The sanitizer changes nothing in a string with no angle bracket but its ends' whitespace.
+  if (!value.includes('<') && !value.includes('>')) {
+    return value.trim();
+  }
+  if (budget !== undefined) {
+    budget.left -= value.length;
+    if (budget.left < 0) throw new MarkupBudgetExceeded();
   }
 
   try {
@@ -57,6 +87,8 @@ function sanitizeString(value: string): string {
 // As the router matches: a trailing slash and any letter case reach the same handler.
 const LOCAL_REPO_PUSH_PATH =
   /^\/api\/v1\/local-repos\/[^/]+\/(files|manifest)\/?$/i;
+// The license install route matches the same way.
+const LICENSE_INSTALL_PATH = /^\/api\/v1\/license\/?$/i;
 
 // Field paths are built from the request's own keys, so only plain names are
 // repeated back; anything else (a key that is itself markup) is not echoed.
@@ -94,8 +126,8 @@ function describeField(path: string): string {
 function xssRejectionMessage(value: string, field: string): string {
   if (value.length > XSS_CHECK_MAX_LENGTH) {
     return (
-      `The value of ${field} is longer than ${XSS_CHECK_MAX_LENGTH.toLocaleString('en-US')} characters, ` +
-      `which is too long to check for HTML tags and scripts. Please shorten it and try again.`
+      `The value of ${field} is too long: it has more than ${XSS_CHECK_MAX_LENGTH.toLocaleString('en-US')} characters, ` +
+      `the most a value may have. Please shorten it and try again.`
     );
   }
   if (containsHTMLTag(value)) {
@@ -167,14 +199,33 @@ const SEARCH_QUESTION_ROUTES = new Map<string, readonly string[]>([
   ['/api/v1/graph/resolve', ['qualifiedName', 'filePath']],
 ]);
 
+// Exact paths: creating a prompt, and editing one by its id.
+const PROMPT_CREATE_PATH = /^\/api\/v1\/prompt-library\/?$/;
+const PROMPT_UPDATE_PATH = /^\/api\/v1\/prompt-library\/[0-9a-fA-F]{24}\/?$/;
+
+/**
+ * A saved prompt is a chat question kept for later, so its text is free text like the question itself: "explain
+ * List<String>" must be stored as typed. The web app shows it only as React text and in the composer's textarea.
+ * Published prompts reach other people, so it must never be rendered as HTML. The title is still checked.
+ */
+function isPromptWrite(req: Request): boolean {
+  return (
+    (req.method === 'POST' && PROMPT_CREATE_PATH.test(req.path)) ||
+    (req.method === 'PATCH' && PROMPT_UPDATE_PATH.test(req.path))
+  );
+}
+
+/** Where a schedule is made; its `input.query` is the prompt each firing's run asks. */
+const SCHEDULES_PATH = '/api/v1/agent-harness/schedules';
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Object.prototype.toString.call(value) === '[object Object]';
 }
 
 /**
- * Finds the question on a chat or search tool call made through MCP, and on
- * the search route MCP calls, so that one string can be passed through
- * unchecked and unchanged.
+ * Finds the question on a chat or search tool call made through MCP, on
+ * the search route MCP calls, and a schedule's prompt, so that one string can
+ * be passed through unchecked and unchanged.
  *
  * Why: a question is free text, and people (and AI agents) write things like
  * "cite [Summary of <id>]" or "what does List<String> return?". The web chat
@@ -200,15 +251,31 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * case-sensitive, so a request that does not match is checked as before.
  */
 function findQuestionField(req: Request): QuestionField | undefined {
-  if (req.method !== 'POST' || !isPlainObject(req.body)) {
+  if (!isPlainObject(req.body)) {
     return undefined;
   }
   const body = req.body;
+
+  if (isPromptWrite(req)) {
+    return { holders: new Map([[body, ['content']]]) };
+  }
+  if (req.method !== 'POST') {
+    return undefined;
+  }
 
   // The search route MCP's pipeshub_search calls, and the web search box.
   const routeFields = SEARCH_QUESTION_ROUTES.get(req.path.replace(/\/$/, ''));
   if (routeFields !== undefined) {
     return { holders: new Map([[body, routeFields]]) };
+  }
+
+  // R36-COVER: a schedule's prompt is the question its run asks, stored and shown as the chat's is. Sanitized, a
+  // prompt such as "flag rows where a < b" reached the model as "a &lt; b" and code in it stopped compiling.
+  if (req.path.replace(/\/$/, '') === SCHEDULES_PATH) {
+    const input = body.input;
+    return isPlainObject(input) && typeof input.query === 'string'
+      ? { holders: new Map([[input, ['query']]]) }
+      : undefined;
   }
 
   // A JSON-RPC tool call to the MCP endpoint.
@@ -359,7 +426,11 @@ function validateNoXSS(
  * @param question - The request's question field, which is kept unchanged
  * @returns Sanitized value with same structure
  */
-function sanitizeValue(value: any, question?: QuestionField): any {
+function sanitizeValue(
+  value: any,
+  question?: QuestionField,
+  budget: MarkupBudget = { left: XSS_MARKUP_BUDGET_CHARS },
+): any {
   // Handle null and undefined
   if (value === null || value === undefined) {
     return value;
@@ -367,7 +438,7 @@ function sanitizeValue(value: any, question?: QuestionField): any {
 
   // Handle strings - sanitize
   if (typeof value === 'string') {
-    return sanitizeString(value);
+    return sanitizeString(value, budget);
   }
 
   // Handle primitive types (numbers, booleans, symbols, bigint) - return as-is
@@ -383,7 +454,7 @@ function sanitizeValue(value: any, question?: QuestionField): any {
 
   // Handle arrays - sanitize each element
   if (Array.isArray(value)) {
-    return value.map((item) => sanitizeValue(item, question));
+    return value.map((item) => sanitizeValue(item, question, budget));
   }
 
   // Handle plain objects - sanitize each property
@@ -392,6 +463,8 @@ function sanitizeValue(value: any, question?: QuestionField): any {
     const sanitized: Record<string, any> = {};
     for (const key in value) {
       if (Object.prototype.hasOwnProperty.call(value, key)) {
+        // See DROPPED_KEYS: copying a `__proto__` key would set the new object's prototype.
+        if (DROPPED_KEYS.has(key)) continue;
         try {
           const propValue = value[key];
           
@@ -416,8 +489,9 @@ function sanitizeValue(value: any, question?: QuestionField): any {
             continue;
           }
 
-          sanitized[key] = sanitizeValue(propValue, question);
+          sanitized[key] = sanitizeValue(propValue, question, budget);
         } catch (error) {
+          if (error instanceof MarkupBudgetExceeded) throw error;
           // If sanitizing a property fails, keep the original value
           Logger.getInstance().warn('XSS sanitization failed for property', {
             key,
@@ -488,6 +562,18 @@ export const xssSanitizationMiddleware = (
       return;
     }
 
+    // Worker-only agent-harness routes (worker credential or attempt token, never a
+    // browser session) carry model and tool output verbatim into the journal; it is
+    // rendered only through the sanitized projection. Mounted at
+    // AGENT_HARNESS_INTERNAL_PREFIX (agent-harness/transport/internal-routes).
+    if (
+      req.path.startsWith('/api/v1/agent-harness/internal/') &&
+      (req.method === 'POST' || req.method === 'PUT')
+    ) {
+      next();
+      return;
+    }
+
     // API Toolsets carry an OpenAPI spec, which must reach the parser byte for byte
     // (sanitizing turns YAML's `>` into `&gt;`), and credentials, which must not be
     // altered. Python validates every field; the web app renders them as React text.
@@ -500,6 +586,13 @@ export const xssSanitizationMiddleware = (
       return;
     }
 
+    // A license file is checked against its signature, so it must arrive byte for byte (sanitizing turns the
+    // `/` of its web address into `&#x2F;`). Only a file PipesHub signed is installed; its text is shown as React text.
+    if (LICENSE_INSTALL_PATH.test(req.path) && req.method === 'POST') {
+      next();
+      return;
+    }
+
     // An MCP server logo is a base64 data URL. The checks below misread it (its last segment
     // can look like an `on…=` handler) and their length cap is below the upload limit. Python
     // decodes it and keeps only a PNG it draws again, never the string sent.
@@ -508,6 +601,7 @@ export const xssSanitizationMiddleware = (
       return;
     }
 
+    const budget: MarkupBudget = { left: XSS_MARKUP_BUDGET_CHARS };
     // Validate request body
     if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
       // Skip if body is a Buffer (file upload)
@@ -517,7 +611,7 @@ export const xssSanitizationMiddleware = (
         const question = findQuestionField(req);
         validateNoXSS(req.body, 'body', question);
         // After validation passes, sanitize to ensure clean data
-        req.body = sanitizeValue(req.body, question);
+        req.body = sanitizeValue(req.body, question, budget);
       }
     }
 
@@ -525,14 +619,22 @@ export const xssSanitizationMiddleware = (
     if (req.query && typeof req.query === 'object' && !Array.isArray(req.query)) {
       validateNoXSS(req.query, 'query');
       // After validation passes, sanitize to ensure clean data
-      req.query = sanitizeValue(req.query) as typeof req.query;
+      req.query = sanitizeValue(
+        req.query,
+        undefined,
+        budget,
+      ) as typeof req.query;
     }
 
     // Validate route parameters
     if (req.params && typeof req.params === 'object' && !Array.isArray(req.params)) {
       validateNoXSS(req.params, 'params');
       // After validation passes, sanitize to ensure clean data
-      req.params = sanitizeValue(req.params) as typeof req.params;
+      req.params = sanitizeValue(
+        req.params,
+        undefined,
+        budget,
+      ) as typeof req.params;
     }
 
     // Continue to next middleware/route handler
@@ -548,7 +650,7 @@ export const xssSanitizationMiddleware = (
     Logger.getInstance().error('XSS sanitization middleware error', {
       error: error instanceof Error ? error.message : String(error),
       stack: error instanceof Error ? error.stack : undefined,
-      path: req.path,
+      path: pathForLog(req),
       method: req.method,
     });
 

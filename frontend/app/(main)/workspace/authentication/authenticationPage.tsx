@@ -1,5 +1,6 @@
 'use client';
 
+import { AuthenticationSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation, Trans } from 'react-i18next';
@@ -12,8 +13,7 @@ import {
   IconButton,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { EnterpriseFeatureNotice } from '@/app/components/ui/enterprise-badge';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { EnterpriseFeatureNotice } from '@/config';
 import { SettingsSaveBar } from '../components/settings-save-bar';
 import { ConfirmationDialog } from '../components/confirmation-dialog';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
@@ -21,6 +21,7 @@ import { AuthMethodRow } from './components/auth-method-row';
 import { ConfigurePanel } from './components/configure-panel';
 import { SignInRemovalNotice } from './components/sign-in-removal-notice';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import {
   AuthMethodsApi,
   AuthConfigApi,
@@ -64,7 +65,10 @@ export default function AuthenticationPage() {
   const [configStatus, setConfigStatus] = useState<ConfigStatus>({
     google: false,
     microsoft: false,
+    samlSso: false,
   });
+  /** Methods the server holds back now (SAML without a licence key that covers SSO): not shown. */
+  const [unavailableMethods, setUnavailableMethods] = useState<string[]>([]);
   const [signInRemoval, setSignInRemoval] = useState<SignInRemovalStatus | null>(null);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -106,7 +110,12 @@ export default function AuthenticationPage() {
         }));
         setMethods(loaded);
         setSavedMethods(loaded);
+        setUnavailableMethods(authResp.value.unavailableMethods ?? []);
       }
+      const samlOffered =
+        authResp.status === 'fulfilled' &&
+        !(authResp.value.unavailableMethods ?? []).includes('samlSso');
+      const samlCfg = samlOffered ? await AuthConfigApi.getSamlConfig() : null;
 
       // SMTP
       if (smtpOk.status === 'fulfilled') {
@@ -120,7 +129,9 @@ export default function AuthenticationPage() {
         microsoftCfg.status === 'fulfilled' &&
         !!(microsoftCfg.value?.clientId) &&
         !!(microsoftCfg.value?.tenantId);
-      setConfigStatus({ google, microsoft });
+      const samlSso =
+        !!samlCfg?.entryPoint && !!samlCfg.certificate && !!samlCfg.emailKey;
+      setConfigStatus({ google, microsoft, samlSso });
 
       // The notice is optional: without it the page still works.
       if (removalResp.status === 'fulfilled') {
@@ -196,13 +207,8 @@ export default function AuthenticationPage() {
         description: t('workspace.authentication.toasts.saveSuccessDescription'),
         duration: 4000,
       });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.authentication.toasts.saveError'),
-        description: t('message.tryAgain'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.authentication.toasts.saveError'));
     } finally {
       setIsSaving(false);
     }
@@ -213,7 +219,9 @@ export default function AuthenticationPage() {
       (m) => (m.type === 'password' || m.type === 'otp') && m.enabled,
     );
     const hasAnyAlternative = methods.some(
-      (m) => (m.type === 'google' || m.type === 'microsoft') && m.enabled,
+      (m) =>
+        (m.type === 'google' || m.type === 'microsoft' || m.type === 'samlSso') &&
+        m.enabled,
     );
 
     if (!hasPasswordOrOtp && hasAnyAlternative) {
@@ -244,7 +252,7 @@ export default function AuthenticationPage() {
   const enabledAlternativeLabels = AUTH_METHOD_META
     .filter(
       (meta) =>
-        (meta.type === 'google' || meta.type === 'microsoft') &&
+        (meta.type === 'google' || meta.type === 'microsoft' || meta.type === 'samlSso') &&
         methods.find((m) => m.type === meta.type)?.enabled,
     )
     .map((meta) => meta.label);
@@ -252,9 +260,7 @@ export default function AuthenticationPage() {
   // ── Loading state ─────────────────────────────────────────
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel label={t('workspace.authentication.loading')} />
-      </Flex>
+      <AuthenticationSkeleton label={t('workspace.authentication.loading')} />
     );
   }
 
@@ -321,7 +327,7 @@ export default function AuthenticationPage() {
               </Text>
               <Text
                 size="1"
-                style={{ color: 'var(--slate-10)', display: 'block', marginTop: 2, fontWeight: 300 }}
+                style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}
               >
                 {t('workspace.authentication.methodsSubtitle')}
               </Text>
@@ -350,7 +356,7 @@ export default function AuthenticationPage() {
 
           {/* Method rows */}
           <Flex direction="column" gap="2" style={{ padding: '12px 14px' }}>
-              {AUTH_METHOD_META.map((meta) => {
+              {AUTH_METHOD_META.filter((meta) => !unavailableMethods.includes(meta.type)).map((meta) => {
                 const state = methods.find((m) => m.type === meta.type) ?? {
                   type: meta.type,
                   enabled: false,
@@ -386,7 +392,7 @@ export default function AuthenticationPage() {
             background: 'var(--accent-a2)',
           }}
         >
-          <IconButton variant="soft" size="2" style={{ background: 'var(--slate-a2)', borderRadius: 'var(--radius-1)', padding: 'var(--space-2)' }}>
+          <IconButton aria-hidden tabIndex={-1} variant="soft" size="2" style={{ background: 'var(--slate-a2)', borderRadius: 'var(--radius-1)', padding: 'var(--space-2)' }}>
             <MaterialIcon name="info" size={16} />
           </IconButton>
           <Flex direction="column" gap="1">
@@ -454,7 +460,7 @@ export default function AuthenticationPage() {
                 <Flex key={label} align="center" gap="1" style={{ marginBottom: 'var(--space-1)' }}>
                   <span
                     className="material-icons-outlined"
-                    style={{ fontSize: 14, color: 'var(--slate-10)' }}
+                    style={{ fontSize: 14, color: 'var(--slate-11)' }}
                   >
                     arrow_right
                   </span>

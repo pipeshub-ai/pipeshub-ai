@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from helper import suite_extensions
+from helper.admin_route_conditional_table import HARNESS_OFF, HARNESS_OFF_FOR_ORG
 
 # A well-formed Mongo ObjectId that no document has.
 ABSENT_ID = "65f0c0ffee00000000000000"
@@ -75,6 +76,8 @@ def _no_admin(method: str, path: str, why: str, **kw: Any) -> AdminRoute:
 
 
 _CM = "/api/v1/configurationManager"
+_HARNESS = "/api/v1/agent-harness"
+_HARNESS_ADMIN = f"{_HARNESS}/admin"
 
 NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     # orgAuthConfig.routes.ts (router-level userAdminCheck)
@@ -101,8 +104,12 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("POST", f"{_CM}/authConfig/microsoft", admin="invalid"),
     AdminRoute("GET", f"{_CM}/authConfig/google"),
     AdminRoute("POST", f"{_CM}/authConfig/google", admin="invalid"),
+    # ee/modules/auth/routes/saml.routes.ts (mounted under configurationManager)
+    AdminRoute("GET", f"{_CM}/authConfig/sso"),
+    AdminRoute("POST", f"{_CM}/authConfig/sso", admin="invalid"),
     AdminRoute("POST", f"{_CM}/platform/settings", admin="invalid"),
     AdminRoute("GET", f"{_CM}/platform/settings"),
+    AdminRoute("GET", f"{_CM}/platform/janitor"),
     AdminRoute("GET", f"{_CM}/platform/feature-flags/available"),
     AdminRoute("GET", f"{_CM}/secretReveal"),
     AdminRoute("GET", f"{_CM}/slack-bot"),
@@ -131,6 +138,9 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     _no_admin("PUT", f"{_CM}/ai-models/roles",
               "reassigns which model plays each role for the org; no validator follows the check"),
     AdminRoute("GET", f"{_CM}/ai-models/download-progress"),
+    AdminRoute("GET", f"{_CM}/ai-mode"),
+    AdminRoute("POST", f"{_CM}/ai-mode/preview", admin="invalid"),
+    AdminRoute("PUT", f"{_CM}/ai-mode", admin="invalid"),
     AdminRoute("GET", f"{_CM}/ai-models/:modelType", admin="invalid"),
     AdminRoute("POST", f"{_CM}/ai-models/providers", admin="invalid"),
     AdminRoute("POST", f"{_CM}/ai-models/discover", admin="invalid"),
@@ -156,16 +166,20 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("GET", f"{_CM}/metricsCollection"),
     AdminRoute("PATCH", f"{_CM}/metricsCollection/pushInterval", admin="invalid"),
     AdminRoute("PATCH", f"{_CM}/metricsCollection/serverUrl", admin="invalid"),
-    # agent_activity/agent-activity.routes.ts
-    AdminRoute("GET", "/api/v1/agent-activity"),
     # crawling_manager/routes/cm_routes.ts
     AdminRoute("GET", "/api/v1/crawlingManager/schedule/all"),
     _no_admin("DELETE", "/api/v1/crawlingManager/schedule/all",
               "removes every sync schedule in the org"),
+    # enterprise_search/routes/es.routes.ts (agent router): which agents use a model or a web search provider
+    AdminRoute("GET", "/api/v1/agents/model-usage/:model_key"),
+    AdminRoute("GET", "/api/v1/agents/web-search-usage/:provider"),
     # oauth_provider routes
     AdminRoute("PUT", "/api/v1/oauth-clients/:appId/token-identity", admin="invalid"),
     AdminRoute("GET", "/api/v1/personal-access-tokens/admin"),
     AdminRoute("DELETE", "/api/v1/personal-access-tokens/admin/:tokenId", admin="invalid"),
+    # Publishing is an admin's; a member is refused before the prompt is looked up.
+    AdminRoute("POST", "/api/v1/prompt-library/:promptId/publish"),
+    AdminRoute("POST", "/api/v1/prompt-library/:promptId/unpublish"),
     AdminRoute("GET", "/api/v1/service-tokens"),
     AdminRoute("POST", "/api/v1/service-tokens", admin="invalid"),
     AdminRoute("GET", "/api/v1/service-tokens/scopes"),
@@ -185,6 +199,37 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
               "exchanges an OAuth code and stores the result; no validator follows the check"),
     # tokens_manager/routes/health.routes.ts (read-only: estimates index memory)
     AdminRoute("GET", "/api/v1/health/vector-db/memory"),
+    # Same file (read-only: status of the health checks that are not critical)
+    AdminRoute("GET", "/api/v1/health/services/extra"),
+    # ee/modules/license/license-boot.ts (ORG_ADMIN scope, then userAdminCheck)
+    AdminRoute("GET", "/api/v1/license"),
+    # The admin's body is not a licence file, so the licence check refuses it (400) before anything is stored.
+    AdminRoute("POST", "/api/v1/license", admin="admin_body"),
+    # Trial, development key, purchase and subscription: an admin's request goes on to the billing service.
+    AdminRoute("POST", "/api/v1/license/trial/start",
+        admin=None, why_no_admin="registers with the billing service and asks it to email a trial code"),
+    AdminRoute("POST", "/api/v1/license/trial/verify",
+        admin=None, why_no_admin="asks the billing service for the trial key and installs it"),
+    AdminRoute("POST", "/api/v1/license/email/start",
+        admin=None, why_no_admin="registers with the billing service and asks it to email a code"),
+    AdminRoute("POST", "/api/v1/license/email/verify",
+        admin=None, why_no_admin="asks the billing service to check the emailed code"),
+    AdminRoute("POST", "/api/v1/license/development",
+        admin=None, why_no_admin="asks the billing service for a development key and installs it"),
+    AdminRoute("POST", "/api/v1/license/checkout",
+        admin=None, why_no_admin="opens a checkout on the billing service and stores its poll token"),
+    AdminRoute("POST", "/api/v1/license/checkout/poll",
+        admin=None, why_no_admin="asks the billing service for a checkout's status and installs a paid key"),
+    AdminRoute("POST", "/api/v1/license/checkout/returned",
+        admin=None, why_no_admin="tells the billing service a checkout was left unpaid"),
+    AdminRoute("GET", "/api/v1/license/subscription",
+        admin=None, why_no_admin="asks the billing service for the subscription and installs a newer key"),
+    AdminRoute("POST", "/api/v1/license/subscription/seats",
+        admin=None, why_no_admin="changes the seats on the billing service, which charges the card on file"),
+    AdminRoute("POST", "/api/v1/license/subscription/portal",
+        admin=None, why_no_admin="asks the billing service for a billing portal link"),
+    # No row for GET /api/v1/license/notice: any signed-in user reads it (ORG_READ, no admin check).
+    # No row for GET /api/v1/license/grace: public on purpose, no sign-in; it answers only when the upgrade grace ends.
     # user_management/routes/org.routes.ts
     AdminRoute("PUT", "/api/v1/org", admin="invalid"),
     _no_admin("DELETE", "/api/v1/org", "deletes the test org"),
@@ -212,11 +257,20 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     # user_management/routes/users.routes.ts
     AdminRoute("GET", "/api/v1/users/:id/email"),
     AdminRoute("PUT", "/api/v1/users/:id/unblock"),
+    AdminRoute("PUT", "/api/v1/users/:id/deactivate"),
+    AdminRoute("PUT", "/api/v1/users/:id/reactivate"),
     _no_admin("POST", "/api/v1/users",
               "creates a user; every member in these suites is created through it as the admin",
               member_body={"fullName": "IT Admin Probe", "email": "it-admin-probe@test-pipeshub.com"}),
     AdminRoute("DELETE", "/api/v1/users/:id"),
     AdminRoute("GET", "/api/v1/users/:id/adminCheck"),
+    # configuration_manager/routes/cm_routes.ts (Slack identity links)
+    AdminRoute("GET", f"{_CM}/slack-bot/identity-links"),
+    AdminRoute("DELETE", f"{_CM}/slack-bot/identity-links/:teamId/:slackUserId"),
+    # agent-harness/transport/admin-routes.ts. The write is validated after the admin check, so
+    # the admin's malformed request stores nothing.
+    AdminRoute("GET", f"{_HARNESS_ADMIN}/dependencies"),
+    AdminRoute("PUT", f"{_HARNESS_ADMIN}/coding-engine", admin="invalid"),
 )
 
 
@@ -291,6 +345,8 @@ PYTHON_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
         "connectors/api/user_access_router.py::list_connected_users", refusal_status=404, refusal_words="not found"),
     _py("DELETE", "/api/v1/connectors/:connectorId/user-access/users/:userId",
         "connectors/api/user_access_router.py::remove_connected_user", refusal_status=404, refusal_words="not found"),
+    # Lists every skill of the org (metadata only); an admin's request only reads.
+    _py("GET", "/api/v1/skills/admin/skills", "api/routes/skills.py::list_org_skills"),
 )
 
 # The admin body for rows marked ``admin="admin_body"``: past the admin check,
@@ -300,6 +356,7 @@ ADMIN_BODIES: dict[tuple[str, str], Any] = {
         "oauthInstanceName": "it-admin-probe", "config": {}, "baseUrl": "http://localhost",
     },
     ("POST", f"{_API_TOOLSETS}/validate"): {"spec": "not a spec"},
+    ("POST", "/api/v1/license"): {"license": "not a licence file"},
     ("POST", f"{_API_TOOLSETS}/instances"): _API_TOOLSET_BODY,
 }
 
@@ -311,6 +368,8 @@ PYTHON_BEHIND_NODE_ADMIN = frozenset({
     "connectors_main.py::vector_db_memory_check",
 })
 
+_AGENT_CREDENTIALS = "admin-only where agent credentials are (an edition setting); otherwise any editor of the agent"
+
 # Python handlers that ask whether the caller is an admin but let members
 # through for some inputs, so there is no single "member is refused" request.
 # helper/admin_route_conditional_table.py holds the live cases for each one.
@@ -318,6 +377,7 @@ PYTHON_CONDITIONAL_ADMIN = {
     # Team-scoped connectors need an admin; a personal one is its creator's alone.
     "connectors/api/router.py::create_connector_instance": "team scope needs admin",
     "connectors/api/router.py::delete_connector_instance": "creator or admin",
+    "connectors/api/router.py::get_connector_deletion_status": "creator or admin, the delete's gate",
     "connectors/api/router.py::get_connector_instance": "team connectors need admin",
     "connectors/api/router.py::get_connector_instance_config": "team connectors need admin",
     "connectors/api/router.py::get_connector_instance_filters": "team connectors need admin",
@@ -359,16 +419,39 @@ PYTHON_CONDITIONAL_ADMIN = {
     "api/routes/toolsets.py::update_toolset_instance": "a personal toolset is its owner's",
     "api/routes/toolsets.py::delete_toolset_instance": "a personal toolset is its owner's",
     "api/routes/toolsets.py::update_toolset_tool_rules": "a personal toolset's rules are its owner's",
+    # A service account agent's own credentials answer for everyone who uses the agent. Where the edition
+    # says so (`agent_credentials_admin_only`), only an org admin sets them; otherwise any editor of it does.
+    "api/routes/toolsets.py::authenticate_agent_toolset": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::get_agent_toolset_oauth_url": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::handle_toolset_oauth_callback": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::reauthenticate_agent_toolset": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::remove_agent_toolset_credentials": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::update_agent_toolset_credentials": _AGENT_CREDENTIALS,
     # Record reads: the caller's own access to the record decides, admin or not.
     # The admin flag only reaches the connector loader, which refuses nobody on it.
-    "connectors/api/router.py::download_file": "signed link and record permission",
     "connectors/api/router.py::stream_record": "record permission, admin or not",
-    "connectors/api/router.py::stream_record_internal": "service token only",
-    "connectors/api/router.py::get_record_content_internal": "service token only",
     # Only built-in skills need an admin to switch on or off; a member's own
     # skill is theirs alone.
     "api/routes/skills.py::disable_skill": "built-in skills need admin",
     "api/routes/skills.py::enable_skill": "built-in skills need admin",
+    # A team or org /command is changed by those who govern it: an org command by an admin,
+    # a team command by its team's owners or an admin. A personal skill is its author's.
+    "api/routes/skills.py::update_skill": "a shared command is an admin's to change",
+    "api/routes/skills.py::patch_skill_body": "a shared command is an admin's to change",
+    "api/routes/skills.py::rename_skill": "a shared command is an admin's to change",
+    "api/routes/skills.py::deprecate_skill": "a shared command is an admin's to change",
+    "api/routes/skills.py::delete_skill": "a shared command is an admin's to change",
+    "api/routes/skills.py::rollback_skill": "a shared command is an admin's to change",
+    "api/routes/skills.py::write_resource": "a shared command is an admin's to change",
+    "api/routes/skills.py::upload_resource": "a shared command is an admin's to change",
+    "api/routes/skills.py::remove_resource": "a shared command is an admin's to change",
+    "api/routes/skills.py::publish_command": "only an admin shares with the org",
+    "api/routes/skills.py::command_share_targets": "the org is offered to admins only",
+    "api/routes/skills.py::list_skills": "the editor lists what the caller may change",
+    # A learned proposal is decided by the person it was learned for, or an admin.
+    "api/routes/skills.py::approve_candidate": "the learner or an admin decides",
+    "api/routes/skills.py::reject_candidate": "the learner or an admin decides",
+    "api/routes/skills.py::get_pending_candidates": "an admin sees every proposal",
     # Only instances that use the shared admin credential need an admin.
     "api/routes/mcp_servers.py::authenticate_instance": "shared admin credential needs admin",
     "api/routes/mcp_servers.py::update_credentials": "shared admin credential needs admin",
@@ -394,6 +477,20 @@ PYTHON_CONDITIONAL_ADMIN = {
     # because binding spends the access an administrator granted that account.
     "api/routes/agent.py::create_agent": "only a service-account binding needs admin",
     "api/routes/agent.py::update_agent": "only a service-account binding needs admin",
+    # A connector limited to some people (accessLimit) is named only by its id
+    # among an agent's sources for a member the limit refuses; an admin sees its
+    # name. Nobody is refused the agent itself.
+    "api/routes/agent.py::get_agent": "a limited source's name is hidden from members it refuses",
+    "api/routes/agent.py::get_agents": "a limited source's name is hidden from members it refuses",
+    "api/routes/agent.py::export_agent": "a limited source is left out for members it refuses",
+    # Every team connector is listed for a member, except one whose access limit
+    # refuses them; an admin is shown every one.
+    "connectors/api/router.py::get_inactive_connector_instances":
+        "a limited connector is hidden from members it refuses",
+    "connectors/api/router.py::get_active_connector_instances":
+        "a limited connector is hidden from members it refuses",
+    "api/routes/agent.py::import_agent": "an import never binds a service account",
+    "api/routes/agent.py::rollback_agent_version": "only a service agent's binding needs admin",
     # The directory of people. Everyone gets it; an administrator asking for
     # service accounts gets those too, and nobody else does.
     "api/routes/entity.py::get_users": "admin widens the directory",
@@ -408,6 +505,65 @@ PYTHON_CONDITIONAL_ADMIN = {
     # also change or delete any team in their org.
     "api/routes/entity.py::update_team": "owner or admin",
     "api/routes/entity.py::delete_team": "owner or admin",
+    # A knowledge base is published, and its publications listed or revoked, by an owner of it
+    # or an org admin. Served through the gateway's harness routes.
+    "api/routes/knowledge_publications.py::create_publication": "container owner or admin",
+    "api/routes/knowledge_publications.py::list_publications": "container owner or admin",
+    "api/routes/knowledge_publications.py::revoke_publication": "container owner or admin",
+}
+
+# Routes with no admin check whose live cases sit in admin_route_conditional_table.py all the same: the
+# caller's own right to the record decides, and those cases are the only live check of it. Each must stay
+# free of an admin check; one that gains one belongs in PYTHON_CONDITIONAL_ADMIN.
+PYTHON_LIVE_ACCESS_ONLY: dict[str, str] = {
+    "connectors/api/router.py::download_file": "signed link and record permission",
+    "connectors/api/router.py::stream_record_internal": "service token only",
+    "connectors/api/router.py::get_record_content_internal": "service token only",
+}
+
+
+# Checked by unit test only: handlers whose admin check is conditional, like
+# those above, but whose member-vs-admin difference cannot be seen honestly on a
+# running stack. A last resort: a handler goes here only when no live case could
+# tell the two callers apart, and never to save writing one.
+# handler -> (why it is conditional, why it cannot be checked live, the pytest
+# node id, from the repository root, of the unit test that checks the difference).
+_AGENT_NAMES_TEST = "backend/python/tests/unit/api/routes/test_agent_knowledge_names.py"
+_CHAT_IS_A_PROMPT = (
+    "it only changes what the model is told, and the gateway reaches it only under "
+    "/api/v1/agents/:agentKey/conversations, not at the route it serves"
+)
+PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY: dict[str, tuple[str, str, str]] = {
+    # A limited source a member cannot open reaches the model by its id only,
+    # with no connector config; an admin's turn names it.
+    "api/routes/agent.py::chat_stream": (
+        "a limited source's name is hidden from members it refuses",
+        _CHAT_IS_A_PROMPT,
+        f"{_AGENT_NAMES_TEST}::test_a_chat_turn_names_to_the_model_only_the_sources_the_caller_may_open",
+    ),
+    # Runs chat_stream on its own request.
+    "api/routes/agent.py::chat": (
+        "a limited source's name is hidden from members it refuses",
+        _CHAT_IS_A_PROMPT,
+        f"{_AGENT_NAMES_TEST}::test_a_chat_turn_without_streaming_names_to_the_model_only_the_sources_the_caller_may_open",
+    ),
+    # A published version's limited source a member cannot open is named by its id,
+    # weighed by its connector's limit as it is now; an admin sees its name.
+    "api/routes/agent.py::get_agent_version": (
+        "a limited source's name is hidden from members it refuses",
+        "a version exists only once the agent is published or its versions are first read, "
+        "which the world does neither",
+        f"{_AGENT_NAMES_TEST}::test_a_published_version_names_only_the_sources_the_viewer_may_open",
+    ),
+    # A member is not shown a per-user connector whose access limit refuses them;
+    # an admin is shown every one.
+    "connectors/api/user_access_router.py::list_my_per_user_connectors": (
+        "a limited connector is hidden from members it refuses",
+        "it lists only active team connectors in per-user mode, which only Notion has, "
+        "and switching one on needs a Notion account",
+        "backend/python/tests/unit/connectors/api/test_connector_names_under_access_limit.py"
+        "::test_the_per_user_connector_list_follows_the_same_rule",
+    ),
 }
 
 
@@ -439,7 +595,21 @@ class SwitchedOff:
         )
 
 
-SWITCHED_OFF: tuple[SwitchedOff, ...] = ()
+SWITCHED_OFF: tuple[SwitchedOff, ...] = (
+    # agent-harness/transport/harness-switch.ts: off unless the install sets AGENT_HARNESS_WORKER_ENABLED,
+    # and then off for an org until its admin turns on the Labs flag (the test org does not).
+    SwitchedOff(_HARNESS, 404, HARNESS_OFF,
+                "the agent harness is off on this stack"),
+    SwitchedOff(_HARNESS, 404, HARNESS_OFF_FOR_ORG,
+                "the agent harness is off for the test org"),
+    # prompt_library/utils/prompt-library-feature.ts: off until an admin turns on its Labs flag.
+    SwitchedOff("/api/v1/prompt-library", 403, "The prompt library is turned off",
+                "the prompt library is off for the test org"),
+    # ee/modules/auth/routes/saml.routes.ts (SAML_NOT_AVAILABLE): after the admin check, while the
+    # licence key does not cover SSO. A member is still refused by the admin check first.
+    SwitchedOff(f"{_CM}/authConfig/sso", 403, "SAML single sign-on is not available",
+                "SAML single sign-on is not licensed on this stack"),
+)
 
 # Rows a downstream build adds (helper/suite_extensions.py). Last, so the
 # extension can build its rows with everything above.
@@ -451,5 +621,9 @@ PYTHON_ADMIN_ROUTES = suite_extensions.add_rows(
 ADMIN_BODIES = suite_extensions.add_items(ADMIN_BODIES, "ADMIN_BODIES", _extensions)
 PYTHON_CONDITIONAL_ADMIN = suite_extensions.add_items(
     PYTHON_CONDITIONAL_ADMIN, "PYTHON_CONDITIONAL_ADMIN", _extensions)
+PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY = suite_extensions.add_items(
+    PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY, "PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY", _extensions)
 SWITCHED_OFF = suite_extensions.add_rows(
     SWITCHED_OFF, "SWITCHED_OFF", _extensions, key=lambda rule: rule.path_prefix)
+PYTHON_BEHIND_NODE_ADMIN = frozenset(suite_extensions.add_rows(
+    PYTHON_BEHIND_NODE_ADMIN, "PYTHON_BEHIND_NODE_ADMIN", _extensions, key=lambda handler: handler))

@@ -1,7 +1,12 @@
-import axios from "axios";
-import FormData from "form-data";
-import { markdownToSlackMrkdwn, markdownToText } from "./utils/md_to_mrkdwn";
-import { type SlackBotConfig } from "./botRegistry";
+import axios from 'axios';
+import FormData from 'form-data';
+import { markdownToSlackMrkdwn, markdownToText } from './utils/md_to_mrkdwn';
+import { escapeSlackText, safeLinkLabel } from './utils/slack-escape';
+import { type SlackBotConfig } from './botRegistry';
+import {
+  CUT_OFF_FAIL_REASON,
+  isCutOffAnswer,
+} from '../../../modules/enterprise_search/utils/cut-off-answer';
 
 // ---------------------------------------------------------------------------
 // Interfaces & Types
@@ -29,6 +34,14 @@ export interface BotResponse {
   content: string;
   citations?: CitationData[];
   messageType: string;
+  /** Which limit cut the answer short (BUDGETEND): `budget`, `turns` or `time`. */
+  truncatedBy?: string;
+  /** With `truncatedBy` `budget`: which shared budget ran out (C9.06), as `budgetStopNotice` reads it. */
+  budgetScope?: string;
+  /** WP-89: a durable run's settled outcome; `content` is then only the prose and `closing` the English after it. */
+  runOutcome?: { closing?: unknown };
+  /** An error row's code; a cut-off answer's `content` is the partial text the model wrote. */
+  errorCode?: string;
 }
 
 export interface ConversationData {
@@ -197,6 +210,8 @@ export const NO_UNFURL_OPTIONS = {
 } as const;
 export const DEFAULT_SLACK_ERROR_MESSAGE = "Something went wrong! Please try again later.";
 export const MAX_USER_VISIBLE_ERROR_LENGTH = 320;
+export const SLACK_BACKEND_TROUBLE_MESSAGE =
+  "PipesHub is having trouble right now. Try again in a minute.";
 export const STREAM_FAILURE_MESSAGE =
   "I ran into an issue while streaming the response. Please try again.";
 export const BACKEND_STREAM_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
@@ -390,6 +405,7 @@ export const SLACK_THREAD_REPLIES_LIMIT = 101;
 export interface SlackOwnBotIdentity {
   userId?: string;
   botId?: string;
+  teamId?: string;
 }
 
 function isSet(value: string | undefined): value is string {
@@ -579,6 +595,32 @@ export function parseSSEEvents(buffer: string): { events: StreamEvent[]; remaind
   return { events, remainder };
 }
 
+/**
+ * The row the finished turn saved: the last answer or error row. Turns on a conversation never
+ * overlap, so an earlier answer belongs to an earlier turn and must not stand in for a failed one.
+ */
+/**
+ * What Slack posts for a failed turn. A cut-off answer is posted as its fixed notice only: the error post is escaped
+ * and cut to a short length with no sources, so the model's partial text would read as a bare, unsourced fragment;
+ * the partial answer stays in the conversation in the web app, under the same notice.
+ */
+export function slackFailureText(row: BotResponse): string {
+  return isCutOffAnswer(row.errorCode)
+    ? CUT_OFF_FAIL_REASON
+    : resolveSlackErrorMessage(row.content);
+}
+
+export function finalTurnRow(messages: BotResponse[]): BotResponse | null {
+  return (
+    [...messages]
+      .reverse()
+      .find(
+        (msg) =>
+          msg.messageType === 'bot_response' || msg.messageType === 'error',
+      ) ?? null
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Error handling
 // ---------------------------------------------------------------------------
@@ -616,7 +658,10 @@ export function isReadableStreamLike(value: unknown): value is NodeJS.ReadableSt
   return typeof candidate.on === "function";
 }
 
-export function readMessageFromTextPayload(payload: string): string | null {
+export function readMessageFromTextPayload(
+  payload: string,
+  allowPlainText = true,
+): string | null {
   const normalizedPayload = payload.trim();
   if (!normalizedPayload) {
     return null;
@@ -652,7 +697,7 @@ export function readMessageFromTextPayload(payload: string): string | null {
     // Ignore JSON parsing errors and fall back to plain text.
   }
 
-  return normalizedPayload;
+  return allowPlainText ? normalizedPayload : null;
 }
 
 export async function readStreamToText(stream: NodeJS.ReadableStream): Promise<string> {
@@ -678,17 +723,20 @@ export async function readStreamToText(stream: NodeJS.ReadableStream): Promise<s
   });
 }
 
-export async function readMessageFromAxiosResponseData(data: unknown): Promise<string | null> {
+export async function readMessageFromAxiosResponseData(
+  data: unknown,
+  allowPlainText = true,
+): Promise<string | null> {
   if (!data) {
     return null;
   }
 
   if (typeof data === "string") {
-    return readMessageFromTextPayload(data);
+    return readMessageFromTextPayload(data, allowPlainText);
   }
 
   if (Buffer.isBuffer(data)) {
-    return readMessageFromTextPayload(data.toString("utf8"));
+    return readMessageFromTextPayload(data.toString("utf8"), allowPlainText);
   }
 
   const messageFromObject = readMessageFromObject(data);
@@ -699,13 +747,20 @@ export async function readMessageFromAxiosResponseData(data: unknown): Promise<s
   if (isReadableStreamLike(data)) {
     try {
       const streamText = await readStreamToText(data);
-      return readMessageFromTextPayload(streamText);
+      return readMessageFromTextPayload(streamText, allowPlainText);
     } catch {
       return null;
     }
   }
 
   return null;
+}
+
+// axios's own message names status codes, hosts and ports, so it never goes to Slack.
+function axiosFallbackMessage(status: number | undefined): string {
+  return status === undefined || status >= 500
+    ? SLACK_BACKEND_TROUBLE_MESSAGE
+    : DEFAULT_SLACK_ERROR_MESSAGE;
 }
 
 export function extractSlackErrorMessage(error: unknown): string {
@@ -719,9 +774,7 @@ export function extractSlackErrorMessage(error: unknown): string {
 
   if (axios.isAxiosError(error)) {
     const responseMessage = readMessageFromObject(error.response?.data);
-    if (responseMessage) {
-      return responseMessage;
-    }
+    return responseMessage || axiosFallbackMessage(error.response?.status);
   }
 
   if (error instanceof Error && error.message.trim()) {
@@ -746,12 +799,12 @@ export async function extractSlackErrorMessageAsync(error: unknown): Promise<str
   }
 
   if (axios.isAxiosError(error)) {
+    // A 5xx text body is often a proxy's page that names hosts; only a structured message is shown.
     const responseMessage = await readMessageFromAxiosResponseData(
       error.response?.data,
+      (error.response?.status ?? 0) < 500,
     );
-    if (responseMessage) {
-      return responseMessage;
-    }
+    return responseMessage || axiosFallbackMessage(error.response?.status);
   }
 
   if (error instanceof Error && error.message.trim()) {
@@ -777,7 +830,10 @@ export function formatSlackErrorMessage(rawMessage: string): string {
     return DEFAULT_SLACK_ERROR_MESSAGE;
   }
 
-  return truncateFromEnd(normalizedMessage, MAX_USER_VISIBLE_ERROR_LENGTH);
+  // A backend error can echo model or user text: shown as text, never as Slack syntax (SEC-B-03).
+  return escapeSlackText(
+    truncateFromEnd(normalizedMessage, MAX_USER_VISIBLE_ERROR_LENGTH),
+  );
 }
 
 export function resolveSlackErrorMessage(error: unknown): string {
@@ -805,12 +861,41 @@ export function resolveThreadId(typedMessage: SlackMessagePayload): string {
   return typedMessage.thread_ts || typedMessage.ts;
 }
 
+/** One id per Slack message, so the server can recognise a send repeated for the same message. */
+export function slackClientMessageId(
+  typedMessage: SlackMessagePayload,
+): string {
+  return `slack:${typedMessage.channel}:${typedMessage.ts}`;
+}
+
+/**
+ * When the person sent the message, from its Slack `ts` (seconds since the epoch), as the turn's `currentTime`. A
+ * resend of the same message (a Slack retry another replica takes) then carries the same time, so the server replays
+ * the turn its message id names instead of refusing it as a changed question. The clock only when `ts` can't be read.
+ */
+export function slackMessageTime(
+  typedMessage: Pick<SlackMessagePayload, 'ts'>,
+  now: () => Date = () => new Date(),
+): string {
+  const seconds = Number(typedMessage.ts);
+  return Number.isFinite(seconds) && seconds > 0
+    ? new Date(Math.round(seconds * 1000)).toISOString()
+    : now().toISOString();
+}
+
 export async function sendUserFacingSlackErrorMessage(
   typedClient: TypedSlackClient,
   typedMessage: SlackMessagePayload,
   errorOrMessage: unknown,
 ): Promise<void> {
   if (!typedMessage.channel) {
+    return;
+  }
+  if (await isRepeatedSlackDelivery(errorOrMessage)) {
+    // Another delivery of this same message already started its turn, which answers in the thread.
+    console.info(
+      'Slack message delivered again; its first delivery answers it',
+    );
     return;
   }
 
@@ -829,10 +914,43 @@ export async function sendUserFacingSlackErrorMessage(
   }
 }
 
+/**
+ * The server refused the send because this Slack message's turn was already admitted with other inputs: Slack
+ * delivered the message again (another replica took the retry) and the retry uploaded its files again or read a
+ * thread that has moved on. The first delivery answers, so the retry must not post an error. A stream body is read
+ * once and left as text for whoever reads the error next (empty when the read failed).
+ */
+export async function isRepeatedSlackDelivery(
+  error: unknown,
+): Promise<boolean> {
+  if (!axios.isAxiosError(error) || error.response?.status !== 409)
+    return false;
+  const response = error.response;
+  let text: string | null = null;
+  if (typeof response.data === 'string') text = response.data;
+  else if (Buffer.isBuffer(response.data))
+    text = response.data.toString('utf8');
+  else if (isReadableStreamLike(response.data)) {
+    try {
+      text = await readStreamToText(response.data);
+      response.data = text;
+    } catch {
+      // A failed stream never settles another read: the error reply reads no body and says the default words.
+      response.data = '';
+      return false;
+    }
+  } else if (response.data && typeof response.data === 'object')
+    text = JSON.stringify(response.data);
+  return (
+    text !== null && /"code"\s*:\s*"[A-Z_]*IDEMPOTENCY_CONFLICT"/.test(text)
+  );
+}
+
 export function describeSlackFile(file: SlackFile): string {
   const name = file.name?.trim() || file.id;
   const ext = file.filetype?.trim();
-  return ext ? `${name} (${ext})` : name;
+  // The sender chose the file name.
+  return escapeSlackText(ext ? `${name} (${ext})` : name);
 }
 
 export interface SkippedAttachments {
@@ -1405,8 +1523,9 @@ export function buildSlackRichTextLinkElement(
     type: "link",
     url,
   };
-  if (label && label !== url) {
-    element.text = label;
+  const shown = label === undefined ? undefined : safeLinkLabel(url, label);
+  if (shown && shown !== url) {
+    element.text = shown;
   }
   if (makeBold) {
     element.style = {
@@ -1899,7 +2018,29 @@ export async function fetchPriorThread(
   // and the cursor are what say the page is the whole thread, not its length.
   const hasMore =
     page.has_more === true || isSet(page.response_metadata?.next_cursor);
-  return { messages: messages.slice(0, -1), complete: !hasMore };
+  // The thread before the message being answered, by its time, not its place: a reply posted after it (the bot's own
+  // answer, on a Slack retry) must not change what the turn is asked with.
+  return {
+    messages: messages.filter((m) => slackTsBefore(m.ts, typedMessage.ts)),
+    complete: !hasMore,
+  };
+}
+
+/** Whether Slack timestamp `a` ("seconds.micros") is earlier than `b`; compared exactly, never as floats. */
+export function slackTsBefore(
+  a: string | undefined,
+  b: string | undefined,
+): boolean {
+  const parse = (ts: string | undefined): [bigint, bigint] | null => {
+    const m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(ts ?? '');
+    return m
+      ? [BigInt(m[1] ?? '0'), BigInt((m[2] ?? '').padEnd(6, '0'))]
+      : null;
+  };
+  const x = parse(a);
+  const y = parse(b);
+  if (x === null || y === null) return false;
+  return x[0] < y[0] || (x[0] === y[0] && x[1] < y[1]);
 }
 
 export async function fetchPriorThreadMessages(
@@ -1927,12 +2068,17 @@ export async function resolveOwnBotIdentity(
     pending = typedClient.apiCall('auth.test').then((result) => ({
       userId: typeof result.user_id === 'string' ? result.user_id : undefined,
       botId: typeof result.bot_id === 'string' ? result.bot_id : undefined,
+      teamId: typeof result.team_id === 'string' ? result.team_id : undefined,
     }));
     ownBotIdentityByKey.set(cacheKey, pending);
   }
   try {
     const identity = await pending;
-    return { userId: identity.userId ?? knownUserId, botId: identity.botId };
+    return {
+      userId: identity.userId ?? knownUserId,
+      botId: identity.botId,
+      ...(identity.teamId ? { teamId: identity.teamId } : {}),
+    };
   } catch (error) {
     ownBotIdentityByKey.delete(cacheKey);
     console.error(

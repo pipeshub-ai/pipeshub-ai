@@ -63,31 +63,28 @@ export const WebSearchApi = {
     return data.providers;
   },
 
-  async getConfig(): Promise<WebSearchConfigData> {
-    try {
-      const { data } = await apiClient.get(BASE_URL);
-      if (data.status === 'success') {
-        const providers: ConfiguredWebSearchProvider[] = Array.isArray(data.providers)
-          ? data.providers.map((provider: { providerKey: string; provider: string; configuration?: Record<string, unknown>; isDefault?: boolean }) => ({
-            providerKey: provider.providerKey,
-            provider: provider.provider,
-            configuration: provider.configuration || {},
-            isDefault: provider.isDefault || false,
-          }))
-          : [];
+  async getConfig(options?: { suppressErrorToast?: boolean }): Promise<WebSearchConfigData> {
+    const { data } = await apiClient.get(BASE_URL, { suppressErrorToast: options?.suppressErrorToast });
+    if (data.status === 'success') {
+      const providers: ConfiguredWebSearchProvider[] = Array.isArray(data.providers)
+        ? data.providers.map((provider: { providerKey: string; provider: string; configuration?: Record<string, unknown>; isDefault?: boolean }) => ({
+          providerKey: provider.providerKey,
+          provider: provider.provider,
+          configuration: provider.configuration || {},
+          isDefault: provider.isDefault || false,
+        }))
+        : [];
 
-        return {
-          providers,
-          // An older server sends no flag: the default provider is what made web search work.
-          configured: typeof data.configured === 'boolean' ? data.configured : providers.some((p) => p.isDefault),
-          settings: normalizeWebSearchSettings(data.settings),
-          inherited: !!data?.inherited || false,
-        };
-      }
-      return { providers: [], inherited: false };
-    } catch {
-      return { providers: [], inherited: false };
+      return {
+        providers,
+        // An older server sends no flag: the default provider is what made web search work.
+        configured: typeof data.configured === 'boolean' ? data.configured : providers.some((p) => p.isDefault),
+        enabled: data.enabled !== false,
+        settings: normalizeWebSearchSettings(data.settings),
+        inherited: !!data?.inherited || false,
+      };
     }
+    return { providers: [], inherited: false };
   },
 
   async updateSettings(settings: WebSearchSettings): Promise<WebSearchSettings> {
@@ -97,6 +94,12 @@ export const WebSearchApi = {
     }
     // No English fallback: the page shows a translated description when the server gives none.
     throw new Error(data.message || '');
+  },
+
+  /** Switches web search on or off. Only the flag is sent, so the stored providers and image settings are kept. */
+  async setEnabled(enabled: boolean): Promise<void> {
+    const { data } = await apiClient.put(`${BASE_URL}/settings`, { enabled });
+    if (data.status !== 'success') throw new Error(data.message || '');
   },
 
   async addProvider(providerData: WebSearchProviderData): Promise<unknown> {
@@ -109,7 +112,7 @@ export const WebSearchApi = {
     if (data.status === 'success') {
       return data;
     }
-    throw new Error(data.message || 'Failed to add provider');
+    throw new Error(data.message || '');
   },
 
   async updateProvider(providerKey: string, providerData: WebSearchProviderData): Promise<unknown> {
@@ -122,7 +125,7 @@ export const WebSearchApi = {
     if (data.status === 'success') {
       return data;
     }
-    throw new Error(data.message || 'Failed to update provider');
+    throw new Error(data.message || '');
   },
 
   async deleteProvider(providerKey: string): Promise<unknown> {
@@ -130,7 +133,7 @@ export const WebSearchApi = {
     if (data.status === 'success') {
       return data;
     }
-    throw new Error(data.message || 'Failed to delete provider');
+    throw new Error(data.message || '');
   },
 
   async getProviderUsage(provider: string): Promise<WebSearchProviderAgentUsage[]> {
@@ -151,6 +154,6 @@ export const WebSearchApi = {
     if (data.status === 'success') {
       return data;
     }
-    throw new Error(data.message || 'Failed to set default provider');
+    throw new Error(data.message || '');
   },
 };

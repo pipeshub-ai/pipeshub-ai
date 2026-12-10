@@ -83,7 +83,7 @@ class TestSearchByName:
     async def test_search_is_scoped_to_the_user_and_agent_sources(self, graph: MagicMock) -> None:
         await KnowledgeHub(_state(graph)).list_files(query="budget")
 
-        graph.get_user_by_user_id.assert_awaited_once_with(USER_ID, raise_on_error=True)
+        graph.get_user_by_user_id.assert_awaited_once_with(USER_ID, raise_on_error=True, org_id=ORG_ID)
         graph.get_knowledge_hub_access_context_v2.assert_awaited_once_with(user_key=USER_KEY, org_id=ORG_ID)
         graph.get_knowledge_hub_access_v3.assert_awaited_once_with(user_key=USER_KEY, org_id=ORG_ID)
         searched, filters = _search(graph)
@@ -210,7 +210,7 @@ class TestSearchStaysInsideTheAgentsSources:
 
 
 class TestPagination:
-    @pytest.mark.parametrize(("skip_rows", "limits", "afters"), [(0, [10, 10, 10], [None, "rec-09", "rec-19"]), (1000, [20, 10], [None, "rec-19"])],
+    @pytest.mark.parametrize(("skip_rows", "limits", "afters"), [(0, [10, 10, 10], [None, "rec-09", "rec-19"]), (1000, [30], [None])],
                              ids=["page_reads", "large_reads"])
     async def test_a_page_number_reaches_that_page(self, graph: MagicMock, skip_rows: int, limits: list[int], afters: list[str | None]) -> None:
         stub_listing(graph, USER_KEY, {"app-drive": _docs(45)})
@@ -223,7 +223,8 @@ class TestPagination:
         body = json.loads(payload)
         assert [i["name"] for i in body["items"]] == [f"doc {i:02d}" for i in range(20, 30)]
         # The rows before the page are read as many at a time as the backend takes, each read resuming after the one before it; nothing is re-read
-        # from the top.
+        # from the top. A backend that takes large reads (``kh_skip_rows``) reads the last rows before the page with the page, in one read (20 passed over
+        # and the 10 of the page: one read of 30).
         pages = connector_pages(graph)
         assert [p["limit"] for p in pages] == limits
         assert [(p["after"] or {}).get("id") for p in pages] == afters
@@ -397,3 +398,52 @@ class TestFailures:
         assert body["status"] == "error"
         assert body["message"].startswith("Knowledge hub error:")
         assert "Traceback" not in payload
+
+
+class TestTurnPeople:
+    """The turn's ``filters.people`` hold for each file listed; folders stay, and no unfiltered total is shown."""
+
+    @staticmethod
+    def _engine() -> MagicMock:
+        async def allowed_scope(_reader: str, _org: str, groups: dict, **_: object) -> Any:  # noqa: ANN401
+            from app.exceptions.fastapi_responses import Status
+            from app.modules.retrieval.allowed_scope import frozen_scope
+
+            if groups["people"][0]["ids"] != ["u-dom"]:
+                return frozen_scope(early={"status": Status.EMPTY_RESPONSE.value})
+            return frozen_scope(checked={"v-dom": "rec-dom"}, accessible={"v-dom": "rec-dom"},
+                                record_level=True, people_filtered=True)
+
+        engine = MagicMock()
+        engine.allowed_scope = MagicMock(side_effect=allowed_scope)
+        return engine
+
+    async def _list(self, graph: MagicMock, person: str | None) -> dict[str, Any]:
+        stub_listing(graph, USER_KEY, {"app-drive": [
+            node("rec-dom", "Dom doc"), node("rec-rob", "Rob doc"), node("fold-1", "Folder doc", "folder"),
+        ]})
+        kinds = {"rec-dom": True, "rec-rob": True, "fold-1": False}
+        graph.get_nodes_by_field_in.side_effect = lambda _c, _f, ids, **_: [
+            {"id": i, "isFile": kinds[i]} for i in ids if i in kinds
+        ]
+        filters = {"people": [{"roles": ["author"], "ids": [person]}]} if person else {}
+        ok, payload = await KnowledgeHub(_state(graph, filters=filters, retrieval_service=self._engine())).list_files(
+            query="doc",
+        )
+        assert ok is True, payload
+        return json.loads(payload)
+
+    async def test_a_turn_by_dominic_lists_his_files_and_the_folders(self, graph: MagicMock) -> None:
+        body = await self._list(graph, "u-dom")
+        assert {i["id"] for i in body["items"]} == {"rec-dom", "fold-1"}
+        assert body["pagination"]["totalItems"] == 0
+        assert body["pagination"].get("totalPages") is None
+
+    async def test_a_filter_naming_nobody_lists_no_file(self, graph: MagicMock) -> None:
+        body = await self._list(graph, "u-nobody")
+        assert {i["id"] for i in body["items"]} == {"fold-1"}
+
+    async def test_without_people_it_is_unchanged(self, graph: MagicMock) -> None:
+        body = await self._list(graph, None)
+        assert {i["id"] for i in body["items"]} == {"rec-dom", "rec-rob", "fold-1"}
+        assert body["pagination"]["totalItems"] == 3

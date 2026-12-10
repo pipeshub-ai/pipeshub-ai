@@ -81,7 +81,8 @@ def test_the_graph_carries_the_eight_capture_triggers_and_refuses_a_truncate(rdb
     cluster, name = rdb
     with connect(cluster, name) as c:
         rows = {tuple(r) for r in c.execute("SELECT tgrelid::regclass::text, tgname, tgenabled FROM pg_trigger WHERE tgrelid IN ('graph.nodes'::regclass, 'graph.edges'::regclass) AND NOT tgisinternal")}
-        assert rows == {(t, f"kg_{t.split('.')[1]}_{ev}", "A") for t in ("graph.nodes", "graph.edges") for ev in ("insert", "update", "delete", "truncate")}
+        assert rows == ({(t, f"kg_{t.split('.')[1]}_{ev}", "A") for t in ("graph.nodes", "graph.edges") for ev in ("insert", "update", "delete", "truncate")}
+                        | {(t, f"stats_{t.split('.')[1]}_{ev}", "A") for t in ("graph.nodes", "graph.edges") for ev in ("insert", "update", "delete")})      # graph_0021's log
         with pytest.raises(psycopg.errors.FeatureNotSupported):
             c.execute("TRUNCATE graph.edges")
 
@@ -104,8 +105,13 @@ def test_the_records_carry_the_three_counter_triggers(rdb):
     cluster, name = rdb
     with connect(cluster, name) as c:
         rows = {tuple(r) for r in c.execute("SELECT tgname, tgfoid::regprocedure::text FROM pg_trigger WHERE tgrelid = 'kg.records'::regclass AND NOT tgisinternal")}
-        assert rows == {(f"kg_records_count_{ev}", "kg.count_change()") for ev in ("insert", "update", "delete")}
+        assert rows == {(f"kg_records_{kind}_{ev}", fn) for ev in ("insert", "update", "delete")
+                        for kind, fn in (("count", "kg.count_change()"), ("mark", "kg.write_mark()"), ("depth", "kg.depth_stale()"))}
         assert c.execute("SELECT count(*) FROM kernel.trigger_exemptions WHERE proc = 'kg.count_change()'::regprocedure").fetchone()[0] == 1
+        # kg_0034: the write marks of kg.links too, by the same reviewed function
+        links = {tuple(r) for r in c.execute("SELECT tgname, tgfoid::regprocedure::text FROM pg_trigger WHERE tgrelid = 'kg.links'::regclass AND NOT tgisinternal")}
+        assert links == {(f"kg_links_{kind}_{ev}", fn) for ev in ("insert", "update", "delete") for kind, fn in (("mark", "kg.write_mark()"), ("depth", "kg.depth_stale()"))}
+        assert c.execute("SELECT count(*) FROM kernel.trigger_exemptions WHERE proc = 'kg.write_mark()'::regprocedure").fetchone()[0] == 1
         # a restore keeps no counter row: the worker counts the restored connectors whole again
         assert [tuple(r) for r in c.execute("SELECT tgname, tgfoid::regprocedure::text FROM pg_trigger WHERE tgrelid = 'kg.counts'::regclass AND NOT tgisinternal")] == \
             [("kg_counts_restore", "kg.count_restored()")]

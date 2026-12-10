@@ -1,11 +1,14 @@
 // Knowledge Base API - Action Operations (CRUD)
 
 import type { AxiosRequestConfig } from 'axios';
+import { parseRetryAfter } from '@/lib/api/api-error';
+import { knowledgeHubBrowseRoute, type KnowledgeHubViewer } from './knowledge-hub-viewer';
 import { asArray } from '@/lib/utils/safe';
 import { apiClient, type ProcessedError } from '@/lib/api';
 import { streamSSEUpload, type SSEEvent } from '@/lib/api/streaming';
 import type {
   KnowledgeHubApiResponse,
+  KnowledgeHubPerson,
   NodeType,
   KnowledgeHubQueryParams,
   RecordDetailsResponse,
@@ -31,6 +34,48 @@ function quietListingRefusals(cursor: string | null | undefined) {
   return (error: ProcessedError) => error.statusCode === 422 || error.statusCode === 503 || quietCursor(error);
 }
 
+/** How often a listing answered 503 (the database briefly unavailable or busy) is asked again before the failure is shown. */
+export const BUSY_RETRIES = 3;
+const DEFAULT_BUSY_WAIT_S = 5;
+
+/**
+ * A Knowledge Hub read that the server answers 503 is asked again by itself, after the seconds its Retry-After asked for,
+ * up to `retries` times; only the last answer can toast. The All Records table counts down on screen instead, so its
+ * reads (`quietRefusals`, `getAllRootItems`) are not retried here.
+ */
+async function getRetryingBusy<T>(url: string, config: AxiosRequestConfig, retries = BUSY_RETRIES) {
+  const quiet = config.suppressErrorToast;
+  for (let tries = 0; ; tries += 1) {
+    const last = tries >= retries;
+    try {
+      return await apiClient.get<T>(url, last ? config : {
+        ...config,
+        suppressErrorToast: (e: ProcessedError) => e.statusCode === 503 || (typeof quiet === 'function' ? quiet(e) : !!quiet),
+      });
+    } catch (error) {
+      const busy = (error as ProcessedError | undefined)?.statusCode === 503;
+      if (last || !busy || config.signal?.aborted) throw error;
+      const headers = ((error as ProcessedError).originalError as { response?: { headers?: Record<string, unknown> } } | undefined)
+        ?.response?.headers;
+      const seconds = parseRetryAfter(headers?.['retry-after']) ?? DEFAULT_BUSY_WAIT_S;
+      await waitUnlessAborted(seconds * 1000, config.signal);
+    }
+  }
+}
+
+/** Resolves after `ms`, or as soon as `signal` aborts; the next request then rejects as cancelled without being sent. */
+function waitUnlessAborted(ms: number, signal: AxiosRequestConfig['signal']) {
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener?.('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener?.('abort', done);
+  });
+}
+
 const pendingGetNodeChildren = new Map<string, Promise<KnowledgeHubApiResponse>>();
 
 /** Stops later callers sharing a request made for the previous session (sign-out). */
@@ -48,15 +93,17 @@ function getNodeChildrenCacheKey(
     onlyContainers?: boolean;
     sortBy?: string;
     sortOrder?: 'asc' | 'desc';
+    viewer?: KnowledgeHubViewer | null;
   }
 ) {
+  const viewer = params?.viewer?.id ?? '';
   const cursor = params?.cursor ?? '';
   const limit = params?.limit ?? 50;
   const include = params?.include ?? '';
   const sortBy = params?.sortBy ?? '';
   const sortOrder = params?.sortOrder ?? '';
   const onlyContainers = params?.onlyContainers !== false;
-  return `${nodeType}\0${nodeId}\0${cursor}\0${limit}\0${include}\0${onlyContainers ? '1' : '0'}\0${sortBy}\0${sortOrder}`;
+  return `${viewer}\0${nodeType}\0${nodeId}\0${cursor}\0${limit}\0${include}\0${onlyContainers ? '1' : '0'}\0${sortBy}\0${sortOrder}`;
 }
 
 function filterSidebarItems(items: KnowledgeHubApiResponse['items']) {
@@ -99,7 +146,7 @@ export const KnowledgeHubApi = {
    * @returns Root navigation nodes with counts
    */
   async initializeSidebar() {
-    const { data } = await apiClient.get<KnowledgeHubApiResponse>(
+    const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
       {
         params: {
@@ -122,7 +169,7 @@ export const KnowledgeHubApi = {
    * @returns Child navigation nodes
    */
   async expandFolder(nodeId: string) {
-    const { data } = await apiClient.get<KnowledgeHubApiResponse>(
+    const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
       {
         params: {
@@ -152,7 +199,7 @@ export const KnowledgeHubApi = {
     params?: Partial<KnowledgeHubQueryParams>,
     options?: { suppressErrorToast?: boolean; quietRefusals?: boolean; signal?: AbortSignal }
   ) {
-    const { data } = await apiClient.get<KnowledgeHubApiResponse>(
+    const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes/${nodeType}/${nodeId}`,
       {
         params: {
@@ -165,7 +212,9 @@ export const KnowledgeHubApi = {
         suppressErrorToast:
           options?.suppressErrorToast ||
           (options?.quietRefusals ? quietListingRefusals : quietRejectedCursor)(params?.cursor),
-      }
+      },
+      // The All Records table counts a 503 down on screen and asks again itself.
+      options?.quietRefusals ? 0 : BUSY_RETRIES
     );
     return data;
   },
@@ -198,6 +247,30 @@ export const KnowledgeHubApi = {
    * @param params - Search query, filters, sorting, pagination
    * @returns Filtered results across all sources
    */
+  /**
+   * The Author filter's options: people whose name starts with `q` who authored a record the caller can read in
+   * `connectorIds` (the open collection or app; every source when omitted). Asked only when the filter is opened or
+   * typed into, never with the listing. An empty `q` returns only the caller.
+   */
+  async searchAuthors(
+    params: { q: string; connectorIds?: string[] },
+    signal?: AbortSignal,
+  ): Promise<KnowledgeHubPerson[]> {
+    const { data } = await apiClient.get<unknown>('/api/v1/search/people', {
+      params: {
+        q: params.q,
+        ...(params.connectorIds?.length ? { connectorIds: params.connectorIds.join(',') } : {}),
+        limit: 20,
+      },
+      signal,
+      suppressErrorToast: true,
+    });
+    return asArray(Array.isArray(data) ? (data as Array<Partial<KnowledgeHubPerson> | null>) : null).flatMap((row) => {
+      if (!row || typeof row.id !== 'string' || !row.id || typeof row.name !== 'string') return [];
+      return [{ id: row.id, name: row.name, isCurrentUser: row.isCurrentUser === true }];
+    });
+  },
+
   async searchAllRecords(params: KnowledgeHubQueryParams, options?: { suppressErrorToast?: boolean }) {
     const { data } = await apiClient.get<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
@@ -237,9 +310,12 @@ export const KnowledgeHubApi = {
       sortOrder?: 'asc' | 'desc';
       /** No error toast: the caller handles a failure itself. */
       quiet?: boolean;
+      /** Browse as someone else; see knowledge-hub-viewer. */
+      viewer?: KnowledgeHubViewer | null;
     }
   ) {
     const key = getNodeChildrenCacheKey(nodeType, nodeId, params);
+    const route = knowledgeHubBrowseRoute(params?.viewer);
     const existing = pendingGetNodeChildren.get(key);
     if (existing) return existing;
 
@@ -247,10 +323,11 @@ export const KnowledgeHubApi = {
 
     const promise = (async (): Promise<KnowledgeHubApiResponse> => {
       try {
-        const { data } = await apiClient.get<KnowledgeHubApiResponse>(
-          `${BASE_URL}/knowledge-hub/nodes/${nodeType}/${nodeId}`,
+        const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
+          `${route.base}/knowledge-hub/nodes/${nodeType}/${nodeId}`,
           {
             params: {
+              ...route.params,
               // Omitted, not defaulted: no cursor means the first page.
               ...(params?.cursor ? { cursor: params.cursor } : {}),
               limit: params?.limit ?? 50,
@@ -286,12 +363,18 @@ export const KnowledgeHubApi = {
     signal?: AbortSignal;
     /** False keeps the search on this level. A global flatten only walks connectors, so a root collection is invisible to it. */
     flattened?: boolean;
+    /** Search as someone else; see knowledge-hub-viewer. */
+    viewer?: KnowledgeHubViewer | null;
+    /** Only these node types (e.g. 'record'). The server filters before the limit. */
+    nodeTypes?: string;
   }): Promise<KnowledgeHubApiResponse> {
+    const route = knowledgeHubBrowseRoute(params.viewer);
     const path = params.parent
-      ? `${BASE_URL}/knowledge-hub/nodes/${params.parent.nodeType}/${params.parent.id}`
-      : `${BASE_URL}/knowledge-hub/nodes`;
+      ? `${route.base}/knowledge-hub/nodes/${params.parent.nodeType}/${params.parent.id}`
+      : `${route.base}/knowledge-hub/nodes`;
     const { data } = await apiClient.get<KnowledgeHubApiResponse>(path, {
       params: {
+        ...route.params,
         q: params.q,
         flattened: params.flattened !== false,
         onlyContainers: false,
@@ -299,6 +382,7 @@ export const KnowledgeHubApi = {
         sortBy: 'name',
         sortOrder: 'asc',
         ...(params.origins ? { origins: params.origins } : {}),
+        ...(params.nodeTypes ? { nodeTypes: params.nodeTypes } : {}),
         ...(params.cursor ? { cursor: params.cursor } : {}),
       },
       signal: params.signal,
@@ -373,7 +457,7 @@ export const KnowledgeHubApi = {
     params?: KnowledgeHubQueryParams,
     options?: { signal?: AbortSignal }
   ): Promise<KnowledgeHubApiResponse> {
-    const { data } = await apiClient.get<KnowledgeHubApiResponse>(
+    const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
       { params, signal: options?.signal, suppressErrorToast: quietRejectedCursor(params?.cursor) }
     );
@@ -865,6 +949,9 @@ export const KnowledgeBaseApi = {
     const params: Record<string, string | number> = {};
     if (options?.convertTo) {
       params.convertTo = options.convertTo;
+    } else {
+      // A preview: a scanned PDF comes with its OCR text layer when one is kept. Downloads use streamDownloadRecord.
+      params.textLayer = 'true';
     }
     if (options?.version !== undefined) {
       params.version = options.version;

@@ -27,6 +27,10 @@ import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config
 import { registerUpstreams } from '../../../src/libs/http/upstream-call'
 import { captureLogRecords, inRequestContext, newRequestId, recordsOf, type LogRecord } from '../../helpers/log-capture'
 import { FakeBackend, buildConfig } from '../tokens_manager/routes/connectors-http-harness'
+import { CONTROL_PLANE_DEPLOYMENT_REVISION, CONTROL_PLANE_TRANSACTION } from '../../../src/modules/agent-harness/composition'
+import { testControlPlane } from '../control-plane/support/in-memory'
+import { InMemoryHeadRevisions } from '../control-plane/support/head-revisions-contract'
+import { computeDiff, diffHash, docDigest } from '../../../src/modules/ai_mode/preview'
 
 // Every admin config write is one INFO `config.<section>.update|delete` line on the `audit` logger, with the admin as
 // `actor`, written after the store accepted it. Service-token (`/internal/`) writes, refused writes and failed writes
@@ -84,6 +88,10 @@ async function serve(kv: unknown, backendUrl: string): Promise<Served> {
   container.bind('SyncEventProducer').toConstantValue(events())
   container.bind('ConfigService').toConstantValue({ updateConfig: sinon.stub().resolves({ statusCode: 200 }) })
   container.bind('AuthMiddleware').toConstantValue({ authenticate: signedIn, scopedTokenValidator: () => serviceToken })
+  // An AI-model or platform-settings save is a control-plane write (an AI-model save also moves the deployment
+  // revision); the app uses the real stores, here in-memory ones.
+  container.bind(CONTROL_PLANE_TRANSACTION).toConstantValue(testControlPlane())
+  container.bind(CONTROL_PLANE_DEPLOYMENT_REVISION).toConstantValue(new InMemoryHeadRevisions())
   const app = express()
   app.use(requestContextMiddleware)
   app.use(accessLog())
@@ -117,7 +125,7 @@ describe('Configuration audit events', function () {
   let savedSecretKey: string | undefined
   before(() => {
     savedSecretKey = process.env.SECRET_KEY
-    process.env.SECRET_KEY = process.env.SECRET_KEY || 'config-audit-secret'
+    process.env.SECRET_KEY = process.env.SECRET_KEY || '5cb4705285c05446326184a38387e7091ebf91ba776c58724a2fa4543d34193b'
   })
   after(() => {
     if (savedSecretKey === undefined) delete process.env.SECRET_KEY
@@ -346,10 +354,17 @@ describe('Configuration audit events', function () {
     }
 
     const update = (section: string) => `config.${section}.update`
+    // A PUT /ai-mode body whose confirmDiffHash names the change against the stored document.
+    const aiModeBody = (target: { mode: 'cloud'; overrides: Record<string, boolean> }) => {
+      const raw = kv.values.get(configPaths.aiModels) ?? null
+      const doc = raw ? JSON.parse(EncryptionService.getInstance(loadConfigurationManagerConfig().algorithm, loadConfigurationManagerConfig().secretKey).decrypt(raw)) : null
+      const diff = computeDiff(doc, { mode: 'cloud', overrides: {} }, target)
+      return { ...target, contractVersion: 1, confirmDiffHash: diffHash(diff, docDigest(raw), target) }
+    }
     const slackBot = { name: 'Ops bot', botToken: `xoxb-${SECRET}`, signingSecret: `sign-${SECRET}` }
-    // Every admin write route (AUDIT §4: 37), in an order where each finds what it needs. `path` may read the
+    // Every admin write route (AUDIT §4: 37, and the AI mode), in an order where each finds what it needs. `path` may read the
     // answer of an earlier route (the Slack bot's id). `events` is every audit line the request writes.
-    const ADMIN_WRITES: Array<{ method: string; path: string | ((ctx: Record<string, string>) => string); body?: unknown; events: string[]; keep?: (text: string, ctx: Record<string, string>) => void }> = [
+    const ADMIN_WRITES: Array<{ method: string; path: string | ((ctx: Record<string, string>) => string); body?: Record<string, unknown> | (() => unknown); events: string[]; keep?: (text: string, ctx: Record<string, string>) => void }> = [
       { method: 'POST', path: '/storageConfig', body: { storageType: 'local' }, events: [update('storage')] },
       { method: 'POST', path: '/smtpConfig', body: { host: 'smtp.acme.test', port: 587, fromEmail: 'noreply@acme.test', username: 'n5a2-user', password: SECRET }, events: [update('smtp')] },
       { method: 'PUT', path: '/smtpConfig/enabled', body: { enabled: false }, events: [update('smtp')] },
@@ -381,6 +396,8 @@ describe('Configuration audit events', function () {
       { method: 'DELETE', path: '/ai-models/providers/llm/mk-1', events: [update('ai_models')] },
       // Last of the AI model routes: a bulk save replaces the seeded models the others need.
       { method: 'POST', path: '/aiModelsConfig', body: { llm: [{ provider: 'openAI', configuration: { model: 'gpt-4o', apiKey: SECRET } }] }, events: [update('ai_models')] },
+      // The AI mode is saved in the AI models document; the body confirms the preview of the document as it is now.
+      { method: 'PUT', path: '/ai-mode', body: () => aiModeBody({ mode: 'cloud', overrides: { 'indexing.classify': false } }), events: [update('ai_models')] },
       { method: 'PUT', path: '/web-search/settings', body: { includeImages: false }, events: [update('web_search')] },
       { method: 'POST', path: '/web-search/providers', body: { provider: 'tavily', configuration: { apiKey: SECRET } }, events: [update('web_search')] },
       { method: 'PUT', path: '/web-search/providers/key-serper', body: { provider: 'serper', configuration: { apiKey: SECRET }, isDefault: true }, events: [update('web_search')] },
@@ -401,13 +418,13 @@ describe('Configuration audit events', function () {
       })
       after(() => s.close())
 
-      it('covers the 37 admin write routes', () => {
-        expect(ADMIN_WRITES).to.have.length(37)
+      it('covers the 38 admin write routes', () => {
+        expect(ADMIN_WRITES).to.have.length(38)
       })
       for (const route of ADMIN_WRITES) {
         it(`${route.method} ${typeof route.path === 'string' ? route.path : route.path({ bot: ':configId' })} -> ${route.events.join(', ')}`, async () => {
           const path = typeof route.path === 'function' ? route.path(ctx) : route.path
-          const r = await send(route.method, path, route.body)
+          const r = await send(route.method, path, typeof route.body === 'function' ? route.body() : route.body)
           const label = `${route.method} ${path} -> ${r.status} ${r.text.slice(0, 200)}`
           expect(r.status, label).to.be.oneOf([200, 201])
           const lines = audits(r.lines)

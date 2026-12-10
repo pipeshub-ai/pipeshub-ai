@@ -1,0 +1,161 @@
+{
+  "conversation": {
+    "modelInfo": {
+      "chatMode": "react"
+    },
+    "sessionType": "agent",
+    "nextSeq": 3,
+    "userId": "oid-1",
+    "orgId": "oid-2",
+    "title": "report",
+    "initiator": "oid-1",
+    "isShared": false,
+    "isDeleted": false,
+    "isArchived": false,
+    "lastActivityAt": "<clock>",
+    "status": "Complete",
+    "agentKey": "agent-1",
+    "conversationSource": "agent_chat",
+    "rev": 3,
+    "_id": "oid-3",
+    "sharedWith": [],
+    "conversationErrors": [],
+    "createdAt": "<timestamp>",
+    "updatedAt": "<timestamp>",
+    "__v": 0
+  },
+  "messages": [
+    {
+      "modelInfo": {
+        "chatMode": "react"
+      },
+      "appliedFilters": {
+        "apps": [],
+        "kb": [],
+        "recordGroups": [],
+        "records": [],
+        "recordsExact": []
+      },
+      "sessionId": "oid-3",
+      "orgId": "oid-2",
+      "seq": 1,
+      "changeRev": 1,
+      "authorUserId": "oid-1",
+      "messageType": "user_query",
+      "content": "report",
+      "contentFormat": "MARKDOWN",
+      "parts": [],
+      "_id": "oid-4",
+      "createdAt": "<timestamp>",
+      "updatedAt": "<timestamp>",
+      "citations": [],
+      "followUpQuestions": [],
+      "feedback": [],
+      "attachments": [],
+      "referenceData": [],
+      "tools": [],
+      "reasoning": []
+    },
+    {
+      "modelInfo": {
+        "chatMode": "quick"
+      },
+      "appliedFilters": {
+        "apps": [],
+        "kb": [],
+        "recordGroups": [],
+        "records": [],
+        "recordsExact": []
+      },
+      "sessionId": "oid-3",
+      "orgId": "oid-2",
+      "seq": 2,
+      "changeRev": 2,
+      "requestedBy": "oid-1",
+      "inReplyTo": "oid-4",
+      "messageType": "tool_call",
+      "content": "",
+      "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
+      "tools": [
+        {
+          "toolName": "ask_user_question",
+          "toolResult": {
+            "name": "ask_user_question",
+            "userIntent": "The user wants a report but gave no topic.",
+            "questions": [
+              {
+                "uuid": "uuid-1",
+                "question": "Which report do you need?",
+                "options": [
+                  {
+                    "id": "opt_sales",
+                    "label": "Sales",
+                    "isUserInput": false
+                  },
+                  {
+                    "id": "opt_support",
+                    "label": "Support",
+                    "isUserInput": false
+                  },
+                  {
+                    "id": "opt_finance",
+                    "label": "Finance",
+                    "isUserInput": false
+                  }
+                ],
+                "multiSelect": false
+              }
+            ],
+            "expiresAt": "<timestamp>"
+          }
+        }
+      ],
+      "parts": [],
+      "_id": "oid-5",
+      "createdAt": "<timestamp>",
+      "updatedAt": "<timestamp>",
+      "citations": [],
+      "followUpQuestions": [],
+      "feedback": [],
+      "attachments": [],
+      "referenceData": [],
+      "reasoning": []
+    },
+    {
+      "modelInfo": {
+        "chatMode": "react"
+      },
+      "appliedFilters": {
+        "apps": [],
+        "kb": [],
+        "recordGroups": [],
+        "records": [],
+        "recordsExact": []
+      },
+      "sessionId": "oid-3",
+      "orgId": "oid-2",
+      "seq": 3,
+      "changeRev": 3,
+      "requestedBy": "oid-1",
+      "inReplyTo": "oid-4",
+      "messageType": "bot_response",
+      "content": "Which report do you need?",
+      "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
+      "citations": [],
+      "confidence": null,
+      "followUpQuestions": [],
+      "parts": [],
+      "labelVer": "oid-6",
+      "_id": "oid-7",
+      "createdAt": "<timestamp>",
+      "updatedAt": "<timestamp>",
+      "feedback": [],
+      "attachments": [],
+      "referenceData": [],
+      "tools": [],
+      "reasoning": []
+    }
+  ]
+}

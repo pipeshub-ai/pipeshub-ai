@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 from app.modules.artifacts.reader import record_artifact_reader
@@ -14,12 +15,16 @@ from .ops import (
     SymbolRef,
     _choose_records,
     _records_for_path,
+    _text_records_for_path,
     get_record_roles,
     repo_names,
     resolve_symbol,
 )
+from .text_lines import NO_TEXT_NOTE, TEXT_MODE, TextLines, outline_spans, text_lines_of
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -86,6 +91,7 @@ async def read_code_impl(
         graph_provider=graph_provider, blob_store=blob_store, org_id=org_id,
         connector_id=connector_id, file_path=file_path, repo=repo,
         include_tests=include_tests, access=access, record_id=record_id, miss=miss,
+        text_fallback=not qualified_name,
     )
     if isinstance(loaded, dict):
         return loaded
@@ -111,9 +117,16 @@ async def read_code_impl(
 
     span = _parse_line_range(lines)
     if lines and span is None:
-        return {"error": f"lines must look like '40-80', got {lines!r}"}
+        return {"error": f"lines must look like '40-80' (or [40, 80]), got {lines!r}"}
     budget = DEFAULT_MAX_LINES if max_lines is None else max(1, min(int(max_lines), MAX_READ_LINES))
-    out = _file_code(record, file_path, connector_id, span, budget)
+    # A file with no code spans (indexed as text) is read from its text: its own lines, said to be so, never an empty answer.
+    spans = _outer_spans(record)
+    text = None if spans else text_lines_of(record)
+    if not spans and text is None:
+        return {"file_path": file_path, "connector_id": connector_id, "lines": lines, "truncated": False, "blocks": [],
+                "note": NO_TEXT_NOTE, "_record_id": record_id}
+    out = (_text_code(text, file_path, connector_id, span, budget) if text is not None
+           else _file_code(record, file_path, connector_id, span, budget))
     names = await repo_names(graph_provider, org_id, [(record_doc or {}).get("recordGroupId")])
     if names:
         out["repo"] = next(iter(names.values()))
@@ -150,6 +163,7 @@ async def _load_blob(
     access: RecordAccess,
     record_id: str | None = None,
     miss: dict[str, Any] | None = None,
+    text_fallback: bool = False,
 ) -> tuple[str, dict[str, Any], dict[str, Any], str] | dict[str, Any]:
     """``(record_id, record node, stored record, indexed path)`` for one readable file, or the error.
 
@@ -158,13 +172,25 @@ async def _load_blob(
     """
     miss = miss or {"error": f"No indexed code at {file_path!r}"}
     if record_id is None:
-        record_ids, file_path = await _records_for_path(
-            graph_provider, org_id, file_path,
-            choose=lambda ids: _choose_records(
-                graph_provider, org_id, ids, connector_id,
-                file_path=file_path, repo=repo, access=access,
-            ),
-        )
+        def narrow(path: str) -> Callable[[list[str]], Awaitable[list[str]]]:
+            return lambda ids: _choose_records(
+                graph_provider, org_id, ids, connector_id, file_path=path, repo=repo, access=access,
+            )
+
+        record_ids: list[str] = []
+        if text_fallback:
+            # A file stored as text at exactly this path is the file asked for: no shorter suffix of it may stand in.
+            record_ids, file_path = await _text_records_for_path(
+                graph_provider, org_id, file_path, narrow(file_path), connector_id=connector_id, exact_only=True,
+            )
+        if not record_ids:
+            record_ids, file_path = await _records_for_path(
+                graph_provider, org_id, file_path, choose=narrow(file_path), connector_id=connector_id, repo=repo,
+            )
+        if not record_ids and text_fallback:
+            record_ids, file_path = await _text_records_for_path(
+                graph_provider, org_id, file_path, narrow(file_path), connector_id=connector_id,
+            )
         record_id = record_ids[0] if record_ids else None
         if record_id is None:
             return miss
@@ -216,11 +242,23 @@ async def outline_impl(
     loaded = await _load_blob(
         graph_provider=graph_provider, blob_store=blob_store, org_id=org_id,
         connector_id=connector_id, file_path=file_path, repo=repo,
-        include_tests=include_tests, access=access,
+        include_tests=include_tests, access=access, text_fallback=True,
     )
     if isinstance(loaded, dict):
         return loaded
     _record_id, _record_doc, record, file_path = loaded
+    no_spans = not _outer_spans(record)
+    if no_spans and (text := text_lines_of(record)) is None:
+        return {"file_path": file_path, "connector_id": connector_id, "symbols": [], "note": NO_TEXT_NOTE}
+    if no_spans and text is not None:
+        spans, truncated = outline_spans(text)
+        out_text: dict[str, Any] = {
+            "file_path": file_path, "connector_id": connector_id, "source": TEXT_MODE, "symbols": [],
+            "spans": spans, "note": text.note + " `spans` cut the file every 100 lines; read_code(lines='a-b') reads one.",
+        }
+        if truncated:
+            out_text["truncated"] = True
+        return out_text
     symbols = []
     for meta in sorted(_named_spans(record), key=lambda m: (m["start_line"], m.get("end_line") or 0)):
         entry: dict[str, Any] = {
@@ -254,17 +292,21 @@ def _parse_error_line(record: dict) -> int | None:
     return None
 
 
+# "40-80", "40", and the "[40, 80]" / "40, 80" models often send instead (the MCP tool's LINE_RANGE accepts them too):
+# a turn lost to a refused call costs more than reading the range the caller plainly meant.
+_LINE_RANGE = re.compile(r"\[?\s*(\d+)\s*(?:[-,]\s*(\d+)\s*)?\]?")
+
+
 def _parse_line_range(lines: str | None) -> tuple[int, int] | None:
-    """``"40-80"`` -> ``(40, 80)``; ``None`` for absent, invalid stays ``None``."""
+    """``"40-80"``, ``"[40, 80]"``, ``"40, 80"`` -> ``(40, 80)``; ``"40"`` -> ``(40, 40)``; ``None`` for absent or
+    invalid."""
     if not lines:
         return None
-    head, sep, tail = lines.partition("-")
-    if not sep:
-        head = tail = lines
-    try:
-        start, end = int(head.strip()), int(tail.strip())
-    except ValueError:
+    match = _LINE_RANGE.fullmatch(lines.strip())
+    if match is None:
         return None
+    start = int(match.group(1))
+    end = int(match.group(2) or start)
     if start < 1 or end < start:
         return None
     return start, end
@@ -423,6 +465,32 @@ def _line_range(
             f"Stopped at line {last} (max_lines={budget}). Continue with "
             f"lines='{last + 1}-{span[1]}', or raise max_lines."
         )
+    return out
+
+
+def _text_code(
+    text: TextLines, file_path: str, connector_id: str, span: tuple[int, int] | None, budget: int,
+) -> dict[str, Any]:
+    """A file's indexed text: the whole file up to the budget, or exactly the lines of a range."""
+    total = text.last
+    first, wanted_last = span if span else (1, total)
+    out: dict[str, Any] = {
+        "file_path": file_path, "connector_id": connector_id,
+        "lines": f"{span[0]}-{span[1]}" if span else None,
+        "source": TEXT_MODE, "truncated": False, "blocks": [], "note": text.note,
+    }
+    if first > total:
+        out["note"] = f"No source at lines {first}-{wanted_last}: the file has {total} lines. {text.note}"
+        return out
+    last = min(wanted_last, total, first + budget - 1)
+    out["blocks"] = [{
+        "qualified_name": None, "kind": "text", "start_line": first, "end_line": last,
+        "code": text.text(first, last),
+    }]
+    if last < min(wanted_last, total):
+        out["truncated"] = True
+        out["next"] = (f"Stopped at line {last} of {min(wanted_last, total)}. Continue with "
+                       f"lines='{last + 1}-{min(wanted_last, total)}', or raise max_lines.")
     return out
 
 

@@ -37,6 +37,7 @@ from app.utils.kh_cursor import (
     derive_cursor_secret,
     encode,
 )
+from app.utils.user_messages import DATABASE_UNREACHABLE
 
 
 @pytest.fixture
@@ -237,6 +238,19 @@ async def test_depth_bounds_a_flatten_from_the_root_one_hop_below_it(service, pr
     assert calls and {c.kwargs["max_depth"] for c in calls} == {2}
 
 
+@pytest.mark.parametrize("filters", [{"author_ids": ["u-priya"]}, {"q": "report"}])
+@pytest.mark.asyncio
+async def test_a_search_from_the_root_at_depth_one_reads_no_connector(service, provider, filters) -> None:
+    """Depth 1 from the root reaches the Apps alone, and a search lists what lies below them: nothing is in reach, so
+    no connector is read with a walk of zero hops (which a graph store refuses as a malformed query)."""
+    provider.get_knowledge_hub_connector_page_v3.return_value = page_of([row("r1", "Record")])
+    result = await service.get_nodes(user_id="u1", org_id="o1", flattened=True, depth=1, **filters)
+
+    assert result.success is True, result.error
+    assert result.items == [] and result.pagination.totalItems == 0
+    provider.get_knowledge_hub_connector_page_v3.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_the_user_override_point_still_decides_the_user(
     logger, provider, config_service
@@ -261,39 +275,6 @@ async def test_the_user_override_point_still_decides_the_user(
 
     call = provider.get_knowledge_hub_access_context_v2.call_args
     assert "override-user-key" in list(call.args) + list(call.kwargs.values()), call
-
-
-@pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason="_get_user_app_ids is defined as an override point but has no "
-           "caller in the service package; v2 gates on the access context instead",
-)
-async def test_the_app_gate_override_point_is_still_consulted(
-    logger, provider, config_service
-) -> None:
-    """A subclass overriding only `_get_user_app_ids`
-    should still change which apps the request may reach.
-
-    It does not. The method survives the v2 rewrite, so the override compiles and
-    looks effective, but nothing calls it — the gate comes from
-    `get_knowledge_hub_access_context_v2`. A subclass relying on it would
-    widen or narrow nothing, with no error to notice.
-    """
-    consulted: list[tuple[str, str]] = []
-
-    class _OverridingService(KnowledgeHubService):
-        async def _get_user_app_ids(self, user_key: str, org_id: str) -> list[str]:
-            consulted.append((user_key, org_id))
-            return ["override-app"]
-
-    service = _OverridingService(
-        logger=logger, graph_provider=provider, config_service=config_service
-    )
-    provider.get_knowledge_hub_root_nodes_v2.return_value = envelope([])
-    await service.get_nodes(user_id="u1", org_id="o1")
-
-    assert consulted, "the override point was never consulted"
 
 
 @pytest.mark.asyncio
@@ -505,9 +486,54 @@ def test_a_cause_chain_that_loops_through_a_group_ends() -> None:
     assert listing_busy(group) is None
 
 
+class _ConnectionLost(Exception):
+    """What a store client stamps on a lost connection (the PostgreSQL kernel's ``ConnectionLost`` declares the same)."""
+
+    log_error_class = "unavailable"
+
+
 @pytest.mark.asyncio
-async def test_a_batch_check_the_graph_could_not_answer_is_still_a_500(service, provider) -> None:
+async def test_a_batch_check_the_graph_could_not_answer_is_a_503_to_retry(service, provider) -> None:
     provider.get_knowledge_hub_connector_page_v3.side_effect = _check_stopped_by(ConnectionError("graph down"))
+    result = await service.get_nodes(user_id="u1", org_id="o1", parent_id="app1", parent_type="app")
+
+    assert (result.success, result.errorCode, result.error, result.items) == (False, 503, DATABASE_UNREACHABLE, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["raised", "wrapped", "in_a_group", "a_group_below_the_wrap", "stamped", "timed_out"])
+async def test_a_graph_store_that_could_not_answer_is_a_503_to_retry(service, provider, shape) -> None:
+    """A lost connection, however it reaches the listing, is the store restarting, not a fault: the web app asks again on a 503."""
+    lost = ConnectionRefusedError("graph restarting")
+    side_effect = {
+        "raised": lost,
+        "wrapped": _check_stopped_by(lost),
+        "in_a_group": ExceptionGroup("pages", [lost, _ConnectionLost()]),
+        "a_group_below_the_wrap": _check_stopped_by(ExceptionGroup("walks", [lost])),
+        "stamped": _ConnectionLost(),
+        "timed_out": TimeoutError(),
+    }[shape]
+    provider.get_knowledge_hub_connector_page_v3.side_effect = side_effect
+    result = await service.get_nodes(user_id="u1", org_id="o1", parent_id="app1", parent_type="app")
+
+    assert (result.success, result.errorCode, result.error, result.items) == (False, 503, DATABASE_UNREACHABLE, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["raised", "wrapped", "beside_an_outage", "raised_while_handling_an_outage", "bare_wrap"])
+async def test_a_bug_is_still_a_500_not_a_retry(service, provider, shape) -> None:
+    """A bug of ours stays a 500, also when it sits beside, or was raised while handling, an outage: retrying would hide it."""
+    bug = TypeError("bad arg")
+    if shape == "raised_while_handling_an_outage":
+        bug.__context__ = ConnectionError("graph down")
+    side_effect = {
+        "raised": bug,
+        "wrapped": _check_stopped_by(bug),
+        "beside_an_outage": ExceptionGroup("pages", [ConnectionError("graph down"), bug]),
+        "raised_while_handling_an_outage": bug,
+        "bare_wrap": PermissionVerificationUnavailableError(),
+    }[shape]
+    provider.get_knowledge_hub_connector_page_v3.side_effect = side_effect
     result = await service.get_nodes(user_id="u1", org_id="o1", parent_id="app1", parent_type="app")
 
     assert (result.success, result.errorCode, result.items) == (False, 500, [])
@@ -523,7 +549,8 @@ async def test_a_user_lookup_that_finds_the_memory_pool_spent_is_busy_not_an_unk
 
     assert (result.success, result.errorCode) == (False, 503)
     assert result.error != "User not found"
-    assert provider.get_user_by_user_id.call_args.kwargs == {"raise_on_error": True}
+    # The person's record in the request's org (a person in two orgs has one in each).
+    assert provider.get_user_by_user_id.call_args.kwargs == {"raise_on_error": True, "org_id": "o1"}
     provider.get_knowledge_hub_root_nodes_v2.assert_not_called()
 
 
@@ -1018,7 +1045,7 @@ async def test_collection_rows_carry_the_collection_role(service, provider) -> N
     ]
     provider.get_user_kb_permission.return_value = "WRITER"
     await service._stamp_collection_roles(rows, "uk1")
-    provider.get_user_kb_permission.assert_awaited_once_with("kb-1", "uk1")
+    provider.get_user_kb_permission.assert_awaited_once_with("kb-1", "uk1", org_id=None)
     assert [r.get("userRole") for r in rows] == ["WRITER", "WRITER", "READER", None]
 
 
@@ -1032,7 +1059,7 @@ async def test_collection_roles_are_looked_up_together(service, provider) -> Non
     ]
     running = most_at_once = 0
 
-    async def role(kb_id: str, user_key: str) -> str:
+    async def role(kb_id: str, user_key: str, **_: object) -> str:
         nonlocal running, most_at_once
         running += 1
         most_at_once = max(most_at_once, running)
@@ -1221,3 +1248,60 @@ async def test_a_browse_reads_the_rows_before_a_numbered_page_by_its_own_read_si
     assert result.success is True
     assert [i.id for i in result.items] == [rows[3]["id"]]
     assert [c.kwargs["limit"] for c in provider.get_knowledge_hub_connector_page_v3.call_args_list] == reads
+
+
+# --------------------------------------------------------------- people on record rows
+
+def _browse_with_people(provider: AsyncMock, summary: object) -> None:
+    provider.get_knowledge_hub_connector_page_v3.return_value = page_of(
+        [row("r1", "Record one"), row("f1", "Folder", node_type="folder"), row("r2", "Record two")],
+        scope=admitted_scope(),
+    )
+    provider.get_records_people_summary = AsyncMock(return_value=summary)
+
+
+@pytest.mark.asyncio
+async def test_record_rows_get_people_folders_do_not(service, provider) -> None:
+    """TS-KH-05 (unit part): a record row carries its Author and Last modified by; a folder carries neither, and the
+    viewer's own user is marked as the viewer."""
+    _browse_with_people(provider, {
+        "r1": {"author": {"id": "uk1", "collection": "users", "name": "Me"},
+               "lastModifiedBy": {"id": "p-9", "collection": "people", "name": "Priya"}},
+        "f1": {"author": {"id": "p-9", "collection": "people", "name": "Priya"}, "lastModifiedBy": None},
+    })
+    result = await service.get_nodes(user_id="u1", org_id="o1", parent_id="p1", parent_type="recordGroup")
+
+    by_id = {item.id: item for item in result.items}
+    assert by_id["r1"].author.model_dump() == {"id": "uk1", "name": "Me", "isCurrentUser": True}
+    assert by_id["r1"].lastModifiedBy.model_dump() == {"id": "p-9", "name": "Priya", "isCurrentUser": False}
+    assert by_id["r2"].author is None and by_id["r2"].lastModifiedBy is None
+    assert by_id["f1"].author is None and by_id["f1"].lastModifiedBy is None
+    asked = provider.get_records_people_summary.await_args
+    assert asked.args[0] == ["r1", "r2"] and asked.args[1] == "o1"
+
+
+@pytest.mark.asyncio
+async def test_one_people_call_per_page(service, provider) -> None:
+    """One people read for the whole page, whatever the number of record rows; a page of folders reads none."""
+    _browse_with_people(provider, {})
+    await service.get_nodes(user_id="u1", org_id="o1", parent_id="p1", parent_type="recordGroup")
+    assert provider.get_records_people_summary.await_count == 1
+
+    provider.get_records_people_summary.reset_mock()
+    provider.get_knowledge_hub_connector_page_v3.return_value = page_of(
+        [row("f1", "Folder", node_type="folder")], scope=admitted_scope(),
+    )
+    await service.get_nodes(user_id="u1", org_id="o1", parent_id="p1", parent_type="recordGroup")
+    provider.get_records_people_summary.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_people_read_leaves_the_listing_whole(service, provider) -> None:
+    """People are display data: a failed read lists the same rows without them, never an error."""
+    _browse_with_people(provider, {})
+    provider.get_records_people_summary.side_effect = RuntimeError("store down")
+    result = await service.get_nodes(user_id="u1", org_id="o1", parent_id="p1", parent_type="recordGroup")
+
+    assert result.success is True
+    assert [item.id for item in result.items] == ["r1", "f1", "r2"]
+    assert all(item.author is None and item.lastModifiedBy is None for item in result.items)

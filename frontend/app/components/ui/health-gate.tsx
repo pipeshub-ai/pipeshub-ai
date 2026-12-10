@@ -104,18 +104,18 @@ function BackendUnavailableScreen() {
             backgroundColor: 'var(--amber-a3)',
           }}
         >
-          <MaterialIcon name="cloud_off" size={32} color="var(--amber-9)" />
+          <MaterialIcon name="cloud_off" size={32} color="var(--amber-11)" />
         </Flex>
 
         <Heading size="5" style={{ color: 'var(--slate-12)' }}>
           {t('healthGate.title')}
         </Heading>
 
-        <Text size="2" style={{ color: 'var(--slate-10)', lineHeight: 1.6 }}>
+        <Text size="2" style={{ color: 'var(--slate-11)', lineHeight: 1.6 }}>
           {t('healthGate.description')}
         </Text>
 
-        <Text size="2" style={{ color: 'var(--slate-10)', lineHeight: 1.6 }}>
+        <Text size="2" style={{ color: 'var(--slate-11)', lineHeight: 1.6 }}>
           {t('healthGate.contactAdmin')}
         </Text>
 
@@ -134,6 +134,9 @@ function BackendUnavailableScreen() {
     </Flex>
   );
 }
+
+/** How old the feature flags may be before a return to the tab reads them again. */
+const FEATURE_FLAGS_MAX_AGE_MS = 60_000;
 
 /**
  * Non-blocking health monitor for the authenticated app, with a blocking
@@ -174,6 +177,22 @@ export function HealthGate({ children }: { children: React.ReactNode }) {
     fetchFeatureFlags();
   }, [fetchFeatureFlags]);
 
+  // An admin may turn a Labs feature on or off while this tab is open. Coming back to the tab reads
+  // the flags again, at most once a minute, so what the page offers follows the switch without a reload.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      void useFeatureFlagsStore.getState().refreshIfStale(FEATURE_FLAGS_MAX_AGE_MS);
+    };
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
+
   // ── Background polling, only while this user is allowed to watch health ──
   useEffect(() => {
     if (!shouldPoll) return;
@@ -210,15 +229,19 @@ export function HealthGate({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    // A retry that succeeds re-renders and cleans this effect up while it is still awaited:
+    // without the flag it would schedule one more timer that nothing ever clears.
+    let active = true;
     const scheduleRetry = () => {
       retryTimerRef.current = setTimeout(async () => {
         await retryServerConnection();
-        scheduleRetry();
+        if (active) scheduleRetry();
       }, SERVER_RETRY_INTERVAL);
     };
     scheduleRetry();
 
     return () => {
+      active = false;
       if (retryTimerRef.current) {
         clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;

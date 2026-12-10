@@ -12,6 +12,13 @@ import UserBadge from '../components/user-badge';
 import { PasswordField, ErrorBanner } from './form-components';
 import { AuthApi } from '../api';
 import { toast } from '@/lib/store/toast-store';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
+import {
+  formatBlockedUntil,
+  getUserAccountApiErrorMessage,
+  getUserAccountApiResponseMessage,
+  getUserAccountBlockedUntil,
+} from '@/lib/api/user-account-api-error';
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
@@ -80,42 +87,35 @@ export default function ChangePassword({
       await AuthApi.resetPasswordViaEmailLink(token, newPassword);
       onSuccess();
     } catch (error: unknown) {
-      type HttpErr = {
-        response?: {
-          status?: number;
-          data?: { error?: { message?: string }; message?: string };
-        };
-        message?: string;
-      };
-      const httpError = error as HttpErr;
-      const status = httpError?.response?.status;
-      const rawMsg =
-        httpError?.response?.data?.error?.message ||
-        httpError?.response?.data?.message ||
-        httpError?.message ||
-        '';
-      const msg = rawMsg.toLowerCase();
+      const status = apiErrorStatus(error);
+      const serverMsg = getUserAccountApiErrorMessage(error, '');
+      const blockedUntil = getUserAccountBlockedUntil(error);
+      const lower = serverMsg.toLowerCase();
 
-      if (msg.includes('blocked') || msg.includes('multiple incorrect')) {
-        toast.error(t('auth.common.accountDisabled'), {
-          description: t('auth.common.tooManyIncorrectCredentials'),
+      // The `[blockedUntil:...]` marker is the server's signal; the English check is the fallback without one.
+      if (blockedUntil || lower.includes('blocked') || lower.includes('multiple incorrect')) {
+        const until = formatBlockedUntil(blockedUntil);
+        toast.error(getUserAccountApiResponseMessage(error) || t('auth.common.accountDisabled'), {
+          description: until
+            ? t('auth.toasts.tryAgainAfter', { time: until })
+            : t('auth.common.tooManyIncorrectCredentials'),
           duration: null,
         });
       } else if (status === 400) {
         // Business logic error (e.g. "Old and new password cannot be same") —
         // show it inline in the form; this is NOT a token problem.
-        setServerError(rawMsg || t('resetPassword.failure.genericLinkInvalidMessage'));
+        setServerError(serverMsg || t('resetPassword.failure.genericLinkInvalidMessage'));
       } else if (status === undefined || status >= 500) {
         // The server or the network failed, not the link: nothing was changed and
         // the same link can be submitted again.
-        setServerError(rawMsg || t('common.errorOccurred'));
+        setServerError(serverMsg || t('common.errorOccurred'));
       } else if (onInvalidToken) {
         // 401, 404, or other 4xx errors mean the token is truly invalid or
         // expired (cancelled invite, deleted account, stale token). Lift to the
         // parent for the invite-expired / reset-expired failure screen.
         onInvalidToken();
       } else {
-        setServerError(rawMsg || t('resetPassword.failure.genericLinkInvalidMessage'));
+        setServerError(serverMsg || t('resetPassword.failure.genericLinkInvalidMessage'));
       }
     } finally {
       setLoading(false);

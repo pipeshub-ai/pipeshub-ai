@@ -27,18 +27,17 @@ from app.agents.actions.knowledge_graph.listing_citations import (
     LISTING_CITATIONS_OFF_KEY,
 )
 from app.agents.actions.knowledge_graph.ops.entity_discovery import (
-    _named_entities_enabled,
     execute_search_entities,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     load_entity_access_context,
 )
 from app.agents.actions.knowledge_graph.views import _compact_date
-from app.agents.agent_loop.entity_search_tool import (
-    ENTITY_SEARCH_OFFERED_STATE_KEY,
-    NAMED_ENTITIES_ENABLED_STATE_KEY,
-    entity_search_tool_offered,
+from app.agents.agent_loop.knowledge_graph_policy import (
+    decide_knowledge_graph_policy,
+    knowledge_graph_policy_in,
 )
+from app.api.connection_limit import connection_apps
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import OAuthScopes
@@ -52,6 +51,7 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.models.entities import resolve_weburl
 from app.models.source_dates import RecordDates
 from app.modules.artifacts.reader import record_artifact_reader
+from app.modules.retrieval.allowed_scope import is_record_level
 from app.modules.retrieval.entity_permissions import (
     SEARCHABLE_ENTITY_TYPES,
     EntityAccessError,
@@ -65,12 +65,11 @@ from app.modules.retrieval.selection_scope import (
     SelectionNotReadyError,
     SelectionTooLargeError,
     prepare_turn_scope,
-)
-from app.services.featureflag.platform_settings import (
-    is_named_entity_extraction_enabled,
+    within_connection,
 )
 from app.services.graph_db.interface.graph_db_provider import (
-    IGraphDBProvider,  # noqa: TC001 - FastAPI reads the annotation
+    SELECTION_APPS_FILTER_KEY,
+    IGraphDBProvider,
 )
 from app.services.graph_db.taxonomy import (
     TAXONOMY_EDGE_COLLECTIONS,
@@ -284,14 +283,34 @@ def _grep_command(body: GrepQuery) -> tuple[str, regex.Pattern[str]]:
     return command, compiled
 
 
+async def _turn_scope(
+    graph_provider: IGraphDBProvider, user_id: str, org_id: str,
+    filters: dict[str, Any] | None, limit: dict[str, list[str]] | None,
+    *, too_large: str = "This connection's limit is too large to search.", vector_ready: bool = True,
+) -> dict[str, Any]:
+    """The request's filters as a chat turn resolves them, bound by the limit of
+    the connected app making it, if any (see ``prepare_turn_scope``)."""
+    try:
+        return await prepare_turn_scope(
+            graph_provider, user_id, org_id, filters, connection_sources=limit, require_vector_ready=vector_ready,
+        )
+    except SelectionTooLargeError as exc:
+        raise HTTPException(status_code=400, detail=too_large) from exc
+    except (SelectionNotReadyError, PermissionVerificationUnavailableError) as exc:
+        raise HTTPException(status_code=503, detail="Access could not be checked right now; try again.") from exc
+
+
 async def _reachable_scope(
     graph_provider: IGraphDBProvider, org_id: str, user_id: str, filters: dict[str, Any],
+    limit_reach: frozenset[str] | None = None,
 ) -> dict[str, Any] | None:
     """*filters* with ``apps`` and ``kb`` cut to the connectors and collections
-    the caller reaches, or None when the request named some and none are left.
+    the caller reaches (and, for a connected app, that its limit reaches), or
+    None when the request named some and none are left.
     A connector the caller cannot reach is never grepped, so nothing about it
-    (that it exists, how long it took) can show in the answer."""
-    named = {k: list(filters[k]) for k in ("apps", "kb") if filters.get(k)}
+    (that it exists, how long it took) can show in the answer: one outside the
+    limit answers exactly as one that does not exist."""
+    named = {k: list(filters[k]) for k in ("apps", "kb", SELECTION_APPS_FILTER_KEY) if filters.get(k)}
     if not named:
         return filters
     reach = {a["_key"] for a in await graph_provider.get_org_apps(org_id, active_only=False) if a.get("_key")}
@@ -305,6 +324,8 @@ async def _reachable_scope(
             CollectionNames.RECORD_GROUPS.value, "id", sorted(groups), ["id", "connectorId"],
         ) if groups else []
         reach &= set(containers.app_ids) | {r["connectorId"] for r in rows or [] if r.get("connectorId")}
+    if limit_reach is not None:
+        reach &= limit_reach
     kept = {k: [i for i in ids if i in reach] for k, ids in named.items()}
     if not any(kept.values()):
         return None
@@ -353,11 +374,34 @@ async def grep(
     owner = object()  # this request's share of the line-matching workers
     deadline = started + body.timeBudgetMs / 1000
     try:
-        filters = await _reachable_scope(graph_provider, org_id, user_id, body.filters or {})
+        # The connected app's limit first: nothing the request names can widen it.
+        limit = connection_limit(request.state.user)
+        limit_reach = None
+        if limit is None:
+            bounded = within_connection(body.filters, None)
+        else:
+            # The limit first, so that a limit too large to resolve answers as
+            # one; what is then too large is the request's own selection.
+            whole, partial = await connection_apps(request, graph_provider, org_id, user_id)
+            limit_reach = whole | partial
+            # As a chat turn resolves it: a selection below app level records
+            # the apps it touches, which the scan then runs on. Grep reads no
+            # vector index, so the selection needs no vector membership.
+            bounded = await _turn_scope(
+                graph_provider, user_id, org_id, body.filters, limit,
+                too_large="The selection in this request is too large to search.", vector_ready=False,
+            )
         found: dict[str, dict[str, Any]] = {}
         coverage = PatternMatchCoverage()
         entries: list[dict[str, Any]] = []
         by_vrid: dict[str, dict[str, Any]] = {}
+        # Grep cannot hold its matches to people: under a people filter it lists nothing rather than records outside
+        # it, and the answer says it is incomplete.
+        if is_record_level(body.filters):
+            coverage.stop("people filters are not applied to exact-text search")
+            filters = None
+        else:
+            filters = await _reachable_scope(graph_provider, org_id, user_id, bounded, limit_reach)
         if filters is not None:
             task = spawn_in_request(run_pattern_match_with_llm_grep(
                 query=body.pattern, config_service=config_service, org_id=org_id, user_id=user_id,
@@ -459,8 +503,8 @@ async def _entity_state(request: Request, graph_provider: IGraphDBProvider) -> d
     no scope beyond the caller's own access and the limit of the connected app
     making the request, bound as a chat turn binds it.
 
-    The named-entity flag and whether ``search_by_entities`` is offered are
-    read once here, as the agent reads them once per request, so a route and
+    The request's ``KnowledgeGraphPolicy`` is decided once here, from the Labs
+    flags, as an assistant turn decides it once per request, so a route and
     the capabilities it reports never disagree within a request."""
     from app.api.routes.chatbot import load_entity_vector_store
 
@@ -468,16 +512,8 @@ async def _entity_state(request: Request, graph_provider: IGraphDBProvider) -> d
     container = request.app.container
     config_service = container.config_service()
     user = request.state.user or {}
-    try:
-        filters = await prepare_turn_scope(
-            graph_provider, user_id, org_id, {}, connection_sources=connection_limit(user),
-        )
-    except SelectionTooLargeError as exc:
-        raise HTTPException(status_code=400, detail="This connection's limit is too large to search.") from exc
-    except (SelectionNotReadyError, PermissionVerificationUnavailableError) as exc:
-        raise HTTPException(status_code=503, detail="Access could not be checked right now; try again.") from exc
+    filters = await _turn_scope(graph_provider, user_id, org_id, {}, connection_limit(user))
     store = await load_entity_vector_store(container, container.logger(), org_id)
-    named = await is_named_entity_extraction_enabled(config_service)
     state: dict[str, Any] = {
         "org_id": org_id,
         "user_id": user_id,
@@ -487,10 +523,9 @@ async def _entity_state(request: Request, graph_provider: IGraphDBProvider) -> d
         "entity_vector_store": store,
         "filters": filters,
         "query": "",
-        NAMED_ENTITIES_ENABLED_STATE_KEY: named,
         LISTING_CITATIONS_OFF_KEY: True,
     }
-    state[ENTITY_SEARCH_OFFERED_STATE_KEY] = entity_search_tool_offered(state)
+    await decide_knowledge_graph_policy(state)
     return state
 
 
@@ -612,18 +647,20 @@ async def entity_neighbors(
     share with it, and the relation types between them. An entity the caller
     cannot reach and an entity with no readable records answer alike."""
     state = await _entity_state(request, graph_provider)
-    named_enabled = await _named_entities_enabled(state)
+    policy = knowledge_graph_policy_in(state)
+    named_enabled = policy.named_entities
     if body.entityType == "named_entity" and not named_enabled:
         raise HTTPException(status_code=400, detail="Named-entity lookup is not enabled.")
-    if body.entityType not in SEARCHABLE_ENTITY_TYPES:
-        raise HTTPException(status_code=400, detail=f"Unsupported entityType; use one of {sorted(SEARCHABLE_ENTITY_TYPES)}.")
+    if body.entityType not in SEARCHABLE_ENTITY_TYPES or not policy.allows(body.entityType):
+        allowed = sorted(SEARCHABLE_ENTITY_TYPES & policy.entity_types)
+        raise HTTPException(status_code=400, detail=f"Unsupported entityType; use one of {allowed}.")
     frontend_url = await resolve_frontend_url(state["config_service"])
     try:
         context = await load_entity_access_context(state)
         page = await list_accessible_entity_records(
             graph_provider, context, entity_id=body.entityId, entity_type=body.entityType,
             record_types=[t.strip().upper() for t in body.recordTypes or [] if t.strip()] or None,
-            limit=body.recordLimit, cursor=body.cursor,
+            limit=body.recordLimit, cursor=body.cursor, allowed_types=policy.entity_types,
         )
         keys = [r["_key"] for r in page.records if r.get("_key")]
         related, relations = (

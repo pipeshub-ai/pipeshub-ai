@@ -1,7 +1,9 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useState } from 'react';
-import { Flex, Text, TextField, IconButton } from '@radix-ui/themes';
+import { Flex, Text, TextField } from '@radix-ui/themes';
+import { useTranslation } from 'react-i18next';
 
 export const OTP_LENGTH = 6;
 
@@ -31,6 +33,7 @@ const OtpField = React.forwardRef<HTMLInputElement, OtpFieldProps>(function OtpF
   ref,
 ) {
   const [focused, setFocused] = useState(false);
+  const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
 
   const handleChange = (raw: string) => {
@@ -80,22 +83,7 @@ const OtpField = React.forwardRef<HTMLInputElement, OtpFieldProps>(function OtpF
         }}
       >
         <TextField.Slot side="right">
-          <IconButton
-            type="button"
-            className="touch-hit"
-            size="1"
-            variant="ghost"
-            color="gray"
-            onClick={() => setVisible((v) => !v)}
-            aria-label={visible ? 'Hide OTP' : 'Show OTP'}
-          >
-            <span
-              className="material-icons-outlined"
-              style={{ fontSize: '16px', color: 'var(--gray-10)' }}
-            >
-              {visible ? 'visibility_off' : 'visibility'}
-            </span>
-          </IconButton>
+          <PasswordRevealButton shown={visible} onToggle={() => setVisible((v) => !v)} showLabel={t('auth.common.showOtp')} hideLabel={t('auth.common.hideOtp')} />
         </TextField.Slot>
       </TextField.Root>
       {error && (

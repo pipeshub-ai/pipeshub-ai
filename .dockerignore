@@ -77,6 +77,8 @@ tests
 
 # Build outputs (we rebuild in Docker)
 frontend/dist/
+frontend/.next/
+frontend/out/
 backend/nodejs/apps/dist/
 
 # Documentation
@@ -92,7 +94,10 @@ backend/nodejs/apps/dist/
 # Builtin agent skill packs are runtime content, not documentation — the
 # SKILL.md files excluded by `**/*.md` above must ship in the image or the
 # BuiltinSkillSeeder finds zero packs and orgs get an empty skill catalog.
-!backend/python/app/agents/agent_loop/skills/builtin_packs/**/*.md
+# Every `builtin_packs/` directory under app/, not only the agent loop's:
+# a pack root added elsewhere (edition_services.extra_builtin_pack_roots)
+# would otherwise lose its SKILL.md without a sound.
+!backend/python/app/**/builtin_packs/**/*.md
 
 # Tests
 **/tests/
@@ -100,6 +105,9 @@ backend/nodejs/apps/dist/
 **/__tests__/
 **/*.test.*
 **/*.spec.*
+# Playwright's configs import their suites' support code from tests/, which is left out above, and next build
+# type-checks every .ts in frontend/: with them in, the frontend-build stage fails (C644-FU-1).
+frontend/playwright*.config.ts
 
 # Docker
 **/Dockerfile*
@@ -112,3 +120,12 @@ backend/nodejs/apps/dist/
 **/*.log
 **/*.bak
 **/*.tmp
+
+# The engine image build files the app image carries for `install.sh --enable-engines` (Dockerfile, /app/engine-src):
+# engine-build.sh copies each engine's Dockerfile and licenses/ and pipeshub/AGENTS.md into its build context, and the
+# patterns above drop them. These come last so they win; deployment/sandbox-images/check-build-files.sh fails the app
+# image build when one is missing.
+!deployment/sandbox-images/*/Dockerfile
+!deployment/sandbox-images/*/licenses/**
+!deployment/sandbox-images/opencode/tools/licenses/**
+!backend/python/harness_engines/pipeshub/AGENTS.md

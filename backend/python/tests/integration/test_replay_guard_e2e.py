@@ -9,8 +9,8 @@ there left the event unacknowledged. The vector store is not asked anything now.
 A forced reindex of the same record still runs (it is not acknowledged as a replay) and takes no point out of the
 vector store ahead of its work, so the guard does not turn a real reindex into a no-op.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml \
-    -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml \
+    -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait qdrant-vector-it neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/test_replay_guard_e2e.py -m integration
 
@@ -31,6 +31,7 @@ import pytest
 from app.config.constants.arangodb import CollectionNames, EventTypes, ProgressStatus
 from app.modules.indexing import run as run_module
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.messaging.config import IndexingEvent
 from app.services.messaging.kafka.handlers.record import RecordEventHandler
 from app.services.vector_db import membership as membership_module
@@ -47,6 +48,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support import it_backends
 from tests.support.vector_db import make_config_service
 
 if TYPE_CHECKING:
@@ -58,7 +60,6 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 logger = logging.getLogger("replay-guard-it")
 
-QDRANT_HOST = os.environ.get("QDRANT_IT_HOST", "localhost")
 QDRANT_PORT = int(os.environ.get("QDRANT_IT_PORT", "6343"))
 DIM = 8
 CHUNKS = 3
@@ -98,7 +99,8 @@ class _World:
 
 
 async def _connect_qdrant() -> QdrantService:
-    service = QdrantService(QdrantConfig(host=QDRANT_HOST, port=QDRANT_PORT, prefer_grpc=False, timeout=30))
+    qdrant_host = it_backends.endpoint("QDRANT_IT_HOST")
+    service = QdrantService(QdrantConfig(host=qdrant_host, port=QDRANT_PORT, prefer_grpc=False, timeout=30))
     await service.connect()
     await service.get_collections()
     return service
@@ -112,9 +114,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         try:
             qdrant = await _connect_qdrant()
         except Exception as exc:
-            if os.environ.get("QDRANT_IT_HOST") or os.environ.get("QDRANT_IT_PORT"):
-                pytest.fail(f"Qdrant is configured (QDRANT_IT_HOST/PORT) but not reachable: {exc!r}")
-            pytest.skip(f"Qdrant not configured and not reachable locally: {exc!r}")
+            it_backends.unavailable("QDRANT_IT_HOST", exc)
         cleanup.push_async_callback(qdrant.disconnect)
         try:
             graph = await (
@@ -134,8 +134,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         collection = await registry.ensure_collection(RecordContext(org_id=org), embedding_size=DIM)
         pipeline = IndexingPipeline(
             logger=logger, config_service=make_config_service(), graph_provider=graph,
-            collection_registry=registry, vector_db_service=qdrant,
-        )
+            collection_registry=registry, vector_db_service=qdrant, stored_content=StoredContentCleanup(logger, graph, AsyncMock()))
         w = _World(graph, qdrant, collection, pipeline, org, f"conn-rg-{suffix}", f"rec-rg-{suffix}", f"vr-rg-{suffix}")
         await graph.batch_upsert_nodes(
             [{"id": w.connector, "orgId": org, "name": "c", "type": "SLACK", "appGroup": "Slack", "scope": "team",

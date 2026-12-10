@@ -48,6 +48,7 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.api.router import (
+    RECORD_FIELDS_ANSWERED_AS_NULL,
     _check_connector_not_locked,
     _check_oauth_name_conflict,
     _clean_schema_for_response,
@@ -87,6 +88,8 @@ from app.connectors.api.router import (
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.models.entities import RecordType
+from app.utils.user_messages import action_failed, not_found
+from tests.support.record_access import InMemoryRecordAccess
 
 _ROUTER = "app.connectors.api.router"
 _TEAM_CONNECTOR = "app.connectors.sources.google.drive.team.connector"
@@ -287,7 +290,7 @@ class TestDeleteRecordGaps:
         """When result has no eventData, no kafka publish but still returns success."""
         req = _mock_request()
         gp = AsyncMock()
-        gp.check_record_access_with_details = AsyncMock(return_value={"record": {"origin": "UPLOAD"}})
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
         gp.delete_record = AsyncMock(return_value={"success": True, "connector": "c1", "timestamp": 123})
         kafka = AsyncMock()
 
@@ -300,7 +303,7 @@ class TestDeleteRecordGaps:
         """eventData present but no payload key -- skip publish."""
         req = _mock_request()
         gp = AsyncMock()
-        gp.check_record_access_with_details = AsyncMock(return_value={"record": {"origin": "UPLOAD"}})
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
         gp.delete_record = AsyncMock(
             return_value={"success": True, "eventData": {"eventType": "x"}, "connector": "c1"}
         )
@@ -314,7 +317,7 @@ class TestDeleteRecordGaps:
         """Non-HTTP exception becomes a 500."""
         req = _mock_request()
         gp = AsyncMock()
-        gp.check_record_access_with_details = AsyncMock(return_value={"record": {"origin": "UPLOAD"}})
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
         gp.delete_record = AsyncMock(side_effect=RuntimeError("db down"))
         kafka = AsyncMock()
 
@@ -327,7 +330,7 @@ class TestDeleteRecordGaps:
         """Kafka publish failure is logged but doesn't raise."""
         req = _mock_request()
         gp = AsyncMock()
-        gp.check_record_access_with_details = AsyncMock(return_value={"record": {"origin": "UPLOAD"}})
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {"eventType": "deleted", "payload": {"id": "rec-1"}, "topic": "t"},
@@ -377,10 +380,10 @@ class TestReindexSingleRecordGaps:
         assert exc_info.value.status_code == 500
 
     @pytest.mark.asyncio
-    async def test_json_decode_error_uses_default_depth(self):
-        """When request.json() fails with JSONDecodeError, depth defaults to 0."""
+    async def test_an_empty_body_uses_default_depth(self):
+        """An empty body is no body: depth defaults to 0 (a malformed one is 400, test_router_body_errors.py)."""
         req = _mock_request()
-        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "doc", 0))
+        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "", 0))
         gp = AsyncMock()
         gp.reindex_single_record = AsyncMock(return_value={
             "success": True,
@@ -419,9 +422,9 @@ class TestReindexSingleRecordGaps:
 
 class TestReindexRecordGroupGaps:
     @pytest.mark.asyncio
-    async def test_json_decode_error_uses_default_depth(self):
+    async def test_an_empty_body_uses_default_depth(self):
         req = _mock_request()
-        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "doc", 0))
+        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "", 0))
         gp = AsyncMock()
         gp.get_document = AsyncMock(return_value=None)
         gp.reindex_record_group_records = AsyncMock(return_value={
@@ -830,14 +833,14 @@ class TestGetConnectorInstanceConfigGaps:
 
     @pytest.mark.asyncio
     async def test_config_not_found_returns_empty(self):
-        """When config is not in etcd (raises exception), return default empty config."""
+        """When config is not in etcd (the read answers None), return default empty config."""
         registry = AsyncMock()
         registry.get_connector_instance = AsyncMock(return_value={
             "type": "GOOGLE_DRIVE", "name": "My Drive", "scope": "personal",
             "createdBy": "user-1", "authType": "OAUTH",
         })
         config_service = MagicMock()
-        config_service.get_config = AsyncMock(side_effect=RuntimeError("not found"))
+        config_service.get_config = AsyncMock(return_value=None)
 
         container = MagicMock()
         container.logger = MagicMock(return_value=logging.getLogger("test"))
@@ -955,7 +958,7 @@ class TestStreamRecordOrgMismatch:
             None,  # re-fetch with record's org_id
         ])
         gp.get_record_by_id = AsyncMock(return_value=record)
-        gp.check_record_access_with_details = AsyncMock(return_value=True)
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1").serve(gp)
 
         container = MagicMock()
         container.logger = MagicMock(return_value=logging.getLogger("test"))
@@ -979,7 +982,7 @@ class TestGetRecordByIdGaps:
     async def test_no_access_raises_404(self):
         """When has_access is falsy, it raises 404."""
         gp = AsyncMock()
-        gp.check_record_access_with_details = AsyncMock(return_value=None)
+        InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-1").serve(gp)
         req = _mock_request()
 
         with pytest.raises(HTTPException) as exc_info:
@@ -992,7 +995,7 @@ class TestGetRecordByIdGaps:
         # An unexpected failure after the access check; a failed access check or record read is a 503
         # (test_record_read_outage.py, test_record_gate_reads.py).
         gp = AsyncMock()
-        gp.check_record_access_with_details = AsyncMock(return_value={"record": {}})
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1").serve(gp)
         gp.get_document = AsyncMock(return_value={})
         req = _mock_request()
 
@@ -1004,12 +1007,18 @@ class TestGetRecordByIdGaps:
     @pytest.mark.asyncio
     async def test_has_access_returns_data(self):
         gp = AsyncMock()
-        access_data = {"recordId": "rec-1", "hasAccess": True}
-        gp.check_record_access_with_details = AsyncMock(return_value=access_data)
+        access = InMemoryRecordAccess().readable("user-1", "org-1", "rec-1")
+        access.serve(gp)
         req = _mock_request()
 
         result = await get_record_by_id("rec-1", req, graph_provider=gp)
-        assert result == access_data
+        # No revision on the record, so no stage states (main #3270).
+        expected = await access.check_record_access_with_details("user-1", "org-1", "rec-1")
+        assert result == {
+            **expected,
+            "record": {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **expected["record"]},
+            "stageStates": [],
+        }
 
 
 # ============================================================================
@@ -1333,7 +1342,7 @@ class TestConvertBufferToPdfStreamBodyEdgeCases:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(resp, "file.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "not bytes" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     @pytest.mark.asyncio
     async def test_response_empty_body_raises(self):
@@ -1417,11 +1426,19 @@ class TestCreateOrUpdateOAuthConfigGaps:
         assert saved[0]["userId"] == "u1"
 
     @pytest.mark.asyncio
-    async def test_creator_can_update_app_that_only_records_created_by(self):
-        """Apps saved from the OAuth Apps page have createdBy; older ones only userId."""
+    @pytest.mark.parametrize(
+        ("record", "updated"),
+        [
+            # A person's own app: its owner changes it.
+            ({"ownerUserId": "u1"}, True),
+            # The org's app, even one this member once created: only an admin changes it.
+            ({"createdBy": "u1"}, False),
+        ],
+    )
+    async def test_only_an_app_s_owner_or_an_admin_updates_it(self, record, updated):
         from app.connectors.api.router import _create_or_update_oauth_config
 
-        existing = {"_id": "app-1", "orgId": "o1", "createdBy": "u1", "config": {"clientId": "old"}}
+        existing = {"_id": "app-1", "orgId": "o1", "config": {"clientId": "old"}, **record}
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[existing])
         config_service.set_config = AsyncMock()
@@ -1440,11 +1457,9 @@ class TestCreateOrUpdateOAuthConfigGaps:
                 logger=logging.getLogger("test"),
             )
 
-        assert result == "app-1"
         saved = config_service.set_config.call_args.args[1]
-        assert len(saved) == 1
-        assert saved[0]["config"]["clientId"] == "new"
-        assert saved[0]["updatedBy"] == "u1"
+        assert saved[0]["config"]["clientId"] == ("new" if updated else "old")
+        assert (result == "app-1") is updated
 
     @pytest.mark.asyncio
     async def test_handle_oauth_config_creation_passes_scope_through(self):
@@ -1467,10 +1482,10 @@ class TestCreateOrUpdateOAuthConfigGaps:
                 auth_type="OAUTH",
                 base_url="",
                 logger=logging.getLogger("test"),
-                connector_scope="personal",
+                connector_scope="team",
             )
 
-        assert mock_create.call_args.kwargs["connector_scope"] == "personal"
+        assert mock_create.call_args.kwargs["connector_scope"] == "team"
 
     @pytest.mark.asyncio
     async def test_update_existing_with_matching_id_and_org(self):
@@ -1531,14 +1546,14 @@ class TestCreateOrUpdateOAuthConfigGaps:
         assert result == "new-id"
 
     @pytest.mark.asyncio
-    async def test_exception_returns_none(self):
+    async def test_a_failed_store_read_raises(self):
         from app.connectors.api.router import _create_or_update_oauth_config
 
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(side_effect=RuntimeError("boom"))
 
-        with patch(f"{_ROUTER}._get_oauth_field_names_from_registry", return_value=["clientId"]):
-            result = await _create_or_update_oauth_config(
+        with pytest.raises(RuntimeError), patch(f"{_ROUTER}._get_oauth_field_names_from_registry", return_value=["clientId"]):
+            await _create_or_update_oauth_config(
                 connector_type="GOOGLE_DRIVE",
                 auth_config={"clientId": "abc"},
                 instance_name="Config",
@@ -1549,7 +1564,6 @@ class TestCreateOrUpdateOAuthConfigGaps:
                 base_url="",
                 logger=logging.getLogger("test"),
             )
-        assert result is None
 
 
 # ============================================================================
@@ -1679,7 +1693,7 @@ class TestUpdateFiltersSyncConfigGaps:
         assert result["success"] is True
 
     @pytest.mark.asyncio
-    async def test_update_returns_none_raises_500(self):
+    async def test_update_returning_none_answers_404(self):
         from app.connectors.api.router import update_connector_instance_filters_sync_config
 
         registry = AsyncMock()
@@ -1709,7 +1723,8 @@ class TestUpdateFiltersSyncConfigGaps:
                     with patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x):
                         with pytest.raises(HTTPException) as exc_info:
                             await update_connector_instance_filters_sync_config("c1", req)
-                        assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+                        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+                        assert exc_info.value.detail == not_found("This connector")
 
     @pytest.mark.asyncio
     async def test_generic_exception_raises_500(self):
@@ -1770,11 +1785,9 @@ class TestUpdateFiltersSyncConfigGaps:
         assert result["success"] is True
         assert result["syncFiltersChanged"] is True
         
-        # Verify update_connector_instance was called with pendingFullSync=True
-        registry.update_connector_instance.assert_called_once()
-        call_kwargs = registry.update_connector_instance.call_args[1]
-        updates = call_kwargs["updates"]
-        assert updates[ConnectorStateKeys.PENDING_FULL_SYNC] is True
+        # The marker is written first, before the filters are saved (see _owe_full_sync).
+        first = registry.update_connector_instance.call_args_list[0].kwargs["updates"]
+        assert first == {ConnectorStateKeys.PENDING_FULL_SYNC: True}
 
     @pytest.mark.asyncio
     async def test_a_branch_change_alone_does_not_set_pending_full_sync(self) -> None:
@@ -2090,7 +2103,9 @@ class TestCreateConnectorInstanceConfigAuthMissing:
             is_admin=True,
         )
 
-        with patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock):
+        # The named app is checked before the connector exists; this test is about storing its config.
+        with patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock), \
+                patch(f"{_ROUTER}._validate_oauth_app_before_creation", new_callable=AsyncMock):
             with patch(f"{_ROUTER}._prepare_connector_config", new_callable=AsyncMock, return_value={"auth": {}, "sync": {}, "filters": {}}):
                 result = await create_connector_instance(req, graph_provider=gp)
         assert result["success"] is True
@@ -2755,7 +2770,7 @@ class TestDeleteRecordEventPublish:
     async def test_success_with_event_data_published(self):
         req = _mock_request()
         gp = AsyncMock()
-        gp.check_record_access_with_details = AsyncMock(return_value={"record": {"origin": "UPLOAD"}})
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {"eventType": "deleted", "payload": {"id": "rec-1"}, "topic": "t"},
@@ -2773,7 +2788,7 @@ class TestDeleteRecordEventPublish:
     async def test_failure_result_raises_http_exception(self):
         req = _mock_request()
         gp = AsyncMock()
-        gp.check_record_access_with_details = AsyncMock(return_value={"record": {"origin": "UPLOAD"}})
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
         gp.delete_record = AsyncMock(return_value={
             "success": False, "reason": "not found", "code": 404,
         })
@@ -3248,9 +3263,10 @@ class TestUpdateConnectorInstanceNameSuccess:
         with pytest.raises(HTTPException) as exc_info:
             await update_connector_instance_name("c1", req)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
     @pytest.mark.asyncio
-    async def test_update_fails_raises_500(self):
+    async def test_update_of_a_gone_connector_answers_404(self):
         from app.connectors.api.router import update_connector_instance_name
 
         registry = AsyncMock()
@@ -3267,7 +3283,8 @@ class TestUpdateConnectorInstanceNameSuccess:
         with patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
                 await update_connector_instance_name("c1", req)
-            assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+            assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+            assert exc_info.value.detail == not_found("This connector")
 
 
 # ============================================================================
@@ -3289,7 +3306,7 @@ class TestHandleOAuthConfigCreation:
             oauth_config_id=None, auth_type="API_TOKEN",
             base_url="", logger=logging.getLogger("test"),
         )
-        assert result is None
+        assert result.app_id is None
 
     @pytest.mark.asyncio
     async def test_no_credentials_with_oauth_app_id_returns_id(self):
@@ -3305,7 +3322,7 @@ class TestHandleOAuthConfigCreation:
                 oauth_config_id="oid-1", auth_type="OAUTH",
                 base_url="", logger=logging.getLogger("test"),
             )
-        assert result == "oid-1"
+        assert result.app_id == "oid-1"
 
     @pytest.mark.asyncio
     async def test_no_credentials_no_oauth_id_returns_none(self):
@@ -3321,7 +3338,7 @@ class TestHandleOAuthConfigCreation:
                 oauth_config_id=None, auth_type="OAUTH",
                 base_url="", logger=logging.getLogger("test"),
             )
-        assert result is None
+        assert result.app_id is None
 
 
 # ============================================================================
@@ -3524,7 +3541,7 @@ class TestConvertBufferToPdfStreamAdditional:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(12345, "file.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "Unsupported buffer type" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     @pytest.mark.asyncio
     async def test_file_like_buffer(self):
@@ -3574,19 +3591,19 @@ class TestCleanSchemaForResponseAdditional:
 
 class TestStreamRecordAccessDenied:
     @pytest.mark.asyncio
-    async def test_no_access_raises_403(self):
+    async def test_no_access_raises_404(self) -> None:
         gp = AsyncMock()
         gp.get_document = AsyncMock(return_value={"_key": "org-1"})
         record = _mock_record(org_id="org-1")
         gp.get_record_by_id = AsyncMock(return_value=record)
-        gp.check_record_access_with_details = AsyncMock(return_value=None)
+        InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-1").serve(gp)
 
         req = _mock_request(graph_provider=gp)
         config_service = AsyncMock()
 
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(req, "rec-1", graph_provider=gp, config_service=config_service)
-        assert exc_info.value.status_code == HttpStatusCode.FORBIDDEN.value
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
 
     @pytest.mark.asyncio
     async def test_record_not_found_raises_404(self):

@@ -8,7 +8,10 @@
  *
  *   SEAM_RATCHET_UPDATE=1 npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --no-config --require ts-node/register --exit tests/libs/repositories/mongo-seam-ratchet.test.ts
  *
- * Exempt entirely: libs/repositories/**\/mongo.ts, the boot migrations and the
+ * A type-only import (`import type`, `export type ... from`) is not counted: it is erased and loads nothing.
+ *
+ * Exempt entirely: any libs/repositories/**\/mongo.ts (an edition keeps its stores under its own
+ * libs/repositories), the boot migrations and the
  * connection service (libs/services/mongo.service.ts). Schema definition files
  * (`**\/schema/**`, `*.schema.ts`, enterprise_search/types/conversation.interfaces.ts)
  * may import Mongoose, but a `.save()`, `new Model()` or model query in them counts.
@@ -29,7 +32,7 @@ interface Baseline {
 
 /** Files that may use Mongoose freely: the Mongo repositories, the connection, the boot migrations. */
 const isExempt = (rel: string): boolean =>
-  /^libs\/repositories\/(.*\/)?mongo\.ts$/.test(rel) ||
+  /(^|\/)libs\/repositories\/(.*\/)?mongo\.ts$/.test(rel) ||
   rel === 'libs/services/mongo.service.ts' ||
   // the migration tool: the collection list loads every model
   rel === 'scripts/docstore-migrate/mongo-collections.ts' ||
@@ -99,7 +102,8 @@ export function scanText(
       queries.add(node.expression.expression.text + '.' + String(node.getStart(sf)));
     }
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-      if (isStoreModule(node.moduleSpecifier.text)) {
+      // `import type` is erased at compile time: it names a stored shape and never loads the store
+      if (isStoreModule(node.moduleSpecifier.text) && !node.importClause?.isTypeOnly) {
         imports = !definitionOnly;
         const c = definitionOnly && node.moduleSpecifier.text === 'mongoose' ? undefined : node.importClause;
         if (c?.name) models.add(c.name.text);
@@ -117,6 +121,7 @@ export function scanText(
       models.add(node.name.text);
     } else if (
       ts.isExportDeclaration(node) &&
+      !node.isTypeOnly &&
       node.moduleSpecifier &&
       ts.isStringLiteral(node.moduleSpecifier) &&
       isStoreModule(node.moduleSpecifier.text)
@@ -231,6 +236,10 @@ describe('repository seam ratchet: Mongoose use outside the Mongo repositories',
     expect(scanText("const m = require('mongoose');").imports).to.equal(true);
     expect(scanText("void import('mongoose');").imports).to.equal(true);
     expect(scanText("import { a } from './other';").imports).to.equal(false);
+    expect(scanText("import type { Document } from 'mongoose';").imports).to.equal(false);
+    expect(scanText("import type { IUser } from '../schema/users.schema';").imports).to.equal(false);
+    expect(scanText("export type { IUser } from '../schema/users.schema';").imports).to.equal(false);
+    expect(scanText("import { type IUser, Users } from '../schema/users.schema';").imports).to.equal(true);
     expect(scanText("d.save(); d['save'](); // d.save()").saves).to.equal(2);
     expect(scanText("const s = 'd.save()';").saves).to.equal(0);
     expect(scanText("import { Users } from './schema/users.schema'; new Users({});").newModels).to.equal(1);
@@ -268,6 +277,12 @@ describe('repository seam ratchet: Mongoose use outside the Mongo repositories',
     expect(walk(SRC).length).to.be.greaterThan(500);
     expect(isExempt('libs/repositories/org/mongo.ts')).to.equal(true);
     expect(isExempt('modules/oauth_provider/services/pat.service.ts')).to.equal(false);
+    // an edition's own stores, under its own libs/repositories
+    expect(isExempt('ext/libs/repositories/approvals/mongo.ts')).to.equal(true);
+    expect(isExempt('ext/libs/repositories/mongo.ts')).to.equal(true);
+    expect(isExempt('ext/mylibs/repositories/approvals/mongo.ts')).to.equal(false);
+    expect(isExempt('ext/libs/repositories/approvals/service.ts')).to.equal(false);
+    expect(isExempt('ext/libs/repositories/approvals/notmongo.ts')).to.equal(false);
     // The file committed here must stay empty: only the extra directories record uses, so a new
     // use in this repository's own files can't be authorised by editing the committed baseline.
     const committed = loadBaseline([]);

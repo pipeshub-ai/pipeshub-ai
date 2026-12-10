@@ -10,6 +10,7 @@ import {
   guidCheck,
   integerCheck,
   urlCheck,
+  webUrlCheck,
 } from '../../../libs/utils/zod-formats';
 
 // OAuth Provider Validators
@@ -143,6 +144,9 @@ export const tokenSchema = z.object({
     // RFC 6749: client_id is required but can also come from Authorization header
     client_id: credential().min(1).optional(),
     client_secret: credential().optional(),
+    // RFC 7523 section 2.2: private_key_jwt client authentication.
+    client_assertion_type: z.string().max(128).optional(),
+    client_assertion: credential().min(1).max(8192).optional(),
     refresh_token: credential().optional(),
     scope: z.string().optional(),
     // RFC 7636: code_verifier must match the pattern [A-Za-z0-9-._~]{43,128}
@@ -174,12 +178,12 @@ export const dcrRequestSchema = z.object({
     grant_types: z.array(z.string()).optional(),
     response_types: z.array(z.string()).optional(),
     client_name: z.string().min(1).max(100).optional(),
-    client_uri: z.string().check(urlCheck()).optional(),
-    logo_uri: z.string().check(urlCheck()).optional(),
+    client_uri: z.string().check(webUrlCheck()).optional(),
+    logo_uri: z.string().check(webUrlCheck()).optional(),
     scope: z.string().optional(),
     contacts: z.array(z.string()).optional(),
-    tos_uri: z.string().check(urlCheck()).optional(),
-    policy_uri: z.string().check(urlCheck()).optional(),
+    tos_uri: z.string().check(webUrlCheck()).optional(),
+    policy_uri: z.string().check(webUrlCheck()).optional(),
     software_id: z.string().optional(),
     software_version: z.string().optional(),
   }),
@@ -230,6 +234,8 @@ export const agentClaimCompleteSchema = z.object({
     claim_attempt_token: z.string().min(1).max(256),
     user_code: z.string().max(32).optional(),
     action: z.enum(['approve', 'deny']),
+    // The scope names the claim page showed; an approval records exactly these.
+    scopes: z.array(z.string().max(64)).max(64).optional(),
   }),
 });
 
@@ -237,7 +243,7 @@ export const revokeSchema = z.object({
   body: z.object({
     token: credential().min(1),
     token_type_hint: z.enum(['access_token', 'refresh_token']).optional(),
-    // Absent for the agent flow, whose tokens are their own credential.
+    // Absent for the agent flow, whose tokens are their own credential, and for client_secret_basic.
     client_id: credential().min(1).optional(),
     client_secret: credential().optional(),
   }),
@@ -247,7 +253,8 @@ export const introspectSchema = z.object({
   body: z.object({
     token: credential().min(1),
     token_type_hint: z.enum(['access_token', 'refresh_token']).optional(),
-    client_id: credential().min(1),
+    // Absent for client_secret_basic, which sends it in the Authorization header.
+    client_id: credential().min(1).optional(),
     client_secret: credential().optional(),
   }),
 });
@@ -297,9 +304,9 @@ export const createAppSchema = z.object({
       // Checked for real in the service, which can look the account up.
       // Shape only here.
       tokenIdentityUserId: z.string().min(1).optional(),
-      homepageUrl: z.string().check(urlCheck()).optional(),
-      privacyPolicyUrl: z.string().check(urlCheck()).optional(),
-      termsOfServiceUrl: z.string().check(urlCheck()).optional(),
+      homepageUrl: z.string().check(webUrlCheck()).optional(),
+      privacyPolicyUrl: z.string().check(webUrlCheck()).optional(),
+      termsOfServiceUrl: z.string().check(webUrlCheck()).optional(),
       isConfidential: z.boolean().optional(),
       accessTokenLifetime: z
         .number()
@@ -353,9 +360,9 @@ export const updateAppSchema = z.object({
         )
         .optional(),
       allowedScopes: z.array(z.string()).min(1).optional(),
-      homepageUrl: z.string().check(urlCheck()).optional().nullable(),
-      privacyPolicyUrl: z.string().check(urlCheck()).optional().nullable(),
-      termsOfServiceUrl: z.string().check(urlCheck()).optional().nullable(),
+      homepageUrl: z.string().check(webUrlCheck()).optional().nullable(),
+      privacyPolicyUrl: z.string().check(webUrlCheck()).optional().nullable(),
+      termsOfServiceUrl: z.string().check(webUrlCheck()).optional().nullable(),
       accessTokenLifetime: z
         .number()
         .check(integerCheck())

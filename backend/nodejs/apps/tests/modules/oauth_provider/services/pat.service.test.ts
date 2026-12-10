@@ -12,6 +12,7 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import { createMockLogger, createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
+import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service'
 
 const SECONDS_PER_DAY = 86400
 
@@ -59,6 +60,7 @@ describe('PatService', () => {
       mockOAuthTokenService,
       scopeValidatorService,
     )
+    sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(false)
   })
 
   const snakeCaseKeys = createSnakeCaseLogKeyGuard()
@@ -93,7 +95,7 @@ describe('PatService', () => {
       expect(scopesArg).to.deep.equal(DefaultMcpScopes)
     })
 
-    it('throws InvalidScopeError when a requested scope is not in the MCP scope set', async () => {
+    it('throws InvalidScopeError when a member requests an admin-only scope', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves(existingApp)
 
       try {
@@ -208,6 +210,98 @@ describe('PatService', () => {
       expect(result.accessToken).to.equal('phpat_raw-token')
       expect(result.accessToken.startsWith('phpat_')).to.be.true
     })
+
+    const asAdmin = () => (userAdminService.isUserOrgAdmin as sinon.SinonStub).resolves(true)
+    const mintedScopes = () => mockOAuthTokenService.generateTokens.firstCall.args[3]
+    const mint = async (scopes?: string[]) => {
+      sinon.stub(OAuthApp, 'findOne').resolves(existingApp)
+      await service.createToken(orgId, userId, 'Test User', { name: 't', scopes })
+      return mintedScopes()
+    }
+    const refusal = async (scopes: string[]) => {
+      try {
+        await mint(scopes)
+      } catch (error) {
+        expect(mockOAuthTokenService.generateTokens.called).to.be.false
+        return error
+      }
+      return expect.fail('Should have thrown')
+    }
+
+    it("reads the caller's role from the store", async () => {
+      await mint()
+      expect((userAdminService.isUserOrgAdmin as sinon.SinonStub).calledOnceWith(userId, orgId)).to.be.true
+    })
+
+    it('stores every scope any PAT may hold, admin-only ones included, on a new PAT app', async () => {
+      sinon.stub(OAuthApp, 'findOne').resolves(null)
+      const createStub = sinon.stub(OAuthApp, 'create').resolves(existingApp)
+
+      await service.createToken(orgId, userId, 'Test User', { name: 'my token' })
+
+      const stored = createStub.firstCall.args[0] as any
+      expect(stored.allowedScopes).to.include.members(['org:admin', 'agent:write', 'kb:read', 'openid'])
+    })
+
+    it('lets a member mint non-admin scopes outside the MCP set', async () => {
+      expect(await mint(['agent:write', 'conversation:read'])).to.deep.equal(['agent:write', 'conversation:read'])
+    })
+
+    it('lets a member still mint openid, profile, email and offline_access', async () => {
+      const oidc = ['openid', 'profile', 'email', 'offline_access', 'kb:read']
+      expect(await mint(oidc)).to.deep.equal(oidc)
+    })
+
+    it('lets an org admin mint admin-only scopes', async () => {
+      asAdmin()
+      expect(await mint(['org:admin', 'kb:read'])).to.deep.equal(['org:admin', 'kb:read'])
+    })
+
+    it('refuses a stock MCP scope the operator removed from MCP_SCOPES, even for an admin', async () => {
+      asAdmin()
+      mockConfigService.getMcpScopes.resolves(DefaultMcpScopes.filter((s) => s !== 'kb:write'))
+      expect(await refusal(['kb:write'])).to.be.instanceOf(InvalidScopeError)
+    })
+
+    it('leaves scopes outside the stock MCP set to the role when MCP_SCOPES is narrowed', async () => {
+      mockConfigService.getMcpScopes.resolves(['kb:read'])
+      expect(await mint(['agent:write'])).to.deep.equal(['agent:write'])
+    })
+
+    it('defaults to the same scopes as before for a member on the stock MCP_SCOPES', async () => {
+      expect(await mint()).to.deep.equal(DefaultMcpScopes)
+    })
+
+    it('defaults to MCP_SCOPES cut to what the role may hold', async () => {
+      mockConfigService.getMcpScopes.resolves(['kb:read', 'org:admin'])
+      expect(await mint()).to.deep.equal(['kb:read'])
+    })
+
+    it('refuses a no-scopes request when nothing in MCP_SCOPES is left for the role', async () => {
+      mockConfigService.getMcpScopes.resolves(['org:admin'])
+      expect(await refusal([])).to.be.instanceOf(InvalidScopeError)
+    })
+  })
+
+  describe('getAllowedScopes', () => {
+    it('gives a member every non-admin scope, OIDC ones included, on the stock MCP_SCOPES', async () => {
+      const scopes = await service.getAllowedScopes(false)
+
+      expect(scopes).to.include.members(['agent:write', 'conversation:read', 'kb:read', 'openid', 'offline_access'])
+      expect(scopes).to.not.include.any.members(['org:admin', 'user:delete', 'data_explorer:read'])
+    })
+
+    it('gives an org admin the admin-only scopes too', async () => {
+      expect(await service.getAllowedScopes(true)).to.include.members(['org:admin', 'user:delete'])
+    })
+
+    it('drops only the stock scopes MCP_SCOPES leaves out', async () => {
+      mockConfigService.getMcpScopes.resolves(['kb:read', 'org:admin'])
+      const scopes = await service.getAllowedScopes(false)
+
+      expect(scopes).to.include.members(['kb:read', 'agent:write', 'conversation:read'])
+      expect(scopes).to.not.include.any.members(['kb:write', 'openid', 'org:admin'])
+    })
   })
 
   describe('listTokens', () => {
@@ -247,8 +341,8 @@ describe('PatService', () => {
       const tokens = await service.listTokens(orgId, userId)
 
       expect(tokens).to.have.lengthOf(2)
-      expect(tokens[0].name).to.equal('named token')
-      expect(tokens[1].name).to.equal('(unnamed token)')
+      expect(tokens[0]!.name).to.equal('named token')
+      expect(tokens[1]!.name).to.equal('(unnamed token)')
       expect(mockOAuthTokenService.listAccessTokensForUser.firstCall.args).to.deep.equal([
         patClientId,
         userId,
@@ -457,8 +551,8 @@ describe('PatService', () => {
 
       const result = await service.listAllTokens(orgId)
 
-      expect(result.data[0].ownerDeleted).to.be.true
-      expect(result.data[0].ownerEmail).to.be.undefined
+      expect(result.data[0]!.ownerDeleted).to.be.true
+      expect(result.data[0]!.ownerEmail).to.be.undefined
     })
   })
 

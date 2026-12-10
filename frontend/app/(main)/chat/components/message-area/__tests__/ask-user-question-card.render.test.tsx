@@ -1,13 +1,14 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
+import { Theme } from '@radix-ui/themes';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import type { AskUserQuestionPayload } from '../../../types';
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 
-import { AskUserQuestionCard } from '../ask-user-question-card';
+import { AskUserQuestionCard, questionCardStyle } from '../ask-user-question-card';
 
 const project = {
   uuid: 'q-project',
@@ -111,6 +112,52 @@ describe('AskUserQuestionCard', () => {
     expect(screen.queryByRole('radiogroup')).toBeNull();
   });
 
+  // Nothing else draws the card again when its time runs out, so it kept a
+  // Submit that could only fail.
+  it('turns read-only by itself the moment its time runs out', () => {
+    vi.useFakeTimers();
+    try {
+      renderInTheme(
+        <AskUserQuestionCard
+          payload={payload({ questions: [project], expiresAt: new Date(Date.now() + 60_000).toISOString() })}
+          initialAnswers={{}}
+          status="pending"
+        />,
+      );
+      // A second at a time, as a page lives it: it draws again after each timer.
+      const pass = (ms: number) => {
+        for (let gone = 0; gone < ms; gone += 1_000) {
+          act(() => {
+            vi.advanceTimersByTime(1_000);
+          });
+        }
+      };
+      pass(59_000);
+      expect(screen.getByRole('button', { name: 'Submit' })).toBeTruthy();
+
+      pass(1_000);
+      expect(screen.getByText('This question has expired. Reply in the chat to continue.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull();
+      expect(screen.queryByRole('radiogroup')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for nothing when no time runs out: a card with no time on it, an answered one, or an expired one', () => {
+    vi.useFakeTimers();
+    try {
+      const later = new Date(Date.now() + 60_000).toISOString();
+      const earlier = new Date(Date.now() - 60_000).toISOString();
+      renderInTheme(<AskUserQuestionCard payload={payload()} initialAnswers={{}} status="pending" />);
+      renderInTheme(<AskUserQuestionCard payload={payload({ expiresAt: later })} initialAnswers={{}} status="persisted" />);
+      renderInTheme(<AskUserQuestionCard payload={payload({ expiresAt: earlier })} initialAnswers={{}} status="pending" />);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   const allAnswered = {
     'q-project': { questionUuid: 'q-project', selectedOptionIds: ['plat'], userInputs: {} },
     'q-labels': { questionUuid: 'q-labels', selectedOptionIds: ['bug'], userInputs: {} },
@@ -187,5 +234,34 @@ describe('AskUserQuestionCard', () => {
     fireEvent.click(screen.getByText('Enter a project key'));
 
     expect(screen.getByRole('textbox').getAttribute('maxlength')).toBe('1000');
+  });
+
+  it('gives every button in the action row the same size (44 px only on touch screens), centred on one line', () => {
+    renderInTheme(<AskUserQuestionCard payload={payload()} initialAnswers={{}} status="pending" active onSubmit={vi.fn()} />);
+
+    const names = ['Back', 'Skip all', 'Skip', 'Next'];
+    for (const name of names) {
+      const button = screen.getByRole('button', { name });
+      expect(button.classList.contains('touch-size'), name).toBe(true);
+      expect(button.style.minHeight, name).toBe('');
+    }
+    const actions = screen.getByTestId('ask-card-actions');
+    expect(actions.className).toContain('rt-r-ai-center');
+    expect(Array.from(actions.querySelectorAll('button')).map((b) => b.textContent)).toEqual(['Skip all', 'Skip', 'Next']);
+  });
+
+  it('has one neutral outline, drawn inside its box: no amber ring, active or not', () => {
+    const { rerender } = renderInTheme(<AskUserQuestionCard payload={payload()} initialAnswers={{}} status="pending" active />);
+    const card = screen.getByTestId('question-card');
+    // A ring is drawn outside the box, where the timeline's column clipped its right edge; the card is not amber.
+    expect(card.style.boxShadow).toBe('');
+    expect(card.getAttribute('style') ?? '').not.toMatch(/amber/);
+    expect(card.style.backgroundColor).toBe(questionCardStyle(true).backgroundColor);
+    expect(card.style.borderStyle).toBe('');
+    expect(card.style.borderRadius).toBe('');
+
+    rerender(<Theme><AskUserQuestionCard payload={payload()} initialAnswers={{}} status="pending" /></Theme>);
+    expect(card.style.boxShadow).toBe('');
+    expect(card.style.backgroundColor).toBe(questionCardStyle(false).backgroundColor);
   });
 });

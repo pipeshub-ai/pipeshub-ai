@@ -80,6 +80,13 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
     return stored ? toPlain<RefreshTokenDto>(stored) : null;
   }
 
+  async findAccessByHash(tokenHash: string): Promise<AccessTokenDto | null> {
+    const stored = await OAuthAccessToken.findOne({
+      tokenHash: { $eq: tokenHash },
+    });
+    return stored ? toPlain<AccessTokenDto>(stored) : null;
+  }
+
   async rotateRefresh(id: string): Promise<boolean> {
     const result = await OAuthRefreshToken.updateOne(
       { _id: oid(id), isRevoked: false },
@@ -306,7 +313,7 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
             },
           }
         : { $unset: { knowledgeLimit: 1 } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     return updated ? toPlain<AccessTokenDto>(updated) : null;
   }
@@ -460,6 +467,20 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
       clientId: { $eq: clientId },
       isUsed: false,
     });
+  }
+
+  async hasGrantRowsSince(clientId: string, since: Date): Promise<boolean> {
+    const filter = {
+      clientId: { $eq: clientId },
+      $or: [{ expiresAt: { $gt: new Date() } }, { createdAt: { $gt: since } }],
+    };
+    const found = await Promise.all([
+      OAuthAccessToken.exists(filter),
+      OAuthRefreshToken.exists(filter),
+      AuthorizationCode.exists(filter),
+      OAuthDeviceCode.exists(filter),
+    ]);
+    return found.some((f) => f !== null);
   }
 
   async createDevice(input: NewDeviceCode): Promise<void> {
@@ -644,7 +665,7 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
     const row = await OAuthAgentRegistration.findOneAndUpdate(
       { _id: oid(id), status: AgentRegistrationStatus.CLAIMED },
       { $set: { status: AgentRegistrationStatus.CONSUMED, purgeAt } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     return row ? toPlain<AgentRegistrationDto>(row) : null;
   }

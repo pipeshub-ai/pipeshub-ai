@@ -16,7 +16,7 @@ import {
 } from './orgContext';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Logger } from '../services/logger.service';
-import { metricsBackend } from '../services/telemetry/metrics-backend';
+import { metricsBackend } from '../services/telemetry/telemetry-impl';
 import {
   ENVELOPE_REQUEST_ID,
   sanitizeRootId,
@@ -214,7 +214,7 @@ export function computeSig(
   return createHmac('sha256', key).update(canon).digest('base64url');
 }
 
-/** Producer side: serialise the payload once and sign that exact string. */
+/** Producer side: serialise the payload once and sign that exact string. The event id is a new UUID unless *eventId* names one. */
 export function sign(
   key: Buffer,
   topic: string,
@@ -222,12 +222,13 @@ export function sign(
   ctx: OrgContext,
   issuedAt?: number,
   eventType = '',
+  eventId?: string,
 ): { eventType?: string; ctx: EnvelopeCtx; payload: string } {
   if (ctx.orgId === null) throw new Error('cannot sign a system context');
   const body = JSON.stringify(payload);
   const c: EnvelopeCtx = {
     v: 2,
-    eventId: randomUUID(),
+    eventId: eventId || randomUUID(),
     orgId: ctx.orgId,
     userId: ctx.userId,
     requestId: ctx.requestId,
@@ -495,6 +496,37 @@ export function withEventId<T extends Record<string, unknown>>(
 }
 
 /**
+ * A message a producer hands over as JSON text (several topics are published that way), as the object to sign: only
+ * while signing is on and only for an event shape (`payload` an object). Null otherwise, and then the text is sent as
+ * it is. The producer signs only objects, so without this a text message never carries a signature and every consumer
+ * that enforces the envelope drops it.
+ */
+export function signableText(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'string' || !signEnabled()) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
+    return null;
+  const payload = (parsed as { payload?: unknown }).payload;
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload))
+    return null;
+  // A ctx the text already carries is never kept: only a signature made now may count as one (see isSigned).
+  const event = { ...(parsed as Record<string, unknown>) };
+  delete event.ctx;
+  delete event.org_ctx;
+  return event;
+}
+
+/** Whether `signMessage` signed the message (a message it could not sign comes back without `ctx`). */
+export function isSigned(message: Record<string, unknown>): boolean {
+  return message.ctx !== undefined && message.ctx !== null;
+}
+
+/**
  * Producer hook: sign when `ENVELOPE_SIGN` is on, and give every message an event id (a UUID at publish).
  * Signing adds integrity, not identity: a signed message carries the id in `ctx.eventId`, any other leaves with a
  * top-level `eventId`, so consumers can tell a redelivery of an event from a new event.
@@ -541,6 +573,11 @@ export function signMessage<T extends Record<string, unknown>>(
   const { payload: _p, ctx: _c, ...rest } = message;
   const eventType =
     typeof message.eventType === 'string' ? message.eventType : '';
+  // A producer that names the event (a job it may publish again) keeps that id when signed, so the consumer's inbox still matches it.
+  const eventId =
+    typeof message.eventId === 'string' && message.eventId
+      ? message.eventId
+      : undefined;
   return {
     ...rest,
     ...sign(
@@ -550,8 +587,49 @@ export function signMessage<T extends Record<string, unknown>>(
       ctx,
       undefined,
       eventType,
+      eventId,
     ),
   };
+}
+
+/**
+ * The same event signed again with a fresh `issuedAt`, for a delivery the PostgreSQL queue hands back without an attempt (a
+ * database outage), so a message that waits through many hand-backs does not outlive `ENVELOPE_MAX_AGE_SECONDS` and get rejected
+ * as stale. Every field but `issuedAt` and `sig` is kept, the event id too, so the inbox still recognises a redelivery. Only a
+ * message that verifies with the signing key and is still within the accepted age is renewed (a stale or forged one never turns
+ * into a fresh signature); null otherwise, and the hand-back keeps the stored value.
+ */
+export function renewEnvelope(
+  topic: string,
+  message: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const c = message.ctx as EnvelopeCtx | undefined | null;
+  const payload = message.payload;
+  if (
+    !signKey ||
+    c === undefined ||
+    c === null ||
+    typeof c !== 'object' ||
+    (c.v as number) !== 2 ||
+    typeof payload !== 'string' ||
+    !Number.isInteger(c.issuedAt)
+  )
+    return null;
+  const eventType =
+    typeof message.eventType === 'string' ? message.eventType : '';
+  const now = Math.floor(Date.now() / 1000);
+  const age = now - c.issuedAt;
+  // the window openEnvelope accepts: neither stale nor dated further ahead than the clock skew it allows
+  if (
+    !sigOk(signKey, topic, c, payload, eventType) ||
+    age > maxAgeSeconds() ||
+    -age > MAX_FUTURE_SKEW_SECONDS
+  )
+    return null;
+  const { sig: _sig, ...fields } = c;
+  const fresh: EnvelopeCtx = { ...fields, issuedAt: now };
+  fresh.sig = computeSig(signKey, topic, fresh, payload, eventType);
+  return { ...message, ctx: fresh };
 }
 
 export async function openConfigured(

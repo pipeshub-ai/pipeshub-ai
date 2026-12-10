@@ -35,13 +35,16 @@ from app.api.middlewares.auth import (
 from app.config import file_types
 from app.config.constants.service import TokenScopes
 from app.exceptions.indexing_exceptions import (
+    AISettingsUnavailableError,
     MultimodalModelNotConfiguredError,
     PasswordProtectedError,
 )
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.parsers.encryption import raise_if_password_protected_office
+from app.modules.parsers.parse_pool import ParseAbandonedError
 from app.modules.pipeline.fingerprint import content_revision
 from app.services.docling.client import DoclingNotServing
+from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
 from app.services.model_identity.propagation import scope_from_claims
 from app.services.model_identity.workload import Workload
 from app.services.paid_cache import access as paid_cache_access
@@ -60,6 +63,7 @@ from app.services.paid_cache.orphan import (
     guard_from_request,
     orphan_check_enabled,
 )
+from app.services.parsing.drain import until_drain_deadline
 from app.services.parsing.interface import (
     DOCLING_UNAVAILABLE_REASON,
     ParseError,
@@ -72,6 +76,13 @@ from app.services.parsing.load import (
     stuck_conversions,
 )
 from app.services.parsing.registry import ParserRegistry
+from app.services.parsing.text_fallback import (
+    TEXT_FALLBACK_FORMATS,
+    is_content_rejection,
+    note_parse,
+    read_as_text,
+    text_fallback_stats,
+)
 from app.services.parsing.thread_work import ThreadWork, track
 from app.services.resource_governor import (
     acquire_gate_with_backpressure,
@@ -95,9 +106,17 @@ from app.services.resource_governor.models import ParseTier
 from app.services.resource_governor.org_share import OrgShare, max_org_share
 from app.services.resource_governor.policy import INDEX_LIGHT_WORKING_SET_GB
 from app.utils.error_class import already_logged, classify_error, level_for, log_failure
+from app.utils.llm import LLMUnavailableError
 from app.utils.logging_fields import log_event
 from app.utils.request_context import current_display_id
 from app.utils.semaphore_logger import SemaphoreLogger
+from app.utils.table_row_memory import (
+    MAX_SENT_ROW_BYTES,
+    PreviousRows,
+    decode_stored_tables,
+    end_previous_rows,
+    offer_previous_rows,
+)
 from app.utils.user_errors import SCANNED_DOCUMENT_NEEDS_OCR
 
 logger = logging.getLogger(__name__)
@@ -134,7 +153,7 @@ _ORG_SHARE = OrgShare(max_org_share())
 
 # Why parse requests were refused with a 429, cumulative since start, per tier. No caller is
 # recorded. Counted on the request path, read from the health endpoint's thread.
-_REJECTION_REASONS = ("gate_timeout", "over_share", "memory_excess", "lane_timeout")
+_REJECTION_REASONS = ("gate_timeout", "over_share", "memory_excess", "lane_timeout", "parse_pool")
 _rejected_lock = threading.Lock()
 _rejected: dict[str, dict[str, int]] = {
     tier.value: dict.fromkeys(_REJECTION_REASONS, 0) for tier in ParseTier
@@ -147,6 +166,37 @@ class _StageDeadlineExceeded(Exception):
     def __init__(self, limit_s: float) -> None:
         super().__init__(limit_s)
         self.limit_s = limit_s
+
+
+# Verdicts, stops and waits that say nothing about the file's content.
+_NOT_A_REJECTION = (
+    PasswordProtectedError, MultimodalModelNotConfiguredError, RecordGone, DoclingNotServing, LaneWaitTimeout,
+)
+
+
+async def _parse_or_read_as_text(
+    registry: ParserRegistry, parser: Any, content: bytes, record_name: str,  # noqa: ANN401
+    config: dict[str, Any], *, fmt: str | None, extension: str, provider: ParserProvider,
+) -> Any:  # noqa: ANN401
+    """``parser.parse``; a typed parser's rejection of a text file's content reads it as plain text instead.
+
+    Only a parser's own refusal of the content counts (``is_content_rejection``). Empty, unsupported and password
+    verdicts, a parse worker's stop, MemoryError, timeouts and waits keep their answers, and so does the parser's
+    error when the bytes are not text.
+    """
+    note_parse(fmt)
+    try:
+        return await parser.parse(content, record_name, config)
+    except Exception as exc:
+        if fmt not in TEXT_FALLBACK_FORMATS or not is_content_rejection(exc, never=_NOT_A_REJECTION):
+            raise
+        rejection = exc
+    text = await read_as_text(
+        content, record_name, fmt=str(fmt), extension=extension, provider=provider, rejection=rejection,
+    )
+    if text is None:
+        raise rejection
+    return text
 
 
 #: A conversion still running this long after its parse ended is logged (with its age) at every tick.
@@ -240,7 +290,8 @@ def _count_rejection(tier: ParseTier, reason: str) -> None:
 def parse_admission_stats() -> dict[str, Any]:
     """Parse requests refused with a 429, by tier and reason, for the health endpoint."""
     with _rejected_lock:
-        return {"rejected": {tier: dict(reasons) for tier, reasons in _rejected.items()}}
+        rejected = {tier: dict(reasons) for tier, reasons in _rejected.items()}
+    return {"rejected": rejected, "text_fallbacks": text_fallback_stats()}
 
 
 def _config_service(request: Request) -> Any:  # noqa: ANN401
@@ -293,6 +344,9 @@ async def parse_file(
     record_marker: Annotated[str, Form(description="The record's delete marker as the run saw it at its start")] = "",
     org_marker: Annotated[str, Form(description="The org's delete marker as the run saw it at its start")] = "",
     stop_disabled: Annotated[bool, Form(description="Do not refuse this parse for a changed delete marker")] = False,  # noqa: FBT002
+    stored_rows: Annotated[
+        UploadFile | None, File(description="On an update, the stored version's table rows (digest to texts, per table)")
+    ] = None,
 ) -> JSONResponse:
     """Count the request in, refuse it at once when ``PARSING_MAX_CONCURRENT`` is reached, else parse it."""
     load = parse_load()
@@ -300,17 +354,38 @@ async def parse_file(
     if not load.try_enter(max_concurrent):
         return _saturated_response(max_concurrent)
     try:
-        response = await _parse_file(
-            request, file, claims, record_name, mime_type, extension, org_id,
-            provider, skip_table_enrichment, file_path, refresh_paid_outputs, record_budget_s, refresh_token,
-            OrphanFields(orphan_guard, record_marker[:64], org_marker[:64], stop_disabled),
+        await _offer_stored_rows(stored_rows, record_name or file.filename or "a file")
+        response = await until_drain_deadline(
+            _parse_file(
+                request, file, claims, record_name, mime_type, extension, org_id,
+                provider, skip_table_enrichment, file_path, refresh_paid_outputs, record_budget_s, refresh_token,
+                OrphanFields(orphan_guard, record_marker[:64], org_marker[:64], stop_disabled),
+            )
         )
     finally:
+        end_previous_rows()
         load.leave()
     if response.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
         # The gate's wait or the memory wait ran out: saturated all the same.
         load.note_saturated()
     return response
+
+
+async def _offer_stored_rows(part: UploadFile | None, record_name: str) -> None:
+    """Offer, for this parse alone, the stored version's table rows the indexing side sent with an update, so an unchanged row
+    keeps its text. Rows that cannot be read are ignored: the tables are described as on a first index."""
+    if part is None:
+        return
+    try:
+        raw = await part.read(MAX_SENT_ROW_BYTES + 1)
+    except OSError:
+        # The part is optional: a read that fails must not stop the parse of the file itself.
+        raw = b""
+    tables = decode_stored_tables(raw) if raw else None
+    if tables is None:
+        logger.warning("Parse of %s: the stored table rows sent with it are unreadable or too large; its tables are described again", record_name)
+        return
+    offer_previous_rows(PreviousRows.already_read(tables, logger, record_name))
 
 
 async def _parse_file(
@@ -343,7 +418,7 @@ async def _parse_file(
           "error": null
         }
     """
-    service_token_org(claims, org_id)
+    token_org = service_token_org(claims, org_id)
     registry = _get_registry(request)
 
     # Resolve provider enum if supplied
@@ -373,7 +448,8 @@ async def _parse_file(
     if not extension and "." in record_name:
         extension = record_name.rsplit(".", 1)[-1]
 
-    config: dict = {"extension": extension}
+    # The org from the verified token: the OCR parser decides by its AI mode.
+    config: dict = {"extension": extension, "org_id": token_org}
     if skip_table_enrichment:
         config["skip_table_enrichment"] = True
     if file_path:
@@ -519,7 +595,10 @@ async def _parse_file(
                 try:
                     with track(thread_work):
                         async with stage_timer:
-                            result = await parser.parse(content, record_name, config)
+                            result = await _parse_or_read_as_text(
+                                registry, parser, content, record_name, config,
+                                fmt=fmt, extension=extension, provider=provider_enum,
+                            )
                 except BaseException as exc:
                     # A parse that failed keeps its open manifest, brought up to date: what it paid for stays protected.
                     await abandon_run(paid_run, _config_service(request), logger)
@@ -567,6 +646,22 @@ async def _parse_file(
                     "error": ParseError(
                         ParseErrorCode.PARSE_FAILED, SCANNED_DOCUMENT_NEEDS_OCR, exc.details
                     ).to_dict(),
+                },
+            )
+        except AISettingsUnavailableError:
+            # A parser (VLM OCR, CSV, Excel, table enrichment) could not read the org's AI settings to pick its model: an
+            # outage, which the indexer retries. As a 500 the client re-sent the parse and charged its breaker; a 424 is
+            # neither, as for a model outage below.
+            logger.warning("Parse deferred: provider=%s, the AI settings could not be read", provider_enum.value)
+            return JSONResponse(
+                status_code=status.HTTP_424_FAILED_DEPENDENCY,
+                content={
+                    "success": False,
+                    "error": {
+                        "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
+                        "message": "The workspace's AI settings could not be read; retry later",
+                        "details": {"requestId": message_id},
+                    },
                 },
             )
         except ParseError as exc:
@@ -650,6 +745,47 @@ async def _parse_file(
                         "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
                         "message": "Docling is not serving; retry later",
                         "details": {"requestId": message_id, "reason": DOCLING_UNAVAILABLE_REASON},
+                    },
+                },
+            )
+        except (ParseAdmissionTimeout, ParseAbandonedError):
+            # A parse or page-OCR job waited out its slot in the service's parse pool, or the pool is shutting down: the
+            # service is at capacity, not broken. Not a 5xx, which the caller retries and counts against its breaker; and
+            # after ``DoclingNotServing``, a ``RequeueWithoutAttempt`` too, which keeps its own 424.
+            logger.warning("Parse deferred: provider=%s, the parse pool had no slot", provider_enum.value)
+            _count_rejection(tier, "parse_pool")
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": str(PARSE_BACKPRESSURE_RETRY_AFTER_SECONDS)},
+                content={
+                    "success": False,
+                    "error": {
+                        "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
+                        "message": "Parsing service is at capacity; retry later.",
+                        "details": {"tier": tier.value, "reason": "parse_pool"},
+                    },
+                },
+            )
+        except LLMUnavailableError as exc:
+            # The model provider could not serve a call (VLM OCR): not a fault of the parsing service. As a 500 the client
+            # re-sent the whole parse and charged its breaker for it; a 424 is neither, and the indexer retries the record.
+            logger.warning(
+                "Parse deferred: provider=%s, the model provider could not serve (%s)",
+                provider_enum.value, type(exc).__name__,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_424_FAILED_DEPENDENCY,
+                content={
+                    "success": False,
+                    "error": {
+                        "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
+                        "message": "The model provider could not serve; retry later",
+                        # ``sent`` as the extraction service's 424 carries it: a refusal before any request left (an open
+                        # circuit) is waited for by the indexer without counting a delivery, as in process.
+                        "details": {
+                            "requestId": message_id, "error_type": type(exc).__name__,
+                            "sent": exc.sent, "retry_after": exc.retry_after,
+                        },
                     },
                 },
             )

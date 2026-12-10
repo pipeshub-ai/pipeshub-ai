@@ -3,22 +3,50 @@ import Handlebars from 'handlebars';
 import fs from 'fs';
 import { getBrandConfig } from '../../../libs/branding';
 const cwd = process.cwd();
-const loadTemplate = (path: string): string => fs.readFileSync(`${cwd}/${path}`, 'utf8');
+export const loadTemplate = (path: string): string => fs.readFileSync(`${cwd}/${path}`, 'utf8');
 
-const loginTemplate = loadTemplate('src/modules/mail/views/layouts/user/login.hbs');
-const suspiciousLoginTemplate = loadTemplate('src/modules/mail/views/layouts/user/suspiciousLogin.hbs');
-const resetPasswordTemplate = loadTemplate('src/modules/mail/views/layouts/user/resetPassword.hbs');
-const resetEmailTemplate = loadTemplate('src/modules/mail/views/layouts/user/resetEmail.hbs');
-const emailChangeNoticeTemplate = loadTemplate('src/modules/mail/views/layouts/user/emailChangeNotice.hbs');
-const accountCreationTemplate = loadTemplate('src/modules/mail/views/layouts/org/accountCreation.hbs');
-const domainLimitReachedTemplate = loadTemplate('src/modules/mail/views/layouts/org/domainLimitReached.hbs');
-const appUsersInviteTemplate = loadTemplate('src/modules/mail/views/layouts/appusers/invite.hbs');
-const joinRequestNotifyTemplate = loadTemplate('src/modules/mail/views/layouts/appusers/joinRequestNotify.hbs');
-const joinRequestDecisionTemplate = loadTemplate('src/modules/mail/views/layouts/appusers/joinRequestDecision.hbs');
+const loginTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/user/login.hbs',
+);
+const suspiciousLoginTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/user/suspiciousLogin.hbs',
+);
+const resetPasswordTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/user/resetPassword.hbs',
+);
+const resetEmailTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/user/resetEmail.hbs',
+);
+const emailChangeNoticeTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/user/emailChangeNotice.hbs',
+);
+const accountCreationTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/org/accountCreation.hbs',
+);
+const domainLimitReachedTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/org/domainLimitReached.hbs',
+);
+const appUsersInviteTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/appusers/invite.hbs',
+);
+const joinRequestNotifyTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/appusers/joinRequestNotify.hbs',
+);
+const joinRequestDecisionTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/appusers/joinRequestDecision.hbs',
+);
 const connectorAccountConnectTemplate = loadTemplate(
   'src/modules/mail/views/layouts/connectors/connectAccount.hbs',
 );
-const orgEmailVerificationTemplate = loadTemplate('src/modules/mail/views/layouts/org/orgEmailVerification.hbs');
+const licenseGraceReminderTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/org/licenseGraceReminder.hbs',
+);
+const orgEmailVerificationTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/org/orgEmailVerification.hbs',
+);
+const scheduledRunEndedTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/user/scheduledRunEnded.hbs',
+);
 const sandboxCapacityAlertTemplate = loadTemplate(
   'src/modules/mail/views/layouts/system/sandboxCapacityAlert.hbs',
 );
@@ -31,8 +59,12 @@ const feedbackReceivedTemplate = loadTemplate(
 const feedbackCopyTemplate = loadTemplate(
   'src/modules/mail/views/layouts/support/feedbackCopy.hbs',
 );
-const headerTemplate = loadTemplate('src/modules/mail/views/partials/header.hbs');
-const footerTemplate = loadTemplate('src/modules/mail/views/partials/footer.hbs');
+const headerTemplate = loadTemplate(
+  'src/modules/mail/views/partials/header.hbs',
+);
+const footerTemplate = loadTemplate(
+  'src/modules/mail/views/partials/footer.hbs',
+);
 const headTemplate = loadTemplate('src/modules/mail/views/partials/head.hbs');
 const taskTableTemplate = loadTemplate('src/modules/mail/views/partials/taskTable.hbs');
 
@@ -78,7 +110,7 @@ function withBrand(
   return { ...getBrandConfig(), ...templateData };
 }
 
-const compileTemplate = (template: string, templateData:Record<string,any>): string => {
+export const compileTemplate = (template: string, templateData:Record<string,any>): string => {
   if (!templateData) {
     throw new Error(`Invalid templateData ${JSON.stringify(templateData)}`);
   }
@@ -90,11 +122,16 @@ export const loginWithOTPRequest = (templateData: Record<string,any>): string =>
 export const suspiciousLoginAttempt = (templateData: Record<string,any>): string => compileTemplate(suspiciousLoginTemplate, templateData);
 export const resetPassword = (templateData: Record<string,any>): string => compileTemplate(resetPasswordTemplate, templateData);
 export const resetEmail = (templateData: Record<string,any>): string => compileTemplate(resetEmailTemplate, templateData);
+// A security notice must still go out to a person who never set a name, or
+// whose org has no name on file: the template greets them generically and
+// leaves the org out. Only the new address is essential to the notice.
 export interface EmailChangeNoticeData {
-  name: string;
-  orgName: string;
+  name?: string | null;
+  orgName?: string | null;
   newEmail: string;
 }
+const isOptionalString = (value: unknown): boolean =>
+  value === undefined || value === null || typeof value === 'string';
 export const isEmailChangeNoticeData = (
   data: unknown,
 ): data is EmailChangeNoticeData => {
@@ -103,18 +140,32 @@ export const isEmailChangeNoticeData = (
   }
   const record = data as Record<string, unknown>;
   return (
-    typeof record.name === 'string' &&
-    typeof record.orgName === 'string' &&
-    typeof record.newEmail === 'string'
+    isOptionalString(record.name) &&
+    isOptionalString(record.orgName) &&
+    typeof record.newEmail === 'string' &&
+    record.newEmail.trim() !== ''
   );
 };
-export const emailChangeNotice = (templateData: EmailChangeNoticeData): string => compileTemplate(emailChangeNoticeTemplate, templateData);
-export const accountCreation = (templateData: Record<string,any>): string => compileTemplate(accountCreationTemplate, templateData);
-export const appUserInvite = (templateData: Record<string,any>): string => compileTemplate(appUsersInviteTemplate, templateData);
-export const orgEmailVerification = (templateData: Record<string,any>): string => compileTemplate(orgEmailVerificationTemplate, templateData);
-export const domainLimitReached = (templateData: Record<string,any>): string => compileTemplate(domainLimitReachedTemplate, templateData);
-export const joinRequestNotify = (templateData: Record<string,any>): string => compileTemplate(joinRequestNotifyTemplate, templateData);
-export const joinRequestDecision = (templateData: Record<string,any>): string => compileTemplate(joinRequestDecisionTemplate, templateData);
+export const emailChangeNotice = (
+  templateData: EmailChangeNoticeData,
+): string => compileTemplate(emailChangeNoticeTemplate, templateData);
+export const accountCreation = (templateData: Record<string, any>): string =>
+  compileTemplate(accountCreationTemplate, templateData);
+export const appUserInvite = (templateData: Record<string, any>): string =>
+  compileTemplate(appUsersInviteTemplate, templateData);
+export const orgEmailVerification = (
+  templateData: Record<string, any>,
+): string => compileTemplate(orgEmailVerificationTemplate, templateData);
+export const domainLimitReached = (templateData: Record<string, any>): string =>
+  compileTemplate(domainLimitReachedTemplate, templateData);
+export const joinRequestNotify = (templateData: Record<string, any>): string =>
+  compileTemplate(joinRequestNotifyTemplate, templateData);
+export const joinRequestDecision = (
+  templateData: Record<string, any>,
+): string => compileTemplate(joinRequestDecisionTemplate, templateData);
+export const scheduledRunEnded = (
+  templateData: Record<string, unknown>,
+): string => compileTemplate(scheduledRunEndedTemplate, templateData);
 
 export interface SandboxCapacityAlertStat {
   label: string;
@@ -190,6 +241,9 @@ export const sandboxCapacityAlert = (
 export const connectorAccountConnect = (
   templateData: Record<string, unknown>,
 ): string => compileTemplate(connectorAccountConnectTemplate, templateData);
+export const licenseGraceReminder = (
+  templateData: Record<string, unknown>,
+): string => compileTemplate(licenseGraceReminderTemplate, templateData);
 export const supportRequest = (templateData: Record<string, unknown>): string =>
   compileTemplate(supportRequestTemplate, templateData);
 export const feedbackReceived = (

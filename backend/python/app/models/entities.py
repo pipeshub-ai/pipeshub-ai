@@ -1,19 +1,16 @@
-from collections.abc import Awaitable, Callable
 import builtins
+import json
 import logging
 import os
-import json
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Optional,Dict, List, Literal, TypeVar
+from typing import Any, Dict, List, Literal, Optional, TypeVar
 from urllib.parse import quote
 from uuid import uuid4
-from app.modules.qna.prompt_templates import (
-    agent_block_group_prompt,
-)
+
 from pydantic import BaseModel, Field, PrivateAttr
-from app.modules.indexing.record_diagnostics import STORED_RUN_FIELDS
-from app.models.blocks import BlockType, GroupType
+
 from app.config.constants.arangodb import (
     AccessRule,
     CollectionNames,
@@ -25,20 +22,23 @@ from app.config.constants.arangodb import (
     ProgressStatus,
     RecordRelations,
 )
+from app.connectors.sources.localKB.push.contract import PUSH_ORIGIN_FIELD
 from app.models._model_rebuild import rebuild_all_models
 from app.models.blocks import (
     BlocksContainer,
     SemanticMetadata,
-    group_caption,
 )
-from app.connectors.sources.localKB.push.contract import PUSH_ORIGIN_FIELD
 from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, RecordDates
-from app.utils.jinja_templates import compiled_template, one_line
+from app.models.stamps import StampedOnce
+from app.models.work_state import StateCategory, state_category_of
+from app.modules.indexing.record_diagnostics import STORED_RUN_FIELDS
+from app.utils.jinja_templates import one_line
 from app.utils.time_conversion import (
     format_day_for_llm,
     format_epoch_ms_for_llm,
     get_epoch_timestamp_in_ms,
 )
+from app.utils.time_ordered_id import new_time_ordered_id
 
 # Type variable for enum classes (must be after Enum import)
 EnumType = TypeVar('EnumType', bound=Enum)
@@ -108,7 +108,7 @@ def substitute_user_email(
 
 
 class LlmTextContent(BaseModel):
-    """A single LLM message-content item produced by ``to_llm_full_context``."""
+    """A single text item of LLM message content."""
 
     type: Literal["text"]
     text: str
@@ -168,6 +168,10 @@ class RecordType(str, Enum):
     SHAREPOINT_DOCUMENT_LIBRARY = "SHAREPOINT_DOCUMENT_LIBRARY"
     LINK = "LINK"
     PROJECT = "PROJECT"
+    # A version or milestone, and a sprint or cycle: stored as projects are, in
+    # the container they belong to, so they have its audience.
+    RELEASE = "RELEASE"
+    ITERATION = "ITERATION"
     PULL_REQUEST = "PULL_REQUEST"
     MEETING = "MEETING"
     PRODUCT = "PRODUCT"
@@ -180,6 +184,12 @@ class RecordType(str, Enum):
     SQL_COLUMN = "SQL_COLUMN"
     SQL_VIEW = "SQL_VIEW"
     OTHERS = "OTHERS"
+
+
+# Records whose fields are all there is: the record query and the graph read them, and indexing marks them done
+# without parsing, classifying or embedding them. A large tracker holds thousands of sprints and versions, and a
+# model call for each would find nothing a field does not.
+FIELDS_ONLY_RECORD_TYPES: frozenset[str] = frozenset({RecordType.RELEASE.value, RecordType.ITERATION.value})
 
 
 class LinkPublicStatus(str, Enum):
@@ -278,6 +288,29 @@ class RelatedExternalRecord(BaseModel):
     constraint_name: Optional[str] = Field(default=None, description="Constraint name (e.g. FK constraint name)")
 
 
+# Fields an edition keeps on a record (``SourceMetadataReader``), by its own keys; stored as one ``editionFields``
+# map, which Neo4j holds as a JSON string.
+EditionFields = dict[str, Any]
+EDITION_FIELDS_KEY = "editionFields"
+
+
+def clean_edition_fields(value: object) -> EditionFields:
+    """``value`` as edition fields: a map (or its JSON text) without the keys whose value is ``None``."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    if not isinstance(value, dict):
+        return {}
+    return {k: v for k, v in value.items() if isinstance(k, str) and v is not None}
+
+
+def edition_fields_of(doc: dict) -> EditionFields | None:
+    """A stored record's edition fields; ``None`` when it holds none."""
+    return clean_edition_fields(doc.get(EDITION_FIELDS_KEY)) or None
+
+
 class SourcePerson(BaseModel):
     """A person as the source system names them, for authorship links.
 
@@ -300,9 +333,28 @@ class SourcePerson(BaseModel):
         return not self.is_service_account and bool(self.source_id or self.email)
 
 
-class Record(BaseModel):
+#: Whether records are written with ``sourceAttributes``. Off in the release whose record schema first accepts the field:
+#: a schema change is expand-then-contract, so a process of the previous release, which validates what it writes against a
+#: schema without the field, never meets one it would reject. The next release turns it on.
+SOURCE_ATTRIBUTES_WRITE = False
+
+
+def parse_source_attributes(raw: object) -> dict[str, Any] | None:
+    """``TicketRecord.source_attributes`` from its stored JSON text; None when absent or unreadable."""
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+class Record(StampedOnce):
     # Core record properties
-    id: str = Field(description="Unique identifier for the record", default_factory=lambda: str(uuid4()))
+    id: str = Field(description="Unique identifier for the record", default_factory=new_time_ordered_id)
     org_id: str = Field(description="Unique identifier for the organization", default="")
     record_name: str = Field(description="Human-readable name for the record")
     record_type: RecordType = Field(description="Type/category of the record")
@@ -341,6 +393,10 @@ class Record(BaseModel):
     # OPEN by default: a connector that says nothing gets the permissive
     # reading, and only sources that need every ancestor checked opt in.
     access_rule: AccessRule = Field(default=AccessRule.OPEN, description="How this record's own permissions combine with its ancestors': OPEN, STRICT, RESTRICTED or PARENT_AND_GRANT")
+    # What an edition read of the item at its source (``SourceMetadataReader``), by its own keys; ``None`` when it
+    # read none, so a record's dump (journaled with a live read) carries no empty map. A ``None`` value inside is
+    # written as null so the store drops a value the source no longer gives (the upserts merge).
+    edition_fields: EditionFields | None = Field(default=None, description="Edition-owned fields read from the source")
     parsing_status: str = Field(default=ProgressStatus.NOT_STARTED.value, description="Parsing status for the record (parse phase, ahead of indexing/extraction)")
     indexing_status: str = Field(default=ProgressStatus.QUEUED.value, description="Indexing status for the record")
     extraction_status: str = Field(default=ProgressStatus.NOT_STARTED.value, description="Extraction status for the record")
@@ -355,6 +411,7 @@ class Record(BaseModel):
     source_timestamp_origin: str | None = Field(default=None, description="Knowledge-base uploads only: what set the source timestamps (app.models.source_dates.SourceTimestampOrigin)")
     processing_started_at: int | None = Field(default=None, description="Epoch ms when parse/index processing began for the current attempt; null when idle")
     queued_at: int | None = Field(default=None, description="Epoch ms the platform last put this record in line for indexing. Platform-owned, unlike updated_at, which connectors may fill with source-system time; the stranded-record sweep ages on it")
+    strand_republish: bool | None = Field(default=None, description="True on an upload the stranded-record sweep may re-send (a pushed record). Internal: never returned by the API; the sweep seeks uploads by it")
     first_queued_at: int | None = Field(default=None, description="Epoch ms the record first went in line for its current processing run. Internal: never returned by the API; set by the writer, not read back from the stored doc, so an entity round-trip does not write it")
     indexing_attempts: int | None = Field(default=None, description="How many times processing has been attempted for the record. Internal: never returned by the API; set by the writer, not read back from the stored doc, so an entity round-trip does not write it")
     # What the stored document said about the record's current run when it was read. Never serialised: it only lets the
@@ -371,6 +428,10 @@ class Record(BaseModel):
     fetch_signed_url: str | None = None
     storage_document_id: str | None = Field(default=None, description="Storage service document ID for stored content (e.g. web crawl HTML)")
     preview_renderable: bool | None = True
+    # The source's own fields (custom fields), by attribute catalog key: what the record index files
+    # under that key. Stored on the record as JSON text, which every graph store holds. A source that hides a
+    # field per user must register that attribute restricted, so its values are never indexed.
+    source_attributes: dict[str, Any] | None = None
     is_shared: bool | None = False
     shared_with_me_record_group_ids: list[str] = Field(default_factory=list)
     # Write-time only. The connector listed every group the record is shared into,
@@ -392,6 +453,7 @@ class Record(BaseModel):
     delete_batch_id: str | None = Field(default=None, description="Shared by every record one delete action trashed, so a restore brings back the same set")
     purge_attempts: int | None = Field(default=None, description="Failed purge attempts")
     purge_last_error: str | None = Field(default=None, description="Last purge error, shortened")
+    purge_last_failed_at: int | None = Field(default=None, description="Epoch ms of the last failed purge")
     trashed_external_record_id: str | None = Field(default=None, description="External id this trashed record held before a live record moved onto it; restore puts it back")
     # Who made and changed the record, as the source reports it for the current
     # version. ``authored_by`` only when the source says this person wrote the
@@ -551,6 +613,8 @@ class Record(BaseModel):
         # replaces it. A copy carried from a stored record could otherwise start a new vertex under the id of a deleted one.
         if self.queued_at is not None:
             base["queuedAtTimestamp"] = self.queued_at
+        if self.strand_republish is not None:
+            base["strandRepublish"] = self.strand_republish
         if self.first_queued_at is not None:
             base["firstQueuedAt"] = self.first_queued_at
         if self.indexing_attempts is not None:
@@ -563,16 +627,23 @@ class Record(BaseModel):
             "deleteBatchId": self.delete_batch_id,
             "purgeAttempts": self.purge_attempts,
             "purgeLastError": self.purge_last_error,
+            "purgeLastFailedAt": self.purge_last_failed_at,
             "trashedExternalRecordId": self.trashed_external_record_id,
         }
         base.update({k: v for k, v in delete_state.items() if v is not None})
         if self.uploaded_by:
             base["uploadedBy"] = self.uploaded_by
+        # Only written once set, as the delete state: a pod on the old strict schema rejects the key.
+        if self.edition_fields:
+            base[EDITION_FIELDS_KEY] = dict(self.edition_fields)
         if self.source_timestamp_origin:
             base[SOURCE_TIMESTAMP_ORIGIN_FIELD] = self.source_timestamp_origin
         # Written only when set: an older Arango schema rejects the key, even as false.
         if self.push_origin:
             base[PUSH_ORIGIN_FIELD] = True
+        # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
+        if SOURCE_ATTRIBUTES_WRITE and self.source_attributes is not None:
+            base["sourceAttributes"] = json.dumps(self.source_attributes, sort_keys=True) if self.source_attributes else None
         return base
 
     @staticmethod
@@ -602,6 +673,7 @@ class Record(BaseModel):
             "delete_batch_id": record_doc.get("deleteBatchId"),
             "purge_attempts": record_doc.get("purgeAttempts"),
             "purge_last_error": record_doc.get("purgeLastError"),
+            "purge_last_failed_at": record_doc.get("purgeLastFailedAt"),
             "trashed_external_record_id": record_doc.get("trashedExternalRecordId"),
         }
 
@@ -628,6 +700,7 @@ class Record(BaseModel):
             external_record_id=arango_base_record["externalRecordId"],
             external_record_group_id=arango_base_record.get("externalGroupId"),
             record_group_id=arango_base_record.get("recordGroupId"),
+            source_attributes=parse_source_attributes(arango_base_record.get("sourceAttributes")),
             root_record_group_id=arango_base_record.get("rootRecordGroupId"),
             parent_external_record_id=arango_base_record.get("externalParentId"),
             version=arango_base_record["version"],
@@ -650,9 +723,11 @@ class Record(BaseModel):
             is_vlm_ocr_processed=arango_base_record.get("isVLMOcrProcessed", False),
             is_dependent_node=arango_base_record.get("isDependentNode", False),
             parent_node_id=arango_base_record.get("parentNodeId"),
-            hide_weburl=arango_base_record.get("hideWeburl", False),
+            hide_weburl=bool(arango_base_record.get("hideWeburl")),
             is_internal=arango_base_record.get("isInternal", False),
             is_placeholder=arango_base_record.get("isPlaceholder", False),
+
+            edition_fields=edition_fields_of(arango_base_record),
             md5_hash=arango_base_record.get("md5Checksum"),
             size_in_bytes=arango_base_record.get("sizeInBytes"),
             reason=arango_base_record.get("reason"),
@@ -701,149 +776,6 @@ class FileRecord(Record):
 
         return "\n".join(lines)
 
-    def to_llm_full_context(self) -> list[LlmTextContent]:
-        """
-        Convert a record JSON object to message content format matching get_message_content.
-
-        Args:
-            record: The record JSON object containing block_containers and other metadata
-            ref_mapper: Optional shared CitationRefMapper for tiny-ref generation
-
-        Returns:
-            Tuple of (content list, ref_mapper)
-        """
-
-        try:
-            from app.utils.chat_helpers import (
-                _safe_stringify_content,
-                build_group_blocks,
-                format_code_locator,
-                valid_group_labels,
-            )
-
-            content: list[LlmTextContent] = []
-            context_metadata = f"record/{self.id}"
-            content.append(LlmTextContent(
-                type="text",
-                text=f"""<record>\n{context_metadata}
-    Record blocks (sorted):\n\n""",
-            ))
-            # Process blocks
-            block_containers = self.block_containers
-            blocks = block_containers.blocks
-            block_groups = block_containers.block_groups
-
-            # build_group_blocks (in chat_helpers) expects plain dicts, not Pydantic models
-            blocks_as_dicts = [b.model_dump() for b in blocks]
-            block_groups_as_dicts = [bg.model_dump() for bg in block_groups]
-
-            seen_block_groups = set()
-            for block in blocks:
-                block_type = block.type.value if block.type else None
-
-                data = block.data or ""
-
-                if block_type == BlockType.IMAGE.value:
-                    continue
-                elif block_type == BlockType.TEXT.value and block.parent_index is None:
-                    content.append(LlmTextContent(
-                        type="text",
-                        text=f"* Block Type: {block_type}\n* Block Content: {data}\n\n",
-                    ))
-                elif block_type == BlockType.CODE.value and block.parent_index is None:
-                    # Top-level code belongs to no group, so without this branch a
-                    # file with no classes renders as an empty record.
-                    qname = block.code_metadata.qualified_name if block.code_metadata else None
-                    locator = format_code_locator(getattr(self, "file_path", "") or "", qname or "")
-                    header = f"* Symbol: {locator}\n" if locator else ""
-                    content.append(LlmTextContent(
-                        type="text",
-                        text=(
-                            f"* Block Type: {block_type}\n{header}"
-                            f"* Block Content: {_safe_stringify_content(data)}\n\n"
-                        ),
-                    ))
-                elif block_type == BlockType.TABLE_ROW.value:
-                    block_group_index = block.parent_index
-                    block_group_id = f"{self.virtual_record_id or ''}-{block_group_index}"
-                    if block_group_id in seen_block_groups:
-                        continue
-                    seen_block_groups.add(block_group_id)
-                    if block_group_index is not None:
-                        corresponding_block_group = block_groups[block_group_index]
-
-                        block_type = corresponding_block_group.type.value if corresponding_block_group.type else None
-                        data = corresponding_block_group.data or {}
-
-                        if block_type == GroupType.TABLE.value:
-                            children = corresponding_block_group.children
-                            rows_to_be_included_list = []
-                            if children:
-                                for range_obj in children.block_ranges:
-                                    rows_to_be_included_list.extend(range(range_obj.start, range_obj.end + 1))
-
-                            child_results = []
-                            for row_index in rows_to_be_included_list:
-                                if row_index < len(blocks):
-                                    row_block = blocks[row_index]
-                                    block_data = row_block.data
-                                    if isinstance(block_data, dict):
-                                        row_text = block_data.get("row_natural_language_text", "")
-                                    else:
-                                        row_text = str(block_data or "")
-
-                                    child_results.append({
-                                        "content": row_text
-                                    })
-
-                            if child_results:
-                                template = compiled_template(agent_block_group_prompt)
-                                rendered_form = template.render(
-                                    block_group_index=block_group_index,
-                                    label=GroupType.TABLE.value,
-                                    blocks=child_results,
-                                )
-                                content.append(LlmTextContent(
-                                    type="text",
-                                    text=f"{rendered_form}\n\n",
-                                ))
-                elif block.parent_index is not None:
-                    parent_index = block.parent_index
-                    block_group_id = f"{self.virtual_record_id or ''}-{parent_index}"
-                    if block_group_id in seen_block_groups:
-                        continue
-                    template = compiled_template(agent_block_group_prompt)
-                    if parent_index >= len(block_groups):
-                        continue
-                    block_group = block_groups[parent_index]
-                    block_group_type = block_group.type.value if block_group.type else None
-                    if block_group_type not in valid_group_labels:
-                        continue
-
-                    virtual_record_id = self.virtual_record_id or ""
-                    group_blocks = build_group_blocks(block_groups_as_dicts, blocks_as_dicts, parent_index, virtual_record_id, self.to_kafka_record(), {})
-
-                    if not group_blocks:
-                        continue
-                    seen_block_groups.add(block_group_id)
-                    rendered_form = template.render(
-                        block_group_index=parent_index,
-                        label=block_group_type,
-                        caption=group_caption(block_group.sub_type, block_group.name, block_group.description),
-                        blocks=group_blocks,
-                        file_path=getattr(self, "file_path", "") or "",
-                    )
-                    content.append(LlmTextContent(
-                        type="text",
-                        text=f"{rendered_form}\n\n",
-                    ))
-                else:
-                    continue
-
-            return content
-        except Exception as e:
-            raise RuntimeError(f"Error in record_to_message_content: {e}") from e
-
     def to_arango_record(self) -> dict:
         return {
             "_key": self.id,
@@ -884,8 +816,10 @@ class FileRecord(Record):
             connector_id=arango_base_record.get("connectorId"),
             mime_type=arango_base_record.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=arango_base_record.get("webUrl"),
+            hide_weburl=bool(arango_base_record.get("hideWeburl")),
             external_record_group_id=arango_base_record.get("externalGroupId"),
             record_group_id=arango_base_record.get("recordGroupId"),
+            source_attributes=parse_source_attributes(arango_base_record.get("sourceAttributes")),
             root_record_group_id=arango_base_record.get("rootRecordGroupId"),
             parent_external_record_id=arango_base_record.get("externalParentId"),
             created_at=arango_base_record["createdAtTimestamp"],
@@ -897,6 +831,8 @@ class FileRecord(Record):
             parent_node_id=arango_base_record.get("parentNodeId"),
             is_internal=arango_base_record.get("isInternal", False),
             is_placeholder=arango_base_record.get("isPlaceholder", False),
+
+            edition_fields=edition_fields_of(arango_base_record),
             is_file=arango_base_file_record.get("isFile", True),
             size_in_bytes=size if (size := arango_base_record.get("sizeInBytes")) is not None else arango_base_file_record.get("sizeInBytes"),
             extension=arango_base_file_record.get("extension"),
@@ -1043,6 +979,7 @@ class MessageRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1051,6 +988,7 @@ class MessageRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1177,6 +1115,7 @@ class MailRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1185,6 +1124,7 @@ class MailRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=mail_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1247,6 +1187,7 @@ class WebpageRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1255,6 +1196,7 @@ class WebpageRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1265,6 +1207,7 @@ class WebpageRecord(Record):
             parent_node_id=record_doc.get("parentNodeId"),
             is_placeholder=record_doc.get("isPlaceholder", False),
             access_rule=read_access_rule(record_doc),
+            edition_fields=edition_fields_of(record_doc),
             **Record.delete_state_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -1355,6 +1298,7 @@ class LinkRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1363,6 +1307,7 @@ class LinkRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1449,6 +1394,7 @@ class CommentRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1457,6 +1403,7 @@ class CommentRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1514,6 +1461,20 @@ class TicketRecord(Record):
     resolved_at: int | None = None
     # Epoch ms of midnight UTC on the due date: a calendar date, no time.
     due_date: int | None = None
+    # The source's own category when it has one; None lets the normalised
+    # status decide when the record is stored.
+    state_category: StateCategory | None = None
+    # Jira fix versions, by name.
+    fix_versions: list[str] | None = Field(default_factory=list)
+    # Functional areas the source files it under (Jira components), by name.
+    components: list[str] | None = Field(default_factory=list)
+    # Timeboxes it was scheduled in (Jira sprints, Linear cycles), the current one first.
+    iterations: list[str] | None = Field(default_factory=list)
+    # The external record ids of those timeboxes' ITERATION records, in the same order: names can repeat (two
+    # sprints of one name), the ids cannot. Empty where the connector does not record them.
+    iteration_ids: list[str] | None = Field(default_factory=list)
+    # The source's size estimate (story points, Linear estimate).
+    story_points: float | None = None
 
     def _status_value(self) -> str | None:
         if not self.status:
@@ -1586,6 +1547,20 @@ class TicketRecord(Record):
 
         if self.milestone:
             specific_lines.append(f"* Milestone: {self.milestone}")
+
+        # The labels Jira's live fields use (field_registry.SYSTEM_FIELD_LABELS),
+        # so a fetch that adds them live keeps one line each.
+        if self.fix_versions:
+            specific_lines.append(f"* Fix Versions: {', '.join(self.fix_versions)}")
+        if self.components:
+            specific_lines.append(f"* Components: {', '.join(self.components)}")
+        if self.iterations:
+            specific_lines.append(f"* Sprint: {', '.join(self.iterations)}")
+        if self.story_points is not None:
+            specific_lines.append(f"* Story Points: {self.story_points:g}")
+        category = state_category_of(self.status, self.state_category)
+        if category:
+            specific_lines.append(f"* State category: {category.replace('_', ' ')}")
 
         if specific_lines:
             lines.append("Ticket Information:")
@@ -1670,6 +1645,12 @@ class TicketRecord(Record):
             "is_email_hidden": self.is_email_hidden,
             "resolvedAtTimestamp": self.resolved_at,
             "dueDateTimestamp": self.due_date,
+            "stateCategory": state_category_of(self.status, self.state_category),
+            "fixVersions": self.fix_versions or [],
+            "components": self.components or [],
+            "iterations": self.iterations or [],
+            "iterationIds": self.iteration_ids or [],
+            "storyPoints": self.story_points,
         }
 
     @staticmethod
@@ -1689,6 +1670,41 @@ class TicketRecord(Record):
             return value
 
     @staticmethod
+    def fields_from_arango(ticket_doc: dict) -> dict[str, Any]:
+        """The ticket's own fields from its tickets document; every path that
+        rebuilds a ticket from the store reads them here, so none drops one."""
+        return {
+            "status": TicketRecord._safe_enum_parse(ticket_doc.get("status"), Status),
+            "source_status": ticket_doc.get("sourceStatus"),
+            "priority": TicketRecord._safe_enum_parse(ticket_doc.get("priority"), Priority),
+            "type": TicketRecord._safe_enum_parse(ticket_doc.get("type"), ItemType),
+            "delivery_status": TicketRecord._safe_enum_parse(ticket_doc.get("deliveryStatus"), DeliveryStatus),
+            "assignee": ticket_doc.get("assignee"),
+            "reporter_email": ticket_doc.get("reporterEmail"),
+            "assignee_email": ticket_doc.get("assigneeEmail"),
+            "reporter_name": ticket_doc.get("reporterName"),
+            "creator_email": ticket_doc.get("creatorEmail"),
+            "creator_name": ticket_doc.get("creatorName"),
+            "assignee_source_timestamp": ticket_doc.get("assigneeSourceTimestamp"),
+            "creator_source_timestamp": ticket_doc.get("creatorSourceTimestamp"),
+            "reporter_source_timestamp": ticket_doc.get("reporterSourceTimestamp"),
+            "labels": ticket_doc.get("labels"),
+            "milestone": ticket_doc.get("milestone"),
+            # With it lost, the email fields (then the source's user ids) read as emails.
+            "is_email_hidden": bool(ticket_doc.get("is_email_hidden", False)),
+            "assignee_source_id": ticket_doc.get("assignee_source_id") or [],
+            "reporter_source_id": ticket_doc.get("reporter_source_id"),
+            "resolved_at": ticket_doc.get("resolvedAtTimestamp"),
+            "due_date": ticket_doc.get("dueDateTimestamp"),
+            "state_category": ticket_doc.get("stateCategory"),
+            "fix_versions": ticket_doc.get("fixVersions") or [],
+            "components": ticket_doc.get("components") or [],
+            "iterations": ticket_doc.get("iterations") or [],
+            "iteration_ids": ticket_doc.get("iterationIds") or [],
+            "story_points": ticket_doc.get("storyPoints"),
+        }
+
+    @staticmethod
     def from_arango_record(ticket_doc: dict, record_doc: dict) -> "TicketRecord":
         """Create TicketRecord from ArangoDB documents (records + tickets collections)"""
         conn_name_value = record_doc.get("connectorName")
@@ -1706,6 +1722,7 @@ class TicketRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1714,6 +1731,7 @@ class TicketRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1723,28 +1741,9 @@ class TicketRecord(Record):
             is_dependent_node=record_doc.get("isDependentNode", False),
             parent_node_id=record_doc.get("parentNodeId"),
             is_placeholder=record_doc.get("isPlaceholder", False),
-            status=TicketRecord._safe_enum_parse(ticket_doc.get("status"), Status),
-            source_status=ticket_doc.get("sourceStatus"),
-            priority=TicketRecord._safe_enum_parse(ticket_doc.get("priority"), Priority),
-            type=TicketRecord._safe_enum_parse(ticket_doc.get("type"), ItemType),
-            delivery_status=TicketRecord._safe_enum_parse(ticket_doc.get("deliveryStatus"), DeliveryStatus),
-            assignee=ticket_doc.get("assignee"),
-            reporter_email=ticket_doc.get("reporterEmail"),
-            assignee_email=ticket_doc.get("assigneeEmail"),
-            reporter_name=ticket_doc.get("reporterName"),
-            creator_email=ticket_doc.get("creatorEmail"),
-            creator_name=ticket_doc.get("creatorName"),
-            assignee_source_timestamp=ticket_doc.get("assigneeSourceTimestamp"),
-            creator_source_timestamp=ticket_doc.get("creatorSourceTimestamp"),
-            reporter_source_timestamp=ticket_doc.get("reporterSourceTimestamp"),
-            labels=ticket_doc.get("labels"),
-            milestone=ticket_doc.get("milestone"),
-            # With it lost, the email fields (then the source's user ids) read as emails.
-            is_email_hidden=bool(ticket_doc.get("is_email_hidden", False)),
-            assignee_source_id=ticket_doc.get("assignee_source_id") or [],
-            reporter_source_id=ticket_doc.get("reporter_source_id"),
-            resolved_at=ticket_doc.get("resolvedAtTimestamp"),
-            due_date=ticket_doc.get("dueDateTimestamp"),
+
+            edition_fields=edition_fields_of(record_doc),
+            **TicketRecord.fields_from_arango(ticket_doc),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
@@ -1770,16 +1769,44 @@ class TicketRecord(Record):
             "sourceLastModifiedTimestamp": self.source_updated_at,
         }
 
+_PROJECT_KIND_LABELS = {RecordType.RELEASE: "Release", RecordType.ITERATION: "Iteration"}
+
+
 class ProjectRecord(Record):
-    """Record class for projects"""
+    """A project, or a release or iteration (record type RELEASE / ITERATION), which carry the same fields."""
     status: str | None = None
     priority: str | None = None
     lead_id: str | None = None
     lead_name: str | None = None
     lead_email: str | None = None
+    # As the source reports it (Linear's project health); None when it has none.
+    health: DeliveryStatus | str | None = None
+    # Share of the project's work done, 0 to 1, as the source computes it.
+    progress: float | None = None
+    # Epoch ms; the target is a calendar date (midnight UTC).
+    start_date: int | None = None
+    target_date: int | None = None
+    completed_at: int | None = None
+    # The source's own category, else None.
+    state_category: StateCategory | None = None
+
+    def _health_value(self) -> str | None:
+        if not self.health:
+            return None
+        return self.health.value if isinstance(self.health, Enum) else str(self.health)
 
     def status_summary(self) -> str | None:
-        return str(self.status) if self.status else None
+        parts = [str(self.status)] if self.status else []
+        health = self._health_value()
+        if health and health != DeliveryStatus.UNKNOWN.value:
+            parts.append(f"health {health}")
+        if self.progress is not None:
+            parts.append(f"{round(self.progress * 100)}% done")
+        if self.completed_at:
+            parts.append(f"completed {format_day_for_llm(self.completed_at)}")
+        elif self.target_date:
+            parts.append(f"target {format_day_for_llm(self.target_date, calendar_date=True)}")
+        return ", ".join(parts) or None
 
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         """Returns formatted project-specific metadata for LLM context"""
@@ -1789,6 +1816,17 @@ class ProjectRecord(Record):
         specific_lines = []
         if self.status:
             specific_lines.append(f"* Status: {self.status}")
+        health = self._health_value()
+        if health:
+            specific_lines.append(f"* Health: {health}")
+        if self.progress is not None:
+            specific_lines.append(f"* Progress: {round(self.progress * 100)}% done")
+        if self.start_date:
+            specific_lines.append(f"* Start date: {format_day_for_llm(self.start_date, calendar_date=True)}")
+        if self.target_date:
+            specific_lines.append(f"* Target date: {format_day_for_llm(self.target_date, calendar_date=True)}")
+        if self.completed_at:
+            specific_lines.append(f"* Completed: {format_day_for_llm(self.completed_at)}")
 
         if self.priority:
             specific_lines.append(f"* Priority: {self.priority}")
@@ -1797,7 +1835,7 @@ class ProjectRecord(Record):
             specific_lines.append(f"* Lead: {self._format_person(self.lead_name, self.lead_email)}")
 
         if specific_lines:
-            lines.append("Project Information:")
+            lines.append(f"{_PROJECT_KIND_LABELS.get(self.record_type, 'Project')} Information:")
             lines.extend(specific_lines)
 
         return "\n".join(lines)
@@ -1811,6 +1849,30 @@ class ProjectRecord(Record):
             "leadId": self.lead_id,
             "leadName": self.lead_name,
             "leadEmail": self.lead_email,
+            "health": self._health_value(),
+            "progress": self.progress,
+            "startDateTimestamp": self.start_date,
+            "targetDateTimestamp": self.target_date,
+            "completedAtTimestamp": self.completed_at,
+            "stateCategory": state_category_of(None, self.state_category),
+        }
+
+    @staticmethod
+    def fields_from_arango(project_doc: dict) -> dict[str, Any]:
+        """The project's own fields from its projects document; every path that
+        rebuilds a project from the store reads them here, so none drops one."""
+        return {
+            "status": project_doc.get("status"),
+            "priority": project_doc.get("priority"),
+            "lead_id": project_doc.get("leadId"),
+            "lead_name": project_doc.get("leadName"),
+            "lead_email": project_doc.get("leadEmail"),
+            "health": project_doc.get("health"),
+            "progress": project_doc.get("progress"),
+            "start_date": project_doc.get("startDateTimestamp"),
+            "target_date": project_doc.get("targetDateTimestamp"),
+            "completed_at": project_doc.get("completedAtTimestamp"),
+            "state_category": project_doc.get("stateCategory"),
         }
 
     @staticmethod
@@ -1831,6 +1893,7 @@ class ProjectRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -1839,6 +1902,7 @@ class ProjectRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -1848,11 +1912,9 @@ class ProjectRecord(Record):
             is_dependent_node=record_doc.get("isDependentNode", False),
             parent_node_id=record_doc.get("parentNodeId"),
             is_placeholder=record_doc.get("isPlaceholder", False),
-            status=project_doc.get("status"),
-            priority=project_doc.get("priority"),
-            lead_id=project_doc.get("leadId"),
-            lead_name=project_doc.get("leadName"),
-            lead_email=project_doc.get("leadEmail"),
+
+            edition_fields=edition_fields_of(record_doc),
+            **ProjectRecord.fields_from_arango(project_doc),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
@@ -1916,6 +1978,7 @@ class ProductRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),#optional
             external_record_group_id=record_doc.get("externalGroupId"),#optional
             record_group_id=record_doc.get("recordGroupId"),#optional
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"), #optional
             version=record_doc["version"], #required
@@ -1924,6 +1987,7 @@ class ProductRecord(Record):
             connector_id=record_doc.get("connectorId"), #required
             mime_type=record_doc.get("mimeType", MimeTypes.MARKDOWN.value), #required use MimeTypes.MARKDOWN for markdown files
             weburl=record_doc.get("webUrl"), #optional
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"), #optional, default is None
@@ -2236,6 +2300,7 @@ class DealRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -2244,6 +2309,7 @@ class DealRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.MARKDOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -2439,6 +2505,7 @@ class SQLViewRecord(Record):
             external_record_group_id=record_doc.get("externalGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
@@ -2446,6 +2513,7 @@ class SQLViewRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -2543,6 +2611,7 @@ class SQLTableRecord(Record):
             external_record_group_id=record_doc.get("externalGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
@@ -2550,6 +2619,7 @@ class SQLTableRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -2673,12 +2743,14 @@ class SQLColumnRecord(Record):
             external_record_group_id=record_doc.get("externalGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -2738,6 +2810,15 @@ _PULL_REQUEST_STATUS_LABELS: dict[str, str] = {
     Status.OPEN.value: "Open",
 }
 
+
+def pull_request_state_category(status: str | None, source_category: StateCategory | str | None = None) -> str | None:
+    """A pull request's state category; the record query uses it too for one stored without one.
+
+    Only the normalised statuses the GitHub connector writes may decide: GitLab
+    stores its own words, and its "closed" is a merge request dropped unmerged,
+    which the ticket rule would call done."""
+    return state_category_of(status if status in _PULL_REQUEST_STATUS_LABELS else None, source_category)
+
 # GitHub's `requested_reviewers` drops a person once they submit a review, so
 # the list the GitHub connector stores is only who is still being asked.
 # GitLab's `reviewers` keeps them after they review, so plain "Reviewers" fits.
@@ -2766,11 +2847,17 @@ class PullRequestRecord(Record):
     # Epoch ms the source merged the PR, or closed it unmerged; None while open.
     merged_at: int | None = None
     closed_at: int | None = None
+    # The source's own category (merged: done, closed unmerged: cancelled);
+    # None lets the normalised status decide when the record is stored.
+    state_category: StateCategory | None = None
 
     def _status_label(self) -> str | None:
         if not self.status:
             return None
         return _PULL_REQUEST_STATUS_LABELS.get(self.status, self.status)
+
+    def _state_category_value(self) -> str | None:
+        return pull_request_state_category(self.status, self.state_category)
 
     def status_summary(self) -> str | None:
         label = self._status_label()
@@ -2827,6 +2914,10 @@ class PullRequestRecord(Record):
         if self.milestone:
             specific_lines.append(f"* Milestone: {self.milestone}")
 
+        category = self._state_category_value()
+        if category:
+            specific_lines.append(f"* State category: {category.replace('_', ' ')}")
+
         if specific_lines:
             lines.append("Pull Request Information:")
             lines.extend(specific_lines)
@@ -2868,6 +2959,7 @@ class PullRequestRecord(Record):
             "lastCommitSha": self.last_commit_sha,
             "mergedAtTimestamp": self.merged_at,
             "closedAtTimestamp": self.closed_at,
+            "stateCategory": self._state_category_value(),
         }
 
     @staticmethod
@@ -2888,6 +2980,7 @@ class PullRequestRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -2896,6 +2989,7 @@ class PullRequestRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp", get_epoch_timestamp_in_ms()),
             updated_at=record_doc.get("updatedAtTimestamp", get_epoch_timestamp_in_ms()),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -2918,6 +3012,7 @@ class PullRequestRecord(Record):
             last_commit_sha=pr_doc.get("lastCommitSha"),
             merged_at=pr_doc.get("mergedAtTimestamp"),
             closed_at=pr_doc.get("closedAtTimestamp"),
+            state_category=pr_doc.get("stateCategory"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
@@ -2996,6 +3091,38 @@ def deserialize_artifact_versions(raw: Any) -> list[dict]:
     return parsed if isinstance(parsed, list) else []
 
 
+# Key of a `versions` entry naming the run that wrote that version. Present (even as None) means it was recorded.
+ARTIFACT_VERSION_RUN_KEY = "runId"
+
+
+class ArtifactVersionWriter(BaseModel):
+    """The run that wrote one version of an artifact; `run_id` is None for a version no run wrote."""
+
+    run_id: str | None = None
+
+
+def _run_id_value(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def artifact_version_writer(artifact_doc: dict | None, version: int) -> ArtifactVersionWriter | None:
+    """Who wrote `version` of the artifact whose `artifacts` document this is, or None when that is not known.
+
+    Version 1 is the creating run's (`runId`, set once at creation). A later version names its run in its
+    `versions` entry; an entry without the key (a file versioned before runs were kept per version, or
+    bookkeeping rebuilt after a lost write) and a version with no entry are not known.
+    """
+    doc = artifact_doc or {}
+    if version == 1:
+        return ArtifactVersionWriter(run_id=_run_id_value(doc.get("runId")))
+    if version < 1:
+        return None
+    for entry in deserialize_artifact_versions(doc.get("versions")):
+        if entry.get("registryVersion") == version and ARTIFACT_VERSION_RUN_KEY in entry:
+            return ArtifactVersionWriter(run_id=_run_id_value(entry.get(ARTIFACT_VERSION_RUN_KEY)))
+    return None
+
+
 class ArtifactRecord(Record):
     """Record class for Artifacts"""
     description: str = Field(description="Description of the artifact", default="")
@@ -3003,6 +3130,8 @@ class ArtifactRecord(Record):
     artifact_type: ArtifactType = Field(default=ArtifactType.OTHER, description="Type of artifact")
     source_tool: str | None = Field(default=None, description="Tool that generated this artifact (e.g. coding_sandbox.execute_python)")
     conversation_id: str | None = Field(default=None, description="Conversation that produced this artifact")
+    run_id: str | None = Field(default=None, description="Node-minted runId of the agent run that created this artifact")
+    service_agent_run: bool = Field(default=False, description="Made by a service-account agent's run")
     is_temporary: bool = Field(default=False, description="Whether this artifact is eligible for automatic cleanup")
     expires_at: int | None = Field(default=None, description="Epoch ms timestamp for auto-cleanup of temporary artifacts")
     visibility: ArtifactVisibility = Field(
@@ -3044,6 +3173,7 @@ class ArtifactRecord(Record):
             "artifactType": self.artifact_type.value,
             "sourceTool": self.source_tool,
             "conversationId": self.conversation_id,
+            "runId": self.run_id,
             "isTemporary": self.is_temporary,
             "expiresAt": self.expires_at,
             "visibility": self.visibility.value,
@@ -3051,6 +3181,8 @@ class ArtifactRecord(Record):
             "contentHash": self.content_hash,
             "resultSchema": self.result_schema,
             "versions": serialize_artifact_versions(self.versions) if self.versions else None,
+            # Only when set: a collection whose schema predates the field still takes every other artifact.
+            **({"serviceAgentRun": True} if self.service_agent_run else {}),
         }
 
     @staticmethod
@@ -3089,6 +3221,7 @@ class ArtifactRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -3104,12 +3237,14 @@ class ArtifactRecord(Record):
             virtual_record_id=record_doc.get("virtualRecordId"),
             size_in_bytes=record_doc.get("sizeInBytes"),
             preview_renderable=record_doc.get("previewRenderable", True),
-            hide_weburl=record_doc.get("hideWeburl", False),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             description=artifact_doc.get("description", ""),
             lifecycle_status=lifecycle,
             artifact_type=artifact_type,
             source_tool=artifact_doc.get("sourceTool"),
             conversation_id=artifact_doc.get("conversationId"),
+            run_id=artifact_doc.get("runId"),
+            service_agent_run=artifact_doc.get("serviceAgentRun") is True,
             is_temporary=artifact_doc.get("isTemporary", False),
             expires_at=artifact_doc.get("expiresAt"),
             visibility=visibility,
@@ -3123,7 +3258,13 @@ class ArtifactRecord(Record):
         )
 
         
-class RecordGroup(BaseModel):
+def repo_key(name: str | None) -> str | None:
+    """A record group's name as a repo is looked up by it: the last ``/`` segment, casefolded. A name and a repo match only if their keys do
+    (``code_graph.ops._repo_matches``), so the key finds every candidate group by an index."""
+    return None if name is None else name.rsplit("/", 1)[-1].casefold()
+
+
+class RecordGroup(StampedOnce):
     id: str = Field(description="Unique identifier for the record group", default_factory=lambda: str(uuid4()))
     org_id: str = Field(description="Unique identifier for the organization", default="")
     name: str = Field(description="Name of the record group")
@@ -3173,6 +3314,7 @@ class RecordGroup(BaseModel):
             "_key": self.id,
             "orgId": self.org_id,
             "groupName": self.name,
+            "repoKey": repo_key(self.name),
             "shortName": self.short_name,
             "description": self.description,
             "externalGroupId": self.external_group_id,
@@ -3289,6 +3431,9 @@ class CodeFileRecord(Record):
             "language": self.language,
             "fileRole": self.file_role,
             "commitSha": self.commit_sha,
+            # The record's scope, so a path is looked up within a connector and a repo, not across the organisation.
+            "connectorId": self.connector_id,
+            "recordGroupId": self.record_group_id,
         }
 
     @staticmethod
@@ -3317,6 +3462,7 @@ class CodeFileRecord(Record):
             external_revision_id=arango_base_record.get("externalRevisionId"),
             external_record_group_id=arango_base_record.get("externalGroupId"),
             record_group_id=arango_base_record.get("recordGroupId"),
+            source_attributes=parse_source_attributes(arango_base_record.get("sourceAttributes")),
             root_record_group_id=arango_base_record.get("rootRecordGroupId"),
             parent_external_record_id=arango_base_record.get("externalParentId"),
             record_group_type=arango_base_record.get("recordGroupType"),
@@ -3339,9 +3485,11 @@ class CodeFileRecord(Record):
             is_vlm_ocr_processed=arango_base_record.get("isVLMOcrProcessed", False),
             is_dependent_node=arango_base_record.get("isDependentNode", False),
             parent_node_id=arango_base_record.get("parentNodeId"),
-            hide_weburl=arango_base_record.get("hideWeburl", False),
+            hide_weburl=bool(arango_base_record.get("hideWeburl")),
             is_internal=arango_base_record.get("isInternal", False),
             is_placeholder=arango_base_record.get("isPlaceholder", False),
+
+            edition_fields=edition_fields_of(arango_base_record),
             md5_hash=arango_base_record.get("md5Checksum"),
             size_in_bytes=arango_base_record.get("sizeInBytes"),
             reason=arango_base_record.get("reason"),
@@ -3356,7 +3504,7 @@ class CodeFileRecord(Record):
         )
 
 
-class Anyone(BaseModel):
+class Anyone(StampedOnce):
     id: str = Field(description="Unique identifier for the anyone", default_factory=lambda: str(uuid4()))
     name: str = Field(description="Name of the anyone")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the anyone creation")
@@ -3365,7 +3513,7 @@ class Anyone(BaseModel):
     source_updated_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the anyone update in the source system")
     org_id: str = Field(default="", description="Unique identifier for the organization")
 
-class AnyoneWithLink(BaseModel):
+class AnyoneWithLink(StampedOnce):
     id: str = Field(description="Unique identifier for the anyone with link", default_factory=lambda: str(uuid4()))
     name: str = Field(description="Name of the anyone with link")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the anyone with link creation")
@@ -3374,7 +3522,7 @@ class AnyoneWithLink(BaseModel):
     source_updated_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the anyone with link update in the source system")
     org_id: str = Field(default="", description="Unique identifier for the organization")
 
-class AnyoneSameOrg(BaseModel):
+class AnyoneSameOrg(StampedOnce):
     id: str = Field(description="Unique identifier for the anyone same org", default_factory=lambda: str(uuid4()))
     name: str = Field(description="Name of the anyone same org")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the anyone same org creation")
@@ -3383,7 +3531,7 @@ class AnyoneSameOrg(BaseModel):
     source_updated_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the anyone same org update in the source system")
     org_id: str = Field(default="", description="Unique identifier for the organization")
 
-class Org(BaseModel):
+class Org(StampedOnce):
     id: str = Field(description="Unique identifier for the organization", default_factory=lambda: str(uuid4()))
     name: str = Field(description="Name of the organization")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the organization creation")
@@ -3450,7 +3598,7 @@ class Org(BaseModel):
             parent_org_id=data.get("parentOrgId"),
         )
 
-class Domain(BaseModel):
+class Domain(StampedOnce):
     id: str = Field(description="Unique identifier for the domain", default_factory=lambda: str(uuid4()))
     name: str = Field(description="Name of the domain")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the domain creation")
@@ -3459,7 +3607,7 @@ class Domain(BaseModel):
     source_updated_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the domain update in the source system")
     org_id: str = Field(default="", description="Unique identifier for the organization")
 
-class AnyOneWithLink(BaseModel):
+class AnyOneWithLink(StampedOnce):
     id: str = Field(description="Unique identifier for the anyone with link", default_factory=lambda: str(uuid4()))
     name: str = Field(description="Name of the anyone with link")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the anyone with link creation")
@@ -3542,7 +3690,7 @@ class UserGroup(BaseModel):
         return self.id
 
 
-class Person(BaseModel):
+class Person(StampedOnce):
     """Someone who is not an organization member: an external collaborator,
     or a person a connector names (a document's author) without an account.
 
@@ -3600,7 +3748,7 @@ class Person(BaseModel):
         )
 
 
-class AppUser(BaseModel):
+class AppUser(StampedOnce):
     app_name: Connectors = Field(description="Name of the app")
     connector_id: str = Field(description="Unique identifier for the connector")
     id: str = Field(description="Unique identifier for the user", default_factory=lambda: str(uuid4()))
@@ -3646,7 +3794,7 @@ class AppUser(BaseModel):
             connector_id=data.get("connectorId", ""),
         )
 
-class AppUserGroup(BaseModel):
+class AppUserGroup(StampedOnce):
     id: str = Field(description="Unique identifier for the user group", default_factory=lambda: str(uuid4()))
     app_name: Connectors = Field(description="Name of the app")
     connector_id: str = Field(description="Unique identifier for the connector")
@@ -3693,7 +3841,7 @@ class AppUserGroup(BaseModel):
             source_updated_at=arango_doc.get("sourceLastModifiedTimestamp"),
         )
 
-class AppRole(BaseModel):
+class AppRole(StampedOnce):
     id: str = Field(description="Unique identifier for the role", default_factory=lambda: str(uuid4()))
     app_name: Connectors = Field(description="Name of the app")
     connector_id: str = Field(description="Unique identifier for the connector")
@@ -3762,6 +3910,7 @@ class AppMetadata(BaseModel):
     status: str | None = Field(default=None, description="Current sync status")
     is_locked: bool | None = Field(default=None, description="Whether the app is locked")
     permission_model: str | None = Field(default=None, description="How the connector's records derive per-user visibility (PermissionModel: APP_LEVEL or RECORD_LEVEL)")
+    access_limit: str | None = Field(default=None, description="Who reaches the connector while it is limited (AccessLimit: CREATOR or ORG); None when it is not limited")
     vector_membership_backfilled: bool = Field(
         default=False,
         description="Whether indexed vectors for this connector have connectorIds/recordGroupIds",
@@ -3801,6 +3950,7 @@ class AppMetadata(BaseModel):
             status=doc.get("status"),
             is_locked=doc.get("isLocked"),
             permission_model=doc.get("permissionModel"),
+            access_limit=doc.get("accessLimit"),
             vector_membership_backfilled=bool(
                 doc.get("vectorMembershipBackfilled", False)
             ),
@@ -3889,6 +4039,7 @@ class MeetingRecord(Record):
             external_revision_id=record_doc.get("externalRevisionId"),
             external_record_group_id=record_doc.get("externalGroupId"),
             record_group_id=record_doc.get("recordGroupId"),
+            source_attributes=parse_source_attributes(record_doc.get("sourceAttributes")),
             root_record_group_id=record_doc.get("rootRecordGroupId"),
             parent_external_record_id=record_doc.get("externalParentId"),
             version=record_doc["version"],
@@ -3897,6 +4048,7 @@ class MeetingRecord(Record):
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
+            hide_weburl=bool(record_doc.get("hideWeburl")),
             created_at=record_doc.get("createdAtTimestamp"),
             updated_at=record_doc.get("updatedAtTimestamp"),
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
@@ -3966,6 +4118,8 @@ class EntityType(str, Enum):
     # An external organisation (a CRM account) records belong to (KG-13).
     ORGANIZATION = "organization"
     RELATIONSHIP = "relationship"
+    # A domain concept a knowledge extractor names (a business term, a metric) that records describe.
+    CONCEPT = "concept"
     CUSTOM = "custom"
     NAMED_ENTITY = "named_entity"
 
@@ -4011,6 +4165,11 @@ class EntityRecord(BaseModel):
     record_group_ids: list[str] = Field(default_factory=list, description="Record groups (e.g. folders, Jira projects) of records that reference this entity")
     level: str | None = Field(default=None, description="Subcategory level (\"1\", \"2\" or \"3\"); None for every other entity type. Subcategories only resolve against their own level.")
     kind: str | None = Field(default=None, description="Named-entity kind. Set only for entity_type named_entity.")
+    # What tells apart the domain-pack kinds entity search finds (``KindRule``);
+    # stored upper case so a filter matches whatever case the source used.
+    record_type: str | None = Field(default=None, description="A record point's recordType.")
+    item_type: str | None = Field(default=None, description="A ticket record point's item type (EPIC, STORY, ...).")
+    group_type: str | None = Field(default=None, description="A record group point's groupType.")
 
     @property
     def embedding_text(self) -> str:
@@ -4026,7 +4185,7 @@ class EntityRecord(BaseModel):
     @classmethod
     def for_record(
         cls, record_id: str, name: str, org_id: str, connector_id: str | None,
-        record_group_id: str | None,
+        record_group_id: str | None, *, record_type: object = None, item_type: object = None,
     ) -> "EntityRecord":
         """A record's title point. Its membership is exactly its own connector
         and group, so it is written with ``merge_membership=False``."""
@@ -4038,11 +4197,13 @@ class EntityRecord(BaseModel):
             connector_ids=[connector_id] if connector_id else [],
             record_group_ids=[record_group_id] if record_group_id else [],
             type_category=EntityTypeCategory.PREDEFINED,
+            record_type=facet_value(record_type),
+            item_type=facet_value(item_type),
         )
 
     @classmethod
     def for_record_group(
-        cls, group_id: str, name: str, org_id: str, connector_id: str | None,
+        cls, group_id: str, name: str, org_id: str, connector_id: str | None, *, group_type: object = None,
     ) -> "EntityRecord":
         """A record group's point. It lists itself as a record group so users
         with group-level (not connector-level) access can reach it."""
@@ -4054,7 +4215,19 @@ class EntityRecord(BaseModel):
             connector_ids=[connector_id] if connector_id else [],
             record_group_ids=[group_id],
             type_category=EntityTypeCategory.PREDEFINED,
+            group_type=facet_value(group_type),
         )
+
+    @property
+    def facets(self) -> dict[str, str]:
+        """The payload fields that tell kinds apart, only those set."""
+        return {
+            key: value
+            for key, value in (
+                ("recordType", self.record_type), ("itemType", self.item_type), ("groupType", self.group_type),
+            )
+            if value
+        }
 
     @classmethod
     def for_linked(
@@ -4082,6 +4255,18 @@ class EntityRecord(BaseModel):
         """A member's point (KG-13)."""
         return cls.for_linked(EntityType.PERSON, user_id, name, org_id, connector_id, record_group_id)
 
+    @classmethod
+    def for_named_entity(
+        cls, entity_id: str, name: str, org_id: str, kind: str,
+        connector_id: str | None, record_group_id: str | None,
+    ) -> "EntityRecord":
+        """A named entity's point, from one record that mentions it. Like a
+        linked entity it spans records, so it is written with
+        ``merge_membership=True``."""
+        return cls.for_linked(
+            EntityType.NAMED_ENTITY, entity_id, name, org_id, connector_id, record_group_id,
+        ).model_copy(update={"kind": kind})
+
     def to_vector_payload(self) -> dict:
         """Serialise to the flat metadata dict stored on each vector point.
 
@@ -4106,7 +4291,19 @@ class EntityRecord(BaseModel):
         }
         if self.kind:
             payload["kind"] = self.kind
+        # Only when set, so the points of every other entity keep the payload they have.
+        payload.update(self.facets)
         return payload
+
+
+ENTITY_FACET_FIELDS: tuple[str, ...] = ("recordType", "itemType", "groupType")
+
+
+def facet_value(value: object) -> str | None:
+    """A record type, item type or group type as an entity point stores it."""
+    raw = getattr(value, "value", value)
+    text = raw.strip().upper() if isinstance(raw, str) else ""
+    return text or None
 
 
 # Rebuild models to resolve forward references after all imports are complete

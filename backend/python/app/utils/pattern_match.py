@@ -25,6 +25,7 @@ from app.agents.actions.storage_search.storage_search import (
     _validate_command,
     is_local_storage,
 )
+from app.agents.chat_modes.private_mode import side_call_allowed, side_call_label
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
@@ -34,7 +35,9 @@ from app.modules.retrieval.selection_scope import (
     SelectionScope,
     allowed_filters,
     has_selection,
+    limits_rows,
     resolve_request_scopes,
+    resolve_user_key,
     selection_app_ids,
 )
 from app.models.source_dates import (
@@ -43,6 +46,7 @@ from app.models.source_dates import (
     upload_times_undated,
 )
 from app.services.graph_db.common.record_visibility import is_searchable_record
+from app.services.graph_db.dated_scope import DatedRow, row_in_time_range
 from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
     AccessibleContainers,
@@ -57,6 +61,7 @@ from app.utils.exact_text_index import (
     run_index_pattern_match,
 )
 from app.utils.llm import get_llm_for_role
+from app.utils.run_model_scope import run_model_scope_bound
 from app.utils.storage_path import build_record_group_prefix_from_chain
 from app.utils.turn_memo import memo
 from app.utils.chat_helpers import (
@@ -67,6 +72,7 @@ from app.utils.chat_helpers import (
 )
 
 if TYPE_CHECKING:
+    from app.harness.knowledge.read_gate import PublicationReads
     from app.utils.stage_timer import RunTimer
 
 logger = logging.getLogger(__name__)
@@ -159,6 +165,9 @@ class PatternMatchCoverage:
     index_unsearched: tuple[int, int] | None = None
     # Why some commands were scanned file by file instead of looked up.
     scan_reasons: set[str] = field(default_factory=set)
+    # Under dates some matches may lie past a cut that records outside them filled (``FILTERED_GREP_NOTE``). Set
+    # from the filters alone, never from what the cut dropped.
+    filter_incomplete: bool = False
 
     def stop(self, reason: str) -> None:
         if self.stopped is None:
@@ -169,7 +178,7 @@ class PatternMatchCoverage:
         return not (
             self.timed_out or self.failed or self.capped or self.stopped
             or self.index_capped or self.records_truncated or self.index_unsearched
-            or self.index_unverified or self.index_lookup_failed
+            or self.index_unverified or self.index_lookup_failed or self.filter_incomplete
         )
 
 
@@ -204,6 +213,20 @@ _WHOLE_WORD_NOTE = (
     "cut-off stem), or only in a record's title or metadata, can be missed there."
 )
 
+# A source that hit the exact-text time limit is a limit of this run, not the
+# user's access: without this the model tells the user their collection is
+# "unavailable" and asks them to restore access. Only for time limits: a source
+# that failed for another reason (an access check that could not run) gets no
+# such promise.
+PATTERN_MATCH_NOT_ACCESS_NOTE = (
+    "A source that hit the time limit is a limit of this search run, not an access problem: "
+    "the semantic search results are not affected. Do not tell the user that such a source "
+    "is unavailable or ask them to restore access; at most say the exact-text check did not finish there."
+)
+
+FILTERED_GREP_NOTE = "keyword matches may be incomplete under your filters"
+
+
 def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") -> str:
     """One paragraph for the tool result when exact-text matching was cut
     short or fell back to scanning files; empty when it looked everything up
@@ -224,7 +247,9 @@ def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") 
     if coverage.timed_out:
         parts.append(f"{len(coverage.timed_out)} source(s) hit the time limit")
     if coverage.failed - coverage.timed_out:
-        parts.append(f"{len(coverage.failed - coverage.timed_out)} source(s) could not be searched")
+        parts.append(
+            f"{len(coverage.failed - coverage.timed_out)} source(s) could not be searched this time"
+        )
     if coverage.capped:
         parts.append(f"{len(coverage.capped)} source(s) matched more than could be listed")
     if coverage.index_unverified:
@@ -241,6 +266,8 @@ def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") 
             "some of its words are in more passages than the keyword index returns "
             "in one lookup, and only the best-ranked were checked",
         )
+    if coverage.filter_incomplete:
+        parts.append(FILTERED_GREP_NOTE)
     if coverage.stopped:
         parts.append(coverage.stopped)
     note = (
@@ -248,6 +275,8 @@ def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") 
         "Records it did not reach may still contain the exact words, so a record "
         "missing from the keyword matches is not evidence that the text is absent."
     )
+    if coverage.timed_out:
+        note += " " + PATTERN_MATCH_NOT_ACCESS_NOTE
     return f"{note} {scan_note}" if scan_note else note
 
 
@@ -656,6 +685,7 @@ async def generate_grep_command_via_llm(
     in the Opik trace alongside the rest of the agent loop.
     """
     from app.agent_loop_lib.transport.opik_tracing import build_langchain_opik_callbacks
+    from app.modules.agents.privacy.ledger import CallKind, model_call_scope
     from app.utils.streaming import _apply_structured_output, answer_error_class
 
     messages = [
@@ -677,10 +707,12 @@ async def generate_grep_command_via_llm(
         if attempt > 1 and remaining < _LLM_GREP_MIN_RETRY_SECS:
             break
         try:
-            response = await asyncio.wait_for(
-                structured_llm.ainvoke(messages, config=config),
-                timeout=min(_LLM_GREP_ATTEMPT_TIMEOUT, remaining),
-            )
+            # Given only the tool query and the asker's words.
+            with model_call_scope("grep_generation", CallKind.INSIDE_TOOL):
+                response = await asyncio.wait_for(
+                    structured_llm.ainvoke(messages, config=config),
+                    timeout=min(_LLM_GREP_ATTEMPT_TIMEOUT, remaining),
+                )
         except asyncio.TimeoutError:
             logger_instance.info(
                 "generate_grep_command_via_llm: attempt %d timed out after %.1fs",
@@ -874,7 +906,10 @@ async def _grep_generation_llm(
     The chat's own model runs at the conversation's effort, often high, and its
     completions were often cut off before any command was written.
     """
-    cached = _grep_llm_cache.get(org_id)
+    # A harness run's model is that run's (its ledger account, its provider slot class, its conversation's level):
+    # cached, a later run or a classic chat would call it.
+    shared = not run_model_scope_bound()
+    cached = _grep_llm_cache.get(org_id) if shared else None
     if cached is not None:
         return cached
     try:
@@ -891,7 +926,8 @@ async def _grep_generation_llm(
     except Exception as exc:
         logger.info("pattern_match: no low-effort LLM for grep generation, using the chat's: %s", exc)
         return fallback
-    _grep_llm_cache[org_id] = llm
+    if shared:
+        _grep_llm_cache[org_id] = llm
     return llm
 
 
@@ -925,7 +961,9 @@ async def resolve_connector_ids_for_search(
     - Empty scope under ``strictScope`` (project chat) → search nothing.
     - No filters (chatbot "search all" mode) → get all org app IDs,
       switched-off connectors included: their records stay searchable,
-      as they do in semantic search.
+      as they do in semantic search. A hidden collection (a project's
+      files) is left out, as semantic search leaves it out: only a turn
+      that names it reaches it.
     - A selection below app level → the apps it touches; ``merge_pattern_match_results``
       then drops every hit outside the selection.
     """
@@ -939,7 +977,10 @@ async def resolve_connector_ids_for_search(
         return []
     async def org_app_ids() -> list[str]:
         org_apps = await graph_provider.get_org_apps(org_id, active_only=False)
-        ids = [app["_key"] for app in org_apps if app.get("_key")]
+        # The hit check below the grep is by access only, and a project member
+        # can read the project's collection: skipping it here is what keeps it
+        # out of an unscoped chat.
+        ids = [app["_key"] for app in org_apps if app.get("_key") and app.get("isHidden") is not True]
         if not ids:
             # A failed listing also answers []: not remembered, asked again.
             raise LookupError("no org apps")
@@ -1254,6 +1295,7 @@ async def run_pattern_match_with_llm_grep(
     commands: list[str] | None = None,
     max_records_per_connector: int = _MAX_RECORDS_PER_CONNECTOR,
     readable_only: bool = False,
+    cut_before_filters: bool = False,
 ) -> list[dict[str, Any]]:
     """Generate grep commands via LLM, look them up or run them, dedup.
 
@@ -1287,6 +1329,10 @@ async def run_pattern_match_with_llm_grep(
     *max_records_per_connector* must be at least 1; a scan lists at most
     ``_MAX_FIND_RECORDS`` records per connector, so a larger value is lowered to
     that here and the merge and the scans use the same cap.
+
+    *cut_before_filters*: the caller applies filters (dates) after each
+    connector's cut, so the result always carries ``FILTERED_GREP_NOTE`` when
+    a search runs at all.
     """
     if max_records_per_connector < 1:
         raise ValueError("max_records_per_connector must be at least 1")
@@ -1310,7 +1356,7 @@ async def run_pattern_match_with_llm_grep(
                 found=found, on_llm_usage=on_llm_usage, coverage=coverage,
                 retrieval_service=retrieval_service, commands=commands,
                 max_records_per_connector=max_records_per_connector,
-                readable_only=readable_only,
+                readable_only=readable_only, cut_before_filters=cut_before_filters,
             ),
             timeout=_PATTERN_MATCH_TOTAL_BUDGET,
         )
@@ -1342,11 +1388,14 @@ async def _run_pattern_match_with_llm_grep(
     commands: list[str] | None = None,
     max_records_per_connector: int = _MAX_RECORDS_PER_CONNECTOR,
     readable_only: bool = False,
+    cut_before_filters: bool = False,
 ) -> list[dict[str, Any]]:
     """*found* collects the best hit per record as each LLM command finishes,
     so the caller still has them if the total budget cancels this."""
     if not await check_pattern_match_eligible(config_service, logger_instance):
         return []
+    if cut_before_filters and coverage is not None:
+        coverage.filter_incomplete = True
     searcher = await _index_searcher(retrieval_service, logger_instance)
     index_kwargs: dict[str, Any] = {
         "user_id": user_id, "org_id": org_id, "filters": filters,
@@ -1354,15 +1403,17 @@ async def _run_pattern_match_with_llm_grep(
         "small_store": searcher is not None and await _is_small_store(searcher, org_id, user_id, logger_instance),
     }
     llm_grep_cmds: list[str] | None = list(commands) if commands else None
-    if llm is not None and not commands:
+    # A Private mode that keeps side calls off builds the commands from the query alone (below).
+    if llm is not None and not commands and side_call_allowed("grep"):
         cache_key = (org_id, query.strip(), (user_query or "").strip())
         llm_grep_cmds = _grep_commands_cache.get(cache_key)
         if llm_grep_cmds is None:
-            llm_grep_cmds = await generate_grep_command_via_llm(
-                query=query, llm=await _grep_generation_llm(config_service, org_id, llm),
-                logger_instance=logger_instance, user_query=user_query,
-                on_llm_usage=on_llm_usage,
-            )
+            with side_call_label("grep"):
+                llm_grep_cmds = await generate_grep_command_via_llm(
+                    query=query, llm=await _grep_generation_llm(config_service, org_id, llm),
+                    logger_instance=logger_instance, user_query=user_query,
+                    on_llm_usage=on_llm_usage,
+                )
             if llm_grep_cmds:
                 _grep_commands_cache[cache_key] = llm_grep_cmds
 
@@ -2240,6 +2291,8 @@ async def merge_pattern_match_results(
     filters: dict[str, Any] | None = None,
     config_service: ConfigurationService | None = None,
     coverage: PatternMatchCoverage | None = None,
+    caller_user_id: str | None = None,
+    publications: "PublicationReads | None" = None,
 ) -> list[dict]:
     """Dedup → permission check → time-range filter → fetch blob → flatten.
 
@@ -2253,9 +2306,14 @@ async def merge_pattern_match_results(
 
     When *time_range* is set, graph records are fetched first (lightweight)
     and filtered before the expensive blob fetch.
+
+    With a *caller_user_id* other than *user_id* (an agent searching for its
+    caller) the read gate decides each hit for both, before the cap.
     """
     scope = requested_scope_ids(filters)
-    if scope is None and filters and filters.get(STRICT_SCOPE_FILTER_KEY):
+    # Strict with no app named means nothing, unless a selection below app level
+    # stands in for the apps: its scope (resolved below) then bounds every hit.
+    if scope is None and filters and filters.get(STRICT_SCOPE_FILTER_KEY) and not has_selection(filters):
         return []
 
     # Rank across connectors before the cap; each connector's list is already
@@ -2284,11 +2342,12 @@ async def merge_pattern_match_results(
 
     try:
         scopes: list[SelectionScope] = []
-        if has_selection(filters) or allowed_filters(filters):
-            user = await graph_provider.get_user_by_user_id(user_id=user_id)
-            user_key = (user.get("_key") or user.get("id")) if user else None
-            if not user_key:
-                return []
+        limited = limits_rows(filters) or allowed_filters(filters)
+        user_key = await resolve_user_key(graph_provider, user_id, org_id)
+        if limited and not user_key:
+            return []
+        if user_key:
+            # Also for a request with no selection or bound: a scope an edition adds (``extra_request_scopes``) bounds the keyword hits as it bounds a search.
             selection, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
             if selection is not None:
                 scope = tuple(selection.connector_ids)
@@ -2365,16 +2424,26 @@ async def merge_pattern_match_results(
         if not accessible_records:
             return []
 
-    # The cap comes last, over readable records only, so what "more matched
-    # than are listed" says never depends on what the caller cannot read.
     accessible_records = [r for r in accessible_records if r["virtual_record_id"] in graph_by_vrid]
+    if caller_user_id and caller_user_id != user_id and accessible_records:
+        try:
+            admitted = await _caller_admits(
+                graph_provider, org_id, user_id, caller_user_id,
+                [accessible_vrids[r["virtual_record_id"]] for r in accessible_records], publications=publications,
+            )
+        except Exception as exc:
+            log_failure(logger_instance, "pattern_match.caller_check_unavailable", exc, include_error_text=False)
+            return []
+        accessible_records = [r for r in accessible_records if accessible_vrids[r["virtual_record_id"]] in admitted]
+    # The cap comes last, over records the caller (and the agent's caller) can read only, so what
+    # "more matched than are listed" says never depends on what they cannot read.
     if len(accessible_records) > max_records:
         if coverage is not None:
             coverage.records_truncated = True
         accessible_records = accessible_records[:max_records]
 
     matches = _best_match_by_vrid(raw_records)
-    viewer_email = await _viewer_email_for(graph_by_vrid.values(), graph_provider, user_id, logger_instance)
+    viewer_email = await _viewer_email_for(graph_by_vrid.values(), graph_provider, user_id, org_id, logger_instance)
 
     results: list[dict] = []
     for rec in accessible_records:
@@ -2410,13 +2479,27 @@ async def merge_pattern_match_results(
     return results
 
 
+async def _caller_admits(
+    graph_provider: IGraphDBProvider, org_id: str, user_id: str, caller_user_id: str, record_ids: list[str],
+    *, publications: "PublicationReads | None",
+) -> set[str]:
+    """The ids the read gate lets a search by *user_id* on behalf of *caller_user_id* show; raises when it cannot say."""
+    from app.harness.knowledge.read_gate import RecordReadGate
+    from harness_core.knowledge.publications import permits
+
+    gate = RecordReadGate(graph_provider, org_id, user_id, caller_user_id=caller_user_id, publications=publications)
+    decisions = await gate.decide_many(record_ids)
+    return {rid for rid, decision in decisions.items() if permits(decision, "answer")}
+
+
 async def _viewer_email_for(
     graph_records: Iterable[dict],
     graph_provider: IGraphDBProvider,
     user_id: str,
+    org_id: str,
     logger_instance: logging.Logger,
 ) -> str | None:
-    """The searcher's email, read only when a record's link waits on it.
+    """The searcher's email (their user node in ``org_id``), read only when a record's link waits on it.
 
     These records come from the graph, not from search, so a shared Gmail
     link still holds the placeholder search fills in for the viewer.
@@ -2424,7 +2507,7 @@ async def _viewer_email_for(
     if not any(USER_EMAIL_PLACEHOLDER in (r.get("webUrl") or "") for r in graph_records):
         return None
     try:
-        user = await graph_provider.get_user_by_user_id(user_id=user_id)
+        user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
     except Exception:
         logger_instance.warning("Pattern match: user unreadable; mail links keep the placeholder", exc_info=True)
         return None
@@ -2801,12 +2884,16 @@ def _graph_record_in_time_range(
     graph_record: dict[str, Any],
     time_range: dict[str, int] | None,
 ) -> bool:
-    adapted = {
-        "source_created_at": graph_record.get("sourceCreatedAtTimestamp"),
-        "source_updated_at": graph_record.get("sourceLastModifiedTimestamp"),
-        "source_timestamp_origin": graph_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
-    }
-    return _record_in_time_range(adapted, time_range)
+    """The providers' own date rule (``row_in_time_range``): a non-finite stamp or bound admits nothing."""
+    if not time_range:
+        return True
+    row = DatedRow(
+        virtual_id="", record_id="",
+        created=graph_record.get("sourceCreatedAtTimestamp"),
+        updated=graph_record.get("sourceLastModifiedTimestamp"),
+        origin=graph_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
+    )
+    return row_in_time_range(row, time_range)
 
 
 async def _fetch_pattern_record(

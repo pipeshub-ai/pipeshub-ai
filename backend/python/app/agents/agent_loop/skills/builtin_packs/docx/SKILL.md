@@ -11,7 +11,7 @@ metadata:
     source: builtin
     requires: [office-utils]
     pack_name: docx
-    pack_version: 1.1.1
+    pack_version: 1.2.1
 ---
 
 # Word documents (.docx)
@@ -23,6 +23,8 @@ metadata:
 | Create a new .docx from scratch | `docx` (docx-js) — write a TypeScript program (packages: ["docx"]) and run it via your coding tool |
 | Edit an existing .docx | office-utils: unpack → edit XML → pack (see that skill) |
 | Read / extract text from a .docx | `python-docx` or `docx2python` (Python, already installed — no `pandoc` needed) |
+
+**A template from another skill comes first.** If a skill you loaded provides a document template (for example `assets/template.docx`) and says how to fill it, follow that skill instead of building the file from scratch: the template carries the organization's layouts, styles and branding.
 
 **Always CREATE documents with `docx` (docx-js) in TypeScript — never with `python-docx`.** `python-docx` is in this environment for *reading* existing documents only. Run the TypeScript program via whatever coding surface you have: the `run_code` tool directly (language="typescript", packages=["docx"]), or the `coding_agent` delegate — in that case restate these library/language requirements in its goal. The library is pre-installed in the standard sandbox image, so the install step is an instant no-op there.
 
@@ -51,3 +53,7 @@ Both are already installed in the sandbox — no `install_packages` call needed.
 ## Not supported in this environment
 
 - `.doc` → `.docx` conversion, and `.docx` → PDF rendering — both require LibreOffice, which is not installed in the sandbox yet. Tell the user this rather than attempting a workaround that will silently produce a wrong result.
+
+## Check before you deliver (required)
+
+Word lays out a document's flowing text itself, and nothing here can render it, so the checks are what can still overflow the page. After writing the file, run `python skills/office-utils/scripts/check_layout.py report.docx` (`/skills/...` for a coding engine): it flags tables and images wider than the text width and an empty document, and exits 1 while anything is flagged. Fix and rerun until it prints `layout: clean`; tell the user what it checked and that the pages were not rendered.

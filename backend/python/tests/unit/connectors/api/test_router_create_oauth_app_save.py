@@ -128,7 +128,10 @@ async def test_an_app_that_was_not_saved_fails_the_create_and_stores_no_connecto
     assert isinstance(answer, HTTPException)
     # A new app's failed save may still have landed, so the answer says to check (test_router_create_rollback.py).
     assert answer.status_code == 500 and "may have been saved" in answer.detail
-    assert isinstance(answer.__cause__, HTTPException) and answer.__cause__.detail == APP_FAILED
+    if failure == "write-answers-false":
+        assert isinstance(answer.__cause__, HTTPException) and answer.__cause__.detail == APP_FAILED
+    else:
+        assert isinstance(answer.__cause__, ConnectionError)  # the store's own error, so an outage answers 503
     assert CONFIG_PATH not in store.values and OAUTH_APPS_PATH not in store.values
     request.app.state.connector_registry.create_connector_instance_on_configuration.assert_awaited_once()
     assert CLIENT_SECRET not in caplog.text
@@ -139,7 +142,8 @@ async def test_a_failed_update_of_a_named_app_fails_and_leaves_the_app_as_it_was
     store = Store(failing=(OAUTH_APPS_PATH,))
     store.values[OAUTH_APPS_PATH] = [copy.deepcopy(EXISTING_APP)]
 
-    answer, _ = await _create(store, _body(oauthConfigId="app-1"))
+    # An org app changes only from a team connector.
+    answer, _ = await _create(store, _body(oauthConfigId="app-1", scope="team"))
 
     assert isinstance(answer, HTTPException)
     assert (answer.status_code, answer.detail) == (500, APP_FAILED)

@@ -69,6 +69,7 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 __all__ = [
+    "DedicatedPool",
     "ParseWorkerError",
     "parse_pool_workers",
     "pool_stats",
@@ -77,6 +78,7 @@ __all__ = [
     "should_offload",
     "shutdown_parse_pool",
     "submit",
+    "submit_dedicated",
 ]
 
 _logger = logging.getLogger(__name__)
@@ -90,6 +92,12 @@ IDLE_SECONDS = 60.0
 WORKER_START_SECONDS = 120.0
 # How often a waiting lane checks whether its job was abandoned.
 _POLL_SECONDS = 0.25
+# A worker whose data segment stays this close to its own RLIMIT_DATA (the Excel load's memory
+# cap) for this long is stopped from here. At that cap a load can sit inside one C call for
+# minutes, where no signal handler runs and the worker's own watcher thread cannot allocate
+# either; the worker's watcher stops every other at-cap load within half a second.
+_AT_DATA_LIMIT_MARGIN_KB = 4096
+_AT_DATA_LIMIT_SECONDS = 3.0
 _PYTHON_ROOT = str(Path(__file__).resolve().parents[3])
 
 
@@ -131,6 +139,8 @@ class _State:
     pool: _ParsePool | LanePool | None = None
     # Chat attachments under PARSE_LANES=on: a pool of their own, outside the budget.
     interactive_pool: LanePool | None = None
+    # Pools of their own for one kind of interactive job (``submit_dedicated``), by name.
+    dedicated: dict[str, _ParsePool] = {}
     lock = threading.Lock()
 
 
@@ -259,6 +269,24 @@ class _Worker:
             self.process.wait(timeout=5)
 
 
+def _at_data_limit(worker: object) -> bool:
+    """True while *worker*'s data segment is within ``_AT_DATA_LIMIT_MARGIN_KB`` of its soft
+    RLIMIT_DATA. False with no limit set, and wherever /proc cannot say."""
+    pid = getattr(getattr(worker, "process", None), "pid", None)
+    if not isinstance(pid, int):
+        return False
+    try:
+        with open(f"/proc/{pid}/limits", encoding="ascii") as limits:
+            soft = next((line.split()[3] for line in limits if line.startswith("Max data size")), "unlimited")
+        if not soft.isdigit():
+            return False
+        with open(f"/proc/{pid}/status", encoding="ascii") as status:
+            vm_data_kb = next((int(line.split()[1]) for line in status if line.startswith("VmData:")), 0)
+    except (OSError, ValueError, IndexError):
+        return False
+    return vm_data_kb >= int(soft) // 1024 - _AT_DATA_LIMIT_MARGIN_KB
+
+
 class _Lane:
     """One thread and the worker it owns. Nothing else touches that worker."""
 
@@ -353,11 +381,24 @@ class _Lane:
 
         timeout = job.timeout if job.timeout is not None else messaging_env.record_processing_timeout
         deadline = time.monotonic() + timeout
+        at_limit_since: float | None = None
         while not worker.reply_ready(_POLL_SECONDS):
             if self._abandoned(job):
                 self._drop_worker()
                 raise ParseAbandonedError("parse abandoned while it was running")
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if not _at_data_limit(worker):
+                at_limit_since = None
+            elif at_limit_since is None:
+                at_limit_since = now
+            elif now - at_limit_since >= _AT_DATA_LIMIT_SECONDS:
+                self._drop_worker()
+                _logger.warning(
+                    "Parsing %s (%d bytes) sat at its memory limit for %.0fs; its worker was replaced",
+                    job.label, job.size, _AT_DATA_LIMIT_SECONDS,
+                )
+                raise ParseWorkerError(PARSE_WORKER_OUT_OF_MEMORY, "at_memory_limit")
+            if now >= deadline:
                 self._drop_worker()
                 _logger.warning(
                     "Parsing %s (%d bytes) was stopped after %.0fs; its worker was replaced",
@@ -371,6 +412,9 @@ class _Lane:
             raise self._crashed(job) from exc
         if ok:
             return payload
+        if isinstance(payload, MemoryError):
+            # The heap that ran out stays fragmented in that process; the next job gets a fresh one.
+            self._drop_worker()
         payload.add_note(f"Raised in a parse worker:\n{remote_traceback}")
         raise payload
 
@@ -426,8 +470,14 @@ class _ParsePool:
             threading.Thread(target=self._make_lane().serve, name=f"parse-pool-{i}", daemon=True)
             for i in range(workers)
         ]
-        for thread in self._threads:
-            thread.start()
+        for started, thread in enumerate(self._threads):
+            try:
+                thread.start()
+            except BaseException:
+                # No one will own this pool: the lanes already serving would wait on its queue for ever.
+                self._threads = self._threads[:started]
+                self.shutdown()
+                raise
 
     def _make_lane(self) -> _Lane:
         return _Lane(self)
@@ -591,6 +641,72 @@ async def submit(
             held.release()
 
 
+@dataclass(frozen=True)
+class DedicatedPool:
+    """A pool of *workers* lanes kept for one kind of job, by *name*.
+
+    For work a person waits on that is slow enough to hold a lane for seconds (a chat deck): on the shared pool,
+    which is often one lane wide, it would queue every other upload in the process behind it.
+    """
+
+    name: str
+    workers: int
+
+
+def _dedicated_pool(spec: DedicatedPool) -> _ParsePool:
+    with _State.lock:
+        pool = _State.dedicated.get(spec.name)
+        if pool is None:
+            pool = _State.dedicated[spec.name] = _ParsePool(max(1, spec.workers))
+            _logger.info("Parse pool %s ready: up to %d worker process(es)", spec.name, pool.workers)
+        return pool
+
+
+async def submit_dedicated(
+    spec: DedicatedPool,
+    fn: Callable[..., T],
+    *args: object,
+    label: str = "",
+    size: int = 0,
+    timeout: float | None = None,
+    kind: object | None = None,
+    admission_timeout: float | None = None,
+) -> T:
+    """Run ``fn(*args)`` in a worker of the pool *spec* names, never in this process.
+
+    The same lanes as ``submit``, with the same admission charge for *kind*, but in a pool of its own whatever
+    ``PARSE_LANES`` and ``PARSE_ADMISSION`` say: no other caller's job queues ahead of it, and it queues ahead of no
+    one else's. Cancelling the awaiting coroutine kills the job's worker. Raises ``ParseWorkerError`` when this
+    process has no workers (no governor, not POSIX), and as ``submit`` does when the worker dies or overruns.
+    *admission_timeout* bounds the wait for capacity on its own (``ParseAdmissionTimeout`` past it), so a caller with
+    a deadline can tell a job that never started from one that ran too long; it defaults to *timeout*.
+    """
+    if parse_pool_workers() <= 0:
+        raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "no_worker")
+    permit = class_pools.lane_permit(kind) if wiring.classes_enabled() else None
+    wait_s = admission_timeout if admission_timeout is not None else timeout or _LANE_WAIT_S
+    try:
+        held = await reserve_or_adopt(permit, _lane_demand(kind, size), deadline_s=wait_s)
+    except AdmissionTimeout as exc:
+        raise _capacity_timeout(wait_s) from exc
+    try:
+        pool = _dedicated_pool(spec)
+    except BaseException:
+        # The job never reached a queue, so its future will never finish to release the permit.
+        if held is not None:
+            held.release()
+        raise
+    job = _Job(fn, args, label, size, timeout, require_worker=True, kind=kind)
+    if held is not None:
+        job.future.add_done_callback(lambda _f, p=held: p.release())
+    try:
+        return await pool.submit(job)
+    except _PoolClosed:
+        if held is not None:
+            held.release()
+        raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "pool_closed") from None
+
+
 class _OneShotPool:
     """Stands in for a pool so a lane can run a single job on a worker of its own."""
 
@@ -683,10 +799,13 @@ def shutdown_parse_pool() -> bool:
     with _State.lock:
         pool, _State.pool = _State.pool, None
         interactive, _State.interactive_pool = _State.interactive_pool, None
+        dedicated, _State.dedicated = list(_State.dedicated.values()), {}
+    for each in dedicated:
+        each.shutdown()
     if interactive is not None:
         interactive.shutdown()
     if pool is None:
-        return interactive is not None or closed_classes
+        return interactive is not None or closed_classes or bool(dedicated)
     pool.shutdown()
     return True
 

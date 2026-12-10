@@ -259,17 +259,26 @@ class TestSharedTaggedSlots:
             os.close(mutex)
         assert isinstance(slots.try_acquire_tagged(4, tag=b"a", tag_limit=None), SlotHold)
 
-    def test_held_by_tag_does_not_wait_for_a_busy_mutex(self, tmp_path: Path) -> None:
-        import time
+    def test_held_by_tag_does_not_wait_for_a_busy_mutex(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.services.resource_governor import shared_slots
 
         slots = SharedSlots(tmp_path, 256)
+        tries: list[int] = []
+        sleeps: list[float] = []
+        try_lock = shared_slots._try_lock
+
+        def counted(fd: int) -> bool:
+            tries.append(fd)
+            return try_lock(fd)
+
+        monkeypatch.setattr(shared_slots, "_try_lock", counted)
+        monkeypatch.setattr(shared_slots.time, "sleep", sleeps.append)
         mutex = os.open(tmp_path / "mutex", os.O_RDWR)
         try:
             fcntl.flock(mutex, fcntl.LOCK_EX)
-            started = time.monotonic()
             with pytest.raises(TimeoutError):
                 slots.held_by_tag(budget=0.0)
-            assert time.monotonic() - started < 0.005
+            assert tries == [slots._mutex_fd] and sleeps == []  # one try at the mutex, no spin
         finally:
             os.close(mutex)
 
@@ -417,3 +426,41 @@ class TestWorkersShareHeavyParseSlots:
         (governor,) = _workers(1, tmp_path, _snapshot(mem_limit_gb=20.0, mem_used_gb=19.0))
         holds = [governor.try_acquire_heavy_parse_slots() for _ in range(40)]
         assert all(hold is not None for hold in holds)
+
+
+def test_creating_a_slot_file_survives_a_system_that_answers_no_such_file_to_a_racing_create(tmp_path, monkeypatch) -> None:
+    """Where two processes create the same file at once, macOS answers one of them "no such file": the open is tried again."""
+    import errno
+    import os as _os
+
+    from app.services.resource_governor import shared_slots as ss
+
+    directory = tmp_path / "run"
+    ss.ensure_private_directory(directory)
+    dir_fd = ss._open_private_directory(directory)
+    real, calls = _os.open, []
+
+    def racing(name: str, flags: int, mode: int = 0o777, **kw: object) -> int:
+        calls.append(name)
+        if len(calls) <= 2:
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory", name)
+        return real(name, flags, mode, **kw)
+
+    monkeypatch.setattr(ss.os, "open", racing)
+    try:
+        fd = ss.open_private_file(directory / "0", dir_fd=dir_fd)
+        _os.close(fd)
+    finally:
+        _os.close(dir_fd)
+    assert len(calls) == 3 and (directory / "0").exists()
+
+
+def test_a_folder_that_really_is_gone_still_fails_after_the_tries(tmp_path, monkeypatch) -> None:
+    from app.services.resource_governor import shared_slots as ss
+
+    def gone(name: str, flags: int, mode: int = 0o777, **kw: object) -> int:
+        raise FileNotFoundError(2, "No such file or directory", name)
+
+    monkeypatch.setattr(ss.os, "open", gone)
+    with __import__("pytest").raises(FileNotFoundError):
+        ss.open_private_file(tmp_path / "x")

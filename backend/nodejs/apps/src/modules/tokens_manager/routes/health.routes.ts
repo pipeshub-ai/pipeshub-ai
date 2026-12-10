@@ -1,4 +1,5 @@
-import { Router } from 'express';
+import { Request, RequestHandler, Response, Router } from 'express';
+import { serviceHealthChecks } from '../../agent-harness/ops/service-health-checks';
 import { Container } from 'inversify';
 import { readStoreEpoch } from '../../../libs/db/boot';
 import { pgRuntime } from '../../../libs/db/uow';
@@ -13,15 +14,22 @@ import { KeyValueStoreService } from '../../../libs/services/keyValueStore.servi
 import axios from 'axios';
 import { AppConfig } from '../config/config';
 import { ConfigService } from '../services/cm.service';
+import {
+  AgentHarnessHealth,
+  agentHarnessHealth,
+} from '../../agent-harness/config';
 import { BuildInfo, getBuildInfo } from '../../../libs/utils/build-info.utils';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
-import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
+import { platformAdminCheck } from '../../../config';
 import { buildProxyHeaders } from '../controllers/connector.controllers';
 import { configuredLocalStorageReplicaProblem } from '../../storage/utils/replicas';
+import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
+import { hardenedProfile } from '../../../libs/utils/security-profile';
 import { precisionWaitWarningFromStore } from '../utils/precision-warning';
+import { withDeadline } from '../../storage/utils/call-deadline';
 
 /** What the health page calls the session cache: PostgreSQL, this process's memory or the Redis server. */
 function cacheDisplayName(redisMode: string): string {
@@ -33,6 +41,16 @@ function cacheDisplayName(redisMode: string): string {
 }
 
 const STORAGE_WARNING_TIMEOUT_MS = 2000;
+
+// Each store check on GET /. A Redis client keeps a command queued while it
+// reconnects, so a stopped Redis would otherwise hold the answer for good.
+// The deployment read plus one round of checks stays under the 5s Helm probe.
+const STORE_CHECK_TIMEOUT_MS = 2000;
+
+// GET / answers within this, inside the 5s Helm probe timeout. The connector
+// probes get what the deployment read left of it, never less than the floor.
+const RESPONSE_BUDGET_MS = 4500;
+const MIN_CONNECTOR_PROBE_MS = 250;
 
 // GET /services: each Python /health answers from memory, so a slow answer
 // means that service's event loop is busy, not down. 3s marked busy services
@@ -110,6 +128,8 @@ export interface HealthStatus {
   timestamp: string;
   services: Record<string, string>;
   serviceNames: Record<string, string>;
+  /** Reported, never counted in `status`: the rest of PipesHub serves while the harness is unavailable. */
+  agentHarness: AgentHarnessHealth;
   deployment: {
     kvStoreType: string;
     messageBrokerType: string;
@@ -124,6 +144,122 @@ export interface HealthStatus {
   // Configuration that works but loses data or misbehaves; status stays healthy.
   warnings?: string[];
 }
+
+/**
+ * What an unauthenticated caller learns (R41OPS-FU-8, ADR-WEB-01 D8): whether
+ * the app is healthy and whether durable runs are ready, which probes and lanes
+ * wait on. The stores, their modes, the build and the warnings are for an admin.
+ */
+export interface PublicHealthStatus {
+  status: HealthStatus['status'];
+  agentHarness: {
+    status: AgentHarnessHealth['status'];
+    capabilities?: 'settled' | 'settling';
+  };
+}
+
+export function publicHealth(health: HealthStatus): PublicHealthStatus {
+  const harness = health.agentHarness;
+  return {
+    status: health.status,
+    agentHarness:
+      harness.status === 'available' && harness.capabilities !== undefined
+        ? { status: harness.status, capabilities: harness.capabilities }
+        : { status: harness.status },
+  };
+}
+
+/** The product's own services, by the names every installer and healthcheck reads; nothing a check adds. */
+export const PUBLIC_SERVICE_NAMES = [
+  'query',
+  'connector',
+  'indexing',
+  'docling',
+  'embedding',
+  'parsing',
+  'extraction',
+] as const;
+
+export function publicServicesHealth(body: {
+  status: string;
+  services: Record<string, string>;
+}): { status: string; services: Record<string, string> } {
+  const services: Record<string, string> = {};
+  for (const name of PUBLIC_SERVICE_NAMES) {
+    if (body.services[name] !== undefined) services[name] = body.services[name];
+  }
+  return { status: body.status, services };
+}
+
+const HEALTH_DETAIL = 'healthDetail';
+
+const passes = (
+  handler: RequestHandler,
+  req: Request,
+  res: Response,
+): Promise<boolean> =>
+  new Promise((resolve) => {
+    try {
+      const result = handler(req, res, (error?: unknown) => resolve(!error));
+      void Promise.resolve(result).catch(() => resolve(false));
+    } catch {
+      resolve(false);
+    }
+  });
+
+/**
+ * Marks the request for the full report when it carries an org admin's token.
+ * Never refuses: a probe sends no token, and a token that does not pass gets
+ * the public answer, as a caller with none does. On the compatibility profile
+ * (ADR-OPS-07) every caller gets the full report, as a release without
+ * ADR-WEB-01 D8 answered, so a monitor that parses it keeps working.
+ */
+export function healthAudience(
+  authMiddleware: AuthMiddleware,
+  isAdmin: (userId: string, orgId: string) => Promise<boolean> = isUserOrgAdmin,
+  env: NodeJS.ProcessEnv = process.env,
+): RequestHandler {
+  const authenticate = authMiddleware.authenticate.bind(
+    authMiddleware,
+  ) as RequestHandler;
+  const configRead = requireScopes(
+    OAuthScopeNames.CONFIG_READ,
+  ) as RequestHandler;
+  return async (req, res, next) => {
+    if (!hardenedProfile(env)) {
+      res.locals[HEALTH_DETAIL] = true;
+      next();
+      return;
+    }
+    res.locals[HEALTH_DETAIL] = false;
+    if (req.headers.authorization) {
+      try {
+        if (
+          (await passes(authenticate, req, res)) &&
+          (await passes(configRead, req, res))
+        ) {
+          const user = (req as AuthenticatedUserRequest).user;
+          const userId: unknown = user?.userId;
+          const orgId: unknown = user?.orgId;
+          res.locals[HEALTH_DETAIL] =
+            Boolean(userId && orgId) &&
+            (await isAdmin(String(userId), String(orgId)));
+        }
+      } catch (error) {
+        logger.debug('health detail not granted', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    next();
+  };
+}
+
+const wantsDetail = (res: Response): boolean => {
+  // A hand-built response (an internal caller, a test) may come without locals.
+  const response: { locals?: Record<string, unknown> } = res;
+  return response.locals?.[HEALTH_DETAIL] === true;
+};
 
 export function createHealthRouter(
   container: Container,
@@ -146,16 +282,24 @@ export function createHealthRouter(
   // Resolved here, at startup: from source it shells out to git once.
   const build = getBuildInfo();
   const noteCheck = stateLogger();
+  // Warning sources whose last read failed: probes call this route every few seconds, so warn once, then debug.
+  const failingWarningSources = new Set<string>();
 
   async function getDeploymentConfig() {
+    let readFailed = false;
     try {
-      const fresh = await configService.readDeploymentConfig();
+      const fresh = await withDeadline(
+        configService.readDeploymentConfig(),
+        STORE_CHECK_TIMEOUT_MS,
+        'deployment config',
+      );
       if (fresh && Object.keys(fresh).length > 0) {
         return {
           dataStoreType: fresh.dataStoreType || undefined,
           messageBrokerType: fresh.messageBrokerType || appConfig.deployment.messageBrokerType,
           kvStoreType: fresh.kvStoreType || appConfig.deployment.kvStoreType,
           vectorDbType: fresh.vectorDbType || undefined,
+          readFailed,
         };
       }
     } catch (error) {
@@ -163,17 +307,27 @@ export function createHealthRouter(
       logger.warn('Failed to refresh deployment config', {
         error: safeCause(error),
       });
+      readFailed = true;
     }
     return {
       dataStoreType: undefined as string | undefined,
       messageBrokerType: appConfig.deployment.messageBrokerType,
       kvStoreType: appConfig.deployment.kvStoreType,
       vectorDbType: undefined as string | undefined,
+      readFailed,
     };
   }
 
-  router.get('/', async (_req, res, next) => {
+  const audience = healthAudience(authMiddleware);
+
+  router.get('/', audience, async (_req, res, next) => {
     try {
+      const respondBy = performance.now() + RESPONSE_BUDGET_MS;
+      const connectorProbeTimeout = (): number =>
+        Math.min(
+          5000,
+          Math.max(MIN_CONNECTOR_PROBE_MS, respondBy - performance.now()),
+        );
       const deployment = await getDeploymentConfig();
       const services: Record<string, string> = {
         redis: 'unknown',
@@ -216,69 +370,104 @@ export function createHealthRouter(
         serviceNames.KVStoreservice = 'etcd';
       }
 
-      let overallHealthy = true;
+      const within = <T>(call: Promise<T>, label: string): Promise<T> =>
+        withDeadline(call, STORE_CHECK_TIMEOUT_MS, label);
 
-      try {
-        await redis.get('health-check');
-        services.redis = 'healthy';
-      } catch (error) {
-        services.redis = 'unhealthy';
-        overallHealthy = false;
-      }
-
-      try {
-        await tokenEventProducer.healthCheck();
-        services.messageBroker = 'healthy';
-      } catch (error) {
-        services.messageBroker = 'unhealthy';
-        overallHealthy = false;
-      }
-
-      if (mongooseService) {
+      // Each check records its service's state and answers whether it is healthy.
+      const checkRedis = async (): Promise<boolean> => {
         try {
-          const isMongoHealthy = await mongooseService.healthCheck();
-          services.mongodb = isMongoHealthy ? 'healthy' : 'unhealthy';
-          if (!isMongoHealthy) overallHealthy = false;
+          await within(redis.get('health-check'), 'redis');
+          services.redis = 'healthy';
+          return true;
         } catch (error) {
-          services.mongodb = 'unhealthy';
-          overallHealthy = false;
+          services.redis = 'unhealthy';
+          return false;
         }
-      } else {
+      };
+
+      const checkBroker = async (): Promise<boolean> => {
+        try {
+          // The producers answer false, not an error, when the broker is down.
+          const isBrokerHealthy = await within(
+            tokenEventProducer.healthCheck(),
+            'message broker',
+          );
+          services.messageBroker = isBrokerHealthy ? 'healthy' : 'unhealthy';
+          return isBrokerHealthy;
+        } catch (error) {
+          services.messageBroker = 'unhealthy';
+          return false;
+        }
+      };
+
+      const checkDocumentStore = async (): Promise<boolean> => {
+        if (mongooseService) {
+          try {
+            const isMongoHealthy = await within(
+              mongooseService.healthCheck(),
+              'mongodb',
+            );
+            services.mongodb = isMongoHealthy ? 'healthy' : 'unhealthy';
+            return isMongoHealthy;
+          } catch (error) {
+            services.mongodb = 'unhealthy';
+            return false;
+          }
+        }
         delete services.mongodb;
         delete serviceNames.mongodb;
         // The document store is PostgreSQL: report it in the place MongoDB would have been.
+        serviceNames.postgres = 'PostgreSQL';
         try {
-          await readStoreEpoch(pgRuntime());
+          await within(readStoreEpoch(pgRuntime()), 'postgres');
           services.postgres = 'healthy';
+          return true;
         } catch {
           services.postgres = 'unhealthy';
-          overallHealthy = false;
+          return false;
         }
-        serviceNames.postgres = 'PostgreSQL';
-      }
+      };
 
       // KV Store — only check separately when using etcd
-      if (deployment.kvStoreType === 'etcd') {
+      const checkKVStore = async (): Promise<boolean> => {
+        if (deployment.kvStoreType !== 'etcd') return true;
         try {
-          const isKVServiceHealthy = await keyValueStoreService.healthCheck();
-          services.KVStoreservice = isKVServiceHealthy ? 'healthy' : 'unhealthy';
-          if (!isKVServiceHealthy) overallHealthy = false;
+          const isKVServiceHealthy = await within(
+            keyValueStoreService.healthCheck(),
+            'kv store',
+          );
+          services.KVStoreservice = isKVServiceHealthy
+            ? 'healthy'
+            : 'unhealthy';
+          return isKVServiceHealthy;
         } catch (exception) {
           services.KVStoreservice = 'unhealthy';
-          overallHealthy = false;
+          return false;
         }
-      }
+      };
 
       // Graph DB — check the one actually deployed
-      if (!deployment.dataStoreType) {
-        // Python backend hasn't written dataStoreType to KV store yet
-        services.graphDb = 'pending';
-        logger.debug('dataStoreType not yet available in deployment config — Python backend may not have started');
-      } else if (
-        deployment.dataStoreType === 'neo4j' ||
-        deployment.dataStoreType === 'arangodb' ||
-        deployment.dataStoreType === 'postgres'
-      ) {
+      const checkGraphDb = async (): Promise<boolean> => {
+        // A failed read never probed the store: unknown, not "not written yet".
+        if (deployment.readFailed) {
+          services.graphDb = 'unknown';
+          return false;
+        }
+        if (!deployment.dataStoreType) {
+          // Python backend hasn't written dataStoreType to KV store yet
+          services.graphDb = 'pending';
+          logger.debug(
+            'dataStoreType not yet available in deployment config — Python backend may not have started',
+          );
+          return true;
+        }
+        if (
+          deployment.dataStoreType !== 'neo4j' &&
+          deployment.dataStoreType !== 'arangodb' &&
+          deployment.dataStoreType !== 'postgres'
+        ) {
+          return true;
+        }
         try {
           // Delegate to the Python connector service which probes the graph DB
           // using the same driver the application uses (Bolt for Neo4j,
@@ -286,47 +475,61 @@ export function createHealthRouter(
           // to manage DB credentials or knowing which HTTP ports to probe —
           // both of which break for managed cloud deployments (e.g. Neo4j Aura
           // doesn't expose the HTTP discovery ports 7474/7473).
-          // Stay at 5s. Helm startup, readiness, and liveness probes call this
-          // route with timeoutSeconds 5; a longer wait here fails the probe
-          // and restarts the pod. The connector probe returns before this.
+          // At most 5s, and only what is left of the route's window: Helm
+          // startup, readiness, and liveness probes call this route with
+          // timeoutSeconds 5; a longer wait fails the probe and restarts the pod.
           const graphDbResp = await axios.get(
             `${appConfig.connectorBackend}/health/graph-db`,
-            { timeout: 5000, validateStatus: () => true },
+            { timeout: connectorProbeTimeout(), validateStatus: () => true },
           );
-          const state: CheckState = graphDbResp.status === 200 ? 'healthy' : 'unhealthy';
+          const state: CheckState =
+            graphDbResp.status === 200 ? 'healthy' : 'unhealthy';
           services.graphDb = state;
-          if (state !== 'healthy') overallHealthy = false;
           noteCheck('graph_db', state, probeAnswer(graphDbResp.status));
+          return state === 'healthy';
         } catch (error: unknown) {
-          overallHealthy = false;
-          const state: CheckState = connectorRefused(error) ? 'unknown' : 'unhealthy';
+          const state: CheckState = connectorRefused(error)
+            ? 'unknown'
+            : 'unhealthy';
           services.graphDb = state;
           noteCheck('graph_db', state, probeFailure(error));
+          return false;
         }
-      }
+      };
 
       // Vector DB — delegate to the Python connector service which knows the
       // configured provider (Qdrant, OpenSearch, or Redis) via VECTOR_DB_TYPE.
-      if (!deployment.vectorDbType) {
-        services.vectorDb = 'pending';
-        logger.debug('vectorDbType not yet available in deployment config — Python backend may not have started');
-      } else {
+      const checkVectorDb = async (): Promise<boolean> => {
+        if (deployment.readFailed) {
+          services.vectorDb = 'unknown';
+          return false;
+        }
+        if (!deployment.vectorDbType) {
+          services.vectorDb = 'pending';
+          logger.debug(
+            'vectorDbType not yet available in deployment config — Python backend may not have started',
+          );
+          return true;
+        }
         try {
           const vectorDbResp = await axios.get(
             `${appConfig.connectorBackend}/health/vector-db`,
-            { timeout: 5000, validateStatus: () => true },
+            { timeout: connectorProbeTimeout(), validateStatus: () => true },
           );
-          const state: CheckState = vectorDbResp.status === 200 ? 'healthy' : 'unhealthy';
+          const state: CheckState =
+            vectorDbResp.status === 200 ? 'healthy' : 'unhealthy';
           services.vectorDb = state;
-          if (state !== 'healthy') overallHealthy = false;
           noteCheck('vector_db', state, probeAnswer(vectorDbResp.status));
+          return state === 'healthy';
         } catch (error) {
-          const state: CheckState = connectorRefused(error) ? 'unknown' : 'unhealthy';
+          const state: CheckState = connectorRefused(error)
+            ? 'unknown'
+            : 'unhealthy';
           services.vectorDb = state;
-          overallHealthy = false;
           noteCheck('vector_db', state, probeFailure(error));
+          return false;
         }
-      }
+      };
 
       // Warnings only: a stalled store must not hold the health answer.
       const warningWithin = async (
@@ -336,7 +539,11 @@ export function createHealthRouter(
         let timer: NodeJS.Timeout | undefined;
         try {
           return await Promise.race([
-            read,
+            read.then((warning) => {
+              // Only a read that answered clears the failing state; a stall says nothing.
+              failingWarningSources.delete(what);
+              return warning;
+            }),
             new Promise<null>((resolve) => {
               timer = setTimeout(() => {
                 resolve(null);
@@ -344,7 +551,9 @@ export function createHealthRouter(
             }),
           ]);
         } catch (error) {
-          logger.warn('Could not read a health warning source', {
+          const level = failingWarningSources.has(what) ? 'debug' : 'warn';
+          failingWarningSources.add(what);
+          logger[level]('Could not read a health warning source', {
             source: what,
             error,
           });
@@ -353,8 +562,18 @@ export function createHealthRouter(
           clearTimeout(timer);
         }
       };
-      const warnings = (
-        await Promise.all([
+
+      // Run together: one stalled store costs its own deadline, not the sum of all of them.
+      const [healthy, readWarnings] = await Promise.all([
+        Promise.all([
+          checkRedis(),
+          checkBroker(),
+          checkDocumentStore(),
+          checkKVStore(),
+          checkGraphDb(),
+          checkVectorDb(),
+        ]),
+        Promise.all([
           warningWithin(
             configuredLocalStorageReplicaProblem(keyValueStoreService),
             'the storage configuration',
@@ -363,14 +582,19 @@ export function createHealthRouter(
             precisionWaitWarningFromStore(keyValueStoreService),
             'the weight-precision state',
           ),
-        ])
-      ).filter((warning): warning is string => warning !== null);
+        ]),
+      ]);
+      const overallHealthy = healthy.every(Boolean);
+      const warnings = readWarnings.filter(
+        (warning): warning is string => warning !== null,
+      );
 
       const health: HealthStatus = {
         status: overallHealthy ? 'healthy' : 'unhealthy',
         timestamp: new Date().toISOString(),
         services,
         serviceNames,
+        agentHarness: agentHarnessHealth(),
         deployment: {
           kvStoreType: deployment.kvStoreType,
           messageBrokerType: deployment.messageBrokerType,
@@ -382,7 +606,7 @@ export function createHealthRouter(
         ...(warnings.length > 0 ? { warnings } : {}),
       };
 
-      res.status(200).json(health);
+      res.status(200).json(wantsDetail(res) ? health : publicHealth(health));
     } catch (exception: unknown) {
       // The error middleware logs it once and answers 500.
       next(exception);
@@ -391,7 +615,7 @@ export function createHealthRouter(
 
   // Combined services health check (Python query + connector + indexing + docling + embedding,
   // plus parsing + extraction when USE_PARSING_SERVICE=true)
-  router.get('/services', async (_req, res, _next) => {
+  router.get('/services', audience, async (_req, res, _next) => {
     try {
       const aiHealthUrl = `${appConfig.aiBackend}/health`;
       const connectorHealthUrl = `${appConfig.connectorBackend}/health`;
@@ -432,8 +656,20 @@ export function createHealthRouter(
       const doclingOk = isServiceHealthy(doclingResp);
       const embeddingOk = isServiceHealthy(embeddingResp);
 
-      // Critical services: query + connector (required for core functionality)
-      const overallHealthy = aiOk && connectorOk;
+      // Only critical added checks: the rest are an admin's, at GET /services/extra.
+      const extra = serviceHealthChecks()
+        .filter((check) => check.critical)
+        .map((check) => ({
+          check,
+          view: check.view(),
+        }));
+      // Critical services: query + connector (required for core functionality), and any critical added check
+      const overallHealthy =
+        aiOk &&
+        connectorOk &&
+        extra.every(
+          ({ check, view }) => !check.critical || view.status === 'ok',
+        );
 
       const services: Record<string, string> = {
         query: aiOk ? 'healthy' : 'unhealthy',
@@ -448,11 +684,20 @@ export function createHealthRouter(
         services.extraction = isServiceHealthy(extractionResp) ? 'healthy' : 'unhealthy';
       }
 
-      res.status(200).json({
+      const details: Record<string, string> = {};
+      for (const { check, view } of extra) {
+        services[check.name] = view.status === 'ok' ? 'healthy' : 'unhealthy';
+        if (view.detail !== undefined) details[check.name] = view.detail;
+      }
+      const report = {
         status: overallHealthy ? 'healthy' : 'unhealthy',
         timestamp: new Date().toISOString(),
         services,
-      });
+        ...(Object.keys(details).length > 0 ? { details } : {}),
+      };
+      res
+        .status(200)
+        .json(wantsDetail(res) ? report : publicServicesHealth(report));
     } catch (error: unknown) {
       logger.error('Combined services health check failed', { error });
       const services: Record<string, string> = {
@@ -466,23 +711,52 @@ export function createHealthRouter(
         services.parsing = 'unknown';
         services.extraction = 'unknown';
       }
-      res.status(200).json({
+      const report = {
         status: 'unhealthy',
         timestamp: new Date().toISOString(),
         services,
-      });
+      };
+      res
+        .status(200)
+        .json(wantsDetail(res) ? report : publicServicesHealth(report));
     }
   });
 
+  // Added checks that are not critical, for an admin on the Services page. Kept
+  // out of GET /services, which probes, installers and the app's health gates
+  // read, so one of these never blocks or warns anyone else.
+  router.get(
+    '/services/extra',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.CONFIG_READ),
+    platformAdminCheck,
+    (_req, res) => {
+      const services: Record<string, string> = {};
+      const details: Record<string, string> = {};
+      for (const check of serviceHealthChecks()) {
+        if (check.critical) continue;
+        const view = check.view();
+        services[check.name] = view.status === 'ok' ? 'healthy' : 'unhealthy';
+        if (view.detail !== undefined) details[check.name] = view.detail;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({
+        services,
+        ...(Object.keys(details).length > 0 ? { details } : {}),
+      });
+    },
+  );
+
   // Whether the vector database has the memory to keep search fast. Kept off
   // GET / because that route is the Helm probe target (5s timeout) and this one
-  // reads every collection's configuration. Admin-only: it reports index sizes.
+  // reads every collection's configuration. Its sizes and vector count cover the
+  // whole instance, so only an instance admin may read it (platformAdminCheck).
   // Advisory: it never changes any service's status.
   router.get(
     '/vector-db/memory',
     authMiddleware.authenticate.bind(authMiddleware),
     requireScopes(OAuthScopeNames.CONFIG_READ),
-    userAdminCheck,
+    platformAdminCheck,
     async (req: AuthenticatedUserRequest, res) => {
       try {
         const resp = await axios.get(

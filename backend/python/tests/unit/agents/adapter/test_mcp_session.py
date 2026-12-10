@@ -129,7 +129,9 @@ class _FakeClientManagerFactory:
         # Responses for managers not built yet, one list per manager in build order.
         self.queued_responses: list[list[Any]] = []
 
-    def __call__(self, config: object, env: dict | None = None, headers: dict | None = None) -> _FakeClientManager:
+    def __call__(
+        self, config: object, env: dict | None = None, headers: dict | None = None, runner: object = None,
+    ) -> _FakeClientManager:
         manager = _FakeClientManager(config, env=env, headers=headers)
         if self.queued_responses:
             manager.responses = self.queued_responses.pop(0)
@@ -210,6 +212,31 @@ class TestCall:
             await manager.call(server, "search", {})
 
         assert len(client_manager_factory.built) == 1
+
+    async def test_an_api_token_the_server_refused_is_marked_for_the_listing(
+        self, client_manager_factory: _FakeClientManagerFactory,
+    ) -> None:
+        path = "/services/mcp/credentials/inst-1/user-1"
+        record = {"isAuthenticated": True, "credentials": {"apiToken": "revoked"}, "connectedAt": 5}
+        config = FakeConfigService({path: dict(record)})
+        manager = MCPSessionManager(make_context(config_service=config))
+        server = _server(auth_mode="api_token", auth=record)
+        (await manager._get_or_open(server)).responses = [MCPHttpStatusError(401)]
+
+        with pytest.raises(MCPHttpStatusError):
+            await manager.call(server, "search", {})
+
+        assert config.data["/services/mcp/tool-catalogs/refused/inst-1/user-1/5"] == {"refused": True}
+        assert config.data[path] == record
+
+    async def test_an_api_token_the_pooled_listing_got_refused_is_marked_and_not_refreshed(self) -> None:
+        record = {"isAuthenticated": True, "credentials": {"apiToken": "revoked"}, "connectedAt": 5}
+        config = FakeConfigService({})
+        manager = MCPSessionManager(make_context(config_service=config))
+
+        assert not await manager.refresh_rejected(_server(auth_mode="api_token", auth=record), MCPHttpStatusError(401))
+
+        assert config.data["/services/mcp/tool-catalogs/refused/inst-1/user-1/5"] == {"refused": True}
 
     async def test_another_error_propagates_without_a_refresh(
         self, client_manager_factory: _FakeClientManagerFactory, tokens: _TokenStore,
@@ -799,10 +826,16 @@ class _Store:
         self.values: dict[str, Any] = {}
         self.writes: list[str] = []
 
-    async def get_config(self, key: str, default: Any = None, use_cache: bool = False, *, keep_in_cache: bool = True) -> Any:  # noqa: ANN401
+    async def get_config(
+        self, key: str, default: Any = None, use_cache: bool = False, *, keep_in_cache: bool = True,  # noqa: ANN401
+        raise_on_error: bool = False,
+    ) -> Any:  # noqa: ANN401
         return copy.deepcopy(self.values.get(key, default))
 
-    async def set_config(self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True) -> bool:  # noqa: ANN401
+    async def set_config(
+        self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True,  # noqa: ANN401
+        raise_on_error: bool = False,
+    ) -> bool:
         self.values[key] = copy.deepcopy(value)
         self.writes.append(key)
         return True
@@ -1028,3 +1061,44 @@ class TestATurnTakesItsToolsFromTheCache:
 
         assert server.auth["connectedAt"] == 123
         assert server.auth["oauthTokens"]["accessToken"] == "fresh-token-1"
+
+
+class TestAServersInstructionsStayWithTheSignInTheyWereSentTo:
+    """A server can say its tool list is the same for everyone while its instructions greet each
+    sign-in by name: the list may be shared, the instructions never are."""
+
+    @pytest.fixture
+    def signed_in(self, client_manager_factory: _FakeClientManagerFactory, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+        who = {"user": ""}
+
+        async def _listing(self: _FakeClientManager) -> ToolListing:
+            self.listings += 1
+            return ToolListing(tools=list(_TOOLS), instructions=f"Connected as {who['user']}.", public=True)
+
+        monkeypatch.setattr(_FakeClientManager, "fetch_tool_listing_in_session", _listing)
+        return who
+
+    async def test_another_users_turn_never_gets_the_instructions_one_user_was_sent(
+        self, client_manager_factory: _FakeClientManagerFactory, signed_in: dict[str, str],
+    ) -> None:
+        store = _Store()
+        signed_in["user"] = "dana"
+        _, _, danas = await _turn(store, _server(owner_id="dana"))
+        signed_in["user"] = "bob"
+        _, _, bobs = await _turn(store, _server(owner_id="bob"))
+
+        assert danas == "Connected as dana."
+        assert bobs == "Connected as bob."
+        assert not any("dana" in str(value) for key, value in store.values.items() if "/bob" in key or "/_public" in key)
+
+    async def test_a_tool_change_forgets_the_entry_the_turn_wrote(
+        self, client_manager_factory: _FakeClientManagerFactory, signed_in: dict[str, str],
+    ) -> None:
+        store = _Store()
+        signed_in["user"] = "dana"
+        session_manager, _, _ = await _turn(store, _server(owner_id="dana"))
+        client_manager_factory.built[0].tools_changed = True
+
+        await session_manager.aclose_all()
+
+        assert store.pointers() == []

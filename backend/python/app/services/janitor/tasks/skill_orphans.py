@@ -1,0 +1,109 @@
+"""``skillOrphans``: skill versions no live skill owns, and skill suggestions nobody acted on.
+
+A version belongs to the live skill of its name. It is an orphan when the org has no skill of that name, or when it
+is older than that skill (left by an earlier skill of the same name, deleted before deletes took the versions with
+them). Orphans older than ``orphanGraphNodeMinAgeDays`` go, as do candidates older than ``skillCandidateMaxAgeDays``.
+Ships in dry run.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from app.config.constants.arangodb import CollectionNames
+from app.core.org_context import for_org
+from app.services.janitor.settings import env_seconds
+from app.services.janitor.task import BatchResult, JanitorContext
+from app.services.janitor.tasks.orgs import advance, org_ids, position
+
+if TYPE_CHECKING:
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+NAME = "skillOrphans"
+ORPHAN_AGE_ENV = "ORPHAN_MIN_AGE_SECONDS"
+CANDIDATE_AGE_ENV = "SKILL_CANDIDATE_MAX_AGE_SECONDS"
+PAGE = 500
+_SKILLS = CollectionNames.AGENT_SKILLS.value
+_VERSIONS = CollectionNames.AGENT_SKILL_VERSIONS.value
+_CANDIDATES = CollectionNames.AGENT_SKILL_CANDIDATES.value
+_PHASES = (_VERSIONS, _CANDIDATES)
+
+
+class SkillOrphansTask:
+    name = NAME
+    interval_seconds = 86400.0
+    leased = True
+    default_enabled = True
+    default_dry_run = True
+    setting_keys: tuple[str, ...] = ("orphanGraphNodeMinAgeDays", "skillCandidateMaxAgeDays")
+
+    async def run_batch(self, ctx: JanitorContext) -> BatchResult:
+        graph = ctx.graph_provider
+        if graph is None:
+            return BatchResult()
+        orgs = await org_ids(graph)
+        where = position(ctx.cursor, orgs, _PHASES)
+        if where is None:
+            return BatchResult(cursor={})
+        org, phase, after = where
+        result = BatchResult()
+        with for_org(org, job=f"janitor.{NAME}"):
+            page = await graph.get_documents_paginated(
+                phase, limit=PAGE, filters={"orgId": org}, sort_field="_key", after_key=after, raise_on_error=True,
+            )
+            result.processed = len(page)
+            if phase == _VERSIONS:
+                cutoff = ctx.now_ms - _window(ctx, ORPHAN_AGE_ENV, "orphanGraphNodeMinAgeDays")
+                doomed = await orphan_versions(graph, org, page, cutoff)
+            else:
+                cutoff = ctx.now_ms - _window(ctx, CANDIDATE_AGE_ENV, "skillCandidateMaxAgeDays")
+                doomed = [k for d in page if _older(d, cutoff) and (k := _key(d))]
+            if doomed and not ctx.dry_run:
+                await graph.delete_nodes(doomed, phase)
+            result.deleted = len(doomed)
+            if doomed and ctx.dry_run:
+                ctx.logger.info("janitor %s dry-run: would delete %d %s of org %s", NAME, len(doomed), phase, org)
+        last = _key(page[-1]) if page else None
+        nxt = advance(orgs, _PHASES, org, phase, last, page_full=len(page) == PAGE)
+        result.cursor = nxt or {}
+        result.more = nxt is not None
+        return result
+
+
+async def orphan_versions(graph: IGraphDBProvider, org_id: str, versions: list[dict[str, Any]], cutoff: int) -> list[str]:
+    """The keys among ``versions`` (one org's) that no live skill owns and that are older than ``cutoff``."""
+    born: dict[str, int | None] = {}
+    doomed: list[str] = []
+    for version in versions:
+        key, name = _key(version), version.get("name")
+        if not key or not isinstance(name, str) or not _older(version, cutoff):
+            continue
+        if name not in born:
+            skills = await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id, "name": name}, raise_on_error=True)
+            stamps = [s.get("createdAtTimestamp") for s in skills or []]
+            born[name] = min((t for t in stamps if _is_ms(t)), default=0) if skills else None
+        skill_born = born[name]
+        if skill_born is None or version["createdAtTimestamp"] < skill_born:
+            doomed.append(key)
+    return doomed
+
+
+def _window(ctx: JanitorContext, env: str, key: str) -> int:
+    seconds = env_seconds(env, ctx.settings.env)
+    return int(seconds * 1000) if seconds is not None else ctx.settings.age_ms(key)
+
+
+def _is_ms(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _older(doc: dict[str, Any], cutoff: int) -> bool:
+    stamp = doc.get("createdAtTimestamp")
+    return _is_ms(stamp) and stamp < cutoff
+
+
+def _key(doc: dict[str, Any]) -> str:
+    return str(doc.get("id") or doc.get("_key") or "")
+
+
+__all__ = ["NAME", "SkillOrphansTask", "orphan_versions"]

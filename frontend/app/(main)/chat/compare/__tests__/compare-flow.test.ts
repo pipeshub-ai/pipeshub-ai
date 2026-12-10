@@ -17,10 +17,13 @@ installMemoryStorage();
 
 vi.mock('@/config', async () => {
   const auth = await vi.importActual<typeof import('@/lib/store/auth-store')>('@/lib/store/auth-store');
-  return { useAuthStore: auth.useAuthStore, logoutAndRedirect: vi.fn() };
+  const { defaultChatExtension } = await vi.importActual<typeof import('@/app/(main)/chat/chat-extension')>(
+    '@/app/(main)/chat/chat-extension',
+  );
+  return { useAuthStore: auth.useAuthStore, logoutAndRedirect: vi.fn(), chatExtension: defaultChatExtension };
 });
 
-const { useAuthStore } = await import('@/lib/store/auth-store');
+const { useAuthStore } = await import('@/config');
 const { useFeatureFlagsStore } = await import('@/lib/store/feature-flags-store');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { ASSISTANT_CTX, useChatStore } = await import('../../store');
@@ -29,6 +32,9 @@ const { useCompareStore } = await import('../compare-store');
 const controller = await import('../compare-controller');
 const { columnStatus } = await import('../column-state');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
+const { MAX_SLOTS } = await import('../../types');
+const { queueSend } = await import('../../utils/queued-send');
+const { sendNextQueued } = await import('../../utils/send-when-free');
 
 const fetchMock = vi.fn<typeof fetch>();
 const initialChat = useChatStore.getState();
@@ -135,7 +141,7 @@ const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 50));
 beforeEach(() => {
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
-  useAuthStore.setState({ accessToken: jwtExpiringIn(3600), refreshToken: 'r' });
+  useAuthStore.setState({ accessToken: jwtExpiringIn(3600) });
   useCompareStore.setState({ enabled: false, models: [], turns: {} });
   useChatStore.setState({ ...initialChat, slots: {}, activeSlotId: null, pendingConversations: {}, conversations: [] });
   useChatStore.getState().setDefaultModelForCtx(ASSISTANT_CTX, DEFAULT);
@@ -319,6 +325,21 @@ describe('the toggle follows the chat', () => {
     expect(useCompareStore.getState().enabled).toBe(false);
   });
 
+  it('keeps both unchosen answers when the user goes to another chat and comes back', async () => {
+    enableCompare();
+    await runToCompletion();
+    const before = turn();
+
+    useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') });
+    await flush();
+    useChatStore.setState({ activeSlotId: primarySlotId });
+    await flush();
+
+    expect(turn()?.turnId).toBe(before?.turnId);
+    expect(turn()?.branchSlotId).toBe(before?.branchSlotId);
+    expect(api.count('POST /api/v1/conversations/conv-1/compare/choose')).toBe(0);
+  });
+
   it('stays on while the page only gains a query string, and switches off on another path', async () => {
     enableCompare();
     window.history.replaceState(null, '', '/chat/?conversationId=conv-1');
@@ -415,6 +436,22 @@ describe('choosing', () => {
     await expect(controller.chooseAnswer(primarySlotId, 'primary')).resolves.toBe(false);
     expect(turn()?.chooseError).toBe('failed');
   });
+
+  it("keeps the server's reason for a refused choice, so the columns can say why", async () => {
+    enableCompare();
+    await runToCompletion();
+    fakeApi({
+      'POST /api/v1/conversations/conv-1/compare/choose': {
+        status: 403,
+        data: { error: { code: 'HTTP_FORBIDDEN', message: 'Only the owner of this chat can keep an answer', requestId: 'req-c1' } },
+      },
+    });
+    await expect(controller.chooseAnswer(primarySlotId, 'primary')).resolves.toBe(false);
+    expect(turn()).toMatchObject({
+      chooseError: 'failed',
+      chooseReason: 'Only the owner of this chat can keep an answer. Reference: req-c1',
+    });
+  });
 });
 
 describe('leaving the comparison', () => {
@@ -429,9 +466,11 @@ describe('leaving the comparison', () => {
     expect(events[0]).toBe('choose primary');
     expect(events.indexOf('choose primary')).toBeLessThan(events.indexOf(`stream ${PRIMARY}`));
     expect(slotOf(branchSlotId)).toBeUndefined();
+    // The toggle is still on, so the only turn left is the new question's.
+    expect(turn()?.displayQuery).toBe('And Q4?');
   });
 
-  it('stops the branch but lets the primary keep running when the user switches conversation', async () => {
+  it('lets both streams keep running when the user switches conversation', async () => {
     enableCompare();
     streams[PRIMARY] = planOf([turnStarted()], { hang: true });
     streams[BRANCH] = planOf([], { hang: true });
@@ -439,16 +478,75 @@ describe('leaving the comparison', () => {
     await vi.waitFor(() => expect(slotOf(turn()?.branchSlotId ?? '')?.isStreaming).toBe(true));
     const branchSlotId = turn()!.branchSlotId!;
 
-    const other = useChatStore.getState().createSlot('conv-other');
-    useChatStore.getState().setActiveSlot(other);
+    useChatStore.getState().setActiveSlot(useChatStore.getState().createSlot('conv-other'));
+    await flush();
 
-    await vi.waitFor(() => expect(turn()).toBeUndefined());
-    expect(slotOf(branchSlotId)).toBeUndefined();
-    await vi.waitFor(() => {
-      expect(api.count('POST /api/v1/conversations/branch-1/cancel')).toBe(1);
-    });
+    expect(turn()?.branchSlotId).toBe(branchSlotId);
+    expect(slotOf(branchSlotId)?.isStreaming).toBe(true);
+    expect(api.count('POST /api/v1/conversations/branch-1/cancel')).toBe(0);
     expect(api.count('POST /api/v1/conversations/conv-1/cancel')).toBe(0);
+    expect(events).not.toContain('choose primary');
+  });
+
+  it('keeps both slots of an unchosen turn when the slot limit evicts others', async () => {
+    enableCompare();
+    await runToCompletion();
+    const branchSlotId = turn()!.branchSlotId!;
+    useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') });
+    for (let i = 0; i < MAX_SLOTS * 2; i += 1) useChatStore.getState().createSlot(`conv-fill-${i}`);
+
+    expect(slotOf(primarySlotId)).toBeDefined();
+    expect(slotOf(branchSlotId)).toBeDefined();
+    expect(turn()?.branchSlotId).toBe(branchSlotId);
+    expect(events).not.toContain('choose primary');
+  });
+
+  it('settles the unchosen turn before a queued question goes out', async () => {
+    enableCompare();
+    await runToCompletion();
+    events.length = 0;
+    streams[PRIMARY] = planOf(finish('conv-1', 'Second answer', MODEL_A));
+    expect(queueSend(primarySlotId, { query: 'And Q4?' })).toBe(true);
+
+    expect(sendNextQueued(primarySlotId)).toBe(false);
+    // Asked again while the choice is still on its way: it waits too.
+    expect(sendNextQueued(primarySlotId)).toBe(false);
+    expect(slotOf(primarySlotId).queue).toHaveLength(1);
+
+    await vi.waitFor(() => expect(events).toContain(`stream ${PRIMARY}`));
     expect(events).toContain('choose primary');
+    expect(events.indexOf('choose primary')).toBeLessThan(events.indexOf(`stream ${PRIMARY}`));
+    expect(turn()).toBeUndefined();
+  });
+
+  const asked = (_id: string, content: string) => ({ _id, messageType: 'user_query', content }) as never;
+  const compared = () => asked('u1', 'What was Q3 revenue?');
+
+  it.each([
+    ['after the compared question', () => [compared(), asked('u2', 'And Q4?')]],
+    ['on a page the compared question has fallen off', () => [asked('u9', 'Much later')]],
+    ['on a later page than the first one without it', () => [asked('u9', 'Much later')], [asked('r1', 'User selections: A')]],
+  ])('forgets the turn without a choice when a refresh shows a question %s', async (_where, later, between?: never[]) => {
+    enableCompare();
+    await runToCompletion();
+    const branchSlotId = turn()!.branchSlotId!;
+    const refresh = (rawMessages: never[]) => useChatStore.getState().updateSlot(primarySlotId, { rawMessages });
+    useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') });
+    refresh([compared()]);
+    expect(turn()).toBeDefined();
+    events.length = 0;
+    if (between) {
+      refresh(between);
+      expect(turn()).toBeDefined();
+    }
+
+    refresh(later());
+    await flush();
+
+    expect(turn()).toBeUndefined();
+    expect(slotOf(branchSlotId)).toBeUndefined();
+    // A choice would also discard a comparison another tab has just started.
+    expect(events).not.toContain('choose primary');
   });
 
   it('removes a branch that finished being created after the turn was dropped', async () => {
@@ -469,7 +567,7 @@ describe('leaving the comparison', () => {
     });
     await send();
     await vi.waitFor(() => expect(turn()?.userMessageId).toBe('u1'));
-    useChatStore.getState().setActiveSlot(useChatStore.getState().createSlot('conv-other'));
+    controller.discardCompare(primarySlotId);
     await vi.waitFor(() => expect(turn()).toBeUndefined());
     createBranch();
     await vi.waitFor(() => expect(events.filter((e) => e === 'choose primary').length).toBeGreaterThan(0));
@@ -720,14 +818,29 @@ describe('with Compare off, a send is the same as before', () => {
     );
   });
 
-  it('falls back to a normal send for an image-mode composer, a saved agent, a missing model and one picked model', async () => {
+  it('never compares in a chat others read, even with Compare left on: the send is answered as usual', () => {
+    enableCompare();
+    const request = () => ({ query: 'q', chatMode: 'agent:auto', modelKey: 'x', modelName: 'x', modelFriendlyName: 'x', filters: { apps: [], kb: [] } });
+    for (const slot of [
+      { sharedWith: [{ userId: 'u2', accessLevel: 'read' }] },
+      { isOwner: false },
+      { projectVisibility: 'project' },
+    ]) {
+      useChatStore.getState().updateSlot(primarySlotId, { isOwner: true, sharedWith: [], projectVisibility: 'private', ...slot } as never);
+      expect(controller.applyCompareToRequest(primarySlotId, request() as never, 'q')).toBe(false);
+    }
+    expect(turn()).toBeUndefined();
+    useChatStore.getState().updateSlot(primarySlotId, { isOwner: true, sharedWith: [], projectVisibility: 'private' });
+    expect(controller.applyCompareToRequest(primarySlotId, request() as never, 'q')).toBe(true);
+  });
+
+  it('falls back to a normal send for a saved agent, a missing model and one picked model', async () => {
     enableCompare();
     const build = (over: Record<string, unknown>) => {
       const request = { query: 'q', chatMode: 'agent:auto', modelKey: 'x', modelName: 'x', modelFriendlyName: 'x', filters: { apps: [], kb: [] }, ...over };
       const applied = controller.applyCompareToRequest(primarySlotId, request as never, 'q');
       return { applied, request };
     };
-    expect(build({ chatMode: 'image' }).applied).toBe(false);
     expect(build({ agentId: 'agent-1' }).applied).toBe(false);
     expect(turn()).toBeUndefined();
 

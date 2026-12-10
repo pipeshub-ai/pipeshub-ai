@@ -150,6 +150,10 @@ can open.
 - The merge model is shown a candidate's name and aliases. Its output is a
   decision about ids and never reaches a user.
 
+## Mentions of same-content copies
+
+A record that duplicates an indexed twin owes the twin's named-entity mentions (`entitiesOwed`) until the entities stage of its content revision has ended; the revision's follower job writes them by key from the mention snapshot kept with the stage output, with no resolver or model call. Both the copies that were attached at once and those promoted when the twin finished indexing take this one path. Copies promoted by an earlier release carry no marker and keep the mentions they were last given until they, or their twin, are reindexed.
+
 ## Restoring stored labels
 
 Records enriched by releases that wrote canonical names into
@@ -357,11 +361,15 @@ without extraction or model calls other than embedding:
   `docs/indexing-service.md` section 4.12), written as on the index path. The
   points of trashed records are deleted.
 - **Per org** (org document): its canonical taxonomy nodes and its
-  departments (including global ones). Membership is read from the graph and
+  departments (including global ones), people and external organisations,
+  then, while named-entity extraction is on, its named entities (see "Named
+  entities in the rebuild" below). Membership is read from the graph and
   replaces the stored one; a node no record reaches has its point deleted.
-- **Sweep, per org every 24 hours:** the org's taxonomy, department and
-  record-group points are checked against the graph in batches. A point is
-  deleted when its node is gone or belongs to another org. Points of legacy
+- **Sweep, per org every 24 hours:** the org's taxonomy, department,
+  record-group, person, organisation and named-entity points are checked
+  against the graph in batches. A point is deleted when its node is gone,
+  merged into another or belongs to another org. Named-entity points are swept
+  whether extraction is on or off: the sweep only deletes. Points of legacy
   nodes without an org are kept, because records still link to them. Record
   points are not swept; single-record delete removes them, and a
   knowledge-base record's delete also removes the taxonomy points no other
@@ -460,15 +468,58 @@ are re-embedded in place.
 Points of legacy nodes without an org are not projected, so after a recreate
 they return only when their records are reindexed.
 
+### Named entities in the rebuild
+
+Named-entity points (`named_entity`, see
+[named-entity-extraction.md](named-entity-extraction.md)) are restored by the
+org pass, after a "Clean up embeddings", a model change or a collection dropped
+or emptied from outside, without reindexing a record. On pgvector, which keeps
+the collection's stamp in its catalog, emptying the points leaves the stamp, so
+that alone does not restart the org pass; drop and recreate the collection
+instead. The org pass:
+
+- The org pass reads the `namedEntities` nodes of the org last, 200 per page
+  (most have a few mentions, unlike taxonomy hubs), keyset-paged on
+  (orgId, key) (an index on ArangoDB and Neo4j; the primary key on PostgreSQL).
+- A node of a kind that gets a vector point (embeddable and not personal data,
+  `gets_vector_point`) and not merged gets its point, with membership from the
+  `mentionsEntity` edges of the org's live records, replacing the stored one.
+  One no live record mentions has its point deleted.
+- A merged node, or one of a personal or non-embeddable kind, has its point
+  deleted by id with no graph read; such a point can be left by an older
+  release or the duplicate path.
+- This runs only while named-entity extraction is on (the Labs flag or
+  `HIGH_ACCURACY_MODE`), so no name is embedded while an admin has it off. While
+  on, the org marker carries `n` after the version (`v5n@<stamp>:<fingerprint>`).
+  Off, the marker is the one from before named entities joined the pass, so an
+  install that never turns them on runs nothing again.
+
+Costs and caveats:
+
+- Turning extraction on or off changes the marker, so every org pass runs once
+  more, taxonomy and people pages included. Points whose text, membership and
+  model are unchanged are not rewritten. Turning it off removes no point: search
+  ignores named-entity points while it is off, and the sweep removes only those
+  whose node is gone, merged or another org's.
+- The org candidate is one org at a time, so a large org's named phase holds
+  the other orgs' passes and sweeps until it ends.
+- The flag is read with `raise_on_error`: a settings store that cannot answer
+  fails the tick, which is retried; it is never read as off. A settings value
+  that cannot be decrypted still reads as off, and the pass then runs without
+  the named phase (and starts over when it reads on again).
+- The marker follows the leader's process: `HIGH_ACCURACY_MODE` must be the same
+  on every indexing replica, or a leadership move flips the marker and reruns
+  every org pass.
+
 ### An index emptied from outside
 
-The entity index is not part of "Delete all embeddings", nor of the records
-rebuild that an embedding model change runs. Both go through
-`CollectionRegistry.recreate_records_collections`, which drops and recreates
-records collections only. That holds even where the collection manifest lists
-`entities`: an earlier release adopted it into the manifest on some
-deployments, and there the cleanup dropped it. On a model change the entity
-store recreates and refills its own collection, as described above.
+`CollectionRegistry.recreate_records_collections` drops and recreates records
+collections only, even where the collection manifest lists `entities` (an
+earlier release adopted it into the manifest on some deployments, and there
+the cleanup dropped it). "Clean up embeddings" (`DELETE_VECTOR_COLLECTION`)
+then resets the entity index on its own (`EntityVectorStore.reset_collection`):
+the new collection has no stamp, so the rebuild refills it. On a model change
+the entity store recreates and refills its own collection, as described above.
 
 Nothing else would notice an entities collection that was emptied anyway
 (dropped by hand, or by that earlier cleanup), because every document still
@@ -572,7 +623,7 @@ line.
     rest are deleted;
   - a failure is retried, then dead-lettered;
   - before any graph row goes, the deleting service records the cleanup in
-    the KV store (`/services/entityCleanup/pending/<connectorId>`) and does not
+    the KV store (`/services/entityCleanup/pending/<orgId>/<connectorId>/<request>`) and does not
     delete if it cannot; the event's handler clears it when the cleanup
     finishes. The rebuild loop reads the intents every 5 minutes and runs any
     older than 15 minutes (a lost publish, a dead-lettered message) once the

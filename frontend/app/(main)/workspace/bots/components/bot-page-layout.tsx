@@ -1,16 +1,17 @@
 'use client';
 
+import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Grid, Heading, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { WorkspaceHeaderIconButton } from '../../components';
 import type { SlackBotConfig, AgentOption } from '../types';
 import { BotCard } from './bot-card';
+import { SlackIdentityLinks } from './slack-identity-links';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
-import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { PAGE_PADDING_TOP, usePagePaddingTop } from '@/app/(main)/workspace/components/settings-page-container';
 import { HeaderOverflowMenu } from '@/app/(main)/workspace/components/header-overflow-menu';
 import { WorkspaceDocsButton } from '@/app/(main)/workspace/components/workspace-docs-button';
 
@@ -45,6 +46,7 @@ export function BotPageLayout({
   onManage,
 }: BotPageLayoutProps) {
   const isMobile = useIsMobile();
+  const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
   const { t } = useTranslation();
   const agentMap = new Map(agents.map((a) => [a.id, a.name]));
   return (
@@ -54,7 +56,7 @@ export function BotPageLayout({
       style={{
         width: '100%',
         height: '100%',
-        paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP,
+        paddingTop: pagePaddingTop,
         paddingBottom: 64,
         paddingInline: pagePaddingX(100),
         overflowY: 'auto',
@@ -96,9 +98,7 @@ export function BotPageLayout({
 
       {/* ── Content ── */}
       {isLoading ? (
-        <Flex align="center" justify="center" style={{ width: '100%', flex: 1 }}>
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.bots.loading')} />
-        </Flex>
+        <CardGridSkeleton columns={{ initial: '1', sm: '2', md: '3', lg: '4' }}  label={t('workspace.bots.loading')} />
       ) : configs.length === 0 ? (
         <EmptyState onAdd={onCreateBot} />
       ) : (
@@ -127,6 +127,7 @@ export function BotPageLayout({
           })}
         </Grid>
       )}
+      {!isLoading && configs.length > 0 ? <SlackIdentityLinks /> : null}
     </Flex>
   );
 }
@@ -181,7 +182,7 @@ function EmptyState({ onAdd }: { onAdd: () => void }) {
       gap="3"
       style={{ width: '100%', flex: 1, paddingTop: 80 }}
     >
-      <MaterialIcon name="smart_toy" size={48} color="var(--gray-9)" />
+      <MaterialIcon name="smart_toy" size={48} color="var(--gray-11)" />
       <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
         {t('workspace.bots.noBots')}
       </Text>

@@ -16,6 +16,7 @@ import pytest
 from app.connectors.core.registry.filters import FilterCollection, SyncFilterKey
 from app.connectors.sources.gitlab.filters import FiltersHelper
 from app.connectors.sources.gitlab.repos import ReposSync
+from app.modules.parsers.code_parser.path_policy import EXCLUDE_MEANING_VERSION
 from app.sources.external.gitlab.gitlab_data_source import GitLabDataSource
 
 from .conftest import branch_res, make_mock_connector
@@ -47,6 +48,7 @@ def _routed(sync_filters: FilterCollection | None, checkpoint: tuple) -> tuple[M
     repos._update_code_repo_checkpoint = AsyncMock()
     repos._sync_repo_full = AsyncMock(return_value=True)
     repos._sync_repo_incremental = AsyncMock(return_value=True)
+    repos._keep_stored_code = AsyncMock()
     return c, repos
 
 
@@ -146,17 +148,61 @@ class TestSyncRouting:
         [problem] = [call.args[0] for call in c.note_sync_problem.call_args_list]
         assert "'gone'" in problem and "does not exist" in problem
         c.note_failed_read.assert_not_called()
+        repos._keep_stored_code.assert_not_awaited()
 
-    async def test_empty_repository_on_default_branch_is_still_an_answer(self) -> None:
+    async def test_empty_repository_with_no_default_branch_is_not_read(self) -> None:
         c, repos = _routed(None, (None, None, None))
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, None)
+
+        c.runtime.ds_call.assert_not_awaited()
+        c.note_failed_read.assert_not_called()
+        c.note_sync_problem.assert_not_called()
+        repos._keep_stored_code.assert_not_awaited()
+        repos._sync_repo_full.assert_not_awaited()
+        repos._update_code_repo_checkpoint.assert_not_awaited()
+
+    async def test_missing_default_branch_keeps_the_stored_code(self) -> None:
+        c, repos = _routed(None, ("old-sha", _PROJECT_PATH, "main"))
         c.runtime.ds_call = AsyncMock(return_value=MagicMock(
-            success=False, data=None, error="404", status_code=404,
+            success=False, data=None, error="404 Branch Not Found", status_code=404,
+        ))
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._keep_stored_code.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH)
+        c.note_failed_read.assert_not_called()
+        c.note_sync_problem.assert_not_called()
+        repos._sync_repo_full.assert_not_awaited()
+        repos._sync_repo_incremental.assert_not_awaited()
+        repos._update_code_repo_checkpoint.assert_not_awaited()
+
+    async def test_branch_without_head_commit_keeps_the_stored_code(self) -> None:
+        c, repos = _routed(None, ("old-sha", _PROJECT_PATH, "main"))
+        c.runtime.ds_call = AsyncMock(return_value=MagicMock(
+            success=True, data={"name": "main", "commit": None}, error=None, status_code=200,
+        ))
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._keep_stored_code.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH)
+        repos._sync_repo_full.assert_not_awaited()
+        repos._sync_repo_incremental.assert_not_awaited()
+        repos._update_code_repo_checkpoint.assert_not_awaited()
+
+    @pytest.mark.parametrize("status", [403, 500])
+    async def test_other_failed_branch_reads_keep_nothing(self, status: int) -> None:
+        # 403 is an answer (an ACL the sync cannot read opens no access); 5xx notes a problem.
+        c, repos = _routed(None, ("old-sha", _PROJECT_PATH, "main"))
+        c.runtime.ds_call = AsyncMock(return_value=MagicMock(
+            success=False, data=None, error=str(status), status_code=status,
         ))
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
 
         c.note_failed_read.assert_called_once()
-        c.note_sync_problem.assert_not_called()
+        repos._keep_stored_code.assert_not_awaited()
+        repos._sync_repo_full.assert_not_awaited()
 
 
 class TestWalkAtCommit:
@@ -271,6 +317,50 @@ class TestIncrementalFoldersAndDates:
         await ReposSync(c)._fetch_code_file_timestamps_batch(_PROJECT_ID, ["src/a.py"])
 
         assert c.runtime.ds_call.await_args.kwargs["ref_name"] == "release/2.x"
+
+
+class TestExcludeMeaning:
+    """Saved Exclude entries a newer matcher reads differently owe one walk, which removes what they now exclude."""
+
+    @staticmethod
+    def _excludes(*values: str) -> FilterCollection:
+        return FilterCollection.model_validate({"filters": [{
+            "key": SyncFilterKey.EXCLUDE_PATHS.value, "type": "list", "operator": "in", "value": list(values),
+        }]})
+
+    async def test_a_checkpoint_from_before_the_new_reading_is_walked_in_full_even_at_the_same_commit(self) -> None:
+        c, repos = _routed(self._excludes("web_tests"), ("head-sha", _PROJECT_PATH, "main"))
+        repos._get_exclude_meaning = AsyncMock(return_value=None)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._sync_repo_full.assert_awaited_once()
+        repos._sync_repo_incremental.assert_not_awaited()
+        repos._update_code_repo_checkpoint.assert_awaited_once_with(_PROJECT_ID, "head-sha", _PROJECT_PATH, "main")
+
+    async def test_a_project_synced_under_this_reading_is_left_alone(self) -> None:
+        _c, repos = _routed(self._excludes("web_tests"), ("head-sha", _PROJECT_PATH, "main"))
+        repos._get_exclude_meaning = AsyncMock(return_value=EXCLUDE_MEANING_VERSION)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._sync_repo_full.assert_not_awaited()
+        repos._sync_repo_incremental.assert_not_awaited()
+
+    async def test_a_project_with_no_exclude_entries_is_not_walked_for_it(self) -> None:
+        _c, repos = _routed(None, ("head-sha", _PROJECT_PATH, "main"))
+        repos._get_exclude_meaning = AsyncMock(return_value=None)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._sync_repo_full.assert_not_awaited()
+
+    async def test_the_version_is_read_back_from_the_checkpoint(self) -> None:
+        c = make_mock_connector()
+        c.record_sync_point.read_sync_point = AsyncMock(return_value={"last_commit_sha": "abc", "exclude_meaning": EXCLUDE_MEANING_VERSION})
+        assert await ReposSync(c)._get_exclude_meaning(_PROJECT_ID) == EXCLUDE_MEANING_VERSION
+        c.record_sync_point.read_sync_point = AsyncMock(return_value={"last_commit_sha": "abc"})
+        assert await ReposSync(c)._get_exclude_meaning(_PROJECT_ID) is None
 
 
 class TestCheckpoint:
@@ -389,3 +479,25 @@ class TestBranchPicker:
 
         assert [o.id for o in resp.options] == ["main", "mainline"]
         assert all(call.args[0] != c.data_source.get_project for call in c.runtime.ds_call.await_args_list)
+
+
+class TestUncompilableExcludeEntry:
+    """An Exclude Paths entry that cannot be compiled stops the project before any read or write (R3-8)."""
+
+    async def test_nothing_is_walked_and_the_stored_code_is_kept(self) -> None:
+        c, repos = _routed(None, (None, None, None))
+        c.sync_filters = FilterCollection.model_validate({"filters": [{
+            "key": SyncFilterKey.EXCLUDE_PATHS.value, "type": "list", "operator": "in", "value": ["[z-a]/x"],
+        }]})
+        c.note_sync_problem = MagicMock()
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        c.runtime.ds_call.assert_not_awaited()  # no branch lookup either: nothing is read before the entry is fixed
+        repos._load_linguist_exclusions.assert_not_awaited()
+        repos._get_code_repo_checkpoint.assert_not_awaited()
+        repos._sync_repo_full.assert_not_awaited()
+        repos._sync_repo_incremental.assert_not_awaited()
+        repos._update_code_repo_checkpoint.assert_not_awaited()
+        repos._keep_stored_code.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH)
+        assert "[z-a]/x" in c.note_sync_problem.call_args.args[0]

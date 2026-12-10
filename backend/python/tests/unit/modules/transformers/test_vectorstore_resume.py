@@ -43,6 +43,7 @@ from app.services.vector_db.models import (
 )
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
 from tests.support.vector_db import make_collection_registry
+from tests.support.write_batch import write_batch
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -626,7 +627,7 @@ class TestTheEndOfAResumedRun:
         assert {p.payload["metadata"].get("contentRev") for p in chain.db.collections[COLL].values()} == {"rev1"}
         assert chain.embedder.texts - embedded == len(wanted)  # what a full replace embeds, in this one retry
 
-    async def test_a_fresh_attempt_asks_the_vector_store_nothing_it_did_not_before(self) -> None:
+    async def test_a_fresh_attempt_reads_the_vector_store_only_for_the_completion_check(self) -> None:
         # Kills: a probe or a fence on the first attempt.
         chain = await Chain().start()
         deletes: list[Any] = []
@@ -638,7 +639,8 @@ class TestTheEndOfAResumedRun:
 
         chain.db.delete_points = spy  # type: ignore[method-assign]
         await chain.attempt()
-        assert chain.db.existence_calls == []
+        # no probe before the write: the one read is the completion check, once the write is acknowledged, over the ids the run wrote
+        assert {i for call in chain.db.existence_calls for i in call} == chain.ids()
         assert len(deletes) == 1  # today's one delete by virtual record
 
 
@@ -798,8 +800,12 @@ class PdfChain(Chain):
 
 
 @pytest.mark.asyncio
-async def test_a_cut_pdf_is_resumed_from_its_stored_blocks_with_the_ids_the_first_attempt_wrote() -> None:
+async def test_a_cut_pdf_is_resumed_from_its_stored_blocks_with_the_ids_the_first_attempt_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # Kills: resuming by re-parsing (every pdfplumber block id is random), and an id-pinning shortcut.
+    # Rule-based tables only, as in tests/unit/modules/parsers: the layout model is a download a unit test may not make.
+    monkeypatch.setenv("PDF_TABLE_MODEL", "off")
     chain = await PdfChain(content=_tables_pdf()).start()
     with pytest.raises(Cut):
         await chain.attempt(cut_after=2)
@@ -844,6 +850,6 @@ async def test_a_document_without_a_block_id_gets_the_same_point_id_with_or_with
     from app.modules.indexing.embed_resume import current_attempt
 
     current_attempt().stamp = {"contentRev": "rev1", "embedKey": "k"}  # type: ignore[union-attr]
-    await chain.store._embed_and_upsert_documents([Document(page_content="text", metadata=dict(metadata))], RECORD, COLL)
+    await write_batch(chain.store, [Document(page_content="text", metadata=dict(metadata))], RECORD, COLL)
     assert chain.ids() == {wanted}
     assert chain.db.collections[COLL][wanted].payload["metadata"]["contentRev"] == "rev1"

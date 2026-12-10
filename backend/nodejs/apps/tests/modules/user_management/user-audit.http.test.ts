@@ -50,6 +50,11 @@ import * as oauthTokenRepo from '../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../src/modules/projects/services/project.service';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
+import { recordOrgHarnessReader } from '../../../src/modules/agent-harness/config';
+import { setDelegationRepository } from '../../../src/libs/repositories/delegation';
+import { setSessionFamilyRepository } from '../../../src/libs/repositories/session-family';
+import { setProjectRepository } from '../../../src/libs/repositories/project';
+import { setSlackUserLinkRepository } from '../../../src/libs/repositories/slack-user-link';
 
 const JWT_SECRET = 'user-audit-jwt-secret';
 const SCOPED_SECRET = 'user-audit-scoped-secret';
@@ -68,6 +73,28 @@ const mkUser = (fullName: string, email: string, role: string, extra: Row = {}):
 });
 
 describe('user and group audit lines (HTTP)', function () {
+  // An upstream suite: it runs as a release without the agent harness does (compatibility profile, Labs off).
+  let savedHardened: string | undefined;
+  beforeEach(() => {
+    savedHardened = process.env.PIPESHUB_HARDENED;
+    delete process.env.PIPESHUB_HARDENED;
+    recordOrgHarnessReader(() => Promise.resolve(false));
+    // A delete also drops the Slack accounts the user linked (ADR-SLACKID-01).
+    setSlackUserLinkRepository({ removeForUser: async () => 0 } as never);
+    // And the grants naming the user as subject; their projects move to the heir.
+    setDelegationRepository({ revokeAllForSubject: async () => 0 } as never);
+    setSessionFamilyRepository({ revokeForUser: async () => 0 } as never);
+    setProjectRepository({ transferOwner: async () => [] } as never);
+  });
+  afterEach(() => {
+    setSlackUserLinkRepository();
+    setDelegationRepository();
+    setSessionFamilyRepository();
+    setProjectRepository();
+    if (savedHardened === undefined) delete process.env.PIPESHUB_HARDENED;
+    else process.env.PIPESHUB_HARDENED = savedHardened;
+  });
+
   this.timeout(20000);
 
   let server: Server;
@@ -204,9 +231,12 @@ describe('user and group audit lines (HTTP)', function () {
       // Like both stores: matched on org and id (a removed row too), and on the role when asked.
       markDeleted: async (o: string, id: string, extra?: Row) => { if (softRemovalFails) throw new Error('user store down'); const u = users.find((x) => x._id === id && x.orgId === o); if (!u || (extra?.onlyMember && u.role !== 'member')) return null; u.isDeleted = true; return { ...u }; },
       listByEmails: async (o: string, es: string[]) => users.filter((u) => u.orgId === o && es.includes(u.email)).map((u) => ({ ...u })),
+      listAdminIds: async (o: string) => users.filter((u) => u.orgId === o && u.role === 'admin' && !u.isDeleted).map((u) => u._id),
+      listLiveByIds: async (o: string, ids: string[]) => users.filter((u) => u.orgId === o && ids.includes(u._id) && !u.isDeleted).map((u) => ({ ...u })),
       // Like both stores: restores the removed rows as members, then returns every live row at the addresses.
       restoreByEmails: async (o: string, es: string[]) => { for (const u of users) if (u.orgId === o && es.includes(u.email) && u.isDeleted) Object.assign(u, { isDeleted: false, role: 'member' }); return users.filter((u) => u.orgId === o && es.includes(u.email) && !u.isDeleted).map((u) => ({ ...u })); },
-      promoteToAdmin: async (_o: string, ids: string[]) => { for (const u of users) if (ids.includes(u._id)) u.role = 'admin'; },
+      // Like both stores: live accounts only.
+      promoteToAdmin: async (_o: string, ids: string[]) => { for (const u of users) if (ids.includes(u._id) && !u.isDeleted) u.role = 'admin'; },
       countActiveAdmins: async (o: string) => users.filter((u) => u.orgId === o && !u.isDeleted && u.role === 'admin').length,
       setRole: async (o: string, id: string, role: string) => { const u = live(o, id); if (u) u.role = role; },
       serviceAccountIdsAmong: async () => [],
@@ -255,8 +285,10 @@ describe('user and group audit lines (HTTP)', function () {
       recordMany: async () => undefined,
     }));
     sinon.stub(orgRepo, 'getOrgRepository').returns(fake('org', {
+      isActive: async () => true,
       getLive: async (o: string) => (o === orgId ? { _id: orgId, registeredName: 'Acme Ltd', shortName: 'Acme', accountType: 'business', isDeleted: false } : null),
       count: async () => orgCount,
+      countLive: async () => orgCount,
       allocateIds: () => (allocated = { orgId: oid(), adminUserId: oid() }),
       createWithAdmin: async ({ ids, org, admin }: Row) => ({ org: { _id: ids.orgId, registeredName: org.registeredName, accountType: org.accountType }, adminUserId: ids.adminUserId, adminEmail: admin.email }),
     }));

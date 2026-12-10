@@ -6,7 +6,6 @@ Query results are returned directly and optionally exported as CSV artifacts.
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import io
 import json
@@ -17,16 +16,19 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
+from app.agent_loop_lib.tools.base import ParameterType, Tag, Tool, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
+from app.agent_loop_lib.tools.tags import TAG_SINK_EXTERNAL
 from app.connectors.core.registry.auth_builder import AuthBuilder
 from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
+from app.core.org_context import spawn_in_request
 from app.modules.agents.qna.chat_state import ChatState
 from app.sandbox.artifact_upload import save_query_result_csv
-from app.sandbox.manager import get_executor
+from app.sandbox.manager import get_executor, with_executor_sink
 from app.sandbox.models import SandboxLanguage
 from app.sandbox.redact import redact_sandbox_paths
 from app.services.artifact_registry.models import artifact_owner_id
@@ -59,7 +61,7 @@ class ExecutePostgreSQLInput(BaseModel):
 # Toolset registration
 # -------------------------------------------------------------------
 
-@ToolsetBuilder("Database Sandbox")\
+@ToolsetBuilder("Database Sandbox", provider=ToolProvider.PLATFORM)\
     .in_group("Internal Tools")\
     .with_description("Execute SQL queries in ephemeral SQLite or PostgreSQL sandbox databases for data analysis and exploration")\
     .with_category(ToolsetCategory.DATABASE)\
@@ -75,6 +77,10 @@ class DatabaseSandbox:
     def __init__(self, state: ChatState) -> None:
         self.chat_state = state
 
+    def tools_for_request(self, tools: list[Tool]) -> list[Tool]:
+        """Declared ``sink=external``; ``self`` where the configured executor runs the code offline (SINK2)."""
+        return with_executor_sink(tools)
+
     def _result(self, success: bool, payload: dict[str, Any]) -> tuple[bool, str]:
         return success, json.dumps(payload, default=str)
 
@@ -82,12 +88,19 @@ class DatabaseSandbox:
     # CSV artifact helper
     # ------------------------------------------------------------------
 
-    def _schedule_csv_export(self, rows: list[dict[str, Any]], label: str) -> None:
-        """Export query results as a CSV artifact in the background."""
-        conversation_id = self.chat_state.get("conversation_id")
-        org_id = self.chat_state.get("org_id")
-        user_id = artifact_owner_id(self.chat_state)
-        graph_provider = self.chat_state.get("graph_provider")
+    def _export_target(self) -> tuple[str | None, str | None, str | None, Any, str | None]:
+        """A query export's conversation, org, owner, graph provider and run, from the run's state."""
+        state = self.chat_state
+        return (
+            state.get("conversation_id"), state.get("org_id"), artifact_owner_id(state),
+            state.get("graph_provider"), state.get("run_id"),
+        )
+
+    def _schedule_csv_export(self, rows: list[dict[str, Any]], label: str, *, provenance: Any = None) -> None:  # noqa: ANN401
+        """Export query results as a CSV artifact in the background.
+
+        ``provenance`` None leaves the export's sources unknown (hidden from shared viewers)."""
+        conversation_id, org_id, user_id, graph_provider, run_id = self._export_target()
 
         if not (conversation_id and org_id and rows):
             return
@@ -114,10 +127,19 @@ class DatabaseSandbox:
                 rows=row_tuples,
                 file_name=f"{label}_{uuid4().hex[:8]}.csv",
                 source_tool=f"database_sandbox.{label.split('_')[0]}",
+                run_id=run_id,
+                provenance=provenance,
             )
 
-        task = asyncio.create_task(_save())
+        task = spawn_in_request(_save())
         register_task(conversation_id, task)
+
+    async def _keep_result_rows(
+        self, payload: dict[str, Any], rows: list[dict[str, Any]], label: str, *, provenance: Any = None,  # noqa: ANN401
+    ) -> None:
+        """What becomes of a query's full result rows, of which ``payload`` shows only the
+        first ones: here a CSV of them, exported in the background, with the sources it came from."""
+        self._schedule_csv_export(rows, label, provenance=provenance)
 
     # ------------------------------------------------------------------
     # Tools
@@ -146,7 +168,8 @@ class DatabaseSandbox:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="code_execution"), Tag(key="type", value="action")],
+        # External as declared: under SANDBOX_MODE=local sqlite3/psql shell escapes (.shell, \!) reach the host network.
+        tags=[Tag(key="category", value="code_execution"), Tag(key="type", value="action"), Tag(key="effect", value="write"), TAG_SINK_EXTERNAL],
     )
     async def execute_sqlite(self, query: str, setup_sql: str | None = None) -> tuple[bool, str]:
         """Execute SQL in an ephemeral SQLite sandbox."""
@@ -166,9 +189,6 @@ class DatabaseSandbox:
             DISPLAY_LIMIT = 100
             displayed_rows = rows[:DISPLAY_LIMIT]
 
-            if rows:
-                self._schedule_csv_export(rows, "sqlite_result")
-
             payload: dict[str, Any] = {
                 "message": "Query executed successfully" if result.success else "Query execution failed",
                 "row_count": len(rows),
@@ -182,6 +202,15 @@ class DatabaseSandbox:
                 payload["stderr"] = redact_sandbox_paths(_truncate(result.stderr, 4000))
             if result.error:
                 payload["error"] = redact_sandbox_paths(result.error)
+            if rows:
+                from app.agents.agent_loop.artifact_provenance import request_provenance
+
+                # SQLite holds only the model's own SQL; PostgreSQL (below) is an operator's
+                # database whose rows no record names, so its exports stay unknown.
+                await self._keep_result_rows(
+                    payload, rows, "sqlite_result",
+                    provenance=request_provenance(self.chat_state, task_id="database_sandbox.sqlite"),
+                )
 
             return self._result(result.success, payload)
         except Exception as e:
@@ -204,7 +233,7 @@ class DatabaseSandbox:
                 required=True,
             ),
         ],
-        tags=[Tag(key="category", value="code_execution"), Tag(key="type", value="action")],
+        tags=[Tag(key="category", value="code_execution"), Tag(key="type", value="action"), Tag(key="effect", value="write"), TAG_SINK_EXTERNAL],
     )
     async def execute_postgresql(self, query: str) -> tuple[bool, str]:
         """Execute SQL against a PostgreSQL sandbox instance."""
@@ -227,9 +256,6 @@ class DatabaseSandbox:
             DISPLAY_LIMIT = 100
             displayed_rows = rows[:DISPLAY_LIMIT]
 
-            if rows:
-                self._schedule_csv_export(rows, "pg_result")
-
             payload: dict[str, Any] = {
                 "message": "Query executed successfully" if result.success else "Query execution failed",
                 "row_count": len(rows),
@@ -243,6 +269,8 @@ class DatabaseSandbox:
                 payload["stderr"] = redact_sandbox_paths(_truncate(result.stderr, 4000))
             if result.error:
                 payload["error"] = redact_sandbox_paths(result.error)
+            if rows:
+                await self._keep_result_rows(payload, rows, "pg_result")
 
             return self._result(result.success, payload)
         except Exception as e:

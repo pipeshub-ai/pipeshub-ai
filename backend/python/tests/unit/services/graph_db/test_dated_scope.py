@@ -24,6 +24,7 @@ from app.services.graph_db.dated_scope import (
     virtual_ids_in_range,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.neo4j_walk_fake import WalkClient
 
 DAY = 86_400_000
 SPAN = {"source_created_after_ms": 0, "source_created_before_ms": 100 * DAY}
@@ -64,6 +65,17 @@ class TestTheRangeRules:
             assert not ds.row_in_time_range(row, {"source_created_after_ms": 0})
             assert not ds.row_in_time_range(row, {"source_created_before_ms": 99})
         assert ds.row_in_time_range(DatedRow("v", "r"), {})
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    def test_non_finite_dates_fail_bounds(self, uploads_undated: bool, value: float) -> None:
+        # NaN compares false both ways, so an unchecked NaN would pass every bound.
+        row = DatedRow("v", "r", created=value, updated=value)
+        for key in ("source_created_after_ms", "source_created_before_ms", "source_updated_after_ms", "source_updated_before_ms"):
+            assert not ds.row_in_time_range(row, {key: 5}), key
+        # A non-finite bound admits nothing either.
+        dated = DatedRow("v", "r", created=10, updated=10)
+        for key in ("source_created_after_ms", "source_created_before_ms", "source_updated_after_ms", "source_updated_before_ms"):
+            assert not ds.row_in_time_range(dated, {key: value}), key
 
     def test_zero_is_a_date_like_any_other(self, uploads_undated: bool) -> None:
         # The graph compares the stored number, so 0 is before any positive bound.
@@ -226,14 +238,11 @@ class TestTheWalkReturnsDates:
     async def test_neo4j_connector_walk_returns_each_row_with_its_dates(self) -> None:
         provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
         provider.client = AsyncMock()
-        provider.client.execute_query = AsyncMock(return_value=[
-            {"virtualId": "v", "recordId": "a", "created": 1, "updated": 2, "origin": None},
-            {"virtualId": "v", "recordId": "b", "created": 3, "updated": 4, "origin": "upload"},
-        ])
+        walk = WalkClient([["v", "a", 1, 2, None], ["v", "b", 3, 4, "upload"]])
+        provider.client.execute_query = walk.execute_query
         rows = await provider._get_virtual_ids_for_connector("u", "o", "c", None, time_range=SPAN, with_dates=True)
         assert rows == [DatedRow("v", "a", 1, 2, None), DatedRow("v", "b", 3, 4, "upload")]
-        query = provider.client.execute_query.await_args.args[0]
-        assert "r.sourceCreatedAtTimestamp AS created" in query
+        assert any("r.sourceCreatedAtTimestamp, r.sourceLastModifiedTimestamp" in q for q in walk.queries if "UNWIND $ids" in q)
 
     @pytest.mark.asyncio
     async def test_neo4j_kb_walk_returns_each_row_with_its_dates(self) -> None:

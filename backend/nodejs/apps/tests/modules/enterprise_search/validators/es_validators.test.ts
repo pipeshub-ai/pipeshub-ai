@@ -5,12 +5,15 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as yaml from 'js-yaml'
 import { z } from 'zod'
+import { ValidationUtils } from '../../../../src/libs/utils/validation.utils'
+import { requestFiltersSchema } from '../../../../src/libs/validators/request-filters'
 import {
   enterpriseSearchCreateSchema,
   enterpriseSearchStreamCreateSchema,
   conversationIdParamsSchema,
   conversationTitleParamsSchema,
   conversationShareParamsSchema,
+  conversationUnshareParamsSchema,
   agentConversationShareParamsSchema,
   agentConversationUnshareParamsSchema,
   forkConversationParamsSchema,
@@ -74,6 +77,28 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(result.success).to.be.false
     })
 
+    // Spaces alone started a blank chat.
+    it('should reject a query of whitespace only, with the missing-query message', () => {
+      for (const query of ['   ', '\n\t ']) {
+        const result = enterpriseSearchCreateSchema.safeParse({ body: { query } })
+        expect(result.success).to.be.false
+        expect(result.error?.issues[0]?.message).to.equal('Query is required')
+      }
+      const streamResult = enterpriseSearchStreamCreateSchema.safeParse({
+        body: { query: '  ', chatMode: 'internal_search' },
+      })
+      expect(streamResult.success).to.be.false
+      expect(streamResult.error?.issues).to.have.length(1)
+      expect(streamResult.error?.issues[0]?.path).to.deep.equal(['body', 'query'])
+      expect(streamResult.error?.issues[0]?.message).to.equal('Query is required')
+    })
+
+    it('should keep the query as typed, surrounding spaces included', () => {
+      const result = enterpriseSearchCreateSchema.safeParse({ body: { query: '  hello ' } })
+      expect(result.success).to.be.true
+      expect(result.data?.body.query).to.equal('  hello ')
+    })
+
     it('should accept optional filters', () => {
       const data = {
         body: {
@@ -85,26 +110,49 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(result.success).to.be.true
     })
 
-    it('should accept optional recordIds', () => {
+    it('accepts record ids, which are UUIDs', () => {
       const data = {
         body: {
           query: 'test',
-          recordIds: ['507f1f77bcf86cd799439011'],
+          recordIds: ['9c65ca7d-feef-4612-910c-d8acf2e9fcc6'],
         },
       }
       const result = enterpriseSearchCreateSchema.safeParse(data)
       expect(result.success).to.be.true
+      expect(result.data?.body.recordIds).to.deep.equal(['9c65ca7d-feef-4612-910c-d8acf2e9fcc6'])
     })
 
-    it('should reject invalid recordId format', () => {
-      const data = {
-        body: {
-          query: 'test',
-          recordIds: ['invalid-id'],
-        },
+    it('rejects a recordId that is not a record id', () => {
+      for (const id of ['invalid-id', '507f1f77bcf86cd799439011']) {
+        const result = enterpriseSearchCreateSchema.safeParse({ body: { query: 'test', recordIds: [id] } })
+        expect(result.success, id).to.be.false
       }
-      const result = enterpriseSearchCreateSchema.safeParse(data)
-      expect(result.success).to.be.false
+    })
+
+    it('keeps recordIds on a follow-up message', () => {
+      const result = addMessageParamsSchema.safeParse({
+        params: { conversationId: '507f1f77bcf86cd799439011' },
+        body: { query: 'test', recordIds: ['9c65ca7d-feef-4612-910c-d8acf2e9fcc6'] },
+      })
+      expect(result.success).to.be.true
+      expect(result.data?.body.recordIds).to.deep.equal(['9c65ca7d-feef-4612-910c-d8acf2e9fcc6'])
+    })
+
+    it('caps recordIds and filters at 200 selected ids together, on every turn route', () => {
+      const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+      const ids = (from: number, count: number) => Array.from({ length: count }, (_, i) => uuid(from + i))
+      const params = { conversationId: '507f1f77bcf86cd799439011' }
+      const over = { query: 'q', chatMode: 'internal_search', recordIds: ids(0, 200), filters: { records: [uuid(500)] } }
+      const exactly = { query: 'q', chatMode: 'internal_search', recordIds: ids(0, 200), filters: { records: [uuid(0)] } }
+
+      for (const [name, parse] of [
+        ['create', (body: object) => enterpriseSearchCreateSchema.safeParse({ body })],
+        ['add message', (body: object) => addMessageParamsSchema.safeParse({ params, body })],
+        ['add message stream', (body: object) => addMessageStreamParamsSchema.safeParse({ params, body })],
+      ] as const) {
+        expect(parse(over).success, name).to.be.false
+        expect(parse(exactly).success, name).to.be.true
+      }
     })
 
     it('should accept attachments and optional chatMode', () => {
@@ -182,6 +230,25 @@ describe('enterprise_search/validators/es_validators', () => {
     })
   })
 
+  describe('ASSIST1: the assistant routes declare the harness a turn asks for', () => {
+    const id = '507f1f77bcf86cd799439011'
+    const routes: Array<[string, (harness: unknown) => { success: boolean }]> = [
+      ['new chat', (harness) => enterpriseSearchStreamCreateSchema.safeParse({ body: { query: 'q', chatMode: 'agent', harness } })],
+      ['follow-up', (harness) => addMessageStreamParamsSchema.safeParse({ params: { conversationId: id }, body: { query: 'q', chatMode: 'agent', harness } })],
+      ['regenerate', (harness) => regenerateAnswersParamsSchema.safeParse({ params: { conversationId: id, messageId: id }, body: { chatMode: 'agent', harness } })],
+    ]
+    for (const [route, parse] of routes) {
+      it(`${route}: accepts durable, legacy or none, and refuses anything else`, () => {
+        for (const harness of ['durable', 'legacy', undefined]) {
+          expect(parse(harness).success, String(harness)).to.be.true
+        }
+        for (const harness of ['new', true, 1]) {
+          expect(parse(harness).success, String(harness)).to.be.false
+        }
+      })
+    }
+  })
+
   describe('includeRetrievalContext', () => {
     // Zod strips unknown keys, so an undeclared field never reaches the
     // controller — the flag has to survive parsing to do anything at all.
@@ -252,6 +319,58 @@ describe('enterprise_search/validators/es_validators', () => {
       if (absent.success) expect(absent.data.body.keywordSearchBudget).to.equal(undefined)
       expect(parse({ keywordSearchBudget: 'full' }).success).to.be.true
       expect(parse({ keywordSearchBudget: 'off' }).success).to.be.false
+    })
+  })
+
+  describe('codeVectorScope', () => {
+    // Undeclared, Zod strips it and a summary-only search never reaches Python: all four stream routes take it.
+    const valid = '507f1f77bcf86cd799439011'
+    const routes = [
+      ['new conversation', () => enterpriseSearchStreamCreateSchema, { chatMode: 'agent' }, {}],
+      ['follow-up', () => addMessageStreamParamsSchema, { chatMode: 'agent' }, { conversationId: valid }],
+      ['new agent conversation', () => agentStreamCreateSchema, { chatMode: 'quick' }, { agentKey: 'a1' }],
+      ['agent follow-up', () => agentAddMessageParamsSchema, { chatMode: 'quick' }, { agentKey: 'a1', conversationId: valid }],
+    ] as const
+
+    for (const [name, schema, body, params] of routes) {
+      it(`survives parsing on the ${name} route`, () => {
+        const result = (schema() as z.ZodTypeAny).safeParse({
+          params,
+          body: { query: 'hello', ...body, codeVectorScope: 'summary' },
+        })
+        expect(result.success, JSON.stringify(result.error?.issues)).to.be.true
+        expect((result as { data: { body: { codeVectorScope?: string } } }).data.body.codeVectorScope).to.equal('summary')
+      })
+    }
+
+    it('is optional on chat and search, and rejects anything but units or summary', () => {
+      const chat = (extra: object) => enterpriseSearchStreamCreateSchema.safeParse({
+        body: { query: 'hello', chatMode: 'agent', ...extra },
+      })
+      const search = (extra: object) => enterpriseSearchSearchSchema.safeParse({ body: { query: 'hello', ...extra } })
+      for (const parse of [chat, search]) {
+        const absent = parse({})
+        expect(absent.success).to.be.true
+        if (absent.success) expect(absent.data.body.codeVectorScope).to.equal(undefined)
+        expect(parse({ codeVectorScope: 'units' }).success).to.be.true
+        expect(parse({ codeVectorScope: 'summary' }).success).to.be.true
+        expect(parse({ codeVectorScope: 'all' }).success).to.be.false
+        expect(parse({ codeVectorScope: 'SUMMARY' }).success).to.be.false
+      }
+    })
+
+    it('is documented on the chat, agent chat, search and retrieve requests of the spec', () => {
+      const spec: any = yaml.load(
+        fs.readFileSync(path.resolve(__dirname, '../../../../src/modules/api-docs/pipeshub-openapi.yaml'), 'utf8'),
+      )
+      for (const name of [
+        'CreateConversationRequest', 'AddMessageRequest', 'AgentCreateConversationRequest',
+        'AgentAddMessageRequest', 'SemanticSearchRequest', 'RetrieveRequest',
+      ]) {
+        const field = spec.components.schemas[name].properties.codeVectorScope
+        expect(field, name).to.include({ type: 'string', default: 'units' })
+        expect(field.enum, name).to.deep.equal(['units', 'summary'])
+      }
     })
   })
 
@@ -474,6 +593,35 @@ describe('enterprise_search/validators/es_validators', () => {
       }
       const result = conversationShareParamsSchema.safeParse(data)
       expect(result.success).to.be.false
+    })
+
+    // R38AUTHZ-FU-1: a write share (OWD-19) once lost its level to a stripping validator and was stored as read.
+    it('keeps accessLevel read or write, and refuses any other level or field rather than dropping it', () => {
+      const params = { conversationId: '507f1f77bcf86cd799439011' }
+      const userIds = ['507f1f77bcf86cd799439012']
+      for (const accessLevel of ['read', 'write'] as const) {
+        const result = conversationShareParamsSchema.safeParse({ params, body: { userIds, accessLevel } })
+        expect(result.success, accessLevel).to.be.true
+        expect(result.success && result.data.body.accessLevel).to.equal(accessLevel)
+      }
+      for (const body of [
+        { userIds, accessLevel: 'WRITE' },
+        { userIds, accessLevel: 'admin' },
+        { userIds, accessLevel: ' write' },
+        { userIds, accessLevel: true },
+        { userIds, accessLevel: 'write', role: 'owner' },
+      ]) {
+        expect(conversationShareParamsSchema.safeParse({ params, body }).success, JSON.stringify(body)).to.be.false
+      }
+    })
+
+    it('unshare takes only who to remove, and drops anything else', () => {
+      const result = conversationUnshareParamsSchema.safeParse({
+        params: { conversationId: '507f1f77bcf86cd799439011' },
+        body: { userIds: ['507f1f77bcf86cd799439012'], accessLevel: 'write' },
+      })
+      expect(result.success).to.be.true
+      expect(result.success && result.data.body).to.deep.equal({ userIds: ['507f1f77bcf86cd799439012'] })
     })
   })
 
@@ -886,7 +1034,7 @@ describe('enterprise_search/validators/es_validators', () => {
       })
       expect(result.success).to.be.false
       if (!result.success) {
-        const message = result.error.issues[0].message
+        const message = result.error.issues[0]!.message
         expect(message).to.contain('Unknown filter key(s): allowedApps, status')
         for (const key of REQUEST_FILTER_KEYS) expect(message).to.contain(key)
       }
@@ -897,7 +1045,7 @@ describe('enterprise_search/validators/es_validators', () => {
       const result = enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', filters } })
       expect(result.success).to.be.false
       if (!result.success) {
-        expect(result.error.issues[0].message).to.contain('Unknown filter key(s): toString, constructor')
+        expect(result.error.issues[0]!.message).to.contain('Unknown filter key(s): toString, constructor')
       }
     })
 
@@ -932,6 +1080,98 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(Object.keys(spec.components.schemas.Filters.properties).filter((k) => k !== 'where').sort()).to.deep.equal(
         [...REQUEST_FILTER_KEYS].sort(),
       )
+    })
+
+    describe('people filters', () => {
+      type Case = {
+        name: string
+        filters: Record<string, unknown>
+        valid: boolean
+        field?: string
+        normalized?: Record<string, unknown>
+        mustNotContain?: string
+      }
+      const cases = JSON.parse(
+        fs.readFileSync(path.resolve(__dirname, '../../../contract/people-filter-cases.json'), 'utf8'),
+      ) as Case[]
+      const fieldOf = (issuePath: PropertyKey[]): string =>
+        issuePath.reduce<string>(
+          (out, part) => (typeof part === 'number' ? `${out}[${part}]` : `${out}.${String(part)}`),
+          'filters',
+        )
+
+      it('should hold at least thirty cases', () => {
+        expect(cases.length).to.be.at.least(30)
+      })
+
+      it('people filter cases match the shared table', () => {
+        for (const c of cases) {
+          const result = requestFiltersSchema.safeParse(c.filters)
+          expect(result.success, c.name).to.equal(c.valid)
+          if (result.success) {
+            if (c.normalized) expect(result.data, c.name).to.deep.equal(c.normalized)
+          } else {
+            const fields = result.error.issues.map((issue) => fieldOf(issue.path))
+            expect(fields, c.name).to.include(c.field)
+            if (c.mustNotContain) {
+              const formatted = JSON.stringify(ValidationUtils.formatZodError(result.error))
+              expect(formatted, c.name).to.not.contain(c.mustNotContain)
+            }
+          }
+        }
+      })
+
+      it('should not echo a refused value or key in the formatted error', () => {
+        const secret = 'priya@example.com'
+        const result = requestFiltersSchema.safeParse({
+          people: [
+            { roles: ['author'], emails: [`${secret}x`], [secret]: 1 },
+            { roles: [secret], self: true },
+          ],
+        })
+        expect(result.success).to.equal(false)
+        if (result.success) return
+        const formatted = JSON.stringify(ValidationUtils.formatZodError(result.error))
+        expect(formatted).to.not.contain(secret)
+        expect(formatted).to.not.contain('priya')
+      })
+
+      it('self is a boolean only', () => {
+        for (const self of ['u-123', 'true', 1, 0, null, {}, []]) {
+          const result = enterpriseSearchSearchSchema.safeParse({
+            body: { query: 'q', filters: { people: [{ roles: ['author'], self }] } },
+          })
+          expect(result.success, JSON.stringify(self)).to.equal(false)
+        }
+        expect(
+          enterpriseSearchSearchSchema.safeParse({
+            body: { query: 'q', filters: { people: [{ roles: ['author'], self: true }] } },
+          }).success,
+        ).to.equal(true)
+      })
+
+      it('nested people ids count toward the 200 cap', () => {
+        const apps = Array.from({ length: 190 }, (_, i) => nodeId(i))
+        const withPeople = (count: number) => ({
+          apps,
+          people: [{ roles: ['author'], ids: Array.from({ length: count }, (_, i) => `p${i}`) }],
+        })
+        const parse = (filters: unknown) =>
+          enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', filters } }).success
+        expect(parse(withPeople(10))).to.equal(true)
+        expect(parse(withPeople(11))).to.equal(false)
+      })
+
+      it('should send the same people through search and the chat schemas', () => {
+        const filters = { people: [{ roles: ['Author'], emails: [' A@X.io '] }] }
+        const expected = { people: [{ roles: ['author'], emails: ['a@x.io'] }] }
+        const search = enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', filters } })
+        const create = enterpriseSearchCreateSchema.safeParse({ body: { query: 'q', filters } })
+        expect(search.success).to.equal(true)
+        expect(create.success).to.equal(true)
+        if (search.success) expect(search.data.body.filters).to.deep.equal(expected)
+        if (create.success) expect(create.data.body.filters).to.deep.equal(expected)
+      })
     })
 
     it('should accept 200 selected ids and reject 201, counted across keys', () => {
@@ -1045,7 +1285,7 @@ describe('enterprise_search/validators/es_validators', () => {
           conversationId: '507f1f77bcf86cd799439011',
           messageId: '507f1f77bcf86cd799439012',
         },
-        body: { chatMode: 'agent:auto', filters: {} },
+        body: { chatMode: 'agent', filters: {} },
       }
       const result = regenerateAnswersParamsSchema.safeParse(data)
       expect(result.success).to.be.true
@@ -1328,16 +1568,19 @@ describe('enterprise_search/validators/es_validators', () => {
   describe('agentStreamCreateSchema — chatMode', () => {
     const validParams = { agentKey: 'slack-bot-agent' }
 
-    it('should expose quick as the only supported agent chat mode', () => {
-      expect(AGENT_CHAT_MODES).to.deep.equal(['quick'])
-      const result = agentStreamCreateSchema.safeParse({
-        params: validParams,
-        body: { query: 'hello', chatMode: 'quick' },
-      })
-      expect(result.success).to.be.true
+    // LAT1 OR-11: every agent mode on the existing routes; the server routes each.
+    it('should accept every agent chat mode', () => {
+      expect(AGENT_CHAT_MODES).to.deep.equal(['quick', 'auto', 'react', 'deep', 'planExecute', 'verification'])
+      for (const chatMode of AGENT_CHAT_MODES) {
+        const result = agentStreamCreateSchema.safeParse({
+          params: validParams,
+          body: { query: 'hello', chatMode },
+        })
+        expect(result.success, chatMode).to.be.true
+      }
     })
 
-    for (const chatMode of ['auto', 'deep', 'planExecute', 'verification', 'internal_search']) {
+    for (const chatMode of ['internal_search', 'web_search', 'agent', 'image', 'Quick']) {
       it(`should reject unsupported agent chatMode ${chatMode}`, () => {
         const result = agentStreamCreateSchema.safeParse({
           params: validParams,
@@ -1390,7 +1633,17 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(result.success).to.be.true
     })
 
-    for (const chatMode of ['', 'auto', 'deep', 'planExecute', 'verification', 'agent:auto', 'internal_search']) {
+    for (const chatMode of ['auto', 'react', 'deep', 'planExecute', 'verification']) {
+      it(`should accept agent follow-up chatMode ${chatMode} (LAT1)`, () => {
+        const result = agentAddMessageParamsSchema.safeParse({
+          params: validParams,
+          body: { query: 'follow up', chatMode },
+        })
+        expect(result.success).to.be.true
+      })
+    }
+
+    for (const chatMode of ['', 'agent:auto', 'internal_search']) {
       it(`should reject unsupported agent follow-up chatMode ${chatMode || '(empty)'}`, () => {
         const result = agentAddMessageParamsSchema.safeParse({
           params: validParams,
@@ -1425,6 +1678,16 @@ describe('enterprise_search/validators/es_validators', () => {
     })
 
     for (const chatMode of ['auto', 'deep', 'planExecute', 'verification']) {
+      it(`should accept agent regenerate chatMode ${chatMode} (LAT1)`, () => {
+        const result = regenerateAgentAnswersParamsSchema.safeParse({
+          params,
+          body: { chatMode },
+        })
+        expect(result.success).to.be.true
+      })
+    }
+
+    for (const chatMode of ['internal_search', 'agent:auto']) {
       it(`should reject unsupported agent regenerate chatMode ${chatMode}`, () => {
         const result = regenerateAgentAnswersParamsSchema.safeParse({
           params,
@@ -2159,6 +2422,16 @@ describe('enterprise_search/validators/es_validators', () => {
       isReasoning: true,
     }
 
+    it('should accept a leading @ and omit the handle when absent', () => {
+      const withAt = createAgentSchema.safeParse({
+        body: { name: 'My Agent', handle: '@my-agent' },
+      })
+      const without = createAgentSchema.safeParse({ body: { name: 'My Agent' } })
+      expect(withAt.success).to.be.true
+      expect(without.success).to.be.true
+      if (without.success) expect(without.data.body).to.not.have.property('handle')
+    })
+
     it('should accept minimal valid body', () => {
       const result = createAgentSchema.safeParse({
         body: { name: 'My Agent', models: [validModel] },
@@ -2670,6 +2943,32 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(result.success).to.be.false
     })
 
+    it('AG1 WV-10: passes an engine agent’s settings through to the agents module, on create and update', () => {
+      const engine = { engineProfile: { accountKinds: ['org_cloud'] }, modelAccountId: 'cloud/acc-1' }
+      const created = createAgentSchema.passthrough().parse({
+        body: { name: 'Agent', models: [validModel], ...engine },
+      })
+      expect(created.body).to.deep.include(engine)
+      const updated = updateAgentSchema.passthrough().parse({
+        params: { agentKey: 'agent-1' },
+        body: { engineProfile: null, modelAccountId: null },
+      })
+      expect(updated.body).to.deep.include({ engineProfile: null, modelAccountId: null })
+      const plain = createAgentSchema.parse({ body: { name: 'Agent', models: [validModel] } })
+      expect(plain.body).to.not.have.any.keys('engineProfile', 'modelAccountId')
+    })
+
+    it('AG1 WV-10: refuses an engine profile that is not an object, and an empty account id', () => {
+      for (const engineProfile of [['org_cloud'], 'plan', 3]) {
+        expect(
+          createAgentSchema.safeParse({ body: { name: 'Agent', models: [validModel], engineProfile } }).success,
+        ).to.be.false
+      }
+      expect(
+        updateAgentSchema.safeParse({ params: { agentKey: 'agent-1' }, body: { modelAccountId: '' } }).success,
+      ).to.be.false
+    })
+
     it('should accept sendUserContext true and false', () => {
       expect(
         createAgentSchema.safeParse({
@@ -2884,6 +3183,17 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(result.success).to.be.true
       if (result.success) {
         expect(result.data.body.models).to.be.undefined
+      }
+    })
+
+    it('leaves sharing and the service-account flag out of a description-only update', () => {
+      const result = updateAgentSchema.safeParse({
+        params: { agentKey: 'my-agent' },
+        body: { description: 'New description' },
+      })
+      expect(result.success).to.be.true
+      if (result.success) {
+        expect(result.data.body).to.not.have.any.keys('shareWithOrg', 'isServiceAccount')
       }
     })
 

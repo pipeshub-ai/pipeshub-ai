@@ -1,17 +1,28 @@
+"""Unit-test defaults for the whole tree."""
+
+from __future__ import annotations
+
 import contextlib
 import gc
 import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 import pytest
 
+from app.sandbox.roots import SANDBOX_ROOT_ENV
 from tests.support.edition_defaults import unit_test_fixtures
+from tests.support.mock_config_ai_mode import (
+    _ai_mode_of_a_mock_config_is_cloud,  # noqa: F401  (autouse)
+)
 from tests.support.mock_config_epoch import (
     _epoch_of_a_collection_whose_config_is_a_mock,  # noqa: F401  (autouse)
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 @pytest.fixture(autouse=True)
@@ -57,6 +68,36 @@ def _fresh_connector_name_cache() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_last_read_knowledge_graph_flags() -> None:
+    """A failed settings read answers the org's last good read (``knowledge_graph_flags``); a test must not see another's."""
+    platform_settings = sys.modules.get("app.services.featureflag.platform_settings")
+    if platform_settings is not None:
+        platform_settings.reset_last_read_knowledge_graph_flags()
+
+
+@pytest.fixture(autouse=True)
+def _a_state_that_decided_no_knowledge_graph_policy_gets_the_default_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request that decided no knowledge-graph policy is served the closed one (``CLOSED_POLICY``: no entity tools,
+    no record query). Most knowledge-graph tests build a bare state and assert what the tools do with the defaults, so
+    they get those; the test of the closed policy itself reads it from a private copy of the module."""
+    policy = sys.modules.get("app.agents.agent_loop.knowledge_graph_policy")
+    if policy is not None:
+        monkeypatch.setattr(policy, "CLOSED_POLICY", policy.KnowledgeGraphPolicy())
+
+
+@pytest.fixture(autouse=True)
+def _fresh_libreoffice_probe_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A LibreOffice probe's answer, its task and the sample it made are kept per process (``libreoffice_convert``);
+    a test must not see another's. A real odt probe left a finished task that a later "starts no probe" check counted,
+    and a sample a fake run made would stand in for the one a later profile probe makes."""
+    libreoffice_convert = sys.modules.get("app.utils.libreoffice_convert")
+    if libreoffice_convert is not None:
+        monkeypatch.setattr(libreoffice_convert, "_format_probe_results", {})
+        monkeypatch.setattr(libreoffice_convert, "_probes_in_flight", {})
+        monkeypatch.setattr(libreoffice_convert, "_probe_samples", {})
+
+
+@pytest.fixture(autouse=True)
 def _no_registered_caller_node_ensurer() -> None:
     """Building the entity message handler registers its caller-node ensurer process-wide; a test must not see
     another's (a mocked one would answer every missing-user lookup)."""
@@ -66,8 +107,54 @@ def _no_registered_caller_node_ensurer() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _toolset_registry_as_found() -> Iterator[None]:
+    """The toolset registry is one per process. A test that discovered toolsets into it (a service's lifespan, a
+    token refresh reading the real registry) left them all there, and an agent built later in the worker then held
+    every toolset: past the lazy-tools threshold, so the tools it showed depended on which files ran before it. What a
+    test adds or swaps is put back; what was registered while the suite was collected stays."""
+    module = sys.modules.get("app.agents.registry.toolset_registry")
+    registry = module.ToolsetRegistry._instance if module is not None else None
+    toolsets = dict(registry._toolsets) if registry is not None else None
+    yield
+    module = sys.modules.get("app.agents.registry.toolset_registry")
+    if module is None:
+        return
+    module.ToolsetRegistry._instance = registry
+    if registry is not None:
+        registry._toolsets.clear()
+        registry._toolsets.update(toolsets)
+
+
+@pytest.fixture(autouse=True)
+def _connector_classes_as_found() -> Iterator[None]:
+    """The connector classes are one registry per process. A test that ran the connector service's registry setup
+    applied the build's overrides to it (a subclass swapped in, or a connector removed), and a later test then looked
+    a connector up and found another class or none. It is put back after each test."""
+    module = sys.modules.get("app.connectors.core.factory.connector_factory")
+    classes = dict(module.ConnectorFactory._connector_registry) if module is not None else None
+    yield
+    module = sys.modules.get("app.connectors.core.factory.connector_factory")
+    if module is not None and classes is not None:
+        module.ConnectorFactory._connector_registry.clear()
+        module.ConnectorFactory._connector_registry.update(classes)
+
+
+@pytest.fixture(autouse=True)
+def _scope_generation_as_found() -> Iterator[None]:
+    """The scope generation is resolved once per process, as a service starts. A test that ran a service's lifespan
+    against a mocked config resolved it as unavailable (-2), and every stamp written later in the worker was then
+    untrusted. It is put back after each test."""
+    module = sys.modules.get("app.services.permissions.scope_fields")
+    previous = module._resolved["generation"] if module is not None else None
+    yield
+    module = sys.modules.get("app.services.permissions.scope_fields")
+    if module is not None:
+        module.set_resolved_generation(previous)
+
+
+@pytest.fixture(autouse=True)
 def _service_container_leaves_no_wiring() -> Iterator[None]:
-    """Unwire the connector service's container after each test.
+    """Unwire the connector service's containers after each test.
 
     Importing ``app.connectors_main`` builds its container, and building it wires the
     router, the signed-URL module and the others in its ``wiring_config`` (it wires again
@@ -83,9 +170,11 @@ def _service_container_leaves_no_wiring() -> Iterator[None]:
 
 
 def _unwire_connector_service() -> None:
-    container = getattr(sys.modules.get("app.connectors_main"), "container", None)
-    if container is not None:
-        container.unwire()
+    # The Knowledge Hub read service builds a connector container of its own at import, wiring the same modules.
+    for module in ("app.connectors_main", "app.kh_read_main"):
+        container = getattr(sys.modules.get(module), "container", None)
+        if container is not None:
+            container.unwire()
 
 
 @pytest.fixture
@@ -100,6 +189,16 @@ def frozen_heap() -> Iterator[None]:
     gc.freeze()
     yield
     gc.unfreeze()
+
+
+@pytest.fixture(autouse=True)
+def _heap_left_unfrozen() -> Iterator[None]:
+    """A service lifespan freezes the process's heap for good (``freeze_startup_heap``). In a test worker that would keep
+    every later test's garbage of that moment out of collection, so a test that froze more is followed by an unfreeze."""
+    was_frozen = gc.get_freeze_count()
+    yield
+    if gc.get_freeze_count() > was_frozen:
+        gc.unfreeze()
 
 
 _LEAK_PREFIX = "pipeshub_"
@@ -122,9 +221,16 @@ def _private_temp_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]
     # AF_UNIX socket paths that tests build below it keep their headroom (107 chars).
     private = tempfile.mkdtemp(prefix="pt")
     tempfile.tempdir = private
+    # run_code's executors keep a lasting ``pipeshub_sandbox*`` root under the temp folder by design (R13-ROOT);
+    # an operator root keeps those out of the leak check without hiding what a run leaves in them.
+    sandbox_root_set = SANDBOX_ROOT_ENV in os.environ
+    if not sandbox_root_set:
+        os.environ[SANDBOX_ROOT_ENV] = os.path.join(private, "sandbox-roots")
     try:
         yield private
     finally:
+        if not sandbox_root_set:
+            os.environ.pop(SANDBOX_ROOT_ENV, None)
         tempfile.tempdir = previous
         shutil.rmtree(private, ignore_errors=True)
 
@@ -196,3 +302,12 @@ def _bind_unit_test_fixtures() -> None:
 
 
 _bind_unit_test_fixtures()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_waiting_backfill_state() -> None:
+    """The sweep keeps the waiting-marker backfill's progress per organisation in the module: a test starts with none."""
+    import app.indexing_main as im
+
+    im._BACKFILL_STATES.clear()
+    im._BACKFILL_CLEAN_CYCLES.clear()

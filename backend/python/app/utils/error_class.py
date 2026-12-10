@@ -6,8 +6,8 @@ answers "retry?" and ``agents/agent_loop/error_classification`` gives user-facin
 where the latter is also imported, call this module qualified:
 ``from app.utils import error_class`` then ``error_class.classify_error(exc)``.
 
-SDK exception types (openai, anthropic, starlette, httpx, aiohttp) are looked up in
-``sys.modules`` rather than imported: an SDK that was never loaded cannot have raised.
+SDK and driver exception types (openai, anthropic, starlette, httpx, aiohttp, neo4j, redis, aiokafka, asyncpg) are looked
+up in ``sys.modules`` rather than imported: an SDK that was never loaded cannot have raised.
 """
 
 import asyncio
@@ -21,11 +21,14 @@ import sys
 import textwrap
 import traceback
 import weakref
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 
-from app.agent_loop_lib.core.exceptions import RunCancelled, TransportError
 from app.services.base_client import ServiceAuthRefusedError
-from app.services.messaging.error_classifier import CONTENT_ERRORS, extract_status_code
+from app.services.messaging.error_classifier import (
+    CONTENT_ERRORS,
+    extract_status_code,
+    is_budget_refusal,
+)
 from app.utils.log_redaction import (
     URL_PATTERN,
     redact_error_for_log,
@@ -36,6 +39,10 @@ from app.utils.oauth_errors import (
     CLIENT_REJECTED_ERROR_CODES,
     is_permanent_grant_rejection,
 )
+
+# The kernel module itself, not the legacy app.agent_loop_lib path: that package installs the agent loop's
+# composition, and the harness worker imports this module while it must stay free of the loop stack (D-7).
+from harness_core.kernel.core.exceptions import RunCancelled, TransportError
 
 ERROR_CLASSES: frozenset[str] = frozenset({
     "auth_expired", "forbidden", "not_found", "rate_limited", "timeout", "upstream_5xx",
@@ -114,6 +121,11 @@ def chain_has(exc: BaseException, *types: type[BaseException]) -> bool:
     return chain_link(exc, *types) is not None
 
 
+def chain_or_members_have(exc: BaseException, *types: type[BaseException]) -> bool:
+    """Whether a link of ``exc``'s chain, or of a member's chain through exception groups in it, is one of ``types``."""
+    return any(isinstance(link, types) for link in _links_and_members(exc))
+
+
 def first_leaf(exc: BaseException) -> BaseException:
     """The first exception in ``exc`` that isn't a group: what a task group's failure was."""
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
@@ -132,7 +144,7 @@ def quotes_content(exc: BaseException) -> bool:
     # The parsing service's error message quotes the record's name, and its client copies it (ParsingClientError).
     quoting = (*CONTENT_ERRORS, *_types("pydantic", "ValidationError"),
                *_types("app.services.parsing.client", "ParsingClientError"))
-    return any(isinstance(link, quoting) for link in _links_and_members(exc))
+    return chain_or_members_have(exc, *quoting)
 
 
 def _links_and_members(exc: BaseException) -> Iterator[BaseException]:
@@ -170,6 +182,10 @@ def _classify_link(link: BaseException) -> str | None:
         return stamped
     if isinstance(link, (asyncio.CancelledError, concurrent.futures.CancelledError, RunCancelled)):
         return "cancelled"
+    # The model gateway's budget refusal (HTTP 402 by default): a limit being reached, not a malformed request and not
+    # an upstream fault, whatever status this SDK reports it with.
+    if is_budget_refusal(link, this_link_only=True):
+        return "rate_limited"
     if (
         isinstance(link, ServiceAuthRefusedError)
         or getattr(link, "code", None) == _LLM_NOT_CONFIGURED
@@ -185,7 +201,8 @@ def _classify_link(link: BaseException) -> str | None:
         if is_permanent_grant_rejection(str(link), error_code, status=status if isinstance(status, int) else None):
             return "auth_expired"
     if isinstance(link, (TimeoutError, *_types("httpx", "TimeoutException"), *_types("aiohttp", "ServerTimeoutError"),
-                         *_types("openai", "APITimeoutError"))):
+                         *_types("openai", "APITimeoutError"), *_types("redis.exceptions", "TimeoutError"),
+                         *_types("aiokafka.errors", "KafkaTimeoutError", "RequestTimedOutError"))):
         return "timeout"
     if isinstance(link, (*OUR_BUGS, *_types("pydantic", "ValidationError"))):
         return "internal"
@@ -195,8 +212,16 @@ def _classify_link(link: BaseException) -> str | None:
         and not (status >= 500 and isinstance(link, _types("starlette.exceptions", "HTTPException")))
     ):
         return _status_class(status)
+    # A refused password or ACL (NOPERM) is our configuration, not an outage, even with a redis ConnectionError as context.
+    if isinstance(link, _types("redis.exceptions", "AuthenticationError", "AuthorizationError", "NoPermissionError")):
+        return "internal"
     if isinstance(link, (ConnectionError, socket.gaierror, *_types("httpx", "TransportError"),
-                         *_types("aiohttp", "ClientConnectionError"), *_types("openai", "APIConnectionError"))):
+                         *_types("aiohttp", "ClientConnectionError"), *_types("openai", "APIConnectionError"),
+                         *_types("neo4j.exceptions", "ServiceUnavailable", "SessionExpired"),
+                         *_types("redis.exceptions", "ConnectionError"),
+                         *_types("aiokafka.errors", "KafkaConnectionError", "NodeNotReadyError"),
+                         *_types("asyncpg.exceptions", "PostgresConnectionError", "TooManyConnectionsError",
+                                 "AdminShutdownError", "CrashShutdownError", "CannotConnectNowError"))):
         return "unavailable"
     if isinstance(link, (*CONTENT_ERRORS, json.JSONDecodeError, UnicodeDecodeError)):
         return "bad_request"
@@ -219,6 +244,59 @@ def classify_error(exc_or_status: BaseException | int) -> str:
     except Exception:
         pass
     return "internal"
+
+
+_RETRY_LATER = frozenset({"unavailable", "timeout"})
+
+
+def retry_later(exc: BaseException) -> bool:
+    """Whether ``exc`` is a store or service that could not answer just now (``unavailable`` or ``timeout``), not a fault of
+    ours: the same request is worth sending again. The first decisive link of the chain decides, as in :func:`classify_error`;
+    an exception group in it decides by its members, and only when every one of them is retry-later, so a bug beside an
+    outage is still a bug. Never raises."""
+    # Only links still being walked: a member met again beside its twin (a shared cause) is judged again, not a loop.
+    active: set[int] = set()
+
+    def walk(error: BaseException) -> bool:
+        entered: list[int] = []
+        try:
+            for link in _chain(error):
+                if id(link) in active:  # a member that points back at its group
+                    return False
+                active.add(id(link))
+                entered.append(id(link))
+                if isinstance(link, BaseExceptionGroup):
+                    return bool(link.exceptions) and all(walk(member) for member in link.exceptions)
+                found = _classify_link(link)
+                if found is not None:
+                    return found in _RETRY_LATER
+            return classify_error(error) in _RETRY_LATER  # no decisive link: a retryable transport error is still one
+        finally:
+            active.difference_update(entered)
+
+    try:
+        return walk(exc)
+    except Exception:
+        return False
+
+
+def first_to_raise(failures: list[Exception]) -> Exception:
+    """Of several failures, the one to raise: the first that is not an outage (a bug of ours stays one), else the first."""
+    return next((e for e in failures if not retry_later(e)), failures[0])
+
+
+async def attempt_each(items: list[str], delete: Callable[[str], Awaitable[None]], what: str) -> None:
+    """Runs ``delete`` on every item, the rest too when one fails; then raises :func:`first_to_raise` of the failures."""
+    failures: list[Exception] = []
+    for item in items:
+        try:
+            await delete(item)
+        except Exception as e:
+            failures.append(e)
+    if failures:
+        first = first_to_raise(failures)
+        first.add_note(f"{len(failures)} of {len(items)} {what} failed")
+        raise first
 
 
 def provider_code(exc: BaseException) -> str | None:
@@ -413,7 +491,8 @@ def hide_record_text(record: logging.LogRecord) -> None:
 
 def log_failure(
     logger: logging.Logger, event: str, exc: BaseException, /, *,
-    level: int | None = None, error_class: str | None = None, include_error_text: bool = True, **fields: object,
+    level: int | None = None, error_class: str | None = None, include_error_text: bool = True, stacklevel: int = 1,
+    **fields: object,
 ) -> None:
     """The one failure line, at the layer that handles ``exc``.
 
@@ -425,7 +504,9 @@ def log_failure(
     whose text can echo what was sent (tool arguments in an MCP or OpenAPI server's answer); the
     stack written at ERROR then keeps its frames but shows each exception as ``Type: <message omitted>``, and the record
     carries that stack as ``exc_text`` only, with no ``exc_info``. A chain that :func:`mark_error` stamped with
-    ``hide_text`` (a database driver's error) is always logged that way. Never raises: it runs inside ``except`` blocks.
+    ``hide_text`` (a database driver's error) is always logged that way. ``stacklevel`` is ``logging``'s: a
+    wrapper that logs for its caller (``harness_core.log_lines``) passes how many frames up the caller is.
+    Never raises: it runs inside ``except`` blocks.
     """
     try:
         include_error_text = include_error_text and not _hides_text(exc)
@@ -445,7 +526,7 @@ def log_failure(
                 redact_error_for_log(_chain_text(exc), max_len=_MAX_ERROR_MESSAGE) if include_error_text else None
             ),
         })
-        filename, lineno, func, _ = logger.findCaller(stacklevel=2)
+        filename, lineno, func, _ = logger.findCaller(stacklevel=1 + stacklevel)
         # Without error text, no exc_info: a handler or formatter that reads it would print the raw message.
         exc_info = (type(exc), exc, exc.__traceback__) if with_stack and include_error_text else None
         record = logger.makeRecord(logger.name, emitted, filename, lineno, event, (), exc_info, func, extra)
@@ -459,7 +540,7 @@ def log_failure(
     except Exception:
         # Text-free on purpose: this path skips the masking and include_error_text.
         with contextlib.suppress(Exception):
-            logger.log(level or logging.ERROR, event, extra={"error_type": type(exc).__name__}, stacklevel=2)
+            logger.log(level or logging.ERROR, event, extra={"error_type": type(exc).__name__}, stacklevel=1 + stacklevel)
 
 
 def log_unit_end(

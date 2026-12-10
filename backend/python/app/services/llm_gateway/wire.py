@@ -9,7 +9,7 @@ httpx client a model holds: the **request** event marks "sent" and caps the conn
 **response** event records the status. Bedrock goes through botocore events. Hooks only read the
 contextvars and never raise, with one exception: a stage job's ``SendMeter`` refuses a request before it
 leaves once the job has no failed sends left (``SendAllowanceSpent``), so an SDK's own retries cannot take a
-job past its absolute cap.
+job past its send cap.
 
 Judging a finished call (``WireOutcome.judge``):
 
@@ -21,8 +21,11 @@ Judging a finished call (``WireOutcome.judge``):
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import json
 import logging
+import threading
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -98,18 +101,37 @@ class SendMeter:
     """The failed sends of one stage job's run, and how many more it may make.
 
     A failed send is a request that did not bring back a usable answer: a failed attempt, or a request an SDK
-    retried. ``allowance`` is what the job's pause budget has left (``absolute cap - sends so far``); None is no
+    retried. ``allowance`` is what the job's pause budget has left (``send cap - sends so far``, at most one per run); None is no
     bound. The request hook refuses a request when this run's failed sends, plus the requests the current call
     has already made (each one an SDK retry would supersede), reach it.
     """
 
     allowance: int | None = None
     failed: int = 0
+    # Calls of this run that hold a slot for a request of their own (``LLMGateway`` takes one before an attempt): a request in
+    # flight is not yet a failure, but it may become one, so it is counted against the allowance. Without this, calls made
+    # concurrently in one run all pass the check before any of them fails and put more requests on the wire than the allowance.
+    inflight: int = 0
+    _released: asyncio.Event | None = field(default=None, repr=False, compare=False)
 
-    def remaining(self, in_call: int = 0) -> int | None:
+    def release_slot(self) -> None:
+        self.inflight -= 1
+        if self._released is not None:
+            self._released.set()
+
+    async def wait_for_release(self) -> None:
+        """Wait until a call of this run gives its slot back (a sibling finished, with an answer or a failure)."""
+        if self._released is None:
+            self._released = asyncio.Event()
+        self._released.clear()
+        await self._released.wait()
+
+    def remaining(self, in_call: int = 0, others: int = 0) -> int | None:
+        """What the allowance has left after this run's failures, the requests of other calls in flight (``others``) and the
+        requests the current call has already made (``in_call``)."""
         if self.allowance is None:
             return None
-        return max(0, self.allowance - self.failed - in_call)
+        return max(0, self.allowance - self.failed - others - in_call)
 
 
 _meter: ContextVar[SendMeter | None] = ContextVar("llm_send_meter", default=None)
@@ -125,6 +147,16 @@ def metered(meter: SendMeter) -> Iterator[SendMeter]:
         _meter.reset(token)
 
 
+@contextlib.contextmanager
+def unmetered() -> Iterator[None]:
+    """Requests made inside this block are not a stage job's sends (the gateway's own health probe)."""
+    token = _meter.set(None)
+    try:
+        yield
+    finally:
+        _meter.reset(token)
+
+
 def current_meter() -> SendMeter | None:
     return _meter.get()
 
@@ -135,7 +167,8 @@ def admit_request() -> None:
     if meter is None or meter.allowance is None:
         return
     outcome = _current.get()
-    if meter.remaining(outcome.requests if outcome is not None else 0) == 0:
+    # This call's own slot is one of ``inflight``; the others are its siblings' requests.
+    if meter.remaining(outcome.requests if outcome is not None else 0, max(0, meter.inflight - 1)) == 0:
         if outcome is not None:
             outcome.allowance_refused = True
         raise SendAllowanceSpent("the stage job has used its sends; this request was not sent")
@@ -187,13 +220,55 @@ def current_wire() -> WireOutcome | None:
     return _current.get()
 
 
+_counter: ContextVar[Any] = ContextVar("llm_wire_request_counter", default=None)
+_count_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def count_requests(counter: Any) -> Iterator[Any]:  # noqa: ANN401 - anything with an int ``wire_requests``
+    """Add every request the hooks see inside this block to ``counter.wire_requests`` (a ticket, or a floor count).
+
+    The count is independent of ``wire_scope``: a caller's own scope keeps judging its call, and this one only counts. A hop to a
+    thread that copies the context is counted: ``asyncio.to_thread`` does so itself, while ``loop.run_in_executor(None, fn)`` does
+    not and needs ``contextvars.copy_context().run`` (``run_in_executor(None, ctx.run, fn)``). A request sent from a bare
+    ``ThreadPoolExecutor`` worker is not counted, so a call that fans out that way is charged its expected cost and no more."""
+    token = _counter.set(counter)
+    try:
+        yield counter
+    finally:
+        _counter.reset(token)
+
+
+def _count_request() -> None:
+    counter = _counter.get()
+    if counter is not None:
+        with _count_lock:  # a fan-out sends from several threads at once
+            counter.wire_requests += 1
+
+
 def note_request_sent() -> None:
+    with contextlib.suppress(Exception):
+        _count_request()
     outcome = _current.get()
     if outcome is not None:
         outcome.sent = True
         outcome.requests += 1
         # A new request supersedes the last answer: an SDK retry decides the call's outcome.
         outcome.status = None
+
+
+def forget_last_request() -> None:
+    """Drop this call's last request from its wire evidence: the provider refused it for its shape, and the caller sends
+    it again changed. Without this the gateway would settle it as a failed send once the call succeeds."""
+    outcome = _current.get()
+    if outcome is None or outcome.requests == 0:
+        return
+    outcome.requests -= 1
+    if outcome.responses and outcome.statuses:
+        outcome.responses -= 1
+        outcome.statuses.pop()
+    outcome.status = outcome.statuses[-1] if outcome.statuses else None
+    outcome.sent = outcome.requests > 0
 
 
 def note_response(status: int, retry_after: float | None = None) -> None:
@@ -258,9 +333,46 @@ def _request_hook(request: httpx.Request) -> None:
         cap_connect_timeout(request)
 
 
+def _wants_usage(response: httpx.Response) -> bool:
+    """An embeddings response under a counter: it is tallied, with the provider's count or as unreported."""
+    return _counter.get() is not None and response.request.url.path.endswith("/embeddings")
+
+
+def _note_usage(body: bytes | None) -> None:
+    """Add the provider's own count of the tokens it was sent (``usage.prompt_tokens``) to the counter in scope, when it has a
+    ``wire_tokens`` field: the bucket charged an estimate, and this is what the provider's limit is judged on. A response without a
+    count (``body`` None: not a 200, or its body could not be read) is tallied in ``wire_unreported``, so the settle keeps that
+    request's share of the charge: every counted request lands on one side or the other."""
+    counter = _counter.get()
+    if counter is None or not hasattr(counter, "wire_tokens"):
+        return
+    used = None
+    with contextlib.suppress(Exception):
+        if body is None:
+            raise ValueError("no body")
+        # The count sits after the vectors: read only that object, not a body of megabytes of base64 on the event loop.
+        at = body.rfind(b'"usage"')
+        if at >= 0:
+            start = body.index(b"{", at)
+            usage, _end = json.JSONDecoder().raw_decode(body[start:].decode("utf-8", "ignore"))
+            used = usage.get("prompt_tokens", usage.get("total_tokens"))
+    with _count_lock:
+        if isinstance(used, int) and not isinstance(used, bool) and used >= 0:
+            counter.wire_tokens = (counter.wire_tokens or 0) + used
+        else:
+            counter.wire_unreported += 1
+
+
 def _response_hook(response: httpx.Response) -> None:
     with contextlib.suppress(Exception):
         note_response(response.status_code, parse_retry_after(response.headers))
+    with contextlib.suppress(Exception):
+        if _wants_usage(response):
+            body = None
+            if response.status_code == 200:
+                with contextlib.suppress(Exception):
+                    body = response.read()
+            _note_usage(body)
 
 
 async def _async_request_hook(request: httpx.Request) -> None:
@@ -268,7 +380,15 @@ async def _async_request_hook(request: httpx.Request) -> None:
 
 
 async def _async_response_hook(response: httpx.Response) -> None:
-    _response_hook(response)
+    with contextlib.suppress(Exception):
+        note_response(response.status_code, parse_retry_after(response.headers))
+    with contextlib.suppress(Exception):
+        if _wants_usage(response):
+            body = None
+            if response.status_code == 200:
+                with contextlib.suppress(Exception):
+                    body = await response.aread()
+            _note_usage(body)
 
 
 def has_wire_hook(client: Any) -> bool:  # noqa: ANN401 - SDK clients are duck-typed across providers
@@ -308,6 +428,12 @@ def _children(obj: object) -> Iterator[object]:
         yield from list(obj.values())
 
 
+def _hops(obj: object) -> int:
+    """Depth one step from ``obj`` costs. A transparent wrapper (a rate-limiting embeddings client) only forwards to what it
+    wraps, so looking through it is free: a client reached unwrapped is still reached once it is wrapped."""
+    return 0 if getattr(type(obj), "wire_transparent", False) else 1
+
+
 def find_http_clients(model: object, max_depth: int = _MAX_DEPTH) -> list[httpx.Client | httpx.AsyncClient]:
     """Every httpx client reachable from ``model`` within ``max_depth`` attribute hops.
 
@@ -331,8 +457,9 @@ def find_http_clients(model: object, max_depth: int = _MAX_DEPTH) -> list[httpx.
             return
         if depth >= max_depth:
             return
+        hop = _hops(obj)
         for child in _children(obj):
-            walk(child, depth + 1)
+            walk(child, depth + hop)
 
     walk(model, 0)
     return found
@@ -356,8 +483,9 @@ def _boto_clients(model: object) -> list[Any]:
             return
         if depth >= 2:
             return
+        hop = _hops(obj)
         for child in _children(obj):
-            walk(child, depth + 1)
+            walk(child, depth + hop)
 
     walk(model, 0)
     return found
@@ -381,8 +509,9 @@ def _genai_api_clients(model: object) -> list[Any]:
             return
         if depth >= 3:
             return
+        hop = _hops(obj)
         for child in _children(obj):
-            walk(child, depth + 1)
+            walk(child, depth + hop)
 
     walk(model, 0)
     return found
@@ -442,6 +571,17 @@ def install_boto_hooks(client: Any) -> bool:  # noqa: ANN401 - botocore client
 LOCAL_PROVIDERS = frozenset({"default", "huggingFace", "sentenceTransformers"})
 
 
+def is_observable(model: object) -> bool:
+    """Whether the wire hooks see this model's requests: it has clients, and every one of them carries the hook. A client
+    that merely exists is not observed (a model built outside ``instrument_model``): its requests would be taken for
+    "never sent"."""
+    try:
+        clients = [*find_http_clients(model), *_boto_clients(model)]
+        return bool(clients) and all(has_wire_hook(c) for c in clients)
+    except Exception:  # an object graph that cannot be walked is not observable
+        return False
+
+
 def _is_chat_model(model: object) -> bool:
     """A LangChain chat model (a stand-in object in a test is not one). Only chat models go through the
     gateway, so only they are refused when they cannot be observed; an embeddings model is hooked when it can be."""
@@ -461,17 +601,23 @@ def _in_paid_indexing_workload() -> bool:
 
 
 _unhooked: dict[tuple[str, str], int] = {}
+# Models are built on any thread while ``/health`` reads the table from a health thread: a lock, so the read never
+# iterates a dict that is growing ("dictionary changed size during iteration").
+_unhooked_lock = threading.Lock()
 
 
 def note_unhooked(provider: str, model: object) -> None:
     key = (provider, type(model).__name__)
-    _unhooked[key] = _unhooked.get(key, 0) + 1
+    with _unhooked_lock:
+        _unhooked[key] = _unhooked.get(key, 0) + 1
 
 
 def hook_status() -> dict[str, object]:
     """For ``/health``: the models built with no wire hook. Their outages are judged from the exception the wrapper raised
     (the fallback), which misreads some wrappers, so an operator should know which ones they are."""
-    models = [{"provider": p, "model": m, "count": n} for (p, m), n in sorted(_unhooked.items())]
+    with _unhooked_lock:
+        snapshot = dict(_unhooked)
+    models = [{"provider": p, "model": m, "count": n} for (p, m), n in sorted(snapshot.items())]
     return {"unhooked": models, "warning": bool(models)}
 
 

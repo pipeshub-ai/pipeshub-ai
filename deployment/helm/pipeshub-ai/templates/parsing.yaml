@@ -6,6 +6,60 @@ carry the label pipeshub.ai/workload=parsing, so other charts can select them by
 and nothing else.
 */ -}}
 {{- $name := include "pipeshub-ai.parsingName" . }}
+{{- /*
+The stop, in one order (see parsing.drain in values.yaml): not ready and serving for the delay, then the stop notice and
+uvicorn's shutdown with the in-flight bound, inside which a parse still running is answered "stopping, send it again" after
+the answer window, then the join of cut parses, then Docling's stop. The three times must fit the grace period; an extraEnv
+entry of the same name replaces the chart's value and is the one that is checked. Whole seconds only.
+*/ -}}
+{{- $drain := .Values.parsing.drain | default dict }}
+{{- $grace := int .Values.parsing.terminationGracePeriodSeconds }}
+{{- $unwindJoin := 20 }}
+{{- $doclingStop := 10 }}
+{{- /* CANCEL_CLEANUP_WAIT_S (5) plus DRAIN_BOUND_MARGIN_SECONDS (5) of the service, kept inside the in-flight bound. */ -}}
+{{- $cancelCleanup := 10 }}
+{{- $extra := dict }}
+{{- $drainNames := list "PARSING_DRAIN_DELAY_SECONDS" "PARSING_DRAIN_INFLIGHT_SECONDS" "PARSING_DRAIN_ANSWER_SECONDS" }}
+{{- /* A drain entry with a blank value is "not set": it is neither checked nor rendered, so the chart's value stands. */}}
+{{- range .Values.parsing.extraEnv }}
+{{- $v := toString .value }}
+{{- if not (and (has .name $drainNames) (hasKey . "value") (or (eq $v "") (eq $v "<nil>"))) }}{{- $_ := set $extra .name $v }}{{- end }}
+{{- end }}
+{{- $delayRaw := ternary (get $extra "PARSING_DRAIN_DELAY_SECONDS") (toString $drain.delaySeconds) (hasKey $extra "PARSING_DRAIN_DELAY_SECONDS") }}
+{{- /* An empty or null delay is "not set": the chart picks 10 s, or less when the grace period leaves no room for more
+(down to 0, the earlier behaviour), so that an upgrade that did not touch the setting still renders. */}}
+{{- if or (eq $delayRaw "") (eq $delayRaw "<nil>") }}
+{{- $delayRaw = toString (max 0 (min 10 (sub $grace 45))) }}
+{{- else if not (regexMatch "^[0-9]+$" $delayRaw) }}
+{{- fail (printf "parsing.drain.delaySeconds (or the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv) must be a whole number of seconds, 0 or more, or empty; got %q" $delayRaw) }}
+{{- end }}
+{{- $delay := int $delayRaw }}
+{{- $inflightRaw := ternary (get $extra "PARSING_DRAIN_INFLIGHT_SECONDS") (toString $drain.inflightSeconds) (hasKey $extra "PARSING_DRAIN_INFLIGHT_SECONDS") }}
+{{- $answerRaw := ternary (get $extra "PARSING_DRAIN_ANSWER_SECONDS") (toString $drain.answerSeconds) (hasKey $extra "PARSING_DRAIN_ANSWER_SECONDS") }}
+{{- /* An empty or null value means "computed". */}}
+{{- if or (eq $inflightRaw "") (eq $inflightRaw "<nil>") }}{{ $inflightRaw = "" }}{{ end }}
+{{- if or (eq $answerRaw "") (eq $answerRaw "<nil>") }}{{ $answerRaw = "" }}{{ end }}
+{{- range $label, $raw := dict "parsing.drain.inflightSeconds" $inflightRaw "parsing.drain.answerSeconds" $answerRaw }}
+{{- if and (ne $raw "") (not (regexMatch "^[0-9]+$" $raw)) }}
+{{- fail (printf "%s must be a whole number of seconds, 0 or more, or empty; got %q" $label $raw) }}
+{{- end }}
+{{- end }}
+{{- /* Delay 0 keeps the earlier behaviour: no in-flight bound, the answer window is the grace period less 20 s. */}}
+{{- $legacy := and (eq $delay 0) (eq $inflightRaw "") }}
+{{- $inflight := 0 }}
+{{- $answer := 0 }}
+{{- if $legacy }}
+{{- $answer = ternary (int $answerRaw) (max 5 (sub $grace 20)) (ne $answerRaw "") }}
+{{- if and (ne $answerRaw "") (gt (add $answer 20) $grace) }}
+{{- fail (printf "the parse drain answer window (%d s) leaves less than 20 s before parsing.terminationGracePeriodSeconds (%d): the pod would be killed before a parse still running could be answered. Lower parsing.drain.answerSeconds (or the PARSING_DRAIN_ANSWER_SECONDS entry of parsing.extraEnv)" $answer $grace) }}
+{{- end }}
+{{- else }}
+{{- $inflight = ternary (int $inflightRaw) (sub (sub (sub $grace $delay) $unwindJoin) $doclingStop) (ne $inflightRaw "") }}
+{{- $answer = ternary (int $answerRaw) (sub $inflight $cancelCleanup) (ne $answerRaw "") }}
+{{- if or (lt $answer 5) (gt (add $answer $cancelCleanup) $inflight) (gt (add (add (add $delay $inflight) $unwindJoin) $doclingStop) $grace) }}
+{{- fail (printf "parsing.terminationGracePeriodSeconds (%d) is too short for the stop sequence: delay %d + in-flight bound %d + %d for the join of cut parses + %d for Docling's stop must fit it, and the answer window (%d, at least 5) plus %d must fit inside the in-flight bound. Raise the grace period or lower parsing.drain.delaySeconds" $grace $delay $inflight $unwindJoin $doclingStop $answer $cancelCleanup) }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -27,7 +81,11 @@ spec:
       pipeshub.ai/workload: parsing
   template:
     metadata:
-      {{- with .Values.parsing.podAnnotations }}
+      {{- $podAnnotations := deepCopy (.Values.parsing.podAnnotations | default dict) }}
+      {{- with include "pipeshub-ai.etcdTls.podAnnotation" . | fromYaml }}
+      {{- $podAnnotations = merge $podAnnotations . }}
+      {{- end }}
+      {{- with $podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -51,7 +109,7 @@ spec:
         - name: parsing
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          image: {{ include "pipeshub-ai.image" (dict "image" .Values.image "global" .Values.global) | quote }}
+          image: {{ include "pipeshub-ai.appImage" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy | default .Values.global.imagePullPolicy }}
           ports:
             - name: parsing
@@ -66,12 +124,28 @@ spec:
             - name: PARSING_MAX_CONCURRENT
               value: {{ .Values.parsing.maxConcurrent | quote }}
             {{- end }}
+            {{- /* Hand-off at shutdown: one order, checked above. */}}
+            {{- if not (hasKey $extra "PARSING_DRAIN_DELAY_SECONDS") }}
+            - name: PARSING_DRAIN_DELAY_SECONDS
+              value: {{ $delay | quote }}
+            {{- end }}
+            {{- if and (not $legacy) (not (hasKey $extra "PARSING_DRAIN_INFLIGHT_SECONDS")) }}
+            - name: PARSING_DRAIN_INFLIGHT_SECONDS
+              value: {{ $inflight | quote }}
+            {{- end }}
+            {{- if not (hasKey $extra "PARSING_DRAIN_ANSWER_SECONDS") }}
+            # A parse still running when the answer window ends is answered "stopping, send it again" instead of being
+            # cut when the pod is killed.
+            - name: PARSING_DRAIN_ANSWER_SECONDS
+              value: {{ $answer | quote }}
+            {{- end }}
             # One worker per pod: the admission count behind PARSING_MAX_CONCURRENT and the
             # saturation metrics is per process, so more workers would admit that many each.
             - name: PARSING_UVICORN_WORKERS
               value: "1"
             {{- range .Values.parsing.extraEnv }}
-            {{- if ne .name "PARSING_UVICORN_WORKERS" }}
+            {{- $v := toString .value }}
+            {{- if and (ne .name "PARSING_UVICORN_WORKERS") (not (and (has .name $drainNames) (hasKey . "value") (or (eq $v "") (eq $v "<nil>")))) }}
             {{- list . | toYaml | nindent 12 }}
             {{- end }}
             {{- end }}
@@ -88,6 +162,9 @@ spec:
               mountPath: /home/user
             - name: app-rootlocal
               mountPath: /root/.local
+            {{- /* appEnv names the etcd client certificate and the root-key file; both live here as on the app pods. */}}
+            {{- include "pipeshub-ai.etcdTlsMount" . | nindent 12 }}
+            {{- include "pipeshub-ai.secretKeyMount" . | nindent 12 }}
             {{- with .Values.volumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -116,7 +193,7 @@ spec:
             failureThreshold: {{ .Values.parsing.healthCheck.readinessProbe.failureThreshold }}
           livenessProbe:
             httpGet:
-              path: /health
+              path: {{ include "pipeshub-ai.parsingLivenessPath" . }}
               port: parsing
             periodSeconds: {{ .Values.parsing.healthCheck.livenessProbe.periodSeconds }}
             timeoutSeconds: {{ .Values.parsing.healthCheck.livenessProbe.timeoutSeconds }}
@@ -148,6 +225,8 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       volumes:
+        {{- include "pipeshub-ai.etcdTlsVolume" (dict "root" . "client" "pipeshub-ai") | nindent 8 }}
+        {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
         - name: app-logs
           emptyDir: {}
         - name: app-home
@@ -199,13 +278,15 @@ spec:
       {{- include "pipeshub-ai.parsingSelectorLabels" . | nindent 6 }}
       pipeshub.ai/workload: parsing
 {{- end }}
-{{- if .Values.networkPolicy.enabled }}
+{{- if include "pipeshub-ai.networkPolicyEnabled" . }}
 ---
 {{- /*
 The parsing pods are a different application name from the main pods, so the main policy does not
 select them. They take parse requests only from the application pods, on the parsing port; anything
 else that needs them (a metrics scraper, for example) is admitted by parsing.networkPolicy.extraIngress.
-Egress is the application policy's own rules.
+Egress is the application policy's own rules (ADR-OPS-04): DNS, the configuration stores they read
+(pipeshub-ai.np.stores lists them as a client), the external model APIs an OCR provider calls, and
+networkPolicy.egress / extraEgress.
 */}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -216,31 +297,38 @@ metadata:
     pipeshub.ai/workload: parsing
 spec:
   podSelector:
-    matchLabels:
-      {{- include "pipeshub-ai.parsingSelectorLabels" . | nindent 6 }}
-      pipeshub.ai/workload: parsing
+    {{- include "pipeshub-ai.np.component" (dict "root" . "component" "parsing") | nindent 4 }}
   policyTypes:
     - Ingress
     - Egress
   ingress:
     - from:
         - podSelector:
-            matchLabels:
-              {{- include "pipeshub-ai.selectorLabels" . | nindent 14 }}
+            {{- include "pipeshub-ai.np.component" (dict "root" . "component" "main") | nindent 12 }}
       ports:
         - protocol: TCP
           port: {{ .Values.parsing.port }}
     {{- with .Values.parsing.networkPolicy.extraIngress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
-  {{- if or .Values.networkPolicy.egress .Values.networkPolicy.extraEgress }}
   egress:
+    {{- include "pipeshub-ai.np.dnsEgress" . | nindent 4 }}
+    {{- include "pipeshub-ai.np.storeEgress" (dict "root" . "component" "parsing") | nindent 4 }}
+    {{- with .Values.networkPolicy.appExternalEgress }}
+    {{- if .enabled }}
+    - to:
+        {{- include "pipeshub-ai.np.ipBlocks" (dict "blocks" .blocks "cluster" $.Values.networkPolicy.clusterCidrs) | nindent 8 }}
+      {{- with .ports }}
+      ports:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
+    {{- end }}
     {{- with .Values.networkPolicy.egress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
     {{- with .Values.networkPolicy.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
-  {{- end }}
 {{- end }}
 {{- end }}

@@ -65,21 +65,20 @@ def _doc(**more: object) -> dict:
 async def _run(ep: EventProcessor, processor: MagicMock, gp: AsyncMock, doc: dict, **payload: object) -> tuple[AsyncMock, MagicMock]:
     gp.get_document.return_value = doc
     gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
-    processor.process_excel_document = MagicMock(side_effect=_gen)
+    processor.process_pptx_document = MagicMock(side_effect=_gen)
     processor.process_md_document = MagicMock(side_effect=_gen)
     with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock, return_value=DedupDecision()), \
-         patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock) as rewrite, \
-         patch.object(ep, "_spawn_abandoned_vrid_cleanup") as cleanup:
+         patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock) as rewrite:
         await _drain(ep.on_event(_payload(**payload)))
-    return rewrite, cleanup
+    return rewrite
 
 
 @pytest.mark.asyncio
 async def test_an_update_of_an_unreconciled_type_leaves_the_record_on_its_old_copy_until_the_commit(swap_on) -> None:
     ep, processor, gp = _processor()
-    rewrite, cleanup = await _run(ep, processor, gp, _doc(), event_type=EventTypes.REINDEX_RECORD.value,
-                                  mime=MimeTypes.XLSX.value, ext=ExtensionTypes.XLSX.value)
-    new_vrid = processor.process_excel_document.call_args[1]["virtual_record_id"]
+    rewrite = await _run(ep, processor, gp, _doc(), event_type=EventTypes.REINDEX_RECORD.value,
+                                  mime=MimeTypes.PPTX.value, ext=ExtensionTypes.PPTX.value)
+    new_vrid = processor.process_pptx_document.call_args[1]["virtual_record_id"]
     assert new_vrid != "X"
     # the pending vrid is written by a compare-and-set that names the vrid replaced, and virtualRecordId is not written
     gp.update_node_fields_if_match.assert_awaited_once_with(
@@ -88,25 +87,23 @@ async def test_an_update_of_an_unreconciled_type_leaves_the_record_on_its_old_co
     assert not any("virtualRecordId" in (c.args[2] if len(c.args) > 2 else {}) for c in gp.update_node.await_args_list)
     # the old copy is not removed before the parse
     rewrite.assert_not_called()
-    cleanup.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_with_the_swap_off_the_record_moves_and_the_old_copy_goes_first_as_it_always_did(monkeypatch) -> None:
     monkeypatch.setattr(keep_old_copy, "swap_allowed", AsyncMock(return_value=False))
     ep, processor, gp = _processor()
-    rewrite, cleanup = await _run(ep, processor, gp, _doc(), event_type=EventTypes.REINDEX_RECORD.value,
-                                  mime=MimeTypes.XLSX.value, ext=ExtensionTypes.XLSX.value)
+    rewrite = await _run(ep, processor, gp, _doc(), event_type=EventTypes.REINDEX_RECORD.value,
+                                  mime=MimeTypes.PPTX.value, ext=ExtensionTypes.PPTX.value)
     gp.update_node_fields_if_match.assert_not_called()
-    rewrite.assert_awaited_once_with("X")
-    cleanup.assert_called_once_with("org-1", "X")
+    rewrite.assert_awaited_once_with("org-1", "X")
 
 
 @pytest.mark.asyncio
 async def test_a_record_without_an_indexed_copy_has_nothing_to_keep(swap_on) -> None:
     ep, processor, gp = _processor()
     await _run(ep, processor, gp, _doc(hasIndexedCopy=False, indexingStatus="NOT_STARTED", virtualRecordId=None),
-               event_type=EventTypes.NEW_RECORD.value, mime=MimeTypes.XLSX.value, ext=ExtensionTypes.XLSX.value, vrid=None)
+               event_type=EventTypes.NEW_RECORD.value, mime=MimeTypes.PPTX.value, ext=ExtensionTypes.PPTX.value, vrid=None)
     gp.update_node_fields_if_match.assert_not_called()
 
 
@@ -128,7 +125,7 @@ async def test_a_lost_pending_write_fails_the_event_so_it_is_retried(swap_on) ->
     gp.update_node_fields_if_match = AsyncMock(return_value=False)
     with pytest.raises(IndexingError):
         await _run(ep, processor, gp, _doc(), event_type=EventTypes.REINDEX_RECORD.value,
-                   mime=MimeTypes.XLSX.value, ext=ExtensionTypes.XLSX.value)
+                   mime=MimeTypes.PPTX.value, ext=ExtensionTypes.PPTX.value)
 
 
 @pytest.mark.asyncio
@@ -138,11 +135,10 @@ async def test_an_earlier_pending_copy_is_released_only_after_the_new_pending_wr
     gp.update_node_fields_if_match = AsyncMock(side_effect=lambda *a, **k: order.append("cas") or True)
     gp.get_document.return_value = _doc(pendingVirtualRecordId="P")
     gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
-    processor.process_excel_document = MagicMock(side_effect=_gen)
+    processor.process_pptx_document = MagicMock(side_effect=_gen)
     with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock, return_value=DedupDecision()), \
-         patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock, side_effect=lambda v: order.append(f"release {v}")), \
-         patch.object(ep, "_spawn_abandoned_vrid_cleanup"):
-        await _drain(ep.on_event(_payload(EventTypes.REINDEX_RECORD.value, MimeTypes.XLSX.value, ExtensionTypes.XLSX.value)))
+         patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock, side_effect=lambda org, v: order.append(f"release {v}")):
+        await _drain(ep.on_event(_payload(EventTypes.REINDEX_RECORD.value, MimeTypes.PPTX.value, ExtensionTypes.PPTX.value)))
     assert order == ["cas", "release P"]
     assert gp.update_node_fields_if_match.await_args.args[3] == {"virtualRecordId": "X", "pendingVirtualRecordId": "P"}
 
@@ -199,7 +195,7 @@ async def _reuse_in_other_collection(ep: EventProcessor, gp: AsyncMock, doc: dic
     from app.events.dedup import DuplicateMatch
 
     twin = {"_key": "twin", "virtualRecordId": "T", "indexingStatus": "COMPLETED", "md5Checksum": "m", "orgId": "org-1"}
-    gp.get_document.return_value = doc
+    gp.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: dict(twin) if key == "twin" else doc)
     ep._copy_twin_edges = AsyncMock()
     ep._vrid_has_stored_content = AsyncMock(return_value=True)
     return await ep._reuse_finished_duplicate(doc, DuplicateMatch(record=twin, same_collection=False, is_processed=True))
@@ -238,12 +234,12 @@ async def test_a_redelivery_resumes_into_the_pending_copy_not_into_the_vrid_the_
     doc = _doc(pendingVirtualRecordId="Y", embedVrid="Y", embedRev="rev", embedDeliveryId="d1", embedDigest="dg")
     gp.get_document.return_value = doc
     gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
-    processor.process_excel_document = MagicMock(side_effect=_gen)
-    data = _payload(EventTypes.REINDEX_RECORD.value, MimeTypes.XLSX.value, ExtensionTypes.XLSX.value)
+    processor.process_pptx_document = MagicMock(side_effect=_gen)
+    data = _payload(EventTypes.REINDEX_RECORD.value, MimeTypes.PPTX.value, ExtensionTypes.PPTX.value)
     data["payload"][DELIVERY_ID_KEY] = "d1"
     with patch("app.events.events.may_resume", spy), \
          patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock, return_value=DedupDecision()), \
-         patch.object(ep, "_spawn_abandoned_vrid_cleanup"), patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock):
+         patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock):
         await _drain(ep.on_event(data))
     assert seen["node_vrid"] == "Y"  # not "X", which the record names
 

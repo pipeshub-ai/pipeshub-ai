@@ -5,8 +5,8 @@ import {
   AIServiceCommand,
   AICommandOptions,
 } from '../../../../src/libs/commands/ai_service/ai.service.command'
-import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum'
 import { Logger } from '../../../../src/libs/services/logger.service'
+import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 
 describe('AIServiceCommand', () => {
@@ -51,7 +51,7 @@ describe('AIServiceCommand', () => {
     new Promise<Response>((resolve, reject) => {
       const signal = init.signal
       if (signal?.aborted) return reject(signal.reason as Error)
-      if (outcome === 'refuse') return reject(new TypeError('fetch failed'))
+      if (outcome === 'refuse') return reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }))
       if (outcome !== 'hang') return resolve(outcome)
       signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true })
     })
@@ -171,15 +171,14 @@ describe('AIServiceCommand', () => {
       expect(reqHeaders).not.to.have.property('x-custom')
     })
 
-    it('should retry on failure and succeed on retry', async () => {
+    it('should retry a read on failure and succeed on retry', async () => {
       fetchStub.onFirstCall().rejects(new Error('network error'))
       fetchStub.onSecondCall().resolves(makeFetchResponse(200, { ok: true }))
 
       const cmd = new AIServiceCommand({
         uri: 'http://ai.local/query',
-        method: HttpMethod.POST,
+        method: HttpMethod.GET,
         headers: { 'content-type': 'application/json' },
-        body: { prompt: 'retry test' },
       })
 
       const clock = sinon.useFakeTimers()
@@ -190,14 +189,13 @@ describe('AIServiceCommand', () => {
       expect(clock.now).to.equal(600)
     })
 
-    it('should throw after exhausting retries', async () => {
+    it('should throw after exhausting retries of a read', async () => {
       fetchStub.rejects(new Error('ai unavailable'))
 
       const cmd = new AIServiceCommand({
         uri: 'http://ai.local/query',
-        method: HttpMethod.POST,
+        method: HttpMethod.GET,
         headers: { 'content-type': 'application/json' },
-        body: { prompt: 'fail' },
       })
 
       const clock = sinon.useFakeTimers()
@@ -211,11 +209,11 @@ describe('AIServiceCommand', () => {
     it('should not retry when maxAttempts is 1', async () => {
       fetchStub.rejects(new Error('ai unavailable'))
 
+      // A read, which would otherwise be retried: only maxAttempts stops it.
       const cmd = new AIServiceCommand({
         uri: 'http://ai.local/query',
-        method: HttpMethod.POST,
+        method: HttpMethod.GET,
         headers: {},
-        body: {},
         timeoutMs: 50,
         maxAttempts: 1,
       })
@@ -333,6 +331,8 @@ describe('AIServiceCommand', () => {
       ]
 
       const mockReader = {
+        cancel: sinon.stub().resolves(),
+        releaseLock: sinon.stub(),
         read: sinon.stub().callsFake(async () => {
           if (readCount < chunks.length) {
             return { done: false, value: chunks[readCount++] }
@@ -381,6 +381,84 @@ describe('AIServiceCommand', () => {
       expect(receivedChunks).to.have.length(2)
       expect(receivedChunks[0]).to.include('chunk1')
       expect(receivedChunks[1]).to.include('chunk2')
+    })
+
+    it('cancels the upstream body and fetch when the consumer disconnects', async () => {
+      const cancel = sinon.spy()
+      const body = new ReadableStream<Uint8Array>({ cancel })
+      fetchStub.resolves(new Response(body))
+      const cmd = new AIServiceCommand({
+        uri: 'http://ai.local/stream', method: HttpMethod.POST, headers: {},
+      })
+      const stream = await cmd.executeStream()
+      const closed = new Promise<void>((resolve) => stream.once('close', resolve))
+      stream.destroy()
+      await closed
+      expect(fetchStub.firstCall.args[1].signal.aborted).to.equal(true)
+      expect(cancel.calledOnce).to.equal(true)
+      expect(body.locked).to.equal(false)
+    })
+
+    it('stops reading when a consumer does not drain the buffer', async () => {
+      let pulls = 0
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulls += 1
+          controller.enqueue(new Uint8Array(65536))
+        },
+      })
+      fetchStub.resolves(new Response(body))
+      const stream = await new AIServiceCommand({
+        uri: 'http://ai.local/stream', method: HttpMethod.POST, headers: {},
+      }).executeStream()
+      stream.read(0)
+      await new Promise((resolve) => setImmediate(resolve))
+      const stoppedAt = pulls
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(pulls).to.equal(stoppedAt)
+      expect(pulls).to.be.at.most(3)
+      const closed = new Promise<void>((resolve) => stream.once('close', resolve))
+      stream.destroy()
+      await closed
+    })
+
+    it('preserves UTF-8 characters split across upstream chunks', async () => {
+      const bytes = new TextEncoder().encode('data: café 🚀\n\n')
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+          controller.close()
+        },
+      })
+      fetchStub.resolves(new Response(body))
+      const stream = await new AIServiceCommand({
+        uri: 'http://ai.local/stream', method: HttpMethod.POST, headers: {},
+      }).executeStream()
+      let content = ''
+      for await (const chunk of stream as AsyncIterable<Buffer>) content += chunk.toString()
+      expect(content).to.equal('data: café 🚀\n\n')
+      expect(body.locked).to.equal(false)
+    })
+
+    it('does not log bearer, query, prompt, or reflected upstream errors', async () => {
+      const logger = Logger.getInstance()
+      const errorLog = sinon.stub(logger, 'error')
+      const secret = 'synthetic-sensitive-canary'
+      fetchStub.resolves(new Response(JSON.stringify({ detail: secret }), { status: 403 }))
+      const cmd = new AIServiceCommand({
+        uri: `http://ai.local/stream?credential=${secret}`,
+        method: HttpMethod.POST,
+        headers: { authorization: `Bearer ${secret}` },
+        body: { prompt: secret },
+      })
+      try {
+        await cmd.executeStream()
+        expect.fail('Expected upstream failure')
+      } catch {
+        // Main #4872: an answer with an error status is logged once, by the caller's handleBackendError, not here.
+        expect(errorLog.called).to.equal(false)
+        expect(JSON.stringify(errorLog.args)).not.to.include(secret)
+      }
     })
 
     it('should throw an error with detail from JSON error response when not ok', async () => {
@@ -664,7 +742,8 @@ describe('AIServiceCommand', () => {
     })
 
     it('should throw on fetch failure during streaming', async () => {
-      fetchStub.rejects(new Error('stream network error'))
+      // A refused connection: the one stream failure that is retried.
+      fetchStub.rejects(Object.assign(new Error('stream network error'), { cause: { code: 'ECONNREFUSED' } }))
 
       const cmd = new AIServiceCommand({
         uri: 'http://ai.local/stream',
@@ -809,6 +888,8 @@ describe('AIServiceCommand', () => {
     it('should destroy readable stream when reader.read() throws during streaming', async () => {
       const readError = new Error('stream read failure')
       const mockReader = {
+        cancel: sinon.stub().resolves(),
+        releaseLock: sinon.stub(),
         read: sinon.stub().rejects(readError),
       }
 
@@ -838,7 +919,8 @@ describe('AIServiceCommand', () => {
       const readable = await cmd.executeStream()
       expect(readable).to.exist
 
-      // Wait for the pump to encounter the error and destroy the stream
+      readable.resume()
+      // Reading starts on consumer demand.
       await new Promise<void>((resolve) => {
         readable.on('error', (err: Error) => {
           expect(err.message).to.equal('stream read failure')
@@ -882,6 +964,78 @@ describe('AIServiceCommand', () => {
         // so it should still return a proper error
         expect(err.message).to.include('Bad Gateway')
       }
+    })
+  })
+
+  describe('retries after a network error', () => {
+    // undici's shape: the socket error and its code sit in `cause`.
+    const fetchFailed = (code: string) =>
+      Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error(code), { code }),
+      })
+
+    const command = () =>
+      new AIServiceCommand({
+        uri: 'http://ai.local/stream',
+        method: HttpMethod.POST,
+        headers: { 'content-type': 'application/json' },
+        body: { prompt: 'run once' },
+      })
+
+    for (const code of ['ECONNRESET', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT']) {
+      it(`does not retry a stream POST after ${code}`, async () => {
+        fetchStub.rejects(fetchFailed(code))
+
+        try {
+          await command().executeStream()
+          expect.fail('Should have thrown')
+        } catch (err: any) {
+          expect(err.cause.code).to.equal(code)
+        }
+        expect(fetchStub.calledOnce).to.be.true
+      })
+    }
+
+    it('retries a stream POST whose connection was refused', async () => {
+      fetchStub.onFirstCall().rejects(fetchFailed('ECONNREFUSED'))
+      fetchStub.onSecondCall().resolves({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers(),
+        body: {
+          getReader: () => ({
+            read: async () => ({ done: true, value: undefined }),
+          }),
+        },
+      } as unknown as Response)
+
+      const readable = await command().executeStream()
+
+      expect(readable).to.exist
+      expect(fetchStub.calledTwice).to.be.true
+    })
+
+    it('sends a non-stream POST once after a connection reset: the service may have applied it', async () => {
+      const reset = fetchFailed('ECONNRESET')
+      fetchStub.rejects(reset)
+
+      expect((await settle(command().execute())).error).to.equal(reset)
+      expect(fetchStub.calledOnce).to.be.true
+    })
+
+    it('still retries a non-stream read after a connection reset', async () => {
+      fetchStub.onFirstCall().rejects(fetchFailed('ECONNRESET'))
+      fetchStub.onSecondCall().resolves(makeFetchResponse(200, { ok: true }))
+
+      const result = await new AIServiceCommand({
+        uri: 'http://ai.local/stream',
+        method: HttpMethod.GET,
+        headers: {},
+      }).execute()
+
+      expect(result.statusCode).to.equal(200)
+      expect(fetchStub.calledTwice).to.be.true
     })
   })
 })

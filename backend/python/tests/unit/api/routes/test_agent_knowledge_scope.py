@@ -16,11 +16,19 @@ import pytest
 
 import app.modules.retrieval.selection_scope as selection_scope
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.agent_versions import versions_beside
+from tests.support.ai_mode_config import resolver_ready
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
 ORG = "o1"
+
+
+@pytest.fixture(autouse=True)
+def _agent_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The routes' agent versions (OWD-14) beside this file's mocked graph."""
+    versions_beside(monkeypatch, "app.api.routes.agent")
 
 
 @pytest.fixture(autouse=True)
@@ -45,7 +53,7 @@ def _services(
     graph.get_selection_nodes = AsyncMock(return_value=selection_nodes or {"groups": [], "records": []})
     graph.check_agent_permission = AsyncMock(return_value={"can_edit": False, "role": "viewer"})
 
-    async def _get_document(key: str, collection: str) -> dict | None:
+    async def _get_document(key: str, collection: str, *_a: object, **_k: object) -> dict | None:
         if collection == "users":
             return {"_key": "creator-key", "userId": "creator", "orgId": ORG, "email": "c@x.com"}
         return None
@@ -62,7 +70,7 @@ def _services(
     graph.get_user_by_user_id = AsyncMock(side_effect=lambda user_id, **_: users.get(user_id))
     graph.get_user_connector_instances = AsyncMock(return_value=[{"_key": "jira-1", "scope": "team"}])
 
-    async def _role(kb_id: str, user: str) -> str | None:
+    async def _role(kb_id: str, user: str, **_: object) -> str | None:
         return (roles or {}).get((kb_id, user))
 
     graph.get_user_kb_permission = AsyncMock(side_effect=_role)
@@ -70,7 +78,7 @@ def _services(
         "graph_provider": graph,
         "retrieval_service": MagicMock(),
         "reranker_service": MagicMock(),
-        "config_service": AsyncMock(),
+        "config_service": resolver_ready(AsyncMock()),
         "logger": logging.getLogger("agent-route-test"),
     }
 
@@ -128,6 +136,7 @@ def _agent(*, service_account: bool) -> dict:
         "toolsets": [],
         "models": [],
         "createdBy": "creator-key",
+        "orgId": ORG,
         "isServiceAccount": service_account,
         **({"serviceAccountUserId": "svc"} if service_account else {}),
     }
@@ -244,7 +253,7 @@ class TestSourceLimitedToSomeNodes:
         assert filters["strictScope"] is True and filters["selectionApps"] == ["jira-1"]
         # The source stays enabled for the tools that work per app.
         assert [k["connectorId"] for k in query_info["knowledge"]] == ["jira-1", "kb-1"]
-        # Resolved as the identity the search runs as.
+        # Resolved as the identity knowledge is read as: a service agent's bound account, else the person.
         searcher = "svc-key" if service_account else "caller-key"
         assert graphs[0].check_access.await_args.args[0] == searcher
 
@@ -383,3 +392,49 @@ class TestSavingALimit:
         (record,) = [r for r in caplog.records if r.getMessage() == "agent.route.failed"]
         assert record.op == "size_knowledge_limit"
         assert "graph down" not in caplog.text
+
+
+PEOPLE = [{"roles": ["author"], "ids": ["u-priya"]}]
+
+
+class TestPeopleKeepTheSources:
+    """People narrow inside the sources; they never stand for a source list. Only ``apps``/``kb``
+    choose sources: absent means all of the agent's, an empty list means none."""
+
+    @pytest.mark.parametrize("universal", [True, False])
+    def test_people_alone_keep_every_source(self, universal) -> None:
+        from app.api.routes.agent import _filter_knowledge_by_enabled_sources
+        from app.modules.agents.knowledge_scope import resolve_agent_filters
+
+        scope = resolve_agent_filters(
+            AGENT_KNOWLEDGE, {"people": PEOPLE}, is_universal_agent=universal,
+        )
+        assert scope.filters["apps"] == ["jira-1"]
+        assert scope.filters["kb"] == ["kb-1"]
+        assert scope.filters["people"] == PEOPLE
+        assert _filter_knowledge_by_enabled_sources(AGENT_KNOWLEDGE, scope.filters) == AGENT_KNOWLEDGE
+
+    @pytest.mark.parametrize("universal", [True, False])
+    def test_empty_source_lists_still_mean_none_with_people(self, universal) -> None:
+        from app.api.routes.agent import _filter_knowledge_by_enabled_sources
+        from app.modules.agents.knowledge_scope import resolve_agent_filters
+
+        scope = resolve_agent_filters(
+            AGENT_KNOWLEDGE, {"apps": [], "kb": [], "people": PEOPLE}, is_universal_agent=universal,
+        )
+        assert scope.filters["apps"] == []
+        assert scope.filters["kb"] == []
+        assert _filter_knowledge_by_enabled_sources(AGENT_KNOWLEDGE, scope.filters) == []
+
+    async def test_saved_agent_with_people_alone_reaches_the_loop_with_its_knowledge(self) -> None:
+        query_info = await _run(_agent(service_account=False), {"query": "q", "filters": {"people": PEOPLE}})
+        assert query_info["filters"]["apps"] == ["jira-1"]
+        assert query_info["filters"]["kb"] == ["kb-1"]
+        assert [k["connectorId"] for k in query_info["knowledge"]] == ["jira-1", "kb-1"]
+
+    async def test_saved_agent_limited_to_nothing_still_reaches_nothing_with_people(self) -> None:
+        query_info = await _run(
+            _agent(service_account=False), {"query": "q", "filters": {"apps": [], "kb": [], "people": PEOPLE}},
+        )
+        assert query_info["filters"]["apps"] == []
+        assert query_info["knowledge"] == []

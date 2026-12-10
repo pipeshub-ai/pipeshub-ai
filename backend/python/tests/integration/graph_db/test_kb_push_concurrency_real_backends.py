@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.config.constants.arangodb import DeleteSource
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -96,7 +97,10 @@ def soft_delete_on(env: IT.Env) -> IT.FakeConfig:
 
 
 async def trash(env: IT.Env, ext: str) -> dict:
-    return await env.kb_service.delete_records_in_kb(env.kb_id, [env.key(ext)], env.user_id)
+    """The record goes to the trash the way a connector's delete sends it: a collection delete is permanent."""
+    return await env.processor.on_records_deleted_cascade(
+        [env.key(ext)], env.kb_id, delete_source=DeleteSource.USER, soft_delete=True,
+    )
 
 
 @pytest.mark.parametrize("point", ["before_claim", "inside_txn", "after_commit"])
@@ -151,8 +155,8 @@ async def test_push_vs_trash_at_each_step(env, point) -> None:
         assert outcome[1:] == (409, "RECORD_IN_TRASH"), outcome
         assert doc == old["externalRecordId"]
     assert env.live_docs() == {doc}, (env.live_docs(), doc)
-    restored = await env.kb_service.restore_record(env.key(ext), env.user_id, env.org_id)
-    assert restored.get("success") is not False, restored
+    restored = await env.graph.restore_records([{"id": env.key(ext)}], rec["deleteBatchId"])
+    assert restored == [env.key(ext)], restored
     after = await env.record(ext)
     assert not after.get("isDeleted") and after["externalRecordId"] == doc
     assert C.content_rev(env.storage.docs[doc]) == C.parse_revision_id(after["externalRevisionId"])[2]

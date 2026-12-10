@@ -6,7 +6,7 @@ import {
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
-import { isValidId } from '../../../libs/repositories/ids';
+import { idOf, isValidId } from '../../../libs/repositories/ids';
 import { getProjectRepository } from '../../../libs/repositories/project';
 import { Logger } from '../../../libs/services/logger.service';
 import { AppConfig } from '../../tokens_manager/config/config';
@@ -14,7 +14,7 @@ import { ProjectDto } from '../../projects/types/project.interfaces';
 import { ProjectService } from '../../projects/services/project.service';
 import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
 import { ProjectsFeature } from '../../projects/utils/projects-feature';
-import { markScopeDenied } from '../../../libs/middlewares/agent-call-recorder';
+import { markScopeDenied } from '../../../libs/middlewares/agent-call-hooks';
 
 const logger = Logger.getInstance({ service: 'ProjectContext' });
 
@@ -115,15 +115,26 @@ export async function resolveProjectLink(
     caller ? await caller.resolveTeamIds() : [],
   );
   ProjectService.assertNotArchived(project);
-  const requestedVisibility = body.projectVisibility;
-  const projectVisibility: 'private' | 'project' =
-    requestedVisibility === 'project' || requestedVisibility === 'private'
-      ? requestedVisibility
-      : project.chatSharing === 'members'
-        ? 'project'
-        : 'private';
+  const projectVisibility = newChatProjectVisibility(
+    body.projectVisibility,
+    project.chatSharing,
+  );
   return { projectId, projectVisibility, project };
 }
+
+/**
+ * Who a chat a first send starts in a project is visible to: the visibility the send asks for, else the project's
+ * default (`chatSharing: 'members'` shows its new chats to the project).
+ */
+export const newChatProjectVisibility = (
+  requested: unknown,
+  chatSharing: unknown,
+): 'private' | 'project' =>
+  requested === 'project' || requested === 'private'
+    ? requested
+    : chatSharing === 'members'
+      ? 'project'
+      : 'private';
 
 /** Reads a string-id array off an unknown `filters`/`tools` payload value. Anything else (missing, non-array, non-string entries) reads as "not provided". */
 function readIdArray(value: unknown): string[] | undefined {
@@ -160,7 +171,9 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  * runs — this function is the one that gets the final say on both
  * `filters` and `tools` for a project-scoped turn:
  *  - `projectInstructions` — set whenever the project has instructions
- *    (additive; never touches `filters`/agent identity — see prompt_builder.py).
+ *    (additive; never touches `filters`/agent identity — see prompt_builder.py),
+ *    with `projectId`, the project they came from: an answer given them is
+ *    labelled with that project, so only people who can open it read the answer.
  *  - `filters.apps`/`filters.kb` — `requested ∩ project.knowledgeScope`,
  *    falling back to the *whole* project set when the request carried none
  *    for that dimension. `filters.kb` additionally always includes the
@@ -190,6 +203,8 @@ export function applyProjectScope(
 
   if (context.instructions) {
     aiPayload.projectInstructions = context.instructions;
+    // As text: a project read from the store may carry its id as an ObjectId.
+    aiPayload.projectId = idOf(context.projectId);
   }
 
   const requestedFilters =

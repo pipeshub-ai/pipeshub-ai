@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import '@/lib/__tests__/test-i18n';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useUploadStore } from '@/lib/store/upload-store';
-import { useAuthStore } from '@/lib/store/auth-store';
+import { useAuthStore } from '@/config';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { clearSessionCache } from '@/lib/api/session-cache';
@@ -15,6 +15,7 @@ import KnowledgeBasePage from '../page';
 import KnowledgeBaseSidebarSlot from '../../@sidebar/knowledge-base/page';
 import { loadMoreNodeChildrenPage, loadMoreRootAppList } from '../utils/sidebar-paginated-fetch';
 import { mergeChildrenIntoTree } from '../utils/tree-builder';
+import { nodeError, serverRefusal } from '@/lib/api/__tests__/server-refusal';
 import type { EnhancedFolderTreeNode, KnowledgeHubNode, NodePermissions } from '../types';
 import {
   collection,
@@ -132,6 +133,16 @@ const slots = vi.hoisted(() => ({
   },
   selection: { props: null as null | { selectedItems: Array<{ id: string }>; onChanged?: () => void } },
 }));
+// Hooks the page renders outside its own api (speech capabilities, web search and
+// connector lookups) import the live client from @/lib/api. With no server it fails,
+// the client toasts "Connection error", and the tests that forbid an error toast
+// fail whenever that lands first. Their requests stay pending here, as on a slow network.
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>();
+  const pending = () => new Promise<never>(() => {});
+  const offline = { get: pending, post: pending, put: pending, patch: pending, delete: pending, request: pending };
+  return { ...actual, apiClient: offline, apiClientDefault: offline };
+});
 vi.mock('@/config', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/config')>();
   return {
@@ -164,6 +175,18 @@ vi.mock('@/config', async (importOriginal) => {
     }),
   };
 });
+
+// The chat composer at the foot of the page reads the org's models and whether web search is set up when it
+// mounts. No case here answers those reads, and a failed one shows an error toast of its own.
+vi.mock('@/chat/hooks/use-web-search-configured', () => ({
+  useWebSearchConfigured: () => null,
+  useWebSearchSwitchedOff: () => false,
+  useWebSearchOrgOff: () => false,
+}));
+vi.mock('@/chat/utils/fetch-models-for-context', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/chat/utils/fetch-models-for-context')>()),
+  fetchModelsForContext: async () => [],
+}));
 
 vi.mock('@/app/components/ui/lottie-loader', () => ({
   LottieLoader: ({ label }: { label?: string }) => <div role="status">{label ?? 'Loading'}</div>,
@@ -200,6 +223,11 @@ vi.mock('@/app/components/share', () => ({
     <button onClick={onShareClick}>Share</button>
   ),
   ShareSidebar: ({ open }: { open: boolean }) => (open ? <aside aria-label="Share collection" /> : null),
+}));
+
+vi.mock('../publications/publications-panel', () => ({
+  PublicationsPanel: ({ open, kbId }: { open: boolean; kbId: string }) =>
+    open ? <aside aria-label={`Publications of ${kbId}`} /> : null,
 }));
 
 const share = vi.hoisted(() => ({ getSharedMembers: vi.fn() }));
@@ -428,12 +456,28 @@ describe('Knowledge base page — collections list', () => {
   });
 
   it('tells the user when the collections could not be loaded', async () => {
-    api.hub.getNavigationNodes.mockRejectedValue(new Error('offline'));
+    api.hub.getNavigationNodes.mockRejectedValue(new Error('socket hang up'));
     openAt('/knowledge-base');
 
     await waitFor(() =>
       expect(toastTexts()).toContain('Failed to load Collections — Could not load collections. Please refresh the page.'),
     );
+  });
+});
+
+describe('Knowledge base page — the list to assistive tech (QAFINAL-FU-AXE)', () => {
+  it('KBAXE-1: is a table of rows of cells under named column headers, with every control named', async () => {
+    await openEngineering();
+    const table = screen.getByRole('table');
+    expect(within(table).getAllByRole('columnheader').length).toBeGreaterThan(1);
+    expect(within(row('spec.pdf')).getAllByRole('cell').length).toBeGreaterThan(1);
+    expect(within(row('spec.pdf')).getByRole('checkbox', { name: 'Select spec.pdf' })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Select all' })).toBeTruthy();
+    // The rules the UX captures' axe pass found broken here; colour contrast needs a browser, so the captures keep it.
+    const result = await axe.run(document.body, {
+      runOnly: { type: 'rule', values: ['aria-required-children', 'aria-required-parent', 'button-name', 'label', 'nested-interactive'] },
+    });
+    expect(result.violations.map((v) => `${v.id}: ${v.nodes.map((n) => `${n.html.slice(0, 120)} ${n.failureSummary}`).join(' | ')}`)).toEqual([]);
   });
 });
 
@@ -756,75 +800,57 @@ describe('Knowledge base page — inside a collection', () => {
     expect(await screen.findByText('Search results')).toBeTruthy();
   });
 
-  it('offers its Recently deleted page only while the trash is on', async () => {
+  describe('Analytics', () => {
+    const analytics = () => screen.queryByRole('button', { name: /Analytics/ });
+    const panel = () => useKnowledgeBaseStore.getState().collectionStatsPanel;
+    const CONNECTOR = { id: 'conn-1', name: 'my-repo [4eacf7e0e4]', nodeType: 'app', subType: 'Local Repository' };
+    const GROUP = hubNode({ id: 'rg-1', name: 'my-repo', nodeType: 'recordGroup', parentId: 'conn-1', origin: 'CONNECTOR', hasChildren: true });
+
+    it('opens the stats of a collection from its root', async () => {
+      await openEngineering();
+      fireEvent.click(analytics()!);
+      expect(panel()).toEqual({ open: true, collectionId: 'kb-eng', collectionName: 'Engineering' });
+    });
+
+    it('is offered at the root of a connector, and reports on the connector', async () => {
+      withCollections([ENGINEERING, hubNode({ ...CONNECTOR, origin: 'CONNECTOR', connector: 'Local Repository', hasChildren: true })]);
+      api.hub.loadFolderData.mockResolvedValue(folderResponse(CONNECTOR, [CONNECTOR], [GROUP]));
+      openAt('/knowledge-base?nodeType=app&nodeId=conn-1');
+      await screen.findByRole('row', { name: GROUP.name });
+      fireEvent.click(analytics()!);
+      expect(panel()).toEqual({ open: true, collectionId: 'conn-1', collectionName: CONNECTOR.name });
+    });
+
+    it('inside a connector reports on the connector, not on the record group under it', async () => {
+      const folder = { id: 'f-1', name: 'base', nodeType: 'folder' };
+      withCollections([ENGINEERING, hubNode({ ...CONNECTOR, origin: 'CONNECTOR', connector: 'Local Repository', hasChildren: true })]);
+      api.hub.loadFolderData.mockResolvedValue(
+        folderResponse(folder, [CONNECTOR, { id: 'rg-1', name: 'my-repo', nodeType: 'recordGroup' }, folder], [
+          hubNode({ id: 'rec-a', name: 'a.cc', parentId: 'f-1', origin: 'CONNECTOR' }),
+        ]),
+      );
+      openAt('/knowledge-base?nodeType=folder&nodeId=f-1');
+      await screen.findByRole('row', { name: 'a.cc' });
+      fireEvent.click(analytics()!);
+      expect(panel().collectionId).toBe('conn-1');
+    });
+
+    it('is offered at a collection root before the sidebar has listed the collections', async () => {
+      api.hub.getNavigationNodes.mockImplementation(() => new Promise(() => {}));
+      api.hub.loadFolderData.mockResolvedValue(engineeringContents([SPEC]));
+      openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+      await screen.findByRole('row', { name: SPEC.name });
+      expect(analytics()).toBeTruthy();
+    });
+  });
+
+  it('offers no Recently deleted page: deleting from a collection is permanent', async () => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_SOFT_DELETE: true } });
     withCollections();
     api.hub.loadFolderData.mockResolvedValue(
       folderResponse({ id: 'kb-eng', name: 'Engineering', nodeType: 'app' }, ENGINEERING_TRAIL, [SPEC], {
         permissions: { ...OWNER_PERMISSIONS, collectionRole: 'OWNER' },
       }),
-    );
-    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
-    await screen.findByRole('row', { name: SPEC.name });
-    expect(screen.queryByRole('button', { name: /Recently deleted/ })).toBeNull();
-
-    act(() => useFeatureFlagsStore.setState({ flags: { ENABLE_SOFT_DELETE: true } }));
-    fireEvent.click(await screen.findByRole('button', { name: /Recently deleted/ }));
-
-    expect(router.push).toHaveBeenCalledWith('/knowledge-base/recently-deleted?kbId=kb-eng');
-  });
-
-  // Knowledge Hub's context role: at the collection root it is the collection permission's
-  // role; inside a folder it ranks record permissions, which have no FILEORGANIZER, so a
-  // file organizer reads as READER there. collectionRole is the role the trash API checks.
-  for (const [where, collectionRole, contextRole, shown] of [
-    ['the collection', 'OWNER', 'OWNER', true],
-    ['the collection', 'WRITER', 'WRITER', true],
-    ['the collection', 'FILEORGANIZER', 'FILEORGANIZER', true],
-    ['the collection', 'READER', 'READER', false],
-    ['the collection', 'COMMENTER', 'COMMENTER', false],
-    ['a folder', 'FILEORGANIZER', 'READER', true],
-    ['a folder', 'WRITER', 'WRITER', true],
-    ['a folder', 'READER', 'READER', false],
-  ] as const) {
-    it(`${shown ? 'offers' : 'does not offer'} Recently deleted to a ${collectionRole.toLowerCase()} inside ${where}`, async () => {
-      useFeatureFlagsStore.setState({ flags: { ENABLE_SOFT_DELETE: true } });
-      withCollections();
-      const canDelete = contextRole === 'OWNER' || contextRole === 'WRITER';
-      const permissions = {
-        ...OWNER_PERMISSIONS,
-        role: contextRole as NodePermissions['role'],
-        canDelete,
-        canEdit: canDelete,
-        collectionRole,
-      };
-      const inFolder = where === 'a folder';
-      api.hub.loadFolderData.mockResolvedValue(
-        inFolder
-          ? folderResponse(
-              { id: 'folder-designs', name: 'Designs', nodeType: 'folder' },
-              [...ENGINEERING_TRAIL, { id: 'folder-designs', name: 'Designs', nodeType: 'folder' }],
-              [hubNode({ id: 'rec-logo', name: 'logo.png', parentId: 'folder-designs' })],
-              { permissions },
-            )
-          : folderResponse({ id: 'kb-eng', name: 'Engineering', nodeType: 'app' }, ENGINEERING_TRAIL, [SPEC], { permissions }),
-      );
-      openAt(inFolder ? '/knowledge-base?nodeType=folder&nodeId=folder-designs' : '/knowledge-base?nodeType=app&nodeId=kb-eng');
-      await screen.findByRole('row', { name: inFolder ? 'logo.png' : SPEC.name });
-
-      const button = screen.queryByRole('button', { name: /Recently deleted/ });
-      expect(Boolean(button)).toBe(shown);
-      if (button) {
-        fireEvent.click(button);
-        expect(router.push).toHaveBeenCalledWith('/knowledge-base/recently-deleted?kbId=kb-eng');
-      }
-    });
-  }
-
-  it('hides Recently deleted while the collection role is unknown', async () => {
-    useFeatureFlagsStore.setState({ flags: { ENABLE_SOFT_DELETE: true } });
-    withCollections();
-    api.hub.loadFolderData.mockResolvedValue(
-      folderResponse({ id: 'kb-eng', name: 'Engineering', nodeType: 'app' }, ENGINEERING_TRAIL, [SPEC]),
     );
     openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
     await screen.findByRole('row', { name: SPEC.name });
@@ -1151,7 +1177,13 @@ describe('Knowledge base page — failures the user must be able to recover from
     {
       outcome: 'the delete itself fails',
       setup: () => api.kb.deleteNode.mockRejectedValue(new Error('')),
-      message: 'Failed to delete file',
+      message: "Failed to delete file — That didn't work. Try again. If it keeps happening, contact your workspace admin.",
+    },
+    {
+      outcome: 'our own guard refuses it before any request, naming the id',
+      setup: () =>
+        api.kb.deleteNode.mockRejectedValue(new Error('Cannot delete "rec-spec": node type record without its collection')),
+      message: "Failed to delete file — That didn't work. Try again. If it keeps happening, contact your workspace admin.",
     },
   ])('calls a deleted record a file when $outcome', async ({ setup, message }) => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1170,6 +1202,33 @@ describe('Knowledge base page — failures the user must be able to recover from
 
     await waitFor(() => expect(toastTexts()).toContain(message));
     expect(toastTexts().some((t) => t.includes('collection'))).toBe(false);
+  });
+
+  it("says why a delete was refused, in the server's words, and keeps the dialog open", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    withCollections([ENGINEERING]);
+    openAt('/knowledge-base');
+    await screen.findByRole('row', { name: 'Engineering' });
+    api.kb.deleteNode.mockRejectedValue(
+      serverRefusal(403, nodeError('HTTP_FORBIDDEN', 'Only an owner can delete this collection', 'req-del-1')),
+    );
+
+    act(() =>
+      useKnowledgeBaseStore.setState({
+        pendingSidebarAction: { type: 'delete', nodeId: 'kb-eng', nodeName: 'Engineering', nodeType: 'app' },
+      }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    typeInto(within(dialog).getByRole('textbox'), 'DELETE');
+    fireEvent.click(within(dialog).getByRole('button', { name: /Delete/ }));
+
+    await waitFor(() =>
+      expect(toastTexts()).toContain(
+        'Failed to delete collection — Only an owner can delete this collection. Reference: req-del-1',
+      ),
+    );
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(toastTexts()).not.toContain('"Engineering" deleted successfully');
   });
 
   it('keeps an open folder open when "load more" brings in another collection', async () => {
@@ -1307,7 +1366,8 @@ describe('Knowledge base page — working with files', () => {
     expect(api.kb.streamRecord).toHaveBeenCalledWith('rec-spec', undefined);
 
     fireEvent.click(within(preview).getByRole('button', { name: 'Close preview' }));
-    expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull();
+    // It slides out before it goes.
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull());
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
   });
 
@@ -1795,6 +1855,26 @@ describe('Knowledge base page — uploading', () => {
     });
   });
 
+  it("fails the batch with the reason in a relayed `{ error: { message } }` frame", async () => {
+    await openEngineering();
+    const a = fileOfSize('a.txt', 10);
+    upload.items = [{ id: 'u1', name: a.name, size: a.size, type: 'file', file: a }];
+    api.kb.streamUpload.mockImplementation(
+      async (_kb: string, _folder: string | null, _files: File[], _meta: unknown, opts: { onEvent: (e: unknown) => void }) => {
+        opts.onEvent({ event: 'error', data: { error: { code: 'QUOTA', message: 'Storage quota reached for this collection' } } });
+      },
+    );
+
+    await chooseFromNewMenu('Upload data');
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload chosen files' }));
+
+    await waitFor(() => {
+      const item = useUploadStore.getState().items.find((i) => i.name === 'a.txt');
+      expect(item?.status).toBe('failed');
+      expect(item?.errors).toContain('Storage quota reached for this collection');
+    });
+  });
+
   it('uploads a folder so its files keep their paths, and fails files whose folder could not be created', async () => {
     await openEngineering();
     const files = ['one.txt', 'two.txt'].map((n) => fileOfSize(n, 10));
@@ -1893,6 +1973,24 @@ describe('Knowledge base page — folders and sharing', () => {
     expect(await screen.findByRole('complementary', { name: 'Share collection' })).toBeTruthy();
   });
 
+  it('U4 KP-1: with the Labs flag off, an owner sees no Publish', async () => {
+    useFeatureFlagsStore.setState({ flags: {}, agentHarness: null });
+    await openEngineering();
+    useKnowledgeBaseStore.getState().setNodes([ENGINEERING]);
+    await screen.findByRole('button', { name: 'Share' });
+    expect(screen.queryByRole('button', { name: 'Publish' })).toBeNull();
+  });
+
+  it('U4 KP-1: with the Labs flag on, the owner opens the publications panel', async () => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_KNOWLEDGE_PUBLICATIONS: true }, agentHarness: null });
+    await openEngineering();
+    useKnowledgeBaseStore.getState().setNodes([ENGINEERING]);
+    await screen.findByRole('button', { name: 'Share' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Publish' }));
+    expect(await screen.findByRole('complementary', { name: 'Publications of kb-eng' })).toBeTruthy();
+    useFeatureFlagsStore.setState({ flags: {}, agentHarness: null });
+  });
+
   it('shows sharing as locked for an owner without sharing permission', async () => {
     permissions.denied.add('shareCollection');
     await openEngineering();
@@ -1951,6 +2049,17 @@ describe('Knowledge base page — All Records', () => {
 
     expect(await screen.findByRole('row', { name: 'Budget.xlsx' })).toBeTruthy();
     expect(screen.getByText('All records')).toBeTruthy();
+  });
+
+  it('F5: a listing refused with 400 (Author filter) shows the normal error state, not the server text', async () => {
+    withCollections();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.hub.getAllRootItems.mockRejectedValue({ type: 'VALIDATION_ERROR', message: 'Invalid author id format', statusCode: 400 });
+    openAt('/knowledge-base?view=all-records&authorIds=u-priya');
+
+    expect(await screen.findByText('Failed to load records')).toBeTruthy();
+    expect(screen.queryByText(/Invalid author id format/)).toBeNull();
+    expect(api.hub.getAllRootItems.mock.calls.at(-1)?.[0]).toMatchObject({ authorIds: 'u-priya' });
   });
 
   it('loads the next page of all records', async () => {
@@ -2453,6 +2562,23 @@ describe('Knowledge base sidebar — folders stay usable after the collection li
     sidebar = within(view.container).getByTestId('sidebar-slot');
   }
 
+  it("says why a sidebar rename was refused, in the server's words", async () => {
+    withCollections([ENGINEERING]);
+    api.hub.getNodeChildren.mockImplementation(async () => hubResponse([DESIGNS, SPECS_DIR]));
+    api.kb.renameNode.mockRejectedValue(
+      serverRefusal(409, nodeError('HTTP_CONFLICT', 'A folder named Archive already exists here', 'req-ren-1')),
+    );
+    openEngineeringWithSidebar();
+    await waitFor(() => expect(childIdsOf('kb-eng')).toEqual(['folder-designs', 'folder-specs']));
+
+    await renameInSidebar('Specs', 'Archive');
+
+    await waitFor(() =>
+      expect(toastTexts()).toContain('Failed to rename — A folder named Archive already exists here. Reference: req-ren-1'),
+    );
+    expect(toastTexts()).not.toContain('Folder renamed successfully');
+  });
+
   it('says a sidebar rename worked when only the list reload fails', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     withCollections([ENGINEERING]);
@@ -2527,6 +2653,24 @@ describe('Knowledge base sidebar — folders stay usable after the collection li
       await loadMoreNodeChildrenPage('kb-eng');
     });
     expect(childIdsOf('kb-eng')).toEqual(folders.map((f) => f.id));
+  });
+
+  it('says why "load more" failed when the server refuses the listing', async () => {
+    const folders = numberedFolders(30, 'kb-eng');
+    withCollections([ENGINEERING]);
+    api.hub.getNodeChildren.mockImplementation(hubChildrenFake(() => ({ 'kb-eng': folders })));
+    api.hub.loadFolderData.mockResolvedValue(engineeringFirstPage(folders.slice(0, 3)));
+    openWithSidebarAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    await waitFor(() => expect(childIdsOf('kb-eng')).toEqual(folders.slice(0, 20).map((f) => f.id)));
+
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.hub.getNodeChildren.mockRejectedValue(
+      serverRefusal(422, nodeError('HTTP_UNPROCESSABLE_ENTITY', 'This folder has too many items to list. Narrow it with a filter.')),
+    );
+    await act(async () => {
+      await loadMoreNodeChildrenPage('kb-eng');
+    });
+    expect(toastTexts()).toContain('Could not load more items — This folder has too many items to list. Narrow it with a filter.');
   });
 
   it('lists a small collection once: the sidebar reuses the table listing', async () => {

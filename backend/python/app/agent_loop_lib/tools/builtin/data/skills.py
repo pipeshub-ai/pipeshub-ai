@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 import yaml
 
 from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.base import (
+    SkillConflictError,
     SkillInUseError,
     SkillMetadata,
     SkillSource,
@@ -27,6 +29,12 @@ from app.agent_loop_lib.tools.base import (
     ToolParameter,
     error_data,
 )
+from app.agent_loop_lib.tools.tags import (
+    TAG_EFFECT_READ,
+    TAG_EFFECT_WRITE,
+    TAG_SINK_NONE,
+)
+from harness_core.context.results import RESULT_CAP_CHARS
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.types import ToolResult as CoreToolResult
@@ -44,6 +52,29 @@ directly). Progressive disclosure across the toolset:
                                   deprecate/write_file/remove_file), action-
                                   dispatched like Hermes's `skill_manage` tool.
 """
+
+# The most of a text resource `load_skill_resource` returns: the cap a tool result is held to anyway
+# (`budget_reduction`), applied here so a file of MBs is never held whole as a result.
+RESOURCE_CONTENT_MAX_CHARS = RESULT_CAP_CHARS
+
+_logger = logging.getLogger(__name__)
+
+
+# Said in place of a sandbox path when this conversation can't run code: nothing a skill bundles can be opened here.
+NO_CODE_EXECUTION_NOTE = (
+    "Code execution is not available in this conversation, so this skill's bundled files (scripts, templates, "
+    "assets) can't be opened or run here. If its instructions need them, tell the user that the skill can't be "
+    "followed here and why, and ask how to proceed; don't build a substitute."
+)
+
+
+# A `RegistryError` whose words `load_skill` passes on; any other (not found, not assigned) reads as an unknown skill.
+_TOLD_AS_IS = ("is disabled", "is no longer available", "can't be read right now", "missing or damaged")
+
+
+def _load_error(name: str, error: RegistryError) -> str:
+    message = str(error)
+    return message if any(told in message for told in _TOLD_AS_IS) else f"Unknown skill: {name!r}."
 
 
 def _error_summary(result: "CoreToolResult") -> str | None:
@@ -157,6 +188,10 @@ class SkillsListTool(Tool):
         return "/toolsets/skills/skills_list"
 
     @property
+    def tags(self) -> list[Tag]:
+        return [TAG_EFFECT_READ]
+
+    @property
     def parameters(self) -> list[ToolParameter]:
         return [
             ToolParameter(name="category", type=ParameterType.STRING, required=False, description="Filter by top-level category."),
@@ -248,6 +283,10 @@ class SkillSearchTool(Tool):
         return "/toolsets/skills/skill_search"
 
     @property
+    def tags(self) -> list[Tag]:
+        return [TAG_EFFECT_READ]
+
+    @property
     def parameters(self) -> list[ToolParameter]:
         return [
             ToolParameter(name="query", type=ParameterType.STRING, required=True, description="Search keywords."),
@@ -297,10 +336,13 @@ class LoadSkillTool(Tool):
         *,
         resolver: SkillBundleResolver | None = None,
         materializer: SkillMaterializer | None = None,
+        code_execution: bool = True,
     ) -> None:
         self._manager = manager
         self._resolver = resolver or SkillBundleResolver(manager)
         self._materializer = materializer or StagingSkillMaterializer()
+        # Whether this conversation can run code: only then are the bundled files anywhere the agent can use them.
+        self._code_execution = code_execution
 
     @property
     def name(self) -> str:
@@ -329,6 +371,10 @@ class LoadSkillTool(Tool):
         return "/toolsets/skills/load_skill"
 
     @property
+    def tags(self) -> list[Tag]:
+        return [TAG_EFFECT_READ]
+
+    @property
     def parameters(self) -> list[ToolParameter]:
         return [
             ToolParameter(name="name", type=ParameterType.STRING, required=True, description="Exact skill name from the overview."),
@@ -338,9 +384,7 @@ class LoadSkillTool(Tool):
         try:
             skill = await self._manager.activate_skill(name)
         except RegistryError as e:
-            message = str(e)
-            error = message if "is disabled" in message else f"Unknown skill: {name!r}."
-            return ToolOutput(success=True, data={"error": error})
+            return ToolOutput(success=True, data={"error": _load_error(name, e)})
 
         if skill.metadata.status == SkillStatus.DISABLED:
             # Unlike DEPRECATED (still loadable, just not advertised — see
@@ -356,7 +400,11 @@ class LoadSkillTool(Tool):
         # scripts/unpack.py`). Best-effort: `SkillBundleResolver` skips a
         # lookup failure rather than failing this whole call over an
         # optional convenience.
-        bundles = await self._resolver.resolve(name)
+        try:
+            bundles = await self._resolver.resolve(name)
+        except RegistryError as e:
+            # Its files could not be read (storage down) or the skill was withdrawn since the read above.
+            return ToolOutput(success=True, data={"error": _load_error(name, e)})
         await self._materializer.materialize(bundles)
 
         data: dict[str, Any] = {
@@ -371,12 +419,22 @@ class LoadSkillTool(Tool):
                 "Bundled files are available to run_code under sandbox_root. "
                 "Relative paths resolve from the sandbox working directory — "
                 "prefix with sandbox_root or cd there first."
-            ),
+            ) if self._code_execution or not skill.resources else NO_CODE_EXECUTION_NOTE,
             "category": skill.metadata.category,
             "subcategory": skill.metadata.subcategory,
             "tags": skill.metadata.tags,
             "resources": skill.resources,
         }
+        staged = {bundle.name for bundle in bundles}
+        missing = [required for required in skill.metadata.requires if required not in staged]
+        if missing:
+            # A required skill this agent can't use (not assigned, disabled, deleted): its files are not there.
+            _logger.warning("load_skill %s: required skill(s) not available: %s", name, ", ".join(missing))
+            data["missing_required_skills"] = missing
+            data["missing_required_note"] = (
+                "This skill requires skills this agent can't use, so their files are not available. If the task "
+                "needs them, tell the user which ones are missing."
+            )
         if skill.metadata.status == SkillStatus.DEPRECATED:
             data["deprecated"] = True
             data["deprecated_reason"] = skill.metadata.deprecated_reason
@@ -408,8 +466,10 @@ class LoadSkillResourceTool(Tool):
     """`load_skill_resource` — level-3 progressive disclosure: a specific
     bundled file (script/reference/asset) a loaded skill's body pointed to."""
 
-    def __init__(self, manager: "SkillManager") -> None:
+    def __init__(self, manager: "SkillManager", *, code_execution: bool = True) -> None:
         self._manager = manager
+        # Whether this conversation can run code: only then is a bundled file in a sandbox the agent can use.
+        self._code_execution = code_execution
 
     @property
     def name(self) -> str:
@@ -436,6 +496,10 @@ class LoadSkillResourceTool(Tool):
         return "/toolsets/skills/load_skill_resource"
 
     @property
+    def tags(self) -> list[Tag]:
+        return [TAG_EFFECT_READ]
+
+    @property
     def parameters(self) -> list[ToolParameter]:
         return [
             ToolParameter(name="name", type=ParameterType.STRING, required=True, description="The skill's exact name."),
@@ -450,6 +514,24 @@ class LoadSkillResourceTool(Tool):
             content = await self._manager.load_resource(name, path)
         except RegistryError as e:
             return ToolOutput(success=True, data=error_data(e))
+        if isinstance(content, bytes):
+            return ToolOutput(success=True, data={
+                "name": name, "path": path, "binary": True, "size": len(content),
+                "note": (
+                    f"Binary file, not shown here. After load_skill it is in the sandbox at "
+                    f"{skill_mount_path(name)}/{path}."
+                ) if self._code_execution else f"Binary file, not shown here. {NO_CODE_EXECUTION_NOTE}",
+            })
+        if len(content) > RESOURCE_CONTENT_MAX_CHARS:
+            # A text file can be MBs (a data table, a long reference); the model gets its start and where the rest is.
+            return ToolOutput(success=True, data={
+                "name": name, "path": path, "content": content[:RESOURCE_CONTENT_MAX_CHARS], "truncated": True,
+                "characters": len(content),
+                "note": (
+                    f"Only the first {RESOURCE_CONTENT_MAX_CHARS} characters are shown. After load_skill the whole "
+                    f"file is in the sandbox at {skill_mount_path(name)}/{path}; read the parts you need there."
+                ) if self._code_execution else f"Only the first {RESOURCE_CONTENT_MAX_CHARS} characters are shown.",
+            })
         return ToolOutput(success=True, data={"name": name, "path": path, "content": content})
 
     def summarize_args(self, args: dict[str, Any]) -> str | None:
@@ -532,7 +614,8 @@ class SkillManageTool(Tool):
 
     @property
     def tags(self) -> list[Tag]:
-        return [Tag("category", "write")]
+        # The org's own skill library: it stays in the deployment (UX1).
+        return [Tag("category", "write"), TAG_EFFECT_WRITE, TAG_SINK_NONE]
 
     @property
     def parameters(self) -> list[ToolParameter]:
@@ -667,6 +750,8 @@ class SkillManageTool(Tool):
 
             return ToolOutput(success=False, error=f"Unknown action: {action!r}")
         except SkillInUseError as e:
+            return ToolOutput(success=False, error=str(e))
+        except SkillConflictError as e:
             return ToolOutput(success=False, error=str(e))
         except RegistryError as e:
             return ToolOutput(success=False, error=str(e))

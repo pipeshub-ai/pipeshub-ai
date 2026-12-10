@@ -64,6 +64,7 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
+from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
 from app.connectors.sources.google.drive.team.user_status import UserStatusChange, UserStatusTracker
 from app.config.constants.arangodb import (
     CollectionNames,
@@ -165,6 +166,7 @@ def _make_connector(existing_record=None, user_with_permission=None, user_by_id=
         dep.on_new_app_users = AsyncMock()
         dep.on_external_app_users = AsyncMock()
         dep.on_new_record_groups = AsyncMock()
+        dep.skips_permission_writes = AsyncMock(return_value=False)
         dep.on_new_user_groups = AsyncMock()
         dep.on_record_deleted = AsyncMock()
         dep.on_record_metadata_update = AsyncMock()
@@ -3440,7 +3442,7 @@ class TestConvertToPdf:
         with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=mock_process):
             with patch("os.path.exists", return_value=False):
                 with pytest.raises(HTTPException):
-                    await conn._convert_to_pdf("/tmp/test.docx", str(tmp_path))
+                    await conn._convert_to_pdf(str(tmp_path / "test.docx"), str(tmp_path))
 
     @pytest.mark.asyncio
     async def test_timeout(self):
@@ -5310,6 +5312,105 @@ class TestSweepPlaceholderRecords:
         conn.data_entities_processor.note_kept_records.assert_called_once_with(conn.connector_id, ["rec-b"])
         assert stub.is_placeholder is True
 
+    @staticmethod
+    def _stub(external_record_id: str, group: str | None = None) -> MagicMock:
+        stub = _make_existing_record(
+            record_id=f"rec-{external_record_id}", external_record_id=external_record_id,
+            external_record_group_id=group, parent_external_record_id=None,
+        )
+        stub.is_placeholder = True
+        stub.parent_record_type = None
+        return stub
+
+    @staticmethod
+    async def _sweep_as(conn: MagicMock, user: str, drive: str, ds: AsyncMock) -> None:
+        await conn._sweep_placeholder_records(
+            user_id=user, user_email=f"{user}@example.com", drive_data_source=ds,
+            personal_drive_id=drive, synced_drive_ids={drive},
+        )
+
+    @pytest.mark.asyncio
+    async def test_another_users_my_drive_root_is_read_only_by_its_owner(self) -> None:
+        """A My Drive root cannot be shared: every other user read it on every sync and got 404."""
+        conn = _make_connector()
+        conn._my_drive_root_ids = {"drive-1", "drive-2", "drive-3"}
+        conn.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[self._stub("drive-2")])
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        first, owner, third = AsyncMock(), AsyncMock(), AsyncMock()
+        owner.files_get = AsyncMock(return_value={
+            "id": "drive-2", "name": "My Drive", "mimeType": MimeTypes.GOOGLE_DRIVE_FOLDER.value,
+        })
+
+        await self._sweep_as(conn, "u1", "drive-1", first)
+        await self._sweep_as(conn, "u2", "drive-2", owner)
+        await self._sweep_as(conn, "u3", "drive-3", third)
+
+        first.files_get.assert_not_called()
+        third.files_get.assert_not_called()
+        owner.files_get.assert_awaited_once()
+        assert owner.files_get.await_args.kwargs["fileId"] == "drive-2"
+
+    @pytest.mark.asyncio
+    async def test_a_later_user_still_reads_a_stub_an_earlier_user_could_not(self) -> None:
+        """Drive answers 404 to a caller who cannot see the file: A's 404 says nothing about B, who can read it (through
+        a group, say, which reaches no changes feed), and B's sweep fills it."""
+        conn = _make_connector()
+        conn._my_drive_root_ids = {"drive-a", "drive-b"}
+        conn.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[self._stub("elsewhere")])
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        user_a, user_b = AsyncMock(), AsyncMock()
+        user_a.files_get = AsyncMock(side_effect=_make_http_error(404))
+        user_b.files_get = AsyncMock(return_value={
+            "id": "elsewhere", "name": "Group folder", "mimeType": MimeTypes.GOOGLE_DRIVE_FOLDER.value,
+        })
+        filled = MagicMock()
+        filled.parent_external_record_id = None
+
+        async def fill(metadata: list, *args: object, **kwargs: object) -> AsyncIterator[tuple]:
+            for _ in metadata:
+                yield (filled, [], MagicMock())
+
+        conn._process_drive_items_generator = fill
+
+        await self._sweep_as(conn, "a", "drive-a", user_a)
+        await self._sweep_as(conn, "b", "drive-b", user_b)
+
+        user_a.files_get.assert_awaited_once()
+        user_b.files_get.assert_awaited_once()
+        conn.data_entities_processor.on_new_records.assert_awaited_once_with([(filled, [])])
+        assert filled.is_placeholder is False
+
+    @pytest.mark.asyncio
+    async def test_the_walk_does_not_climb_into_another_users_my_drive_root(self) -> None:
+        conn = _make_connector()
+        child = self._stub("child", "drive-2")
+        child.parent_external_record_id = "drive-1"
+        root = self._stub("drive-1")
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, ext_id: root if ext_id == "drive-1" else None
+        )
+        ds = AsyncMock()
+        ds.files_get = AsyncMock(side_effect=_make_http_error(404))
+
+        await conn._sweep_placeholders_for_drive(
+            user_id="u2", user_email="u2@example.com", drive_data_source=ds, drive_id="drive-2",
+            is_shared_drive=False, seeds=[child], skip_groupless_ids={"drive-1"},
+        )
+
+        assert [c.kwargs["fileId"] for c in ds.files_get.await_args_list] == ["child"]
+
+    @pytest.mark.asyncio
+    async def test_a_new_run_reads_the_my_drive_roots_again(self) -> None:
+        """The roots are those this run's record-group step read, not a list kept from an earlier run."""
+        conn = _make_connector()
+        conn._my_drive_root_ids = {"drive-1"}
+        conn._run_sync_steps = AsyncMock(side_effect=RuntimeError("stop"))
+
+        with pytest.raises(RuntimeError, match="stop"):
+            await conn.run_sync()
+
+        assert conn._my_drive_root_ids == set()
+
 
 class TestExternalCollaborators:
     """Phase 3 -- identifying collaborators outside the Workspace domain and giving them
@@ -5435,3 +5536,127 @@ def test_only_an_explicit_directory_forbidden_is_a_refusal(status: int, details:
     error = HttpError(resp, b"{}")
     error.error_details = details
     assert is_directory_refusal_403(error) is refused
+
+
+# ===========================================================================
+# Tests: reindex_records gives external collaborators app membership
+# ===========================================================================
+
+
+class TestReindexExternalMembership:
+    """A reindex writes grants outside a sync, so it records their external membership itself."""
+
+    def _connector(self, memberships: set[str]) -> GoogleDriveTeamConnector:
+        conn = _make_connector()
+        conn.synced_user_emails = {"member@x.com"}
+
+        async def ensure(emails, _connector_id) -> None:
+            memberships.update(emails)
+
+        conn.data_entities_processor.on_external_app_users = AsyncMock(side_effect=ensure)
+        return conn
+
+    @staticmethod
+    def _grants() -> list[Permission]:
+        return [
+            Permission(email="Partner@Other.org", type=PermissionType.READ, entity_type=EntityType.USER),
+            Permission(email="member@x.com", type=PermissionType.WRITE, entity_type=EntityType.USER),
+        ]
+
+    async def _reindex_sharing_change(self, conn, grants, *, read=None) -> None:
+        """Reindex one file whose content is unchanged and whose sharing changed (with ``read``: whose sharing could
+        not be listed, so ``read`` stands in for what the read writes)."""
+        user = MagicMock(email="member@x.com", source_user_id="su-1")
+        conn.data_entities_processor.get_users_with_permission_to_node = AsyncMock(return_value=[user])
+        conn.data_store_provider = _make_mock_data_store_provider(user_with_permission=user)
+        record = MagicMock(id="r1", external_record_id="f1", external_record_group_id="d1")
+        ds = AsyncMock()
+        ds.about_get = AsyncMock(return_value={"user": {"permissionId": "p", "emailAddress": "member@x.com"}})
+        ds.files_get = AsyncMock(return_value=_make_file_metadata())
+        update = MagicMock(
+            is_deleted=False, is_new=False, is_updated=True, content_changed=False, metadata_changed=False,
+            permissions_changed=read is None, new_permissions=grants, record=MagicMock(record_name="f"),
+        )
+
+        async def process(*_args, **_kwargs) -> MagicMock:
+            if read is not None:
+                await read(record)
+            return update
+
+        with patch.object(conn, "_get_drive_service_for_user", new_callable=AsyncMock, return_value=MagicMock()), \
+                patch("app.connectors.sources.google.drive.team.connector.GoogleDriveDataSource", return_value=ds), \
+                patch.object(conn, "_process_drive_item", new_callable=AsyncMock, side_effect=process):
+            await conn.reindex_records([record])
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_grant_written_while_the_reaper_runs_keeps_the_membership(self) -> None:
+        memberships = {"partner@other.org"}
+        conn = self._connector(memberships)
+
+        async def grant_while_reaping(_record, _permissions) -> None:
+            # A sync's reaper judged the membership before this grant committed, and dropped it.
+            memberships.discard("partner@other.org")
+
+        conn.data_entities_processor.on_updated_record_permissions = AsyncMock(side_effect=grant_while_reaping)
+        calls = MagicMock()
+        calls.attach_mock(conn.data_entities_processor.on_updated_record_permissions, "grant")
+        calls.attach_mock(conn.data_entities_processor.on_external_app_users, "member")
+
+        await self._reindex_sharing_change(conn, self._grants())
+
+        assert memberships == {"partner@other.org"}
+        assert [c[0] for c in calls.mock_calls] == ["grant", "member"]
+        conn.data_entities_processor.on_external_app_users.assert_awaited_once_with(
+            ["partner@other.org"], conn.connector_id
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_grant_a_members_only_drive_keeps_on_an_unlistable_item_gets_a_membership(self) -> None:
+        # The reader cannot list the item's sharing, so the stored grants stay, and the drive's limits are applied
+        # to them: a group grant is split into grants for those of its people the drive keeps, here one outside
+        # collaborator who is a member of the drive.
+        memberships: set[str] = set()
+        conn = self._connector(memberships)
+        conn._listed_shared_drive_ids = {"d1"}
+        kept = Permission(email="partner@other.org", type=PermissionType.READ, entity_type=EntityType.USER)
+        dep = conn.data_entities_processor
+        dep.get_roles_on_record = AsyncMock(return_value=({}, {"team@x.com": "READER"}))
+        dep.delete_group_permission_from_record = AsyncMock()
+
+        async def restrict(_held) -> list[Permission]:
+            return [kept]
+
+        with patch.object(conn, "_drive_restrictions_of", new_callable=AsyncMock,
+                          return_value={"driveMembersOnly": True}), \
+                patch.object(conn, "_restriction_filter", new_callable=AsyncMock,
+                             return_value=(restrict, lambda _email: True)):
+            await self._reindex_sharing_change(
+                conn, [], read=lambda record: conn._drop_grants_the_drive_keeps_out(record, "d1")
+            )
+
+        dep.add_permission_to_record.assert_awaited_once()
+        dep.on_updated_record_permissions.assert_not_awaited()
+        assert memberships == {"partner@other.org"}
+
+    @pytest.mark.asyncio
+    async def test_a_first_share_made_only_by_a_reindex_gets_a_membership_right_away(self) -> None:
+        memberships: set[str] = set()
+        conn = self._connector(memberships)
+        calls = MagicMock()
+        calls.attach_mock(conn.data_entities_processor.on_new_records, "grant")
+        calls.attach_mock(conn.data_entities_processor.on_external_app_users, "member")
+
+        with patch.object(conn, "_check_and_fetch_updated_record", new_callable=AsyncMock,
+                          return_value=(MagicMock(), self._grants())):
+            await conn.reindex_records([MagicMock(id="r1")])
+
+        assert memberships == {"partner@other.org"}
+        # Membership resolves the principal the grant created, so it comes second.
+        assert [c[0] for c in calls.mock_calls] == ["grant", "member"]
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_that_writes_no_external_grant_writes_no_membership(self) -> None:
+        conn = self._connector(set())
+        await self._reindex_sharing_change(conn, self._grants()[1:])
+        conn.data_entities_processor.on_updated_record_permissions.assert_awaited_once()
+        conn.data_entities_processor.on_external_app_users.assert_not_awaited()

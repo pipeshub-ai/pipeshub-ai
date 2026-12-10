@@ -6,6 +6,7 @@ time (the switch, the connector's state, a stamp, a literal, the database) and r
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -30,6 +31,7 @@ from tests.permissions.runner import ConformanceRunner, targets
 from tests.permissions.scenario import load_all
 from tests.support import plan_gate
 
+from .pg_support import statements
 from .test_conformance import CHUNK, PgLayer, _describe
 
 if TYPE_CHECKING:
@@ -39,7 +41,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(1800)]
 
 
 def _hex(name: str) -> str:
-    return hashlib.sha1(name.encode()).hexdigest()[:24]
+    return hashlib.sha256(name.encode()).hexdigest()[:24]
 
 
 def _bound(org: str):  # noqa: ANN202
@@ -206,6 +208,20 @@ async def test_generated_worlds_answered_from_kg_equal_the_walk_and_the_oracle(l
             await layer.release(chunk)
 
 
+@pytest.mark.parametrize("kind", ["scenarios", *sorted(gen.GENERATORS)])
+async def test_linked_source_accounts_answered_from_kg_equal_the_walk_and_the_oracle(layer, pg_provider, decided, kind) -> None:
+    """The worlds that link a user to a source account, the account stored as a SourceAccount node: kg (its stamps take the account's grants as
+    literals) answers as the walk and the oracle do."""
+    layer.variant = "accounts"
+    worlds = ([s.final_world() for s in load_all() if s.final_world().links] if kind == "scenarios"
+              else [w for name, w in gen.linked_cover(proptest=25) if name.startswith(f"{kind}-")])
+    assert worlds
+    for start in range(0, len(worlds), CHUNK):
+        chunk = worlds[start:start + CHUNK]
+        await _gate(layer, pg_provider, chunk, f"acct-{kind}x{start}x", decided, need_kg=kind != "adversarial")
+        await layer.release(chunk)
+
+
 # ---- targeted cases -----------------------------------------------------------------------------------------------------------------------
 
 class Case:
@@ -233,11 +249,13 @@ async def _decide(db, org: str, ids: list[str], access: dict) -> kg_read.Decisio
 
 
 async def _case(layer: KgLayer, prov, db, *, literal_kind: int | None = None) -> Case:
-    """The first (viewer, node) of the generated worlds that kg admits; with ``literal_kind``, one whose class names a literal of that kind."""
+    """The first (viewer, node) of the generated worlds that kg admits; with ``literal_kind``, one whose class names a literal of that kind.
+    The worlds are stored and promoted one at a time, in order, until one holds such a case: the case found is the one a store of every world finds
+    first, and the test pays for the worlds up to it, not for all of them (storing and promoting 30 worlds cost each test about 16 s)."""
     for seed in (20261030, 7, 11):
         worlds = gen.generate("proptest", seed, 30)
-        await layer.preload(worlds)
         for w in worlds:
+            await layer.preload([w])
             ns = await layer._ns(w)
             org = _hex(ns.org)
             ids = [ns.id(n) for n in targets(w)]
@@ -363,8 +381,112 @@ async def test_a_literal_kg_cannot_vouch_for_never_admits_and_the_node_takes_the
     d = await _decide(pg_db, c.org, c.ids, c.access)
     assert c.x in d.walk and c.x not in d.admit
     await _same_as_walk(pg_provider, c)
-    # without the child check the flag alone admits (what the earlier read did): the check is what stops it
+    # without the child check the flag alone admits (what the earlier read did): the check is what stops it. Nothing was written since, so the answers kept for this
+    # epoch would hide the patched statement: they go first.
     _replace(monkeypatch, "LITERALS", "(r.kind <> 3 OR coalesce(", "(true OR coalesce(")
+    kg_read.LITERALS_KEPT.by_org.clear()
+    assert c.x in (await _decide(pg_db, c.org, c.ids, c.access)).admit
+
+
+async def test_a_decision_reads_its_nodes_grants_with_its_literals_and_no_sort_setting_of_its_own(layer, pg_provider, pg_db) -> None:
+    """A viewer whose grants the check reads per node (the gate, ``access.Grants``), admitted to ``x`` by a class with a literal: the grants of the asked nodes are read in
+    the statement that reads the literals' (one, not one each), and the decision sets no sort setting of its own, as its unit's PROFILE has sorts off already. It
+    decides as before, and as the walk."""
+    c = await _case(layer, pg_provider, pg_db, literal_kind=3)
+    with _bound(c.org):
+        gate = await pg_provider._q(lambda tx: pg_provider._check_gate(tx, c.org, c.uid), None)
+    kg_read.LITERALS_KEPT.by_org.clear()
+    seen: Counter = Counter()
+    real = kg_read.access_sql.Grants.see
+
+    async def see(self, tx, org, ids) -> None:
+        seen["see"] += 1
+        await real(self, tx, org, ids)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(kg_read.access_sql.Grants, "see", see)
+        with statements(m) as sent:
+            d = await _decide(pg_db, c.org, c.ids, gate)
+    assert c.x in d.admit
+    assert seen["see"] == 1 and sent["graph.access_grants_of"] == 1, (seen, sent)
+    assert sent["kg.read_sorts_off"] == sent["kg.read_sorts_back"] == 0, sent
+    assert await _ask(pg_provider, c.org, c.uid, c.ids, gate, None) == await _ask(pg_provider, c.org, c.uid, c.ids, gate, "0")
+
+
+async def _epoch(db, org: str) -> int:
+    with _bound(org):
+        return await db.run(lambda tx: tx.fetchval(kg_read.EPOCH, org))
+
+
+class _CommitsBeforeLiterals:
+    """A read unit whose LITERALS statement runs only after ``write`` has committed from another connection: a write between the epoch and the literals."""
+
+    def __init__(self, tx: Any, write: str, *args: Any) -> None:  # noqa: ANN401
+        self._tx, self._write, self._args = tx, write, args
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._tx, name)
+
+    async def fetchrow(self, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        if sql == kg_read.LITERALS:
+            await _admin(self._write, *self._args)
+        return await self._tx.fetchrow(sql, *args)
+
+
+async def test_the_literals_are_read_once_per_epoch_and_again_after_any_write_to_the_records_or_the_links(layer, pg_provider, pg_db, monkeypatch) -> None:
+    """kg_0034: what kg vouches for of a literal is kept per org for the epoch of the org's kg writes. At the same epoch a decision reads no literal again (a statement
+    that cannot run is never run) and decides as before; a write to kg.records or to kg.links alone moves the epoch, and the next decision reads them again."""
+    c = await _case(layer, pg_provider, pg_db, literal_kind=3)
+    kg_read.LITERALS_KEPT.by_org.clear()
+    first = await _decide(pg_db, c.org, c.ids, c.access)
+    assert c.x in first.admit
+    kept = dict(kg_read.LITERALS_KEPT.at(c.org, await _epoch(pg_db, c.org)))
+    assert c.lit in kept and kept[c.lit] is not None
+    broken = "/* pipeshub:test.literals_never */ SELECT 1 / 0 WHERE $1::text IS NOT NULL AND $2::bigint[] IS NOT NULL"
+    with monkeypatch.context() as m:
+        m.setattr(kg_read, "LITERALS", broken)
+        again = await _decide(pg_db, c.org, c.ids, c.access)
+    assert (again.admit, again.deny, again.walk) == (first.admit, first.deny, first.walk)
+    await _admin("INSERT INTO kg.links (org_id, parent_sk, kind, child_sk) VALUES ($1, $2, 1, 99000001) ON CONFLICT DO NOTHING", c.org, c.lit)
+    for table, write in (("links", "UPDATE kg.links SET kind = kind WHERE org_id = $1 AND parent_sk = $2"),
+                         ("records", "UPDATE kg.records SET leaf = leaf WHERE org_id = $1 AND sk = $2")):
+        assert c.x in (await _decide(pg_db, c.org, c.ids, c.access)).admit           # read and kept at the current epoch
+        before = await _epoch(pg_db, c.org)
+        await _admin(write, c.org, c.lit)
+        assert await _epoch(pg_db, c.org) > before, table
+        with monkeypatch.context() as m:
+            m.setattr(kg_read, "LITERALS", broken)
+            with pytest.raises(asyncpg.DivisionByZeroError):      # the literals are read again
+                await _decide(pg_db, c.org, c.ids, c.access)
+    await _admin("DELETE FROM kg.links WHERE org_id = $1 AND parent_sk = $2 AND child_sk = 99000001", c.org, c.lit)
+    unchanged = await _epoch(pg_db, c.org)
+    await _admin("UPDATE kg.records SET leaf = leaf WHERE org_id = $1 AND sk = -1", c.org)      # a statement that touches no row
+    assert await _epoch(pg_db, c.org) == unchanged
+
+
+async def test_a_write_committed_between_the_epoch_and_the_literals_is_never_kept_under_the_older_epoch(layer, pg_provider, pg_db) -> None:
+    """A unit that reads each statement at a new commit (read committed) can read the literals after a write the epoch it read did not see: the answer it read is
+    used, never kept under that epoch. In one snapshot the same write is not seen by either read, so the answer is kept under the epoch it belongs to."""
+    c = await _case(layer, pg_provider, pg_db, literal_kind=3)
+    kg_read.LITERALS_KEPT.by_org.clear()
+    stale = "UPDATE kg.records SET leaf = NULL WHERE org_id = $1 AND sk = $2"
+
+    async def ask(tx) -> tuple[int, dict]:
+        e = await tx.fetchval(kg_read.EPOCH, c.org)
+        return e, await kg_read.literals(_CommitsBeforeLiterals(tx, stale, c.org, c.lit), c.org, [c.lit])
+    with _bound(c.org):
+        epoch, got = await pg_db.run(ask)
+    assert got[c.lit] is None                                            # read committed: the literals saw the write
+    assert c.lit not in kg_read.LITERALS_KEPT.at(c.org, epoch)           # and were not kept under the epoch before it
+    assert await _epoch(pg_db, c.org) > epoch
+    assert c.x in (await _decide(pg_db, c.org, c.ids, c.access)).walk
+    await _admin("UPDATE kg.records SET leaf = false WHERE org_id = $1 AND sk = $2", c.org, c.lit)
+    kg_read.LITERALS_KEPT.by_org.clear()
+    with _bound(c.org):
+        epoch, got = await pg_db.run(ask, isolation="repeatable_read")
+    assert got[c.lit] is not None                                         # one snapshot: the write is not seen
+    assert kg_read.LITERALS_KEPT.at(c.org, epoch).get(c.lit) == got[c.lit]        # kept under the epoch that snapshot read
+    assert c.x in (await _decide(pg_db, c.org, c.ids, c.access)).walk        # a later unit reads the new epoch, and the literals again
+    await _admin("UPDATE kg.records SET leaf = false WHERE org_id = $1 AND sk = $2", c.org, c.lit)
     assert c.x in (await _decide(pg_db, c.org, c.ids, c.access)).admit
 
 
@@ -403,6 +525,7 @@ async def test_an_explicit_transaction_the_system_role_and_a_failing_read_take_t
     assert await _ask(pg_provider, c.org, c.uid, c.ids, c.access, None) == want       # fails closed to the walk, not to nothing
 
 
+@pytest.mark.pg_table_lock           # LOCK TABLE kg.records
 async def test_a_blocked_or_slow_read_hands_the_call_to_the_walk_at_once(layer, pg_provider, pg_db, monkeypatch) -> None:
     c = await _case(layer, pg_provider, pg_db)
     want = await _ask(pg_provider, c.org, c.uid, c.ids, c.access, "0")
@@ -451,13 +574,20 @@ async def test_a_read_never_returns_another_orgs_rows(layer, pg_provider, pg_db)
 
 
 N = 12_000
+TABLES = ("kg.records", "kg.node_keys", "kg.scope_classes", "kg.links")
+UNJUDGED = "fetched from the heap"     # the seek check's words for a measurement taken on pages not all-visible
+UNJUDGED_TRIES = 3                    # measurements of a statement, each after a VACUUM, before heap fetches fail the gate
+VACUUM_WAIT_S = 120      # how long the plan gate waits for an older snapshot (an autovacuum's ANALYZE of a large table) to end
 # The key column of each index a statement of the reader may use: a probe of one is bounded by the org and that key.
 KEY_OF = {"records_id": "id", "records_pkey": "sk", "records_parent": "parent_sk", "links_pkey": "parent_sk", "node_keys_org_id_sk_key": "sk", "scope_classes_pkey": "id"}
 
 
-def _not_seeks(plan: dict[str, Any], indexes: set[str]) -> list[str]:
+def _not_seeks(plan: dict[str, Any], indexes: set[str], levels: dict[str, int]) -> list[str]:
     """What in an ``EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`` plan is not a seek: a scan of a kg table that is not one of ``indexes``, whose index condition does not bound
-    the key column, or that returns more than one row or reads more than a few pages per probe; and an index of ``indexes`` the plan never uses."""
+    the key column, that returns or filters out more than one row per probe, or that reads more pages per probe than a descent of the index (``levels``: its btree
+    level), the next leaf and one more page (the row's heap page, or an index-only scan's visibility map page); and an index of ``indexes`` the plan never uses.
+    The bound holds on vacuumed tables, which the gate measures (EXPLAIN counts buffers, not which of them are the index's): an index-only scan that still fetched
+    from the heap ran on pages not all-visible, a measurement the bound cannot judge, and is reported as such."""
     found: list[str] = []
     used: set[str] = set()
 
@@ -466,17 +596,91 @@ def _not_seeks(plan: dict[str, Any], indexes: set[str]) -> list[str]:
             continue
         loops = node.get("Actual Loops", 0)
         pages = (node.get("Shared Hit Blocks", 0) + node.get("Shared Read Blocks", 0)) / max(loops, 1)
+        fetches = node.get("Heap Fetches", 0) / max(loops, 1)
+        removed = node.get("Rows Removed by Filter", 0) + node.get("Rows Removed by Index Recheck", 0)
         bounds = plan_gate.bounds(node)
         used.update(index for index, _ in bounds)
+        seen = f"{node['Actual Rows']} rows, {removed} filtered out, {pages:.1f} pages ({fetches:.1f} heap fetches) per probe ({loops} probes)"
         if not bounds or any(index not in indexes for index, _ in bounds):
             found.append(f"{node['Node Type']} {[index for index, _ in bounds]} on {node['Relation Name']}")
         elif bad := [(index, cond) for index, cond in bounds if "org_id = " not in cond or not re.search(rf"\b{KEY_OF[index]}( = | >= |, )", cond)]:
             found.append(f"the index condition does not bound the key: {bad}")
-        elif loops and (node["Actual Rows"] > 1 or pages > 8):
-            found.append(f"{bounds[0][0]}: {node['Actual Rows']} rows and {pages:.1f} pages per probe ({loops} probes)")
+        elif loops and (node["Actual Rows"] > 1 or removed > 1):
+            found.append(f"{bounds[0][0]}: {seen}")
+        elif loops and node["Node Type"] == "Index Only Scan" and fetches:
+            found.append(f"{bounds[0][0]}: {UNJUDGED}, so its pages were not all-visible when measured (vacuum first): {seen}")
+        elif loops and pages > levels[bounds[0][0]] + 3:
+            found.append(f"{bounds[0][0]}: more pages than a descent of its {levels[bounds[0][0]] + 1} levels, the next leaf and one heap or visibility map page: {seen}")
     return found + [f"{i} is not used" for i in sorted(indexes - used)]
 
 
+async def _vacuum_all_visible(tables: tuple[str, ...]) -> None:
+    """VACUUM ``tables`` until every page of them is all-visible, so that a probe counts only its own pages: the rows earlier tests deleted (this file stores the same
+    worlds, so the same keys) would leave dead index entries in the probes' ranges and heap fetches on their pages. INDEX_CLEANUP ON: with dead rows on under 2 % of
+    a table's pages a VACUUM leaves the indexes alone (PostgreSQL 14+), and those pages and entries with it. A snapshot older than the deletes keeps VACUUM from
+    removing them until it ends, so the VACUUM is repeated until none is left."""
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        deadline = time.monotonic() + VACUUM_WAIT_S
+        while True:
+            await con.execute(f"VACUUM (INDEX_CLEANUP ON) {', '.join(tables)}")
+            short = await con.fetch("SELECT oid::regclass::text AS rel, relpages, relallvisible FROM pg_class WHERE oid = ANY($1::regclass[]) AND relallvisible < relpages",
+                                    list(tables))
+            if not short:
+                return
+            if time.monotonic() > deadline:
+                held = await con.fetch("SELECT pid, backend_type, state, backend_xmin::text, left(query, 120) AS query FROM pg_stat_activity "
+                                       "WHERE backend_xmin IS NOT NULL AND pid <> pg_backend_pid()")
+                pytest.fail(f"pages still not all-visible after {VACUUM_WAIT_S} s of VACUUM: {[dict(r) for r in short]}; snapshots held: {[dict(r) for r in held]}")
+            await asyncio.sleep(0.5)
+    finally:
+        await con.close()
+
+
+async def _writers() -> list[dict[str, Any]]:
+    """The other sessions with a write transaction open: what can take a page's all-visible bit away after a VACUUM."""
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        return [dict(r) for r in await con.fetch("SELECT pid, application_name, backend_type, state, left(query, 160) AS query FROM pg_stat_activity "
+                                                 "WHERE backend_xid IS NOT NULL AND pid <> pg_backend_pid()")]
+    finally:
+        await con.close()
+
+
+async def _btree_levels(indexes: set[str]) -> dict[str, int]:
+    """Each kg index's btree level (0: the root is a leaf), from its metapage (pageinspect, dropped again if this added it). pageinspect is for superusers only,
+    so ``PG_ADMIN_URL`` must name one here (``scripts/prepare_pg_test_db.sh`` takes a superuser's DSN); an owner that is not one skips the test, saying so."""
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        if not await con.fetchval("SELECT rolsuper FROM pg_roles WHERE rolname = current_user"):
+            pytest.skip("PG_ADMIN_URL is not a superuser: the reader plan gate reads each index's btree level with pageinspect, which only a superuser may use")
+        had = await con.fetchval("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pageinspect')")
+        await con.execute("CREATE EXTENSION IF NOT EXISTS pageinspect")
+        try:
+            return {i: await con.fetchval("SELECT (bt_metap($1)).level", f"kg.{i}") for i in sorted(indexes)}
+        finally:
+            if not had:
+                await con.execute("DROP EXTENSION pageinspect")
+    finally:
+        await con.close()
+
+
+def test_the_seek_check_bounds_rows_and_pages_on_vacuumed_tables() -> None:
+    """A probe is judged by its shape: one row, nothing filtered out, and no more pages than a descent of the index, the next leaf and one more page. An index-only
+    scan that fetched from the heap was measured on pages not all-visible: buffers do not say how many of its pages were the index's, so it is not passed."""
+    def scan(kind: str = "Index Only Scan", **kw: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"Plan": {"Node Type": kind, "Schema": "kg", "Relation Name": "records", "Index Name": "records_parent",
+                         "Index Cond": "((org_id = r.org_id) AND (parent_sk >= r.sk))", "Actual Loops": 1, "Actual Rows": 1, **kw}}
+    levels = {"records_parent": 2}
+    assert _not_seeks(scan(**{"Shared Hit Blocks": 5}), {"records_parent"}, levels) == []                     # 3 levels, the next leaf, the visibility map
+    assert _not_seeks(scan("Index Scan", **{"Shared Hit Blocks": 5}), {"records_parent"}, levels) == []       # 3 levels, the next leaf, the row's heap page
+    assert len(_not_seeks(scan(**{"Shared Hit Blocks": 6}), {"records_parent"}, levels)) == 1
+    assert len(_not_seeks(scan(**{"Shared Hit Blocks": 9, "Heap Fetches": 5}), {"records_parent"}, levels)) == 1      # 7 index pages could hide in these 9
+    assert len(_not_seeks(scan(**{"Actual Rows": 40, "Shared Hit Blocks": 4}), {"records_parent"}, levels)) == 1
+    assert len(_not_seeks(scan(**{"Rows Removed by Filter": 300, "Shared Hit Blocks": 4}), {"records_parent"}, levels)) == 1
+
+
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_every_statement_of_the_reader_is_answered_by_index_searches(layer, pg_provider, pg_db) -> None:
     """EXPLAIN gate: on an org of 12,000 records, as the reader's unit runs the statements (custom plans, bitmap scans off), never analysed and then analysed, each is bounded by its
     inputs: no sequential scan, and the index conditions (a bitmap heap scan's are its bitmap index scans') are the org and the key asked. Run as well (EXPLAIN ANALYZE), every scan of a kg table is a seek: the statement's
@@ -484,13 +688,17 @@ async def test_every_statement_of_the_reader_is_answered_by_index_searches(layer
     c = await _case(layer, pg_provider, pg_db, literal_kind=3)
     await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, leaf) SELECT $1, 50000000 + g, 3, 'plans-r' || g, 3, $2, true FROM generate_series(1, $3) g", c.org, c.app_sk, N)
     await _admin("INSERT INTO kg.links (org_id, parent_sk, kind, child_sk) SELECT $1, 50000000 + g, 1, 60000000 + g FROM generate_series(1, $2) g", c.org, N)
+    await _vacuum_all_visible(TABLES)
     ids = [*c.ids, *(f"plans-r{j}" for j in range(1, N, 240))]
     sks = [c.lit, c.x_sk, *(50000000 + j for j in range(1, N, 240))]
     wants = {
         "by id": (kg_read.BY_ID, [ids], ("records_id", "Index Cond: ((org_id = ", "id = q.id", "coll = 1"), {"records_id", "node_keys_org_id_sk_key"}),
         "classes": (kg_read.CLASSES, [[1, 2, 3]], ("scope_classes_pkey", "Index Cond: ((org_id = ", "id = q.id"), {"scope_classes_pkey"}),
-        "literals": (kg_read.LITERALS, [sks], ("records_pkey", "Index Cond: ((org_id = ", "sk = q.sk", "records_parent", "links_pkey"), {"records_pkey", "records_parent", "links_pkey"}),
+        # records_id: the seeks of a literal's id in the other collections
+        "literals": (kg_read.LITERALS, [sks], ("records_pkey", "Index Cond: ((org_id = ", "sk = q.sk", "records_parent", "links_pkey", "records_id"),
+                     {"records_pkey", "records_parent", "links_pkey", "records_id"}),
     }
+    levels = await _btree_levels(set(KEY_OF))
     for state in ("fresh", "analysed"):
         if state == "analysed":
             await _admin("ANALYZE kg.records; ANALYZE kg.node_keys; ANALYZE kg.scope_classes; ANALYZE kg.links")
@@ -500,14 +708,22 @@ async def test_every_statement_of_the_reader_is_answered_by_index_searches(layer
                 text = "\n".join(r[0] for r in await tx.fetch("EXPLAIN (COSTS OFF) " + sql, c.org, *args))
                 ran = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, c.org, *args)
                 return text, (json.loads(ran) if isinstance(ran, str) else ran)[0]
-            with _bound(c.org):
-                plan, ran = await pg_db.run(go, custom_plan=True)
-            if "Seq Scan" in plan or any(t not in plan for t in must):
-                pytest.fail(f"{state} {name}: a scan the ids do not bound, or an index condition missing ({must})\n{plan}")
-            if bad := _not_seeks(ran, indexes):
-                pytest.fail(f"{state} {name}: not a seek per key: {bad}\n{plan}")
+            for attempt in range(1, UNJUDGED_TRIES + 1):
+                with _bound(c.org):
+                    plan, ran = await pg_db.run(go, custom_plan=True)
+                if "Seq Scan" in plan or any(t not in plan for t in must):
+                    pytest.fail(f"{state} {name}: a scan the ids do not bound, or an index condition missing ({must})\n{plan}")
+                bad = _not_seeks(ran, indexes, levels)
+                # Heap fetches say a page the probe read lost its all-visible bit after the VACUUM (a write to the table, of any org, may land in the
+                # free space the VACUUM left beside the case's rows): only the bound on pages is unjudged, so the tables are vacuumed and the statement measured again.
+                if not bad or attempt == UNJUDGED_TRIES or not all(UNJUDGED in b for b in bad):
+                    break
+                await _vacuum_all_visible(TABLES)
+            if bad:
+                pytest.fail(f"{state} {name}: not a seek per key: {bad}\nwriting sessions: {await _writers()}\n{plan}")
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_a_chunk_of_asked_ids_is_read_without_compiling_the_statement(layer, pg_provider, pg_db) -> None:
     """The reader's statements are seeks, never worth compiling: under the reader's profile a full chunk of ids (``CHUNK``) is read without JIT, even with ``jit_above_cost``
     at 0 (whatever the version's cost model makes of the estimate: on PostgreSQL 17 it passes the default threshold at a full chunk, on 18 it does not). Without the profile
@@ -570,7 +786,7 @@ async def test_the_read_profile_ends_with_the_read_on_its_pooled_connection(pg_r
                     assert await db.run(settings) == before
 
                     async def longer(tx) -> dict[str, Any]:
-                        await kg_read.accessible_rows(lambda fn: kg_read.in_savepoint(tx, fn), org, ["no-such-node"], [], access, walk)
+                        await kg_read.accessible_rows(lambda fn: kg_read.in_savepoint(tx, fn, profiled=True), org, ["no-such-node"], [], access, walk)
                         return await settings(tx)
                     assert await db.run(longer) == before
                     assert await db.run(settings) == before
@@ -580,6 +796,7 @@ async def test_the_read_profile_ends_with_the_read_on_its_pooled_connection(pg_r
                         return await settings(tx)
                     if broken:
                         m.setattr(kg_read, "LITERALS", "/* pipeshub:test.literals_fail */ SELECT 1 / 0 WHERE $1::text IS NOT NULL AND $2::bigint[] IS NOT NULL")
+                        kg_read.LITERALS_KEPT.by_org.clear()          # the answer the read above kept for this epoch would hide the failing statement
                         with pytest.raises(asyncpg.DivisionByZeroError):
                             await db.run(listing)
                     else:

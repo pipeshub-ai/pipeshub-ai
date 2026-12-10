@@ -18,6 +18,7 @@ import torch
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import DEFAULT_EMBEDDING_MODEL
 from app.embedding_main import (
     MAX_EMBEDDING_REQUEST_BYTES,
@@ -35,6 +36,7 @@ from app.embedding_main import (
     release_memory,
     run,
 )
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -48,10 +50,10 @@ async def _passthrough_to_thread(func, *args, **kwargs):
 @pytest.fixture(autouse=True)
 def _no_settings_lookup_at_startup() -> Iterator[None]:
     """Lifespan reads the AI settings to decide on warm-up; never hit a real store."""
-    with patch(
-        "app.embedding_main._local_model_in_use",
-        new_callable=AsyncMock,
-        return_value=False,
+    # A real ConfigurationService starts a watch thread that dials the KV store and outlives the test.
+    with (
+        patch("app.embedding_main._local_model_in_use", new_callable=AsyncMock, return_value=False),
+        patch("app.embedding_main.ConfigurationService", return_value=MagicMock(spec=ConfigurationService)),
     ):
         yield
 
@@ -506,13 +508,32 @@ class TestModelManager:
             with patch(
                 "app.embedding_main._download_with_progress",
                 side_effect=OSError("hub unreachable"),
-            ):
+            ) as mock_download:
                 with patch(
                     "app.embedding_main.asyncio.to_thread",
                     side_effect=_passthrough_to_thread,
                 ):
-                    with pytest.raises(RuntimeError, match="HF_HUB_OFFLINE=0"):
+                    with pytest.raises(RuntimeError, match=r"python -m app\.ai_mode\.prefetch remote-model$"):
                         await manager.get_model("remote-model")
+        # Offline means no download attempt at all, not one that fails.
+        mock_download.assert_not_called()
+        assert manager.get_download_status("remote-model").status == "failed"
+
+    @pytest.mark.asyncio
+    async def test_a_private_mode_loads_the_pinned_revision_from_the_cache_only(self, monkeypatch) -> None:
+        from app.config.constants.ai_models import (
+            PRIVATE_MODE_EMBEDDING_MODEL,
+            PRIVATE_MODE_EMBEDDING_REVISION,
+        )
+
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+        manager = ModelManager(device="cpu")
+        loaded = MagicMock(name="bge-m3")
+        with patch("sentence_transformers.SentenceTransformer", return_value=loaded) as mock_st:
+            with patch("app.embedding_main.asyncio.to_thread", side_effect=_passthrough_to_thread):
+                assert await manager.get_model(PRIVATE_MODE_EMBEDDING_MODEL) is loaded
+        assert mock_st.call_args.kwargs["revision"] == PRIVATE_MODE_EMBEDDING_REVISION
+        assert mock_st.call_args.kwargs["local_files_only"] is True
 
     @pytest.mark.asyncio
     async def test_get_model_passes_trust_remote_code_to_loader(self):
@@ -655,9 +676,9 @@ class TestEmbeddingServerEdgeCases:
         assert response.status_code == 400
         assert "Unsupported encoding_format" in response.json()["detail"]
 
-    def test_create_embeddings_encode_failure_returns_500(self, client):
+    def test_create_embeddings_encode_failure_returns_500_without_the_exception_text(self, client):
         test_client, mock_manager = client
-        mock_manager.encode = AsyncMock(side_effect=RuntimeError("encode failed"))
+        mock_manager.encode = AsyncMock(side_effect=RuntimeError("encode failed on input text"))
 
         response = test_client.post(
             "/v1/embeddings",
@@ -665,7 +686,8 @@ class TestEmbeddingServerEdgeCases:
         )
 
         assert response.status_code == 500
-        assert "encode failed" in response.json()["detail"]
+        assert response.json()["detail"] == "Failed to generate embeddings"
+        assert "input text" not in response.text
 
     def test_lifespan_continues_when_warmup_fails(self):
         mock_manager = MagicMock(spec=ModelManager)
@@ -977,7 +999,9 @@ class TestEncodeGate:
         assert not third_bulk.done()
 
         # A query arriving now starts at once on the reserved slot.
-        await asyncio.wait_for(gate.acquire(EncodePriority.QUERY), timeout=1)
+        query = asyncio.ensure_future(gate.acquire(EncodePriority.QUERY))
+        await self._settle()
+        assert query.done()
         assert gate.in_use == 3
         third_bulk.cancel()
 
@@ -1007,7 +1031,9 @@ class TestEncodeGate:
         """A reservation as large as the pool must not stop indexing."""
         gate = EncodeGate(capacity=2, reserved_for_queries=5)
         assert gate.bulk_limit == 1
-        await asyncio.wait_for(gate.acquire(EncodePriority.BULK), timeout=1)
+        bulk = asyncio.ensure_future(gate.acquire(EncodePriority.BULK))
+        await self._settle()
+        assert bulk.done()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("capacity", [2, 4])
@@ -1025,7 +1051,7 @@ class TestEncodeGate:
         loops = [asyncio.ensure_future(query_loop()) for _ in range(8)]
         await asyncio.sleep(0.01)
         try:
-            await asyncio.wait_for(gate.acquire(EncodePriority.BULK), timeout=1)
+            await settle(gate.acquire(EncodePriority.BULK))
         finally:
             stop.set()
             await asyncio.gather(*loops)
@@ -1050,7 +1076,7 @@ class TestEncodeGate:
         loops = [asyncio.ensure_future(bulk_loop()) for _ in range(4)]
         await asyncio.sleep(0.01)
         try:
-            await asyncio.wait_for(gate.acquire(EncodePriority.QUERY), timeout=1)
+            await settle(gate.acquire(EncodePriority.QUERY))
         finally:
             stop.set()
         gate.release(EncodePriority.QUERY)
@@ -1069,10 +1095,11 @@ class TestEncodeGate:
         await self._settle()
 
         gate.release(EncodePriority.QUERY)
-        await asyncio.wait_for(bulk, timeout=1)
-        assert not query.done()
+        await self._settle()
+        assert bulk.done() and not query.done()
         gate.release(EncodePriority.QUERY)
-        await asyncio.wait_for(query, timeout=1)
+        await self._settle()
+        assert query.done()
 
     @pytest.mark.asyncio
     async def test_bulk_waits_while_a_query_is_waiting(self) -> None:
@@ -1087,7 +1114,8 @@ class TestEncodeGate:
         await self._settle()
         assert query.done() and not bulk.done()
         gate.release(EncodePriority.BULK)
-        await asyncio.wait_for(bulk, timeout=1)
+        await self._settle()
+        assert bulk.done()
 
     @pytest.mark.asyncio
     async def test_a_cancelled_waiter_does_not_hold_a_slot(self) -> None:
@@ -1100,7 +1128,9 @@ class TestEncodeGate:
 
         gate.release(EncodePriority.BULK)
         assert gate.in_use == 0
-        await asyncio.wait_for(gate.acquire(EncodePriority.BULK), timeout=1)
+        again = asyncio.ensure_future(gate.acquire(EncodePriority.BULK))
+        await self._settle()
+        assert again.done()
 
     @pytest.mark.asyncio
     async def test_a_waiter_cancelled_after_its_grant_hands_it_back(self) -> None:
@@ -1151,7 +1181,7 @@ class TestEncodeGate:
 
         now[0] = 150.0
         gate.release(EncodePriority.BULK, bulk)  # hands the slot to the waiter, which waited 10 s
-        await asyncio.wait_for(waiter, timeout=1)
+        await settle(waiter)
         assert gate.stats()["wait_p95_ms"]["bulk"] == 10000.0
         assert gate.stats()["oldest_in_use_age_s"]["bulk"] == 0.0
 
@@ -1276,6 +1306,8 @@ class TestQueriesDuringIndexing:
             assert before["oldest_in_use_age_s"]["bulk"] > 0
 
             await asyncio.wait_for(manager.encode("m", ["query"], priority=EncodePriority.QUERY), timeout=10)
+            # By order: the query finished while every bulk batch still waited on the held slot.
+            assert not any(b.done() for b in batches)
             # The query took the reserved slot without queueing (read on the gate's own clock, not timed).
             assert manager.encode_gate_stats()["wait_p95_ms"]["query"] == 0.0
 
@@ -2024,8 +2056,11 @@ class TestTokenizerRace:
 
     @staticmethod
     def _slow_model(delay: float) -> MagicMock:
+        threads: list[int] = []  # every call's thread, the private copy's included
+
         class Slow:
             def __call__(self, texts: list[str], **_: object) -> dict:
+                threads.append(threading.get_ident())
                 time.sleep(delay)
                 return {"input_ids": [[1, 2] for _ in texts]}
 
@@ -2034,6 +2069,7 @@ class TestTokenizerRace:
         model.default_prompt_name = "q"
         model.prompts = {"q": "p"}
         model.encode = lambda texts, **_: np.zeros((len(texts), 4))
+        model.tokenizer_threads = threads
         return model
 
     @pytest.mark.asyncio
@@ -2044,13 +2080,16 @@ class TestTokenizerRace:
         await manager._counter("m", model)  # built when the model loads
         flood = [asyncio.create_task(manager.count_tokens("m", ["a"])) for _ in range(64)]
         await asyncio.sleep(0.2)
-        start = time.perf_counter()
+        counted_before = sum(t.done() for t in flood)
         await manager.encode("m", ["q"], priority=EncodePriority.QUERY)
-        waited = time.perf_counter() - start
+        counted_after = sum(t.done() for t in flood)
         for t in flood:
             t.cancel()
         await asyncio.gather(*flood, return_exceptions=True)
-        assert waited < 0.5
+        # Counts run one at a time beside the encode. Parked on worker threads instead, they fill the
+        # executor and the encode starts only after a worker's worth of them has finished.
+        assert counted_before < 64
+        assert counted_after - counted_before <= 3, (counted_before, counted_after)
 
     @pytest.mark.asyncio
     async def test_models_listing_does_not_wait_for_queued_counts(self) -> None:
@@ -2060,13 +2099,13 @@ class TestTokenizerRace:
         await manager._counter("m", model)  # built when the model loads
         flood = [asyncio.create_task(manager.count_tokens("m", ["a"])) for _ in range(4)]
         await asyncio.sleep(0.1)
-        start = time.perf_counter()
+        tokenized = len(model.tokenizer_threads)
         assert manager.prompt_tokens("m") == 2
-        waited = time.perf_counter() - start
+        on_the_loop = [t for t in model.tokenizer_threads[tokenized:] if t == threading.get_ident()]
         for t in flood:
             t.cancel()
         await asyncio.gather(*flood, return_exceptions=True)
-        assert waited < 0.05
+        assert on_the_loop == [], "the listing tokenized on the event loop"
 
     @pytest.mark.asyncio
     async def test_copying_a_tokenizer_does_not_block_the_event_loop(self) -> None:
@@ -2265,3 +2304,63 @@ class TestTokenizerRace:
             gc.collect()
         assert spy.copies == 0
         assert not [w for w in caught if "never awaited" in str(w.message)]
+
+
+@pytest.mark.parametrize(("ai_mode", "expected"), [
+    (None, 900.0), ("", 900.0), ("cloud", 900.0), (" cloud ", 900.0),
+    ("cpu", 0.0), ("gpu_small", 0.0), ("gpu_large", 0.0),
+])
+def test_a_private_install_keeps_its_models_loaded(ai_mode: str | None, expected: float) -> None:
+    from app.embedding_main import default_model_idle_seconds
+
+    # Every chat question is embedded here; a CPU reload took 51 s on the first question after 15 idle minutes.
+    assert default_model_idle_seconds(ai_mode) == expected
+
+
+@pytest.mark.parametrize(
+    ("ai_mode", "env_idle", "idle", "other"),
+    [
+        ("cpu", None, 0.0, 900.0),
+        ("gpu_small", None, 0.0, 900.0),
+        ("cloud", None, 900.0, None),
+        (None, None, 900.0, None),
+        ("cpu", "300", 300.0, None),
+        ("cpu", "0", 0.0, None),
+    ],
+)
+def test_the_server_reads_its_idle_times_from_the_mode_and_the_env(
+    monkeypatch: pytest.MonkeyPatch, ai_mode: str | None, env_idle: str | None, idle: float, other: float | None,
+) -> None:
+    """The module's own wiring, as the server starts with it: a Private mode with no explicit idle time keeps the
+    model used last for good and drops any other after 15 idle minutes; an explicit value is used as given."""
+    import app.embedding_main as embedding_main
+    from tests.support.fresh_module import fresh_copy
+
+    for name, value in (("PIPESHUB_AI_MODE", ai_mode), ("EMBEDDING_SERVER_MODEL_IDLE_SECONDS", env_idle)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    module = fresh_copy(embedding_main)
+
+    assert (module.MODEL_IDLE_SECONDS, module.OTHER_MODEL_IDLE_SECONDS) == (idle, other)
+    manager = module.ModelManager()
+    assert (manager._idle_seconds, manager._other_idle_seconds) == (idle, other)
+
+
+@pytest.mark.asyncio
+async def test_kept_loaded_the_model_used_last_stays_and_one_moved_off_is_dropped() -> None:
+    """The fallback warmed before the organisation saved bge-m3 must not stay resident beside it for good."""
+    manager = ModelManager(idle_seconds=0, other_idle_seconds=900)
+    loaded: list[str] = []
+    with patch("sentence_transformers.SentenceTransformer", side_effect=_fake_st(loaded)):
+        await manager.warmup("bge-large")
+        await manager.encode("bge-m3", ["x"])
+    manager._last_used["bge-large"], manager._last_used["bge-m3"] = 1000.0, 1100.0
+
+    assert manager.reap_idle(now=1000.0 + 899) == []
+    assert manager.reap_idle(now=1000.0 + 900) == ["bge-large"]
+    assert manager.list_loaded_models() == ["bge-m3"]
+    # The model in use is never dropped, however long it idles.
+    assert manager.reap_idle(now=10**9) == []
+    assert manager.list_loaded_models() == ["bge-m3"]

@@ -133,8 +133,11 @@ class _Graph:
     def __init__(self) -> None:
         self.users: dict[str, dict] = {}
 
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> dict | None:
-        found = next((u for u in self.users.values() if u.get("userId") == user_id), None)
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
+    ) -> dict | None:
+        found = next((u for u in self.users.values()
+                      if u.get("userId") == user_id and (org_id is None or u.get("orgId") == org_id)), None)
         await asyncio.sleep(0.01)
         return found
 
@@ -145,6 +148,13 @@ class _Graph:
 
     async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict | None:
         return {"_key": key} if collection == CollectionNames.ORGS.value else None
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict[str, Any], return_fields: list[str] | None = None,
+                                   transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
+        """Every field must match, the org included, as in the providers. Users are the only nodes this store keeps, so any other
+        collection (the source accounts the user-added relink looks up) holds none."""
+        rows = self.users.values() if collection == CollectionNames.USERS.value else ()
+        return [dict(r) for r in rows if all(r.get(k) == v for k, v in filters.items())]
 
     async def batch_upsert_nodes(self, nodes: list[dict], collection: str, transaction: str | None = None) -> bool:
         if collection == CollectionNames.USERS.value:
@@ -160,6 +170,72 @@ class _Graph:
 
     async def batch_create_edges(self, edges: list[dict], collection: str, transaction: str | None = None) -> bool:
         return True
+
+    async def get_edges_from_node(self, from_node_id: str, edge_collection: str, transaction: str | None = None, *,
+                                  raise_on_error: bool = False) -> list[dict]:
+        return []      # this store keeps no edges
+
+    async def create_edges_if_absent(self, edges: list[dict], collection: str, transaction: str | None = None) -> None:
+        return None
+
+
+class _OrgGraph:
+    """The org and department writes of a first request, with a department write that fails as often as asked."""
+
+    def __init__(self, failing_seeds: int) -> None:
+        self.nodes: dict[str, dict[str, dict]] = {}
+        self.links: set[tuple[str, str]] = set()
+        self.failing_seeds = failing_seeds
+
+    async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict | None:
+        return self.nodes.get(collection, {}).get(key)
+
+    async def create_node_if_absent(self, key: str, collection: str, node: dict, transaction: str | None = None) -> bool:
+        bucket = self.nodes.setdefault(collection, {})
+        if key in bucket:
+            return False
+        bucket[key] = {**node, "id": key}
+        return True
+
+    async def batch_upsert_nodes(self, nodes: list[dict], collection: str, transaction: str | None = None) -> bool:
+        if collection == CollectionNames.DEPARTMENTS.value and self.failing_seeds:
+            self.failing_seeds -= 1
+            raise RuntimeError("the store went away")
+        bucket = self.nodes.setdefault(collection, {})
+        for n in nodes:
+            bucket[n["id"]] = {**bucket.get(n["id"], {}), **n}
+        return True
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict, *, raise_on_error: bool = False) -> list[dict]:
+        return [dict(n) for n in self.nodes.get(collection, {}).values() if all(n.get(f) == v for f, v in filters.items())]
+
+    async def create_edges_if_absent(self, edges: list[dict], collection: str, transaction: str | None = None) -> None:
+        self.links |= {(e["from_id"], e["to_id"]) for e in edges}
+
+
+@pytest.mark.parametrize("org_written", [False, True], ids=["new-org", "org-already-written"])
+async def test_a_department_failure_does_not_stop_the_callers_user_being_written(org_written: bool) -> None:
+    """A first request's department seed that fails is logged and the user is still written; a later first request repairs the
+    departments (so do the orgCreated event and the start-up step)."""
+    from app.config.constants.arangodb import DepartmentNames
+    from app.services.graph_db.taxonomy import global_department_key
+
+    graph = _OrgGraph(failing_seeds=1)
+    if org_written:
+        graph.nodes[CollectionNames.ORGS.value] = {ORG: {"id": ORG}}
+    svc = _service(graph)
+    svc._handle_user_added = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    svc._create_all_team_for_org = AsyncMock()  # type: ignore[method-assign]
+    with _node(), patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock()):
+        assert await svc.ensure_user(ORG, USER) is True
+        svc._handle_user_added.assert_awaited_once()
+        assert ORG in graph.nodes[CollectionNames.ORGS.value] and CollectionNames.DEPARTMENTS.value not in graph.nodes
+
+        assert await svc.ensure_user(ORG, USER) is True
+
+    keys = {global_department_key(d.value) for d in DepartmentNames}
+    assert set(graph.nodes[CollectionNames.DEPARTMENTS.value]) == keys
+    assert graph.links == {(ORG, k) for k in keys}
 
 
 async def test_any_number_of_writers_of_one_new_user_write_one_node() -> None:
@@ -264,7 +340,7 @@ def _kb_service(existing: list[dict], marker: str | None = None) -> tuple[Entity
 
 def _no_connector() -> Any:  # noqa: ANN401
     return patch(
-        "app.services.messaging.kafka.handlers.entity.ConnectorFactory.create_and_start_sync", AsyncMock(return_value=None)
+        "app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync", AsyncMock(return_value=None)
     )
 
 
@@ -284,7 +360,7 @@ class TestDefaultKnowledgeBase:
             return MagicMock(name=kwargs["connector_id"])
 
         with patch(
-            "app.services.messaging.kafka.handlers.entity.ConnectorFactory.create_and_start_sync",
+            "app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync",
             AsyncMock(side_effect=start),
         ) as create:
             first, second = await asyncio.gather(
@@ -399,6 +475,24 @@ async def test_a_user_readded_under_a_new_address_keeps_their_one_node(key: str)
     assert list(graph.users) == [key]
     assert (graph.users[key]["email"], graph.users[key]["isActive"]) == ("new@example.com", True)
     svc._get_or_create_knowledge_base.assert_awaited_once_with(key, USER, ORG, name="Admin's Private")
+
+
+async def test_a_user_readded_under_a_new_address_has_the_links_of_its_old_one_relinked() -> None:
+    """Relinked with the user's key, as an address change is: a connector linked for the old address has no account at the new one,
+    so only the user's own links name it."""
+    graph = _Graph()
+    graph.users["older-random-key"] = {"id": "older-random-key", "userId": USER, "orgId": ORG, "email": "old@example.com", "isActive": False}
+    svc = _service(graph)
+    svc._adopt_existing_person = AsyncMock()  # type: ignore[method-assign]
+    svc._get_or_create_knowledge_base = AsyncMock()  # type: ignore[method-assign]
+    svc._get_or_create_all_team_and_add_user = AsyncMock()  # type: ignore[method-assign]
+    svc._relink_source_accounts = AsyncMock()  # type: ignore[method-assign]
+    event = {"orgId": ORG, "userId": USER, "email": "new@example.com", "fullName": "Admin", "syncAction": "none"}
+
+    with patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock()):
+        assert await svc.process_event("userAdded", event) is True
+
+    svc._relink_source_accounts.assert_awaited_once_with(ORG, "new@example.com", user_key="older-random-key")
 
 
 

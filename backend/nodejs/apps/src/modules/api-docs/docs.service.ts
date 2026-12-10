@@ -7,6 +7,7 @@ import * as yaml from 'js-yaml';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Logger } from '../../libs/services/logger.service';
+import { withSpecFragments } from './spec-fragments';
 
 /**
  * Module metadata for documentation
@@ -95,10 +96,10 @@ const slug = (name: string): string =>
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
 
-/** `{instance_url}/api/v1` -> `/api/v1`; an absolute URL is kept whole. */
+/** `https://{instance_url}/api/v1` or `{instance_url}/api/v1` -> `/api/v1`; an absolute URL is kept whole. */
 const serverBasePath = (servers: unknown): string => {
   const url = Array.isArray(servers) ? (servers[0] as { url?: unknown } | undefined)?.url : undefined;
-  return typeof url === 'string' ? url.replace(/^\{[^}]+\}/, '').replace(/\/$/, '') : '';
+  return typeof url === 'string' ? url.replace(/^(?:https?:\/\/)?\{[^}]+\}/, '').replace(/\/$/, '') : '';
 };
 
 type SpecNode = Record<string, unknown>;
@@ -205,7 +206,6 @@ export class ApiDocsService {
 
     try {
       const spec = yaml.load(fs.readFileSync(specPath, 'utf8')) as SpecNode;
-      this.mergedSpec = spec;
       for (const overlayPath of specOverlays) {
         try {
           mergeSpec(
@@ -219,6 +219,17 @@ export class ApiDocsService {
           });
         }
       }
+      const merged = withSpecFragments(spec);
+      // The docs are public; service-to-service routes are not part of the API.
+      // Last, because the spec fragments add some of them.
+      this.mergedSpec = {
+        ...merged,
+        paths: Object.fromEntries(
+          Object.entries((merged.paths ?? {}) as SpecNode).filter(
+            ([p]) => !p.split('/').includes('internal'),
+          ),
+        ),
+      };
       this.logger.info('Merged OpenAPI spec loaded successfully');
     } catch (error) {
       this.logger.warn('Failed to load merged OpenAPI spec', {
@@ -406,7 +417,7 @@ export class ApiDocsService {
    * Get a specific module's OpenAPI spec (filtered from merged spec)
    */
   getModuleSpec(moduleId: string): any | null {
-    const module = this.modules.find(m => m.id === moduleId);
+    const module = this.modules.find((m) => m.id === moduleId);
     if (!module) {
       return null;
     }

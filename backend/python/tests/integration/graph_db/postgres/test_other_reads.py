@@ -9,7 +9,10 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_P
 from __future__ import annotations
 
 import asyncio
+import os
+from typing import TYPE_CHECKING
 
+import asyncpg
 import pytest
 
 from app.core.org_context import OrgMismatch
@@ -19,6 +22,9 @@ from .test_access import APP, World, _org, rec
 from .test_access import w as w
 from .test_grants import failing, grant, in_org
 from .test_kg_capture import log as capture_log
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 pytestmark = pytest.mark.integration
 
@@ -422,7 +428,35 @@ async def test_a_failed_sync_clean_up_reports_it_and_leaves_what_it_could_not_re
     assert await w.p.get_sync_point("k1", "syncPoints") is not None and await w.p.delete_sync_points_by_connector_id(APP) == (1, True)
 
 
-async def test_an_external_collaborator_keeps_the_app_only_while_a_grant_holds_it(w: World) -> None:
+@pytest.fixture(params=["quiet", "another-transaction-open"])
+async def foreign_xid(request: pytest.FixtureRequest) -> AsyncIterator[None]:
+    """With ``another-transaction-open`` a session of its own holds a transaction id for the whole test, as an autovacuum worker does while it analyzes a
+    table (``pg_stat_activity.backend_xid`` of ``autovacuum: VACUUM ANALYZE graph.nodes_h00`` was seen at the test's passes). The reaper removes an edge only when
+    ``pg_snapshot_xmin(pg_current_snapshot())`` has passed the mark, and that horizon spans every session of the cluster, so the id held here keeps it below any mark
+    taken after it: a test that counts on a second pass removing what the first marked fails whenever such a transaction happens to be open."""
+    if request.param == "quiet":
+        yield
+        return
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await con.execute("BEGIN")
+        await con.fetchval("SELECT pg_current_xact_id()::text")
+        yield
+    finally:
+        await con.execute("ROLLBACK")
+        await con.close()
+
+
+async def marked_long_ago(pg_db, w: World) -> None:
+    """The app's flagged edges that the reaper has marked, marked at transaction id 3: every transaction open when they were marked has ended.
+
+    What these tests check is which edges a grant keeps, and that the next pass removes the rest. When a mark has been passed by the horizon is the reaper's
+    other rule, with tests of its own (``test_access_live_group``, a transaction held open at the mark); it is not left to whatever else is running on the cluster."""
+    await pg_db.run(lambda tx: tx.execute("""UPDATE graph.edges SET doc = doc || jsonb_build_object('reapMarkXid', '3') WHERE org_id = $1 AND coll = 'userAppRelation'
+        AND to_coll = 'apps' AND to_id = $2 AND doc ? 'reapMarkXid'""", w.org, APP), write=True)
+
+
+async def test_an_external_collaborator_keeps_the_app_only_while_a_grant_holds_it(w: World, pg_db, foreign_xid: None) -> None:
     await w.nodes("users", {"_key": "ext", "userId": "uid-ext"}, {"_key": "ext2"}, {"_key": "member"}, {"_key": "idle_member"}, {"_key": "ext3"}, {"_key": "ext4"}, {"_key": "ext5"}, {"_key": "ext6"})
     await w.nodes("groups", {"_key": "g4", "connectorId": APP}, {"_key": "g5", "connectorId": APP}, {"_key": "g6", "connectorId": APP})
     await w.nodes("person", {"_key": "pers", "email": "p@x.io"}, {"_key": "pers_kept", "email": "k@x.io"}, {"_key": "pers_busy", "email": "b@x.io"})
@@ -449,13 +483,17 @@ async def test_an_external_collaborator_keeps_the_app_only_while_a_grant_holds_i
     await w.edge("permission", ("users", "ext6"), ("groups", "g6"), type="USER", role="READER")                       # a group whose only grant is on another connector's record
     await w.edge("permission", ("groups", "g6"), ("records", "elsewhere"), type="GROUP", role="READER")
     p = w.p
-    assert await p.reap_stale_external_app_relations(APP) == 1                                      # the one person left with nothing
+    assert await p.reap_stale_external_app_relations(APP) == 0                                      # the first pass marks, removes nothing
+    await marked_long_ago(pg_db, w)
+    assert await p.reap_stale_external_app_relations(APP) == 1                                      # the second: the one person left with nothing
     assert await p.get_document("pers", "person") is None and await p.get_document("pers_kept", "person") is not None
     assert await p.get_document("pers_busy", "person") is not None                                  # its membership went, but it still holds an edge
     left = {e["from_id"] for e in await p.get_edges_to_node(f"apps/{APP}", "userAppRelation")}
     assert left == {"ext", "pers_kept", "member", "idle_member"}                                                    # ext2 and pers_busy went (a trashed grant, another connector's), the others hold
     assert await p.get_document("ext2", "users") is not None                                      # a user who lost the flagged edge stays a user
-    await p.delete_edge("ext", "users", "shared", "records", "permission")                            # the grant taken away: the next pass reaps it
+    await p.delete_edge("ext", "users", "shared", "records", "permission")                            # the grant taken away: the next two passes reap it
+    assert await p.reap_stale_external_app_relations(APP) == 0
+    await marked_long_ago(pg_db, w)
     assert await p.reap_stale_external_app_relations(APP) == 0
     assert {e["from_id"] for e in await p.get_edges_to_node(f"apps/{APP}", "userAppRelation")} == {"pers_kept", "member", "idle_member"}
     with in_org(_org()):
@@ -471,5 +509,6 @@ async def test_a_failed_reap_reports_none_and_the_next_pass_does_it(w: World, mo
     assert await w.p.reap_stale_external_app_relations(APP) == 0
     monkeypatch.setattr(w.p, "_q", real)
     assert len(await w.p.get_edges_to_node(f"apps/{APP}", "userAppRelation")) == 1                 # the failed pass removed nothing
-    await w.p.reap_stale_external_app_relations(APP)
+    await w.p.reap_stale_external_app_relations(APP)                                                # it marks
+    await w.p.reap_stale_external_app_relations(APP)                                                # it removes
     assert await w.p.get_edges_to_node(f"apps/{APP}", "userAppRelation") == []

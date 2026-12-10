@@ -1,11 +1,16 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon, FilterDropdown, DateRangePicker, type DateFilterType } from '@/app/components/ui';
+import { PersonMark } from '@/app/components/ui/person-mark';
+import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
+import { scrollEdgeFade, useScrollEdges } from '@/lib/hooks/use-scroll-edges';
 import { useKnowledgeBaseStore } from '../store';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'next/navigation';
+import { toast } from '@/lib/store/toast-store';
 import type {
   PageViewMode,
   SizeRange,
@@ -14,10 +19,14 @@ import type {
   RecordType,
   KnowledgeBaseFilter,
   AllRecordsFilter,
+  KnowledgeHubPerson,
 } from '../types';
 import { getIndexStatusIcon } from '@/lib/utils/index-status-icon';
 import { LapTimerIcon } from '@/app/components/ui/lap-timer-icon';
 import { KbSortMenu } from './kb-sort-menu';
+import { MAX_AUTHOR_IDS, PARAM_AUTHOR_IDS, authorIdsOverCap } from '../url-params';
+import { KnowledgeHubApi } from '../api';
+import { authorScopeConnectorIds } from '../utils/author-scope';
 
 interface KBFilterBarProps {
   pageViewMode: PageViewMode;
@@ -36,6 +45,7 @@ function managedFilterKey(filter: StagedFilter): string {
     listKey(filter.indexingStatus),
     listKey(filter.origins),
     listKey(filter.connectorIds),
+    listKey(filter.authorIds),
     filter.sizeRange ?? '',
     filter.createdAfter ?? '',
     filter.createdBefore ?? '',
@@ -58,11 +68,69 @@ function filterHasValues(filter: StagedFilter): boolean {
   return managedFilterKey(filter).replace(/\u0001/g, '') !== '';
 }
 
+/** The lookup needs two letters; an empty one returns only the caller. */
+const MIN_AUTHOR_QUERY = 2;
+
+/**
+ * The Author filter's options, from the people lookup, asked only when the filter is opened or typed into. A reply
+ * that arrives after a newer query started is dropped, so the list always matches what is typed. People seen in any
+ * reply keep their names, so a chosen person stays named after the list moves on.
+ */
+function useAuthorOptions(connectorIds: string[] | undefined) {
+  const { t } = useTranslation();
+  const [people, setPeople] = useState<KnowledgeHubPerson[]>([]);
+  const [named, setNamed] = useState<Record<string, KnowledgeHubPerson>>({});
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState<string | undefined>(undefined);
+  const latest = useRef<AbortController | null>(null);
+  const scopeKey = (connectorIds ?? []).join(',');
+
+  const search = useCallback(
+    (raw: string) => {
+      const q = raw.trim();
+      latest.current?.abort();
+      if (q.length > 0 && q.length < MIN_AUTHOR_QUERY) {
+        latest.current = null;
+        setPeople([]);
+        setLoading(false);
+        setMessage(t('filter.authorsMinChars'));
+        return;
+      }
+      const controller = new AbortController();
+      latest.current = controller;
+      setLoading(true);
+      setMessage(undefined);
+      KnowledgeHubApi.searchAuthors({ q, connectorIds: scopeKey ? scopeKey.split(',') : undefined }, controller.signal)
+        .then((rows) => {
+          if (latest.current !== controller) return;
+          setPeople(rows);
+          setNamed((known) => ({ ...known, ...Object.fromEntries(rows.map((row) => [row.id, row])) }));
+          setMessage(rows.length === 0 ? t('filter.authorsNone') : undefined);
+        })
+        .catch(() => {
+          if (latest.current !== controller || controller.signal.aborted) return;
+          setPeople([]);
+          setMessage(t('filter.authorsError'));
+        })
+        .finally(() => {
+          if (latest.current === controller) setLoading(false);
+        });
+    },
+    [scopeKey, t],
+  );
+
+  useEffect(() => () => latest.current?.abort(), []);
+
+  return { people, named, loading, message, search };
+}
+
 export function FilterBar({ pageViewMode }: KBFilterBarProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   // Below desktop the chips scroll in one row instead of wrapping a lone chip.
   const scrollRow = useIsBelowDesktop();
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const edges = useScrollEdges(scrollerRef);
   const {
     // Collections mode state and actions
     filter,
@@ -80,7 +148,10 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
     setSort,
     allRecordsSort,
     setAllRecordsSort,
+    categorizedNodes,
   } = useKnowledgeBaseStore();
+  const searchParams = useSearchParams();
+  const rawAuthorIds = searchParams?.get(PARAM_AUTHOR_IDS) ?? null;
 
   const isCollectionsMode = pageViewMode === 'collections';
 
@@ -152,16 +223,16 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
       IN_PROGRESS: 'var(--slate-11)',
       FAILED: 'var(--red-11)',
       NOT_STARTED: 'var(--sky-11)',
-      QUEUED: 'var(--blue-9)',
-      PAUSED: 'var(--slate-9)',
+      QUEUED: 'var(--blue-11)',
+      PAUSED: 'var(--slate-11)',
       FILE_TYPE_NOT_SUPPORTED: 'var(--amber-11)',
-      AUTO_INDEX_OFF: 'var(--slate-8)',
-      EMPTY: 'var(--slate-9)',
-      ENABLE_MULTIMODAL_MODELS: 'var(--slate-9)',
+      AUTO_INDEX_OFF: 'var(--slate-11)',
+      EMPTY: 'var(--slate-11)',
+      ENABLE_MULTIMODAL_MODELS: 'var(--slate-11)',
       PASSWORD_PROTECTED: 'var(--amber-11)',
-      CONNECTOR_DISABLED: 'var(--slate-9)',
+      CONNECTOR_DISABLED: 'var(--slate-11)',
     };
-    return colorMap[status] || 'var(--slate-9)';
+    return colorMap[status] || 'var(--slate-11)';
   };
 
   // Dynamic type options from API
@@ -205,9 +276,67 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
     return availableFilters.connectors.map((opt) => ({
       value: opt.id,
       label: opt.label,
-      icon: 'hub',
+      customIcon: (
+        <span aria-hidden style={{ display: 'inline-flex', flexShrink: 0 }}>
+          <ConnectorIcon type={opt.connectorType || 'generic'} size={16} />
+        </span>
+      ),
     }));
   }, [availableFilters]);
+
+  // The Author options come from the people lookup, kept to the source being viewed, and only once the filter is
+  // opened or typed into: a listing never reads them. A selected id no reply has named, such as one from a link,
+  // gets a neutral label so the chip never prints the raw id.
+  const authorScope = authorScopeConnectorIds({
+    isCollectionsMode,
+    breadcrumbs: (isCollectionsMode ? tableData : allRecordsTableData)?.breadcrumbs,
+    collectionIds: [...(categorizedNodes?.shared ?? []), ...(categorizedNodes?.private ?? [])].map((node) => node.id),
+    urlKbId: searchParams?.get('kbId'),
+    urlNodeType: searchParams?.get('nodeType'),
+    urlNodeId: searchParams?.get('nodeId'),
+    connectorIds: activeFilter.connectorIds,
+  });
+  const { people: authorPeople, named: namedAuthors, loading: authorsLoading, message: authorsMessage, search: searchAuthors } =
+    useAuthorOptions(authorScope);
+  const draftAuthorIds = draft.authorIds;
+  const appliedAuthorIds = activeFilter.authorIds;
+  // People the listed rows already name: the reader can see them, so a chosen id is named before the lookup runs.
+  const listedItems = (isCollectionsMode ? tableData : allRecordsTableData)?.items;
+  const listedAuthors = useMemo(() => {
+    const byId: Record<string, KnowledgeHubPerson> = {};
+    for (const item of listedItems ?? []) {
+      for (const person of [item.lastModifiedBy, item.author]) {
+        if (person?.id && person.name?.trim()) byId[person.id] = person;
+      }
+    }
+    return byId;
+  }, [listedItems]);
+  const authorOptions = useMemo(() => {
+    const label = (person: KnowledgeHubPerson) =>
+      person.isCurrentUser ? t('filter.authorYou', { name: person.name }) : (person.name as string);
+    const chosen = [...new Set([...(draftAuthorIds ?? []), ...(appliedAuthorIds ?? [])])];
+    const seen = new Set<string>();
+    const options: { value: string; label: string; customIcon?: React.ReactNode }[] = [];
+    // Chosen people stay listed (and named) whatever the current lookup returns.
+    for (const id of chosen) {
+      seen.add(id);
+      const person = namedAuthors[id] ?? listedAuthors[id];
+      options.push(person?.name?.trim()
+        ? { value: id, label: label(person), customIcon: <PersonMark name={person.name} size={16} /> }
+        : { value: id, label: t('filter.authorUnlisted') });
+    }
+    for (const person of authorPeople) {
+      if (seen.has(person.id) || !person.name?.trim()) continue;
+      seen.add(person.id);
+      options.push({ value: person.id, label: label(person), customIcon: <PersonMark name={person.name} size={16} /> });
+    }
+    return options;
+  }, [authorPeople, namedAuthors, listedAuthors, draftAuthorIds, appliedAuthorIds, t]);
+
+  // A link that names more authors than the filter keeps: say that only the first ones apply.
+  useEffect(() => {
+    if (authorIdsOverCap(rawAuthorIds)) toast.info(t('filter.authorsLimit', { max: MAX_AUTHOR_IDS }));
+  }, [rawAuthorIds, t]);
 
   // Common size options (hardcoded - not from API)
   const SIZE_OPTIONS = [
@@ -225,6 +354,11 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
 
   const handleConnectorChange = (values: string[]) =>
     updateFilter({ connectorIds: values });
+
+  const handleAuthorChange = (values: string[]) => {
+    if (values.length > MAX_AUTHOR_IDS) toast.info(t('filter.authorsLimit', { max: MAX_AUTHOR_IDS }));
+    updateFilter({ authorIds: values.slice(0, MAX_AUTHOR_IDS) });
+  };
 
   const handleSizeChange = (values: string[]) => updateFilter({ sizeRange: values[0] as SizeRange | undefined });
 
@@ -307,12 +441,16 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
 
   const scroller = (
     <Flex
+      ref={scrollerRef}
       align="center"
       gap="2"
       className={scrollRow ? 'kb-filter-bar-mobile no-scrollbar' : undefined}
+      data-testid="kb-filter-chips"
+      data-more-start={scrollRow && edges.start ? 'true' : undefined}
+      data-more-end={scrollRow && edges.end ? 'true' : undefined}
       style={
         scrollRow
-          ? { flex: 1, minWidth: 0, overflowX: 'auto', flexWrap: 'nowrap' }
+          ? { flex: 1, minWidth: 0, overflowX: 'auto', flexWrap: 'nowrap', ...scrollEdgeFade(edges) }
           : {
               minHeight: 0,
               padding: '8px 16px',
@@ -377,6 +515,23 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
           pluralLabel={t('filter.connectors', { defaultValue: 'Connectors' })}
         />
       )}
+
+      {/* Author: All records after Connector, Collections after Status */}
+      <FilterDropdown
+        label={t('filter.author')}
+        icon="person"
+        options={authorOptions}
+        selectedValues={draft.authorIds || []}
+        onSelectionChange={handleAuthorChange}
+        searchable
+        onSearch={searchAuthors}
+        onPopoverOpenChange={(open) => {
+          if (open) searchAuthors('');
+        }}
+        isLoadingOptions={authorsLoading}
+        emptyMessage={authorsMessage}
+        pluralLabel={t('filter.authors')}
+      />
 
       {/* Size Filter */}
       <FilterDropdown

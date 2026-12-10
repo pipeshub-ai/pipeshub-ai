@@ -15,9 +15,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.connectors.sources.github_teams.filters import FiltersHelper
 from app.connectors.core.registry.filters import SyncFilterKey
-
+from app.connectors.sources.github_teams.filters import FiltersHelper
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -264,15 +263,14 @@ class TestGetFilterOptionsDispatch:
         assert resp.success is False
         assert "not initialized" in (resp.message or "").lower()
 
-    async def test_unexpected_exception_returns_failure_response(self) -> None:
+    async def test_unexpected_exception_reaches_the_route(self) -> None:
+        """Raised for the route to answer; its text is never sent to the picker as a 200."""
         c = make_mock_connector()
         helper = FiltersHelper(c)
         helper._org_filter_options = AsyncMock(side_effect=RuntimeError("picker exploded"))
 
-        resp = await helper.get_filter_options(SyncFilterKey.ORG_IDS.value)
-
-        assert resp.success is False
-        assert "picker exploded" in (resp.message or "")
+        with pytest.raises(RuntimeError, match="picker exploded"):
+            await helper.get_filter_options(SyncFilterKey.ORG_IDS.value)
 
 
 class TestClampPerPage:
@@ -284,7 +282,9 @@ class TestClampPerPage:
         assert _clamp_per_page(-3) == 20
 
     def test_caps_at_max_per_page(self) -> None:
-        from app.connectors.sources.github_teams.constants import _FILTER_OPTIONS_MAX_PER_PAGE
+        from app.connectors.sources.github_teams.constants import (
+            _FILTER_OPTIONS_MAX_PER_PAGE,
+        )
         from app.connectors.sources.github_teams.filters import _clamp_per_page
 
         assert _clamp_per_page(10_000) == _FILTER_OPTIONS_MAX_PER_PAGE

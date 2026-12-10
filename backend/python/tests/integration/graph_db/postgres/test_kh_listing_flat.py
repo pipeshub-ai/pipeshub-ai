@@ -10,10 +10,7 @@ import secrets
 import asyncpg
 import pytest
 
-from app.exceptions.graph_db_exceptions import (
-    KnowledgeHubListingNotReady,
-    KnowledgeHubListingTooLarge,
-)
+from app.exceptions.graph_db_exceptions import KnowledgeHubListingNotReady
 from app.services.graph_db.postgres import kh_listing
 from app.services.graph_db.postgres import permissions as permissions_module
 from app.services.graph_db.postgres.kg import listing as kgl
@@ -22,7 +19,7 @@ from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from tests.support import plan_gate
 
-from .pg_support import new_org
+from .pg_support import new_org, run_kg_analyze, statements, window_classes
 from .test_kg_derivation import ctx, edge
 from .test_kg_read import _admin, flip
 
@@ -141,9 +138,14 @@ async def _tree(p, db, org: str) -> None:
     await flip(db, org)
 
 
+@pytest.mark.parametrize("carry", [None, 0, 1, 4], ids=["rows", "from-app", "from-level-1", "from-level-2"])
 @pytest.mark.parametrize("served", [True, False], ids=["kg", "walk"])
-async def test_a_flatten_below_a_node_and_a_depth_bound_list_what_browsing_down_reaches(pg_db, served: bool) -> None:
+async def test_a_flatten_below_a_node_and_a_depth_bound_list_what_browsing_down_reaches(pg_db, monkeypatch, served: bool, carry: int | None) -> None:
+    """``carry``: a depth bound with more rows than it carries (level 1 is g1; level 2 adds f1, r1 and dx) asks each row its way up to the last level it could carry
+    (``kgl.within_sql``) and lists the same rows."""
     p, org = prov(pg_db), new_org()
+    if carry is not None:
+        monkeypatch.setattr(kh_listing, "WITHIN_MAX", carry)
     await _tree(p, pg_db, org)
     if not served:
         await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)
@@ -163,8 +165,53 @@ async def test_a_flatten_below_a_node_and_a_depth_bound_list_what_browsing_down_
     assert await ids() == ["f1", "f2", "g1", "r1", "r3", "r5", "r9"]
 
 
+@pytest.mark.parametrize("app_level", [False, True], ids=["record-level", "app-level"])
+async def test_a_flatten_below_a_node_of_a_connector_the_snapshots_gate_left_out_lists_nothing(pg_db, monkeypatch, app_level: bool) -> None:
+    """The caller says the viewer is gated into app1, and the page's own snapshot reads a gate without it (taken away in between): the start and its walk down are the
+    access check's, which refuses the connector, even where a class opens a row to anyone (an App that opens everything)."""
+    p, org = prov(pg_db), new_org()
+    await _tree(p, pg_db, org)
+    if app_level:
+        with ctx(org):
+            await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org, "permissionModel": "APP_LEVEL"}], "apps")
+        await flip(pg_db, org)
+    real = type(p)._check_gate
+
+    async def revoked(self, tx, org_, user_key) -> dict:
+        gate = await real(self, tx, org_, user_key)
+        return {**gate, "gated_app_ids": [a for a in gate["gated_app_ids"] if a != "app1"]}
+    monkeypatch.setattr(type(p), "_check_gate", revoked)
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**{**asks(org), "granted_ids": None}, user_key="u1", limit=50, start_id="g1", start_type="recordGroup",
+                                                           max_depth=3)      # the page reads the grants itself, in its snapshot
+    assert page["rows"] == [], [r["id"] for r in page["rows"]]
+
+
+async def test_a_flatten_below_a_node_asks_the_check_about_an_id_kg_holds_in_two_collections(pg_db, monkeypatch) -> None:
+    """r2 (a folder below f1 the viewer may not read) shares its id with a group of app1 the viewer may read. The walk answers an id by id, so the flatten below f1 reaches r2's
+    child r6 through it, as the access check alone decides that id: the classes judge only the record r2."""
+    p, org = prov(pg_db), new_org()
+    await _tree(p, pg_db, org)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "r2", "groupName": "R2", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}], "recordGroups")
+        await p.batch_upsert_nodes([{"_key": "r6", "recordName": "r6", "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"}], "records")
+        await p.batch_create_edges([edge("r2", "records", "r6", "records", relationshipType="PARENT_CHILD")], "nodeRelations")
+        await p.batch_create_edges([edge("r2", "recordGroups", "app1", "apps")], "belongsTo")
+        await p.batch_create_edges([edge("u1", "users", "r2", "recordGroups", type="USER", role="READER"), edge("u1", "users", "r6", "records", type="USER", role="READER")],
+                                   "permission")
+    await flip(pg_db, org)
+    every = ["g1", "f1", "f2", "r1", "r2", "r3", "r5", "r6", "r9"]
+
+    async def ids() -> list[str]:
+        with ctx(org):
+            page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), user_key="u1", limit=50, start_id="f1", start_type="record", max_depth=2)
+        return sorted(r["id"] for r in page["rows"])
+    assert await ids() == ["f2", "r3", "r6"]          # r6 through the id r2, which the group opens (r2 itself is a row the page's own classes decide)
+
+
 async def test_a_depth_bound_counts_a_child_met_twice_once_against_its_bound(pg_db, monkeypatch) -> None:
-    """app1 > g1 > a, b; c is a child of a and of b: the third level reads c twice. Five rows fit a bound of five (the read cut at the room left is read again whole), not of four."""
+    """app1 > g1 > a, b; c is a child of a and of b: the third level reads c twice. Five rows fit a bound of five (the read cut at the room left is read again whole); with a
+    bound of four the rows are too many to carry, and each row's own hops list the same page instead of refusing it."""
     p, org = prov(pg_db), new_org()
     with ctx(org):
         await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org}], "apps")
@@ -180,13 +227,144 @@ async def test_a_depth_bound_counts_a_child_met_twice_once_against_its_bound(pg_
                                                                                                         ("c", "records"))], "permission")
     await flip(pg_db, org)
     every = ["g1", "a", "b", "c"]
-    monkeypatch.setattr(kh_listing, "SCOPE_MAX", 5)
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 5)
     with ctx(org):
         page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=50, max_depth=3)
     assert [r["id"] for r in page["rows"]] == ["a", "b", "c", "g1"]
-    monkeypatch.setattr(kh_listing, "SCOPE_MAX", 4)
-    with ctx(org), pytest.raises(KnowledgeHubListingTooLarge):
-        await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=50, max_depth=3)
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 4)
+    with ctx(org):
+        assert [r["id"] for r in (await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=50, max_depth=3))["rows"]] == ["a", "b", "c", "g1"]
+        assert [r["id"] for r in (await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=50, max_depth=2))["rows"]] == ["a", "b", "g1"]
+
+
+async def _wide_world(p, db, org: str) -> list[str]:
+    """app1 > g0..g2 > 20 records each (a*) > one child each (b*); r9 belongs to g0 and x0..x4 to app1, with no hierarchy parent. Modified in that order (x4 last)."""
+    kids = [(f"g{g}", f"a{g}_{i:02d}") for g in range(3) for i in range(20)]
+    recs = [k for _, k in kids] + [f"b{k[1:]}" for _, k in kids] + ["r9"] + [f"x{i}" for i in range(5)]
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org}], "apps")
+        await p.batch_upsert_nodes([{"_key": f"g{g}", "groupName": f"G{g}", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}
+                                    for g in range(3)], "recordGroups")
+        await p.batch_upsert_nodes([{"_key": k, "recordName": k, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR",
+                                     "sourceLastModifiedTimestamp": 1000 + n} for n, k in enumerate(recs)], "records")
+        await p.batch_create_edges([edge("app1", "apps", f"g{g}", "recordGroups", relationshipType="PARENT_CHILD") for g in range(3)]
+                                   + [edge(g, "recordGroups", k, "records", relationshipType="PARENT_CHILD") for g, k in kids]
+                                   + [edge(k, "records", f"b{k[1:]}", "records", relationshipType="PARENT_CHILD") for _, k in kids], "nodeRelations")
+        await p.batch_create_edges([edge("r9", "records", "g0", "recordGroups")] + [edge(f"x{i}", "records", "app1", "apps") for i in range(5)]
+                                   + [edge(f"g{g}", "recordGroups", "app1", "apps") for g in range(3)], "belongsTo")
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com"}], "users")
+        await p.batch_create_edges([edge("u1", "users", "app1", "apps")], "userAppRelation")
+        await p.batch_create_edges([edge("u1", "users", g, "recordGroups", type="USER", role="READER") for g in ("g0", "g1", "g2")]
+                                   + [edge("u1", "users", k, "records", type="USER", role="READER") for k in recs], "permission")
+    await flip(db, org)
+    return ["g0", "g1", "g2", *recs]
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2, 3])
+async def test_a_depth_bound_over_more_rows_than_it_carries_pages_through_the_same_rows_and_total(pg_db, monkeypatch, depth: int) -> None:
+    """With WITHIN_MAX below the rows within the bound (at depth 0, below the connector's own records), every page is answered (none refused as too wide) and the pages
+    list the rows, and the total counts them, as when the rows are carried: at depth 0 the connector's own records only, no hierarchy hop."""
+    p, org = prov(pg_db), new_org()
+    every = await _wide_world(p, pg_db, org)
+    carried, _, first = await walk(p, org, 7, granted_ids=every, max_depth=depth)
+    assert len(carried) == {0: 5, 1: 8, 2: 69, 3: 129}[depth] and first["total"] == len(carried)
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)
+    asked, _, first = await walk(p, org, 7, granted_ids=every, max_depth=depth)
+    assert asked == carried, (sorted(set(carried) - set(asked)), sorted(set(asked) - set(carried)))
+    assert first["total"] == len(carried) and not first.get("totalCapped")
+
+
+async def test_a_wide_depth_bound_reads_at_most_a_window_of_candidates_per_statement_and_resumes_past_sparse_rows(pg_db, monkeypatch) -> None:
+    """Newest first, the 60 b* rows (three hops down) sit between the rows within two hops. A bound too wide to carry reads each window's candidates in the order, at
+    most WINDOW_MAX of them, and marks which lie within the bound: past the scan budget the page hands back its position (and a lower-bound total) instead of one statement
+    reading on until it finds enough, and the walk from there lists the rows the carried bound lists."""
+    p, org = prov(pg_db), new_org()
+    every = await _wide_world(p, pg_db, org)
+    order = {"sort_field": "updatedAt", "sort_dir": "DESC"}
+    carried, _, _ = await walk(p, org, 7, granted_ids=every, max_depth=2, **order)
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 10)
+    monkeypatch.setattr(kh_listing, "MAX_SCANNED", 20)
+    reads: list[int] = []
+    real = kh_listing.HeldProfile.fetch
+
+    async def spy(self, sql, values) -> list:
+        got = await real(self, sql, values)
+        if "kg.listing_page" in sql:
+            reads.append(len(got))
+        return got
+    monkeypatch.setattr(kh_listing.HeldProfile, "fetch", spy)
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=7, max_depth=2, **order)
+    assert [r["id"] for r in page["rows"]] == ["x4", "x3", "x2", "x1", "x0", "r9"]        # the window after them is b* rows only
+    assert page["hasMore"] and page.get("resume") and page.get("totalCapped") and page["total"] == 6
+    assert reads and max(reads) <= 10, reads
+    asked, _, _ = await walk(p, org, 7, granted_ids=every, max_depth=2, **order)
+    assert asked == carried
+
+
+@pytest.mark.parametrize("wide", [False, True], ids=["by_class", "by_window"])
+async def test_a_wide_depth_bound_whose_first_window_fills_the_page_counts_on_no_further_than_count_scan(pg_db, monkeypatch, wide) -> None:
+    """The first window (100 candidates) fills a page of 2. The count reads on past it only up to COUNT_SCAN candidates in all (110 here: one more window of 10, not of
+    800), and asks the access check about no more than those (``by_window``: too many classes for the connector, so each window is decided by the classes it holds); the total is then a lower bound."""
+    p, org = prov(pg_db), new_org()
+    every = await _wide_world(p, pg_db, org)
+    carried, _, _ = await walk(p, org, 2, granted_ids=every, max_depth=3)
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)
+    monkeypatch.setattr(kh_listing, "COUNT_SCAN", 110)
+    if wide:
+        monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    by_window = window_classes(monkeypatch)
+    reads: list[int] = []
+    asked: list[str] = []
+    real_page, real_check = kh_listing.HeldProfile.fetch, PostgresGraphProvider._kh_v3_accessible_rows
+
+    async def page_spy(self, sql, values) -> list:
+        got = await real_page(self, sql, values)
+        if "kg.listing_page" in sql:
+            reads.append(len(got))
+        return got
+
+    async def check_spy(self, user_key, org_id, node_ids, vrids, **kw) -> list:
+        asked.extend(node_ids)
+        return await real_check(self, user_key, org_id, node_ids, vrids, **kw)
+    monkeypatch.setattr(kh_listing.HeldProfile, "fetch", page_spy)
+    monkeypatch.setattr(PostgresGraphProvider, "_kh_v3_accessible_rows", check_spy)
+    with statements(monkeypatch) as seen, ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=2, max_depth=3)
+    assert [r["id"] for r in page["rows"]] == carried[:2]
+    assert reads[0] == 100 and sum(reads) <= 110, reads
+    # too many classes for the connector (CLASS_MAX 0): each window is decided by the classes it holds, none of its rows by the check's kg read
+    assert (by_window["windows"] > 0 and seen["kg.listing_classes_of"] > 0 and by_window["walked"] == 0) if wide else by_window["windows"] == 0, (by_window, seen)
+    # the records asked: the windows' candidates (a group is asked after them, for the page rows' arrows)
+    assert len({i for i in asked if i in set(every) and not i.startswith("g")}) <= 110, len(asked)
+    assert page.get("totalCapped") and 2 <= page["total"] < len(carried)
+
+
+@pytest.mark.parametrize("wide", [False, True], ids=["by_class", "by_window"])
+async def test_a_later_page_of_a_wide_depth_bound_has_the_listings_total(pg_db, monkeypatch, wide) -> None:
+    """A depth bound too wide to carry (WITHIN_MAX 3, 129 rows within) counts its total on a later page too, from the start of the listing, as the first page does: the
+    same exact total while the listing fits COUNT_SCAN candidates, and a lower bound with ``totalCapped`` past them (``by_window``: too many classes for the connector, each window decided by its own classes)."""
+    p, org = prov(pg_db), new_org()
+    every = await _wide_world(p, pg_db, org)
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)
+    if wide:
+        monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+
+    async def pages() -> tuple[dict, dict]:
+        with ctx(org):
+            first = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=7, max_depth=3, include_total=True)
+            after = {k: first["rows"][-1][k] for k in ("nullRank", "sortKey", "id")}
+            later = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=every), limit=7, max_depth=3, after=after, include_total=True)
+        return first, later
+    by_window = window_classes(monkeypatch)
+    with statements(monkeypatch) as seen:
+        first, later = await pages()
+    assert first["total"] == later["total"] == 129 and later["counts"] == first["counts"] and not first.get("totalCapped") and not later.get("totalCapped")
+    assert (by_window["windows"] > 0 and seen["kg.listing_classes_of"] > 0 and by_window["walked"] == 0) if wide else by_window["windows"] == 0, (by_window, seen)
+    monkeypatch.setattr(kh_listing, "COUNT_SCAN", 40)
+    first, later = await pages()
+    assert later.get("totalCapped") and 7 <= later["total"] < 129, later["total"]
 
 
 async def test_another_organisations_connector_is_never_read(pg_db) -> None:
@@ -215,6 +393,56 @@ async def test_a_connector_kg_serves_has_an_exact_total_beyond_the_scan_and_one_
     assert walked["totalCapped"] is True and 0 < walked["total"] <= 9
 
 
+async def _service_pages(p, org: str, limit: int) -> list:
+    """Every page the Knowledge Hub service gives ``u1`` for the connector, flattened and by name, by cursor."""
+    from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+        KnowledgeHubService,
+    )
+    from tests.permissions.kh_layer import _Config
+    service, pages, cursor = KnowledgeHubService(logging.getLogger("kh-flat"), p, _Config()), [], None
+    for _ in range(50):
+        with ctx(org):
+            page = await service.get_nodes(user_id="uid1", org_id=org, parent_id="app1", parent_type="app", flattened=True, limit=limit, sort_by="name", sort_order="asc",
+                                           **({"cursor": cursor} if cursor else {}))
+        assert page.success, page.error
+        pages.append(page)
+        cursor = page.pagination.nextCursor
+        if not cursor:
+            return pages
+    raise AssertionError("did not end")
+
+
+async def test_a_capped_total_is_never_below_the_rows_the_listing_has_shown(pg_db, monkeypatch) -> None:
+    """The readable rows lie past the first COUNT_SCAN candidates the lower bound asks the check about: it admits fewer of them than page one already shows."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com", "userId": "uid1"}], "users")
+    await _admin("DELETE FROM graph.edges WHERE org_id = $1 AND coll = 'permission' AND from_id = 'u1' AND to_id < 'r0003'", org)
+    await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)
+    monkeypatch.setattr(kh_listing, "COUNT_SCAN", 5)
+    with ctx(org):
+        raw = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=[f"r{i:04d}" for i in range(3, 12)]), limit=9)
+    assert len(raw["rows"]) == 9 and raw["total"] < 9 and raw["totalCapped"] is True      # the provider's count: what the check admitted among the first five candidates
+    pages = await _service_pages(p, org, 9)
+    shown = 0
+    for page in pages:
+        shown += len(page.items)
+        assert page.pagination.totalItems >= shown and page.pagination.totalCapped is True, (shown, page.pagination)
+    assert shown == 9
+
+
+async def test_an_exact_total_through_the_service_is_the_walks(pg_db) -> None:
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12, readable=7)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com", "userId": "uid1"}], "users")
+    pages = await _service_pages(p, org, 3)
+    ids = [i.id for page in pages for i in page.items]
+    assert ids == [f"r{i:04d}" for i in range(7)]
+    assert all(page.pagination.totalItems == len(ids) and page.pagination.totalCapped is False for page in pages)
+
+
 async def test_the_exact_total_stops_at_its_cap_and_says_so(pg_db, monkeypatch) -> None:
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 12, readable=9)
@@ -234,15 +462,18 @@ async def test_a_page_that_stops_early_says_where_and_the_walk_from_there_lists_
     assert ids == ["r0027", "r0028", "r0029"] and 0 in sizes
 
 
-async def test_what_a_group_that_hides_its_children_holds_is_not_listed_and_too_much_of_it_is_a_view_too_wide(pg_db, monkeypatch) -> None:
+async def test_what_a_group_that_hides_its_children_holds_is_not_listed_however_much_it_holds(pg_db, monkeypatch) -> None:
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 6, hide=True)
     with ctx(org):
         page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=6), limit=10)
     assert [r["id"] for r in page["rows"]] == [] and page["total"] == 0      # the group is listed only if readable; its records are hidden
-    monkeypatch.setattr(kh_listing, "HIDDEN_MAX", 3)
-    with ctx(org), pytest.raises(KnowledgeHubListingTooLarge):
-        await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=6), limit=10)
+    # each row is decided by its own ancestors: no count of the hidden rows (readable or not) bounds the listing, so none refuses it
+    monkeypatch.setattr(kh_listing, "HIDDEN_MAX", 3, raising=False)
+    with ctx(org):
+        again = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=6), limit=10)
+    assert again["rows"] == [] and again["total"] == 0
+    assert not hasattr(kgl, "HIDDEN")
 
 
 async def seed_folder(p, db, org: str, kids: int, *, readable_kids: list[str], hide: bool = False) -> None:
@@ -265,6 +496,55 @@ async def folder_arrow(p, org: str, granted: list[str]) -> bool:
     with ctx(org):
         page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=50)
     return next(r for r in page["rows"] if r["id"] == "fold")["hasChildren"]
+
+
+@pytest.mark.parametrize("served", [True, False], ids=["served", "not_served"])
+async def test_an_arrow_the_check_decides_asks_about_one_readable_child_not_the_whole_sample(pg_db, monkeypatch, served) -> None:
+    """Too many classes for the page (CLASS_MAX), so the access check decides the folders' children. ``all`` reads every child, ``last`` its last one only, ``none`` none of
+    them: the arrows are on, on, off, and the check is asked about one child of ``all`` (its first is readable), then about the rest of the others' samples only."""
+    p, org = prov(pg_db), new_org()
+    kids = {"all": 12, "last": 12, "none": 12}
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org}], "apps")
+        await p.batch_upsert_nodes([{"_key": "g1", "groupName": "G", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}], "recordGroups")
+        await p.batch_upsert_nodes([*({"_key": f, "recordName": f, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR", "mimeType": "application/vnd.folder"}
+                                      for f in kids),
+                                    *({"_key": f"{f}{i:02d}", "recordName": f"{f}{i:02d}", "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"}
+                                      for f, n in kids.items() for i in range(n))], "records")
+        await p.batch_create_edges([edge(f, "records", f"{f}{i:02d}", "records", relationshipType="PARENT_CHILD") for f, n in kids.items() for i in range(n)], "nodeRelations")
+        await p.batch_create_edges([edge(k, "records", "g1", "recordGroups") for f, n in kids.items() for k in (f, *(f"{f}{i:02d}" for i in range(n)))], "belongsTo")
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com"}], "users")
+        await p.batch_create_edges([edge("u1", "users", "app1", "apps")], "userAppRelation")
+        granted = [*kids, *(f"all{i:02d}" for i in range(12)), "last11"]
+        await p.batch_create_edges([edge("u1", "users", i, "records", type="USER", role="READER") for i in granted], "permission")
+    await flip(pg_db, org)
+    if not served:
+        await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    asked: list[str] = []
+    inside: list[bool] = []
+    real_check, real_arrows = kh_listing.access_sql.accessible_rows, kh_listing.KhListingMixin._kh_arrows_read
+
+    async def check(tx, o, ids, vrids, access) -> object:
+        if inside:
+            asked.extend(ids)
+        return await real_check(tx, o, ids, vrids, access)
+
+    async def arrows(self, *a, **kw) -> object:
+        inside.append(True)
+        try:
+            return await real_arrows(self, *a, **kw)
+        finally:
+            inside.pop()
+    monkeypatch.setattr(kh_listing.access_sql, "accessible_rows", check)
+    monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_arrows_read", arrows)
+    by_window = window_classes(monkeypatch)
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=50)
+    assert (by_window["windows"] > 0 and by_window["walked"] == 0) if served else by_window["windows"] == 0, by_window
+    assert {r["id"]: r["hasChildren"] for r in page["rows"] if r["id"] in kids} == {"all": True, "last": True, "none": False}, page["rows"]
+    # all00 alone for ``all``; every child of ``last`` and ``none`` (their first is not readable), each once
+    assert sorted(asked) == sorted(["all00", *(f"{f}{i:02d}" for f in ("last", "none") for i in range(12))]), asked
 
 
 @pytest.mark.parametrize("served", [True, False], ids=["served", "not_served"])
@@ -329,10 +609,15 @@ def _nodes(plan: object) -> list[dict]:
     return found
 
 
-@pytest.mark.parametrize("analyzed", [False, True], ids=["before_analyze", "after_analyze"])
-async def test_every_listing_statement_reads_the_connector_by_an_index_and_never_scans_the_organisation(pg_db, analyzed) -> None:
+# after_first_load: the statistics are those the worker took when the connector's first load asked for them (kg.analyze_requests); the other organisations' rows came
+# later. Left to whatever statistics earlier tests or autovacuum had taken, an organisation they did not know was put at one row: every index that starts with the org then
+# cost the same, and btree heights broke the tie (records_app for the count, records_group for a scoped row, once records_list_class or records_pkey was a level taller).
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
+@pytest.mark.parametrize("analyzed", [False, True], ids=["after_first_load", "after_analyze"])
+async def test_every_listing_statement_reads_the_connector_by_an_index_and_never_scans_the_organisation(pg_db, kg_statistics_held, analyzed) -> None:
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 400, promote=True)
+    run_kg_analyze()                                    # the promotion asked for the statistics
     for _ in range(3):      # rows of other connectors and organisations the plan must not walk
         await seed(p, pg_db, new_org(), 50, promote=False)
     import os
@@ -341,32 +626,49 @@ async def test_every_listing_statement_reads_the_connector_by_an_index_and_never
     con = await connect(os.environ["PG_ADMIN_URL"])
     try:
         if analyzed:
-            await con.execute("ANALYZE kg.records; ANALYZE kg.links; ANALYZE kg.node_keys")
+            await con.execute("ANALYZE kg.records; ANALYZE kg.links; ANALYZE kg.node_keys; ANALYZE kg.scope_classes")
         app_sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
         statements = [(n, q["sql"], q["args"]) for n, q in await _plans(pg_db, org, app_sk, False)]
         adm = kgl.Params([org, app_sk, 201])
         cond = f"w.r13 IS FALSE AND w.class_id = ANY({adm.add([1])}::bigint[]) AND w.id = ANY({adm.add(['x'])}::text[])"
         statements += [(f"admitted {s} {d}", kgl.page_sql("name", s, d, "", None, cond), adm.values) for s in ("ASC", "DESC") for d in ("next", "prev")]
         sc = kgl.Params([org, app_sk, 51])      # a scoped page (a depth bound, a start below the connector): the classes admit in the read
-        inside = f" AND r.sk = ANY({sc.add([app_sk + 1, app_sk + 2])}::bigint[]) AND " + kgl.class_admit("r", sc, {"plain": [1], "own": [2], "unvouched": [], "granted": ["x"], "walked": set()}, raw=True)
-        statements += [(f"scoped admitted {s} {d}", kgl.page_sql("name", s, d, inside, None, "true"), sc.values) for s in ("ASC", "DESC") for d in ("next", "prev")]
-        arrows = kgl.Params([org, [app_sk], []])
+        keys = sc.add([app_sk + 1, app_sk + 2])
+        inside = f" AND r.sk = ANY({keys}::bigint[]) AND " + kgl.class_admit("r", sc, {"plain": [1], "own": [2], "unvouched": [], "granted": ["x"], "walked": set()}, raw=True)
+        # as the listing reads a scope (kh_listing): its rows by their keys (kgl.keyed_scope), the keys and the classes as conditions on top
+        statements += [(f"scoped admitted {s} {d}", kgl.page_sql("name", s, d, inside, None, "true", kgl.keyed_scope(keys)), sc.values) for s in ("ASC", "DESC") for d in ("next", "prev")]
+        arrows = kgl.Params([org, [app_sk], app_sk])
         statements += [("arrows", kgl.arrows_sql(kgl.class_admit("c", arrows, {"plain": [1], "own": [2], "unvouched": [], "granted": ["x"], "walked": set()})), arrows.values)]
-        statements += [("scan", kgl.scan_sql("", "$4"), [org, app_sk, 501, 0]), ("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hidden", kgl.HIDDEN, [org, app_sk]),
-                       ("children", kgl.children_of_sql(""), [org, [app_sk], 20, []]), ("links", kh_listing.LINKS, [org, [app_sk]]), ("state", kgl.STATE, [org, "app1"]),
+        statements += [("scan", kgl.scan_sql("", "$4"), [org, app_sk, 501, 0]), ("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hides", kgl.HIDES, [org, app_sk]), ("hidden of", kgl.HIDDEN_OF, [org, [app_sk], app_sk]),
+                       ("children", kgl.children_of_sql(""), [org, [app_sk], 20, app_sk]), ("links", kh_listing.LINKS, [org, [app_sk]]), ("state", kgl.STATE, [org, "app1"]),
                        ("unplaced", kgl.UNPLACED, [org, [app_sk], "app1", 20]), ("hierarchy children", kgl.HIER_CHILDREN, [org, [app_sk], 20])]
+        statements += [("classes", kg_read.CLASSES_AT, [org, app_sk, kh_listing.CLASS_MAX + 1])]
+        statements += [("count", kgl.count_sql("", "$4", "$5", "$6", "$7"), [org, app_sk, 10_001, [1, 2], [3], ["x"], []]),
+                       ("count by key", kgl.count_sql("", "$4", "$5", "$6", "$7", by_sk=True), [org, app_sk, 10_001, [1, 2], [3], [app_sk + 1], []])]
         for name, sql, args in statements:
             await con.execute("SET enable_seqscan = off")      # a statement with an index it can use has a plan without a scan, whatever the size of the tables the planner is guessing at
+            await con.execute(f"SET enable_sort = {'off' if name == 'classes' else 'on'}")      # the connector's classes are read with sorts off (``class_sets``)
             plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args))
             seq = [n for n in _nodes(plan) if n.get("Node Type") == "Seq Scan" and n.get("Relation Name") in ("records", "links", "node_keys")]
-            assert not seq, f"{name} ({'after' if analyzed else 'before'} ANALYZE): sequential scan of {[n['Relation Name'] for n in seq]}"
-            if name.startswith("scoped"):      # a class test inside the read must not turn it into a read of the class across the organisation
-                loose = plan_gate.unkeyed(plan, "records", r"org_id = .*\bsk = |org_id = .*app_sk = ")
-                assert not loose, f"{name} ({'after' if analyzed else 'before'} ANALYZE): {loose}"
+            assert not seq, f"{name} ({'after ANALYZE' if analyzed else 'after the first load'}): sequential scan of {[n['Relation Name'] for n in seq]}"
+            if name == "classes":      # the connector's classes by its range, counted and read, never the organisation's
+                assert plan_gate.scans(plan, "scope_classes") and not plan_gate.unkeyed(plan, "scope_classes", r"app_sk = ", "scope_classes_app"), plan_gate.unkeyed(plan, "scope_classes", r"app_sk = ", "scope_classes_app")
+            if name.startswith("count"):      # a range of records_list_class per class met without the row's grant, the viewer's grants by their keys: never a walk of the connector
+                reads = plan_gate.scans(plan, "records")
+                loose = [f"{n['Node Type']}: {plan_gate.bounds(n)}" for n in reads if not (plan_gate.keyed(n, r"app_sk = .*class_id = ", "records_list_class")
+                                                                                          or plan_gate.keyed(n, r"\bid >= ", "records_id") or plan_gate.keyed(n, r"\bsk >= ", "records_pkey"))]
+                assert len(reads) >= 2 and not loose, f"{name} ({'after ANALYZE' if analyzed else 'after the first load'}): {loose}"
+                # a class list as an index or bitmap condition is the plan that probed every class per row (a BitmapOr over the list): each class is its own range
+                listed = [n.get("Index Cond", "") + n.get("Recheck Cond", "") for n in _nodes(plan) if "class_id = ANY" in n.get("Index Cond", "") + n.get("Recheck Cond", "")]
+                assert not listed, f"{name} ({'after ANALYZE' if analyzed else 'after the first load'}): {listed}"
+            if name.startswith("scoped"):      # each of the scope's rows by its key: never a range of the connector or the organisation with the keys as a filter
+                loose = plan_gate.unkeyed(plan, "records", r"org_id = .*\bsk = ", "records_pkey")
+                assert not loose, f"{name} ({'after ANALYZE' if analyzed else 'after the first load'}): {loose}"
     finally:
         await con.close()
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 @pytest.mark.parametrize("unvouched", [[], [1]], ids=["every_class_vouched", "a_class_unvouched"])
 async def test_the_rows_kg_does_not_decide_are_read_by_their_own_index_never_by_a_range_of_the_connector(pg_db, unvouched) -> None:
     """A page of a connector kg serves asks for the few rows kg does not decide. Read as a range of the connector (records_app) it read every row at 1M records to find none.
@@ -394,6 +696,7 @@ def _joined_reads(node: dict, relation: str, probe: bool = False) -> list[str]:
     return own + [x for c in node.get("Plans", []) for x in _joined_reads(c, relation, probe)]
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 @pytest.mark.parametrize("analyzed", [False, True], ids=["before_analyze", "after_analyze"])
 @pytest.mark.parametrize("admitted", [False, True], ids=["walked", "by_class"])
 async def test_the_indexing_status_filter_probes_each_rows_node_and_never_joins_the_organisations_nodes(pg_db, analyzed, admitted) -> None:
@@ -423,6 +726,7 @@ def _rows_read(plan: object, relation: str) -> int:
     return sum(int((n.get("Actual Rows", 0) + n.get("Rows Removed by Filter", 0)) * n.get("Actual Loops", 1)) for n in plan_gate.scans(plan, relation))
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 @pytest.mark.parametrize(("sort_dir", "direction"), [("ASC", "next"), ("ASC", "prev"), ("DESC", "next"), ("DESC", "prev")])
 async def test_a_name_ordered_window_past_a_boundary_reads_the_rows_up_to_it_not_the_connector(pg_db, sort_dir, direction) -> None:
     """A page by name past a boundary, read as the listing's reader is, under row-level security: a condition on the name prefix (substring(), not leakproof) is never an
@@ -455,6 +759,7 @@ async def test_a_name_ordered_window_past_a_boundary_reads_the_rows_up_to_it_not
     assert _rows_read(plan, "records") <= 60, f"{sort_dir} {direction}: looked at {_rows_read(plan, 'records')} rows of a 600-row connector for a window of 20: {reads}"
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_the_records_a_viewers_classes_admit_are_read_within_the_connector_never_the_organisation(pg_db) -> None:
     """Search's record-id path reads the records a connector kg serves admits by class, within the connector (with statistics, as kg's tables are once copied:
     kg_0016): never a read of the organisation by records_id or records_pkey."""
@@ -465,7 +770,7 @@ async def test_the_records_a_viewers_classes_admit_are_read_within_the_connector
         await con.execute("ANALYZE kg.records")
         app_sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
         await con.execute("SET enable_seqscan = off")      # as above: the gate is about which index bounds the read
-        plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + permissions_module._KG_ADMITTED, org, app_sk, [], [1, 2], [3], ["r0001"]))
+        plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + permissions_module._KG_ADMITTED, org, app_sk, [], [1, 2], [3], ["r0001"], None))
         loose = plan_gate.unkeyed(plan, "records", r"app_sk")
         assert plan_gate.scans(plan, "records") and not loose, f"admitted records read by {loose}"
     finally:
@@ -504,6 +809,7 @@ async def _generic_plan(con, sql: str) -> object:
     return json.loads(await con.fetchval("SELECT current_setting('kh.plan')"))
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 @pytest.mark.parametrize("analyzed", [False, True], ids=["before_analyze", "after_analyze"])
 async def test_the_hidden_rows_the_arrows_and_their_sample_read_by_key_and_never_walk_the_organisation(pg_db, analyzed) -> None:
     """On an organisation whose rows mostly lie elsewhere, with groups that hide their children and children that hang by links: the hidden rows, the arrows and the arrows' sample
@@ -525,10 +831,10 @@ async def test_the_hidden_rows_the_arrows_and_their_sample_read_by_key_and_never
             await con.execute("ANALYZE kg.records; ANALYZE kg.links; ANALYZE kg.node_keys")
         app_sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
         sks = [r["sk"] for r in await con.fetch("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND id = ANY($2::text[])", org, ["fold", "g1", "hid"])]
-        arrows = kgl.Params([org, sks, []])
-        statements = [("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hidden", kgl.HIDDEN, [org, app_sk]),
+        arrows = kgl.Params([org, sks, app_sk])
+        statements = [("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hides", kgl.HIDES, [org, app_sk]), ("hidden of", kgl.HIDDEN_OF, [org, sks, app_sk]),
                       ("arrows", kgl.arrows_sql(kgl.class_admit("c", arrows, {"plain": [1], "own": [2], "unvouched": [], "granted": ["x"], "walked": set()})), arrows.values),
-                      ("children", kgl.children_of_sql(), [org, sks, 200, []])]
+                      ("children", kgl.children_of_sql(), [org, sks, 200, app_sk])]
         for name, sql, args in statements:
             await con.execute("SET enable_seqscan = off")
             for kind, plan in (("custom", json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args))), ("generic", await _generic_plan(con, sql))):
@@ -587,7 +893,7 @@ async def _open_to_all(org: str, rec: str) -> None:
 @pytest.mark.parametrize("wide", [False, True], ids=["by_class", "by_window"])
 async def test_a_connector_this_process_distrusts_is_listed_and_counted_by_the_walk(pg_db, monkeypatch, wide) -> None:
     """Once the walk has disagreed with kg about a connector, its listing is the walk's (as ``read.decide``), whatever the mode still says: the page, the total and the rows left to the
-    access check (``by_window``: too many classes for the statement, so every window is asked)."""
+    access check (``by_window``: too many classes for the statement: a distrusted connector is never decided by the classes of its windows either)."""
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 12, readable=7)
     await _open_to_all(org, "r0010")
@@ -604,8 +910,10 @@ async def test_a_connector_this_process_distrusts_is_listed_and_counted_by_the_w
         asked.append(list(i))
         return await real(tx, o, i, a)
     monkeypatch.setattr(kg_read, "decide", spy)
+    by_window = window_classes(monkeypatch)
     ids, _, first = await walk(p, org, 4, granted=7)
     assert ids == readable and first["total"] == 7 and not first.get("totalCapped") and first["counts"] == {"record": 7}
+    assert by_window["windows"] == 0, by_window      # a distrusted connector's windows are never decided by class, however many classes it has
     assert not {i for a in asked for i in a if i.startswith("r")}            # the records are asked of the live check directly, not through kg
 
 
@@ -739,7 +1047,7 @@ async def test_a_connectors_classes_are_decided_from_a_row_of_classes_and_a_row_
 
     async def go(tx) -> tuple[dict, int]:
         c = Counted(tx)
-        return await kh_listing.class_sets(c, org, app_sk, granted), c.rows
+        return await kh_listing.class_sets(c, org, app_sk, kh_listing.KhGrants(held=frozenset(granted)), app_id="app1"), c.rows
     with ctx(org):
         sets, rows = await pg_db.run(go)
     assert sets["plain"] == {c for c, v in want.items() if v and v[0]}
@@ -758,13 +1066,13 @@ async def test_a_change_to_the_whole_connector_that_commits_after_the_check_is_n
                  "WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org, secrets.token_bytes(16))
     real, fired = kg_read.class_verdicts, []
 
-    async def change_commits_now(tx, o, found, granted) -> object:
+    async def change_commits_now(tx, o, found, granted, **kw) -> object:
         if not fired:
             fired.append(True)
             await _admin("INSERT INTO kg.restamp_queue (org_id, id, app_sk, kind, reason, fenced, enqueued_ms) SELECT $1, 990002, k.sk, 'app', 'test', true, 0 FROM kg.node_keys k "
                          "WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org)
             await _admin("UPDATE kg.records SET class_id = 990001 WHERE org_id = $1 AND id = 'r0010' AND coll = 3", org)
-        return await real(tx, o, found, granted)
+        return await real(tx, o, found, granted, **kw)
     monkeypatch.setattr(kg_read, "class_verdicts", change_commits_now)
     readable = [f"r{i:04d}" for i in range(7)]
     with ctx(org):
@@ -777,7 +1085,7 @@ async def test_a_change_to_the_whole_connector_that_commits_after_the_check_is_n
 
 @pytest.mark.parametrize("mode", ["served", "by_window", "not_served"])
 async def test_concurrent_pages_never_wait_for_a_second_pooled_connection(pg_db, monkeypatch, mode) -> None:
-    """A page holds one pooled connection (its snapshot) and reads everything on it, the access checks included (``by_window``: every window asked of the access check;
+    """A page holds one pooled connection (its snapshot) and reads everything on it, the access checks included (``by_window``: every window decided by its own classes;
     ``not_served``: the arrows' sample too). With a pool of two and four pages at once, a page that waited for a second connection would wait as long as the pool lets it:
     every connection would be held by a page waiting the same way."""
     import asyncio
@@ -790,6 +1098,7 @@ async def test_concurrent_pages_never_wait_for_a_second_pooled_connection(pg_db,
         await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)
     if mode == "by_window":
         monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    by_window = window_classes(monkeypatch)
     small = KernelDB(dataclasses.replace(DbConfig.from_env("connectors"), pool_max=2))
     await small.start()
     try:
@@ -801,6 +1110,7 @@ async def test_concurrent_pages_never_wait_for_a_second_pooled_connection(pg_db,
         pages = await asyncio.wait_for(asyncio.gather(*(one() for _ in range(4))), 30)
     finally:
         await small.close()
+    assert (by_window["windows"] > 0) == (mode == "by_window"), by_window
     for page in pages:
         assert {r["id"] for r in page["rows"]} == {"fold", "c0024"} and page["total"] == 2
         assert next(r for r in page["rows"] if r["id"] == "fold")["hasChildren"] is True
@@ -836,3 +1146,376 @@ async def test_a_page_in_a_callers_transaction_never_admits_by_a_stamp_hidden_af
         finally:
             await p.rollback_transaction(tid)
     assert fired and [r["id"] for r in page["rows"]] == [f"r{i:04d}" for i in range(7)] and page["total"] == 7
+
+
+# The rows of kg.records a backend has read and not yet reported: those its sequential scans read and those its index and bitmap scans fetched from the table (inside a
+# function too). Counts of earlier transactions may still be pending, so a page's reads are the difference across it.
+KG_RECORDS_READ = """SELECT coalesce((SELECT seq_tup_read FROM pg_stat_xact_user_tables WHERE relid = 'kg.records'::regclass), 0)
+    + pg_stat_get_xact_tuples_fetched('kg.records'::regclass)"""
+
+
+async def _page_and_reads(p, org: str, **kw) -> tuple[dict, int]:
+    with ctx(org):
+        snap = await p.begin_snapshot()
+        try:
+            before = await p._q(lambda tx: tx.fetchval(KG_RECORDS_READ), snap)
+            page = await p.get_knowledge_hub_connector_page_v3(**asks(org, **kw), transaction=snap)
+            return page, int(await p._q(lambda tx: tx.fetchval(KG_RECORDS_READ), snap) - before)
+        finally:
+            await p.rollback_transaction(snap)
+
+
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
+async def test_a_search_for_a_rare_word_reads_its_matches_not_the_connector(pg_db) -> None:
+    """A connector of 20,300 rows (300 records and 20,000 rows of other names that sort before them) and a search whose one match sorts last: the page walked the
+    connector's name index from its start, filtering every row by the search, to find it (a rare word on a large connector read the connector). By the trigram index of
+    the graph nodes' names (graph.records_by_name) it finds the match's node, and the page's statements read that row by its key."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 300)
+    # the other rows straight into kg (live listing rows of the connector, no graph node, never matched by the search; ASCII names, so their UTF-16 key is a zero byte
+    # before each), then the statistics the analyze job would take
+    await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, name, name_key, name_sort) SELECT $1, 9000000000 + i, 3, 'f' || i, 3, k.sk, n, n, "
+                 "decode(regexp_replace(encode(convert_to(n, 'UTF8'), 'hex'), '(..)', '00\\1', 'g'), 'hex') FROM kg.node_keys k, generate_series(1, 20000) i, LATERAL (SELECT 'a filler ' || i AS n) x WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org)
+    await _admin("ANALYZE kg.records")
+    page, read = await _page_and_reads(p, org, granted=300, limit=50, filters={"search_query": "r0299"})
+    assert [r["id"] for r in page["rows"]] == ["r0299"] and page["total"] == 1
+    assert read <= 200, f"read {read} rows of kg.records for one match in a 20,300-row connector"
+    # as the service runs it, under its row policy: each node's row by its key (a condition that is not leakproof would have made it a scan of the organisation per node)
+    with ctx(org):
+        assert [r["node_id"] for r in await p._kq(lambda tx: tx.fetch(kgl.NAME_NODES, "app1", kgl.name_pattern("r0299"), 10001), None)] == ["r0299"]
+        plan = json.loads(await p._kq(lambda tx: tx.fetchval("EXPLAIN (FORMAT JSON) " + kgl.NAME_ROWS, org, [3], ["r0299"]), None))
+    reads = [(n["Node Type"], n.get("Index Name"), n.get("Index Cond", "")) for n in _nodes(plan) if n.get("Relation Name") == "records"]
+    assert reads and all(t == "Index Scan" and i == "records_id" and "coll = g.coll" in c and "id = g.id" in c for t, i, c in reads), reads
+
+
+async def _seed_groups(p, db, org: str, n: int) -> None:
+    """One connector of ``n`` record groups ``gNNN``, each holding one record ``Item NNN`` that inherits its permissions, every other group granted to ``u1``: a class per group, each naming its group as a literal."""
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Jira", "type": "JIRA", "orgId": org}], "apps")
+        await p.batch_upsert_nodes([{"_key": f"g{i:03d}", "groupName": f"G{i:03d}", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}
+                                    for i in range(n)], "recordGroups")
+        await p.batch_upsert_nodes([{"_key": f"r{i:03d}", "recordName": f"Item {i:03d}", "connectorId": "app1", "orgId": org, "recordType": "TICKET", "origin": "CONNECTOR"}
+                                    for i in range(n)], "records")
+        await p.batch_create_edges([edge(f"r{i:03d}", "records", f"g{i:03d}", "recordGroups") for i in range(n)], "belongsTo")
+        await p.batch_create_edges([edge(f"r{i:03d}", "records", f"g{i:03d}", "recordGroups") for i in range(n)], "inheritPermissions")
+        await p.batch_create_edges([edge(f"g{i:03d}", "recordGroups", f"r{i:03d}", "records", relationshipType="PARENT_CHILD") for i in range(n)], "nodeRelations")
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com"}], "users")
+        await p.batch_create_edges([edge("u1", "users", "app1", "apps")], "userAppRelation")
+        await p.batch_create_edges([edge("u1", "users", f"g{i:03d}", "recordGroups", type="USER", role="READER") for i in range(0, n, 2)], "permission")
+    await flip(db, org)
+
+
+async def test_a_name_search_decides_its_matches_by_their_classes_not_every_class_of_the_connector(pg_db, monkeypatch) -> None:
+    """40 record groups, a class each (its group a literal), the viewer granted every other group. A search matching one record judged every class of the connector,
+    reading all 40 literals (at 10M records, 43,000 literals: seconds a page at 16 at once, on every first page of a kg epoch). It reads its matches' classes and
+    their literals only; a search the name index could not narrow, each window's. Both list and count what the live walk lists."""
+    p, org = prov(pg_db), new_org()
+    await _seed_groups(p, pg_db, org, 40)
+    granted = [f"g{i:03d}" for i in range(0, 40, 2)]
+    asked: list[int] = []
+    real = kg_read.literals
+
+    async def spy(tx, o, lits, **kw) -> dict:
+        asked.extend(lits)
+        return await real(tx, o, lits, **kw)
+    monkeypatch.setattr(kg_read, "literals", spy)
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        every = await con.fetchval("SELECT count(DISTINCT x) FROM kg.scope_classes c, LATERAL regexp_matches(c.clauses::text, '[\\[ ](\\d+)', 'g') m(x) WHERE c.org_id = $1", org)
+    finally:
+        await con.close()
+    async def walked(self, *a, **kw) -> None:
+        return None
+
+    async def page_of(q: str) -> dict:
+        with ctx(org):
+            return await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=50, include_total=True, filters={"search_query": q},
+                                                                sort_field="updatedAt", sort_dir="DESC")      # the service's order: an unnarrowed search is a mark
+    for q, rows in (("item 004", ["r004"]), ("item 005", []), ("item 01", ["r010", "r012", "r014", "r016", "r018"])):
+        for narrowed in (True, False):      # by the name index's rows, and a search the index could not narrow (its windows, the search a mark)
+            asked.clear()
+            with monkeypatch.context() as m, statements(m) as seen:
+                if not narrowed:
+                    m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
+                page = await page_of(q)
+            assert sorted(r["id"] for r in page["rows"]) == rows and page["total"] == len(rows), (q, narrowed, page["rows"], page["total"])
+            assert seen["kg.listing_classes"] == 0 and seen["kg.listing_scope_classes"] == narrowed, (q, narrowed, seen)
+            assert len(set(asked)) <= 10 < every, (q, narrowed, sorted(set(asked)), every)
+        with monkeypatch.context() as m:      # the live walk decides every row: the same rows and total
+            m.setenv("PG_KG_READ", "0")
+            m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
+            old = await page_of(q)
+        assert sorted(r["id"] for r in old["rows"]) == rows and old["total"] == len(rows), (q, old["rows"])
+
+
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
+@pytest.mark.parametrize("analyzed", [False, True], ids=["after_first_load", "after_analyze"])
+async def test_the_classes_of_a_name_searchs_rows_are_read_by_each_rows_key(pg_db, kg_statistics_held, analyzed) -> None:
+    """The classes of a search's rows (``kh_listing.SCOPE_CLASSES``) are read one row at a time by its key, never by a range of the connector or the organisation."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 400)
+    run_kg_analyze()
+    for _ in range(3):
+        await seed(p, pg_db, new_org(), 50, promote=False)
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        if analyzed:
+            await con.execute("ANALYZE kg.records")
+        app_sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
+        keys = [r["sk"] for r in await con.fetch("SELECT sk FROM kg.records WHERE org_id = $1 AND coll = 3 ORDER BY sk LIMIT 5", org)]
+        await con.execute("SET enable_seqscan = off")
+        plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + kh_listing.SCOPE_CLASSES, org, keys, app_sk))
+        loose = plan_gate.unkeyed(plan, "records", r"org_id = .*\bsk = ", "records_pkey")
+        assert plan_gate.scans(plan, "records") and not loose, loose
+        assert len(await con.fetchval(kh_listing.SCOPE_CLASSES, org, keys, app_sk)) >= 1
+    finally:
+        await con.close()
+
+
+NAMED = {"n00": "Printer-Jam.pdf", "n01": "printer jam notes", "n02": "printer_jam_tray.2", "n03": "ΟΣ.Α report", "n04": "νομος.txt", "n05": "Νομοσ x",
+         "n06": "100%_done\\x", "n07": "a\\%b_c%d", "n08": "Café crème", "n09": "item 1234 handle", "n10": "item 12345 handle", "n11": "item 1234-handle",
+         "n12": "xx--yy", "n13": "Report", "n14": "re port", "n15": "REPORT final", "n16": "rePort.v2", "n17": "jam printer",
+         "n18": "\u212aelvin plan", "n19": "\u0130tem 99 list", "n20": "STATE \u017ftate"}
+SEARCHES = ["printer-jam", "Printer Jam", "jam.pdf", "ΟΣ Α", "νομος", "100%_done", "\\%b", "b_c%d", "café", "item 1234 handle", "item-1234.handle", "1234 h",
+            "xx-yy", "rep", "report", "PORT", "re po", "ab", "%", "nothing here", "jam",
+            "kelvin plan", "elvin", "item 99", "tem 99 l", "state"]
+
+
+@pytest.mark.parametrize("mode", ["served", "not_served", "too_many"])
+async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_listed(pg_db, monkeypatch, mode) -> None:
+    """Every search, on names with separators, sigmas, wildcard characters, accents and repeated words, lists the same rows and total by the trigram index as by the walk
+    of the sort order, for a viewer who may read some of the records: kg deciding by class (``served``), the live check (``not_served``), and a search that matches more
+    rows than the index read keeps (``too_many``: the walk). The access check is asked about the rows either way; the index only chooses which rows it is asked about."""
+    p, org = prov(pg_db), new_org()
+    await _seed_named(p, pg_db, org, NAMED)
+    readable = sorted(NAMED)[::2]
+    if mode == "not_served":
+        await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)
+    if mode == "too_many":
+        monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 1)
+    read: list[object] = []
+    real = kh_listing.KhListingMixin._kh_name_hits
+
+    async def spy(self, *a, **kw) -> object:
+        got = await real(self, *a, **kw)
+        read.append(got)
+        return got
+    monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_name_hits", spy)
+
+    async def walked(self, *a, **kw) -> None:
+        return None
+    for q in SEARCHES:
+        for sort_dir in ("ASC", "DESC"):
+            kw = {"granted_ids": readable, "sort_dir": sort_dir, "filters": {"search_query": q}}
+            read.clear()
+            by_index, _, first = await walk(p, org, 2, **kw)
+            used = read[0] is not None
+            with monkeypatch.context() as m:
+                m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
+                by_walk, _, old = await walk(p, org, 2, **kw)
+            assert by_index == by_walk and first["total"] == old["total"], (q, sort_dir, by_index, by_walk)
+            assert used == (mode != "too_many" and kgl.name_pattern(q) is not None) or (mode == "too_many" and len(read[0] or []) <= 1), (q, read)
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=sorted(NAMED)), limit=50, filters={"search_query": "printer jam"})
+    assert [r["id"] for r in page["rows"]] == ["n01", "n00", "n02"]      # the separators read as spaces, as before (" " sorts before "-")
+
+
+async def test_a_common_name_search_walks_without_the_trigram_read_and_lists_what_the_walk_lists(pg_db, monkeypatch) -> None:
+    """A search that most of the connector's rows keep, on a connector large enough that it would keep more than twice what the trigram read may hand on: the read
+    would build the bitmap of the whole pattern only for the page to walk the sort order anyway. A sample of the connector's rows tells it first, and a first page
+    walks without the read once the connector's first rows by key prove more matches than the read may hand on (a read bounded by rows). A rare search, a common one
+    the proof does not reach, and one only the row past a wide gap of the keys keeps still read by the index. Every page lists the same rows and total as the walk."""
+    p, org = prov(pg_db), new_org()
+    named = {f"n{i:02d}": (f"item {i} handle" if i % 5 else f"rare {i} note") for i in range(30)}
+    await _seed_named(p, pg_db, org, named)
+    readable = sorted(named)[::2]
+    monkeypatch.setattr(kh_listing, "NAME_SAMPLE", 10)
+    real_fetch = kh_listing.indexed_fetch
+    proofs: list[int] = []
+
+    async def fetch(tx, sql, *v):      # noqa: ANN202
+        got = await real_fetch(tx, sql, *v)
+        if "kg.listing_name_proof" in sql:
+            proofs.append(got[0]["hits"])
+        return got
+    monkeypatch.setattr(kh_listing, "indexed_fetch", fetch)
+
+    hits: list[object] = []          # what each page's index lookup answered (None: it walks)
+    real = kh_listing.KhListingMixin._kh_name_hits
+
+    async def spy(self, *a, **kw) -> object:
+        got = await real(self, *a, **kw)
+        hits.append(got)
+        return got
+    monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_name_hits", spy)
+
+    async def walked(self, *a, **kw) -> None:
+        return None
+
+    async def both(q: str, sort_dir: str, by_index: bool) -> tuple[list[str], dict, list[str], dict]:
+        kw = {"granted_ids": readable, "sort_dir": sort_dir, "filters": {"search_query": q}}
+        proofs.clear()
+        hits.clear()
+        with monkeypatch.context() as m:
+            if not by_index:      # a proved search never runs the trigram read, on any page
+                m.setattr(kgl, "NAME_NODES", "/* pipeshub:test.name_nodes_never */ SELECT 1 / 0 WHERE $1::text IS NOT NULL AND $2::text IS NOT NULL AND $3::int IS NOT NULL")
+            got, _, first = await walk(p, org, 2, **kw)
+        with monkeypatch.context() as m:
+            m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
+            want, _, old = await walk(p, org, 2, **kw)
+        return got, first, want, old
+    # 24 of 30 keep "item" (6 "rare"): proved past 5 within the first rows read, never past 30 (the read stops at what the sample says it needs, here all 31 rows).
+    for hits_max, q, by_index, sort_dir in ((10, "rare", True, "ASC"), (5, "item", False, "ASC"), (5, "item", False, "DESC"), (30, "item", True, "ASC")):
+        monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", hits_max)
+        got, first, want, old = await both(q, sort_dir, by_index)
+        assert got == want and first["total"] == old["total"], (q, got, want)
+        assert (not proofs or proofs[0] <= hits_max) == by_index, (hits_max, q, sort_dir, proofs)
+        assert hits and all((h is not None) == by_index for h in hits), (hits_max, q, sort_dir, hits)      # read by the index (a list), or walked
+    # A connector whose keys hold a wide gap before one row (keys are shared by every node of the org): the probes that fall in the gap all land on that row, so it is
+    # one row, not most of the sample, and a search that only it keeps still reads by the index (no proof: the sample already refused).
+    await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, name, name_key, name_sort) SELECT $1, 9000000000, 3, 'far', 3, k.sk, 'zebra', 'zebra', "
+                 "decode(regexp_replace(encode(convert_to('zebra', 'UTF8'), 'hex'), '(..)', '00\\1', 'g'), 'hex') FROM kg.node_keys k WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org)
+    monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 1)
+    proofs.clear()
+    hits.clear()
+    await walk(p, org, 2, granted_ids=readable, filters={"search_query": "zebra"})
+    assert proofs == [] and hits and hits[0] is not None, (proofs, hits)
+
+
+async def test_the_proof_of_a_common_name_search_reads_no_more_rows_than_its_bound_deleted_ones_included(pg_db) -> None:
+    """The proof that a search matches more than the trigram read may hand on reads the connector's first rows by key up to its bound, live or not: 40 deleted
+    rows that match, ahead of the live ones, are read (and not counted), and the read stops at the bound instead of reading past them to find live rows."""
+    p, org = prov(pg_db), new_org()
+    await _seed_named(p, pg_db, org, {f"n{i:02d}": f"item {i} handle" for i in range(10)})
+    await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, name, name_key, name_sort, deleted) SELECT $1, -1000 + i, 3, 'gone' || i, 3, k.sk, 'item gone', "
+                 "'item gone', decode('006900740065006d00200067006f006e0065', 'hex'), true FROM kg.node_keys k, generate_series(1, 40) i WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org)
+    q = kgl.Params([org, None, 10])
+    sql = kgl.name_proof_sql("item", q)
+
+    async def go(tx) -> tuple[int, dict]:
+        app_sk = await tx.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
+        await tx.fetchrow(kgl.PAGE_PROFILE)
+        got = await tx.fetchval(sql, org, app_sk, 10, *q.values[3:])
+        plan = await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, org, app_sk, 10, *q.values[3:])
+        return got, json.loads(plan) if isinstance(plan, str) else plan
+    with ctx(org):
+        hits, plan = await p._kq(go, None)
+    assert hits == 0                                                                              # the 10 rows read are deleted: no live match counted
+    reads = [n for n in _nodes(plan) if n.get("Relation Name") == "records"]
+    assert reads and all(n["Actual Rows"] <= 10 and not n.get("Rows Removed by Filter") for n in reads), reads
+
+
+async def test_a_name_search_lists_what_the_walk_lists_while_a_rename_waits_for_the_drain(pg_db, monkeypatch) -> None:
+    """A record renamed in the graph whose change the drain has not projected yet: kg still holds the old name, and the listing's search condition reads kg's.
+    The walk lists it for the old name and not for the new one until the drain; the trigram lookup, which reads the graph's names, must list the same (the
+    connector's rows that wait for the drain are candidates too), and both list the new name once it is drained."""
+    from app.services.graph_db.postgres.kg.drainer import drain_org
+    p, org = prov(pg_db), new_org()
+    await _seed_named(p, pg_db, org, {"n00": "alpha report", "n01": "other report", "n02": "alphabet soup"})
+    # a writer whose change the projection has not taken yet (as one by the query or indexing role, which no inline flush follows)
+    await _admin("UPDATE graph.nodes SET doc = jsonb_set(doc, '{recordName}', '\"bravo report\"') WHERE org_id = $1 AND coll = 'records' AND id = 'n00'", org)
+
+    async def walked(self, *a, **kw) -> None:
+        return None
+
+    async def both(q: str) -> tuple[list[str], list[str]]:
+        kw = {"granted_ids": ["n00", "n01", "n02"], "filters": {"search_query": q}}
+        by_index, _, first = await walk(p, org, 2, **kw)
+        with monkeypatch.context() as m:
+            m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
+            by_walk, _, old = await walk(p, org, 2, **kw)
+        assert first["total"] == old["total"], (q, first["total"], old["total"])
+        return by_index, by_walk
+    for q, want in (("alpha", ["n00", "n02"]), ("alpha report", ["n00"]), ("bravo", []), ("report", ["n00", "n01"])):
+        by_index, by_walk = await both(q)
+        assert by_index == by_walk == want, (q, by_index, by_walk)
+    await drain_org(pg_db, org)
+    for q, want in (("alpha", ["n02"]), ("bravo", ["n00"]), ("report", ["n00", "n01"])):
+        by_index, by_walk = await both(q)
+        assert by_index == by_walk == want, (q, by_index, by_walk)
+
+
+async def test_a_name_search_in_a_callers_transaction_lists_what_its_later_statements_read(pg_db, monkeypatch) -> None:
+    """In a caller's own transaction (read committed) the page's statements read different commits. A rename and its drain that commit between the name lookup
+    and the lookup of the rows waiting for the drain must not make the page empty for the new name: such a page walks, as it did before the name index, and lists
+    the record that its own statements read under the new name."""
+    import asyncio
+    import contextvars
+
+    from app.services.graph_db.postgres.kg.drainer import drain_org
+    p, org = prov(pg_db), new_org()
+    await _seed_named(p, pg_db, org, {"n00": "alpha report", "n01": "other report"})
+    real_kq, fired = kh_listing.KhListingMixin._kq, []
+
+    class Between:      # the page's reads, with the rename and its drain committed before the read of the rows that wait for the drain, or before the page's rows
+        def __init__(self, tx) -> None:
+            self._tx = tx
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._tx, name)
+
+        async def fetch(self, sql: str, *args) -> object:
+            if (sql == kgl.NAME_PENDING or sql.startswith("/* pipeshub:kg.listing_page")) and not fired:
+                fired.append(True)
+                await _admin("UPDATE graph.nodes SET doc = jsonb_set(doc, '{recordName}', '\"bravo report\"') WHERE org_id = $1 AND coll = 'records' AND id = 'n00'", org)
+                # another session's drain: a context of its own, outside the page's unit of work
+                await asyncio.get_running_loop().create_task(drain_org(pg_db, org), context=contextvars.Context())
+            return await self._tx.fetch(sql, *args)
+
+    async def kq(self, fn, transaction) -> object:
+        return await real_kq(self, lambda tx: fn(Between(tx)), transaction)
+    monkeypatch.setattr(kh_listing.KhListingMixin, "_kq", kq)
+    with ctx(org):
+        tid = await p.begin_transaction([], [])
+        try:
+            page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=["n00", "n01"]), limit=50, transaction=tid, filters={"search_query": "bravo"})
+        finally:
+            await p.rollback_transaction(tid)
+    assert fired and [r["id"] for r in page["rows"]] == ["n00"] and page["total"] == 1, (fired, page["rows"], page["total"])
+
+
+def _asked_currency(monkeypatch) -> list[list[str]]:
+    """The connectors each kg currency read (``kg.serving_state``, the statement of ``drainer.serving_apps``) asks about, in order."""
+    from app.core.db import uow
+    asked: list[list[str]] = []
+    real = uow.Tx._run
+
+    async def run(self, op, sql, *args, **kw):  # noqa: ANN202
+        if "pipeshub:kg.serving_state */" in (sql or ""):
+            asked.append(list(args[1]))
+        return await real(self, op, sql, *args, **kw)
+    monkeypatch.setattr(uow.Tx, "_run", run)
+    return asked
+
+
+async def test_a_page_asks_whether_kg_serves_each_connector_once_and_the_next_page_sees_a_changed_mode(pg_db, monkeypatch) -> None:
+    """A page reads one snapshot, and its head, its grant read and the access check of each window all ask whether kg serves the connector: the first answer is
+    kept on the page's unit, so each connector is asked about once a page. The next page is a new unit: a connector taken out of service in between is seen there."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 12, readable=9)
+    monkeypatch.setattr(kh_listing, "COUNT_SCAN", 5)
+    asked = _asked_currency(monkeypatch)
+    with ctx(org):
+        served = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=9), limit=3)
+    assert served["total"] == 9 and not served.get("totalCapped"), served
+    flat = [a for batch in asked for a in batch]
+    assert flat.count("app1") == 1, asked
+    await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)
+    asked.clear()
+    with ctx(org):
+        walked = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=9), limit=3)
+    assert walked["totalCapped"] is True and 0 < walked["total"] <= 9, walked      # not served: counted by the scan, as a connector kg does not serve
+    assert [a for batch in asked for a in batch].count("app1") == 1, asked
+
+
+@pytest.mark.parametrize("isolation", ["read_committed", "repeatable_read"])
+async def test_a_unit_that_reads_at_each_statement_asks_every_time_and_a_snapshot_asks_once(pg_db, monkeypatch, isolation) -> None:
+    from app.services.graph_db.postgres.kg import drainer
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 2)
+    asked = _asked_currency(monkeypatch)
+    with ctx(org):
+        async with pg_db.uow(isolation=isolation) as tx:
+            first, second = await drainer.serving_apps(tx, org, ["app1"]), await drainer.serving_apps(tx, org, ["app1"])
+    assert first == second == {"app1"}
+    assert len(asked) == (2 if isolation == "read_committed" else 1), asked

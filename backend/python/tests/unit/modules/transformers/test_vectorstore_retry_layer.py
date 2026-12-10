@@ -117,7 +117,7 @@ async def test_a_local_embedding_server_is_probed_without_the_gateway() -> None:
     local = AsyncMock(spec=EmbeddingServerEmbeddings)
     local.aembed_query = AsyncMock(side_effect=[_error(503)])
     with patch("app.modules.transformers.vectorstore.get_embedding_gateway", return_value=gateway), \
-            patch("app.modules.transformers.vectorstore.get_default_embedding_model", return_value=local), \
+            patch("app.utils.llm.get_default_embedding_model", return_value=local), \
             pytest.raises(Exception):  # noqa: B017 - the build reports the model as unavailable
         await vs._build_embedding_model(None, "hash")
     assert local.aembed_query.await_count == 1, "the gateway must not repeat a local probe"
@@ -130,6 +130,7 @@ async def test_a_local_embedding_server_is_not_repeated_by_the_entity_store() ->
     local = AsyncMock(spec=EmbeddingServerEmbeddings)
     local.embed_documents = lambda texts: (_ for _ in ()).throw(_error(503))
     store = EntityVectorStore.__new__(EntityVectorStore)
+    store._index_ensures, store._drops, store._pending_placement = {}, 0, {}
     store._dense_embeddings = local
     calls = 0
 
@@ -246,6 +247,8 @@ async def test_an_entity_query_embedding_is_repeated_by_the_gateway_on_a_transie
             return [0.5, 0.5]
 
     store = EntityVectorStore.__new__(EntityVectorStore)
+
+    store._index_ensures, store._drops, store._pending_placement = {}, 0, {}
     store._dense_embeddings = Remote()
     store._query_vector_cache = OrderedDict()
     store._generation = 0

@@ -123,6 +123,19 @@ async def test_groups_departments_people_and_organizations_link_records_each_the
     assert ids(one[("person", "p1")]) == ["a"]
 
 
+async def test_an_organisation_id_probed_as_every_other_type_is_found_through_its_own_edges_only(w: World) -> None:
+    """#6826: co-mentions resolve an id no search typed by asking it as every non-named-entity type in one call."""
+    from app.agents.actions.knowledge_graph.ops.co_mentions import _OTHER_TYPES
+
+    await w.nodes("organizations", {"_key": "ext", "isExternal": True, "parentOrgId": w.org}, {"_key": "ext2", "isExternal": True, "parentOrgId": "other-org"})
+    await w.nodes("records", rec("a", **done()), rec("b", **done()))
+    await w.edge("entityRelations", ("records", "a"), ("organizations", "ext"), edgeType="ACCOUNT")
+    await w.edge("entityRelations", ("records", "b"), ("organizations", "ext2"), edgeType="ACCOUNT")
+    for key, expected in (("ext", {("organization", "ext"): ["a"]}), ("ext2", {}), ("nobody", {})):
+        got = await w.p.get_permitted_entity_records([ref(t, key) for t in _OTHER_TYPES], w.org, "u", app_level_connector_ids=[APP])
+        assert {k: ids(v) for k, v in got.items() if v} == expected
+
+
 # ---- the records a user holds a role on ------------------------------------------------------------------------------------------------
 
 def permitted_ids(rows: dict, key: tuple[str, str] = ("named_entity", "E")) -> list[str]:
@@ -385,6 +398,62 @@ async def test_the_apps_a_user_reaches(w: World) -> None:
     await w.edge("permission", ("users", "c1"), ("apps", "nolink"), type="USER", role="BOGUS")           # a role no collection carries is no access
     await w.edge("permission", ("teams", "tm"), ("apps", "nolink"), type="TEAM", role="READER")
     assert "nolink" not in {a["id"] for a in (await w.p.get_entity_access_context("uid-c1", w.org))["apps"]}
+    # Whatever reaches an unlimited app, a user-app link or a source account, it has to be the org's: another org's app and a blank orgId no
+    # one here links stay out; a blank orgId the org links comes through.
+    await w.nodes("apps", *({"_key": k, "type": "DRIVE", "orgId": o} for k, o in (
+        ("foreignLink", "elsewhere"), ("foreignAcct", "elsewhere"), ("blankLink", None), ("blankAcct", None), ("blankOrg", None))))
+    await w.nodes("users", {"_key": "acct2", "userId": "uid-acct2"}, {"_key": "acct3", "userId": "uid-acct3"})
+    for app in ("foreignLink", "blankLink", "blankOrg"):
+        await w.edge("userAppRelation", ("users", "c1"), ("apps", app))
+    await w.edge("authenticatedAs", ("users", "c1"), ("users", "acct2"), connectorId="foreignAcct")
+    await w.edge("authenticatedAs", ("users", "c1"), ("users", "acct3"), connectorId="blankAcct")
+    await w.nodes("organizations", {"_key": w.org})
+    await w.edge("orgAppRelation", ("organizations", w.org), ("apps", "blankOrg"))
+    reached = {a["id"] for a in (await w.p.get_entity_access_context("uid-c1", w.org))["apps"]}
+    assert reached & {"foreignLink", "foreignAcct", "blankLink", "blankAcct", "blankOrg"} == {"blankOrg"}
+
+
+async def test_a_limited_connector_is_reached_by_whom_its_limit_admits_whatever_edges_exist(w: World) -> None:
+    """accessLimit CREATOR: the creator alone (by userId), linked or not; ORG: every member of the app's own org; a limit stored null is no limit. A
+    user-app link, a team's link and a source account link to a limited connector reach nothing."""
+    await context_world(w)                                                       # c1 is linked to conn and appl, through a team to nothing, as acct to src
+    await user(w, "c2")
+    await user(w, "c3")
+    await w.nodes("organizations", {"_key": w.org}, {"_key": "elsewhere"})
+    await w.edge("belongsTo", ("users", "c2"), ("organizations", w.org), entityType="ORGANIZATION")
+    await w.edge("belongsTo", ("users", "c3"), ("organizations", "elsewhere"), entityType="ORGANIZATION")      # a member of another org only
+    await w.nodes("apps", {"_key": "conn", "type": "JIRA", "name": "Jira", "permissionModel": "APP_LEVEL", "accessLimit": "CREATOR", "createdBy": "uid-c2"},
+                  {"_key": "appl", "type": "SLACK", "name": "Slack", "permissionModel": "APP_LEVEL", "accessLimit": None},
+                  {"_key": "src", "type": "DRIVE", "permissionModel": "APP_LEVEL", "accessLimit": "CREATOR", "createdBy": "uid-c2"},
+                  {"_key": "mine", "type": "DRIVE", "permissionModel": "APP_LEVEL", "accessLimit": "CREATOR", "createdBy": "uid-c1"},
+                  {"_key": "orgWide", "type": "DRIVE", "permissionModel": "APP_LEVEL", "accessLimit": "ORG", "createdBy": "uid-c1"})
+    await w.edge("userAppRelation", ("teams", "tm"), ("apps", "orgWide"))
+
+    async def apps(user_id: str) -> set[str]:
+        return {a["id"] for a in (await w.p.get_entity_access_context(user_id, w.org))["apps"]}
+    assert await apps("uid-c1") == {"appl", "kb", "mine"}                       # not conn or src, though linked; not orgWide, though its team is: c1 belongs to no organization
+    assert await apps("uid-c2") == {"conn", "src", "orgWide"}                    # no link at all
+    assert await apps("uid-c3") == set()                                         # ORG is the app's own org, not any
+
+
+async def test_a_limited_connector_without_an_org_id_is_reached_by_whom_its_limit_admits(w: World) -> None:
+    """A connector from before apps carried an orgId is the org's once the org links it, and keeps its limit: CREATOR, its creator alone; ORG names
+    no org, so nobody."""
+    await user(w, "c2")
+    await user(w, "c3")
+    await w.nodes("organizations", {"_key": w.org})
+    for who in ("c2", "c3"):
+        await w.edge("belongsTo", ("users", who), ("organizations", w.org), entityType="ORGANIZATION")
+    await w.nodes("apps", {"_key": "blankMine", "type": "DRIVE", "permissionModel": "APP_LEVEL", "accessLimit": "CREATOR", "createdBy": "uid-c2", "orgId": None},
+                  {"_key": "blankOrg", "type": "DRIVE", "permissionModel": "APP_LEVEL", "accessLimit": "ORG", "createdBy": "uid-c2", "orgId": None})
+
+    async def apps(user_id: str) -> set[str]:
+        return {a["id"] for a in (await w.p.get_entity_access_context(user_id, w.org))["apps"]}
+    assert await apps("uid-c2") == set()                                         # not linked by the org yet: nobody's
+    for app in ("blankMine", "blankOrg"):
+        await w.edge("orgAppRelation", ("organizations", w.org), ("apps", app))
+    assert await apps("uid-c2") == {"blankMine"}
+    assert await apps("uid-c3") == set()
 
 
 async def test_a_collection_shared_with_the_users_team_is_reached(w: World) -> None:
@@ -507,6 +576,19 @@ async def test_the_index_candidate_is_an_app_or_organization_not_at_the_marker(w
         await w.p.get_entity_index_candidate("records", "m1")
 
 
+async def test_the_facet_backfill_candidate_reads_its_own_marker_on_apps_only(w: World) -> None:
+    await w.nodes("apps", {"_key": "f1", "type": "JIRA", "entityIndexState": "m1", "entityFacetsState": "facets-v1"},
+                  {"_key": "f2", "type": "LINEAR", "entityIndexState": "m1"})
+    found = await w.p.get_entity_index_candidate("apps", "facets-v1", state_field="entityFacetsState")
+    assert found is not None and found["_key"] != "f1"                  # f1 is done; f2 (and the world's own app) never ran it
+    projection = await w.p.get_entity_index_candidate("apps", "m1")
+    assert projection is None or projection["_key"] not in ("f1", "f2")      # both are at the projection marker
+    with pytest.raises(ValueError):
+        await w.p.get_entity_index_candidate("organizations", "facets-v1", state_field="entityFacetsState")
+    with pytest.raises(ValueError):
+        await w.p.get_entity_index_candidate("apps", "m1", state_field="isDeleted")
+
+
 async def test_the_index_candidate_is_found_in_any_org_under_a_system_scope(pg_provider, org_ctx, monkeypatch: pytest.MonkeyPatch) -> None:
     import uuid
     a, b, tag = uuid.uuid4().hex[:24], uuid.uuid4().hex[:24], uuid.uuid4().hex[:6]
@@ -566,6 +648,21 @@ async def test_the_index_source_pages_a_scope_in_key_order(w: World) -> None:
     for source in ("departments", "categories", "organizations", "users"):
         with pytest.raises(OrgMismatch):                                                                # an org-scoped source is the ambient org's
             await w.p.page_entity_index_source(source, "another-org", None, 5)
+
+
+async def test_the_named_entity_source_pages_the_orgs_nodes_merged_ones_included(w: World) -> None:
+    """The rebuild deletes the points of merged nodes itself, so the page keeps them; the sweep reads orgId and mergedInto by id."""
+    await w.nodes("namedEntities", {"_key": "ne1", "name": "Acme", "kind": "organization", "normKey": "acme"},
+                  {"_key": "ne2", "name": "Acme Inc", "kind": "organization", "normKey": "acme inc", "mergedInto": "ne1"},
+                  {"_key": "ne3", "name": "Paris", "kind": "city", "normKey": "paris"},
+                  {"_key": "ne0", "name": "Theirs", "kind": "product", "normKey": "theirs", "orgId": "other-org"})
+    first = await w.p.page_entity_index_source("namedEntities", w.org, None, 2)
+    assert [(r["_key"], r["name"], r["kind"], r["mergedInto"]) for r in first] == [("ne1", "Acme", "organization", None), ("ne2", "Acme Inc", "organization", "ne1")]
+    assert [r["_key"] for r in await w.p.page_entity_index_source("namedEntities", w.org, "ne2", 2)] == ["ne3"]          # not another org's node
+    with pytest.raises(OrgMismatch):
+        await w.p.page_entity_index_source("namedEntities", "another-org", None, 5)
+    rows = await w.p.get_nodes_by_field_in("namedEntities", "id", ["ne0", "ne1", "ne2", "nope"], return_fields=["id", "orgId", "mergedInto"], raise_on_error=True)
+    assert {r["id"]: (r.get("orgId"), r.get("mergedInto")) for r in rows} == {"ne0": ("other-org", None), "ne1": (w.org, None), "ne2": (w.org, "ne1")}
 
 
 async def test_the_stage_state_names_its_org(w: World) -> None:
@@ -638,7 +735,9 @@ async def test_the_entity_index_rebuild_ticks_with_no_ambient_org(w: World, monk
         return [me]
     monkeypatch.setattr(w.p, "_sweep_orgs", only_mine)
     store = _Store()
-    rebuilder = EntityIndexRebuilder(logger=logging.getLogger("t"), graph_provider=w.p, store=store, lock=_Lock())
+    async def named_entities_off() -> bool:
+        return False
+    rebuilder = EntityIndexRebuilder(logger=logging.getLogger("t"), graph_provider=w.p, store=store, lock=_Lock(), named_entities_enabled=named_entities_off)
     token = org_context.push(None)
     try:
         outcomes = []

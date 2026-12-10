@@ -11,7 +11,6 @@ if [ "$(id -u)" = "0" ]; then
         /root/.cache/huggingface/.pipeshub-ownership-v1 || true
 fi
 
-LOG_FILE="/app/process_monitor.log"
 CHECK_INTERVAL=${CHECK_INTERVAL:-20}
 NODEJS_PORT=${NODEJS_PORT:-3000}
 EMBEDDING_PORT=${EMBEDDING_SERVER_PORT:-8002}
@@ -23,15 +22,20 @@ EMBEDDING_PID=""
 DOCLING_PID=""
 INDEXING_PID=""
 CONNECTOR_PID=""
+KH_READ_PID=""
 QUERY_PID=""
+AGENT_HARNESS_WORKER_PID=""
+MODEL_GATEWAY_PID=""
 PARSING_PID=""
 EXTRACTION_PID=""
+# The monitoring loop's sleep, which cleanup stops so its final wait does not sit it out.
+IDLE_PID=""
 
 PARSING_PORT=${PARSING_SERVICE_PORT:-8092}
 EXTRACTION_PORT=${EXTRACTION_SERVICE_PORT:-8093}
 
 log() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"
 }
 
 # The container's CPU and memory facts, read once here and inherited by every Python process, so
@@ -51,6 +55,32 @@ while IFS= read -r capacity_line; do
     esac
 done <<< "$capacity_facts"
 unset capacity_facts capacity_line capacity_value
+
+# A Private AI mode calls no public model hub: every Python process loads its models from HF_HOME (the image or
+# the model volume) and a missing one fails with the command that fetches it (app/ai_mode/prefetch.py).
+# Cloud mode keeps download on first use.
+# Only the ends are trimmed, as the app reads it: a value with a space inside names no mode and stays offline.
+ai_mode=${PIPESHUB_AI_MODE:-}
+ai_mode=${ai_mode#"${ai_mode%%[![:space:]]*}"}
+ai_mode=${ai_mode%"${ai_mode##*[![:space:]]}"}
+if [ -n "$ai_mode" ] && [ "$ai_mode" != cloud ]; then
+    export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 OPENVINO_TELEMETRY_OPTOUT=1
+fi
+unset ai_mode
+
+# Knowledge Hub read workers (KH_READ_WORKERS, app/capacity/kh_read.py): blank picks by the container's size, 0 runs none.
+# Decided before Node starts, so Node is pointed at the read service only when there is one; until it answers, Node
+# reads from the connector service. Anything but a plain count runs none.
+KH_READ_PORT=8089
+KH_READ_COUNT=$(cd /app/python 2>/dev/null && timeout 30 python -m app.capacity kh-read-workers 2>/dev/null) || KH_READ_COUNT=0
+case $KH_READ_COUNT in
+    ''|*[!0-9]*) KH_READ_COUNT=0 ;;
+esac
+if [ "$KH_READ_COUNT" -gt 0 ]; then
+    export KH_READ_BACKEND="http://localhost:${KH_READ_PORT}"
+else
+    unset KH_READ_BACKEND
+fi
 
 # Startup limits. A service is waited on while it is alive and using CPU, because on a slow machine
 # importing the Python services takes minutes and a fixed window kills them half way through. It is
@@ -168,6 +198,8 @@ await_services() {
 start_nodejs() {
     log "Starting Node.js service..."
     cd /app/backend
+    # AsyncLocalStorage without async hooks (PERF-E3) is Node 24's default, and Node 24
+    # refuses --experimental-async-context-frame ("bad option"), so the image starts Node with no flag.
     node dist/index.js &
     NODEJS_PID=$!
     log "Node.js started with PID: $NODEJS_PID"
@@ -225,7 +257,7 @@ start_docling() {
 # The per-service logins stay in this shell but are not inherited: a child gets only its own, as PG_CORE_URL.
 # All processes here share one user, so this limits what a bug in one service can reach; isolating a compromised
 # process from another's login needs separate containers, where each one is given only its own URL.
-export -n PG_CORE_QUERY_URL PG_CORE_INDEXING_URL PG_CORE_CONNECTORS_URL PG_CORE_KV_URL
+export -n PG_CORE_QUERY_URL PG_CORE_INDEXING_URL PG_CORE_CONNECTORS_URL PG_CORE_KV_URL PG_CORE_KH_READ_URL
 # A process whose own login is set (PG_CORE_<SERVICE>_URL, e.g. PG_CORE_QUERY_URL) connects with it, as its own role,
 # with PG_<SERVICE>_POOL_MAX as its pool size when set. Chosen by the process, not the role: a process without its own
 # login keeps the shared PG_CORE_URL and role exactly as before. Call it in the subshell that execs the service.
@@ -264,6 +296,23 @@ start_connector() {
     wait_ready "Connector" "$CONNECTOR_PID" "http://localhost:8088/health"
 }
 
+# Started only once the connector is healthy, so it never races the connector's migrations, and never waited on:
+# Node reads from the connector service until it answers. Same login and role as the connector; PG_CORE_KH_READ_URL,
+# when set, is that login through a PgBouncer pool of its own (the pipeshub_kh alias), so syncs and reads cannot
+# starve each other.
+spawn_kh_read() {
+    log "Starting Knowledge Hub read service (${KH_READ_COUNT} workers, port ${KH_READ_PORT})..."
+    cd /app/python
+    (
+        use_own_pg_login connectors
+        if [ -n "${PG_CORE_KH_READ_URL:-}" ]; then export PG_CORE_URL="$PG_CORE_KH_READ_URL" PGVECTOR_DSN="$PG_CORE_KH_READ_URL"; fi
+        PIPESHUB_SERVICE=kh_read KH_READ_WORKERS=$KH_READ_COUNT PG_POOL_MAX=${PG_KH_READ_POOL_MAX:-6} \
+            exec python -m app.kh_read_main
+    ) &
+    KH_READ_PID=$!
+    log "Knowledge Hub read service started with PID: $KH_READ_PID"
+}
+
 start_query() {
     log "Starting Query service..."
     cd /app/python
@@ -272,9 +321,61 @@ start_query() {
     log "Query started with PID: $QUERY_PID"
 }
 
+start_agent_harness_worker() {
+    log "Starting durable agent harness worker..."
+    cd /app/python
+    # The worker and the model gateway connect as the connectors role (PG_CORE_CONNECTORS_URL when set): platform_0012 grants that
+    # role the harness keys they write; there is no harness role. Each keeps its own capacity name.
+    (use_own_pg_login connectors; PIPESHUB_SERVICE=harness exec python -m app.harness_main) &
+    AGENT_HARNESS_WORKER_PID=$!
+    log "Agent harness worker started with PID: $AGENT_HARNESS_WORKER_PID"
+}
+
+# The harness's one boolean parse (F3; backend/python/app/utils/env_flags.py is the same):
+# 1/true/yes/on or 0/false/no/off in any case; unset or blank is the default ($2);
+# anything else stops the container rather than reading as the default.
+env_flag() {
+    local value="${!1:-}"
+    case "${value,,}" in
+        "") [ "$2" = "true" ] ;;
+        1|true|yes|on) return 0 ;;
+        0|false|no|off) return 1 ;;
+        *) log "ERROR: $1='$value' is not a boolean: use one of 1/true/yes/on or 0/false/no/off"; exit 1 ;;
+    esac
+}
+
+harness_worker_enabled() {
+    env_flag AGENT_HARNESS_WORKER_ENABLED true
+}
+
+# Engines reach models only through this gateway (E3); it follows the worker
+# unless MODEL_GATEWAY_ENABLED says otherwise.
+model_gateway_enabled() {
+    local follows=false
+    harness_worker_enabled && follows=true
+    env_flag MODEL_GATEWAY_ENABLED "$follows"
+}
+
+start_model_gateway() {
+    log "Starting model gateway (port ${MODEL_GATEWAY_PORT:-8096})..."
+    cd /app/python
+    (use_own_pg_login connectors; PIPESHUB_SERVICE=model_gateway exec python -m app.model_gateway_main) &
+    MODEL_GATEWAY_PID=$!
+    log "Model gateway started with PID: $MODEL_GATEWAY_PID"
+}
+
 spawn_parsing() {
     log "Starting Parsing service (port ${PARSING_PORT})..."
     cd /app/python
+    # The stop delay (not ready first, serve on, then stop) is for the parsing role, where Docling stays up until the
+    # parsing process has exited. In the full application one stop signal stops every service together, so a delay would
+    # only keep parsing up while Docling and the rest are gone: it is held at 0 there.
+    local drain_delay="${PARSING_DRAIN_DELAY_SECONDS:-0}"
+    if [ "${PIPESHUB_ROLE:-all}" != "parsing" ] && [ "$drain_delay" != "0" ]; then
+        log "PARSING_DRAIN_DELAY_SECONDS=${drain_delay} is ignored outside PIPESHUB_ROLE=parsing (every service stops together)"
+        drain_delay=0
+    fi
+    export PARSING_DRAIN_DELAY_SECONDS="$drain_delay"
     (use_own_pg_login kv; PIPESHUB_SERVICE=parsing PARSING_SERVICE_PORT=${PARSING_PORT} exec python -m app.parsing_main) &
     PARSING_PID=$!
     log "Parsing service started with PID: $PARSING_PID"
@@ -309,18 +410,68 @@ check_process() {
     return 0
 }
 
+# Durable agent runs drain on SIGTERM (finish the boundary, commit, yield) and
+# commit through Node, so their processes stop first and Node after them. The
+# worker's drain is bounded at 30 s plus a release. Indexing drains its records
+# for SHUTDOWN_TASK_TIMEOUT and then releases the ones it cut short (up to 10 s),
+# so the wait follows that setting. The app's stop grace (compose
+# stop_grace_period, Helm terminationGracePeriodSeconds) covers the wait and Node's.
+DRAIN_WAIT_S=40
+
+# Reads SHUTDOWN_TASK_TIMEOUT as Python's env_seconds does (float(): sign, decimal point, exponent, "_" between
+# digits, surrounding blanks); unset, unreadable, negative or non-finite falls back to its 20 s default.
+drain_wait_s() {
+    awk -v floor="$DRAIN_WAIT_S" 'BEGIN {
+        t = ENVIRON["SHUTDOWN_TASK_TIMEOUT"]
+        gsub(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/, "", t)
+        d = "[0-9](_?[0-9])*"
+        s = 20
+        if (t ~ ("^[+-]?(" d "([.](" d ")?)?|[.]" d ")([eE][+-]?" d ")?$")) {
+            gsub(/_/, "", t)
+            s = t + 0
+            if (s < 0 || (s != 0 && s == s * 2)) s = 20  # s == 2s: an exponent too large is inf
+        }
+        if (s > 1e9) s = 1e9  # keeps the deadline inside shell arithmetic
+        w = int(s) + 20
+        printf "%d\n", (w > floor ? w : floor)
+    }'
+}
+
+# Waits until DRAIN_DEADLINE, which cleanup sets once for every group it drains.
+stop_and_wait() {
+    local pid live
+    for pid in "$@"; do
+        [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+    done
+    # An earlier group used the wait up, and said so.
+    [ "$SECONDS" -lt "$DRAIN_DEADLINE" ] || return 0
+    while [ "$SECONDS" -lt "$DRAIN_DEADLINE" ]; do
+        live=0
+        for pid in "$@"; do
+            if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then live=1; fi
+        done
+        [ "$live" -eq 0 ] && return 0
+        sleep 0.5
+    done
+    log "Drain wait over; stopping the other services"
+}
+
 cleanup() {
     log "Shutting down all services..."
-    
+    [ -n "$IDLE_PID" ] && kill "$IDLE_PID" 2>/dev/null || true
+    DRAIN_DEADLINE=$((SECONDS + $(drain_wait_s)))
+    # Indexing writes through Node and reads record content from the connector
+    # while it drains, so it stops before both.
+    stop_and_wait "$AGENT_HARNESS_WORKER_PID" "$QUERY_PID" "$INDEXING_PID" "$KH_READ_PID"
+    stop_and_wait "$CONNECTOR_PID"
+
     [ -n "$NODEJS_PID" ] && kill "$NODEJS_PID" 2>/dev/null || true
     [ -n "$SLACKBOT_PID" ] && kill "$SLACKBOT_PID" 2>/dev/null || true
     [ -n "$EMBEDDING_PID" ] && kill "$EMBEDDING_PID" 2>/dev/null || true
     [ -n "$DOCLING_PID" ] && kill "$DOCLING_PID" 2>/dev/null || true
-    [ -n "$INDEXING_PID" ] && kill "$INDEXING_PID" 2>/dev/null || true
-    [ -n "$CONNECTOR_PID" ] && kill "$CONNECTOR_PID" 2>/dev/null || true
-    [ -n "$QUERY_PID" ] && kill "$QUERY_PID" 2>/dev/null || true
     [ -n "$PARSING_PID" ] && kill "$PARSING_PID" 2>/dev/null || true
     [ -n "$EXTRACTION_PID" ] && kill "$EXTRACTION_PID" 2>/dev/null || true
+    [ -n "$MODEL_GATEWAY_PID" ] && kill "$MODEL_GATEWAY_PID" 2>/dev/null || true
     
     wait
     log "All services stopped."
@@ -397,6 +548,16 @@ fi
 spawn_embedding
 spawn_connector
 start_query
+# Both flags are parsed before anything starts, so a malformed value stops the container now.
+model_gateway_enabled || true
+if harness_worker_enabled; then
+    start_agent_harness_worker
+else
+    log "AGENT_HARNESS_WORKER_ENABLED=false — skipping durable agent worker"
+fi
+if model_gateway_enabled; then
+    start_model_gateway
+fi
 start_docling
 # Conditionally start the standalone Parsing and Extraction services.
 # Set USE_PARSING_SERVICE=true in the environment to enable them.
@@ -463,12 +624,20 @@ if [ "${USE_PARSING_SERVICE:-false}" = "true" ] && [ "$RUN_LOCAL_PARSING" != "tr
 fi
 
 start_indexing
+if [ "$KH_READ_COUNT" -gt 0 ]; then
+    spawn_kh_read
+fi
 
 
 log "All services started. Beginning monitoring cycle (checking every ${CHECK_INTERVAL}s)..."
 
+# Bash runs a trap only once its foreground command returns, so a stop that landed in a foreground sleep began its
+# drain up to CHECK_INTERVAL late, out of the stop grace the drain needs. A wait returns as the signal arrives.
 while true; do
-    sleep "$CHECK_INTERVAL"
+    sleep "$CHECK_INTERVAL" &
+    IDLE_PID=$!
+    wait "$IDLE_PID" || true
+    IDLE_PID=""
     
     if ! check_process "$NODEJS_PID" "Node.js"; then
         start_nodejs
@@ -496,6 +665,18 @@ while true; do
     
     if ! check_process "$QUERY_PID" "Query"; then
         start_query
+    fi
+
+    if [ "$KH_READ_COUNT" -gt 0 ] && ! check_process "$KH_READ_PID" "Knowledge Hub read service"; then
+        spawn_kh_read
+    fi
+
+    if harness_worker_enabled && ! check_process "$AGENT_HARNESS_WORKER_PID" "Agent harness worker"; then
+        start_agent_harness_worker
+    fi
+
+    if model_gateway_enabled && ! check_process "$MODEL_GATEWAY_PID" "Model gateway"; then
+        start_model_gateway
     fi
 
     if [ "${USE_PARSING_SERVICE:-false}" = "true" ]; then

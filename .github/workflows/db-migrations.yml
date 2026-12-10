@@ -3,6 +3,8 @@ name: db-migrations
 # Lints the migration tree and runs the migration tests against real PostgreSQL 17 and 18.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    # Heavy: on a pull request its jobs run only with the ci:full or ci:db label (CONTRIBUTING.md).
     branches:
       - 'main'
     paths:
@@ -22,13 +24,25 @@ on:
       - 'backend/python/app/edition.py'
       - 'scripts/assert_no_skips.py'
       - '.github/workflows/db-migrations.yml'
+  schedule:
+    - cron: '10 1 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: db-migrations-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
+  cancel-in-progress: true
+
 jobs:
   migrations:
     name: migrations (${{ matrix.pg }}, ${{ matrix.shard }})
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
     runs-on: ubuntu-latest
     # The tests run in shards, each with its own PostgreSQL (the tests drop and recreate the cluster's roles, so two runs must not share a
     # cluster). tests/test_unit.py::test_every_test_file_is_in_exactly_one_shard keeps the lists complete. Each shard checks its run
@@ -40,11 +54,11 @@ jobs:
         shard: [rls, integration, graph, vetted, pins, placement, upkeep, upgrade, kg]
         include:
           - shard: rls
-            files: tests/test_rls.py tests/test_roles.py tests/test_unit.py tests/test_wait_schema.py
+            files: tests/test_rls.py tests/test_roles.py tests/test_managed_admin.py tests/test_unit.py tests/test_wait_schema.py
           - shard: integration
-            files: tests/test_integration.py tests/test_import_role.py tests/test_restore_window.py tests/test_kv_access_map.py
+            files: tests/test_integration.py tests/test_import_role.py tests/test_restore_window.py tests/test_kv_access_map.py tests/test_identity_slugs.py tests/test_identity_removed_users_by_time.py tests/test_reset_link_sweep.py tests/test_conversation_chain.py
           - shard: graph
-            files: tests/test_graph.py tests/test_retrieval.py
+            files: tests/test_graph.py tests/test_graph_chain_order.py tests/test_retrieval.py tests/test_graph_waiting_page.py tests/test_graph_waiting_split.py tests/test_graph_stage_unheld.py tests/test_online_columns.py
           - shard: vetted
             files: tests/test_vetted.py tests/test_vetted_kernel.py tests/test_change_log.py
           - shard: pins
@@ -52,11 +66,11 @@ jobs:
           - shard: placement
             files: tests/test_placement.py
           - shard: upkeep
-            files: tests/test_upkeep.py
+            files: tests/test_upkeep.py tests/test_partitions.py
           - shard: upgrade
             files: tests/test_pins_upgrade.py
           - shard: kg
-            files: tests/test_kg_schema.py tests/test_kg_writers.py tests/test_kg_downgrade.py tests/test_kg_stats.py
+            files: tests/test_kg_schema.py tests/test_kg_writers.py tests/test_kg_downgrade.py tests/test_kg_stats.py tests/test_kg_viewer_grants_stats.py
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,8 +85,8 @@ jobs:
 
       - name: Install
         run: |
-          pip install -r backend/db/requirements.txt pytest
-          sudo apt-get update -qq && sudo apt-get install -y -qq pgbouncer
+          pip install --require-hashes --no-deps -r backend/db/requirements-test.lock
+          sudo apt-get update -qq -o Acquire::Retries=5 && sudo apt-get install -y -qq -o Acquire::Retries=5 pgbouncer
 
       - name: Start PostgreSQL ${{ matrix.pg }} in memory, with no fsync
         # The tests create and drop databases and run migrations all the time. A runner's disk made each commit wait for a flush, and a
@@ -137,14 +151,20 @@ jobs:
         if: ${{ always() }}
         run: |
           python3 scripts/assert_no_skips.py "$RUNNER_TEMP/db-junit.xml" --collected "$RUNNER_TEMP/db.collected" \
-            --allow='-kernel.org_parent_ids]' --allow='-kernel.org_lineage]' --allow='-platform.job_start]' --allow='-platform.job_finish]' \
+            --allow='-kernel.org_parent_ids]' --allow='-kernel.org_writes_held]' --allow='-kernel.assert_org_writable]' --allow='-kernel.org_lineage]' --allow='-platform.job_start]' --allow='-platform.job_finish]' \
             --allow='-platform.job_checkpoint]' --allow='-identity.oldest_org]' --allow='-identity.org_count]' \
             --allow='-identity.gauge_user_counts]' --allow='-identity.gauge_live_orgs]' --allow='-identity.gauge_auth_configs]' \
+            --allow='-identity.org_slug_claim]' --allow='-identity.copied_org_slug_claim]' \
             --allow='-kt.set_note_title]' --allow='-kt.token_owner]' --allow='-ku.item_labels]' \
             --allow='-kt.w_fence_add]' --allow='-kt.w_fence_remove]' --allow='-kt.w_fence_reason]' --allow='-kt.w_changes_ack]' \
             --allow='-kt.w_keys_add]' --allow='-kt.w_pref_put]' \
             --allow='-retrieval.collection_create]' \
             --allow='-retrieval.collection_mark_deleting]' \
+            --allow='-retrieval.collection_purge_due]' \
+            --allow='-retrieval.collection_purge_mark]' \
+            --allow='-retrieval.sweep_purged_collections]' \
+            --allow='-identity.next_org]' \
+            --allow='-identity.deleted_orgs]' \
             --allow='-retrieval.collection_stamp_set]' \
             --allow='-retrieval.collection_stamp_get]' \
             --allow='-retrieval.collection_get]' \

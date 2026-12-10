@@ -68,6 +68,35 @@ Connect Slack, Google Drive, GitHub, Microsoft 365, Notion and 50+ other systems
 
 PipesHub builds a **unified context layer** across documents, conversations, structured data, wikis, tickets and code. Connectors sync each source along with its permissions. The indexing pipeline parses, chunks and embeds the content, and links records, people and entities in a knowledge graph.
 
+```mermaid
+flowchart LR
+  subgraph Sources["50+ connectors"]
+    S1["Drive · SharePoint · Box · S3"]
+    S2["Slack · Gmail · Outlook"]
+    S3["Jira · Confluence · Notion · GitHub"]
+    S4["Postgres · Snowflake · Salesforce"]
+  end
+  subgraph Layer["PipesHub context layer"]
+    B["Blocks: one representation for documents, tables, threads, code and SQL"]
+    H["Hierarchy: app, space, folder, record, block"]
+    G["Knowledge graph: entities and typed relations"]
+    T["Agent tools: hybrid search, grep, graph navigation, document reading"]
+    P{{"Permission check on every call"}}
+  end
+  subgraph Consumers["Agents"]
+    A1["Built-in agent loop: chat, deep research, no-code agents"]
+    A2["Claude Code, Cursor, Codex via MCP"]
+    A3["Your apps via SDKs"]
+  end
+  Sources --> B
+  B --> H
+  B --> G
+  H --> T
+  G --> T
+  T --> P
+  P --> Consumers
+```
+
 Questions are answered by an **agent loop**, not a single retrieve-then-generate pass. The agent plans, calls tools, reads the results and keeps going until it has the evidence:
 
 - **Hybrid search** — semantic and keyword retrieval, so it matches both meaning and exact terms.
@@ -76,6 +105,14 @@ Questions are answered by an **agent loop**, not a single retrieve-then-generate
 - **Document reading** — opens the full source instead of trusting a single matched chunk.
 
 Every tool call is filtered by the asking user's permissions, and every answer cites the blocks it came from.
+
+| | Top-k chunk RAG | PipesHub |
+| --- | --- | --- |
+| **What the agent sees first** | A few text chunks | Each record's name, location, metadata and summary, plus the blocks that matched |
+| **How it digs further** | It can't: one retrieval per question | Hybrid search, `grep`/`find` over records, folder navigation and knowledge-graph lookups, in a loop |
+| **Structure** | Lost at chunking | Every source becomes Blocks: sections, tables with rows and cells, threads, code, SQL tables with their schema |
+| **Permissions** | Often approximated at index time | Checked against the source system's permissions for the requesting user, on every tool call |
+| **Citations** | Per chunk, if any | Per block: the page, table cell, row, slide or line, with invented citations removed |
 
 ## Benchmarks
 
@@ -139,6 +176,28 @@ Want the same retrieval inside your own code, or behind a search box for your te
 Prefer a fully managed PipesHub without running your own infrastructure? Sign up for **[PipesHub Cloud](https://app.pipeshub.com)**: the same connectors, permission-aware search, and APIs, with nothing to install.
 
 Coding agents connect to `https://app.pipeshub.com/mcp` with a personal access token. See [For coding agents](https://docs.pipeshub.com/for-agents).
+
+## Business and Enterprise Edition
+
+PipesHub is open source and complete on its own: that is the Community Edition. Two paid plans add more.
+
+**Business** is a license key for your installation. An admin buys it online, starts a free 14-day trial, or gets a free development key on the **License** page of the workspace settings. It turns on:
+
+- **Permission sync:** search, chat and agents show each person only what they can open in the source app.
+- **SAML single sign-on:** sign in through Okta, OneLogin or any SAML 2.0 provider.
+
+**Enterprise Edition** is a separate build that our team sets up with you. It has everything in Business, plus what larger organizations need:
+
+- **Multi-tenancy:** a separate organization for each team, region or customer, on one deployment. You choose which settings each tenant inherits.
+- **OpenID Connect (OIDC) sign-in:** sign in through any OpenID Connect provider, as well as SAML.
+- **SCIM provisioning:** automate user provisioning and deprovisioning from Okta or Microsoft Entra ID over SCIM 2.0.
+- **Collaborative chat:** chat together in one conversation, and share it with teams and groups.
+- **Group permissions:** group-based access control, so you grant access to a whole group at once.
+- **Audit logs:** track every action by actor, time, IP address, target and outcome. Filter, alert and export.
+- **Usage & billing:** see and control AI spend. Track it by user, agent, connector and model, set how much each user can spend, and manage credits, invoices and spending alerts.
+- **Agent and app governance:** tool approval policies for agents, service accounts that act on behalf of a user with every attempt logged, and review of the apps and MCP servers users connect.
+
+Want to see Enterprise Edition? [Talk with us](https://calendly.com/rishabh-pipeshub/30min?utm_source=github&utm_medium=readme&utm_campaign=enterprise-edition).
 
 ## Connectors
 
@@ -233,22 +292,22 @@ Use PipesHub with any MCP-compatible client to bring your enterprise context int
 
 #### Connecting an Omnigent agent
 
-First, mint a long-lived credential: **workspace → Developer settings →
-Personal Access Tokens → New token**. Pick an expiry (30/90/365 days, or
-never) — this runs as *you*, so results respect your own per-user
-permissions, unlike an OAuth app's client-credentials flow.
+First, create a personal access token: **Personal settings → Developer
+settings → Personal access tokens → New token**. Pick an expiry (7, 30, 90 or
+365 days) and keep the default scopes. It runs as *you*, so results respect
+your own per-user permissions, unlike an OAuth app's client-credentials flow.
 
-Three ways to connect, from least to most setup:
+Two ways to connect:
 
 1. **Attach in the Omnigent web UI (fastest, no clone).** Open a session's
-   info panel → Manage MCP Servers → add PipesHub's URL and an
+   info panel → Manage MCP servers → add PipesHub's URL and an
    `Authorization: Bearer <token>` header → restart the session.
-2. **Run the packaged example agent.** A ready-made agent bundle (tuned
-   prompt + instructions) ships with Omnigent:
-   `PIPESHUB_MCP_URL=... PIPESHUB_MCP_TOKEN=... omnigent run examples/pipeshub/`.
-3. **Use the connect kit** in [`integrations/omnigent/`](integrations/omnigent/)
-   (`setup.sh` / `run.sh`) for CI, service accounts, or password/OAuth
-   client-credentials auth instead of a personal token.
+2. **Use the connect kit** in [`integrations/omnigent/`](integrations/omnigent/)
+   (`setup.sh` / `run.sh`), which also covers CI and service accounts through
+   OAuth client-credentials sign-in.
+
+A ready-made PipesHub agent for Omnigent's own examples is proposed in
+[omnigent-ai/omnigent#4402](https://github.com/omnigent-ai/omnigent/pull/4402).
 
 ### SDKs
 
@@ -296,6 +355,10 @@ Contributing with a coding agent (Claude Code, Cursor, Codex, Copilot, Gemini CL
 <tr><td>See what changed in each release</td><td><a href="https://github.com/pipeshub-ai/pipeshub-ai/blob/main/CHANGELOG.md">Changelog</a></td></tr>
 </tbody>
 </table>
+
+## License
+
+PipesHub is open source under the Apache License 2.0. A few features live in `ee` folders under the PipesHub Enterprise License. You can read, run and change that code for free to develop, test, evaluate or build a prototype, for yourself or a client. Running it in production needs a Business licence key, which an admin buys or installs on the **License** page of the workspace settings. See [Editions and license keys](https://docs.pipeshub.com/editions) for what a licence key turns on. See [NOTICE](NOTICE) for which files are under which licence.
 
 ## FAQ
 
@@ -374,6 +437,10 @@ PipesHub supports image, diagram, and scanned-file understanding, plus voice-bas
 2. Check Docker compose logs: `docker compose logs`
 3. Verify environment variables in env.template
 4. Consult [docs.pipeshub.com](https://docs.pipeshub.com/) for detailed guides
+
+### What's the difference between Business and Enterprise Edition?
+
+Business is a license key you buy online for your installation. It turns on permission sync and SAML single sign-on. Enterprise Edition is a separate build that our team sets up with you: everything in Business, plus multi-tenancy, OpenID Connect sign-in, SCIM provisioning, collaborative chat, group permissions, audit logs, usage & billing, and agent and app governance. See [Business and Enterprise Edition](#business-and-enterprise-edition).
 
 ### Where can I get help?
 

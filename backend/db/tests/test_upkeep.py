@@ -631,9 +631,9 @@ def test_a_space_registered_after_the_leaves_exist_is_indexed_by_build_indexes_a
     taken = []
     real = maintain.locked
 
-    def counting(url):
+    def counting(*args, **kwargs):
         taken.append(1)
-        return real(url)
+        return real(*args, **kwargs)
     monkeypatch.setattr(maintain, "locked", counting)
     assert maintain.main(["build-indexes"]) == 0
     assert missing() == [] and len(taken) == 8                                  # one migrate lock per leaf
@@ -710,6 +710,84 @@ def test_group_gc_skips_a_group_a_writer_holds_uncommitted_and_collects_it_after
         assert a.execute("SELECT count(*) FROM retrieval.point_groups WHERE group_key = 'g'").fetchone()[0] == 0
 
 
+def hold_body(cluster, name, body: str) -> None:
+    """Replace the body of kernel.org_writes_held, as an extra migration location's run does."""
+    with cluster.admin(name) as c:
+        c.execute("GRANT CREATE ON SCHEMA kernel TO pipeshub_vetted_kernel")
+        c.execute("SET ROLE pipeshub_vetted_kernel")
+        c.execute("CREATE OR REPLACE FUNCTION kernel.org_writes_held(p_org text) RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER "
+                  f"SET search_path = pg_catalog, kernel, pg_temp SET standard_conforming_strings = on AS $fn$ BEGIN {body} END $fn$")
+        c.execute("RESET ROLE")
+        c.execute("REVOKE CREATE ON SCHEMA kernel FROM pipeshub_vetted_kernel")
+
+
+def test_the_jobs_write_nothing_for_an_org_whose_writes_are_held_and_catch_up_once_released(rdb, monkeypatch):
+    cluster, name = rdb
+    adopt(cluster, name, ORG_A)
+    adopt(cluster, name, ORG_B)
+    placement_env(monkeypatch, cluster, name)
+    with connect_as(cluster, name, "pipeshub_indexing_login") as c:
+        for org, d in ((ORG_A, 2), (ORG_B, 7)):
+            with uow(c, "pipeshub_indexing", org):
+                delta(c, org, d)
+    hold_body(cluster, name, f"RETURN p_org = '{ORG_A}';")
+    try:
+        assert maintain.main(["fold"]) == maintain.EXIT_PARTIAL       # the held org is reported, the others are folded
+        assert maintain.main(["recount", ORG_A]) == maintain.EXIT_PARTIAL
+        assert n_of(cluster, name, ORG_A) == [] and n_of(cluster, name, ORG_B) == [7]
+        assert maintain.main(["recount"]) == maintain.EXIT_PARTIAL                  # the held org is reported, the others recounted
+        assert n_of(cluster, name, ORG_A) == [] and n_of(cluster, name, ORG_B) == [0]
+        with cluster.admin(name) as c:
+            assert c.execute("SELECT count(*) FROM retrieval.lexical_df_delta WHERE org_id = %s", (ORG_A,)).fetchone()[0] == 1
+        with psycopg.connect(jobs_url(cluster, name)) as jobs, pytest.raises(pg.ReadOnlySqlTransaction, match="writes are held"):
+            fold.fold_org(jobs, ORG_A)
+    finally:
+        hold_body(cluster, name, "RETURN false;")
+    assert maintain.main(["fold"]) == 0
+    assert n_of(cluster, name, ORG_A) == [2]
+
+
+def test_a_recount_never_writes_an_org_whose_hold_committed_before_its_fence(rdb, monkeypatch):
+    """The recount reads at REPEATABLE READ: a hold that commits after its snapshot but before its fence would be invisible to the
+    fence. The recount takes the write barrier for its session before the snapshot, so such a hold waits for the recount instead."""
+    cluster, name = rdb
+    adopt(cluster, name, ORG_A)
+    placement_env(monkeypatch, cluster, name)
+    with cluster.admin(name) as c:                                   # a hold body that reads committed state, as a deployment's does
+        c.execute("CREATE TABLE public.t_holds (org text)")
+        c.execute("GRANT USAGE ON SCHEMA public TO pipeshub_vetted_kernel")
+        c.execute("GRANT SELECT ON public.t_holds TO pipeshub_vetted_kernel")
+    hold_body(cluster, name, "RETURN EXISTS (SELECT 1 FROM public.t_holds h WHERE h.org = p_org);")
+    recorded, seen = threading.Event(), {}
+
+    def record() -> None:                                            # how a hold is recorded: behind the barrier, then the row
+        with cluster.admin(name) as c:
+            c.execute("BEGIN")
+            c.execute("SET LOCAL lock_timeout = '30s'")
+            c.execute("SELECT pg_advisory_xact_lock(7341, 1)")
+            c.execute("INSERT INTO public.t_holds VALUES (%s)", (ORG_A,))
+            c.execute("COMMIT")
+        recorded.set()
+
+    recorder = threading.Thread(target=record)
+
+    def org_lock(jobs, org, lock_class=fold.LOCK_CLASS):             # the job's lock fixes the snapshot; a hold is recorded right after
+        taken = jobs.execute("SELECT pg_try_advisory_xact_lock(%s, hashtext(%s))", (lock_class, org)).fetchone()[0]
+        recorder.start()
+        seen["before_fence"] = recorded.wait(2)
+        return taken and jobs.execute("SELECT kernel.assert_org_writable(%s)", (org,)).fetchone()[0]
+
+    monkeypatch.setattr(fold, "org_lock", org_lock)
+    with psycopg.connect(jobs_url(cluster, name), autocommit=True) as jobs:
+        try:
+            wrote = fold.recount_org(jobs, ORG_A) is not None
+        except pg.ReadOnlySqlTransaction:
+            wrote = False
+    recorder.join(30)
+    assert recorded.is_set()
+    assert not (seen["before_fence"] and wrote), "the recount wrote an org whose hold committed before its fence"
+
+
 def test_a_one_shot_fold_exits_6_when_an_org_failed_and_a_failing_org_does_not_hold_up_the_ones_behind_it(monkeypatch):
     seen = []
 
@@ -724,6 +802,7 @@ def test_a_one_shot_fold_exits_6_when_an_org_failed_and_a_failing_org_does_not_h
     monkeypatch.setattr(fold, "fold_org", step)
     assert fold.run(None) == ({}, {"a": "deadlock detected"}) and seen == ["a", "b", "c"]
     monkeypatch.setattr(fold, "run", lambda jobs: ({}, {"a": "x"}))
+    monkeypatch.setattr(fold, "fill_bounds", lambda jobs: ({}, {}, 0))
     monkeypatch.setattr(maintain.psycopg, "connect", lambda *a, **k: type("C", (), {"__enter__": lambda s: None, "__exit__": lambda s, *e: None})())
     monkeypatch.setenv("PG_JOBS_URL", "postgresql://x@127.0.0.1:1/x")
     assert maintain.main(["fold"]) == maintain.EXIT_PARTIAL
@@ -765,3 +844,231 @@ def test_a_leaf_whose_index_was_left_invalid_by_an_interrupted_build_is_found_an
     assert maintain.main(["build-indexes"]) == 0
     with cluster.admin(name) as c:
         assert c.execute("SELECT indisvalid FROM pg_index WHERE indexrelid = %s::regclass", (index,)).fetchone()[0] is True
+
+
+# ---- collections marked deleting ----------------------------------------------------------------------------------------------------
+
+COLL_TABLES = ("points", "postings", "point_groups", "group_members", "collection_stats", "member_stats", "lexical_df", "lexical_df_delta",
+               "lexical_term_delta")
+
+
+def dead_collection(cluster, name, ago: str = "2 hours", coll_name: str = "old") -> int:
+    with cluster.admin(name) as c:
+        return c.execute("INSERT INTO retrieval.collections (name, sparse_enabled, sparse_idf, lexical_version, status, deleting_since) "
+                         "VALUES (%s, true, true, 'v', 'deleting', now() - %s::interval) RETURNING collection_id", (coll_name, ago)).fetchone()[0]
+
+
+def fill(cluster, name, org: str, coll: int, n: int = 3) -> None:
+    """Points with postings, text, a group with members and every counter of ``coll`` in ``org``."""
+    adopt(cluster, name, org)
+    with connect_as(cluster, name, "pipeshub_jobs") as c, uow(c, "pipeshub_jobs", org):
+        for i in range(n):
+            sk = write_terms(c, org, f"{coll:08x}-0000-0000-0000-{i:012x}", f"g{coll}", {7 + i: 1.0, 9: 0.5}, coll=coll)
+            c.execute("INSERT INTO retrieval.point_text VALUES (%s, %s, 'text', '{}')", (org, sk))
+        c.execute("INSERT INTO retrieval.point_groups VALUES (%s, %s, %s, '{c}', '{}', '{}', now())", (org, coll, f"g{coll}"))
+        c.execute("INSERT INTO retrieval.group_members VALUES (%s, %s, %s, 1, 'c')", (org, coll, f"g{coll}"))
+        c.execute("INSERT INTO retrieval.collection_stats VALUES (%s, %s, 1, %s) ON CONFLICT DO NOTHING", (org, coll, n))
+        c.execute("INSERT INTO retrieval.member_stats VALUES (%s, %s, 1, 1, 'c', %s) ON CONFLICT DO NOTHING", (org, coll, n))
+        c.execute("INSERT INTO retrieval.lexical_df_delta (org_id, collection_id, space_id, term, d) VALUES (%s, %s, 1, -1, %s)", (org, coll, n))
+    with psycopg.connect(jobs_url(cluster, name), autocommit=True) as jobs:
+        assert fold.run(jobs)[1] == {}                                 # the term deltas into lexical_df, the count into collection_stats
+    with connect_as(cluster, name, "pipeshub_jobs") as c, uow(c, "pipeshub_jobs", org):
+        c.execute("INSERT INTO retrieval.lexical_df_delta (org_id, collection_id, space_id, term, d) VALUES (%s, %s, 1, -1, 1)", (org, coll))
+        c.execute("INSERT INTO retrieval.lexical_term_delta (org_id, collection_id, space_id, term, d) VALUES (%s, %s, 1, 9, 1)", (org, coll))
+
+
+def rows_of(cluster, name, coll: int) -> dict[str, int]:
+    with cluster.admin(name) as c:
+        return {t: n for t in COLL_TABLES if (n := c.execute(f"SELECT count(*) FROM retrieval.{t} WHERE collection_id = %s", (coll,)).fetchone()[0])}
+
+
+def in_catalog(cluster, name, coll: int) -> bool:
+    with cluster.admin(name) as c:
+        return c.execute("SELECT count(*) FROM retrieval.collections WHERE collection_id = %s", (coll,)).fetchone()[0] == 1
+
+
+def test_collection_purge_deletes_every_row_of_the_collection_in_every_org_then_its_catalog_row(rdb, monkeypatch):
+    cluster, name = rdb
+    placement_env(monkeypatch, cluster, name)
+    safe(monkeypatch, False)
+    adopt(cluster, name, ORG_A)
+    place(cluster, name, ORG_A)                                        # one org in its own leaf, one in the hash tree
+    old = dead_collection(cluster, name)
+    # every fill folds the deltas it finds, the dead collection's too: the dead collection is filled last, so its deltas are left
+    for org in (ORG_A, ORG_B):
+        fill(cluster, name, org, 1)
+    for org in (ORG_A, ORG_B):
+        fill(cluster, name, org, old)
+    live = rows_of(cluster, name, 1)
+    assert set(rows_of(cluster, name, old)) == set(COLL_TABLES)
+    with cluster.admin(name) as c:
+        texts = c.execute("SELECT count(*) FROM retrieval.point_text").fetchone()[0]
+    assert maintain.main(["collection-purge"]) == 0
+    assert rows_of(cluster, name, old) == {} and not in_catalog(cluster, name, old)
+    assert rows_of(cluster, name, 1) == live and in_catalog(cluster, name, 1)
+    with cluster.admin(name) as c:
+        assert c.execute("SELECT count(*) FROM retrieval.point_text").fetchone()[0] == texts - 6
+    assert maintain.main(["collection-purge"]) == 0                   # nothing left to do
+
+
+def test_collection_purge_waits_out_the_grace(rdb, monkeypatch):
+    cluster, name = rdb
+    placement_env(monkeypatch, cluster, name)
+    safe(monkeypatch, False)
+    old = dead_collection(cluster, name, ago="5 minutes")
+    fill(cluster, name, ORG_A, old)
+    before = rows_of(cluster, name, old)
+    assert maintain.main(["collection-purge"]) == 0
+    assert rows_of(cluster, name, old) == before and in_catalog(cluster, name, old)
+    monkeypatch.setenv("PG_COLLECTION_PURGE_GRACE_S", "600")
+    assert maintain.main(["collection-purge"]) == 0 and rows_of(cluster, name, old) == before    # still inside the shortest grace
+    with psycopg.connect(jobs_url(cluster, name), autocommit=True) as jobs:
+        with pytest.raises(pg.InvalidParameterValue):                  # the function refuses a grace below 10 minutes
+            jobs.execute("SELECT * FROM retrieval.collection_purge_due(599)")
+
+
+def test_collection_purge_resumes_over_several_passes_and_keeps_the_catalog_row_until_the_last(rdb, monkeypatch):
+    cluster, name = rdb
+    placement_env(monkeypatch, cluster, name)
+    safe(monkeypatch, False)
+    old = dead_collection(cluster, name)
+    fill(cluster, name, ORG_A, old, n=5)
+    monkeypatch.setattr(upkeep, "BATCH", 2)
+    monkeypatch.setattr(fold, "MAX_BATCHES", 1)
+    passes = 0
+    while in_catalog(cluster, name, old):
+        assert maintain.main(["collection-purge"]) == 0
+        passes += 1
+        assert passes < 40
+    assert passes > 3 and rows_of(cluster, name, old) == {}
+
+
+def test_collection_purge_skips_a_busy_org_and_keeps_the_catalog_row(rdb, monkeypatch):
+    cluster, name = rdb
+    placement_env(monkeypatch, cluster, name)
+    safe(monkeypatch, False)
+    old = dead_collection(cluster, name)
+    for org in (ORG_A, ORG_B):
+        fill(cluster, name, org, old)
+    with psycopg.connect(jobs_url(cluster, name), autocommit=True) as one, one.transaction():
+        assert fold.org_lock(one, ORG_A, upkeep.COLLECTION_LOCK)
+        assert maintain.main(["collection-purge"]) == maintain.EXIT_PARTIAL
+        with cluster.admin(name) as c:
+            assert c.execute("SELECT count(*) FROM retrieval.points WHERE collection_id = %s AND org_id = %s", (old, ORG_B)).fetchone()[0] == 0
+            assert c.execute("SELECT count(*) FROM retrieval.points WHERE collection_id = %s AND org_id = %s", (old, ORG_A)).fetchone()[0] == 3
+        assert in_catalog(cluster, name, old)
+    assert maintain.main(["collection-purge"]) == 0 and not in_catalog(cluster, name, old)
+
+
+def test_collection_purge_dry_run_counts_and_writes_nothing(rdb, monkeypatch, capsys):
+    cluster, name = rdb
+    placement_env(monkeypatch, cluster, name)
+    old = dead_collection(cluster, name)
+    fill(cluster, name, ORG_A, old)
+    before = rows_of(cluster, name, old)
+    assert maintain.main(["collection-purge", "--dry-run"]) == 0
+    assert rows_of(cluster, name, old) == before and in_catalog(cluster, name, old)
+    assert f"collection {old}: points to delete: {ORG_A} 3" in capsys.readouterr().out
+
+
+def test_collection_purge_in_safe_mode_tombstones_the_points_and_the_catalog_row_waits_for_the_nightly(rdb, monkeypatch):
+    cluster, name = rdb
+    placement_env(monkeypatch, cluster, name)
+    safe(monkeypatch, True)
+    old = dead_collection(cluster, name)
+    fill(cluster, name, ORG_A, old)
+    assert maintain.main(["collection-purge"]) == 0
+    left = rows_of(cluster, name, old)
+    assert left.get("points") == 3 and "postings" not in left and in_catalog(cluster, name, old)
+    with cluster.admin(name) as c:
+        assert c.execute("SELECT count(*) FROM retrieval.point_tombstones WHERE org_id = %s", (ORG_A,)).fetchone()[0] == 3
+    assert maintain.main(["collection-purge"]) == 0 and in_catalog(cluster, name, old)     # nothing more until the nightly
+    with psycopg.connect(jobs_url(cluster, name), autocommit=True) as jobs:
+        assert upkeep.purge_tombstones(jobs) == ({ORG_A: 3}, {})
+    assert maintain.main(["collection-purge"]) == 0
+    assert rows_of(cluster, name, old) == {} and not in_catalog(cluster, name, old)
+
+
+def test_a_name_created_again_while_its_old_rows_drain_keeps_its_new_rows(rdb, monkeypatch):
+    cluster, name = rdb
+    placement_env(monkeypatch, cluster, name)
+    safe(monkeypatch, False)
+    fill(cluster, name, ORG_A, 1)
+    with psycopg.connect(jobs_url(cluster, name), autocommit=True) as jobs:
+        assert jobs.execute("SELECT gone_id FROM retrieval.collection_mark_deleting('records')").fetchone()[0] == 1
+        new = jobs.execute("SELECT new_id FROM retrieval.collection_create('records', true, true, 'v')").fetchone()[0]
+    with cluster.admin(name) as c:
+        assert c.execute("SELECT deleting_since IS NOT NULL FROM retrieval.collections WHERE collection_id = 1").fetchone()[0]
+        c.execute("UPDATE retrieval.collections SET deleting_since = now() - interval '2 hours' WHERE collection_id = 1")
+    with connect_as(cluster, name, "pipeshub_jobs") as c, uow(c, "pipeshub_jobs", ORG_A):
+        write_terms(c, ORG_A, "f0000000-0000-0000-0000-000000000001", "fresh", {7: 1.0}, coll=new)
+    assert maintain.main(["collection-purge"]) == 0
+    assert rows_of(cluster, name, 1) == {} and not in_catalog(cluster, name, 1)
+    fresh = rows_of(cluster, name, new)
+    assert (fresh["points"], fresh["postings"]) == (1, 1) and in_catalog(cluster, name, new)
+
+
+# ---- collection purge without a database ----------------------------------------------------------------------------------------------
+
+class PurgeJobs:
+    """Answers the statements of collection_purge by their text; records them."""
+    def __init__(self, due, orgs, marked):
+        self.due, self.orgs, self.marked, self.sql = due, orgs, marked, []
+
+    def execute(self, sql, params=None):
+        self.sql.append(sql)
+        rows = (self.due if "collection_purge_due" in sql else [(o,) for o in self.orgs] if "org_spaces" in sql
+                else [(params[0],)] if "collection_purge_mark" in sql and params[0] in self.marked else [])
+        return type("C", (), {"fetchone": lambda s: rows[0] if rows else None, "__iter__": lambda s: iter(rows)})()
+
+
+def test_collection_purge_marks_only_a_collection_every_org_finished_and_sweeps_every_pass(monkeypatch):
+    script = {(1, ORG_A): [5, 0], (1, ORG_B): [0], (2, ORG_A): [0], (2, ORG_B): [fold.BUSY], (3, ORG_A): [upkeep.WAITING], (3, ORG_B): [0]}
+    monkeypatch.setattr(upkeep, "collection_purge_org", lambda j, org, cid, safe_mode: script[(cid, org)].pop(0))
+    jobs = PurgeJobs([(1, None), (2, None), (3, None)], [ORG_A, ORG_B], marked={1, 2, 3})
+    done, failed, removed = upkeep.collection_purge(jobs, safe_mode=False, grace_s=600)
+    assert removed == [1] and done == {1: {ORG_A: 5}, 2: {}, 3: {}}
+    assert failed == {f"{ORG_B} (collection 2)": "busy (another run of the job holds it)"}
+    assert sum("collection_purge_mark" in s for s in jobs.sql) == 1 and "sweep_purged_collections" in jobs.sql[-1]
+    jobs = PurgeJobs([], [ORG_A], marked=set())
+    assert upkeep.collection_purge(jobs, safe_mode=False, grace_s=600) == ({}, {}, []) and "sweep_purged_collections" in jobs.sql[-1]
+
+
+def test_collection_purge_dry_run_never_marks_or_sweeps(monkeypatch):
+    monkeypatch.setattr(upkeep, "collection_count", lambda j, org, cid: {ORG_A: 4}.get(org, 0))
+    jobs = PurgeJobs([(1, None)], [ORG_A, ORG_B], marked={1})
+    assert upkeep.collection_purge(jobs, safe_mode=False, grace_s=600, dry_run=True) == ({1: {ORG_A: 4}}, {}, [])
+    assert not any("collection_purge_mark" in s or "sweep_purged" in s for s in jobs.sql)
+
+
+def test_the_collection_grace_and_the_nightly_hour_are_checked_at_start(monkeypatch):
+    monkeypatch.setenv("PG_JOBS_URL", "postgresql://jobs@127.0.0.1:1/x")
+    for var, value in (("PG_COLLECTION_PURGE_GRACE_S", "599"), ("PG_COLLECTION_PURGE_GRACE_S", "1h"), ("PG_NIGHTLY_HOUR_UTC", "24")):
+        monkeypatch.setenv(var, value)
+        assert maintain.main(["upkeep", "--watch"]) == maintain.EXIT_CONFIG and maintain.main(["collection-purge"]) == maintain.EXIT_CONFIG
+        monkeypatch.delenv(var)
+    monkeypatch.delenv("PG_JOBS_URL")
+    assert maintain.main(["upkeep", "--watch"]) == maintain.EXIT_CONFIG
+    for argv in (["collection-purge", "--now"], ["upkeep", "now"], ["upkeep", "--watch", "0"]):
+        assert maintain.main(argv) == maintain.EXIT_CONFIG
+    monkeypatch.setenv("PG_COLLECTION_PURGE_GRACE_S", "900")
+    assert upkeep.collection_grace_s() == 900
+
+
+def test_the_upkeep_pass_logs_a_failed_step_runs_the_nightly_once_a_day_and_retries_a_failed_one(monkeypatch, capsys):
+    from datetime import date, datetime, timezone
+    calls = []
+    monkeypatch.setattr(maintain, "_collection_purge", lambda: (_ for _ in ()).throw(OSError("db away")))
+    monkeypatch.setattr(maintain, "_group_gc", lambda: calls.append("gc") or 0)
+    monkeypatch.setattr(maintain, "_tombstones_only", lambda: calls.append("tombstones") or 0)
+    monkeypatch.delenv("PG_MIGRATE_URL", raising=False)
+    early, late = datetime(2026, 1, 2, 1, tzinfo=timezone.utc), datetime(2026, 1, 2, 3, 30, tzinfo=timezone.utc)
+    assert maintain._upkeep_pass(3, None, early) is None and calls == ["gc"]
+    assert "collection purge pass failed: db away" in capsys.readouterr().out
+    assert maintain._upkeep_pass(3, None, late) == date(2026, 1, 2) and calls[-1] == "tombstones"
+    calls.clear()
+    assert maintain._upkeep_pass(3, date(2026, 1, 2), late) == date(2026, 1, 2) and calls == ["gc"]
+    monkeypatch.setenv("PG_MIGRATE_URL", "postgresql://migrate@127.0.0.1:1/x")
+    monkeypatch.setattr(maintain, "_nightly", lambda url, every_leaf: (_ for _ in ()).throw(OSError("lock busy")))
+    assert maintain._upkeep_pass(3, date(2026, 1, 1), late) == date(2026, 1, 1)
+    assert "nightly failed (retried next pass): lock busy" in capsys.readouterr().out

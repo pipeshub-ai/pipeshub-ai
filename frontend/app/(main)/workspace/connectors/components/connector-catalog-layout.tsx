@@ -1,16 +1,16 @@
 'use client';
 
+import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { useMemo } from 'react';
 import { lower } from '@/lib/utils/safe';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Grid, Heading, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import type { Connector } from '../types';
 import { ConnectorCard } from './connector-card';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
-import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { PAGE_PADDING_TOP, usePagePaddingTop } from '@/app/(main)/workspace/components/settings-page-container';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 
 // ========================================
@@ -63,6 +63,8 @@ interface ConnectorCatalogLayoutProps {
   extraTabCounts?: Record<string, number>;
   /** Custom content for a tab, replacing the default connector card grid. */
   tabContent?: React.ReactNode;
+  /** Optional content under the connector grid (e.g. an Enterprise Edition notice). */
+  footer?: React.ReactNode;
 }
 
 // ========================================
@@ -88,10 +90,12 @@ export function ConnectorCatalogLayout({
   setupPermissionDenied = false,
   onCardClick,
   isLoading = false,
+  footer,
   extraTabCounts,
   tabContent,
 }: ConnectorCatalogLayoutProps) {
   const isMobile = useIsMobile();
+  const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
   const { t } = useTranslation();
   const resolvedSearchPlaceholder = searchPlaceholder ?? t('form.searchPlaceholder');
   // Count active (isActive=true) and inactive (isActive=false) instances per connector type
@@ -199,7 +203,7 @@ export function ConnectorCatalogLayout({
       style={{
         width: '100%',
         height: '100%',
-        paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP,
+        paddingTop: pagePaddingTop,
         paddingBottom: 64,
         paddingInline: pagePaddingX(100),
         overflowY: 'auto',
@@ -230,7 +234,7 @@ export function ConnectorCatalogLayout({
             style={{ width: '100%' }}
           >
             <TextField.Slot>
-              <MaterialIcon name="search" size={16} color="var(--gray-9)" />
+              <MaterialIcon name="search" size={16} color="var(--gray-11)" />
             </TextField.Slot>
           </TextField.Root>
         </Box>
@@ -254,13 +258,7 @@ export function ConnectorCatalogLayout({
 
       {/* ── Connector grid (or custom tab content) ── */}
       {tabContent ? tabContent : isLoading ? (
-        <Flex
-          align="center"
-          justify="center"
-          style={{ width: '100%', flex: 1 }}
-        >
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.connectors.loadingConnectors')} />
-        </Flex>
+        <CardGridSkeleton columns={{ initial: '1', sm: '2', md: '3', lg: '3' }}  label={t('workspace.connectors.loadingConnectors')} />
       ) : filtered.length === 0 ? (
         <Flex
           direction="column"
@@ -269,7 +267,7 @@ export function ConnectorCatalogLayout({
           gap="2"
           style={{ width: '100%', paddingTop: 80 }}
         >
-          <MaterialIcon name="hub" size={48} color="var(--gray-9)" />
+          <MaterialIcon name="hub" size={48} color="var(--gray-11)" />
           <Text size="2" style={{ color: 'var(--gray-11)' }}>
             {t('workspace.connectors.emptyState')}
           </Text>
@@ -295,6 +293,7 @@ export function ConnectorCatalogLayout({
           ))}
         </Grid>
       )}
+      {footer}
     </Flex>
   );
 }

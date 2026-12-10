@@ -18,6 +18,7 @@ import {
   DefaultStorageConfig,
 } from '../../../../src/modules/tokens_manager/services/cm.service'
 import { envGuard } from '../../../helpers/env-guard'
+import { DefaultMcpScopes } from '../../../../src/modules/oauth_provider/config/scopes.config'
 
 describe('tokens_manager/services/cm.service', () => {
   afterEach(() => {
@@ -907,6 +908,99 @@ describe('tokens_manager/services/cm.service', () => {
         const result = await configService.getFrontendUrl()
         expect(result).to.equal('http://stored-frontend:3000')
       })
+
+      it('replaces the container-port default an older release stored, and saves the fix', async () => {
+        // A copy published on 3200 that first booted before APP_PORT stored http://localhost:3000.
+        delete process.env.FRONTEND_PUBLIC_URL
+        delete process.env.OAUTH_ISSUER
+        process.env.PORT = '3000'
+        process.env.APP_PORT = '3200'
+        mockKvStore.get.resolves(JSON.stringify({ frontend: { publicEndpoint: 'http://localhost:3000' } }))
+        expect(await configService.getFrontendUrl()).to.equal('http://localhost:3200')
+        const saved = JSON.parse(mockKvStore.set.lastCall.args[1])
+        expect(saved.frontend.publicEndpoint).to.equal('http://localhost:3200')
+        expect(await configService.getOAuthIssuer()).to.equal('http://localhost:3200')
+      })
+
+      it('keeps a stored URL that is not the old container-port default', async () => {
+        delete process.env.FRONTEND_PUBLIC_URL
+        process.env.PORT = '3000'
+        process.env.APP_PORT = '3200'
+        for (const stored of ['http://localhost:3001', 'https://pipeshub.example.com']) {
+          mockKvStore.get.resolves(JSON.stringify({ frontend: { publicEndpoint: stored } }))
+          expect(await configService.getFrontendUrl()).to.equal(stored)
+        }
+      })
+
+      it('falls back to the published port, not the container port, with nothing set', async () => {
+        delete process.env.FRONTEND_PUBLIC_URL
+        process.env.PORT = '3000'
+        process.env.APP_PORT = '3200'
+        mockKvStore.get.resolves('{}')
+        const result = await configService.getFrontendUrl()
+        expect(result).to.equal('http://localhost:3200')
+      })
+    })
+
+    describe('getSandboxPlaneEndpoints (D1)', () => {
+      const planeEnv = [
+        'SANDBOX_BROKER_BACKEND',
+        'EGRESS_PROXY_CONTROL_BACKEND',
+        'MODEL_GATEWAY_BACKEND',
+        'TOOL_GATEWAY_BACKEND',
+      ]
+      beforeEach(() => {
+        for (const name of planeEnv) delete process.env[name]
+      })
+
+      it('EN-1: writes the four addresses from the environment and keeps every other key', async () => {
+        mockKvStore.get.resolves(JSON.stringify({ queryBackend: { endpoint: 'http://q:8000' } }))
+        process.env.SANDBOX_BROKER_BACKEND = 'http://sandbox-broker:8095/'
+        process.env.EGRESS_PROXY_CONTROL_BACKEND = 'http://egress-proxy:8098'
+        process.env.MODEL_GATEWAY_BACKEND = 'http://model-gateway:8096'
+        process.env.TOOL_GATEWAY_BACKEND = 'http://tool-gateway:8099'
+
+        const result = await configService.getSandboxPlaneEndpoints()
+
+        expect(mockKvStore.set.calledOnce).to.equal(true)
+        expect(JSON.parse(mockKvStore.set.firstCall.args[1])).to.deep.equal({
+          queryBackend: { endpoint: 'http://q:8000' },
+          sandboxBroker: { endpoint: 'http://sandbox-broker:8095' },
+          egressProxy: { controlEndpoint: 'http://egress-proxy:8098' },
+          modelGateway: { endpoint: 'http://model-gateway:8096' },
+          toolGateway: { endpoint: 'http://tool-gateway:8099' },
+        })
+        expect(result).to.deep.equal({
+          'sandboxBroker.endpoint': 'http://sandbox-broker:8095',
+          'egressProxy.controlEndpoint': 'http://egress-proxy:8098',
+          'modelGateway.endpoint': 'http://model-gateway:8096',
+          'toolGateway.endpoint': 'http://tool-gateway:8099',
+        })
+      })
+
+      it('EN-2: keeps stored addresses when unset and never invents an absent one', async () => {
+        mockKvStore.get.resolves(
+          JSON.stringify({ sandboxBroker: { endpoint: 'http://broker.internal:8095', other: 'x' } }),
+        )
+
+        const result = await configService.getSandboxPlaneEndpoints()
+
+        expect(mockKvStore.set.called).to.equal(false)
+        expect(result).to.deep.equal({ 'sandboxBroker.endpoint': 'http://broker.internal:8095' })
+      })
+
+      it('EN-2: an environment value replaces a stored one and keeps sibling keys', async () => {
+        mockKvStore.get.resolves(
+          JSON.stringify({ egressProxy: { controlEndpoint: 'http://old:8098', note: 'kept' } }),
+        )
+        process.env.EGRESS_PROXY_CONTROL_BACKEND = 'http://egress-proxy:8098'
+
+        await configService.getSandboxPlaneEndpoints()
+
+        expect(JSON.parse(mockKvStore.set.firstCall.args[1])).to.deep.equal({
+          egressProxy: { controlEndpoint: 'http://egress-proxy:8098', note: 'kept' },
+        })
+      })
     })
 
     describe('endpoints stored as a JSON string of JSON (older Python writer)', () => {
@@ -1212,6 +1306,7 @@ describe('tokens_manager/services/cm.service', () => {
         mockKvStore.get.resolves('{}')
         delete process.env.OAUTH_ISSUER
         delete process.env.FRONTEND_PUBLIC_URL
+        delete process.env.APP_PORT
         process.env.PORT = '3001'
         await configService.initializeOAuthIssuer()
         expect(mockKvStore.set.called).to.be.true
@@ -1241,10 +1336,30 @@ describe('tokens_manager/services/cm.service', () => {
       it('should fall back to localhost when frontend URL contains localhost', async () => {
         delete process.env.OAUTH_ISSUER
         delete process.env.FRONTEND_PUBLIC_URL
+        delete process.env.APP_PORT
         process.env.PORT = '3001'
         mockKvStore.get.resolves('{}')
         const result = await configService.getOAuthIssuer()
         expect(result).to.equal('http://localhost:3001')
+      })
+
+      it('advertises the published port for a copy on another host port', async () => {
+        // Docker maps host 3200 to the container's 3000: clients must be sent to 3200.
+        delete process.env.OAUTH_ISSUER
+        process.env.FRONTEND_PUBLIC_URL = 'http://localhost:3200'
+        process.env.PORT = '3000'
+        process.env.APP_PORT = '3200'
+        mockKvStore.get.resolves('{}')
+        const result = await configService.getOAuthIssuer()
+        expect(result).to.equal('http://localhost:3200')
+      })
+
+      it('still prefers OAUTH_ISSUER over the published port', async () => {
+        process.env.OAUTH_ISSUER = 'https://issuer.example.com'
+        process.env.APP_PORT = '3200'
+        mockKvStore.get.resolves('{}')
+        const result = await configService.getOAuthIssuer()
+        expect(result).to.equal('https://issuer.example.com')
       })
     })
 
@@ -1266,6 +1381,14 @@ describe('tokens_manager/services/cm.service', () => {
         process.env.MCP_SCOPES = 'scope1,,scope2,'
         const result = await configService.getMcpScopes()
         expect(result).to.deep.equal(['scope1', 'scope2'])
+      })
+
+      // The device login app and dynamic client registration treat an empty list as no cap at all.
+      it('falls back to the default scopes when the value holds no scope, never to an empty cap', async () => {
+        for (const blank of ['', ' ', ',', ' , ,']) {
+          process.env.MCP_SCOPES = blank
+          expect(await configService.getMcpScopes(), JSON.stringify(blank)).to.deep.equal(DefaultMcpScopes)
+        }
       })
     })
 
@@ -1617,20 +1740,20 @@ describe('tokens_manager/services/cm.service', () => {
         expect(result).to.deep.equal({})
       })
 
-      it('should return empty object on parse error', async () => {
+      it('should reject on parse error, not answer "nothing written yet"', async () => {
         mockKvStore.get.resolves('invalid-json')
 
-        const result = await configService.readDeploymentConfig()
+        const error = await configService.readDeploymentConfig().catch((e: unknown) => e)
 
-        expect(result).to.deep.equal({})
+        expect(error).to.be.instanceOf(SyntaxError)
       })
 
-      it('should return empty object on KV store error', async () => {
+      it('should reject on KV store error, not answer "nothing written yet"', async () => {
         mockKvStore.get.rejects(new Error('redis down'))
 
-        const result = await configService.readDeploymentConfig()
+        const error = await configService.readDeploymentConfig().catch((e: unknown) => e)
 
-        expect(result).to.deep.equal({})
+        expect((error as Error).message).to.equal('redis down')
       })
 
       it('should handle object value from KV store', async () => {

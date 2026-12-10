@@ -1,10 +1,10 @@
 'use client';
 
+import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Heading, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { lower } from '@/lib/utils/safe';
 import { pagePaddingX } from '@/app/components/ui/responsive';
@@ -110,7 +110,7 @@ export function McpServersLayout({
                   style={{ width: '100%' }}
                 >
                   <TextField.Slot>
-                    <MaterialIcon name="search" size={16} color="var(--gray-9)" />
+                    <MaterialIcon name="search" size={16} color="var(--gray-11)" />
                   </TextField.Slot>
                 </TextField.Root>
               </Box>
@@ -121,9 +121,7 @@ export function McpServersLayout({
       </Flex>
 
       {isLoading ? (
-        <Flex align="center" justify="center" style={{ width: '100%', flex: 1 }}>
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.mcpServers.loading')} />
-        </Flex>
+        <CardGridSkeleton variant="mcp" count={16} minCardWidth={240} gap="3"  label={t('workspace.mcpServers.loading')} />
       ) : (
         <>
           {instances.length === 0 ? (
@@ -139,7 +137,7 @@ export function McpServersLayout({
                 textAlign: 'center',
               }}
             >
-              <MaterialIcon name="hub" size={36} color="var(--accent-9)" />
+              <MaterialIcon name="hub" size={36} color="var(--accent-11)" />
               <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
                 {emptyTitle}
               </Text>
@@ -159,7 +157,7 @@ export function McpServersLayout({
               onEdit={onEdit}
             />
           ) : (
-            <Text size="2" align="center" style={{ color: 'var(--gray-10)', padding: 'var(--space-6)' }}>
+            <Text size="2" align="center" style={{ color: 'var(--gray-11)', padding: 'var(--space-6)' }}>
               {t('workspace.mcpServers.noResults')}
             </Text>
           )}

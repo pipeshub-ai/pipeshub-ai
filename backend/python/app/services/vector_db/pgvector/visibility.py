@@ -24,6 +24,7 @@ from app.services.vector_db.models import FilterExpression
 from app.services.vector_db.pgvector import scope_filter as scope_sql
 from app.services.vector_db.pgvector.errors import PgVectorUnsupportedError
 from app.services.vector_db.pgvector.sql_filters import (
+    PROBED,
     PROMOTED,
     compile_filter,
     values_of,
@@ -105,16 +106,20 @@ class Scope:
         """Everything a statement adds to its WHERE besides org, collection, space and the membership arms."""
         return self.must() + self.extra_sql()[0]
 
+    @staticmethod
+    def admitted() -> str:
+        """The groups the arms admit, one row each (column ``group_key``)."""
+        return (f"SELECT m.group_key {_GM} AND m.kind = 1 AND m.member_id = ANY($5::text[]) "
+                f"UNION SELECT m.group_key {_GM} AND m.kind = 2 AND m.member_id = ANY($6::text[]) "
+                f"UNION SELECT m.group_key {_GM} AND m.kind = 3 AND m.member_id = ANY($7::text[]) "
+                "UNION SELECT unnest($8::text[])")
+
     def candidates(self) -> str:
         """For the exact tiers: ``AND p.group_key IN (the groups the arms admit)`` plus the narrowing list. Cheap when the arms are
         narrow (index probes), which is when this form is used."""
         if self.whole_org:
             return self.tail()
-        arms = (f"SELECT m.group_key {_GM} AND m.kind = 1 AND m.member_id = ANY($5::text[]) "
-                f"UNION SELECT m.group_key {_GM} AND m.kind = 2 AND m.member_id = ANY($6::text[]) "
-                f"UNION SELECT m.group_key {_GM} AND m.kind = 3 AND m.member_id = ANY($7::text[]) "
-                "UNION SELECT unnest($8::text[])")
-        return f" AND p.group_key IN ({arms}){self.tail()}"
+        return f" AND p.group_key IN ({self.admitted()}){self.tail()}"
 
     def keys(self) -> list[str]:
         """The arms as the membership keys a point row carries (``points.member_keys``, retrieval_0006: ``kind:member_id``)."""
@@ -150,7 +155,7 @@ def scope_of(expr: FilterExpression, scope_filter: ScopeFilter | None = None) ->
             continue
         if cond.key == _VRID and vals is not None and cond.values_count_lte is None:
             must_vrids = vals if must_vrids is None else [v for v in must_vrids if v in set(vals)]
-        elif cond.key in PROMOTED and cond.values_count_lte is None:
+        elif (cond.key in PROMOTED or cond.key in PROBED) and cond.values_count_lte is None:
             extra_must.append(cond)
         else:
             raise PgVectorUnsupportedError(f"a vector search cannot filter on '{cond.key}' in MUST")

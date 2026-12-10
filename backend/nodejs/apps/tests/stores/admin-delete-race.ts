@@ -1,16 +1,22 @@
 /**
  * The real `UserController.deleteUser` against a real user store, parked between its member check and its removal, for
- * the store suites that race it against a promotion. Only the user and credential stores are real: activity, groups,
- * projects, the OAuth hand-over and events are no-ops, since none of them decides a role. The group removal is the
- * gate: it is the first step after the member check, so everything raced in while it is parked lands before
- * `markDeleted`.
+ * the store suites that race it against a promotion or an invite. Activity, groups, project memberships and events are
+ * no-ops, since none of them decides a role; the token, app and project hand-over runs against the configured stores.
+ * The group removal is the gate: it runs after the member check, so everything raced in while it is parked lands
+ * before `markDeleted`.
  */
 import sinon from 'sinon';
 import type { UserController } from '../../src/modules/user_management/controller/users.controller';
 import { setGroupRepository } from '../../src/libs/repositories/group';
 import { setActivityRepository } from '../../src/libs/repositories/activity';
+import { setUserRepository, type UserRepository } from '../../src/libs/repositories/user';
+import { setSessionFamilyRepository } from '../../src/libs/repositories/session-family';
+import { setOAuthTokenRepository } from '../../src/libs/repositories/oauth-token';
+import { setOAuthAppRepository } from '../../src/libs/repositories/oauth-app';
+import { setDelegationRepository } from '../../src/libs/repositories/delegation';
+import { setProjectRepository } from '../../src/libs/repositories/project';
 import { ProjectService } from '../../src/modules/projects/services/project.service';
-import { raceController } from './admin-invite-race';
+import { noopInviteActivity, noopInviteGroups, raceController } from './admin-invite-race';
 
 /** What the delete answered: `refused` carries the error it passed to `next`. */
 export type DeleteOutcome = { status: 'deleted' } | { status: 'refused'; error: unknown };
@@ -37,10 +43,21 @@ export const gate = (): { opened: Promise<void>; open: () => void } => {
   return { opened, open };
 };
 
-/** Installs the no-op side stores with the gate. One delete at a time. */
+/** The stores the delete's hand-over reaches, re-picked for the suite's `DOC_STORE` (an earlier suite may have cached another). */
+const repickHandOverStores = (): void => {
+  setSessionFamilyRepository();
+  setOAuthTokenRepository();
+  setOAuthAppRepository();
+  setDelegationRepository();
+  setProjectRepository();
+};
+
+/** Installs the no-op side stores (an invite's too) with the gate. One delete at a time. */
 export function deleteRace(rsAvailable: boolean): DeleteRace {
+  repickHandOverStores();
   let current: { park: () => void; release: Promise<void> } | undefined;
   setGroupRepository({
+    ...noopInviteGroups,
     removeFromAll: async () => {
       const c = current;
       if (!c) return;
@@ -48,7 +65,7 @@ export function deleteRace(rsAvailable: boolean): DeleteRace {
       await c.release;
     },
   } as never);
-  setActivityRepository({ record: async () => undefined } as never);
+  setActivityRepository({ ...noopInviteActivity, record: async () => undefined } as never);
   const projectStubs = [
     sinon.stub(ProjectService, 'findProjectsWithLinkedKbForUser').resolves([]),
     sinon.stub(ProjectService, 'removeUserFromAllProjects').resolves(),
@@ -67,7 +84,7 @@ export function deleteRace(rsAvailable: boolean): DeleteRace {
       let outcome: DeleteOutcome = { status: 'refused', error: new Error('deleteUser answered nothing') };
       const done = controller
         .deleteUser(
-          { user: { orgId, userId: actorId, _id: actorId }, params: { id: targetId }, ip: '127.0.0.1', headers: {} } as never,
+          { user: { orgId, userId: actorId, _id: actorId }, params: { id: targetId }, query: {}, ip: '127.0.0.1', headers: {} } as never,
           { json: () => { outcome = { status: 'deleted' }; } } as never,
           ((error?: unknown) => { outcome = { status: 'refused', error }; }) as never,
         )
@@ -79,8 +96,33 @@ export function deleteRace(rsAvailable: boolean): DeleteRace {
       for (const stub of projectStubs) stub.restore();
       setGroupRepository();
       setActivityRepository();
+      repickHandOverStores();
     },
   };
+}
+
+/** Installs `real` as the user store with `method` parked the first time it returns, until `release()`. */
+export function parkAfter(
+  real: UserRepository,
+  method: 'listByEmails' | 'restoreByEmails',
+): { reached: Promise<void>; release(): void } {
+  const reached = gate();
+  const released = gate();
+  let parked = false;
+  setUserRepository(new Proxy(real, {
+    get: (t, k: keyof UserRepository) => (k === method
+      ? async (...args: unknown[]) => {
+        const out = await (t[k] as (...a: unknown[]) => Promise<unknown>).apply(t, args);
+        if (!parked) {
+          parked = true;
+          reached.open();
+          await released.opened;
+        }
+        return out;
+      }
+      : (t[k] as (...x: unknown[]) => unknown).bind(t)),
+  }) as UserRepository);
+  return { reached: reached.opened, release: released.open };
 }
 
 /** Polls `seen` until it is true; fails loudly after `ms` instead of hanging the suite. */

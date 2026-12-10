@@ -14,14 +14,13 @@ Responsibilities:
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
-
-from app.sources.external.github.github_async import GhObject
 
 from app.config.constants.arangodb import (
     Connectors,
@@ -31,9 +30,15 @@ from app.config.constants.arangodb import (
     RecordRelations,
 )
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.base.error.stream_errors import raise_for_stream_fetch
-from app.connectors.core.base.sync_point.sync_point import generate_record_sync_point_key
+from app.connectors.core.base.error.stream_errors import (
+    not_found_at_source,
+    raise_for_stream_fetch,
+)
+from app.connectors.core.base.sync_point.sync_point import (
+    generate_record_sync_point_key,
+)
 from app.connectors.core.registry.filters import IndexingFilterKey
+from app.connectors.utils.value_mapper import map_priority, map_type
 from app.models.blocks import (
     BlockGroup,
     BlocksContainer,
@@ -42,7 +47,6 @@ from app.models.blocks import (
     GroupType,
     wire_block_group_parent_children,
 )
-from app.utils.time_conversion import datetime_to_epoch_ms
 from app.models.entities import (
     ItemType,
     Priority,
@@ -53,20 +57,25 @@ from app.models.entities import (
     Status,
     TicketRecord,
 )
-from app.connectors.utils.value_mapper import map_priority, map_type
+from app.models.work_state import StateCategory
+from app.sources.external.github.github_async import GhObject
+from app.utils import error_class
+from app.utils.logging_fields import log_event
+from app.utils.time_conversion import datetime_to_epoch_ms
 
 from .common.utils import (
     STALE_RESUME_STATUSES,
     epoch_ms_or_now,
     listing_payload,
-    milestone_title,
     listing_since,
+    milestone_title,
     relative_window,
     resume_fields_to_clear,
     resume_point,
     sync_window_start,
 )
-from .constants import ISSUE_PAGE_SIZE
+from .constants import ISSUE_PAGE_SIZE, REINDEX_SKIP, ReindexSkip
+from .issue_reconciler import issue_moved
 from .models import GitHubLiterals, RecordUpdate
 
 if TYPE_CHECKING:
@@ -130,9 +139,9 @@ def _second(value: datetime | None) -> int | None:
     return int(aware.timestamp())
 
 
-def _before(a: datetime | None, b: datetime | None) -> bool:
+def _after(a: datetime | None, b: datetime | None) -> bool:
     sa, sb = _second(a), _second(b)
-    return sa is not None and sb is not None and sa < sb
+    return sa is not None and sb is not None and sa > sb
 
 
 def _status_from_issue(issue: Any) -> str:
@@ -151,6 +160,22 @@ def _status_from_issue(issue: Any) -> str:
     if reason == "duplicate":
         return Status.CANCELLED.value
     return Status.DONE.value
+
+
+# GitHub's close reasons; a reason it adds later is left to the normalised status.
+_CATEGORY_BY_CLOSE_REASON = {
+    "completed": StateCategory.DONE,
+    "not_planned": StateCategory.CANCELLED,
+    "duplicate": StateCategory.CANCELLED,
+}
+
+
+def _state_category_from_issue(issue: object) -> StateCategory | None:
+    state = (getattr(issue, "state", None) or "").lower()
+    if state != "closed":
+        return StateCategory.OPEN
+    reason = (getattr(issue, "state_reason", None) or "").lower()
+    return _CATEGORY_BY_CLOSE_REASON.get(reason)
 
 
 def _updated_before(item: object, bound: datetime | None) -> bool:
@@ -268,7 +293,11 @@ class IssuesSync:
         cursor: str | None = None
         created: set[int] = set()  # issues created since the last sync
         created_before = 0  # counted by the interrupted listing this one reads on from
+        stored_top = checkpoint.get(GitHubLiterals.ISSUE_TOP.value)
+        stored_top = stored_top if isinstance(stored_top, int) else None
+        top_seen = stored_top or 0
         processed = 0
+        links_unread = False  # an issue left as stored: the watermark stays, so the next sync lists it again
         watermarks: dict[str, int] = {}
         stored_page = 0  # the place this listing reads on from, if any
         resume = resume_point(checkpoint, since_ms, rolling)
@@ -286,27 +315,33 @@ class IssuesSync:
                 # moves a later one onto it. Reading the page before again covers that.
                 page -= 1
             created_before = resume.get(GitHubLiterals.RESUME_CREATED.value) or 0
+            resumed_top = resume.get(GitHubLiterals.RESUME_TOP.value)
+            top_seen = max(top_seen, resumed_top if isinstance(resumed_top, int) else 0)
             if resume.get(GitHubLiterals.RESUME_WATERMARK.value):
                 watermarks[group_id] = resume[GitHubLiterals.RESUME_WATERMARK.value]
             self.logger.info("Reading on with the issues of %s from page %s, where the last sync stopped",
                              repo.full_name, page)
         resumed_page = page if resume is not None else None
 
+        saved_place: dict[str, Any] = {}  # the place this run stored, cleared with the old one
+
         async def save_place() -> None:
             # Never behind the stored place: a failure while re-reading the page before it
             # would otherwise step the next sync back a page each time, towards page 1.
             if (place := max(page, stored_page)) > 1:
-                await self._write_checkpoint(group_id, {
+                saved_place.update({
                     GitHubLiterals.RESUME_PAGE.value: place,
                     GitHubLiterals.RESUME_CURSOR.value: cursor,
                     GitHubLiterals.RESUME_SINCE.value: since_ms,
                     GitHubLiterals.RESUME_WATERMARK.value: watermarks.get(group_id),
                     GitHubLiterals.RESUME_CREATED.value: created_before + len(created),
+                    GitHubLiterals.RESUME_TOP.value: top_seen or None,
                     GitHubLiterals.RESUME_WINDOW.value: rolling,
                 })
+                await self._write_checkpoint(group_id, dict(saved_place))
 
         async def forget_place() -> None:
-            if cleared := resume_fields_to_clear(checkpoint):
+            if cleared := resume_fields_to_clear({**checkpoint, **saved_place}):
                 await self._write_checkpoint(group_id, cleared)
 
         while True:
@@ -337,7 +372,8 @@ class IssuesSync:
             # The page IS the batch: one build, one persist call, one
             # transaction. Re-chunking by a constant only split it into a
             # full batch plus an under-filled one.
-            record_updates = await self._build_issue_records(repo, items)
+            record_updates, unread = await self._build_issue_records(repo, items)
+            links_unread = links_unread or unread
             if not await self.process_new_records(record_updates, watermarks):
                 self.logger.warning(
                     "Issue batch failed for %s (page %s); stopping here so the checkpoint "
@@ -347,12 +383,25 @@ class IssuesSync:
                 await save_place()
                 return False
             processed += len(items)
+            # GitHub's `since` is inclusive: the issue updated at the checkpoint's own second is
+            # listed again, and it was already in the stored total. A new issue, or one
+            # transferred in, takes the next number (one sequence for issues and PRs), so count
+            # the issues numbered above the stored top. Without one (a checkpoint from before
+            # it was kept), count those created at or after the checkpoint's second: that
+            # overcounts the issue listed again, which only costs one sweep.
             created.update(
                 i.number for i in items
                 if "/pull/" not in (getattr(i, "html_url", "") or "")
-                # The checkpoint's own second counts: overcounting only costs a sweep.
-                and (since_dt is None or not _before(i.created_at, since_dt))
+                and (i.number > stored_top if stored_top is not None
+                     else since_dt is None or not _after(since_dt, i.created_at))
             )
+            top_seen = max([top_seen, *(i.number for i in items)])
+            # PR stubs are read from the PR listing, but the issues listing returns them too.
+            # Move the watermark past them, or each sync lists every PR updated after the
+            # newest issue again.
+            for i in items:
+                if "/pull/" in (getattr(i, "html_url", "") or "") and isinstance(i.updated_at, datetime):
+                    watermarks[group_id] = max(watermarks.get(group_id, 0), datetime_to_epoch_ms(i.updated_at))
 
             if len(items) < len(listed) or len(listed) < ISSUE_PAGE_SIZE:
                 break
@@ -374,10 +423,18 @@ class IssuesSync:
                 return False
             cursor = next_cursor
             page += 1
+            # Kept per page, so a sync stopped by anything (a restart while it waits out a
+            # rate limit) reads on from here rather than from page 1.
+            await save_place()
 
         if processed:
             self.logger.info(
                 "Synced %s issue(s) for %s across %s page(s)", processed, repo.full_name, page,
+            )
+        if links_unread:
+            self.logger.warning(
+                "Blocking links of some issues in %s could not be read; they were left as stored and the "
+                "checkpoint was not advanced, so the next sync reads them again.", repo.full_name,
             )
         if checkpoint.get(GitHubLiterals.ISSUE_TOTAL.value) is None:
             # A full sync (its sync points are gone) or the first sync of this version.
@@ -387,32 +444,41 @@ class IssuesSync:
         # The count shortcut needs every issue created since the last total listed, so
         # it holds only when the listing started at the checkpoint. A window start past
         # it (a relative window moves on its own) hides some: check by number instead.
-        previous_total = checkpoint.get(GitHubLiterals.ISSUE_TOTAL.value) if since_dt == checkpoint_dt else None
-        ok, total = await self._reconcile_removed_issues(
+        # Nor can a listing of more than one page, resumed or not: an issue changed while it
+        # was read sorts onto a page already read, so a deletion would hide it. Sweep instead.
+        previous_total = (checkpoint.get(GitHubLiterals.ISSUE_TOTAL.value)
+                          if since_dt == checkpoint_dt and resume is None and page == 1 else None)
+        ok, total, swept_top = await self._reconcile_removed_issues(
             repo, group_id, previous_total, created_before + len(created), datetime_to_epoch_ms(window_dt),
         )
         # The watermark moves only with the total: the next count check adds the issues
         # created since the watermark to the stored total, so the two must stay paired.
-        if ok and watermarks.get(group_id):
+        if ok and not links_unread and watermarks.get(group_id):
             new_checkpoint[GitHubLiterals.LAST_SYNC_TIME.value] = watermarks[group_id]
         if total is not None:
             new_checkpoint[GitHubLiterals.ISSUE_TOTAL.value] = total
+            # Only a bound known to cover every number: the stored one moved on by this listing,
+            # or a sweep's. A listing alone (no stored top yet) shows only the issues it read.
+            if (top := max(top_seen, swept_top or 0)) and (stored_top is not None or swept_top is not None):
+                new_checkpoint[GitHubLiterals.ISSUE_TOP.value] = top
         if ok:
             # With the watermark. A failed check leaves the old watermark, so the next
             # sync reads on from the saved place and checks again, not from page 1.
-            new_checkpoint.update(resume_fields_to_clear(checkpoint))
-        if new_checkpoint != checkpoint:
+            new_checkpoint.update(resume_fields_to_clear({**checkpoint, **saved_place}))
+        # Also when nothing else moved: a store that keeps null fields (ArangoDB) already holds the
+        # cleared place in ``checkpoint``, so the equality alone would leave this run's place behind.
+        if new_checkpoint != checkpoint or (ok and saved_place):
             await self._write_checkpoint(group_id, new_checkpoint)
-        return ok
+        return ok and not links_unread
 
     async def _reconcile_removed_issues(
         self, repo: GhObject, group_id: str, previous_total: int | None, created: int,
         window_ms: int | None,
-    ) -> tuple[bool, int | None]:
+    ) -> tuple[bool, int | None, int | None]:
         """Remove issues deleted from or transferred out of the repository, and
         re-read any the listing missed.
 
-        Returns ``(ok, total to remember)``. GitHub's issue total equal to the last
+        Returns ``(ok, total to remember, highest issue number if a sweep ran)``. GitHub's issue total equal to the last
         one plus the issues created since means nothing left, and costs one query.
         """
         reconciler = self.c.issue_reconciler
@@ -420,28 +486,37 @@ class IssuesSync:
         if total is None:
             self.logger.warning("Could not read the issue total of %s; removed issues are not checked "
                                 "this sync.", repo.full_name)
-            return False, None
+            return False, None, None
         if previous_total is not None and total == previous_total + created:
-            return True, total
+            return True, total, None
         swept = await reconciler.reconcile(
             repo, group_id, lambda issues: self._store_missed_issues(repo, issues), window_ms,
         )
         if swept is None:
-            return False, None
-        return True, swept
+            return False, None, None
+        return True, *swept
 
     async def _store_missed_issues(self, repo: GhObject, issues: list[Any]) -> bool:
         """Store issues the listing skipped. The checkpoint is not moved: these are
         older than what the listing already committed."""
-        return await self.process_new_records(await self._build_issue_records(repo, issues), {})
+        updates, unread = await self._build_issue_records(repo, issues)
+        return await self.process_new_records(updates, {}) and not unread
 
     # ------------------------------------------------------------------
     # Record building (split issues vs PRs)
     # ------------------------------------------------------------------
 
-    async def _build_issue_records(self, repo: GhObject, issue_batch: list[Any]) -> list[RecordUpdate]:
+    async def _build_issue_records(
+        self, repo: GhObject, issue_batch: list[Any]
+    ) -> tuple[list[RecordUpdate], bool]:
+        """The batch's records, and whether an issue was left out because its blocking links could not be read.
+
+        Such an issue is left as stored, attachments included: saving it would stamp it current, so neither the
+        next listing (its checkpoint) nor the removed-issue check (its update time) would read it again.
+        """
         c = self.c
         record_updates: list[RecordUpdate] = []
+        links_unread = False
         issues_enabled = self._issues_indexing_enabled()
 
         for issue in issue_batch:
@@ -458,6 +533,9 @@ class IssuesSync:
 
             if not record_update:
                 continue
+            if record_update.record.related_external_records is None:
+                links_unread = True
+                continue
             record_updates.append(record_update)
 
             markdown_raw: str = getattr(issue, "body", "") or ""
@@ -469,7 +547,7 @@ class IssuesSync:
                 file_updates = await c.comments.make_file_records_from_list(attachments, record_update.record)
                 record_updates.extend(file_updates)
 
-        return record_updates
+        return record_updates, links_unread
 
     # ------------------------------------------------------------------
     # Issue -> TicketRecord
@@ -549,6 +627,7 @@ class IssuesSync:
                 mime_type=MimeTypes.BLOCKS.value,
                 weburl=issue.html_url,
                 status=_status_from_issue(issue),
+                state_category=_state_category_from_issue(issue),
                 external_revision_id=str(epoch_ms_or_now(issue.updated_at)),
                 preview_renderable=False,
                 type=issue_type,
@@ -583,7 +662,7 @@ class IssuesSync:
 
     async def _related_from_dependencies(
         self, repo: GhObject, issue_number: int, summary: Any
-    ) -> list[RelatedExternalRecord]:
+    ) -> list[RelatedExternalRecord] | None:
         """Blocked-by / blocking links as ``RelatedExternalRecord``s.
 
         Only the ``blocking`` side is read. GitHub stores one dependency but
@@ -594,11 +673,16 @@ class IssuesSync:
 
         Gated for free by ``issue_dependencies_summary`` on the listing payload:
         an issue that blocks nothing (the overwhelming majority) costs zero calls.
+        The gate is ``total_blocking``: "Total count of issues this issue is
+        blocking (open and closed)", while ``blocking`` counts open ones only
+        (https://docs.github.com/public/fpt/schema.docs.graphql,
+        IssueDependenciesSummary), so a link to a closed issue is still read.
         Each returned item embeds ``repository.id``, so cross-repo targets map
-        to ``{repo_id}/issues/{n}`` with no extra lookup. Errors degrade to no
-        links — never fail the ticket.
+        to ``{repo_id}/issues/{n}`` with no extra lookup. A failed read returns
+        ``None``: the issue is then left as stored (links included), and the
+        checkpoint does not pass it.
         """
-        if not isinstance(summary, dict) or not summary.get("blocking"):
+        if not isinstance(summary, dict) or not (summary.get("total_blocking") or summary.get("blocking")):
             return []
         try:
             res = await self.c.runtime.ds_call(
@@ -609,13 +693,13 @@ class IssuesSync:
                 "Could not list blocking dependencies for %s#%s: %s",
                 repo.full_name, issue_number, e,
             )
-            return []
+            return None
         if res.success is not True:
             self.logger.warning(
                 "Could not list blocking dependencies for %s#%s: %s",
                 repo.full_name, issue_number, getattr(res, "error", "unknown"),
             )
-            return []
+            return None
         related: list[RelatedExternalRecord] = []
         for item in res.data or []:
             if not isinstance(item, dict) or not item.get("number"):
@@ -757,10 +841,14 @@ class IssuesSync:
                 retry_after=issue_res.retry_after_seconds,
                 message=issue_res.error,
             )
-        issue = issue_res.data
+        here = await self._confirmed_here(repo_id, repo_res.data, issue_res.data, issue_number)
+        if here is None:
+            raise not_found_at_source(c.display_name)
+        repo, issue = here
+        owner, repo_name = repo.owner.login, repo.name
 
         markdown_raw: str = getattr(issue, "body", "") or ""
-        body_with_images = await c.comments.embed_images_as_base64(markdown_raw)
+        body_with_images = await c.comments.embed_images_as_base64(markdown_raw, record)
         linked: set[str] = set()
         child_records, remaining = await c.comments.make_child_records_of_attachments(markdown_raw, record, linked)
 
@@ -794,6 +882,47 @@ class IssuesSync:
         blocks_container = BlocksContainer(blocks=[], block_groups=block_groups)
         return blocks_container.model_dump_json(indent=2).encode(GitHubLiterals.UTF_8.value)
 
+    async def _confirmed_here(self, repo_id: int, repo: object, issue: object, number: int) -> tuple[Any, Any] | None:
+        """``(repository, issue)`` to build this record from, or None when the issue now lives in
+        another repository, so its content is not this record's.
+
+        ``repo`` is the lookup the issue was fetched with; a match there is final. A repository
+        renamed since that lookup was cached redirects too, so on a mismatch the repository is
+        looked up again and the issue fetched again under it, and that pair is what is returned:
+        both come from after the lookup, so a rename between the first fetch and the lookup does
+        not read as a move, and the first answer (which may be another repository's issue) is
+        never used. A failed lookup or refetch raises the source error (rate limit, 5xx) instead
+        of reading as moved, so the caller retries rather than reports the issue gone.
+        """
+        if not issue_moved(issue, repo.owner.login, repo.name, number):
+            return repo, issue
+        c = self.c
+        await c.runtime.forget_repo_lookup(repo_id)
+        res = await c.runtime.get_repo_by_id(repo_id)
+        if not res.success or res.data is None:
+            raise_for_stream_fetch(
+                success=res.success,
+                has_payload=res.data is not None,
+                connector=c.display_name,
+                status=res.status_code,
+                retry_after=res.retry_after_seconds,
+                message=res.error,
+            )
+        fresh = res.data
+        again = await c.runtime.ds_call(c.data_source.get_issue, fresh.owner.login, fresh.name, number)
+        if not again.success or again.data is None:
+            raise_for_stream_fetch(
+                success=again.success,
+                has_payload=again.data is not None,
+                connector=c.display_name,
+                status=again.status_code,
+                retry_after=again.retry_after_seconds,
+                message=again.error,
+            )
+        if issue_moved(again.data, fresh.owner.login, fresh.name, number):
+            return None
+        return fresh, again.data
+
     # ------------------------------------------------------------------
     # Reindex helpers
     # ------------------------------------------------------------------
@@ -810,8 +939,13 @@ class IssuesSync:
         except (ValueError, IndexError):
             return None
 
-    async def check_and_fetch_updated_ticket_for_reindex(self, record: Record) -> tuple[Record, list[Any]] | None:
-        """Fetch a TICKET from GitHub; return updated data if source revision changed."""
+    async def check_and_fetch_updated_ticket_for_reindex(
+        self, record: Record
+    ) -> tuple[Record, list[Any]] | ReindexSkip | None:
+        """Fetch a TICKET from GitHub; return updated data if source revision changed.
+
+        ``REINDEX_SKIP`` when the record must not be re-queued this round (its issue moved
+        to another repository, or that could not be confirmed); ``None`` when unchanged."""
         c = self.c
         parsed = self.parse_repo_id_and_number_from_record(record)
         if not parsed:
@@ -827,7 +961,18 @@ class IssuesSync:
         if not issue_res.success or not issue_res.data:
             self.logger.error("Failed to fetch GitHub issue for reindex %s: %s", record.id, issue_res.error)
             return None
-        issue = issue_res.data
+        try:
+            here = await self._confirmed_here(repo_id, repo, issue_res.data, number)
+        except Exception as e:  # a failed lookup: skip this round, the next check retries
+            error_class.log_failure(
+                self.logger, "github_teams.reindex.repo_confirm_failed", e,
+                level=logging.WARNING, include_error_text=False, record_id=record.id,
+            )
+            return REINDEX_SKIP
+        if here is None:
+            log_event(self.logger, "github_teams.reindex.issue_moved", record_id=record.id)
+            return REINDEX_SKIP
+        repo, issue = here
         new_rev = str(epoch_ms_or_now(issue.updated_at))
         if getattr(record, "external_revision_id", None) == new_rev:
             return None

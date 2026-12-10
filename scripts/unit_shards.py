@@ -18,11 +18,25 @@ prints the pytest arguments for that shard, one per line.
 The run ends when the slowest shard ends. scripts/unit_shard_durations.json
 holds measured minutes per test file, and `balance` prints each shard's total;
 scripts/test_unit_shards.py fails when one exceeds MAX_OVER_MEAN times the
-average. To refresh the minutes, download the py-junit-* artifacts of a green
-unit-test run and run
-  python3 scripts/unit_shards.py durations --source "<run>" junit/*/*.xml \
+average. To refresh the minutes, download the py-junit-* artifacts of a few
+green unit-test runs, turn each into a durations file and keep each file's
+median, so no shard's minutes come from one runner's speed:
+  python3 scripts/unit_shards.py durations --source "<run>" junit-<run>/*/*.xml > <run>.json
+  python3 scripts/unit_shards.py median --source "<runs>" <run>.json ... \
     > scripts/unit_shard_durations.json
-To rebalance, move paths between SHARDS until `balance` is even.
+To rebalance, move paths between SHARDS until `balance` is even. unit-test.yml
+also runs `balance --durations` on each run's own timings, so a shard that
+grows past the bound fails the run that grew it, before it reaches its job's
+time limit.
+
+Each shard runs on a runner of its own, and hosted runners differ in speed:
+one run measured every services file at a median 1.48 times another's, with
+the same tests. So `balance --durations` first reads how fast each shard's
+runner was, as the median ratio of its files' minutes to the committed ones
+(`runner_speeds`), and compares the shards' minutes at the committed speed. A
+shard that grew still shows: new files have no committed minutes and count in
+full, and files that slowed down move the median only when most of the shard
+did.
 """
 
 from __future__ import annotations
@@ -30,6 +44,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import statistics
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -40,30 +55,117 @@ DURATIONS = Path(__file__).resolve().parent / "unit_shard_durations.json"
 
 # How far the longest shard may sit above the average before the guard fails.
 MAX_OVER_MEAN = 1.35
+# The same bound for a run's own timings, which are read at an estimated runner speed: that estimate was 0.76 for a shard whose
+# files had not changed speed much (connectors-ms read 40.0 min for 30.6 measured, the plan said 33.6), so the run's check keeps
+# a margin over the plan's.
+MAX_OVER_MEAN_RUN = 1.6
+
+# A unit-test job is cancelled after JOB_LIMIT_MINUTES. The shards of five green runs (2026-12-08) took about half their
+# measured test minutes as wall clock (WALL_PER_MEASURED: connectors-c 55 measured, 27 wall; modules 43, 22), and a slow
+# runner added a third. A shard planned above MAX_SHARD_MINUTES, 60 % of the limit in wall clock, would reach the limit on
+# a slow runner: add a shard rather than raise it.
+JOB_LIMIT_MINUTES = 30.0
+LIMIT_SHARE = 0.6
+WALL_PER_MEASURED = 0.5
+MAX_SHARD_MINUTES = JOB_LIMIT_MINUTES * LIMIT_SHARE / WALL_PER_MEASURED
 
 SHARDS: dict[str, tuple[str, ...]] = {
-    # The connector test files directly under sources/.
-    "connectors-a": ("tests/unit/connectors/sources/test_*.py",),
-    # web, localKB and the smaller connector directories.
-    "connectors-b": ("tests/unit/connectors/sources",),
-    # google, microsoft, and connectors outside sources/.
+    # The connector test files directly under sources/, and the parser engine's suite.
+    "connectors-a": (
+        "tests/unit/connectors/sources/test_*.py",
+        "tests/unit/modules/parse_engine",
+    ),
+    # The API routes and middlewares, and the file-type decision suites (out of connectors-a and services, which outgrew
+    # the bound).
+    "api": (
+        "tests/unit/api",
+        "tests/unit/config/file_types",
+    ),
+    # The Microsoft connectors' suites.
+    "connectors-ms": ("tests/unit/connectors/sources/microsoft",),
+    # web, localKB and the smaller connector directories, and the graph modules' suites.
+    "connectors-b": (
+        "tests/unit/connectors/sources",
+        "tests/unit/modules/named_entities",
+        "tests/unit/modules/code_graph",
+        "tests/unit/modules/graph_view",
+        "tests/unit/modules/retrieval",
+    ),
+    # google, and the connector tests outside sources/.
     "connectors-c": (
         "tests/unit/connectors",
         "tests/unit/connectors/sources/google",
-        "tests/unit/connectors/sources/microsoft",
     ),
-    "agents": ("tests/unit/agents", "tests/unit/agent_loop_lib"),
+    # The record consumer's replay and sweep suites, the connector core, the deployment checks and the parsing service.
+    "messaging": (
+        "tests/unit/services/messaging",
+        "tests/unit/connectors/core",
+        "tests/unit/deployment",
+        "tests/unit/services/parsing",
+    ),
+    # The SharePoint folder-filter behaviour suites (the suite proper is ~14 min, the largest file of the four), and the schema suites.
+    "sharepoint": (
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
+        "tests/unit/schema",
+    ),
+    # agents, the agent loop library, the result cache, and box.
+    "agents": (
+        "tests/unit/connectors/sources/box",
+        "tests/unit/agents",
+        "tests/unit/agent_loop_lib",
+        "tests/unit/services/paid_cache",
+    ),
+    # modules/pipeline and modules/transformers. Out of agents, which they took past the bound (the pipeline's
+    # followers-model suite alone is about 13 min).
+    "pipeline": (
+        "tests/unit/modules/pipeline",
+        "tests/unit/modules/transformers",
+    ),
+    # Keeps tests/unit/services/vector_db: unit-test.yml runs the pgvector suites again in this shard.
     "services": (
         "tests/unit/services",
         "tests/unit/events",
         "tests/unit/sandbox",
         "tests/unit/containers",
         "tests/unit/config",
+    ),
+    # The shared rate bucket's suites (about 200 CPU-seconds under coverage), the indexing module and the utilities.
+    "gateway": (
+        "tests/unit/services/llm_gateway/test_rate_bucket*.py",
+        "tests/unit/modules/indexing",
+        "tests/unit/utils",
+    ),
+    # The resource governor's suites, with the closed-loop simulators of its record-concurrency controller (one file, which
+    # --dist loadfile gives to a single worker: about 3 minutes alone, more under coverage). In modules they ran at the end of
+    # a shard that already took 19 minutes, and it reached its job limit.
+    "governor": ("tests/unit/services/resource_governor",),
+    # Keeps tests/unit/modules/parsers: unit-test.yml installs LibreOffice for this shard. Telemetry's suites keep services,
+    # the largest shard, under the bound.
+    "modules": (
+        "tests/unit/modules",
         "tests/unit/telemetry",
     ),
-    "modules": ("tests/unit/modules", "tests/unit/utils"),
-    # Top-level test files, api, sources, models and the rest.
+    # The agent harness: its service tests and its kernel.
+    "harness": (
+        "tests/unit/harness",
+        "tests/unit/harness_core",
+    ),
+    # The harness engines, its generated contracts (the generative suite alone is about 27 min) and the control plane.
+    "harness-contracts": (
+        "tests/unit/harness_engines",
+        "tests/unit/contracts_harness",
+        "tests/unit/control_plane",
+    ),
+    # Top-level test files, sources, models and the rest.
     "core": (UNIT_ROOT,),
+}
+
+# A marker expression a shard adds. The harness's `slow` modules are gate runs (quiet-host benchmarks, crash and
+# fault matrices; tests/cohesion/test_c25_slow_lanes.py) that a shared per-PR runner cannot time; main's own `slow`
+# modules run in its shards.
+SHARD_MARKERS: dict[str, str] = {
+    "harness": "not slow",
+    "harness-contracts": "not slow",
 }
 
 
@@ -146,7 +248,8 @@ def pytest_args(shard: str, root: Path = PYTHON_ROOT) -> list[str]:
                 visit(rel, owners.get(rel, owner))
 
     visit(UNIT_ROOT, owners[UNIT_ROOT])
-    return positional + sorted(ignores)
+    marker = ["-m", SHARD_MARKERS[shard]] if shard in SHARD_MARKERS else []
+    return positional + sorted(ignores) + marker
 
 
 def shard_owns(shard: str, test_file: str, root: Path = PYTHON_ROOT) -> bool:
@@ -201,14 +304,82 @@ def shard_minutes(durations: dict[str, float], root: Path = PYTHON_ROOT) -> dict
     return totals
 
 
-def balance_problems(totals: dict[str, float]) -> list[str]:
+# Files the reference measured under this many minutes are mostly fixture and import time, which runner speed
+# barely moves; they would only blur the median.
+MIN_SPEED_MINUTES = 0.05
+# Below this many such files a shard's runner speed is not estimated, and its minutes are taken as measured.
+MIN_SPEED_FILES = 20
+# The furthest a runner's speed is credited from the reference's. The shards of the five runs behind the committed
+# minutes read 0.76 to 1.23 against them; a shard twice as slow is more likely one whose every test got slower.
+MAX_RUNNER_SPREAD = 2.0
+
+
+def runner_speeds(
+    durations: dict[str, float], reference: dict[str, float], root: Path = PYTHON_ROOT
+) -> dict[str, float]:
+    """How many times its reference minutes each shard's files took (its runner's speed), clamped to the spread."""
+    owners = owned_paths(root)
+    ratios: dict[str, list[float]] = {shard: [] for shard in SHARDS}
+    for test_file in test_files(root):
+        ref, now = reference.get(test_file, 0.0), durations.get(test_file, 0.0)
+        if ref >= MIN_SPEED_MINUTES and now > 0:
+            ratios[owners[nearest_owner(test_file, owners)]].append(now / ref)
+    return {
+        shard: (
+            min(max(statistics.median(found), 1 / MAX_RUNNER_SPREAD), MAX_RUNNER_SPREAD)
+            if len(found) >= MIN_SPEED_FILES else 1.0
+        )
+        for shard, found in ratios.items()
+    }
+
+
+def median_durations(runs: list[dict[str, float]]) -> dict[str, float]:
+    """Each file's median minutes over the runs that measured it."""
+    files = sorted({f for run in runs for f in run})
+    return {f: round(statistics.median(run[f] for run in runs if f in run), 3) for f in files}
+
+
+def balance_problems(totals: dict[str, float], *, planned: bool = True) -> list[str]:
+    """What is wrong with *totals*. ``planned`` is the committed plan (the default of ``balance``): its largest shard must also
+    stay under MAX_SHARD_MINUTES. A run's own timings are read at an estimated runner speed, a few minutes of noise on a shard
+    planned just under the cap, so for them only the shards' balance against each other is checked."""
     mean = sum(totals.values()) / len(totals)
-    limit = mean * MAX_OVER_MEAN
-    return [
+    over_mean = MAX_OVER_MEAN if planned else MAX_OVER_MEAN_RUN
+    limit = mean * over_mean
+    too_long = [
+        f"{shard} has {minutes:.1f} min of tests, over {MAX_SHARD_MINUTES:.1f}, the most a shard may plan to stay under "
+        f"{LIMIT_SHARE:.0%} of its {JOB_LIMIT_MINUTES:.0f} min job limit: split it in SHARDS (and in unit-test.yml's matrix)"
+        for shard, minutes in totals.items()
+        if planned and minutes > MAX_SHARD_MINUTES
+    ]
+    return too_long + [
         f"{shard} has {minutes:.1f} min of tests, over {limit:.1f} "
-        f"({MAX_OVER_MEAN} x the {mean:.1f} min average): move paths out of it in SHARDS"
+        f"({over_mean} x the {mean:.1f} min average): move paths out of it in SHARDS"
         for shard, minutes in totals.items()
         if minutes > limit
+    ]
+
+
+# The share of a shard's test files that may have no measured minutes. Past it the
+# balance check is reading zeros: 1,250 new test directories' files once counted
+# as nothing while the shard holding them ran into the job's time limit. Files
+# added since the last refresh stay well under it.
+MAX_UNMEASURED_SHARE = 0.5
+
+
+def unmeasured_problems(durations: dict[str, float], root: Path = PYTHON_ROOT) -> list[str]:
+    owners = owned_paths(root)
+    files = dict.fromkeys(SHARDS, 0)
+    unmeasured = dict.fromkeys(SHARDS, 0)
+    for test_file in test_files(root):
+        shard = owners[nearest_owner(test_file, owners)]
+        files[shard] += 1
+        unmeasured[shard] += test_file not in durations
+    return [
+        f"{shard}: {unmeasured[shard]} of its {files[shard]} test files have no measured minutes: "
+        "refresh unit_shard_durations.json (see the module docstring)"
+        for shard in SHARDS
+        if files[shard] and unmeasured[shard] > files[shard] * MAX_UNMEASURED_SHARE
     ]
 
 
@@ -224,7 +395,16 @@ def main(argv: list[str] | None = None) -> int:
     durations_cmd = sub.add_parser("durations", help="per-file minutes from JUnit reports, as JSON")
     durations_cmd.add_argument("--source", required=True, help="where the reports came from")
     durations_cmd.add_argument("junit", nargs="+", type=Path)
-    sub.add_parser("balance", help="print measured minutes per shard")
+    balance_cmd = sub.add_parser("balance", help="print measured minutes per shard")
+    # unit-test.yml passes this run's own timings: the committed file is a snapshot, and main's merges once grew a
+    # shard past its job's time limit while the snapshot still read balanced.
+    balance_cmd.add_argument("--durations", type=Path, default=DURATIONS, help="a `durations` JSON file")
+    balance_cmd.add_argument(
+        "--reference", type=Path, default=DURATIONS, help="the minutes runner speeds are read against"
+    )
+    median_cmd = sub.add_parser("median", help="each file's median minutes over several `durations` files")
+    median_cmd.add_argument("--source", required=True, help="where the runs came from")
+    median_cmd.add_argument("runs", nargs="+", type=Path)
     ns = parser.parse_args(argv)
     if ns.command == "list":
         print("\n".join(SHARDS))
@@ -232,18 +412,26 @@ def main(argv: list[str] | None = None) -> int:
         print("true" if shard_owns(ns.shard, ns.test_file) else "false")
     elif ns.command == "args":
         print("\n".join(pytest_args(ns.shard)))
-    elif ns.command == "durations":
+    elif ns.command in ("durations", "median"):
+        files = file_minutes(ns.junit) if ns.command == "durations" else median_durations(
+            [load_durations(run) for run in ns.runs]
+        )
         print(json.dumps({
             "_source": ns.source,
             "_units": "Minutes of test time per file, summed over xdist workers; "
                       "a shard's wall clock is about its total / 4 plus setup and collection.",
-            "files": file_minutes(ns.junit),
+            "files": files,
         }, indent=1))
     else:
-        totals = shard_minutes(load_durations())
+        durations = load_durations(ns.durations)
+        measured = shard_minutes(durations)
+        speeds = runner_speeds(durations, load_durations(ns.reference))
+        totals = {shard: minutes / speeds[shard] for shard, minutes in measured.items()}
         for shard, minutes in sorted(totals.items(), key=lambda item: -item[1]):
-            print(f"{shard:14} {minutes:6.1f} min")
-        problems = balance_problems(totals)
+            print(f"{shard:18} {minutes:6.1f} min  ({measured[shard]:.1f} measured, runner {speeds[shard]:.2f}x)")
+        problems = unmeasured_problems(durations) + balance_problems(
+            totals, planned=ns.durations.resolve() == DURATIONS.resolve()
+        )
         print("\n".join(problems) or "balanced")
         return 1 if problems else 0
     return 0

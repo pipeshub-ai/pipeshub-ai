@@ -1,0 +1,73 @@
+import { createUnitOfWork } from '../../../../../libs/repositories/doc-store';
+import type { Tx } from '../../../../../libs/repositories/uow';
+import { isReplicaSet } from '../../../../../libs/utils/replica-set';
+import { IMessage, StoredId } from '../../../types/conversation.interfaces';
+import { runIdOfRow } from '../privacy/label';
+import { fencedWrite } from './fenced-write';
+import { LeaseHandle } from './run-lease';
+
+/**
+ * What a turn's terminal writes need to know. `lease` is absent when nothing is
+ * fenced; the authorship fields are written either way.
+ */
+export interface TurnRun {
+  readonly lease?: LeaseHandle;
+  /** The run id the client sent (`sentRunId`): without a lease the request passes it on, so the AI backend runs under it. */
+  readonly runId?: string;
+  readonly requestedBy?: StoredId;
+  /** The `user_query` row this turn answers. */
+  readonly inReplyTo?: StoredId;
+  /** Set when an agent other than the conversation's own answers this turn; stamped on every row the turn writes. */
+  readonly respondingAgentKey?: string;
+  /** A regeneration: the id of the answer row this turn writes its new answer over (same `_id`), for those who watch it. */
+  readonly replaces?: string;
+  /** A regeneration that edits its question: the new question, saved with the new answer and shown with it meanwhile. */
+  readonly editedQuestion?: string;
+  /** The turn's model was given what earlier turns' tools returned (`givesEarlierResults`): every row it writes says so. */
+  readonly earlierResults?: true;
+  /** The agents the turn's rows are kept to the users of (`IMessage.agentUsersOnly`); stamped on every row it writes. */
+  readonly agentUsersOnly?: readonly string[];
+}
+
+/**
+ * Stamps a row a turn produces (`bot_response`, `error`, `tool_call`) with who asked, what it answers, which run wrote it
+ * and the agents its turn is kept to the users of.
+ */
+export const stampTurnRow = (message: IMessage, run?: TurnRun): IMessage => {
+  if (run === undefined) return message;
+  // Without a lease (the flag off) the AI backend's own run, which the files the run writes name too: the id the client
+  // sent, else the one the answer's steps name. A row that names no run cannot be found as the writer of its files.
+  const runId = run.lease?.runId ?? run.runId ?? runIdOfRow(message);
+  return {
+    ...message,
+    ...(run.requestedBy && { requestedBy: String(run.requestedBy) }),
+    ...(run.inReplyTo && { inReplyTo: String(run.inReplyTo) }),
+    ...(runId !== undefined && { runId }),
+    ...(run.respondingAgentKey && {
+      respondingAgentKey: run.respondingAgentKey,
+    }),
+    ...(run.earlierResults === true && { earlierResults: true }),
+    ...(run.agentUsersOnly !== undefined &&
+      run.agentUsersOnly.length > 0 && {
+        agentUsersOnly: [...run.agentUsersOnly],
+      }),
+  };
+};
+
+/** The run id a send names (`body.runId`), which the request passes on to the AI backend when it holds no lease. */
+export const sentRunId = (body: unknown): { runId?: string } => {
+  const runId = (body as { runId?: unknown } | null | undefined)?.runId;
+  return typeof runId === 'string' && runId !== '' ? { runId } : {};
+};
+
+/** Runs a turn write fenced on the lease, or plainly in `tx` when the turn holds none. */
+export const turnWrite = <T>(
+  run: TurnRun | undefined,
+  tx: Tx | null | undefined,
+  fn: (tx: Tx | null) => Promise<T>,
+): Promise<T> => (run?.lease ? fencedWrite(run.lease, fn, tx) : fn(tx ?? null));
+
+/** One short unit of work: a transaction on PostgreSQL and on a Mongo replica set, plain writes on a standalone server. */
+export const inShortTransaction = <T>(
+  work: (tx: Tx) => Promise<T>,
+): Promise<T> => createUnitOfWork(isReplicaSet()).run(work);

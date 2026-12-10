@@ -32,13 +32,14 @@ import logging
 import os
 import re
 import stat
-import tempfile
 import threading
 import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
+
+from app.utils.private_dirs import per_user_temp_dir
 
 try:
     import fcntl
@@ -124,6 +125,7 @@ class SharedSlots:
         self._tags: dict[int, bytes] = {}
         self._closed = False
         self.directory = directory
+        # A folder others can read or write, or a link, is refused: its name under /tmp is guessable.
         ensure_private_directory(directory)
         opened: list[int] = []
         try:
@@ -471,15 +473,29 @@ def ensure_private_directory(directory: Path) -> None:
     os.close(_open_private_directory(directory))
 
 
+# An open that creates the file cannot lose its folder, but where two processes create the same file at once some systems (macOS)
+# answer one of them "no such file". Another try finds the file the other process made.
+_CREATE_ATTEMPTS = 5
+
+
+def _create_open(name: "str | Path", dir_fd: int | None) -> int:
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+    for attempt in range(_CREATE_ATTEMPTS):
+        try:
+            return os.open(name, flags, 0o600, dir_fd=dir_fd)
+        except FileNotFoundError:
+            if attempt == _CREATE_ATTEMPTS - 1:
+                raise
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def open_private_file(path: Path, *, dir_fd: int | None = None) -> int:
     """Open (creating) a file we write to, refusing links and files that are not
     ours alone. With *dir_fd*, *path*'s last part is opened relative to that
     directory. Raises ``OSError`` or ``PermissionError``."""
     name: str | Path = path.name if dir_fd is not None else path
     try:
-        fd = os.open(
-            name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dir_fd,
-        )
+        fd = _create_open(name, dir_fd)
     except OSError as exc:
         if exc.errno != errno.ELOOP:
             raise
@@ -602,7 +618,7 @@ def shared_slots_directory(name: str) -> Path | None:
                 "Ignoring %s=%r: it must be an absolute path, the same for every process",
                 _STATE_DIR_ENV, override,
             )
-    primary = Path(tempfile.gettempdir()) / leaf
+    primary = Path(per_user_temp_dir(name))
     unsafe = _unsafe_ancestor(primary)
     if unsafe is None:
         return primary

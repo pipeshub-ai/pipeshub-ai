@@ -1,100 +1,210 @@
 'use client';
 
-import React, { useState, useMemo, useRef, useCallback, useEffect } from 'react';
+import React, {
+  useState,
+  useMemo,
+  useRef,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useContext,
+} from 'react';
 import { Box, Button, Callout, Flex, Text } from '@radix-ui/themes';
 import { SelectedCollections } from '../selected-collections';
 import { AppliedFilters } from '../applied-filters';
-import { ResponseTabs } from './response-tabs';
+import { hasComposerApplied, withTurnComposerFilters } from '../../stores/composer-filters-store';
+import { ResponseTabs, responseTabIds } from './response-tabs';
 import { ConfidenceIndicator } from './confidence-indicator';
 import { SearchDegradedNote } from './search-degraded-note';
 import { AccessNotices, type AccessNotice } from '@/app/components/feedback/access-notice';
+import { LimitedSourcesNote } from '@/app/components/license-notices/limited-sources-note';
 import { AnswerContent } from './answer-content';
 import { QuoteSelectionLayer } from './quote-selection-toolbar';
 import { StatusMessageComponent } from './status-message';
 import { MessageActions } from './message-actions';
 import { SourcesTab } from './response-tabs/citations/sources-tab';
 import { CitationsTab } from './response-tabs/citations/citations-tab';
-import { ArtifactsPanel, isArtifactGone } from './artifacts-panel';
+import { ArtifactsPanel } from './artifacts-panel';
+import { useArtifactActions } from './use-artifact-actions';
+import { ApprovalInteraction, InteractionReceipt, QueuedInteraction, type InteractionState } from './interaction-card';
+import { connectWaitingLine } from './connect-card';
+import { VerificationPanel } from './run-gate-cards';
+import { FilesChanged } from './files-changed';
+import { RunSummary } from './run-summary';
+import { NotFoundNotice } from './not-found-notice';
+import { CouldNotDoNotice } from './could-not-do-notice';
+import { cardWords, type CardWords } from './grounding-card';
+import { notFoundOf, withoutNotFoundLine } from '../../subject-not-found';
+import { couldNotDoOf, withoutLeadLine } from '../../could-not-do';
+import { CloneUnavailableCards, OutsideAccess } from './outside-access';
+import { changedFilesFromArtifacts, changedFilesFromEngine, type ChangedFile } from '../../engine-steps';
+import { MemoryChip } from './memory-chip';
+import { useTurnMemories } from '../../hooks/use-turn-memories';
+import { AttachmentChip } from './attachment-chip';
+import { decideApproval, decideApprovals, decidedRuns } from '../../approvals';
+import { streamMessageForSlot } from '../../streaming';
+import { buildStreamChatRequestForSlot } from '../../runtime';
 import {
   AskUserQuestionCard,
+  answerSummary,
   askUserQuestionOwnsRow,
   showsStoppedMarker,
+  stoppedOnCardAnswer,
   buildResumeMessage,
   isAskUserQuestionExpired,
+  normalizeAskUserQuestionPayload,
 } from './ask-user-question-card';
-import { McpConnectRequiredCard } from './mcp-connect-required-card';
+import {
+  activeInteractionKey,
+  approvalAnchor,
+  groupApprovals,
+  isOpenGroup,
+  mergeApprovals,
+  openCalls,
+  orderInteractions,
+  partAnchors,
+  questionAnchor,
+  savedApprovals,
+  waitingSince,
+  type ApprovalGroup,
+  type PlacedInteraction,
+} from '../../interactions';
+import { ErrorNextStep } from './error-next-step';
+import { ConnectToolsCard } from './connect-tools-card';
+import { UnavailableToolsNotice } from './unavailable-tools-notice';
 import { McpSignInCard } from './mcp-sign-in-card';
-import { ToolApprovalCard, ToolApprovalReceipts } from './tool-approval-card';
+import { ToolApprovalCard, ToolApprovalReceipts, ToolApprovalStubNotice } from './tool-approval-card';
+import { FloatedAskPointer } from '../job-ask/floated-ask-pointer';
+import { floatsGroup, pointerKey, useFloatedAsks } from '../job-ask/job-asks';
 import {
   answeredToolApproval,
+  findApprovalStub,
   findToolApproval,
+  hasApprovalCard,
   hasApprovedCall,
   settledToolApprovals,
   withoutWaitingLine,
 } from '../../tool-approval';
 import { mcpSignInServers } from '../../mcp-sign-in';
-import { mcpConfigMissingDetails, type ChatStreamErrorInfo } from '../../stream-error';
-import { AgentActivityTimeline, CollapsibleActivitySection, getVisibleRootParts, hasMultiStepActivity } from './agent-activity';
+import { cannotRun, toolsBlockedDetails, type ChatStreamErrorInfo } from '../../stream-error';
+import type { UnavailableTool } from '../../unavailable-tools';
+import { TurnJobs } from './job-card/turn-jobs';
+import { useIsJobPart } from './job-card/job-parts';
+import { AgentActivityTimeline, CollapsibleActivitySection, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
+import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
-import { streamMessageForSlot } from '../../streaming';
-import { buildStreamChatRequestForSlot } from '../../runtime';
+import { answerQuestionCard } from '../../question-answer';
+import { questionSendKey, useCardSend } from '../../card-send';
+import { admissionRefusalText, answerErrorText, isCutOffAnswer, oneClickStep } from '../../harness-errors';
+import { CardSendNotice } from './card-send-notice';
+import { SentPasteChip } from './sent-paste-chip';
+import { AnswerFailed } from './answer-failed';
+import { RunErrorCard } from './run-error-card';
+import { chatSlots } from '@/config';
+import type { ChatResponseLayout, ChatResponseParts } from '../../chat-extension';
+import { withoutFailedTurn, type MessagePair, type RetryTurn } from './message-pairs';
 import { useCommandStore } from '@/lib/store/command-store';
 import { useChatStore } from '../../store';
-import { useRenderSlotId } from './render-slot';
+import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { debugLog } from '../../debug-logger';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { buildAssistantApiFilters, type ConversationMessage, type AskUserQuestionAnswer, type AskUserQuestionPayload, type AttachmentRef, type ConfidenceLevel, type ModelInfo, type StatusMessage, type ResponseTab, type ChatArtifact, type AppliedFilters as AppliedFiltersData, type AppliedFilterNode, type MessagePart } from '../../types';
+import {
+  buildAssistantApiFilters,
+  type ConversationMessage,
+  type AskUserQuestionAnswer,
+  type AskUserQuestionPayload,
+  type AttachmentRef,
+  type ConfidenceLevel,
+  type ModelInfo,
+  type StatusMessage,
+  type ResponseTab,
+  type ChatArtifact,
+  type AppliedFilters as AppliedFiltersData,
+  type AppliedFilterNode,
+  type MessagePart,
+} from '../../types';
+import { AnswerPanelScope } from '../answer-panel/answer-panel-store';
+import {
+  SourcesButton,
+  sourceConnectors,
+} from '../answer-panel/sources-button';
+import type { SentCommand } from '../../commands';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { getMimeTypeExtension } from '@/lib/utils/file-icon-utils';
+import type { CutShortReason } from '@/lib/contracts/harness/generated/core/enums';
+import { budgetScopeOf, cutShortOf } from '../../cut-short';
+import type { BudgetScope } from '../../types';
+import { CutShortNotice } from './cut-short-notice';
+import { OutcomeNotice } from './outcome-notice';
+import { useLiveRunCost } from './use-live-run-cost';
+import { hasLegacyOutcomeWords, runOutcomeOf } from '../../run-outcome';
 import type { CitationMaps, CitationCallbacks } from './response-tabs/citations';
 import { emptyCitationMaps } from './response-tabs/citations';
 import { repairStreamingMarkdown } from '../../utils/repair-streaming-markdown';
-import { processMarkdownContent } from '../../utils/process-markdown-content';
-import { extractAnswerMarkers, isSignedUrl, isTrustedApiUrl } from '../../utils/parse-download-markers';
-import { isAskUserQuestionTool, splitPartsAtQuestion } from '../../utils/tool-display';
-import { BELOW_APP_KEYS, hasAnyFilter } from '../../utils/tree-selection';
+import { citedAnswer, type CitedAnswer } from '../../utils/cited-answer';
+import { extractAnswerMarkers } from '../../utils/parse-download-markers';
+import { isAskUserQuestionTool, isRefusedQuestion } from '../../utils/tool-display';
+import { hasAnyFilter } from '../../utils/tree-selection';
+import { mentionedNodes } from '../../utils/node-mentions';
 import { DownloadTasks } from './download-tasks';
+import { useDecisionAuthority } from '../../hooks/use-decision-authority';
+import { approvalAskRules } from '@/config';
+import { ViewActivityButton } from '../activity-panel/activity-panel-host';
+import { RunCommandActions } from './run-command-actions';
+import { sentRunLine } from '../../sandbox-commands';
+import { ContextCompactedRow } from './context-compacted-row';
+import { useMessageRun } from '../activity-panel/use-activity-run';
+import { useRunAgentVersion } from '../../hooks/use-run-agent-version';
+import { RunVersionLabel } from './run-version-label';
 import {
-  isPresentationFile,
   isDocxFile,
-  isLegacyWordDocFile,
   resolvePreviewMimeAfterStream,
+  streamRecordForPreview,
 } from '@/app/components/file-preview/utils';
-import { KnowledgeBaseApi } from '@/knowledge-base/api';
+import { KnowledgeBaseApi, KnowledgeHubApi } from '@/knowledge-base/api';
+import type { KnowledgeHubApiResponse, NodeType } from '@/knowledge-base/types';
+import { FolderDetailsSidebar } from '@/knowledge-base/components/dialogs/folder-details-sidebar';
 import { TextPreviewDialog } from '../text-preview-dialog';
 import { isPastedTextAttachment } from '../../utils/paste-attachment';
 import { useTranslation } from 'react-i18next';
 import { CitationMessageRowKeyContext } from './response-tabs/citations/citation-popover-control';
 import { useInlineCitationPopoverStore } from './response-tabs/citations/citation-popover-store';
+import { useNarrationGlide } from './narration-glide';
+import { useMinutesLeft } from './use-minutes-left';
+import { useChatPageOptions } from '../../chat-page-options';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+
+/** The question's time: the clock today, the date and the clock before today. */
+function formatQuestionTime(isoString: string): string {
+  const date = new Date(isoString);
+  if (isNaN(date.getTime())) return '';
+  const time = { hour: 'numeric', minute: '2-digit' } as const;
+  return date.toDateString() === new Date().toDateString()
+    ? date.toLocaleTimeString(undefined, time)
+    : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...time });
+}
 
 // Stable empty reference — avoids creating new objects in default params
 const EMPTY_CITATION_MAPS: CitationMaps = emptyCitationMaps();
 
-function formatMessageTime(isoString: string): string {
-  const date = new Date(isoString);
-  if (isNaN(date.getTime())) return '';
-  const now = new Date();
-  const isToday = date.toDateString() === now.toDateString();
-  const timeStr = date.toLocaleTimeString(undefined, {
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-  if (isToday) return timeStr;
-  return date.toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-}
+// The card every chat draws the run's work in. No bottom padding: the activity inside ends with its own bottom
+// margin. A step of light above the page, as wide as the answer column; it sets the work apart, so no rule follows it.
+const ACTIVITY_CARD_STYLE: React.CSSProperties = {
+  border: '1px solid var(--olive-5)',
+  background: 'var(--olive-2)',
+  borderRadius: 'var(--radius-3)',
+  padding: 'var(--space-3) var(--space-3) 0',
+  marginBottom: 'var(--space-5)',
+};
 
-function buildQuestionCardReadAloudText(payload: AskUserQuestionPayload): string {
+function buildQuestionCardReadAloudText(payload: AskUserQuestionPayload, words: CardWords): string {
   const parts: string[] = [];
-  if (payload.userIntent) parts.push(payload.userIntent);
+  if (payload.userIntent) parts.push(words.intent(payload.userIntent));
   payload.questions.forEach((q, i) => {
-    parts.push(`Question ${i + 1}: ${q.question}`);
-    q.options.forEach((opt) => parts.push(`Option: ${opt.label}`));
+    parts.push(`Question ${i + 1}: ${words.question(q.question)}`);
+    q.options.forEach((opt) => parts.push(`Option: ${words.label(opt.label)}`));
   });
   return parts.join('. ');
 }
@@ -103,7 +213,7 @@ interface FeedbackInfo {
   value?: 'like' | 'dislike';
 }
 
-interface ChatResponseProps {
+export interface ChatResponseProps {
   question: string;
   answer: string;
   citationMaps?: CitationMaps;
@@ -117,12 +227,23 @@ interface ChatResponseProps {
   /** Collections attached to this message (e.g. KB filters the user selected) */
   collections?: Array<{ id: string; name: string }>;
   appliedFilters?: AppliedFiltersData;
+  /** More of what the question was scoped to, drawn with the applied-filter chips (`chatExtension.pairs.filterExtras`). */
+  filterExtras?: React.ReactNode;
+  /** Where in the question the server wrote the word for a source the reader can't open. */
+  withheldSources?: readonly number[];
   /** Backend _id of the bot_response message (used for regenerate) */
   messageId?: string;
   /** Whether this is the last bot message in the conversation */
   isLastMessage?: boolean;
   /** This reply's row in the thread (`messagePairs[].key`): an approval card's answer carries it on. */
   rowId?: string;
+  /**
+   * The row's identity on screen, which stays the same when the streamed reply is swapped for the saved one.
+   * Not read while the answer shows the step timeline (it has no clock to key).
+   */
+  renderKey?: string;
+  /** The page joined this run part-way (reloaded mid-answer). Not read while the answer shows the step timeline. */
+  resumed?: boolean;
   /** Streaming content — only passed for the currently-streaming message */
   streamingContent?: string;
   /** Current status message — only passed for the currently-streaming message */
@@ -132,7 +253,7 @@ interface ChatResponseProps {
   /** Artifacts generated during streaming (coding sandbox, etc.) */
   streamingArtifacts?: ChatArtifact[];
   /** recordId -> highest version seen anywhere in this conversation (see `MessageList`) — powers the "newer version available" hint on older cards. */
-  latestArtifactVersions?: Map<string, number>;
+  latestArtifactVersions?: ReadonlyMap<string, number>;
   /** Live agent-activity transcript — only passed for the currently-streaming message. */
   streamingParts?: MessagePart[];
   /** Persisted agent-activity transcript from `ConversationMessage.parts` (absent for older messages). */
@@ -146,21 +267,45 @@ interface ChatResponseProps {
   createdAt?: string;
   /** Attachments uploaded with this user query (PDF / JPEG / PNG). */
   attachments?: AttachmentRef[];
+  /** The /command the question was sent as (SLASH1). */
+  command?: SentCommand;
   /** Persisted ask_user_question payload from a historical tool_call — renders read-only question card */
   persistedAskUserQuestion?: AskUserQuestionPayload;
   persistedAskUserQuestionAnswers?: Record<string, AskUserQuestionAnswer>;
+  /** The card was answered, with none of what was picked readable here: it reads as answered, never as skipped. */
+  persistedAskUserQuestionAnswerWithheld?: boolean;
   /** Persisted feedback value from the backend — initialises the like/dislike button state */
   feedbackInfo?: { value?: 'like' | 'dislike' };
   /** Set when this response was cut short by a user-initiated Stop (see `IMessage.status`, Node). */
   status?: 'stopped';
+  /** The limit that cut the run's work short (BUDGETEND): the answer is what it gathered, with a notice. */
+  truncatedBy?: CutShortReason;
+  /** With `truncatedBy` `budget`: which budget beyond the run's own ran out (C9.06, WP-51); `budgetStopLines` words it. */
+  budgetScope?: BudgetScope;
+  /** ANSWER-CONTRACT-FU-2: the saved message's not-found fact, read when its final part is a live one. */
+  notFound?: unknown;
+  /** R32REPO-FU-1: the saved message's "could not do" fact, read the same way. */
+  limits?: unknown;
   /** The server's error code and details when this reply is a failed run. */
   streamError?: ChatStreamErrorInfo;
+  /** Tools the person asking had not connected; the answer went on without them. */
+  unavailableTools?: UnavailableTool[];
+  /** The run failed: `answer` is the error text. */
+  failed?: boolean;
+  /** Resend the turn; offered on a failed last answer to someone who can send in this chat. */
+  onRetry?: (turn: RetryTurn) => void;
+  /** Ask again, where an extension's own list sends it as it sends any question of its own. */
+  onAskAgain?: (turn: RetryTurn) => void;
+  /** The viewer can send in this chat; regenerate, and quoting the answer, are offered only then. */
+  canSend?: boolean;
   /**
    * No assistant row exists for this question (see `buildMessagePairs`). The
    * question is drawn on its own: an answer area, tabs and message actions
    * would all be empty controls over a reply that was never produced.
    */
   unanswered?: boolean;
+  /** The durable run that wrote this answer, when the saved message names it (CTL-3: its activity and plan). */
+  runId?: string;
   /** The answer is withheld: show why, and a way to ask again. */
   answerHidden?: ConversationMessage['answerHidden'];
   /**
@@ -168,18 +313,32 @@ interface ChatResponseProps {
    * reply cannot be regenerated or re-answered while two answers compete.
    */
   columnMode?: boolean;
+  /** The pair this row draws, for row extensions. */
+  pair?: MessagePair;
+  /** Row layout from the list body. */
+  layout?: ChatResponseLayout;
 }
 
-/**
- * The nodes the question named with @, to show as chips in it. A message saved
- * before that was recorded falls back to its folders and records: an app or a
- * collection is often named like an ordinary word.
- */
-function mentionedNodes(applied: AppliedFiltersData | undefined): AppliedFilterNode[] {
-  if (!applied) return [];
-  const all = [...(applied.apps ?? []), ...(applied.kb ?? []), ...BELOW_APP_KEYS.flatMap((key) => applied[key] ?? [])];
-  if (all.some((node) => typeof node.mentioned === 'boolean')) return all.filter((node) => node.mentioned);
-  return BELOW_APP_KEYS.flatMap((key) => applied[key] ?? []);
+/** The newest preview request across every reply row: the preview is one shared panel, so a request from another row is stale too. */
+let latestPreviewRequest = 0;
+
+type HiddenReason = NonNullable<ChatResponseProps['answerHidden']>['reason'];
+
+/** The hidden-answer notice for its reason: what hid it, and what the reader can do; "ask again" only beside the button. */
+function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string {
+  switch (reason) {
+    case 'access_check_unavailable':
+      return 'chat.answerHidden.unconfirmed';
+    case 'personal':
+    case 'agent':
+    case 'deleted':
+    case 'stopped':
+      return `chat.answerHidden.notTheirs.${reason}`;
+    case 'no_longer_accessible':
+      return offersAskAgain ? 'chat.answerHidden.lost' : 'chat.answerHidden.lostReader';
+    default:
+      return 'chat.answerHidden.lostReader';
+  }
 }
 
 export const ChatResponse = React.memo(function ChatResponse({
@@ -194,7 +353,10 @@ export const ChatResponse = React.memo(function ChatResponse({
   modelInfo,
   collections,
   appliedFilters,
+  filterExtras,
+  withheldSources,
   attachments,
+  command,
   messageId,
   isLastMessage = false,
   rowId,
@@ -209,20 +371,48 @@ export const ChatResponse = React.memo(function ChatResponse({
   createdAt,
   persistedAskUserQuestion,
   persistedAskUserQuestionAnswers,
+  persistedAskUserQuestionAnswerWithheld,
   feedbackInfo,
   status,
+  truncatedBy,
+  budgetScope,
+  notFound: savedNotFound,
+  limits: savedLimits,
   streamError,
+  unavailableTools,
+  failed = false,
+  onRetry,
+  onAskAgain,
+  canSend = true,
   unanswered = false,
+  runId,
   answerHidden,
   columnMode = false,
+  pair,
+  layout,
 }: ChatResponseProps) {
   debugLog.tick('[chat] [ChatResponse]');
   const { t } = useTranslation();
-  const mcpConnectDetails = isStreaming ? null : mcpConfigMissingDetails(streamError);
-  // The reply failed (the provider was rate limiting, overloaded, ...): its text says why,
-  // shown as an error so it doesn't read like an answer.
-  const answerFailed = !isStreaming && !!streamError && !mcpConnectDetails;
+  const blockedTools = isStreaming ? null : toolsBlockedDetails(streamError);
+  // The reply failed (the provider was rate limiting, overloaded, ...): its text says why, shown as an error so it
+  // doesn't read like an answer. A run stopped on tools it could not use shows their card instead.
+  const answerFailed = !isStreaming && !blockedTools && (failed || !!streamError);
+  // A failed answer whose typed step is New chat or Reload (the conversation is gone, the page is out of date): sending the same turn again
+  // (Regenerate, Edit) would be refused again, so those actions are not offered, and the card's retry gives way to that step.
+  const failedStep = answerFailed && streamError?.source ? oneClickStep(streamError.source, streamError.code) : null;
+  const stepIsNotARetry = failedStep === 'new_conversation' || failedStep === 'reload';
   const isMobile = useIsMobile();
+  const ext = chatSlots.useResponseExtension({ pair, layout, question, isStreaming, isLastMessage, unanswered });
+  // From 1024px a chat's own list has the column beside it, which takes the answer's tabs whether it is open or shut.
+  const panelScope = useContext(AnswerPanelScope);
+  const { embedded } = useChatPageOptions();
+  const panelTakesTabs = panelScope?.column === true;
+  // From 1024px the tabs are not drawn under the question (the right column, or a room's own panel, holds them), so the
+  // answer starts 16px under the question, with no line between them. Below that the inline tabs follow the question.
+  const wideRow = !unanswered && (panelTakesTabs || ext.headline?.compact === false);
+  // Text that streamed as the answer and moves into the trail glides there (`useNarrationGlide`).
+  const shellRef = useRef<HTMLDivElement>(null);
+  useNarrationGlide(shellRef, isStreaming);
 
   /** Shown only if the stream is active but no SSE status has arrived yet */
   const streamingFallbackStatus = useMemo(
@@ -260,15 +450,31 @@ export const ChatResponse = React.memo(function ChatResponse({
   // we track the active expanded message ID in the slot store.
   const [localTab, setLocalTab] = useState<ResponseTab>('answer');
 
+  const scopedSlotId = useScopedSlotId();
+  const answerSlotId = useAnswerSlotId();
+  // The slot this row renders in (an answer's scope, else the render slot, else the active slot): its approvals,
+  // run and card state. Without a provider that is the active slot, as on the chat page.
+  const rowSlotId = answerSlotId;
   // Read the slot-level activeExpandedMessageId so we can reset to 'answer'
   // when a different message becomes the expanded one.
-  const activeSlotId = useRenderSlotId();
-  // Asks the same question again as a new turn of this chat, answered with today's access.
+  // Reads the chat again, so the access check that could not run is asked again. Only a read: nothing is sent.
+  const retryAccess = useCallback(() => {
+    const convId = answerSlotId ? useChatStore.getState().slots[answerSlotId]?.convId : null;
+    if (convId) useChatStore.getState().invalidateConversation(convId);
+  }, [answerSlotId]);
+  // Nothing is sent while an answer is being written here, so the button says so.
+  const askAgainWaits = useChatStore((s) => Boolean(answerHidden && answerSlotId && s.slots[answerSlotId]?.isStreaming));
+  // Asks the same question again as a new turn of this answer's chat, answered with today's access.
   const askAgain = useCallback(() => {
-    const slot = activeSlotId ? useChatStore.getState().slots[activeSlotId] : null;
+    const slot = answerSlotId ? useChatStore.getState().slots[answerSlotId] : null;
     // Two answers compete in a Compare column: one is chosen, not asked again.
-    if (columnMode || !activeSlotId || !slot || slot.isStreaming) return;
-    const request = buildStreamChatRequestForSlot(activeSlotId, question);
+    if (columnMode || !answerSlotId || !slot || slot.isStreaming) return;
+    // A group chat's question has to name who it asks, and goes the way its own questions go.
+    if (onAskAgain) {
+      onAskAgain({ question, attachments, collections, appliedFilters, exactScope: true });
+      return;
+    }
+    const request = buildStreamChatRequestForSlot(answerSlotId, question);
     if (!request) return;
     // The turn's own scope and files, not what the composer holds now. The server's usual
     // checks apply: a file the person can no longer read is refused as always.
@@ -287,183 +493,142 @@ export const ChatResponse = React.memo(function ChatResponse({
       request.filters = { apps: [], kb: [] };
     }
     if (attachments && attachments.length > 0) request.attachments = attachments;
-    void streamMessageForSlot(activeSlotId, question, request);
-  }, [activeSlotId, question, appliedFilters, attachments, columnMode]);
+    void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, appliedFilters));
+  }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain]);
   const activeExpandedMessageId = useChatStore((s) =>
-    activeSlotId ? s.slots[activeSlotId]?.activeExpandedMessageId ?? null : null
+    answerSlotId ? s.slots[answerSlotId]?.activeExpandedMessageId ?? null : null
   );
   const updateSlot = useChatStore((s) => s.updateSlot);
   const setPreviewFile = useChatStore((s) => s.setPreviewFile);
+  const clearPreview = useChatStore((s) => s.clearPreview);
   const setPreviewMode = useChatStore((s) => s.setPreviewMode);
-  // Someone a chat was shared with reads it; the server only lets its owner edit or quote.
-  const isChatOwner = useChatStore((st) =>
-    activeSlotId ? st.slots[activeSlotId]?.isOwner !== false : true,
-  );
 
   /** Attachment currently shown in the lightweight text preview dialog (pasted-text attachments only). */
   const [textPreviewAttachment, setTextPreviewAttachment] = useState<AttachmentRef | null>(null);
 
+  /**
+   * Opens a file in the preview panel. Uploaded attachments show the preview only;
+   * collection and connector records (`withDetails`) also get the Details tab.
+   */
   const handleAttachmentPreview = useCallback(
-    async (att: AttachmentRef) => {
-      setPreviewFile({
-        id: att.recordId,
-        name: att.recordName,
-        url: '',
-        type: att.mimeType,
-        isLoading: true,
-        hideFileDetails: true,
-        showDownload: true,
-      });
-      setPreviewMode('sidebar');
+    async (att: AttachmentRef, options?: { withDetails?: boolean }) => {
+      const requestSeq = ++latestPreviewRequest;
+      // Stale when another file was opened since, or the preview was closed.
+      const isStale = () =>
+        requestSeq !== latestPreviewRequest || useChatStore.getState().previewFile?.id !== att.recordId;
+      const hideFileDetails = !options?.withDetails;
+      const base = { id: att.recordId, name: att.recordName, hideFileDetails, showDownload: true };
+      setPreviewFile({ ...base, url: '', type: att.mimeType, isLoading: true });
+      setPreviewMode('panel');
 
       try {
-        const streamAsPdf =
-          isPresentationFile(att.mimeType, att.recordName) ||
-          isLegacyWordDocFile(att.mimeType, att.recordName);
-        const streamOptions = streamAsPdf ? { convertTo: 'application/pdf' } : undefined;
-        const blob = await KnowledgeBaseApi.streamRecord(att.recordId, streamOptions);
-        const resolvedType = resolvePreviewMimeAfterStream(
-          att.mimeType,
-          att.recordName,
-          blob,
-          !!streamOptions,
+        // Details first, as in All records, so a record that can't be previewed skips the stream.
+        const recordDetails = options?.withDetails
+          ? await KnowledgeBaseApi.getRecordDetails(att.recordId, { suppressErrorToast: true }).catch(() => undefined)
+          : undefined;
+        if (isStale()) return;
+        const record = recordDetails?.record;
+        const mimeType = record?.mimeType || att.mimeType;
+        const name = record?.recordName || att.recordName;
+        const details = {
+          recordDetails,
+          hideFileDetails: hideFileDetails || !recordDetails,
+          webUrl: record?.webUrl || undefined,
+          size: record?.sizeInBytes ?? record?.fileRecord?.sizeInBytes ?? undefined,
+        };
+        if (record?.previewRenderable === false) {
+          setPreviewFile({ ...base, ...details, url: '', type: mimeType, isLoading: false, previewRenderable: false });
+          return;
+        }
+        const { blob, asPdf } = await streamRecordForPreview(
+          (streamOptions) => KnowledgeBaseApi.streamRecord(att.recordId, streamOptions),
+          mimeType,
+          name,
         );
-        const isDocx = isDocxFile(att.mimeType, att.recordName, att.recordName, att.extension, att.extension);
+        if (isStale()) return;
+        const resolvedType = resolvePreviewMimeAfterStream(mimeType, name, blob, asPdf);
+        const extension = record?.fileRecord?.extension ?? att.extension;
+        const isDocx = isDocxFile(mimeType, att.recordName, name, att.extension, extension);
         const url = isDocx ? '' : URL.createObjectURL(blob);
         setPreviewFile({
-          id: att.recordId,
-          name: att.recordName,
+          ...base,
+          ...details,
           url,
           blob: isDocx ? blob : undefined,
           type: resolvedType,
           isLoading: false,
           previewRenderable: true,
-          hideFileDetails: true,
-          showDownload: true,
         });
       } catch (error) {
+        if (isStale()) return;
         setPreviewFile({
-          id: att.recordId,
-          name: att.recordName,
+          ...base,
           url: '',
           type: att.mimeType,
-          error: error instanceof Error ? error.message : 'Failed to load file',
+          error: getUserFacingErrorMessage(error, t('artifacts.previewFailed')),
           isLoading: false,
-          hideFileDetails: true,
-          showDownload: true,
         });
       }
     },
     [setPreviewFile, setPreviewMode],
   );
 
-  /**
-   * Streams `artifact.recordId` at `overrideVersion` (defaulting to
-   * `artifact.version`) and replaces the preview panel's content in place.
-   * Used both for the initial "Preview" click (`ArtifactsPanel.onPreview`)
-   * and for every later version switch (bound back to this same function as
-   * `ChatPreviewFile.onVersionChange`) — one code path, so streaming options
-   * (PDF conversion for PPT/DOCX, mime resolution, DOCX blob handling) never
-   * drift between the two entry points.
-   */
-  const loadArtifactPreview = useCallback(
-    async (artifact: ChatArtifact, overrideVersion?: number) => {
-      const version = overrideVersion ?? artifact.version;
-      const recordId = artifact.recordId;
-      const isSwitch = overrideVersion !== undefined;
-      const latestVersion = recordId ? latestArtifactVersions?.get(recordId) : undefined;
-      const effectiveLatest =
-        latestVersion !== undefined && version !== undefined
-          ? Math.max(latestVersion, version)
-          : latestVersion ?? version;
-      const onVersionChange = recordId
-        ? (v: number) => loadArtifactPreview(artifact, v)
-        : undefined;
+  const artifactActions = useArtifactActions(latestArtifactVersions);
 
-      if (recordId) {
-        // A version switch (not the initial open) — keep the current
-        // content on screen and only flip the small spinner in the version
-        // pill, so the panel doesn't flash back to the loading skeleton.
-        if (isSwitch) {
-          const current = useChatStore.getState().previewFile;
-          if (current?.id === recordId) setPreviewFile({ ...current, isSwitchingVersion: true });
-        }
-        try {
-          const { KnowledgeBaseApi } = await import('@/app/(main)/knowledge-base/api');
-          const streamAsPdf =
-            isPresentationFile(artifact.mimeType, artifact.fileName) ||
-            isLegacyWordDocFile(artifact.mimeType, artifact.fileName);
-          const blob = await KnowledgeBaseApi.streamRecord(recordId, {
-            ...(streamAsPdf ? { convertTo: 'application/pdf' } : {}),
-            ...(version !== undefined ? { version } : {}),
-            // The card shows a deleted artifact itself; a version switch has no card to tell.
-            ...(isSwitch ? {} : { suppressErrorToast: isArtifactGone }),
-          });
-          const resolvedType = resolvePreviewMimeAfterStream(
-            artifact.mimeType,
-            artifact.fileName,
-            blob,
-            streamAsPdf,
-          );
-          const isDocx = isDocxFile(artifact.mimeType, artifact.fileName);
-          const objectUrl = isDocx ? '' : URL.createObjectURL(blob);
+  /** Folder, collection or connector chip: its details panel (nothing to preview). */
+  const [containerDetails, setContainerDetails] = useState<KnowledgeHubApiResponse | null>(null);
+  // The container the user opened last: an earlier, slower response, or one after the sidebar closed, is dropped.
+  const containerRequestRef = useRef<string | null>(null);
 
-          // Release the previous blob URL now that nothing references it —
-          // otherwise every version switch leaks one object URL.
-          const previous = useChatStore.getState().previewFile;
-          if (previous?.url?.startsWith('blob:')) URL.revokeObjectURL(previous.url);
-
-          setPreviewFile({
-            id: recordId,
-            url: objectUrl,
-            blob: isDocx ? blob : undefined,
-            name: artifact.fileName,
-            type: resolvedType,
-            size: artifact.sizeBytes,
-            hideFileDetails: true,
-            showDownload: true,
-            version,
-            latestVersion: effectiveLatest,
-            onVersionChange,
-            isSwitchingVersion: false,
-          });
-          return;
-        } catch (error) {
-          if (isSwitch) {
-            // Keep showing the last successfully loaded version rather than
-            // falling back to a stale/foreign URL below.
-            const current = useChatStore.getState().previewFile;
-            if (current?.id === recordId) setPreviewFile({ ...current, isSwitchingVersion: false });
-            return;
-          }
-          if (isArtifactGone(error)) throw error;
-          // Initial-open failure — fall through to the URL-classification
-          // fallback below (never trusts an arbitrary marker URL, see
-          // `ArtifactsPanel`'s `handleDownload` docstring for the same rule).
-        }
+  /** A node mentioned in, or scoped to, the question: files preview with details, containers show details. */
+  const handleNodePreview = useCallback(
+    async (node: { id: string; name: string; nodeType?: string; mimeType?: string | null; extension?: string | null }) => {
+      if (!node.nodeType || node.nodeType === 'record') {
+        void handleAttachmentPreview(
+          {
+            recordId: node.id,
+            recordName: node.name,
+            mimeType: node.mimeType ?? '',
+            extension: node.extension ?? '',
+            virtualRecordId: '',
+          },
+          { withDetails: true },
+        );
+        return;
       }
-
-      const fallbackUrl = artifact.downloadUrl?.trim();
-      const trusted = !!fallbackUrl && (isTrustedApiUrl(fallbackUrl) || isSignedUrl(fallbackUrl));
-      setPreviewFile({
-        id: artifact.id,
-        url: trusted ? fallbackUrl : '',
-        ...(trusted ? {} : { error: t('artifacts.previewFailed') }),
-        name: artifact.fileName,
-        type: artifact.mimeType,
-        size: artifact.sizeBytes,
-        hideFileDetails: true,
-        showDownload: true,
-        version,
-        latestVersion: effectiveLatest,
-        onVersionChange,
-      });
+      containerRequestRef.current = node.id;
+      try {
+        // Files count towards "Total items", as in the All records details panel.
+        const details = await KnowledgeHubApi.getNodeChildren(node.nodeType as NodeType, node.id, {
+          limit: 1,
+          onlyContainers: false,
+          include: 'counts,permissions,breadcrumbs',
+        });
+        if (containerRequestRef.current === node.id) setContainerDetails(details);
+      } catch {
+        // The API client already showed the error.
+      }
     },
-    [latestArtifactVersions, setPreviewFile, t],
+    [handleAttachmentPreview],
   );
 
   const pendingAskUserQuestion = useChatStore((s) =>
-    activeSlotId ? s.slots[activeSlotId]?.pendingAskUserQuestion ?? null : null
+    answerSlotId ? s.slots[answerSlotId]?.pendingAskUserQuestion ?? null : null
+  );
+  // A card typed past in the chat: its box folds when the reply's run ends, so this row follows the chat's runs.
+  const repliedInChat = Boolean(persistedAskUserQuestion?.repliedInChat);
+  const chatRunning = useChatStore((s) => repliedInChat && Boolean(answerSlotId && s.slots[answerSlotId]?.isStreaming));
+
+  const pendingApprovals = useChatStore((s) =>
+    rowSlotId ? s.slots[rowSlotId]?.pendingApprovals : undefined
+  );
+  const durableRun = useChatStore((s) =>
+    rowSlotId ? s.slots[rowSlotId]?.durableRun ?? null : null
+  );
+  const approvalAuthority = useDecisionAuthority(
+    durableRun,
+    isStreaming && (pendingApprovals?.some((approval) => approval.status === 'pending') ?? false),
+    pendingApprovals?.some((approval) => approval.status === 'pending' && approvalAskRules.holds(approval.reason)) ?? false,
   );
 
   const askQuestionMatchesRow = askUserQuestionOwnsRow(
@@ -471,8 +636,22 @@ export const ChatResponse = React.memo(function ChatResponse({
     citationMessageRowKey,
     messageId,
   );
+  // CARDFAIL: an answer that could not be sent yet: the card keeps the person's choice and says why.
+  const questionSendKeyOfRow =
+    askQuestionMatchesRow && pendingAskUserQuestion ? questionSendKey(pendingAskUserQuestion.assistantMessageId) : null;
+  const questionSend = useCardSend(questionSendKeyOfRow);
+  const questionRetrying = questionSend?.phase === 'retrying' && pendingAskUserQuestion?.status === 'submitted';
+  // A question the person moved past by sending a new message is skipped, not waiting (UXINT-5 D6).
   const questionPending =
-    askQuestionMatchesRow && pendingAskUserQuestion?.status === 'pending';
+    askQuestionMatchesRow && (pendingAskUserQuestion?.status === 'pending' || questionRetrying) && isLastMessage;
+  const interactionWaiting = useChatStore((s) =>
+    rowSlotId ? s.slots[rowSlotId]?.interactionWaiting ?? null : null
+  );
+  const paused = isStreaming && interactionWaiting?.paused === true;
+  const queuedSteers = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.queuedSteers : undefined));
+  const isOwner = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.isOwner : undefined));
+  // Its run acts for whoever asked its question: they connect what it needs (the server lets nobody else).
+  const runIsViewers = ext.askedByViewer ?? isOwner !== false;
 
   // If another message was expanded (or expansion was cleared), reset to 'answer'.
   // We only react when our localTab is non-answer — avoids unnecessary effects.
@@ -488,22 +667,25 @@ export const ChatResponse = React.memo(function ChatResponse({
     prevExpandedRef.current = activeExpandedMessageId;
   }, [activeExpandedMessageId, localTab, messageId]);
 
+  const tabIdBase = useId();
   // Also ensure we reset if the slot switches to a different conversation
   // (activeExpandedMessageId becomes null on slot evict/init).
-  const activeTab = (activeExpandedMessageId === messageId || !messageId)
-    ? localTab
-    : 'answer';
+  const activeTab = panelTakesTabs
+    ? 'answer'
+    : (activeExpandedMessageId === messageId || !messageId)
+      ? localTab
+      : 'answer';
 
   const setActiveTab = useCallback((tab: ResponseTab) => {
     setLocalTab(tab);
-    if (!activeSlotId) return;
+    if (!answerSlotId) return;
     if (tab === 'answer') {
       // Clear expansion only if we own it
-      updateSlot(activeSlotId, { activeExpandedMessageId: null });
+      updateSlot(answerSlotId, { activeExpandedMessageId: null });
     } else {
-      updateSlot(activeSlotId, { activeExpandedMessageId: messageId ?? null });
+      updateSlot(answerSlotId, { activeExpandedMessageId: messageId ?? null });
     }
-  }, [activeSlotId, messageId, updateSlot]);
+  }, [answerSlotId, messageId, updateSlot]);
 
   const setInlineCitationKey = useInlineCitationPopoverStore((s) => s.setActiveKey);
   const prevLocalTabForCite = useRef<ResponseTab>('answer');
@@ -515,29 +697,42 @@ export const ChatResponse = React.memo(function ChatResponse({
   }, [localTab, setInlineCitationKey]);
 
   // Merge streaming citations when streaming, fall back to metadata citations
-  const effectiveCitationMaps = isStreaming && streamingCitationMaps
+  const storedCitationMaps = isStreaming && streamingCitationMaps
     ? streamingCitationMaps
     : citationMaps;
+  // Use streaming content when streaming, otherwise use the final answer.
+  // Apply structural repair to in-progress content only — the final message
+  // from the server is always complete and must not be patched.
+  // The answer's one citation rule (`citedAnswer`, the job reply's too) turns its
+  // links into `[N]` chips with a source behind each: a page it links that no stored
+  // citation covers (an engine's, repeated here) becomes a source of its own, and the
+  // tabs, popover and copy read the same maps as the chips.
+  // Memoized: these are whole-string regex passes, and `ChatResponse` can
+  // re-render for reasons unrelated to content (tab switch, citation
+  // arrival) — recomputing on every such render defeats the point of
+  // memoizing further down the tree in `AnswerContent`.
+  // A row that carries on after its question card holds the text an earlier run saved on it, which is not this
+  // run's answer: while it runs, only what this run streams is shown.
+  const resumesCardRow = isStreaming && Boolean(persistedAskUserQuestion || askQuestionMatchesRow);
+  // Words show the moment they arrive; a sentence said before a tool call moves into the run's box when the call comes.
+  const lastCitedRef = useRef<CitedAnswer | undefined>(undefined);
+  const cited = useMemo(() => {
+    const streamingNow = Boolean(isStreaming && streamingContent);
+    const next = citedAnswer(
+      streamingNow ? repairStreamingMarkdown(streamingContent) : resumesCardRow ? '' : answer,
+      storedCitationMaps,
+      { streaming: streamingNow, previous: lastCitedRef.current },
+    );
+    lastCitedRef.current = next;
+    return next;
+  }, [isStreaming, streamingContent, resumesCardRow, answer, storedCitationMaps]);
+  const processedContent = cited.text;
+  const effectiveCitationMaps = cited.citationMaps;
   // Read via ref (not a `useMemo` dep) by `wrappedCallbacks` below, so that
   // object stays referentially stable across citation-only updates.
   const effectiveCitationMapsRef = useRef(effectiveCitationMaps);
   effectiveCitationMapsRef.current = effectiveCitationMaps;
 
-  // Use streaming content when streaming, otherwise use the final answer.
-  // Apply structural repair to in-progress content only — the final message
-  // from the server is always complete and must not be patched.
-  // Always strip backend citation links → `[N]` so `AnswerContent` can render chips.
-  // Memoized: these are whole-string regex passes, and `ChatResponse` can
-  // re-render for reasons unrelated to content (tab switch, citation
-  // arrival) — recomputing on every such render defeats the point of
-  // memoizing further down the tree in `AnswerContent`.
-  const processedContent = useMemo(
-    () =>
-      processMarkdownContent(
-        isStreaming && streamingContent ? repairStreamingMarkdown(streamingContent) : answer,
-      ),
-    [isStreaming, streamingContent, answer],
-  );
   // Markers are always stripped from the markdown; they become cards only in
   // a saved answer (see `MarkerSource`). While streaming, live cards come
   // solely from the backend's typed artifact events (`streamingArtifacts`),
@@ -552,8 +747,9 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
   const EMPTY_ANSWER_FALLBACK =
     "I wasn't able to generate a response. Please try rephrasing.";
+  // A question the run's rule refused showed no card (`isRefusedQuestion`).
   const hasAskToolPart = (isStreaming ? streamingParts : persistedParts)?.some(
-    (part) => part.type === 'tool_call' && isAskUserQuestionTool(part.toolName),
+    (part) => part.type === 'tool_call' && isAskUserQuestionTool(part.toolName) && !isRefusedQuestion(part),
   );
   const hasQuestionCard = Boolean(
     persistedAskUserQuestion || askQuestionMatchesRow || hasAskToolPart,
@@ -566,38 +762,61 @@ export const ChatResponse = React.memo(function ChatResponse({
     ? streamingArtifacts ?? []
     : persistedArtifacts;
   const currentStatusMessage = currentStatusMessageProp;
-  const streamingStatusToShow =
-    currentStatusMessage ?? (isStreaming && !displayContent ? streamingFallbackStatus : null);
 
   // Live transcript while streaming, persisted transcript after reload —
   // same components render either (see AgentActivityTimeline's docstring).
   // Falls back to nothing for messages saved before this feature shipped.
   const effectiveParts = isStreaming ? streamingParts : persistedParts;
+  const cutShort = cutShortOf(truncatedBy, persistedParts);
+  const sharedBudget = budgetScopeOf(cutShort, budgetScope, persistedParts);
+  // WP-89: the run's settled outcome, worded here; an answer saved before it carries its own English words.
+  const settledOutcome = runOutcomeOf(undefined, persistedParts);
+
+  // Text being written that may yet be narration or the answer, before the run's first step or after one: drawn nowhere
+  // until it is known which (see `holdsLiveText`). Arriving text clears the status, so the run says it is thinking
+  // meanwhile: in the trail, or (no step yet) on the status line under the answer's place.
+  const textHeld = useMemo(() => holdsLiveText(effectiveParts, isStreaming), [effectiveParts, isStreaming]);
+
+  // A run stopped on this row's question waits on the person, not the model: no status line says it is still at work.
+  // The saved row has none either, so the card under the trail stays where it is when that row takes over.
+  // Nor, for anyone but its asker, a run that waits on its asker's card: they see only that it waits (UXINT-5), never
+  // that it is at work. That includes the chat's owner watching a run someone the chat is shared with asked.
+  const waitsOnOwner = isStreaming && !runIsViewers && (interactionWaiting?.count ?? 0) > 0;
+  const streamingStatusToShow = questionPending || waitsOnOwner
+    ? null
+    : currentStatusMessage ?? (isStreaming && (!displayContent || textHeld) ? streamingFallbackStatus : null);
 
   // A multi-step (ReAct) response has at least one tool call, reasoning
-  // block, or sub-agent delegation. The trailing (unsettled) text streams
-  // straight into `AnswerContent` for both simple and multi-step responses
-  // — see `filterRootParts` in `agent-activity.tsx`. This keeps the common
-  // case (trailing text IS the final answer) seamless: it grows in the
-  // answer area as it streams and there's no jump when `RUN_FINISHED`
-  // lands. If it later turns out to be narration (a tool call/reasoning
-  // block follows), it's settled into the timeline and cleared from the
-  // answer buffer in the same update, so it never renders in both places.
+  // block, or sub-agent delegation. The answer is never drawn in its trail:
+  // text being written, before the first step or after one, waits
+  // (`textHeld`) until it reads as the answer or the run ends. Text that
+  // turns out to be narration (a tool call/reasoning block follows) is
+  // settled into the timeline and cleared from the answer buffer in the same
+  // update, so it is only ever drawn in one place.
   const multiStep = useMemo(() => hasMultiStepActivity(effectiveParts), [effectiveParts]);
   // A turn that ended waiting for approval; shown once the reply is settled.
   const toolApproval = useMemo(
-    () => (isStreaming ? null : findToolApproval(effectiveParts)),
-    [effectiveParts, isStreaming],
+    () => (isStreaming || ext.approvalCardAnswered ? null : findToolApproval(effectiveParts)),
+    [effectiveParts, isStreaming, ext.approvalCardAnswered],
   );
   const approvalReceipts = useMemo(() => settledToolApprovals(effectiveParts), [effectiveParts]);
+  // Someone else's card once it no longer waits, as the server says it stands.
+  const approvalStub = useMemo(
+    () => (isStreaming || ext.approvalCardAnswered ? null : findApprovalStub(effectiveParts)),
+    [effectiveParts, isStreaming, ext.approvalCardAnswered],
+  );
   // "Waiting for your approval…" closes a reply that stopped on a card. The card says it while it
   // waits; once answered, the reply carries on in this row, and until its new text streams in the
   // row still holds those words. They are never the answer.
-  const hasApprovalCard = useMemo(
-    () => findToolApproval(effectiveParts) !== null || approvalReceipts.length > 0,
-    [effectiveParts, approvalReceipts],
-  );
-  const answerShown = hasApprovalCard ? withoutWaitingLine(visibleAnswer) : visibleAnswer;
+  const stoppedOnCard = useMemo(() => hasApprovalCard(effectiveParts), [effectiveParts]);
+  // ANSWER-CONTRACT-FU-2: the subject was not found; the chat words that above the answer, which then starts after
+  // the English line saved for surfaces with no UI.
+  const notFound = isStreaming ? null : notFoundOf(persistedParts, savedNotFound);
+  const answerOwn = stoppedOnCard ? withoutWaitingLine(visibleAnswer) : visibleAnswer;
+  // R32REPO-FU-1: what the run could not do is worded the same way, after the not-found line.
+  const couldNotDo = isStreaming ? null : couldNotDoOf(persistedParts, savedLimits);
+  const afterNotFound = notFound !== null ? withoutNotFoundLine(answerOwn, notFound) : answerOwn;
+  const answerShown = couldNotDo !== null ? withoutLeadLine(afterNotFound, couldNotDo.line) : afterNotFound;
   // Regenerating could run an approved call again, or answer a card twice: the server refuses both.
   const ranApprovedCall = useMemo(
     () => hasApprovedCall(effectiveParts) || answeredToolApproval(effectiveParts),
@@ -621,7 +840,9 @@ export const ChatResponse = React.memo(function ChatResponse({
     isLastMessage &&
       !isStreaming &&
       messageId &&
-      activeSlotId &&
+      answerSlotId &&
+      ext.allowRegenerate &&
+      canSend &&
       changeablePayload &&
       !changeablePayload.repliedInChat &&
       !isAskUserQuestionExpired(changeablePayload) &&
@@ -674,51 +895,137 @@ export const ChatResponse = React.memo(function ChatResponse({
     () => (isStreaming || !isLastMessage ? [] : mcpSignInServers(effectiveParts)),
     [effectiveParts, isStreaming, isLastMessage],
   );
-  // Drives both the "Answer" separator and the collapsible-summary wrapper
+  // Drives both the activity card and the collapsible-summary wrapper
   // around a completed activity timeline — computed with the exact same
   // filtering the timeline itself applies, so it never disagrees with what
   // actually renders (e.g. a transcript containing only the isFinal part
-  // and nothing else shows no separator).
+  // and nothing else shows no card).
   const visibleActivityParts = useMemo(
     () => (effectiveParts ? getVisibleRootParts(effectiveParts, isStreaming) : []),
     [effectiveParts, isStreaming],
   );
-  // Collapse control is offered once narration/answer has started (or for
-  // completed messages). While only thinking/tools are streaming, keep the
-  // timeline always-visible with no collapse chrome.
-  const canCollapseActivity =
-    !isStreaming ||
-    !!displayContent ||
-    visibleActivityParts.some((p) => p.type === 'text' && !!p.settled && !p.isFinal);
+  const hasVisibleActivity = visibleActivityParts.length > 0;
+  // BGUI-2: the turn's jobs are drawn once, after its steps (`TurnJobs`); the steps leave them out.
+  const isJob = useIsJobPart();
+  const jobParts = useMemo(() => visibleActivityParts.filter(isJob), [visibleActivityParts, isJob]);
+  const jobAnchors = useMemo(() => new Set(jobParts.flatMap(partAnchors)), [jobParts]);
+  const hasTrail = visibleActivityParts.length > jobParts.length;
+  // BGUI-6: a job's file the answer's own file cards show is drawn once, there.
+  const shownFiles = useMemo(
+    () => new Set(effectiveArtifacts.flatMap((a) => [a.fileName, ...(a.recordId ? [a.recordId] : [])])),
+    [effectiveArtifacts],
+  );
 
-  // With a question card on the row, the work done after it was answered renders
-  // under the card instead of above it.
-  const showPersistedCard = Boolean(persistedAskUserQuestion) && !askQuestionMatchesRow;
-  const showPendingCard = askQuestionMatchesRow && Boolean(pendingAskUserQuestion);
-  const questionSplit = useMemo(() => {
-    if (!rerunAnswers && !showPersistedCard && !showPendingCard) return null;
-    const split = splitPartsAtQuestion(effectiveParts);
-    // A re-run with changed answers streams only the reply to them, so all of it comes after the card.
-    if (!split && rerunAnswers && effectiveParts) return { before: [], after: effectiveParts };
-    return split;
-  }, [effectiveParts, rerunAnswers, showPersistedCard, showPendingCard]);
-  const partsAboveCard = questionSplit ? questionSplit.before : effectiveParts;
-  const partsBelowCard = questionSplit?.after ?? [];
-  // Once the card is answered the run carries on below it, so the live status goes there too.
-  const activityContinuesBelowCard = Boolean(questionSplit) && !questionPending;
-  const visiblePartsAboveCard = useMemo(
-    () => (questionSplit ? getVisibleRootParts(questionSplit.before, isStreaming) : visibleActivityParts),
-    [questionSplit, isStreaming, visibleActivityParts],
+  // UXINT-1/2: what the reply asks of the person, saved and live through one list, each at the row that raised
+  // it, in the order the run asked; the first open one is the call to action, the rest wait their turn.
+  const liveApprovals = isStreaming ? pendingApprovals : undefined;
+  const approvalGroups = useMemo(
+    () => groupApprovals(mergeApprovals(savedApprovals(effectiveParts), liveApprovals ?? [])),
+    [effectiveParts, liveApprovals],
   );
-  const visiblePartsBelowCard = useMemo(
-    () => (questionSplit ? getVisibleRootParts(questionSplit.after, isStreaming) : []),
-    [questionSplit, isStreaming],
+  const rowOfAnchor = useMemo(() => {
+    const rows = new Map<string, number>();
+    visibleActivityParts.forEach((part, index) => {
+      for (const id of partAnchors(part)) if (!rows.has(id)) rows.set(id, index);
+    });
+    return rows;
+  }, [visibleActivityParts]);
+  // A re-run with changed answers streams only the reply to them: its card shows the answers it runs with.
+  const questionPayload =
+    (askQuestionMatchesRow ? pendingAskUserQuestion?.payload : persistedAskUserQuestion) ?? rerunAnswers?.payload;
+  const questionAnswers = useMemo(
+    () => (askQuestionMatchesRow ? pendingAskUserQuestion?.answers : persistedAskUserQuestionAnswers) ?? {},
+    [askQuestionMatchesRow, pendingAskUserQuestion?.answers, persistedAskUserQuestionAnswers],
   );
-  const hasVisibleActivityBelowCard = visiblePartsBelowCard.length > 0;
-  const canCollapseActivityBelowCard =
-    !isStreaming ||
-    !!displayContent ||
-    visiblePartsBelowCard.some((p) => p.type === 'text' && !!p.settled && !p.isFinal);
+  const questionState: 'pending' | 'answered' | 'skipped' | null = !questionPayload
+    ? null
+    : rerunAnswers
+      ? 'answered'
+      : questionPending
+      ? 'pending'
+      : Object.keys(questionAnswers).length > 0 && pendingAskUserQuestion?.status !== 'skipped'
+        ? 'answered'
+        : !askQuestionMatchesRow && persistedAskUserQuestionAnswerWithheld
+          ? 'answered'
+          : 'skipped';
+  // ANSWER-CONTRACT-FU-5: a question is not an answer. A row whose turn ended on its card (still open, skipped by a
+  // new message, or replied to in the chat) shows no confidence; an answered card's row shows its answer's.
+  const endedOnQuestion =
+    questionState === 'pending' || questionState === 'skipped' || (questionState !== null && Boolean(questionPayload?.repliedInChat));
+  const interactions = useMemo(() => {
+    type Placed = PlacedInteraction & ({ kind: 'approval'; group: ApprovalGroup } | { kind: 'question' });
+    const placed: Placed[] = approvalGroups.map((group) => ({
+      kind: 'approval' as const,
+      group,
+      key: group.key,
+      anchor: approvalAnchor(group.items[0]),
+      open: isOpenGroup(group),
+      seq: group.items[0].seq ?? Number.MAX_SAFE_INTEGER,
+    }));
+    if (questionState) {
+      placed.push({ kind: 'question', key: 'question', anchor: questionAnchor(effectiveParts, questionPayload), open: questionState === 'pending', seq: -1 });
+    }
+    return orderInteractions(placed, (anchor) => rowOfAnchor.get(anchor));
+  }, [approvalGroups, questionState, questionPayload, effectiveParts, rowOfAnchor]);
+  // BGUI-4: a job's ask the card over the message box holds is answered there; the transcript keeps a pointer to it,
+  // so it is not this reply's call to action and the root run's own ask stays answerable at its row.
+  const floated = useFloatedAsks();
+  const isFloated = (item: (typeof interactions)[number]): boolean => item.kind === 'approval' && floatsGroup(item.group, floated);
+  const activeKey = activeInteractionKey(interactions.filter((item) => !isFloated(item)));
+  const waitingCount = interactions.reduce(
+    (sum, item) => sum + (!item.open ? 0 : item.kind === 'approval' ? openCalls(item.group) : 1),
+    0,
+  );
+  // WP-64: one step waiting on a connect reads as a plain line in the steps' header, naming the service.
+  const openConnects = interactions.flatMap((item) =>
+    item.open && item.kind === 'approval' ? item.group.items.filter((card) => card.connect && card.status === 'pending') : [],
+  );
+  // WP-97: how long the oldest open card has waited, so a run held for hours says so.
+  const waitingFrom = waitingSince(
+    interactions.flatMap((item) => (item.open && item.kind === 'approval' ? item.group.items : [])),
+  );
+  const waitingLine =
+    waitingCount === 1 && openConnects.length === 1 && openConnects[0].connect
+      ? connectWaitingLine(t, openConnects[0].connect, runIsViewers)
+      : undefined;
+  const waitingAnchors = useMemo(
+    () => new Set(interactions.flatMap((item) => (item.open && item.anchor !== null ? [item.anchor] : []))),
+    [interactions],
+  );
+  // One "Files changed" block for an engine's workspace diffs and a loop run's run_code outputs alike (CTL-4).
+  const changedFiles = useMemo(() => {
+    const fromEngine = changedFilesFromEngine((effectiveParts ?? []).flatMap((part) => (part.type === 'engine_task' ? (part.frames ?? []) : [])));
+    const covered = new Set(fromEngine.map((file) => file.artifactId));
+    return [...fromEngine, ...changedFilesFromArtifacts(effectiveArtifacts).filter((file) => !covered.has(file.artifactId))];
+  }, [effectiveParts, effectiveArtifacts]);
+  const openChangedFile = useCallback(
+    (file: ChangedFile) => {
+      const artifact = effectiveArtifacts.find((candidate) => candidate.recordId === file.artifactId);
+      if (artifact) void artifactActions.onPreview(artifact);
+    },
+    [effectiveArtifacts, artifactActions],
+  );
+  const messageRun = useMessageRun(runId, isLastMessage, { answer: true });
+  // ADR-MEM-03 D2: the latest answer asks what its turn kept; older ones show their own `remember` steps.
+  // A collaborator who started this turn in someone else's conversation reads what it kept too (the route checks the actor).
+  const ownTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true, answer: true });
+  const turnMemories = useTurnMemories(ownTurnRun, isLastMessage && !isStreaming && ownTurnRun !== null);
+  // C10.05: the live cost beside the elapsed time in the steps' header, while the run works.
+  const liveCost = useLiveRunCost(messageRun, isStreaming);
+  const plan = useChatStore((s) => (rowSlotId ? (s.slots[rowSlotId]?.plan ?? null) : null));
+  // The slot holds the plan of the run it streamed last; it belongs to this answer only if that run wrote it.
+  const savedPlan = useMemo(() => planFromParts(effectiveParts), [effectiveParts]);
+  const messagePlan = (plan && messageRun && plan.runId === messageRun.runId ? plan : null) ?? savedPlan;
+  const agentDisplayName = useChatStore((s) => s.agentContextDisplayName);
+  const agentVersion = useRunAgentVersion(messageRun, !isStreaming);
+  const viewActivity = messageRun && !unanswered ? (
+    <Flex as="span" display="inline-flex" align="center" gap="2" wrap="nowrap">
+      <RunVersionLabel agentName={agentDisplayName} version={agentVersion} />
+      <ViewActivityButton run={messageRun} isMobile={isMobile} onClosePreview={clearPreview} />
+    </Flex>
+  ) : null;
+  // The steps the box shows; a stopped reply with none says less.
+  const shownStepCount = visibleActivityParts.length;
 
   // Wrap citation callbacks so that onPreview always receives this message's
   // citationMaps — the panel needs all citations for the previewed record.
@@ -742,38 +1049,288 @@ export const ChatResponse = React.memo(function ChatResponse({
   // Derive counts from citation maps
   const sourcesCount = effectiveCitationMaps.sourcesOrder.length;
   const citationCount = Object.keys(effectiveCitationMaps.citationsOrder).length;
+  const connectors = useMemo(() => sourceConnectors(effectiveCitationMaps), [effectiveCitationMaps]);
+  // The answer's way into the column, on its Sources tab, when the answer drew on something; an extension that sets
+  // its own actions (even none) keeps them.
+  const leadingActions =
+    ext.leadingActions !== undefined
+      ? ext.leadingActions
+      : panelTakesTabs && answerSlotId && rowId && connectors.length > 0
+        ? <SourcesButton slotId={answerSlotId} connectors={connectors} answerKey={rowId} />
+        : undefined;
 
-  const renderActivity = (
-    parts: MessagePart[],
-    collapsible: boolean,
-    currentStatus: StatusMessage | null,
-  ) => {
-    const timeline = (
-      <AgentActivityTimeline
-        parts={parts}
-        isStreaming={isStreaming}
-        currentStatus={currentStatus}
-        citationMaps={effectiveCitationMaps}
-        citationCallbacks={wrappedCallbacks}
+  const decide = useCallback(
+    (
+      item: Parameters<typeof decideApproval>[1],
+      decision: Parameters<typeof decideApproval>[2],
+      scope?: Parameters<typeof decideApproval>[3],
+      reason?: string,
+    ) => {
+      const sid = rowSlotId;
+      if (sid) void decideApproval(sid, item, decision, scope ?? 'once', reason);
+    },
+    [rowSlotId],
+  );
+  const decideEdited = useCallback(
+    (item: Parameters<typeof decideApproval>[1], edits: Record<string, unknown>) => {
+      const sid = rowSlotId;
+      if (sid) void decideApproval(sid, item, 'approved', 'once', undefined, edits);
+    },
+    [rowSlotId],
+  );
+  const decideAll = useCallback(
+    (
+      items: Parameters<typeof decideApprovals>[1],
+      decision: Parameters<typeof decideApprovals>[2],
+      scope?: Parameters<typeof decideApprovals>[3],
+      reason?: string,
+    ) => {
+      const sid = rowSlotId;
+      if (sid) void decideApprovals(sid, items, decision, scope ?? 'once', reason);
+    },
+    [rowSlotId],
+  );
+
+  const renderQuestion = (state: InteractionState) => {
+    if (!questionPayload) return null;
+    if (rerunCard) return rerunCard;
+    if (changingAnswers) return changeAnswersEditor;
+    if (questionState !== 'pending' && questionPayload.repliedInChat) {
+      return <InteractionReceipt tone="muted" status="replied" text={ext.repliedByOther ?? t('askUserQuestion.repliedInChat')} />;
+    }
+    if (questionState === 'skipped') {
+      return <InteractionReceipt tone="muted" status="skipped" text={t('interaction.receipt.skipped')} />;
+    }
+    if (questionState === 'answered' && !rerunAnswers && persistedAskUserQuestionAnswerWithheld && Object.keys(questionAnswers).length === 0) {
+      // Answered by someone whose picks this reader may not read: who answered, never what.
+      return <InteractionReceipt tone="ok" status="answered" text={ext.answeredByOther ?? t('interaction.receipt.answeredWithheld')} />;
+    }
+    if (questionState === 'answered') {
+      const answer = answerSummary(
+        questionPayload, questionAnswers, t('askUserQuestion.somethingElse'), t('askUserQuestion.noPreference'),
+        cardWords(questionPayload, t).label,
+      );
+      return <InteractionReceipt tone="ok" status="answered" text={t('interaction.receipt.answered', { answer })} />;
+    }
+    if (state === 'queued') {
+      const first = questionPayload.questions[0]?.question;
+      return <QueuedInteraction title={first !== undefined ? cardWords(questionPayload, t).question(first) : t('askUserQuestion.quickQuestionSingular')} />;
+    }
+    return (
+      <Flex direction="column" gap="2">
+      <AskUserQuestionCard
+        // An answer sent meanwhile on another page: it opens on that one, as after a reload.
+        key={JSON.stringify(pendingAskUserQuestion?.sentAnswers)}
+        payload={questionPayload}
+        initialAnswers={questionAnswers}
+        status="pending"
+        sending={questionRetrying}
+        active={state === 'active' && !questionRetrying}
+        sentAnswers={pendingAskUserQuestion?.sentAnswers}
+        readOnlyFor={ext.askCardReadOnlyFor}
+        submitHeld={ext.askCardSubmitHeld}
+        onAnswersChange={(nextAnswers) => {
+          const sid = rowSlotId;
+          const p = sid ? useChatStore.getState().slots[sid]?.pendingAskUserQuestion : null;
+          if (!sid || !p) return;
+          useChatStore.getState().updateSlot(sid, {
+            pendingAskUserQuestion: { ...p, answers: nextAnswers },
+          });
+        }}
+        onSubmit={(message, nextAnswers) => {
+          if (rowSlotId) void answerQuestionCard(rowSlotId, message, nextAnswers, ext.decorateResumeRequest);
+        }}
       />
-    );
-    return collapsible ? (
-      <CollapsibleActivitySection parts={parts} isStreaming={isStreaming}>
-        {timeline}
-      </CollapsibleActivitySection>
-    ) : (
-      timeline
+      <CardSendNotice sendKey={questionSendKeyOfRow} refusalText={(code, message) => admissionRefusalText(code ?? 'FAILED', null, message)} />
+      </Flex>
     );
   };
 
-  const renderTabContent = () => {
+  // Sending again cannot lift a refusal only an admin can: the card's text says who to ask.
+  const canRetry = isLastMessage && onRetry !== undefined && ext.allowRegenerate && !ranApprovedCall && !cannotRun(streamError);
+  // While its question card is open again, Submit is what sends the answer: no Try again beside it.
+  const questionWaits =
+    questionPending && !(pendingAskUserQuestion && isAskUserQuestionExpired(pendingAskUserQuestion.payload));
+  // Only the newest answer can be redone in its place: an older failed one of the viewer's is asked again as a new message.
+  const canAskAgain = !isLastMessage && !columnMode && ext.allowRegenerate && !cannotRun(streamError);
+  const retry = () => {
+    const slotId = answerSlotIdNow(scopedSlotId);
+    const slot = slotId ? useChatStore.getState().slots[slotId] : undefined;
+    // The newest answer the server stored as stopped or failed is asked again in its place, as Regenerate does: the
+    // question shows once, for everyone, and the new answer takes the old one's place. A failure only this tab holds
+    // (not stored, or not read back yet) is asked anew.
+    const stored =
+      status === 'stopped'
+        ? messageId
+        : rowId && slot?.rawMessages?.some((m) => m._id === rowId && m.messageType === 'error')
+          ? rowId
+          : undefined;
+    if (canRetry && stored) {
+      useCommandStore.getState().dispatch('showRegenBar', {
+        messageId: stored,
+        text: question,
+        appliedFilters,
+        ...(scopedSlotId ? { slotId: scopedSlotId } : {}),
+      });
+      return;
+    }
+    // The failed copy gives way to the question asked again, so it shows once. A busy chat may not take the send, so it stays.
+    const rows = slot && rowId && !slot.isStreaming && !slot.remoteRunInProgress ? withoutFailedTurn(slot.messages, rowId) : null;
+    if (rows && slotId) updateSlot(slotId, { messages: rows });
+    onRetry?.({ question, attachments, collections, appliedFilters });
+  };
+
+  const anchoredInteractions = new Map<string, React.ReactNode[]>();
+  const looseInteractions: React.ReactNode[] = [];
+  const leadingInteractions: React.ReactNode[] = [];
+  for (const item of interactions) {
+    const state: InteractionState = !item.open ? 'done' : item.key === activeKey ? 'active' : 'queued';
+    const node = (
+      <Box key={item.key} data-testid="interaction" data-interaction-key={item.key} data-state={state}>
+        {item.kind === 'question' ? (
+          renderQuestion(state)
+        ) : isFloated(item) ? (
+          <FloatedAskPointer askKey={pointerKey(item.group) ?? item.key} />
+        ) : (
+          <ApprovalInteraction
+            group={item.group}
+            state={state}
+            onDecide={decide}
+            onDecideAll={decideAll}
+            onApproveEdited={decideEdited}
+            authority={approvalAuthority}
+            conversationChoice
+            subAgent={item.group.items[0].childRunId !== undefined}
+            paused={paused}
+            isOwner={runIsViewers}
+          />
+        )}
+      </Box>
+    );
+    if (item.anchor !== null && rowOfAnchor.has(item.anchor)) {
+      anchoredInteractions.set(item.anchor, [...(anchoredInteractions.get(item.anchor) ?? []), node]);
+    } else if (item.kind === 'question' && rerunAnswers) {
+      // A re-run with changed answers streams only the work after them, so its card leads that work.
+      leadingInteractions.push(node);
+    } else looseInteractions.push(node);
+  }
+  // UXINT-5: someone the conversation is shared with sees that the run waits on its owner, never what for. Not the
+  // asker of the run: the cards it waits on are their own.
+  if (isStreaming && !runIsViewers && isOwner === false && waitingCount === 0 && (interactionWaiting?.count ?? 0) > 0) {
+    looseInteractions.push(
+      <Box key="waiting-owner" data-testid="interaction-waiting-owner">
+        <InteractionReceipt tone="muted" status="waiting" text={t('interaction.waitingForOwner', { count: interactionWaiting?.count ?? 0 })} />
+      </Box>,
+    );
+  }
+  // UXINT-5: a message sent to the running task shows at once, queued, until the run reads it (`user_input`).
+  const read = new Set((effectiveParts ?? []).filter((part) => part.type === 'user_input').map((part) => part.messageSeq));
+  for (const steer of (isStreaming ? queuedSteers : undefined) ?? []) {
+    if (read.has(steer.messageSeq)) continue;
+    looseInteractions.push(
+      <SteeringMessage
+        key={`steer-${steer.messageSeq}`}
+        part={{ type: 'user_input', content: steer.text }}
+        queuedNote={t(waitingCount > 0 ? 'interaction.steerQueuedWaiting' : 'interaction.steerQueued')}
+      />,
+    );
+  }
+  // A job's asks are drawn on its card, after the steps: only the others keep the steps open for themselves.
+  const trailInteractions = interactions.filter((item) => item.anchor === null || !jobAnchors.has(item.anchor));
+  // While the run waits on this row's question, a box with no step is not drawn: the saved row draws none either.
+  const showTimeline =
+    effectiveParts !== undefined &&
+    (hasTrail ||
+      (isStreaming && multiStep && !questionPending) ||
+      (messagePlan?.steps.length ?? 0) >= 2 ||
+      trailInteractions.length > 0);
+  // How sure the model is of its answer, whenever it gave a level, whether or not it read sources. The badge tops the
+  // answer text, under the steps and the cards, so a run with no answer text yet shows none, and a turn that ended on
+  // its question shows none. The level comes with the saved answer: while the answer streams the badge's place is kept,
+  // so its appearing moves nothing. Should the answer end without one (a stop, a model that gave none), the place
+  // closes as the steps fold, with the same motion, and the answer under it is held where the reader has it.
+  const [keptLevelPlace, setKeptLevelPlace] = useState(false);
+  if (isStreaming && answerShown && !textHeld && !keptLevelPlace) setKeptLevelPlace(true);
+  const levelShown = !isStreaming && Boolean(confidence) && !endedOnQuestion;
+  const levelPlaceCloses = keptLevelPlace && !isStreaming && !levelShown && !ext.hideConfidence && !ext.confidenceNote;
+  const levelBadge = ext.hideConfidence
+    ? null
+    : levelShown && confidence
+      ? <ConfidenceIndicator confidence={confidence} marginBottom="0" />
+      : isStreaming || keptLevelPlace
+        ? <ConfidenceIndicator confidence="High" marginBottom="0" placeholder />
+        : null;
+  // An extension's note on the answer goes beside the level, after a dot, or alone in its place: once the answer is
+  // done, the place kept for a level that never came goes, and while it streams the dot keeps its place unseen.
+  const noteBadge = isStreaming || levelShown ? levelBadge : null;
+  const levelLine = ext.confidenceNote ? (
+    <Flex align="center" gap="2" wrap="wrap">
+      {noteBadge}
+      {noteBadge && (
+        <Text
+          size="1"
+          aria-hidden="true"
+          style={{ color: 'var(--text-secondary)', visibility: levelShown ? undefined : 'hidden' }}
+        >
+          ·
+        </Text>
+      )}
+      {ext.confidenceNote}
+    </Flex>
+  ) : (
+    levelBadge
+  );
+  // One element from the first streamed word to the end, so the badge taking its place is the same node.
+  const confidenceBadge = levelLine && (
+    <div className="level-slot" data-open={!levelPlaceCloses}>
+      <div>
+        <div style={{ paddingBottom: 'var(--space-2)' }}>{levelLine}</div>
+      </div>
+    </div>
+  );
+  // Before paint, as the steps' fold does: the scroll box around the answer holds it still while the place closes.
+  useLayoutEffect(() => {
+    if (levelPlaceCloses) shellRef.current?.dispatchEvent(new Event(TRAIL_FOLD_EVENT, { bubbles: true }));
+  }, [levelPlaceCloses]);
+
+  const renderTabContent = (opts?: { padding?: string; flush?: boolean; leadTight?: boolean }) => {
+    // 24px under the question or the tabs, as a margin so it merges with the question's own and with the first
+    // block's (a status line, a heading): the first line lands in one place, with steps or without, live or done.
+    // On a wide row, 16 straight under the question. `flush` (a room's row with no tabs over it) adds none: the
+    // question's or the agent line's own gap is the whole of it. No bottom spacing: the last block's own margin and the actions'
+    // 24px collapse into one gap. A host that draws the answer elsewhere (the answer panel) passes its own padding.
+    const spacing: React.CSSProperties = opts?.padding
+      ? { padding: opts.padding }
+      : { marginTop: opts?.flush ? 0 : wideRow ? 'var(--space-4)' : 'var(--space-5)' };
+    const answerContent = (
+      <AnswerContent
+        content={answerShown}
+        citationMaps={effectiveCitationMaps}
+        citationCallbacks={wrappedCallbacks}
+        isStreaming={isStreaming}
+      />
+    );
     switch (activeTab) {
       case 'answer':
+        if (answerFailed) {
+          // A typed error whose next step is not a retry (the conversation was deleted: New chat; reload) offers that step in
+          // the card's place: sending the same question again would be refused again. A retry is the card's own Try again.
+          // The model stopped mid-answer: what it had shown stays, with the code's notice under it.
+          const cutOffNotice = isCutOffAnswer(streamError?.code) && answer.trim() ? answerErrorText(streamError?.code) : null;
+          return (
+            <Box style={spacing}>
+              {cutOffNotice !== null && <Box mb="3" data-testid="answer-cut-off">{answerContent}</Box>}
+              <AnswerFailed
+                message={cutOffNotice ?? answer}
+                onRetry={stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
+                askAgain={!stepIsNotARetry && !canRetry && canAskAgain}
+              />
+              {stepIsNotARetry && isLastMessage && !blockedTools && <ErrorNextStep error={streamError} question={question} />}
+            </Box>
+          );
+        }
         return (
-          <Box style={{ padding: 'var(--space-4) 0' }}>
-            {/* Show confidence only when not streaming and has answer */}
-            {!isStreaming && confidence && <ConfidenceIndicator confidence={confidence} />}
-
+          <Box style={spacing} className={opts?.flush ? 'answer-lead-flush' : opts?.leadTight ? 'answer-lead-tight' : undefined}>
             {/* Agent activity timeline — thinking / tool calls / sub-agents,
                 streamed live or rendered from the persisted transcript.
                 While streaming, the live status ("Thinking...", "Using
@@ -790,23 +1347,63 @@ export const ChatResponse = React.memo(function ChatResponse({
                 reachable while a multi-step run is active but hasn't
                 produced a visible part yet. Shown on ask_user_question
                 rows too — the card is the question UI, not a reason to
-                hide the tools that ran before it. Only the work up to the
-                question renders here; what ran after it was answered renders
-                under the card. */}
-            {partsAboveCard && (visiblePartsAboveCard.length > 0 || (isStreaming && multiStep && !activityContinuesBelowCard)) &&
-              renderActivity(
-                partsAboveCard,
-                canCollapseActivity || activityContinuesBelowCard,
-                // non-multiStep: null prevents duplicate status with StatusMessageComponent below
-                multiStep && !activityContinuesBelowCard ? streamingStatusToShow : null,
-              )}
+                hide the tools that ran before it. */}
+            <ContextCompactedRow parts={effectiveParts} run={messageRun} />
+            <RunNotices parts={effectiveParts} />
+            {leadingInteractions.length > 0 ? <Box mb="3">{leadingInteractions}</Box> : null}
+            {showTimeline && effectiveParts && (
+              <CollapsibleActivitySection
+                parts={effectiveParts}
+                isStreaming={isStreaming}
+                plan={messagePlan}
+                trailing={viewActivity}
+                startedAt={createdAt}
+                files={changedFiles}
+                waiting={waitingCount}
+                waitingLine={waitingLine}
+                waitingSince={waitingFrom}
+                paused={paused}
+                defaultOpen={approvalGroups.some((group) => decidedRuns.has(group.items[0].runId ?? ''))}
+                cost={liveCost}
+              >
+                <AgentActivityTimeline
+                  parts={effectiveParts}
+                  liftJobs
+                  isStreaming={isStreaming}
+                  // non-multiStep: null prevents duplicate status with StatusMessageComponent below
+                  currentStatus={multiStep && !paused ? streamingStatusToShow : null}
+                  citationMaps={effectiveCitationMaps}
+                  citationCallbacks={wrappedCallbacks}
+                  plan={messagePlan}
+                  anchored={anchoredInteractions}
+                  waiting={waitingAnchors}
+                  unanchored={looseInteractions.length > 0 ? looseInteractions : null}
+                  repliedByOther={ext.repliedByOther}
+                />
+                <FilesChanged files={changedFiles} onOpen={openChangedFile} />
+                {!isStreaming ? <RunSummary run={messageRun} /> : null}
+                {!isStreaming ? <OutsideAccess run={messageRun} /> : null}
+              </CollapsibleActivitySection>
+            )}
+            <TurnJobs
+              jobs={jobParts}
+              anchored={anchoredInteractions}
+              waiting={waitingAnchors}
+              citationMaps={effectiveCitationMaps}
+              citationCallbacks={wrappedCallbacks}
+              shownFiles={shownFiles}
+            />
+            {/* An answer with no steps to fold still offers its run's detail (an engine run's commands). */}
+            {!isStreaming && !showTimeline && viewActivity}
+            {!isStreaming && messageRun ? <RunCommandActions question={question} answer={answer} run={messageRun} /> : null}
+            {!isStreaming && isLastMessage && messageRun ? <CloneUnavailableCards run={messageRun} /> : null}
 
             {/* Separator marking the handoff from "here's the work" to
                 "here's the answer" — only when there's activity actually
                 visible above (not just a lone isFinal part that the
                 timeline itself filtered out) and content to show below
                 (answer text or the ask_user_question card). */}
-            {visiblePartsAboveCard.length > 0 && (questionSplit || answerShown || questionPending || persistedAskUserQuestion || toolApproval || approvalReceipts.length > 0) && (
+            {hasVisibleActivity && (answerShown || toolApproval || approvalReceipts.length > 0) && (
               <Box
                 className="agent-activity-enter"
                 style={{
@@ -817,83 +1414,36 @@ export const ChatResponse = React.memo(function ChatResponse({
               />
             )}
 
-            {/* Persisted ask_user_question from historical tool_call — read-only display */}
-            {rerunCard ? (
-              rerunCard
-            ) : persistedAskUserQuestion && !askQuestionMatchesRow ? (
-              changingAnswers ? (
-                changeAnswersEditor
-              ) : (
-                <AskUserQuestionCard
-                  payload={persistedAskUserQuestion}
-                  initialAnswers={persistedAskUserQuestionAnswers ?? {}}
-                  status="persisted"
-                />
-              )
-            ) : null}
-
-            {/* Active (streaming/pending) ask_user_question card */}
-            {rerunCard ? null : askQuestionMatchesRow && pendingAskUserQuestion && changingAnswers ? (
-              changeAnswersEditor
-            ) : askQuestionMatchesRow && pendingAskUserQuestion ? (
-              <AskUserQuestionCard
-                payload={pendingAskUserQuestion.payload}
-                initialAnswers={pendingAskUserQuestion.answers}
-                status={pendingAskUserQuestion.status}
-                sentAnswers={pendingAskUserQuestion.sentAnswers}
-                onAnswersChange={(nextAnswers) => {
-                  const sid = activeSlotId;
-                  const p = sid ? useChatStore.getState().slots[sid]?.pendingAskUserQuestion : null;
-                  if (!sid || !p) return;
-                  useChatStore.getState().updateSlot(sid, {
-                    pendingAskUserQuestion: { ...p, answers: nextAnswers },
-                  });
-                }}
-                onSubmit={(message, nextAnswers) => {
-                  const sid = activeSlotId;
-                  const p = sid ? useChatStore.getState().slots[sid]?.pendingAskUserQuestion : null;
-                  if (!sid || !p) return;
-                  useChatStore.getState().updateSlot(sid, {
-                    pendingAskUserQuestion: { ...p, answers: nextAnswers, status: 'submitted' },
-                  });
-                  const request = buildStreamChatRequestForSlot(sid, message);
-                  if (request) {
-                    void streamMessageForSlot(sid, message, request, {
-                      resumeAskUserQuestion: true,
-                    });
-                  }
-                }}
-              />
-            ) : null}
-
-            {/* Work done after the question was answered — under the card, Claude-style. */}
-            {questionSplit && (hasVisibleActivityBelowCard || (isStreaming && multiStep && activityContinuesBelowCard)) && (
-              <Box data-testid="activity-below-question-card" style={{ marginTop: 'var(--space-4)' }}>
-                {renderActivity(
-                  partsBelowCard,
-                  canCollapseActivityBelowCard && hasVisibleActivityBelowCard,
-                  multiStep ? streamingStatusToShow : null,
-                )}
+            {/* No timeline to anchor on (a message saved before parts were kept, or a shared viewer's run, whose steps
+                are the asker's): the interactions in order, and the line that the run waits on its owner. */}
+            {!showTimeline && (interactions.length > 0 || waitsOnOwner) ? (
+              <Box mb="3">
+                {[...anchoredInteractions.entries()].flatMap(([anchor, nodes]) => (jobAnchors.has(anchor) ? [] : nodes)).concat(looseInteractions)}
               </Box>
-            )}
-            {hasVisibleActivityBelowCard && (answerShown || toolApproval || approvalReceipts.length > 0) && (
-              <Box
-                className="agent-activity-enter"
-                style={{
-                  borderTop: '1px solid var(--slate-4)',
-                  marginTop: 'var(--space-1)',
-                  marginBottom: 'var(--space-3)',
-                }}
+            ) : null}
+
+            {ext.answerExtras}
+
+            {/* A reply stopped on tools that aren't connected shows how to connect them instead. */}
+            {blockedTools && (ext.toolsConnectReadOnlyFor ? (
+              <UnavailableToolsNotice
+                items={blockedTools.items}
+                question={question}
+                readOnlyFor={ext.toolsConnectReadOnlyFor}
               />
-            )}
+            ) : (
+              <ConnectToolsCard
+                items={blockedTools.items}
+                agentId={blockedTools.agentId}
+                serviceAccount={blockedTools.serviceAccount}
+                question={question}
+                blocked
+                testId={blockedTools.items.every((item) => item.kind === 'mcp') ? 'mcp-connect-required' : undefined}
+              />
+            ))}
 
-            {/* A reply that failed because an MCP server isn't set up shows how to set it up instead. */}
-            {mcpConnectDetails && (
-              <McpConnectRequiredCard details={mcpConnectDetails} question={question} />
-            )}
-
-            {/* Continuation / final answer — below the question card so the
-                turn reads tools → question → answer. Hidden while the card
+            {/* Continuation / final answer — after the box, so the turn reads
+                its work and questions, then the answer. Hidden while a card
                 is still waiting for answers. */}
             {approvalReceipts.length > 0 && (
               <Box mb="3">
@@ -901,39 +1451,63 @@ export const ChatResponse = React.memo(function ChatResponse({
               </Box>
             )}
 
-            {answerShown && !questionPending && !mcpConnectDetails && (
+            {notFound !== null && !questionPending && !blockedTools && (
+              <Box mt={persistedAskUserQuestion || askQuestionMatchesRow ? '4' : undefined}>
+                <NotFoundNotice fact={notFound} />
+              </Box>
+            )}
+
+            {couldNotDo !== null && !questionPending && !blockedTools && (
+              <Box mt={notFound === null && (persistedAskUserQuestion || askQuestionMatchesRow) ? '4' : undefined}>
+                <CouldNotDoNotice fact={couldNotDo} />
+              </Box>
+            )}
+
+            {answerShown && !textHeld && !questionPending && !blockedTools && (
               <Box
+                data-testid="chat-answer"
                 style={{
-                  marginTop:
-                    (persistedAskUserQuestion || askQuestionMatchesRow) && !hasVisibleActivityBelowCard
+                  // 24px above the badge, as a margin that merges with the one above it; 16px under a question card.
+                  marginTop: confidenceBadge && !levelPlaceCloses
+                    ? 'var(--answer-lead-gap, var(--space-5))'
+                    : persistedAskUserQuestion || askQuestionMatchesRow
                       ? 'var(--space-4)'
-                      : undefined,
+                      : 0,
+                  // The badge's place closing eases this to the answer's own spacing, with the fold.
+                  transition: keptLevelPlace ? 'margin-top calc(var(--motion-page) * 0.9375) var(--motion-ease)' : undefined,
                 }}
               >
-                {answerFailed ? (
-                  <Callout.Root color="red" variant="soft" size="1" role="status" data-testid="answer-failed">
-                    <Callout.Icon aria-hidden>
-                      <MaterialIcon name="error" size={16} />
-                    </Callout.Icon>
-                    <Callout.Text size="2" style={{ lineHeight: 1.45 }}>
-                      {answerShown}
-                    </Callout.Text>
-                  </Callout.Root>
+                {confidenceBadge}
+                {ext.ownSelectionBar ? (
+                  answerContent
                 ) : (
-                  <QuoteSelectionLayer enabled={!isStreaming && isChatOwner}>
-                    <AnswerContent
-                      content={answerShown}
-                      citationMaps={effectiveCitationMaps}
-                      citationCallbacks={wrappedCallbacks}
-                      isStreaming={isStreaming}
-                    />
+                  <QuoteSelectionLayer enabled={!isStreaming} canQuote={isChatOwner && canSend}>
+                    {answerContent}
                   </QuoteSelectionLayer>
                 )}
               </Box>
             )}
 
+            {/* G-05: whether the answer's checks passed, under it; it opens to every check. */}
+            {!isStreaming && answerShown ? <VerificationPanel parts={effectiveParts} /> : null}
+
             {!isStreaming && searchDegraded && <SearchDegradedNote />}
+            {!isStreaming && <LimitedSourcesNote />}
             {!isStreaming && <AccessNotices notices={accessNotices} />}
+
+            {/* UX-06: a typed error's one-click next step, under its words; only the newest reply offers it. */}
+            {!isStreaming && isLastMessage && !blockedTools && (
+              <ErrorNextStep error={streamError} question={question} />
+            )}
+
+            {/* The answer needed tools the asker hasn't connected (its run called their stubs): offer to connect them once it is done. */}
+            {!isStreaming && !answerFailed && !blockedTools && answerShown && unavailableTools && unavailableTools.length > 0 && (
+              <UnavailableToolsNotice
+                items={unavailableTools}
+                question={question}
+                readOnlyFor={ext.toolsConnectReadOnlyFor}
+              />
+            )}
 
             {/* After an answered question the reply carries on in this row and can stop on an
                 approval: its card shows under the question. Only an unanswered question comes first. */}
@@ -942,8 +1516,21 @@ export const ChatResponse = React.memo(function ChatResponse({
                 <ToolApprovalCard
                   key={toolApproval.approvalId}
                   approval={toolApproval}
-                  isLatest={isLastMessage}
+                  isLatest={ext.approvalCardWaits ?? isLastMessage}
+                  closedAt={ext.approvalCardClosedAt}
                   rowId={rowId}
+                  readOnlyFor={ext.approvalCardReadOnlyFor}
+                  held={ext.approvalCardHeld}
+                />
+              </Box>
+            )}
+            {!toolApproval && approvalStub && !questionPending && (
+              <Box mt="3">
+                <ToolApprovalStubNotice
+                  status={approvalStub.status}
+                  name={ext.approvalCardReadOnlyFor?.name ?? null}
+                  approval={approvalStub.details}
+                  closedAt={ext.approvalCardClosedAt}
                 />
               </Box>
             )}
@@ -954,28 +1541,51 @@ export const ChatResponse = React.memo(function ChatResponse({
               </Box>
             )}
 
-            {/* Subtle marker for a response cut short by Stop. Only shown once
-                settled (never while still streaming/regenerating) — regenerate
-                remains available via MessageActions below, same as any other
-                completed response. */}
+            {/* WP-89: the run's outcome in the reader's language, with the action that fits; it may be the whole
+                answer (a file the run did not write). */}
+            {!isStreaming && settledOutcome !== null && !questionPending && (
+              <OutcomeNotice outcome={settledOutcome} budgetScope={sharedBudget} actionable={isLastMessage} />
+            )}
+            {/* BUDGETEND: a limit cut the run's work short; the answer is what it gathered. An answer saved with the
+                outcome's English words already says so. */}
+            {!isStreaming && settledOutcome === null && cutShort !== null && answerShown && !questionPending &&
+              !hasLegacyOutcomeWords(answerShown) && <CutShortNotice reason={cutShort} budgetScope={sharedBudget} />}
+
+            {/* A response cut short by Stop says so in the answer's place: what is
+                kept, and Try again where a retry is allowed. Only once settled.
+                While its card is open again, Submit is what sends the answer again. */}
             {showsStoppedMarker({
               status,
               isStreaming,
               hasQuestionCard,
               hasAnswerText: visibleAnswer.trim() !== '',
               repliedInChat: Boolean(persistedAskUserQuestion?.repliedInChat),
+              answerStopped: stoppedOnCardAnswer({
+                rowId,
+                messageId,
+                pending: askQuestionMatchesRow ? pendingAskUserQuestion : null,
+                parts: effectiveParts,
+                payload: persistedAskUserQuestion,
+                answers: persistedAskUserQuestionAnswers,
+              }),
             }) && (
-              <Flex
-                align="center"
-                gap="1"
-                data-testid="chat-stopped-marker"
-                style={{ marginTop: 'var(--space-2)' }}
-              >
-                <MaterialIcon name="stop_circle" size={14} color="var(--slate-9)" />
-                <Text size="1" style={{ color: 'var(--slate-9)' }}>
-                  {t('chat.stoppedMarker', { defaultValue: 'Stopped' })}
-                </Text>
-              </Flex>
+              <Box style={{ marginTop: answerShown.trim() ? 'var(--space-2)' : 0 }}>
+                <RunErrorCard
+                  tone="neutral"
+                  icon="stop_circle"
+                  testId="chat-stopped-card"
+                  title={ext.stoppedByOther?.title ?? t('chat.runError.stoppedTitle')}
+                  body={
+                    shownStepCount > 0
+                      ? t('chat.runError.stoppedBody')
+                      : answerShown.trim()
+                        ? (ext.stoppedByOther?.partialBody ?? t('chat.runError.stoppedBodyPartial'))
+                        : undefined
+                  }
+                  retryLabel={t('chat.answerFailedRetry')}
+                  onRetry={canRetry && !questionWaits ? retry : undefined}
+                />
+              </Box>
             )}
 
             {/* "Currently doing X…" status for SIMPLE (non-multi-step)
@@ -992,37 +1602,15 @@ export const ChatResponse = React.memo(function ChatResponse({
               <DownloadTasks tasks={downloadTasks} />
             )}
 
+            <MemoryChip parts={effectiveParts} turn={turnMemories} />
+
             {/* Artifacts generated by sandbox tools */}
             {effectiveArtifacts.length > 0 && !questionPending && (
               <ArtifactsPanel
                 artifacts={effectiveArtifacts}
                 latestArtifactVersions={latestArtifactVersions}
-                onPreview={loadArtifactPreview}
-                onViewSource={async (codeArtifactId) => {
-                  // The code artifact is registered through the same pipeline as any
-                  // other record, so it streams/previews via the standard KB record
-                  // APIs exactly like the `recordId` path above — no separate endpoint.
-                  try {
-                    const { KnowledgeBaseApi } = await import('@/app/(main)/knowledge-base/api');
-                    const [details, blob] = await Promise.all([
-                      KnowledgeBaseApi.getRecordDetails(codeArtifactId, { suppressErrorToast: isArtifactGone }),
-                      KnowledgeBaseApi.streamRecord(codeArtifactId, { suppressErrorToast: isArtifactGone }),
-                    ]);
-                    const objectUrl = URL.createObjectURL(blob);
-                    useChatStore.getState().setPreviewFile({
-                      id: codeArtifactId,
-                      url: objectUrl,
-                      name: details.record.recordName,
-                      type: details.record.mimeType || 'text/plain',
-                      size: details.record.fileRecord?.sizeInBytes ?? blob.size,
-                      hideFileDetails: true,
-                      showDownload: true,
-                    });
-                  } catch (error) {
-                    // The card hides "view source" once the source is gone.
-                    if (isArtifactGone(error)) throw error;
-                  }
-                }}
+                onPreview={artifactActions.onPreview}
+                onViewSource={artifactActions.onViewSource}
               />
             )}
           </Box>
@@ -1052,12 +1640,20 @@ export const ChatResponse = React.memo(function ChatResponse({
   // asked again), never while the card is still waiting.
   const rowHasCard = askQuestionMatchesRow || Boolean(persistedAskUserQuestion);
   const cardAnswered = Object.keys(persistedAskUserQuestionAnswers ?? {}).length > 0;
+  // Someone a chat was shared with reads it; the server only lets its owner edit or quote, unless the extension decides.
+  const isChatOwner = useChatStore((st) =>
+    answerSlotId ? st.slots[answerSlotId]?.isOwner !== false : true,
+  );
+  // Ask again re-asks the owner's own question with what they can open now: only where it can run, and only for
+  // an answer hidden from its asker; someone else's answer, or a check that could not run, has nothing to re-ask.
+  const offersAskAgain = isChatOwner && !columnMode && answerHidden?.reason === 'no_longer_accessible';
   const canEditQuestion =
-    isChatOwner &&
+    (ext.allowEditQuery ?? isChatOwner) &&
     isLastMessage &&
     !questionPending &&
     (!rowHasCard || cardAnswered) &&
     !ranApprovedCall &&
+    !stepIsNotARetry &&
     !question.trimStart().startsWith('Tool approval:');
 
   const handleEditQuery = useCallback(() => {
@@ -1067,56 +1663,40 @@ export const ChatResponse = React.memo(function ChatResponse({
       text: question,
       appliedFilters,
       attachments,
+      ...(scopedSlotId ? { slotId: scopedSlotId } : {}),
     });
-  }, [messageId, question, isStreaming, appliedFilters, attachments]);
+  }, [messageId, question, isStreaming, appliedFilters, attachments, scopedSlotId]);
 
   // While this row's question card waits for an answer, read aloud and copy the
   // question and its options. Once answered, the reply written after it is the content.
   const speakContent = questionPending && pendingAskUserQuestion
-    ? buildQuestionCardReadAloudText(pendingAskUserQuestion?.payload)
+    ? buildQuestionCardReadAloudText(pendingAskUserQuestion?.payload, cardWords(pendingAskUserQuestion?.payload, t))
     : visibleAnswer;
 
   const appliedNodes = mentionedNodes(appliedFilters);
 
-  const shell = (
-    <Box style={{ width: '100%' }}>
-      {!columnMode && (<>
-      <Box
-        style={{
-          marginBottom:
-            (collections && collections.length > 0) ||
-            hasAnyFilter(appliedFilters)
-              ? 'var(--space-3)'
-              : 'var(--space-4)',
-        }}
-      >
-        <ExpandableUserQuery
-          question={question}
-          isMobile={isMobile}
-          messageId={messageId}
-          isStreaming={isStreaming}
-          onEdit={canEditQuestion ? handleEditQuery : undefined}
-          mentions={appliedNodes}
-        />
-        {createdAt && (
-          <Text
-            size="1"
-            style={{
-              color: 'var(--slate-9)',
-              marginTop: 'var(--space-1)',
-              display: 'block',
-            }}
-          >
-            {formatMessageTime(createdAt)}
-          </Text>
-        )}
-      </Box>
-
+  // With the right column beside the chat, its Context tab lists the question's sources, so none sit under it.
+  const hasAppliedChips = hasAnyFilter(appliedFilters) || hasComposerApplied(appliedFilters);
+  const filterChips = !panelTakesTabs && (hasAppliedChips || Boolean(filterExtras));
+  const showFilterChips = ext.showAppliedFilters !== false && filterChips;
+  const chipsUnderQuestion = showFilterChips || Boolean(attachments?.length);
+  // A room row's note drawn between its question and its answer: a shared answer's line about its steps and sources.
+  const noteUnderQuestion = Boolean(ext.headline && ext.beforeTabs && !unanswered);
+  const filtersAndAttachments = (
+    <>
       {/* Applied filter chips — shown when connector/KB filters were scoped on this query */}
-      {appliedFilters && hasAnyFilter(appliedFilters) && (
+      {showFilterChips && !filterExtras && appliedFilters && (
         <Box style={{ marginBottom: 'var(--space-3)' }}>
-          <AppliedFilters appliedFilters={appliedFilters} />
+          <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
         </Box>
+      )}
+      {showFilterChips && filterExtras && (
+        <Flex direction="column" gap="2" style={{ marginBottom: 'var(--space-3)' }}>
+          {appliedFilters && hasAppliedChips && (
+            <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
+          )}
+          <Flex align="center" gap="2" wrap="wrap">{filterExtras}</Flex>
+        </Flex>
       )}
 
       {/* Attachment chips — uploaded files sent with this message */}
@@ -1133,8 +1713,16 @@ export const ChatResponse = React.memo(function ChatResponse({
         >
           {attachments.map((att) => {
             const isPastedText = isPastedTextAttachment(att);
-            const openAttachment = () =>
-              isPastedText ? setTextPreviewAttachment(att) : handleAttachmentPreview(att);
+            if (isPastedText) {
+              return (
+                <SentPasteChip
+                  key={att.virtualRecordId || att.recordId}
+                  kind="text"
+                  onOpen={() => setTextPreviewAttachment(att)}
+                />
+              );
+            }
+            const openAttachment = () => handleAttachmentPreview(att);
             return (
               <Flex
                 key={att.virtualRecordId || att.recordId}
@@ -1142,7 +1730,7 @@ export const ChatResponse = React.memo(function ChatResponse({
                 gap="1"
                 role="button"
                 tabIndex={0}
-                title={isPastedText ? t('chat.attachments.pastedText', { defaultValue: 'Pasted text' }) : att.recordName}
+                title={att.recordName}
                 onClick={openAttachment}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -1154,74 +1742,204 @@ export const ChatResponse = React.memo(function ChatResponse({
                 style={{
                   flexShrink: 0,
                   padding: 'var(--space-1) var(--space-2)',
-                  backgroundColor: isPastedText ? 'var(--accent-a2)' : 'var(--olive-a2)',
-                  border: isPastedText ? '1px dashed var(--accent-a7)' : '1px solid var(--olive-3)',
+                  backgroundColor: 'var(--gray-a2)',
+                  border: '1px solid var(--border-subtle)',
                   borderRadius: 'var(--radius-1)',
                   maxWidth: '200px',
                   cursor: 'pointer',
                   transition: 'background-color 0.15s',
                 }}
                 onMouseEnter={(e) => {
-                  (e.currentTarget as HTMLElement).style.backgroundColor = isPastedText
-                    ? 'var(--accent-a4)'
-                    : 'var(--olive-a4)';
+                  (e.currentTarget as HTMLElement).style.backgroundColor = 'var(--gray-a4)';
                 }}
                 onMouseLeave={(e) => {
-                  (e.currentTarget as HTMLElement).style.backgroundColor = isPastedText
-                    ? 'var(--accent-a2)'
-                    : 'var(--olive-a2)';
+                  (e.currentTarget as HTMLElement).style.backgroundColor = 'var(--gray-a2)';
                 }}
               >
-                {isPastedText ? (
-                  <MaterialIcon name="content_paste" size={14} color="var(--accent-9)" />
-                ) : (
-                  <FileIcon
-                    extension={getMimeTypeExtension(att.mimeType) || att.extension || undefined}
-                    filename={att.recordName}
-                    size={14}
-                    fallbackIcon="insert_drive_file"
-                  />
-                )}
+                <FileIcon
+                  extension={getMimeTypeExtension(att.mimeType) || att.extension || undefined}
+                  filename={att.recordName}
+                  size={14}
+                  fallbackIcon="insert_drive_file"
+                />
                 <Text
                   size="1"
                   style={{
-                    color: 'var(--slate-11)',
+                    color: 'var(--text-secondary)',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {isPastedText
-                    ? t('chat.attachments.pastedText', { defaultValue: 'Pasted text' })
-                    : att.recordName}
+                  {att.recordName}
                 </Text>
               </Flex>
             );
           })}
         </Flex>
       )}
+    </>
+  );
+
+  const previewDialog = textPreviewAttachment ? (
+    <TextPreviewDialog
+      key={textPreviewAttachment.virtualRecordId || textPreviewAttachment.recordId}
+      open
+      onOpenChange={(open) => {
+        if (!open) setTextPreviewAttachment(null);
+      }}
+      title={t('chat.attachments.pastedText', { defaultValue: 'Pasted text' })}
+      loadText={async () => {
+        const blob = await KnowledgeBaseApi.streamRecord(textPreviewAttachment.recordId);
+        return blob.text();
+      }}
+    />
+  ) : null;
+
+  const renderActions = (opts?: { compact?: boolean }) => (
+    <MessageActions
+      compact={opts?.compact}
+      allowRegenerate={ext.allowRegenerate && canSend}
+      allowFeedback={ext.allowFeedback}
+      allowFork={ext.allowFork}
+      leadingActions={leadingActions}
+      room={ext.roomToolbar}
+      content={speakContent}
+      citationMaps={effectiveCitationMaps}
+      // A /run answer is the command's exit status: no model ran, so none is named.
+      modelInfo={sentRunLine(question) === null ? modelInfo : undefined}
+      isStreaming={isStreaming}
+      messageId={messageId}
+      question={question}
+      isLastMessage={isLastMessage && !questionPending}
+      appliedFilters={appliedFilters}
+      feedbackInfo={feedbackInfo}
+      canRegenerate={!ranApprovedCall && !stepIsNotARetry}
+      runLinked={runId !== undefined}
+      parts={effectiveParts}
+    />
+  );
+
+  const withRowKey = (node: React.ReactNode) =>
+    citationMessageRowKey ? (
+      <CitationMessageRowKeyContext.Provider value={citationMessageRowKey}>{node}</CitationMessageRowKeyContext.Provider>
+    ) : (
+      node
+    );
+
+  const parts: ChatResponseParts = {
+    activeTab,
+    setActiveTab,
+    sourcesCount,
+    citationCount,
+    askCardOwnsRow: askQuestionMatchesRow || Boolean(persistedAskUserQuestion),
+    renderTabContent,
+    renderActions,
+    filtersAndAttachments,
+    previewDialog,
+    withRowKey,
+    onEditQuery: handleEditQuery,
+    questionMentions: appliedNodes,
+    questionWithheld: withheldSources,
+  };
+  const customRow = ext.renderRow?.(parts);
+  if (customRow) return <>{customRow}</>;
+
+  const shell = (
+    <Box ref={shellRef} style={{ width: '100%' }}>
+      {!columnMode && (<>
+      <Box
+        data-chat-question
+        style={{
+          // On a wide row what follows sets its own 16 px down, so with nothing between them this adds none.
+          // A headline is 24 px above what follows: the tabs, or the answer under its own 16 px.
+          // A room's note under the question (`beforeTabs`) sets none of its own: it stands where the answer would,
+          // 24 px down and 16 on a wide row, as a copy's row has it (`copyRow`); its own 24 px is the gap under it.
+          // A room's question is its asker's bubble: what answers it (the agent's line, the level, the text, the tabs)
+          // sits 12 under it, as close as a reply.
+          marginBottom: ext.headline && !chipsUnderQuestion
+            ? 'var(--space-3)'
+            : wideRow && !chipsUnderQuestion
+            ? noteUnderQuestion
+              ? 'var(--space-4)'
+              : 0
+            : ext.headline
+            ? ext.hideTabs && !noteUnderQuestion
+              ? 'var(--space-2)'
+              : 'var(--space-5)'
+            : (collections && collections.length > 0) || filterChips
+              ? 'var(--space-3)'
+              // The answer's own tabs follow, below 1024px in a chat: 24px down to them, as the design's narrow layout.
+              : panelScope?.column === false && !ext.hideTabs && !unanswered
+                ? 'var(--space-5)'
+                : 'var(--space-4)',
+        }}
+      >
+        <ExpandableUserQuery
+          question={question}
+          isMobile={isMobile}
+          messageId={messageId}
+          isStreaming={isStreaming}
+          onEdit={canEditQuestion ? handleEditQuery : undefined}
+          command={command}
+          headline={ext.headline}
+          mentions={appliedNodes}
+          withheldSources={withheldSources}
+          onOpenNode={handleNodePreview}
+          extraActions={ext.questionActions}
+        />
+        {/* Under the question, when it was sent; an extension may draw its own line instead (a room's byline has it). */}
+        {ext.questionMeta !== undefined ? (
+          ext.questionMeta
+        ) : createdAt ? (
+          <Text asChild size="1" style={{ color: 'var(--text-tertiary)', marginTop: 'var(--space-1)', display: 'block' }}>
+            <time data-testid="question-time" dateTime={createdAt}>
+              {formatQuestionTime(createdAt)}
+            </time>
+          </Text>
+        ) : null}
+      </Box>
+
+      {filtersAndAttachments}
       </>)}
+
+      {!unanswered && ext.beforeTabs}
 
       {/* Tabs */}
       {/* Tabs — hide Sources/Citations counts when the ask_user_question card
           (streaming or persisted) owns this row; those tabs reflect answer
           chunks that are suppressed. */}
-      {!unanswered && !answerHidden && (
+      {!unanswered && !answerHidden && !ext.hideTabs && !panelTakesTabs && (
         <ResponseTabs
+          // Embedded, the tabs hug their labels: spread across a frame they sit too far apart.
+          spread={panelScope?.column === false && !embedded}
           activeTab={activeTab}
           onTabChange={setActiveTab}
+          idBase={tabIdBase}
           sourcesCount={(askQuestionMatchesRow || persistedAskUserQuestion) ? 0 : sourcesCount}
           citationCount={(askQuestionMatchesRow || persistedAskUserQuestion) ? 0 : citationCount}
         />
       )}
 
       {/* Tab Content */}
-      {!unanswered && !answerHidden && renderTabContent()}
+      {!unanswered && !answerHidden && (
+        !ext.hideTabs && !panelTakesTabs ? (
+          <div role="tabpanel" id={responseTabIds(tabIdBase, activeTab).panel} aria-labelledby={responseTabIds(tabIdBase, activeTab).tab}>
+            {renderTabContent()}
+          </div>
+        ) : (
+          // With no tabs over it, on a wide row the answer starts 16px under the question (`.answer-lead-tight`).
+          renderTabContent(ext.headline ? { flush: true } : wideRow && !ext.beforeTabs ? { leadTight: true } : undefined)
+        )
+      )}
 
-      {/* The answer is withheld (see `answerHidden`): say why, and offer to ask again with today's access. */}
+      {/* The answer is withheld (see `answerHidden`): say why. Lost access offers to ask again with today's access; a
+          check that could not run offers to try the check again, since asking again would meet the same failure. */}
       {!unanswered && answerHidden && (
         <Flex
           data-testid="answer-hidden"
+          // No tabs sit above the notice, so it needs its own gap from the question and its time.
+          mt="3"
           align="center"
           justify="between"
           gap="3"
@@ -1234,59 +1952,41 @@ export const ChatResponse = React.memo(function ChatResponse({
           }}
         >
           <Text size="2" color="gray">
-            {answerHidden.reason === 'access_check_unavailable'
-              ? t('chat.answerHidden.unconfirmed')
-              : t('chat.answerHidden.lost')}
+            {t(hiddenNoticeKey(answerHidden.reason, offersAskAgain))}
           </Text>
-          {isChatOwner && !columnMode && (
-            <Button size="1" variant="soft" onClick={askAgain}>
-              {t('chat.answerHidden.askAgain')}
-            </Button>
-          )}
+          {answerHidden.reason === 'access_check_unavailable'
+            ? !columnMode && (
+                <Button size="1" variant="soft" onClick={retryAccess}>
+                  {t('action.tryAgain')}
+                </Button>
+              )
+            : offersAskAgain && (
+                <Button size="1" variant="soft" disabled={askAgainWaits} onClick={askAgain}>
+                  {t('chat.answerHidden.askAgain')}
+                </Button>
+              )}
         </Flex>
       )}
 
-      {/* Message Actions (feedback, copy, regenerate, model info) */}
-      {!unanswered && !answerHidden && !columnMode && activeTab === 'answer' && (
-        <MessageActions
-          content={speakContent}
-          citationMaps={effectiveCitationMaps}
-          modelInfo={modelInfo}
-          isStreaming={isStreaming}
-          messageId={messageId}
-          question={question}
-          isLastMessage={isLastMessage && !questionPending}
-          appliedFilters={appliedFilters}
-          feedbackInfo={feedbackInfo}
-          canRegenerate={!ranApprovedCall}
-          parts={effectiveParts}
-        />
-      )}
+      {!unanswered && ext.afterContent?.(activeTab)}
 
-      {/* Pasted-text attachment preview — read-only (this message already sent) */}
-      {textPreviewAttachment && (
-        <TextPreviewDialog
-          key={textPreviewAttachment.virtualRecordId || textPreviewAttachment.recordId}
-          open
-          onOpenChange={(open) => {
-            if (!open) setTextPreviewAttachment(null);
-          }}
-          title={t('chat.attachments.pastedText', { defaultValue: 'Pasted text' })}
-          loadText={async () => {
-            const blob = await KnowledgeBaseApi.streamRecord(textPreviewAttachment.recordId);
-            return blob.text();
-          }}
-        />
-      )}
+      {/* Message Actions (feedback, copy, regenerate, model info) */}
+      {/* A stopped reply with no text has nothing to rate, copy or read aloud. */}
+      {!unanswered && !answerHidden && !columnMode && !ext.approvalCardAnswered && !ext.hideActions && activeTab === 'answer' && !(status === 'stopped' && !isStreaming && !visibleAnswer.trim()) && renderActions()}
+
+      {previewDialog}
+      <FolderDetailsSidebar
+        open={!!containerDetails}
+        onOpenChange={(open) => {
+          if (!open) {
+            containerRequestRef.current = null;
+            setContainerDetails(null);
+          }
+        }}
+        tableData={containerDetails}
+      />
     </Box>
   );
 
-  if (citationMessageRowKey) {
-    return (
-      <CitationMessageRowKeyContext.Provider value={citationMessageRowKey}>
-        {shell}
-      </CitationMessageRowKeyContext.Provider>
-    );
-  }
-  return shell;
+  return <>{withRowKey(shell)}</>;
 });

@@ -67,6 +67,7 @@ from app.utils.chat_helpers import (
 from app.utils.chat_helpers import (
     record_to_message_content as _record_to_message_content,
 )
+from tests.support.record_access import InMemoryRecordAccess
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -333,6 +334,41 @@ class TestCreateRecordInstanceFromDict:
         result = create_record_instance_from_dict(d, graph_doc)
         assert isinstance(result, ProjectRecord)
         assert result.lead_name == "Dave"
+
+    def test_a_fetched_ticket_carries_where_it_stands(self) -> None:
+        """Fetch and chat rebuild tickets here; a field the store holds but this
+        path drops never reaches the model (releases, sprints, points, state category)."""
+        d = _base_record_dict(record_type="TICKET", connector_name="JIRA")
+        graph_doc = {"status": "IN_PROGRESS", "sourceStatus": "In Review", "fixVersions": ["2.4"],
+                     "components": ["Auth"], "iterations": ["Sprint 15"], "storyPoints": 8, "stateCategory": "in_progress"}
+        result = create_record_instance_from_dict(d, graph_doc)
+        assert (result.fix_versions, result.components, result.iterations, result.story_points) == (
+            ["2.4"], ["Auth"], ["Sprint 15"], 8)
+        text = result.to_llm_context()
+        for line in ("* Fix Versions: 2.4", "* Sprint: Sprint 15", "* Story Points: 8", "* State category: in progress"):
+            assert line in text
+
+    def test_a_fetched_ticket_keeps_its_hidden_emails_and_source_ids(self) -> None:
+        """Lost, ``is_email_hidden`` makes the email fields (the source's user ids then) read as emails."""
+        d = _base_record_dict(record_type="TICKET", connector_name="JIRA")
+        graph_doc = {"status": "OPEN", "assigneeEmail": "5b10ac8d82e05b22cc7d4ef5", "is_email_hidden": True,
+                     "assignee_source_id": ["5b10ac8d82e05b22cc7d4ef5"], "reporter_source_id": "70121:3c7",
+                     "assigneeSourceTimestamp": 1772409600000}
+        result = create_record_instance_from_dict(d, graph_doc)
+        assert result.is_email_hidden is True
+        assert (result.assignee_source_id, result.reporter_source_id) == (["5b10ac8d82e05b22cc7d4ef5"], "70121:3c7")
+        assert result.assignee_source_timestamp == 1772409600000
+
+    def test_a_fetched_project_carries_health_progress_and_completion(self) -> None:
+        d = _base_record_dict(record_type="PROJECT", connector_name="LINEAR")
+        graph_doc = {"status": "Completed", "leadName": "Grace", "health": "ON_TRACK", "progress": 1.0,
+                     "targetDateTimestamp": 1772409600000, "completedAtTimestamp": 1772454600000,
+                     "stateCategory": "done"}
+        result = create_record_instance_from_dict(d, graph_doc)
+        assert (result.health, result.progress, result.state_category) == ("ON_TRACK", 1.0, "done")
+        text = result.to_llm_context()
+        for line in ("* Health: ON_TRACK", "* Progress: 100% done", "* Target date: 2026-03-02", "* Completed: "):
+            assert line in text
 
     def test_file_record(self):
         d = _base_record_dict(record_type="FILE")
@@ -694,6 +730,38 @@ class TestFindFirstBlockIndexRecursive:
 # build_group_blocks
 # ===================================================================
 class TestBuildGroupBlocks:
+    def test_nested_lists_are_included_in_reading_order(self) -> None:
+        """A panel holding paragraphs and lists: the lists are child groups, and the panel's
+        text includes their items where they appear, not after the paragraphs."""
+        blocks = [{"data": t, "index": i} for i, t in enumerate(["lead", "a", "b", "mid", "c"])]
+        block_groups = [
+            {"type": "text_section", "children": {"block_ranges": [{"start": 0, "end": 0}, {"start": 3, "end": 3}],
+                                                  "block_group_ranges": [{"start": 1, "end": 2}]}},
+            {"type": "list", "children": {"block_ranges": [{"start": 1, "end": 2}]}},
+            {"type": "list", "children": {"block_ranges": [{"start": 4, "end": 4}]}},
+        ]
+        result = build_group_blocks(block_groups, blocks, 0)
+        assert [r["content"] for r in result] == ["lead", "a", "b", "mid", "c"]
+
+    def test_nested_table_is_not_expanded_into_the_group(self) -> None:
+        blocks = [{"data": "lead", "index": 0}, {"data": "row", "index": 1}]
+        block_groups = [
+            {"type": "text_section", "children": {"block_ranges": [{"start": 0, "end": 0}],
+                                                  "block_group_ranges": [{"start": 1, "end": 1}]}},
+            {"type": "table", "children": {"block_ranges": [{"start": 1, "end": 1}]}},
+        ]
+        result = build_group_blocks(block_groups, blocks, 0)
+        assert [r["content"] for r in result] == ["lead"]
+
+    def test_a_group_cycle_does_not_loop(self) -> None:
+        blocks = [{"data": "x", "index": 0}]
+        block_groups = [
+            {"type": "list", "children": {"block_ranges": [{"start": 0, "end": 0}], "block_group_ranges": [{"start": 1, "end": 1}]}},
+            {"type": "list", "children": {"block_group_ranges": [{"start": 0, "end": 0}]}},
+        ]
+        result = build_group_blocks(block_groups, blocks, 0)
+        assert [r["content"] for r in result] == ["x"]
+
     def test_out_of_bounds_parent_index_negative(self):
         result = build_group_blocks([], [], -1)
         assert result is None
@@ -2743,6 +2811,36 @@ class TestGetFlattenedResults:
         assert len(results) >= 1
         assert results[0]["content"] == "Hello world"
         assert results[0]["block_type"] == BlockType.TEXT.value
+
+    @pytest.mark.asyncio
+    async def test_a_text_block_carries_its_sub_type(self) -> None:
+        heading = _make_text_block(index=0, data="Laptop models")
+        heading["sub_type"] = "heading"
+        plain = _make_text_block(index=1, data="Engineers get a 16-inch laptop.")
+        record = _make_record_blob()
+        record["block_containers"]["blocks"] = [heading, plain]
+        result_set = [
+            {"content": text, "score": 0.9, "metadata": {"virtualRecordId": "vr-1", "blockIndex": i, "isBlockGroup": False}}
+            for i, text in enumerate(["Laptop models", "Engineers get a 16-inch laptop."])
+        ]
+        results = await get_flattened_results(result_set, self._make_blob_store(record), "org-1", False, {"vr-1": record})
+        by_text = {r["content"]: r for r in results}
+        assert by_text["Laptop models"]["block_sub_type"] == "heading"
+        # No sub-type from the parser: no key, as before.
+        assert "block_sub_type" not in by_text["Engineers get a 16-inch laptop."]
+
+    @pytest.mark.asyncio
+    async def test_a_child_of_a_group_carries_its_sub_type(self) -> None:
+        heading = _make_text_block(index=0, data="Laptop models", parent_index=0)
+        heading["sub_type"] = "heading"
+        item = _make_text_block(index=1, data="Engineers get a 16-inch laptop.", parent_index=0)
+        children = build_group_blocks(
+            [_make_list_group(index=0, children_block_indices=[0, 1])], [heading, item], 0,
+            virtual_record_id="vr-1", record=_make_record_blob(), result={"score": 0.9, "metadata": {}},
+        )
+        by_text = {c["content"]: c for c in children}
+        assert by_text["Laptop models"]["block_sub_type"] == "heading"
+        assert "block_sub_type" not in by_text["Engineers get a 16-inch laptop."]
 
     @pytest.mark.asyncio
     async def test_hits_on_two_items_of_one_list_yield_the_list_once(self) -> None:
@@ -5270,6 +5368,29 @@ class TestEnrichVirtualRecordIdFKChildren:
 
         assert vr_map["vr-child"]["connector_instance_name"] == named
 
+    @pytest.mark.parametrize(("admit", "named"), [
+        (AsyncMock(side_effect=lambda ids: set(ids) - {"rec-child"}), []),
+        (AsyncMock(side_effect=lambda ids: set(ids)), ["rec-child"]),
+        (AsyncMock(return_value=None), ["rec-child"]),
+        (AsyncMock(side_effect=RuntimeError("scope down")), []),
+    ])
+    @pytest.mark.asyncio
+    async def test_a_related_table_outside_the_people_is_not_named_or_fetched(self, admit, named) -> None:
+        vr_map = {"vr-1": self._sql_table_record()}
+        gp = self._make_graph_provider(
+            child_relations=[{"record_id": "rec-child", "childTable": "orders"}], vrid_map={"rec-child": "vr-child"},
+        )
+        blob_store = self._make_blob_store(self._sql_table_record(vrid="vr-child", record_id="rec-child"))
+        flattened = [{"virtual_record_id": "vr-1", "metadata": {"virtualRecordId": "vr-1"}}]
+
+        await enrich_virtual_record_id_to_result_with_fk_children(
+            vr_map, blob_store, "org-1", graph_provider=gp, flattened_results=flattened, user_id="user-1",
+            admit_ids=admit,
+        )
+
+        assert [rel["record_id"] for rel in flattened[0]["fk_child_relations"]] == named
+        assert ("vr-child" in vr_map) is bool(named)
+
     @pytest.mark.asyncio
     async def test_skips_when_no_graph_provider(self):
         vr_map = {"vr-1": self._sql_table_record()}
@@ -5553,21 +5674,18 @@ class TestEnrichVirtualRecordIdFKChildren:
 class TestEnrichRecordsWithGraphContext:
     """Unified graph context enrichment: dependent parents + record relations."""
 
+    _PARENT_IDS = ("rec-issue-1", "rec-parent")
+
     @staticmethod
     def _allow(gp, allowed=None) -> None:
-        """Every neighbour is accessible unless ``allowed`` says otherwise."""
-        gp.filter_accessible_record_ids = AsyncMock(
-            side_effect=lambda ids, user_id, org_id, **_: (
-                set(ids) if allowed is None else set(ids) & set(allowed)
-            )
-        )
-        gp._access_configured = True
+        """Every neighbour stays readable unless ``allowed`` says otherwise (grants on the rest are revoked)."""
+        if allowed is not None:
+            for rid in list(gp.record_access.records):
+                if rid not in allowed:
+                    gp.record_access.revoke(rid)
 
     async def _enrich(self, *args, **kwargs) -> None:
-        """The enrichment as a signed-in user; neighbours are access-checked."""
-        gp = kwargs.get("graph_provider") or (args[1] if len(args) > 1 else None)
-        if gp is not None and getattr(gp, "_access_configured", None) is not True:
-            self._allow(gp)
+        """The enrichment as a signed-in user of the world's org; neighbours are access-checked."""
         kwargs.setdefault("user_id", "user-1")
         kwargs.setdefault("org_id", "org-1")
         await enrich_records_with_graph_context(*args, **kwargs)
@@ -5578,11 +5696,26 @@ class TestEnrichRecordsWithGraphContext:
         docs_by_id=None,
         outgoing_by_type=None,
         incoming_by_type=None,
+        *,
+        access: InMemoryRecordAccess | None = None,
+        org_id: str = "org-1",
+        readable=None,
     ):
         outgoing_by_type = outgoing_by_type or {}
         incoming_by_type = incoming_by_type or {}
         docs_by_id = docs_by_id or {}
         gp = AsyncMock()
+        known = {
+            *self._PARENT_IDS, *docs_by_id, *(vrid_map or {}),
+            *(e["record_id"] for edges in (*outgoing_by_type.values(), *incoming_by_type.values()) for e in edges),
+        }
+        access = (access or InMemoryRecordAccess()).user("user-1", org_id)
+        for rid in known:
+            access.record(rid, org_id)
+        for rid in known if readable is None else readable:
+            access.grant(rid, user="user-1")
+        access.serve(gp)
+        gp.record_access = access
 
         async def _parent(record_id, relation_type):
             return outgoing_by_type.get(relation_type, [])
@@ -5609,8 +5742,6 @@ class TestEnrichRecordsWithGraphContext:
             }
 
         gp.get_node_relations_batch = AsyncMock(side_effect=_relations_batch)
-
-        self._allow(gp)
 
         async def _get_document(record_id, collection=None, *args, **kwargs):
             if record_id in docs_by_id:
@@ -5856,6 +5987,7 @@ class TestEnrichRecordsWithGraphContext:
         gp = self._make_graph_provider(
             vrid_map={"rec-issue-1": "vr-parent-1"},
             docs_by_id={"rec-issue-1": base_doc},
+            org_id="org-1",
         )
         blob_store = AsyncMock()
         blob_store.get_record_from_storage = AsyncMock(return_value={
@@ -5894,7 +6026,7 @@ class TestEnrichRecordsWithGraphContext:
             "connectorId": "conn-1",
             "externalRecordId": "ext-50",
         }
-        gp = self._make_graph_provider(vrid_map={}, docs_by_id={"rec-issue-1": base_doc})
+        gp = self._make_graph_provider(vrid_map={}, docs_by_id={"rec-issue-1": base_doc}, org_id="org-1")
         blob_store = AsyncMock()
         blob_store.get_record_from_storage = AsyncMock(return_value=None)
 
@@ -6088,7 +6220,7 @@ class TestEnrichRecordsWithGraphContext:
             outgoing_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": "rec-child-1"}]},
         )
         await enrich_records_with_graph_context(
-            {"vr-ticket": rec}, graph_provider=gp, flattened_results=[], user_id="",
+            {"vr-ticket": rec}, graph_provider=gp, flattened_results=[], org_id="org-1", user_id="",
         )
         assert "node_relations" not in rec
         gp.get_node_relations_batch.assert_not_awaited()
@@ -6099,8 +6231,8 @@ class TestEnrichRecordsWithGraphContext:
         rec = self._ticket_record()
         gp = self._make_graph_provider(
             outgoing_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": "rec-child-1"}]},
+            access=InMemoryRecordAccess().fail_with(RuntimeError("graph down")),
         )
-        gp.filter_accessible_record_ids = AsyncMock(side_effect=RuntimeError("graph down"))
         blob_store = AsyncMock()
         flattened = [{"virtual_record_id": "vr-ticket", "block_index": 0}]
         await enrich_records_with_graph_context(
@@ -6114,13 +6246,14 @@ class TestEnrichRecordsWithGraphContext:
     @pytest.mark.asyncio
     async def test_unreadable_related_records_are_dropped_before_any_fetch(self):
         rec = self._ticket_record()
+        access = InMemoryRecordAccess()
         gp = self._make_graph_provider(
             outgoing_by_type={RecordRelations.PARENT_CHILD.value: [
                 {"record_id": "rec-open"}, {"record_id": "rec-restricted"},
             ]},
             vrid_map={"rec-open": "vr-open", "rec-restricted": "vr-restricted"},
+            access=access, org_id="org-1", readable={"rec-open"},
         )
-        self._allow(gp, {"rec-open"})
         blob_store = AsyncMock()
         blob_store.get_record_from_storage = AsyncMock(return_value={
             "semantic_metadata": {"summary": "s"},
@@ -6130,10 +6263,7 @@ class TestEnrichRecordsWithGraphContext:
             blob_store=blob_store, org_id="org-1", user_id="user-1",
         )
         assert [r["record_id"] for r in rec["node_relations"]] == ["rec-open"]
-        gp.filter_accessible_record_ids.assert_awaited_once()
-        ids, user_id, org = gp.filter_accessible_record_ids.await_args.args
-        assert sorted(ids) == ["rec-open", "rec-restricted"]
-        assert (user_id, org) == ("user-1", "org-1")
+        assert sorted(access.asked_about) == [("user-1", "org-1", "rec-open"), ("user-1", "org-1", "rec-restricted")]
         fetched_docs = {c.args[0] for c in gp.get_document.await_args_list}
         assert "rec-restricted" not in fetched_docs
         assert blob_store.get_record_from_storage.await_count == 1
@@ -6234,24 +6364,137 @@ class TestEnrichRecordsWithGraphContext:
         assert flattened[0]["parent_node_relation"]["record_id"] == "rec-issue-1"
         check.assert_not_awaited()
 
+    # --- The turn's people scope ---
+
+    @staticmethod
+    def _admit(kept: set[str]) -> AsyncMock:
+        """A people scope that admits ``kept`` (and every id it is not asked to judge)."""
+        return AsyncMock(side_effect=lambda ids: set(ids) & set(kept))
+
+    @pytest.mark.asyncio
+    async def test_related_records_outside_the_people_are_left_out_and_a_folder_stays(self) -> None:
+        rec = self._ticket_record()
+        gp = self._make_graph_provider(
+            outgoing_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": "rec-folder"}]},
+            incoming_by_type={RecordRelations.PARENT_CHILD.value: [
+                {"record_id": "rec-child-in"}, {"record_id": "rec-child-out"},
+            ]},
+        )
+        admit = self._admit({"rec-folder", "rec-child-in"})
+        await self._enrich(
+            {"vr-ticket": rec}, graph_provider=gp, flattened_results=[], admit_ids=admit,
+        )
+        assert sorted(r["record_id"] for r in rec["node_relations"]) == ["rec-child-in", "rec-folder"]
+        assert set(admit.await_args.args[0]) == {"rec-folder", "rec-child-in", "rec-child-out"}
+        assert "Name-rec-child-out" not in str(rec)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("kept", "shown"), [(set(), False), ({"rec-issue-1"}, True)])
+    async def test_a_dependent_parent_outside_the_people_is_not_named(self, kept, shown) -> None:
+        rec = self._dependent_file_record()
+        gp = self._make_graph_provider()
+        flattened = [{"virtual_record_id": "vr-attach", "block_index": 0}]
+        admit = self._admit(kept)
+        await self._enrich(
+            {"vr-attach": rec}, graph_provider=gp, flattened_results=flattened,
+            virtual_to_record_map={"vr-attach": self._virtual_to_record_map_entry()}, admit_ids=admit,
+        )
+        assert ("parent_node_relation" in flattened[0]) is shown
+        # The hit itself is not judged again.
+        assert set(admit.await_args.args[0]) == {"rec-issue-1"}
+
+    @pytest.mark.asyncio
+    async def test_no_people_scope_changes_nothing(self) -> None:
+        rec = self._ticket_record()
+        gp = self._make_graph_provider(
+            incoming_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": "rec-child-1"}]},
+        )
+        admit = AsyncMock(return_value=None)
+        await self._enrich({"vr-ticket": rec}, graph_provider=gp, flattened_results=[], admit_ids=admit)
+        assert [r["record_id"] for r in rec["node_relations"]] == ["rec-child-1"]
+
+        rec2 = self._ticket_record()
+        await self._enrich({"vr-ticket": rec2}, graph_provider=gp, flattened_results=[])
+        assert rec2["node_relations"] == rec["node_relations"]
+
+    @pytest.mark.asyncio
+    async def test_a_related_records_header_is_scrubbed_by_the_people_too(self) -> None:
+        rec = self._ticket_record()
+        gp = self._make_graph_provider(
+            incoming_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": "rec-child-1"}]},
+        )
+        admit = self._admit({"rec-child-1"})
+        with patch("app.utils.chat_helpers.keep_record_text_inside_connection", new=AsyncMock()) as scrub:
+            await self._enrich({"vr-ticket": rec}, graph_provider=gp, flattened_results=[], admit_ids=admit)
+
+        assert scrub.await_args.kwargs["admit_ids"] is admit
+
+    @pytest.mark.asyncio
+    async def test_the_people_scope_narrows_before_the_per_hit_cap(self) -> None:
+        """More related records than the cap: the ones the people admit are shown even when they come late."""
+        from app.utils.chat_helpers import MAX_RELATED_RECORDS_PER_HIT
+
+        children = [f"rec-child-{i:03d}" for i in range(MAX_RELATED_RECORDS_PER_HIT + 10)]
+        late = set(children[-5:])
+        rec = self._ticket_record()
+        gp = self._make_graph_provider(
+            incoming_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": c} for c in children]},
+        )
+        await self._enrich({"vr-ticket": rec}, graph_provider=gp, flattened_results=[], admit_ids=self._admit(late))
+
+        assert {r["record_id"] for r in rec["node_relations"]} == late
+
+    @pytest.mark.asyncio
+    async def test_without_people_the_graph_is_asked_the_same_questions(self) -> None:
+        def run(admit: AsyncMock) -> tuple:
+            rec = self._ticket_record()
+            gp = self._make_graph_provider(
+                incoming_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": "rec-child-1"}]},
+            )
+            return rec, gp, self._enrich({"vr-ticket": rec}, graph_provider=gp, flattened_results=[], admit_ids=admit)
+
+        rec_a, gp_a, run_a = run(None)
+        await run_a
+        rec_b, gp_b, run_b = run(AsyncMock(return_value=None))
+        await run_b
+
+        assert rec_a["node_relations"] == rec_b["node_relations"]
+        assert gp_a.mock_calls == gp_b.mock_calls
+
+    @pytest.mark.asyncio
+    async def test_a_people_check_that_fails_adds_nothing_and_leaves_the_hits(self) -> None:
+        rec = self._ticket_record()
+        gp = self._make_graph_provider(
+            incoming_by_type={RecordRelations.PARENT_CHILD.value: [{"record_id": "rec-child-1"}]},
+        )
+        flattened = [{"virtual_record_id": "vr-ticket", "block_index": 0}]
+        await self._enrich(
+            {"vr-ticket": rec}, graph_provider=gp, flattened_results=flattened,
+            admit_ids=AsyncMock(side_effect=RuntimeError("scope down")),
+        )
+        assert "node_relations" not in rec
+        assert rec["id"] == "rec-ticket"
+        assert flattened == [{"virtual_record_id": "vr-ticket", "block_index": 0}]
+
     @pytest.mark.asyncio
     async def test_parent_check_failure_adds_nothing(self):
         rec = self._dependent_file_record()
-        gp = self._make_graph_provider()
-        gp.filter_accessible_record_ids = AsyncMock(side_effect=RuntimeError("graph down"))
+        gp = self._make_graph_provider(access=InMemoryRecordAccess().fail_with(RuntimeError("graph down")))
         flattened = [{"virtual_record_id": "vr-attach", "block_index": 0}]
         await enrich_records_with_graph_context(
             {"vr-attach": rec}, graph_provider=gp, flattened_results=flattened,
             virtual_to_record_map={"vr-attach": self._virtual_to_record_map_entry()},
-            user_id="user-1",
+            org_id="org-1", user_id="user-1",
         )
         assert "parent_node_relation" not in flattened[0]
 
     @pytest.mark.asyncio
     async def test_unreadable_dependent_parent_is_not_annotated_or_fetched(self):
         rec = self._dependent_file_record()
-        gp = self._make_graph_provider(vrid_map={"rec-issue-1": "vr-issue-1"})
-        self._allow(gp, set())
+        access = InMemoryRecordAccess()
+        gp = self._make_graph_provider(
+            vrid_map={"rec-issue-1": "vr-issue-1"}, access=access, org_id="org-1", readable=(),
+        )
         blob_store = AsyncMock()
         flattened = [{"virtual_record_id": "vr-attach", "block_index": 0}]
         await enrich_records_with_graph_context(
@@ -6260,9 +6503,7 @@ class TestEnrichRecordsWithGraphContext:
             blob_store=blob_store, org_id="org-1", user_id="user-1",
         )
         assert "parent_node_relation" not in flattened[0]
-        gp.filter_accessible_record_ids.assert_awaited_once()
-        ids, user_id, org = gp.filter_accessible_record_ids.await_args.args
-        assert (set(ids), user_id, org) == ({"rec-issue-1"}, "user-1", "org-1")
+        assert access.asked_about == [("user-1", "org-1", "rec-issue-1")]
         gp.get_nodes_by_field_in.assert_not_awaited()
         blob_store.get_record_from_storage.assert_not_awaited()
 
@@ -6271,16 +6512,17 @@ class TestEnrichRecordsWithGraphContext:
         """The search already adjudicated its hits."""
         dependent = self._dependent_file_record()
         parent_hit = self._ticket_record(vrid="vr-issue", record_id="rec-issue-1")
-        gp = self._make_graph_provider()
+        access = InMemoryRecordAccess()
+        gp = self._make_graph_provider(access=access)
         flattened = [{"virtual_record_id": "vr-attach", "block_index": 0}]
         await enrich_records_with_graph_context(
             {"vr-attach": dependent, "vr-issue": parent_hit}, graph_provider=gp,
             flattened_results=flattened,
             virtual_to_record_map={"vr-attach": self._virtual_to_record_map_entry()},
-            user_id="user-1",
+            org_id="org-1", user_id="user-1",
         )
         assert flattened[0]["parent_node_relation"]["record_id"] == "rec-issue-1"
-        gp.filter_accessible_record_ids.assert_not_awaited()
+        assert access.asked_about == []
 
     # --- Limits ---
 
@@ -6307,6 +6549,7 @@ class TestEnrichRecordsWithGraphContext:
         gp = self._make_graph_provider(
             outgoing_by_type={RecordRelations.PARENT_CHILD.value: many},
             vrid_map={f"rec-{i:02d}": f"vr-{i}" for i in range(30)},
+            org_id="org-1",
         )
         blob_store = AsyncMock()
         blob_store.get_record_from_storage = AsyncMock(return_value={
@@ -6332,6 +6575,7 @@ class TestEnrichRecordsWithGraphContext:
         gp = self._make_graph_provider(
             outgoing_by_type={RecordRelations.ATTACHMENT.value: [{"record_id": "rec-shared"}]},
             vrid_map={"rec-shared": "vr-shared"},
+            org_id="org-1",
         )
         blob_store = AsyncMock()
         blob_store.get_record_from_storage = AsyncMock(return_value={
@@ -6366,6 +6610,7 @@ class TestEnrichRecordsWithGraphContext:
                 },
             },
             vrid_map={},
+            org_id="org-1",
         )
         await self._enrich(
             vr_map, graph_provider=gp, flattened_results=[],
@@ -6397,6 +6642,7 @@ class TestEnrichRecordsWithGraphContext:
                 },
             },
             vrid_map={"rec-child-1": "vr-child-1"},
+            org_id="org-1",
         )
         blob_store = AsyncMock()
         blob_store.get_record_from_storage = AsyncMock(return_value={
@@ -6435,6 +6681,7 @@ class TestEnrichRecordsWithGraphContext:
                 },
             },
             vrid_map={},
+            org_id="org-1",
         )
         await self._enrich(
             vr_map, graph_provider=gp, flattened_results=[],
@@ -6518,8 +6765,7 @@ class TestEnrichRecordsWithGraphContext:
         self._allow(gp, allowed={"rec-sub-1"})
         await self._enrich({"vr-ticket": rec}, graph_provider=gp, flattened_results=[])
         assert [r["record_id"] for r in rec["node_relations"]] == ["rec-sub-1"]
-        gp.filter_accessible_record_ids.assert_awaited_once()
-        assert gp.filter_accessible_record_ids.await_args.args[1:] == ("user-1", "org-1")
+        assert {(user, org) for user, org, _ in gp.record_access.asked_about} == {("user-1", "org-1")}
 
     @pytest.mark.asyncio
     async def test_without_a_user_no_neighbour_is_named(self) -> None:
@@ -6527,7 +6773,7 @@ class TestEnrichRecordsWithGraphContext:
         self._allow(gp)
         await self._enrich({"vr-ticket": rec}, graph_provider=gp, flattened_results=[], user_id="")
         assert "node_relations" not in rec or not rec["node_relations"]
-        gp.check_access.assert_not_awaited()
+        assert gp.record_access.asked_about == []
 
 class TestBuildParentInfo:
     def test_returns_empty_when_no_relation(self):
@@ -7632,7 +7878,7 @@ class TestAccessibleNodeIds:
         )
         from app.utils.chat_helpers import accessible_node_ids
 
-        async def lookup(_user_id, *, raise_on_error=False) -> None:
+        async def lookup(_user_id, *, raise_on_error=False, org_id=None) -> None:
             if raise_on_error:
                 raise RuntimeError("graph down")
 
@@ -7645,7 +7891,7 @@ class TestAccessibleNodeIds:
     async def test_a_user_who_does_not_exist_reaches_nothing(self) -> None:
         from app.utils.chat_helpers import accessible_node_ids
 
-        async def lookup(_user_id, *, raise_on_error=False) -> None:
+        async def lookup(_user_id, *, raise_on_error=False, org_id=None) -> None:
             return None
 
         graph = self._graph(lookup)
@@ -7656,7 +7902,7 @@ class TestAccessibleNodeIds:
     async def test_a_found_user_is_checked_by_their_graph_key(self) -> None:
         from app.utils.chat_helpers import accessible_node_ids
 
-        async def lookup(_user_id, *, raise_on_error=False):
+        async def lookup(_user_id, *, raise_on_error=False, org_id=None):
             return {"_key": "uk1"}
 
         graph = self._graph(lookup)
@@ -7664,10 +7910,25 @@ class TestAccessibleNodeIds:
         assert graph.check_access.await_args.args[:2] == ("uk1", "o1")
 
     @pytest.mark.asyncio
+    async def test_names_come_from_the_one_check(self) -> None:
+        from app.services.graph_db.interface.graph_db_provider import AccessCheck
+        from app.utils.chat_helpers import accessible_node_names
+
+        async def lookup(_user_id, *, raise_on_error=False, org_id=None) -> dict:
+            return {"_key": "uk1"}
+
+        graph = self._graph(lookup)
+        graph.check_access = AsyncMock(
+            return_value=AccessCheck(node_ids=frozenset({"f1", "a1"}), names={"f1": "Plans", "a1": "Drive"}),
+        )
+        assert await accessible_node_names(graph, {"f1", "a1", "hidden"}, "u1", "o1") == {"f1": "Plans", "a1": "Drive"}
+        graph.check_access.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_enrichment_names_no_neighbour_when_the_lookup_failed(self) -> None:
         from app.utils.chat_helpers import accessible_node_ids_for_enrichment
 
-        async def lookup(_user_id, *, raise_on_error=False) -> None:
+        async def lookup(_user_id, *, raise_on_error=False, org_id=None) -> None:
             if raise_on_error:
                 raise RuntimeError("graph down")
 

@@ -9,7 +9,13 @@ first file upload). This file only covers the route-layer merge into
 covers the `search_with_filters` key-casing seam, and the graph-provider
 tests cover the actual short-circuit.
 """
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from starlette.datastructures import QueryParams
+
+from tests.support.ai_mode_config import cloud_mode
 
 
 class TestStrictScopeMergedIntoFilters:
@@ -17,7 +23,7 @@ class TestStrictScopeMergedIntoFilters:
     def _mock_request() -> MagicMock:
         request = MagicMock()
         request.state.user = {"orgId": "org-1", "userId": "user-1", "email": "u@corp.com"}
-        request.query_params = {"sendUserInfo": True}
+        request.query_params = QueryParams("sendUserInfo=true")
         request.app.container.logger.return_value = MagicMock()
         return request
 
@@ -95,3 +101,31 @@ class TestStrictScopeMergedIntoFilters:
         await self._run(query_info)
 
         assert "strictScope" not in original_filters
+
+
+class TestProjectFieldsReachTheRun:
+    """The project a chat's instructions came from goes to the run with them, so its answer names that project."""
+
+    async def test_the_project_id_goes_with_the_instructions(self) -> None:
+        from app.api.routes.chatbot import ChatQuery
+
+        query_info = ChatQuery(query="hello", projectInstructions="Cite the Q3 report.", projectId="proj-1")
+
+        query_dict = await TestStrictScopeMergedIntoFilters()._run(query_info)
+
+        assert query_dict["projectInstructions"] == "Cite the Q3 report."
+        assert query_dict["projectId"] == "proj-1"
+
+    async def test_a_chat_in_no_project_names_none(self) -> None:
+        from app.api.routes.chatbot import ChatQuery
+
+        query_dict = await TestStrictScopeMergedIntoFilters()._run(ChatQuery(query="hello"))
+
+        assert query_dict["projectId"] is None
+
+
+@pytest.fixture(autouse=True)
+def _cloud_mode() -> Iterator[None]:
+    """These tests are about the route, not AI modes: the org reads as cloud (`tests/support/ai_mode_config`)."""
+    with cloud_mode():
+        yield

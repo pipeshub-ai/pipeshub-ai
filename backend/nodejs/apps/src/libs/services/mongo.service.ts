@@ -4,10 +4,12 @@ import {
   APP_MONGO_DEFAULT_OPTIONS,
   fenceClientOptions,
   installMongoFence,
+  setConsumerPauseDb,
 } from '../repositories/fence';
 import { ConnectionError } from '../errors/database.errors';
 import { BadRequestError, InternalServerError } from '../errors/http.errors';
 import { Logger } from './logger.service';
+import { setMongoMissingIndexes } from './telemetry/telemetry-impl';
 
 const logger = Logger.getInstance({
   service: 'MongoDB Service',
@@ -51,15 +53,24 @@ const REQUIRED_COLLECTIONS = [
   'notifications',
 ];
 
+/**
+ * Mongoose's process-wide options as the app runs them; a process that connects Mongoose itself (a test server
+ * standing in for the app) calls this first, so it runs the queries the app runs.
+ */
+export function configureMongoose(): void {
+  mongoose.set('strictQuery', true);
+  mongoose.set('debug', process.env.NODE_ENV === 'development');
+  // PERF-D's per-query stack capture (6% of the harness hot path's CPU) is gone in Mongoose 9, and its
+  // skipOriginalStackTraces option with it; PERFD-11 keeps the major version from slipping back below 9.
+}
+
 @injectable()
 export class MongoService {
   private connection: Connection | null = null;
   private isInitialized: boolean = false;
 
   constructor(private config: MongooseConfig) {
-    // Set mongoose configuration options
-    mongoose.set('strictQuery', true);
-    mongoose.set('debug', process.env.NODE_ENV === 'development');
+    configureMongoose();
   }
 
   public async initialize(): Promise<void> {
@@ -71,25 +82,33 @@ export class MongoService {
     try {
       const { uri, db, options } = this.config;
       const defaultOptions = APP_MONGO_DEFAULT_OPTIONS;
+      // false where indexes are built before the deploy: a build on a large
+      // collection at startup runs for hours while the app serves traffic.
+      const autoIndex = process.env.MONGO_AUTO_INDEX !== 'false';
       // Configure connection options
       const connectOptions: ConnectOptions = {
         dbName: db,
         ...(options ?? defaultOptions),
         ...fenceClientOptions(),
         autoCreate: true,
-        autoIndex: true,
+        autoIndex,
       };
 
       installMongoFence(mongoose.mongo.Collection);
       // Connect to MongoDB
       await mongoose.connect(uri, connectOptions);
       this.connection = mongoose.connection;
+      setConsumerPauseDb(mongoose.connection.db);
 
       // Set up connection event handlers
       this.setupConnectionHandlers();
 
       // Pre-create collections for compatibility with other dbs that do not support autocreate
       await this.ensureCollections();
+
+      if (!autoIndex) {
+        await this.reportMissingIndexes();
+      }
 
       this.isInitialized = true;
       logger.info(`Connected to MongoDB database: ${db}`);
@@ -115,9 +134,6 @@ export class MongoService {
     this.connection.on('error', (error) => {
       logger.error('Mongoose connection error:', error);
     });
-
-    // No signal handlers here: `Application.stop()` owns shutdown order and
-    // disconnects via `destroy()` only after in-flight requests have drained.
   }
 
   /**
@@ -163,6 +179,50 @@ export class MongoService {
     }
   }
 
+  /**
+   * With auto-index off nothing builds schema indexes at startup, so log each
+   * one MongoDB lacks and count them in a gauge. A collection with no documents
+   * gets its indexes here: the build is instant, so a new install or a new
+   * collection does not wait for the index runbook.
+   */
+  private async reportMissingIndexes(): Promise<void> {
+    const models = Object.values(this.connection?.models ?? {});
+    const counts = await Promise.all(
+      models.map(async (model) => {
+        const collection = model.collection.collectionName;
+        let missing: unknown[][] = [];
+        try {
+          const diff = await model.diffIndexes({ indexOptionsToCreate: true });
+          missing = diff.toCreate as unknown[][];
+          if (
+            missing.length > 0 &&
+            (await model.estimatedDocumentCount()) === 0
+          ) {
+            await model.createIndexes();
+            return 0;
+          }
+        } catch (error) {
+          logger.warn('Could not check or build MongoDB indexes', {
+            collection,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        for (const [keys, options] of missing) {
+          logger.warn('MongoDB index missing', { collection, keys, options });
+        }
+        return missing.length;
+      }),
+    );
+    const total = counts.reduce((sum, n) => sum + n, 0);
+    setMongoMissingIndexes(total);
+    logger.info('MongoDB index check finished', { missing: total });
+  }
+
+  /**
+   * Called by the owner at the end of its shutdown. The connection is not
+   * closed on a signal here: that cut it under requests still being answered
+   * and under the leases a stopping process has yet to release.
+   */
   public async destroy(): Promise<void> {
     if (!this.isInitialized) {
       logger.warn('MongoDB connection not initialized');

@@ -16,13 +16,13 @@ from app.agent_loop_lib.sandbox.coding.base import (
     CodingSandboxError,
     ErrorCategory,
 )
-from app.agent_loop_lib.sandbox.coding.docker_client import reset_default_provider
 from app.agent_loop_lib.sandbox.coding.docker import (
     DockerCodingSandbox,
     _collect_working_dir_inputs,
     _extract_container_dir,
     _tar_files,
 )
+from app.agent_loop_lib.sandbox.coding.docker_client import reset_default_provider
 
 
 @pytest.fixture(autouse=True)
@@ -117,6 +117,7 @@ class TestContract:
         assert isinstance(sandbox.sandbox_id, str)
         assert sandbox.sandbox_id
 
+
     async def test_provision_creates_working_dir_and_returns_ready(self, tmp_path) -> None:
         working_dir = str(tmp_path / "wd")
         sandbox = DockerCodingSandbox(working_dir=working_dir)
@@ -142,6 +143,49 @@ class TestContract:
             assert os.path.isdir(working_dir)
             assert sandbox.sandbox_id
         assert not os.path.isdir(working_dir)
+
+
+class TestArchiveBoundary:
+    def test_writable_workspace_files_are_owned_by_non_root_sandbox_user(self) -> None:
+        archive = _tar_files({"workspace/nested.txt": b"content"})
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            members = {member.name: member for member in tar.getmembers()}
+        assert members["workspace"].uid == 1000
+        assert members["workspace/nested.txt"].uid == 1000
+        assert members["workspace/nested.txt"].mode == 0o640
+
+    @pytest.mark.parametrize("prefix", ["input", "skills", "artifacts", "system"])
+    def test_protected_mount_files_are_root_owned_and_read_only(self, prefix: str) -> None:
+        archive = _tar_files({f"{prefix}/nested/file.bin": b"content"})
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            members = {member.name: member for member in tar.getmembers()}
+        assert members[prefix].uid == 0
+        assert members[prefix].mode == 0o555
+        assert members[f"{prefix}/nested/file.bin"].uid == 0
+        assert members[f"{prefix}/nested/file.bin"].mode == 0o444
+
+    def test_staged_file_archive_rejects_traversal(self) -> None:
+        with pytest.raises(ValueError, match="Unsafe sandbox archive path"):
+            _tar_files({"../secret.txt": b"nope"})
+
+    def test_extraction_ignores_links_and_keeps_regular_files(self, tmp_path) -> None:
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w") as tar:
+            regular = tarfile.TarInfo("output/result.txt")
+            regular.size = 2
+            tar.addfile(regular, io.BytesIO(b"ok"))
+            link = tarfile.TarInfo("output/escape")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "/etc/passwd"
+            tar.addfile(link)
+        container = MagicMock()
+        container.get_archive.return_value = (iter([archive.getvalue()]), {})
+
+        from app.agent_loop_lib.sandbox.coding.docker import _extract_container_dir
+
+        _extract_container_dir(container, "/output", str(tmp_path))
+        assert (tmp_path / "result.txt").read_bytes() == b"ok"
+        assert not (tmp_path / "escape").exists()
 
 
 class TestExecuteHappyPath:
@@ -765,7 +809,7 @@ class TestTarFiles:
         tar_bytes = _tar_files(files)
 
         with tarfile.open(fileobj=io.BytesIO(tar_bytes)) as tar:
-            assert set(tar.getnames()) == set(files)
+            assert set(files).issubset(tar.getnames())
             for name, content in files.items():
                 assert tar.extractfile(name).read() == content
 
@@ -1036,7 +1080,7 @@ class TestCancelRemovesTheContainerFirst:
             with pytest.raises(asyncio.CancelledError):
                 await task
 
-        run.client.api.remove_container.assert_called_once_with(run.container.id, force=True)
+        run.client.api.remove_container.assert_called_once_with(run.container.id, force=True, v=True)
         assert run.removed.is_set()
         # The thread went straight to its own cleanup: no logs, no extraction.
         run.container.logs.assert_not_called()
@@ -1077,7 +1121,7 @@ class TestCancelRemovesTheContainerFirst:
                 await task
 
         run.container.start.assert_not_called()
-        run.container.remove.assert_called_with(force=True)
+        run.container.remove.assert_called_with(force=True, v=True)
 
     async def test_host_timeout_still_returns_the_timeout_result(self, tmp_path) -> None:
         run = _BlockingRun()
@@ -1139,7 +1183,7 @@ class TestCancelRemovesTheContainerFirst:
             with pytest.raises(asyncio.CancelledError):
                 await task
 
-        run.client.api.remove_container.assert_called_once_with(run.container.id, force=True)
+        run.client.api.remove_container.assert_called_once_with(run.container.id, force=True, v=True)
 
 
 async def _immediate_timeout(awaitable: object, timeout: float) -> None:
@@ -1212,3 +1256,21 @@ class TestInContainerDeadline:
         assert result.stderr.startswith("[sandbox] Package installation timed out after 300s.")
         assert "UnixHTTPConnectionPool" not in result.stderr
         container.kill.assert_called_once()
+
+
+def test_typescript_runs_with_the_images_tsx_so_a_child_python3_is_the_images_python() -> None:
+    """`npx` puts the directory of `node` first on PATH: in an image whose `node` sits next to another Python, a
+    TypeScript program's `python3` would not be the one a Python run uses (and has none of its packages)."""
+    from app.agent_loop_lib.sandbox.coding.docker import _RUN_COMMANDS
+
+    assert _RUN_COMMANDS["typescript"] == "tsx {file}"
+    assert "npx" not in _RUN_COMMANDS["typescript"]
+
+
+@pytest.mark.parametrize(("cpus", "threads"), [(0.5, "1"), (1.0, "1"), (2.5, "3")])
+def test_math_libraries_get_one_thread_per_cpu_the_container_may_use(tmp_path, cpus: float, threads: str) -> None:
+    """A numpy import starts one thread per host CPU; on a big host two such processes pass the process limit."""
+    sandbox = DockerCodingSandbox(working_dir=str(tmp_path / "wd"), cpu_limit=cpus)
+    env = sandbox._run_env(has_py_deps=False, has_node_deps=False)  # pyright: ignore[reportPrivateUsage]
+    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        assert env[name] == threads

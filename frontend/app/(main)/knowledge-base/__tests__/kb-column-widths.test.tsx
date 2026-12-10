@@ -57,4 +57,13 @@ describe('records table column widths', () => {
     fireEvent.doubleClick(screen.getByRole('separator', { name: 'handle', hidden: true }));
     expect(screen.getByTestId('w').textContent).toBe('96px 147px 146px');
   });
+
+  it('gives Author its own width, between Source and Size', () => {
+    function AuthorHarness() {
+      const { style } = useKbColumnWidths();
+      return <output data-testid="a">{(style as Record<string, string>)['--kb-col-author']}</output>;
+    }
+    render(<AuthorHarness />);
+    expect(screen.getByTestId('a').textContent).toBe('160px');
+  });
 });

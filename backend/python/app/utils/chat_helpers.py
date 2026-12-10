@@ -7,7 +7,7 @@ import logging
 import math
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import groupby
 from typing import TYPE_CHECKING, Any, Optional
@@ -31,6 +31,7 @@ from app.models.blocks import (
     group_caption,
     summary_with_captions,
 )
+from app.models.citation_source import is_live_record_id, live_citation_metadata
 from app.models.entities import (
     CodeFileRecord,
     Connectors,
@@ -47,8 +48,10 @@ from app.models.entities import (
     Record,
     RecordType,
     TicketRecord,
+    edition_fields_of,
 )
 from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, epoch_ms
+from app.modules.agents.privacy.ledger import note_shown
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.qna.prompt_templates import (
     agent_block_group_prompt,
@@ -733,6 +736,18 @@ class CitationRefMapper:
         """Snapshot of ref→URL mapping (safe to pass downstream without exposing mutability)."""
         return dict(self._ref_to_url)
 
+    def restore(self, pairs: list[tuple[str, str]]) -> None:
+        """Re-adds ``(url, ref)`` mappings recorded by an earlier process, keeping
+        their numbers, so refs a model already saw resolve the same way."""
+        for url, ref in pairs:
+            if url in self._url_to_ref:
+                continue
+            self._url_to_ref[url] = ref
+            self._ref_to_url[ref] = url
+            number = ref.removeprefix("ref")
+            if number.isdigit():
+                self._counter = max(self._counter, int(number))
+
     @property
     def url_to_ref(self) -> dict[str, str]:
         """Snapshot of URL→ref mapping."""
@@ -774,6 +789,22 @@ class RecordIdShortener:
         self._full_to_short[full_id] = short
         self._short_to_full[short] = full_id
         return short
+
+    def entries(self) -> list[tuple[str, str]]:
+        """``(full, short)`` in the order the short ids were assigned."""
+        return list(self._full_to_short.items())
+
+    def restore(self, pairs: list[tuple[str, str]]) -> None:
+        """Re-adds ``(full, short)`` ids recorded by an earlier process, keeping
+        their labels, so a label the model already saw resolves the same way."""
+        for full, short in pairs:
+            if full in self._full_to_short:
+                continue
+            self._full_to_short[full] = short
+            self._short_to_full[short] = full
+            number = short.removeprefix("R")
+            if number.isdigit():
+                self._counter = max(self._counter, int(number))
 
     def copy(self) -> "RecordIdShortener":
         """An independent shortener that continues numbering from this one."""
@@ -970,10 +1001,14 @@ def _record_date_args(record_dict: dict[str, Any]) -> dict[str, Any]:
 # Matches BlobStorage.VIRTUAL_RECORD_LOOKUP_CHUNK_SIZE: the graph accepts an IN
 # list, but an unbounded one turns one slow query into a timeout.
 GRAPH_BATCH_CHUNK_SIZE = 500
+# Record types whose own fields live on the projects node.
+_PROJECT_STORED_TYPES = frozenset({RecordType.PROJECT.value, RecordType.RELEASE.value, RecordType.ITERATION.value})
 
 collection_map = {
                     RecordType.TICKET.value: "tickets",
                     RecordType.PROJECT.value: "projects",
+                    RecordType.RELEASE.value: "projects",
+                    RecordType.ITERATION.value: "projects",
                     RecordType.FILE.value: "files",
                     RecordType.MAIL.value: "mails",
                     RecordType.LINK.value: "links",
@@ -1055,34 +1090,11 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
         }
 
         if record_type == RecordType.TICKET.value and graph_doc:
-            specific_args = {
-                "record_type": RecordType.TICKET,
-                "status": graph_doc.get("status"),
-                "source_status": graph_doc.get("sourceStatus"),
-                "priority": graph_doc.get("priority"),
-                "type": graph_doc.get("type"),
-                "delivery_status": graph_doc.get("deliveryStatus"),
-                "assignee": graph_doc.get("assignee"),
-                "assignee_email": graph_doc.get("assigneeEmail"),
-                "reporter_name": graph_doc.get("reporterName"),
-                "reporter_email": graph_doc.get("reporterEmail"),
-                "creator_name": graph_doc.get("creatorName"),
-                "creator_email": graph_doc.get("creatorEmail"),
-                "labels": graph_doc.get("labels"),
-                "milestone": graph_doc.get("milestone"),
-                "resolved_at": graph_doc.get("resolvedAtTimestamp"),
-                "due_date": graph_doc.get("dueDateTimestamp"),
-            }
+            specific_args = {"record_type": RecordType.TICKET, **TicketRecord.fields_from_arango(graph_doc)}
             return TicketRecord(**base_args, **specific_args)
 
-        elif record_type == RecordType.PROJECT.value and graph_doc:
-            specific_args = {
-                "record_type": RecordType.PROJECT,
-                "status": graph_doc.get("status"),
-                "priority": graph_doc.get("priority"),
-                "lead_name": graph_doc.get("leadName"),
-                "lead_email": graph_doc.get("leadEmail"),
-            }
+        elif record_type in _PROJECT_STORED_TYPES and graph_doc:
+            specific_args = {"record_type": RecordType(record_type), **ProjectRecord.fields_from_arango(graph_doc)}
             return ProjectRecord(**base_args, **specific_args)
 
         elif record_type == RecordType.FILE.value and graph_doc:
@@ -1184,6 +1196,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
                 "last_commit_sha": graph_doc.get("lastCommitSha"),
                 "merged_at": graph_doc.get("mergedAtTimestamp"),
                 "closed_at": graph_doc.get("closedAtTimestamp"),
+                "state_category": graph_doc.get("stateCategory"),
             }
             return PullRequestRecord(**base_args, **specific_args)
         else:
@@ -1925,6 +1938,43 @@ def _annotate_node_relations(
     logger.info("Record relation enrichment: %d records enriched", enriched_count)
 
 
+async def accessible_node_names(
+    graph_provider: IGraphDBProvider,
+    node_ids: set[str],
+    user_id: str,
+    org_id: str,
+    *,
+    with_placeholders: bool = False,
+    timeout: float | None = None,
+) -> dict[str, str]:
+    """The nodes among ``node_ids`` (records, record groups, apps) the user may
+    access, each with its current name, from one ``check_access``. No identity
+    means nothing is accessible; a user lookup that fails raises
+    PermissionVerificationUnavailableError, as the check itself does.
+
+    A placeholder record is left out: it is shown in listings, but it is not a
+    record to read, so a caller that serves a record's content or metadata gets
+    the same answer as for one the user cannot read. ``with_placeholders`` keeps
+    placeholders in, for a caller that only names related records. ``timeout``
+    is the check's limit per statement (``check_access``)."""
+    if not node_ids or not user_id or not org_id:
+        return {}
+    from app.edition_config import user_lookup_scope
+
+    try:
+        user = await get_caller_user(graph_provider, user_id, raise_on_error=True, **user_lookup_scope(org_id))
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc
+    user_key = (user or {}).get("id") or (user or {}).get("_key")
+    if not user_key:
+        return {}
+    found = await graph_provider.check_access(
+        user_key, org_id, node_ids=node_ids, **({"timeout": timeout} if timeout is not None else {}),
+    )
+    ids = found.node_ids if with_placeholders else found.node_ids - found.placeholder_ids
+    return {node_id: found.names.get(node_id, "") for node_id in ids}
+
+
 async def accessible_node_ids(
     graph_provider: IGraphDBProvider,
     node_ids: set[str],
@@ -1933,25 +1983,10 @@ async def accessible_node_ids(
     *,
     with_placeholders: bool = False,
 ) -> set[str]:
-    """The subset of ``node_ids`` (records, record groups, apps) the user may
-    access. No identity means nothing is accessible; a user lookup that fails
-    raises PermissionVerificationUnavailableError, as the check itself does.
-
-    A placeholder record is left out: it is shown in listings, but it is not a
-    record to read, so a caller that serves a record's content or metadata gets
-    the same answer as for one the user cannot read. ``with_placeholders`` keeps
-    placeholders in, for a caller that only names related records."""
-    if not node_ids or not user_id or not org_id:
-        return set()
-    try:
-        user = await get_caller_user(graph_provider, user_id, raise_on_error=True)
-    except Exception as exc:
-        raise PermissionVerificationUnavailableError() from exc
-    user_key = (user or {}).get("id") or (user or {}).get("_key")
-    if not user_key:
-        return set()
-    result = await graph_provider.check_access(user_key, org_id, node_ids=node_ids)
-    return set(result.node_ids if with_placeholders else result.node_ids - result.placeholder_ids)
+    """The subset of ``node_ids`` the user may access (``accessible_node_names``)."""
+    return set(await accessible_node_names(
+        graph_provider, node_ids, user_id, org_id, with_placeholders=with_placeholders,
+    ))
 
 
 async def accessible_node_ids_for_enrichment(
@@ -1969,6 +2004,18 @@ async def accessible_node_ids_for_enrichment(
         return set()
 
 
+AdmitIds = Callable[[set[str]], Awaitable[set[str] | None]]
+"""Of the ids, those the turn's people scope admits; None when the turn has no scope (all of them)."""
+
+
+async def _not_admitted(admit_ids: AdmitIds, ids: set[str]) -> set[str]:
+    """The ``ids`` the scope leaves out. Raises when the scope cannot answer."""
+    if not ids:
+        return set()
+    kept = await admit_ids(set(ids))
+    return set() if kept is None else ids - set(kept)
+
+
 async def enrich_records_with_graph_context(
     virtual_record_id_to_result: dict[str, dict[str, Any]],
     graph_provider: IGraphDBProvider | None = None,
@@ -1981,6 +2028,7 @@ async def enrich_records_with_graph_context(
     *,
     user_id: str,
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """
     Unified graph context enrichment for search results. Performs both:
@@ -1993,6 +2041,8 @@ async def enrich_records_with_graph_context(
     ``connection_sources`` is a connected app's limit: a record reached from a
     hit that lies outside it (a parent, child, attachment or link) is not
     named, so the app learns nothing about what its limit leaves out.
+    ``admit_ids`` is the turn's people scope: a record reached from a hit that it
+    does not admit is not named either; folders stay. If it cannot answer, nothing is added.
     All graph/blob calls are batched and deduplicated across both paths.
     """
     if not graph_provider or flattened_results is None:
@@ -2057,6 +2107,12 @@ async def enrich_records_with_graph_context(
         except Exception as exc:
             logger.warning("Graph context enrichment skipped: limit check unavailable: %s", exc)
             return
+    if admit_ids is not None:
+        try:
+            readable_ids -= await _not_admitted(admit_ids, readable_ids - in_context_ids)
+        except Exception as exc:
+            logger.warning("Graph context enrichment skipped: people check unavailable: %s", exc)
+            return
 
     # Keep each hit's first MAX_RELATED_RECORDS_PER_HIT readable relations (parents
     # come first), and full metadata for the first MAX_FULL_METADATA_RELATED_PER_HIT.
@@ -2090,13 +2146,15 @@ async def enrich_records_with_graph_context(
         in_context_ids, frontend_url, blob_store, org_id,
         full_metadata_ids=full_metadata_ids,
     )
-    if connection_sources is not None:
+    if connection_sources is not None or admit_ids is not None:
         # Each related record's own header names its parent and links too.
         shown = [
             {"id": rid, "context_metadata": text, "connector_id": (doc_index.get(rid) or {}).get("connectorId")}
             for rid, text in context_map.items()
         ]
-        await keep_record_text_inside_connection(shown, graph_provider, user_id, org_id, connection_sources)
+        await keep_record_text_inside_connection(
+            shown, graph_provider, user_id, org_id, connection_sources, admit_ids=admit_ids,
+        )
         context_map = {rec["id"]: rec["context_metadata"] for rec in shown}
 
     # Step 6: Distribute results
@@ -2143,6 +2201,8 @@ _STATUS_RECORD_TYPES = frozenset({
     RecordType.TICKET.value,
     RecordType.PULL_REQUEST.value,
     RecordType.PROJECT.value,
+    RecordType.RELEASE.value,
+    RecordType.ITERATION.value,
 })
 # A status phrase is one line of data, like a linked record's name.
 _MAX_STATUS_CHARS = 160
@@ -2198,6 +2258,7 @@ async def enrich_records_with_address_links(
     *,
     user_id: str,
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """Attach to each hit the records that name it, and that it names, by web
     address or issue key: a Slack thread that pasted a pull request's link, the
@@ -2207,7 +2268,7 @@ async def enrich_records_with_address_links(
     rollout gate of ``enrich_records_with_graph_context`` does not apply. Only
     records ``user_id`` may read are shown; if that check cannot run, nothing
     is added. ``connection_sources`` is a connected app's limit: a record
-    outside it is not shown either. Sets ``record["address_links"]`` to
+    outside it is not shown either, nor one the turn's people scope (``admit_ids``) does not admit. Sets ``record["address_links"]`` to
     ``{"mentioned_in": [...], "links_to": [...]}``, each item
     ``{"record_id", "record_name", "connector_name", "record_type"}`` and,
     for a ticket, pull request or project, ``"status"``: "the pull request
@@ -2261,6 +2322,8 @@ async def enrich_records_with_address_links(
             from app.modules.retrieval.selection_scope import outside_connection
 
             readable -= await outside_connection(graph_provider, user_id, org_id, readable, connection_sources)
+        if admit_ids is not None:
+            readable -= await _not_admitted(admit_ids, readable)
         # Names only for what can be shown: at most the cap per direction per hit.
         shown: list[str] = list(dict.fromkeys(
             rid
@@ -2320,6 +2383,7 @@ async def enrich_read_records_with_address_links(
     *,
     user_id: str | None,
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """``enrich_records_with_address_links`` for records read by id (a fetch,
     the record-content API), which do not pass through the search pipeline:
@@ -2332,6 +2396,7 @@ async def enrich_read_records_with_address_links(
         org_id or "",
         user_id=user_id or "",
         connection_sources=connection_sources,
+        admit_ids=admit_ids,
     )
 
 
@@ -2346,6 +2411,7 @@ async def describe_search_records(
     *,
     user_id: str,
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """Add to each record document the search API returns where it stands
     and what it links to, so an API caller sees what the assistant sees.
@@ -2372,6 +2438,7 @@ async def describe_search_records(
     holders = {rid: {"id": rid} for rid in docs}
     await enrich_records_with_address_links(
         holders, graph_provider, org_id, user_id=user_id, connection_sources=connection_sources,
+        admit_ids=admit_ids,
     )
     for rid, holder in holders.items():
         links = holder.get("address_links") or {}
@@ -2546,12 +2613,33 @@ def _text_inside(text: str, inside: set[str], *, keep_parent: bool) -> str:
     return "\n".join(lines)
 
 
+async def _keep_named_records_admitted(
+    records: Iterable[dict[str, Any] | None], admit_ids: AdmitIds,
+) -> None:
+    """Drop the lines that name a record the people scope does not admit. When
+    the scope cannot answer, every such line goes."""
+    held = [rec for rec in records if isinstance(rec, dict) and isinstance(rec.get("context_metadata"), str)]
+    named = {i for rec in held for i in _named_record_ids(rec["context_metadata"])}
+    try:
+        inside = named - await _not_admitted(admit_ids, named)
+    except Exception as exc:
+        logger.warning("Record text people check skipped: %s", exc)
+        inside = set()
+    for rec in held:
+        rec["context_metadata"] = "\n".join(
+            line for line in rec["context_metadata"].split("\n")
+            if _named_record_ids(line) <= inside
+        )
+
+
 async def keep_record_text_inside_connection(
     records: Iterable[dict[str, Any] | None],
     graph_provider: IGraphDBProvider | None,
     user_id: str,
     org_id: str,
     connection_sources: Mapping[str, Iterable[str]] | None,
+    *,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """Leave out of each record's rendered text (``context_metadata``) what a
     connected app's limit does not cover: the source system's parent id (its
@@ -2562,8 +2650,13 @@ async def keep_record_text_inside_connection(
     A record whose whole app the limit covers is left as it is. Otherwise its
     parent is judged by its own node, and left out when there is none to judge;
     when the check cannot run, every name goes. Nothing is asked of the graph
-    without a limit."""
+    without a limit.
+
+    Under a people scope (``admit_ids``) a record's text also leaves out each
+    record it names that the scope does not admit, with or without a limit."""
     if connection_sources is None:
+        if admit_ids is not None:
+            await _keep_named_records_admitted(records, admit_ids)
         return
     whole_apps = set(connection_sources.get("apps") or ())
     recs = [rec for rec in records if isinstance(rec, dict)]
@@ -2607,6 +2700,8 @@ async def keep_record_text_inside_connection(
             from app.modules.retrieval.selection_scope import outside_connection
 
             inside = ids - await outside_connection(graph_provider, user_id, org_id, ids, connection_sources)
+            if admit_ids is not None:
+                inside -= await _not_admitted(admit_ids, inside)
     except Exception as exc:
         # Lose the names, never show them unchecked.
         logger.warning("Record text limit check skipped: %s", exc)
@@ -2621,6 +2716,10 @@ async def keep_record_text_inside_connection(
         text = rec.get("context_metadata")
         if isinstance(text, str):
             rec["context_metadata"] = _text_inside(text, inside, keep_parent=keep_parent)
+    if admit_ids is not None:
+        # The limit leaves a whole-app record as it is; the people scope still applies to it.
+        judged = {id(rec) for rec in named}
+        await _keep_named_records_admitted([rec for rec in recs if id(rec) not in judged], admit_ids)
 
 
 _SUMMARY_JOIN = ", "
@@ -2632,19 +2731,23 @@ async def keep_row_summaries_inside_connection(
     user_id: str,
     org_id: str,
     connection_sources: Mapping[str, Iterable[str]] | None,
+    *,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """``keep_record_text_inside_connection`` for navigation rows: each row's
     ``context_summary`` is its record's ``* `` lines joined by ``", "``, and
     names what those lines name (a link's ``Linked Record ID``, a deal's
     orgs and products)."""
-    if connection_sources is None:
+    if connection_sources is None and admit_ids is None:
         return
     held = [row for row in rows if getattr(row, "context_summary", None)]
     records = [
         {"id": row.id, "context_metadata": "\n".join(f"* {part}" for part in row.context_summary.split(_SUMMARY_JOIN))}
         for row in held
     ]
-    await keep_record_text_inside_connection(records, graph_provider, user_id, org_id, connection_sources)
+    await keep_record_text_inside_connection(
+        records, graph_provider, user_id, org_id, connection_sources, admit_ids=admit_ids,
+    )
     for row, record in zip(held, records, strict=True):
         parts = [line[2:] for line in record["context_metadata"].split("\n") if line.startswith("* ")]
         row.context_summary = _SUMMARY_JOIN.join(parts) or None
@@ -2766,16 +2869,20 @@ async def keep_context_blocks_inside_connection(
     user_id: str,
     org_id: str,
     connection_sources: Mapping[str, Iterable[str]] | None,
+    *,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """``keep_record_text_inside_connection`` for rendered blocks held on
     objects (a navigation view, a lookup match): each ``(record id, holder)``
     with a ``holder.context_block``. The holder carries no app, so its record's
     parent is always judged by its own node."""
-    if connection_sources is None:
+    if connection_sources is None and admit_ids is None:
         return
     pairs = [(node_id, holder) for node_id, holder in holders if node_id and getattr(holder, "context_block", None)]
     records = [{"id": node_id, "context_metadata": holder.context_block} for node_id, holder in pairs]
-    await keep_record_text_inside_connection(records, graph_provider, user_id, org_id, connection_sources)
+    await keep_record_text_inside_connection(
+        records, graph_provider, user_id, org_id, connection_sources, admit_ids=admit_ids,
+    )
     for record, (_, holder) in zip(records, pairs, strict=True):
         holder.context_block = record["context_metadata"]
 
@@ -2788,6 +2895,7 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
     flattened_results: list[dict[str, Any]] | None = None,
     user_id: str = "",
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """
     For each SQL_TABLE record in virtual_record_id_to_result that has child_record_ids
@@ -2884,6 +2992,12 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
         except Exception as exc:
             # The related tables are extra context: name none, and the turn goes on.
             logger.warning("FK enrichment: limit check unavailable, naming no related table: %s", exc)
+            allowed = set()
+    if admit_ids is not None and allowed:
+        try:
+            allowed -= await _not_admitted(admit_ids, allowed)
+        except Exception as exc:
+            logger.warning("FK enrichment: people check unavailable, naming no related table: %s", exc)
             allowed = set()
     for relations in record_id_to_fk_relations.values():
         for key in ("children", "parents"):
@@ -3440,6 +3554,10 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
 
         block_type = block.get("type")
         result["block_type"] = block_type
+        # What a text block is within its document (heading, paragraph, list item...),
+        # when the parser said: /retrieve joins a lone heading to the passage it heads.
+        if block.get("sub_type"):
+            result["block_sub_type"] = block["sub_type"]
 
         # Fragment block: split from a container due to inline images inside a group.
         # Route through the container's parent group rather than treating as standalone.
@@ -3906,6 +4024,10 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
         block = blocks[index]
         block_type = block.get("type")
         result["block_type"] = block_type
+        # What a text block is within its document (heading, paragraph, list item...),
+        # when the parser said: /retrieve joins a lone heading to the passage it heads.
+        if block.get("sub_type"):
+            result["block_sub_type"] = block["sub_type"]
         result["virtual_record_id"] = virtual_record_id
         result["block_index"] = index
         enhanced_metadata = get_enhanced_metadata(record,block,meta)
@@ -3997,7 +4119,11 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             origin = meta.get("origin") or record.get("origin", "")
             recordId = meta.get("recordId") or record.get("id", "")
             record_type = record.get("record_type", "")
-            if hide_weburl and recordId:
+            # A live record was never saved: no record page exists to link or preview.
+            live = is_live_record_id(recordId)
+            if live:
+                preview_renderable = False
+            if hide_weburl and recordId and not live:
                 web_url = f"/record/{recordId}"
             elif (
                 web_url
@@ -4008,7 +4134,7 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                 web_url = generate_text_fragment_url(
                     web_url, block_text, _fragment_source_format(block, block_type)
                 )
-            if not web_url and recordId:
+            if not web_url and recordId and not live:
                 web_url = f"/record/{recordId}"
 
             record_updated_at_ms = record.get("updated_at")
@@ -4047,6 +4173,8 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                         "hideWeburl": hide_weburl,
                         "updatedAt": record_updated_at_iso,
                     }
+            if live:
+                enhanced_metadata.update(live_citation_metadata(record))
             if cited_as == "xlsx" or meta.get("sheetName"):
                 if isinstance(data, dict):
                     enhanced_metadata["sheetName"] = data.get("sheet_name", "")
@@ -4104,11 +4232,19 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                 record["preview_renderable"] = graphDb_record.get("previewRenderable", True)
                 record["hide_weburl"] = graphDb_record.get("hideWeburl", False)
                 record["mime_type"] = graphDb_record.get("mimeType")
+                edition_fields = edition_fields_of(graphDb_record)
+                if edition_fields:
+                    # Journaled with the read, for an edition that decides by what the source said of the item.
+                    record["edition_fields"] = edition_fields
                 record["source_created_at"] = graphDb_record.get("sourceCreatedAtTimestamp")
                 record["source_updated_at"] = graphDb_record.get("sourceLastModifiedTimestamp")
                 _put_graph_dates(record, graphDb_record, copy_of_another=copy_of_another)
                 if graphDb_record.get("location"):
                     record["location"] = graphDb_record["location"]
+                if graphDb_record.get("publicationId"):
+                    # Only a publication put this record in reach (P2.13): labels and raw reads key off it.
+                    record["publicationId"] = graphDb_record["publicationId"]
+                    record["publicationMode"] = graphDb_record.get("publicationMode")
                 graph_external_id = graphDb_record.get("externalRecordId")
                 if graph_external_id:
                     record["external_record_id"] = graph_external_id
@@ -4715,6 +4851,35 @@ def _render_blocks_with_images(
     return content
 
 
+def _group_block_indices(block_groups: list[dict[str, Any]], group_index: int) -> list[int]:
+    """Block indices of a group in reading order, including those of nested groups that expand as text
+    (a list inside a panel or comment), not nested tables, which are their own units."""
+    found: set[int] = set()
+    seen: set[int] = set()
+    pending = [group_index]
+    while pending:
+        gi = pending.pop()
+        if gi in seen or not 0 <= gi < len(block_groups):
+            continue
+        seen.add(gi)
+        children = block_groups[gi].get("children")
+        if not isinstance(children, dict):
+            continue
+        for key, into in (("block_ranges", None), ("block_group_ranges", pending)):
+            for r in children.get(key) or []:
+                start, end = r.get("start"), r.get("end")
+                if start is None or end is None:
+                    continue
+                if into is None:
+                    found.update(range(start, end + 1))
+                else:
+                    into.extend(
+                        i for i in range(start, end + 1)
+                        if 0 <= i < len(block_groups) and block_groups[i].get("type") in valid_group_labels
+                    )
+    return sorted(found)
+
+
 def build_group_blocks(block_groups: list[dict[str, Any]], blocks: list[dict[str, Any]], parent_index: int, virtual_record_id: str = None, record: dict[str, Any] = None, result: dict[str, Any] = None, is_multimodal_llm: bool = False, fragment_map: dict[int, list[dict[str, Any]]] | None = None) -> list[dict[str, Any]]:  # noqa: FBT001, FBT002
     if parent_index < 0 or parent_index >= len(block_groups):
         return None
@@ -4728,16 +4893,11 @@ def build_group_blocks(block_groups: list[dict[str, Any]], blocks: list[dict[str
 
     # Handle new range-based format
     if isinstance(children, dict) and 'block_ranges' in children:
-        block_ranges = children.get('block_ranges', [])
-        for range_obj in block_ranges:
-            start = range_obj.get('start')
-            end = range_obj.get('end')
-            if start is not None and end is not None:
-                for block_index in range(start, end + 1):
-                    if 0 <= block_index < len(blocks):
-                        if blocks[block_index].get("type") == BlockType.IMAGE.value:
-                            continue
-                        result_blocks.append(blocks[block_index])
+        for block_index in _group_block_indices(block_groups, parent_index):
+            if 0 <= block_index < len(blocks):
+                if blocks[block_index].get("type") == BlockType.IMAGE.value:
+                    continue
+                result_blocks.append(blocks[block_index])
     # Handle old format (list of BlockContainerIndex)
     elif isinstance(children, list):
         for child in children:
@@ -4798,7 +4958,7 @@ def build_group_blocks(block_groups: list[dict[str, Any]], blocks: list[dict[str
                                         "citationType": "vectordb|document",
                                     })
             continue
-        child_results.append({
+        child = {
             "content": data,
             "block_type": block.get("type"),
             "virtual_record_id": virtual_record_id,
@@ -4807,8 +4967,18 @@ def build_group_blocks(block_groups: list[dict[str, Any]], blocks: list[dict[str
             "metadata": get_enhanced_metadata(record, block, meta),
             "score": float(result.get("score",0.0)),
             "citationType": "vectordb|document",
-        })
+        }
+        # As for a top-level hit: /retrieve tells a lone heading by it.
+        if block.get("sub_type"):
+            child["block_sub_type"] = block["sub_type"]
+        child_results.append(child)
     return child_results
+
+
+CITE_BLOCK_REFS_HINT = (
+    "\n\nCite facts from the above using each block's `[refN]` id "
+    "as a markdown link, e.g. [source](ref2). Do NOT use external URLs as citations."
+)
 
 
 class _TableFraming:
@@ -5077,6 +5247,7 @@ def _carries_content(block: dict[str, Any], fragment_map: dict[int, list[dict[st
 
 def _fk_lines_text(record: dict[str, Any]) -> str:
     """The foreign-key tables a SQL table record points to, or ""."""
+    linked_tables_shown(record)
     fk_parent = record.get("fk_parent_record_ids")
     fk_child = record.get("fk_child_record_ids")
     if not (fk_parent or fk_child):
@@ -6229,6 +6400,7 @@ def build_message_content_array(
                 table_summary,child_results = result.get("content")
                 block_group_index = result.get("block_group_index")
                 fk_info = build_fk_info(result)
+                linked_tables_shown(result)
                 if not child_results:
                     child_results = []
                 has_row_images = any(cr.get("block_type") == BlockType.IMAGE.value for cr in child_results)
@@ -6336,6 +6508,25 @@ def build_message_content_array(
         all_contents.append(content)
 
     return all_contents, ref_mapper
+
+
+_FK_RELATION_KEYS = (
+    "fk_parent_relations", "fk_child_relations", "implicit_fk_parent_relations", "implicit_fk_child_relations",
+    "fk_parent_record_ids", "fk_child_record_ids",
+)
+
+
+def linked_tables_shown(result: dict[str, Any]) -> None:
+    """The tables a SQL record's FK relation lists and shared-concept context name, with their record ids,
+    are given to the model with it, so the answer's label names them as shown."""
+    ids = [
+        str(rel["record_id"]) for key in _FK_RELATION_KEYS for rel in result.get(key) or []
+        if isinstance(rel, dict) and rel.get("record_id")
+    ]
+    if result.get("concept_context"):
+        ids.extend(str(rid) for rid in result.get("concept_context_record_ids") or [] if rid)
+    if ids:
+        note_shown(records=ids)
 
 
 def build_fk_info(result: dict[str, Any]) -> str:

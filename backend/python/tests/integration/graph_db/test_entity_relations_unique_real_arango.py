@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes
+from app.models.entities import Record, RecordType
 from tests.integration.real_graph import backend_unavailable, connect_arango
 
 if TYPE_CHECKING:
@@ -24,6 +25,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 logger = logging.getLogger("entity-relations-unique-it")
 COLL = CollectionNames.ENTITY_RELATIONS.value
+RECORDS = CollectionNames.RECORDS.value
 FIELDS = ["_from", "_to", "edgeType"]
 
 
@@ -40,7 +42,24 @@ async def arango() -> AsyncIterator[tuple]:
         await provider.http_client.execute_aql(
             f"FOR d IN {COLL} FILTER STARTS_WITH(d._from, @p) REMOVE d IN {COLL}", {"p": f"records/{prefix}"}
         )
+        await provider.http_client.execute_aql(
+            f"FOR d IN {RECORDS} FILTER d.orgId == @p REMOVE d IN {RECORDS}", {"p": prefix}
+        )
         await provider.disconnect()
+
+
+async def _seed_records(provider, prefix: str, *numbers: int) -> None:
+    """The records ``_edge`` names: a person-role edge is refused for a record the graph cannot read."""
+    docs = []
+    for n in numbers:
+        doc = Record(
+            id=f"{prefix}-{n}", org_id=prefix, record_name="doc", record_type=RecordType.FILE,
+            external_record_id=f"ext-{prefix}-{n}", version=0, origin=OriginTypes.CONNECTOR,
+            connector_name=Connectors.KNOWLEDGE_BASE, connector_id="c-it",
+        ).to_arango_base_record()
+        doc.pop("reason", None)
+        docs.append(doc)
+    await provider.http_client.execute_aql(f"FOR d IN @docs INSERT d INTO {RECORDS}", {"docs": docs})
 
 
 def _edge(prefix: str, n: int = 1, **extra) -> dict:
@@ -90,6 +109,7 @@ async def test_setup_removes_duplicates_then_builds_the_unique_index(arango) -> 
 async def test_concurrent_writers_of_one_edge_leave_one(arango) -> None:
     provider, prefix = arango
     await provider._ensure_indexes()
+    await _seed_records(provider, prefix, *range(100, 110))
     for round_ in range(10):
         edge = _edge(prefix, 100 + round_)
         results = await asyncio.gather(*(provider.batch_create_entity_relations([dict(edge)]) for _ in range(8)))
@@ -123,6 +143,7 @@ async def test_refused_index_build_keeps_every_edge_and_setup_goes_on(arango) ->
 async def test_stream_transaction_clash_is_a_conflict_and_the_rerun_leaves_one_edge(arango) -> None:
     provider, prefix = arango
     await provider._ensure_indexes()
+    await _seed_records(provider, prefix, 300)
     edge = _edge(prefix, 300)
     first = await provider.begin_transaction(read=[], write=[COLL])
     second = await provider.begin_transaction(read=[], write=[COLL])

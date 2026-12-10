@@ -19,6 +19,7 @@ function makeCallbacks(): {
     onComplete: vi.fn(),
     onArtifact: vi.fn(),
     onAskUserQuestion: vi.fn(),
+    onCustomEvent: vi.fn(),
     onAnswerFinal: vi.fn(),
     onReasoning: vi.fn(),
     onParts: vi.fn(),
@@ -92,6 +93,40 @@ describe('createAGUIEventHandler', () => {
       accumulated: 'The answer is 42.',
       citations,
     });
+  });
+
+  it('CITESTREAM: a durable run\'s live answer delta makes a streamed citation resolvable before the run ends', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    const first = 'The Q3 launch moves to May [source](ref1) ';
+    const numbered = 'The Q3 launch moves to May [1](/record/r1/preview#blockIndex=0) ';
+    const citations = [{ chunkIndex: 1, content: 'The Q3 launch moves to May.', metadata: { recordId: 'r1' } }];
+    const delta = (normalizedAnswer: string, rawLength: number) =>
+      frame('STATE_DELTA', {
+        delta: [
+          { op: 'replace', path: '/citations', value: citations },
+          { op: 'replace', path: '/normalizedAnswer', value: normalizedAnswer },
+          { op: 'replace', path: '/rawLength', value: rawLength },
+        ],
+      });
+
+    handle(frame('TEXT_MESSAGE_START'));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: first }));
+    // The projector's live answer delta: rawLength is the text this message has shown so far.
+    handle(delta(numbered, first.length));
+    // A citation shows once the sentence goes on past it, so its chip never changes; its sources come with the delta.
+    expect(spies.onChunk).toHaveBeenLastCalledWith({ chunk: '', accumulated: 'The Q3 launch moves to May ', citations });
+
+    const tail = 'and the budget is unchanged.';
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: tail }));
+    // The sentence goes on: the numbered citation is resolvable before the run ends.
+    expect(spies.onChunk).toHaveBeenLastCalledWith({ chunk: tail, accumulated: numbered + tail, citations });
+    handle(frame('TEXT_MESSAGE_END'));
+    // Closing the turn keeps the numbered text and its sources.
+    handle(delta(numbered + tail, (first + tail).length));
+
+    expect(spies.onChunk).toHaveBeenLastCalledWith({ chunk: '', accumulated: numbered + tail, citations });
+    expect(spies.onComplete).not.toHaveBeenCalled();
   });
 
   it('does not shrink the visible buffer when normalizedAnswer lags behind the raw stream', () => {
@@ -302,8 +337,18 @@ describe('createAGUIEventHandler', () => {
 
     expect(spies.onStatus).toHaveBeenCalledWith({
       status: 'executing',
-      message: 'Delegating to internal_exploration_agent...',
+      message: 'Delegating to internal_exploration_agent…',
     });
+  });
+
+  it('QAFIX-8: a code task hand-off names its engine, never the role id', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+
+    handle(frame('STEP_STARTED', { stepName: 'sub_agent:pipeshub-subagent', childEngine: 'codex' }));
+    handle(frame('STEP_STARTED', { stepName: 'sub_agent:pipeshub-subagent', childEngine: 'claude_code' }));
+
+    expect(spies.onStatus.mock.calls.map(([s]) => s.message)).toEqual(['Delegating to Codex…', 'Delegating to Claude Code…']);
   });
 
   it('ignores STEP_STARTED for non sub-agent steps', () => {
@@ -321,7 +366,7 @@ describe('createAGUIEventHandler', () => {
 
     handle(frame('TOOL_CALL_START', { toolCallName: 'jira_search' }));
 
-    expect(spies.onStatus).toHaveBeenCalledWith({ status: 'executing', message: 'Using Jira Search...' });
+    expect(spies.onStatus).toHaveBeenCalledWith({ status: 'executing', message: 'Using Jira search…' });
   });
 
   it('restores Thinking status on TEXT_MESSAGE_END so the UI is not idle between narration and the next tool', () => {
@@ -333,7 +378,7 @@ describe('createAGUIEventHandler', () => {
     spies.onStatus.mockClear();
     handle(frame('TEXT_MESSAGE_END', { runId: 'root', messageId: 'm1' }));
 
-    expect(spies.onStatus).toHaveBeenCalledWith({ status: 'calling_llm', message: 'Thinking...' });
+    expect(spies.onStatus).toHaveBeenCalledWith({ status: 'calling_llm', message: 'Thinking…' });
   });
 
   it('keeps TOOL_CALL_START status present-tense even when displayName is past-tense', () => {
@@ -346,7 +391,7 @@ describe('createAGUIEventHandler', () => {
       toolCallId: 'call-1',
     }));
 
-    expect(spies.onStatus).toHaveBeenCalledWith({ status: 'executing', message: 'Using Run Code...' });
+    expect(spies.onStatus).toHaveBeenCalledWith({ status: 'executing', message: 'Running code…' });
   });
 
   it('restores Thinking status after TOOL_CALL_RESULT while waiting for the next LLM turn', () => {
@@ -362,7 +407,23 @@ describe('createAGUIEventHandler', () => {
       status: 'completed',
     }));
 
-    expect(spies.onStatus).toHaveBeenCalledWith({ status: 'calling_llm', message: 'Thinking...' });
+    expect(spies.onStatus).toHaveBeenCalledWith({ status: 'calling_llm', message: 'Thinking…' });
+  });
+
+  it('spells every status line with one ellipsis character, and thinking in the same words as the idle line', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+
+    handle(frame('STATE_SNAPSHOT', { snapshot: { status: 'starting' } }));
+    handle(frame('STATE_SNAPSHOT', { snapshot: { status: 'calling_llm' } }));
+    handle(frame('STATE_SNAPSHOT', { snapshot: { status: 'running_tool' } }));
+    handle(frame('TOOL_CALL_START', { runId: 'root', toolCallId: 'c1', toolCallName: 'jira_search' }));
+    handle(frame('TOOL_CALL_RESULT', { runId: 'root', toolCallId: 'c1', content: 'ok', status: 'completed' }));
+    handle(frame('STEP_STARTED', { stepName: 'sub_agent:researcher' }));
+
+    const messages = spies.onStatus.mock.calls.map(([update]: [{ message: string }]) => update.message);
+    expect(messages).toEqual(['Thinking…', 'Thinking…', 'Executing tool…', 'Using Jira search…', 'Thinking…', 'Delegating to researcher…']);
+    expect(messages.some((m: string) => m.includes('...'))).toBe(false);
   });
 
   it('routes CUSTOM conversation_created to onConnected', () => {
@@ -382,6 +443,16 @@ describe('createAGUIEventHandler', () => {
     handle(frame('CUSTOM', { name: 'ask_user_question', value: { status: 'success', toolData } }));
 
     expect(spies.onAskUserQuestion).toHaveBeenCalledWith({ status: 'success', toolData });
+  });
+
+  it('routes a CUSTOM event it has no callback for to onCustomEvent', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    const value = { id: 'd1', name: 'Something new' };
+
+    handle(frame('CUSTOM', { name: 'something_new', value }));
+
+    expect(spies.onCustomEvent).toHaveBeenCalledWith('something_new', value);
   });
 
   it('routes CUSTOM artifact to onArtifact', () => {
@@ -521,7 +592,7 @@ describe('createAGUIEventHandler', () => {
 
     handle(frame('STATE_SNAPSHOT', { snapshot: { status: 'calling_llm' } }));
 
-    expect(spies.onStatus).toHaveBeenCalledWith({ status: 'calling_llm', message: 'Thinking...' });
+    expect(spies.onStatus).toHaveBeenCalledWith({ status: 'calling_llm', message: 'Thinking…' });
     expect(spies.onAnswerFinal).not.toHaveBeenCalled();
   });
 
@@ -537,7 +608,7 @@ describe('createAGUIEventHandler', () => {
 
     const messages = spies.onStatus.mock.calls.map(([update]: [{ message: string }]) => update.message);
     const label = messages[3];
-    expect(label.endsWith('...')).toBe(true);
+    expect(label.endsWith('…')).toBe(true);
     expect(messages.slice(0, 3)).toEqual([`${label} 3/10`, `${label} 25%`, `${label} Reading page 3`]);
     // A status carrying the tool's own progress is marked so the timeline keeps it in view.
     const statuses = spies.onStatus.mock.calls.map(([update]: [{ status: string }]) => update.status);
@@ -787,6 +858,61 @@ describe('createAGUIEventHandler — live agent-activity parts timeline', () => 
     expect(spies.onComplete).not.toHaveBeenCalled();
   });
 
+  it('WP62-ERR-4: a child RUN_ERROR keeps its machine errorType on the row and never shows its message as an error', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+
+    handle(frame('RUN_STARTED', { runId: 'root' }));
+    handle(frame('STEP_STARTED', { runId: 'root', stepName: 'sub_agent:explorer' }));
+    handle(frame('RUN_STARTED', { runId: 'child-1', parentRunId: 'root' }));
+    handle(
+      frame('RUN_ERROR', {
+        runId: 'child-1',
+        parentRunId: 'root',
+        message: 'This sub-task reached its spending limit and was stopped.',
+        code: 'agent_error',
+        errorType: 'budget_exhausted',
+      }),
+    );
+
+    expect(spies.onParts.mock.calls.at(-1)?.[0]).toEqual([
+      { type: 'sub_agent', runId: 'child-1', roleName: 'explorer', status: 'failed', parts: [], errorType: 'budget_exhausted' },
+    ]);
+    expect(spies.onError).not.toHaveBeenCalled();
+  });
+
+  it('UI-1 (K-L): a durable deep run’s child frames nest each sub-agent under the parent', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    const snapshot = (runId: string, status: string) =>
+      frame('STATE_SNAPSHOT', {
+        runId,
+        snapshot: { run_id: runId, parent_run_id: 'root', role_name: 'pipeshub-subagent', status },
+      });
+
+    // What Node projects from `child.spawned` / `child.completed` on the parent's stream.
+    handle(frame('RUN_STARTED', { threadId: 'conv-1', runId: 'root' }));
+    handle(frame('STEP_STARTED', { stepName: 'sub_agent:pipeshub-subagent-jira', runId: 'root' }));
+    handle(frame('RUN_STARTED', { threadId: 'conv-1', runId: 'child-1', parentRunId: 'root' }));
+    handle(snapshot('child-1', 'running'));
+    handle(frame('STEP_STARTED', { stepName: 'sub_agent:pipeshub-subagent-confluence', runId: 'root' }));
+    handle(frame('RUN_STARTED', { threadId: 'conv-1', runId: 'child-2', parentRunId: 'root' }));
+    handle(snapshot('child-2', 'running'));
+    handle(snapshot('child-1', 'completed'));
+    handle(frame('RUN_FINISHED', { runId: 'child-1', parentRunId: 'root' }));
+    handle(frame('STEP_FINISHED', { stepName: 'sub_agent:pipeshub-subagent-jira', runId: 'root' }));
+    handle(snapshot('child-2', 'failed'));
+    handle(frame('RUN_ERROR', { runId: 'child-2', parentRunId: 'root', message: 'auth_error', code: 'agent_error' }));
+
+    expect(spies.onParts.mock.calls.at(-1)?.[0]).toEqual([
+      { type: 'sub_agent', runId: 'child-1', roleName: 'pipeshub-subagent-jira', status: 'completed', parts: [] },
+      { type: 'sub_agent', runId: 'child-2', roleName: 'pipeshub-subagent-confluence', status: 'failed', parts: [] },
+    ]);
+    // A child's ending is not the run's.
+    expect(spies.onError).not.toHaveBeenCalled();
+    expect(spies.onComplete).not.toHaveBeenCalled();
+  });
+
   it('emits a new array reference on every parts update', () => {
     const { callbacks, spies } = makeCallbacks();
     const handle = createAGUIEventHandler(callbacks);
@@ -816,6 +942,17 @@ describe('createAGUIEventHandler — live agent-activity parts timeline', () => 
     const [part] = spies.onParts.mock.calls.at(-1)?.[0];
     expect(part.status).toBe('awaiting_approval');
     expect(part.approval).toMatchObject({ approvalId: 'ap-1', serverName: 'Jira', arguments: { title: 'Bug' } });
+  });
+
+  it("keeps why an approved call didn't run, so the card can say so", () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+
+    handle(frame('TOOL_CALL_START', { runId: 'root', toolCallId: 'c1', toolCallName: 'mcp_jira_create_issue', approvalAnswer: 'allowed', approvalReason: 'access_lost' }));
+    handle(frame('TOOL_CALL_START', { runId: 'root', toolCallId: 'c2', toolCallName: 'jira_search', approvalReason: 'made_up' }));
+
+    const parts = spies.onParts.mock.calls.at(-1)?.[0];
+    expect(parts.map((p: { approvalReason?: string }) => p.approvalReason)).toEqual(['access_lost', undefined]);
   });
 
   it('marks the call a person approved', () => {
@@ -1264,5 +1401,148 @@ describe('createAGUIEventHandler — a model call discarded mid-stream', () => {
     handle(patch('Part one, ', 10, true));
 
     expect(spies.onChunk).toHaveBeenLastCalledWith({ chunk: '', accumulated: 'Part one, ', citations: [] });
+  });
+
+  it('FU2-4: a durable stream retracts each failed attempt and leaves only the error answer', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const restarted = vi.fn();
+    const handle = createAGUIEventHandler(callbacks, undefined, {
+      replaceRestartedMessages: true,
+      onMessageRestarted: restarted,
+    });
+    for (const id of ['m1', 'm2']) {
+      handle(frame('TEXT_MESSAGE_START', { runId: 'root', messageId: id, role: 'assistant' }));
+      handle(frame('TEXT_MESSAGE_CONTENT', { runId: 'root', messageId: id, delta: 'The refund policy is' }));
+      handle(frame('TEXT_MESSAGE_END', { runId: 'root', messageId: id }));
+      handle(frame('CUSTOM', { runId: 'root', name: 'message_discarded', value: { messageId: id } }));
+      handle(patch('', 0, true));
+    }
+    handle(patch('The AI model provider is not responding.', 40));
+
+    expect(restarted).not.toHaveBeenCalled();
+    const texts = (spies.onParts.mock.calls.at(-1)?.[0] ?? [])
+      .filter((part: { type: string }) => part.type === 'text')
+      .map((part: { content: string }) => part.content);
+    expect(texts.join('')).not.toContain('The refund policy');
+    expect(spies.onChunk).toHaveBeenLastCalledWith({
+      chunk: '',
+      accumulated: 'The AI model provider is not responding.',
+      citations: [],
+    });
+  });
+});
+
+describe('createAGUIEventHandler — citations show once, numbered', () => {
+  const tidied = (normalizedAnswer: string, rawLength: number, citations: object[] = []) =>
+    frame('STATE_DELTA', {
+      delta: [
+        { op: 'replace', path: '/citations', value: citations },
+        { op: 'replace', path: '/normalizedAnswer', value: normalizedAnswer },
+        { op: 'replace', path: '/rawLength', value: rawLength },
+      ],
+    });
+  const shown = (spies: Record<string, ReturnType<typeof vi.fn>>) =>
+    (spies.onChunk.mock.calls.at(-1) as [{ accumulated: string }])[0].accumulated;
+
+  it('shows the words as they arrive and a citation once the server has numbered it, never a provisional chip', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    const first = 'Code freeze begins 10 days before each release.';
+    const raw = `${first} [source](ref2)\n\nA release`;
+
+    handle(frame('TEXT_MESSAGE_START'));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: `${first} ` }));
+    expect(shown(spies)).toBe(`${first} `);
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: '[source](ref2)\n\nA release' }));
+    // The words after the citation are not held for the server; the link itself is left out until it is numbered.
+    expect(shown(spies)).toBe(`${first}\n\nA release`);
+
+    const numbered = `${first} [1](https://h/record/r1/preview#blockIndex=0)\n\nA release`;
+    handle(tidied(numbered, raw.length, [{ chunkIndex: 1 }]));
+    expect(shown(spies)).toBe(numbered);
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: ' captain' }));
+    expect(shown(spies)).toBe(`${numbered} captain`);
+  });
+
+  it('shows a group of citations only whole, so its count never changes', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    const u = (n: number) => `(https://h/record/r/preview#blockIndex=${n})`;
+    const seen: string[] = [];
+    const record = () => seen.push(shown(spies));
+
+    handle(frame('TEXT_MESSAGE_START'));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: 'Rules [source](ref1) [source](ref2)' }));
+    record();
+    handle(tidied(`Rules [1]${u(1)} [2]${u(2)}`, 'Rules [source](ref1) [source](ref2)'.length));
+    record();
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: ' [source](ref3)' }));
+    record();
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: '. Next rule' }));
+    record();
+    const whole = `Rules [1]${u(1)} [2]${u(2)} [3]${u(3)}. Next rule`;
+    handle(tidied(whole, 'Rules [source](ref1) [source](ref2) [source](ref3). Next rule'.length));
+    record();
+
+    // Never one or two of the run's chips on their own: none, then all three.
+    expect(seen.filter((text) => text.includes('[1]'))).toEqual([whole]);
+    expect(seen.at(-2)).toBe('Rules. Next rule');
+  });
+
+  it('stops at a link still being typed, as the server cannot number half of one', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+
+    handle(frame('TEXT_MESSAGE_START'));
+    for (const delta of ['See ', '[Release', ' process', '](', 'ref']) {
+      handle(frame('TEXT_MESSAGE_CONTENT', { delta }));
+      expect(shown(spies)).toBe(delta === 'See ' ? 'See ' : 'See');
+    }
+  });
+
+  it('holds back a closing line that may become the confidence trailer the server takes out', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    const body = 'Two open issues.';
+
+    handle(frame('TEXT_MESSAGE_START'));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: body }));
+    handle(tidied(body, body.length));
+    for (const delta of ['\n\n', '---', '\nConf', 'idence: Hi']) {
+      handle(frame('TEXT_MESSAGE_CONTENT', { delta }));
+      expect(shown(spies).trimEnd()).toBe(body);
+    }
+  });
+
+  it('never stalls the words when the server does not number a citation: the citation alone waits', () => {
+    vi.useFakeTimers();
+    try {
+      const { callbacks, spies } = makeCallbacks();
+      const handle = createAGUIEventHandler(callbacks);
+
+      handle(frame('TEXT_MESSAGE_START'));
+      handle(frame('TEXT_MESSAGE_CONTENT', { delta: 'Freeze starts Monday. [source](ref2) More' }));
+      expect(shown(spies)).toBe('Freeze starts Monday. More');
+      vi.advanceTimersByTime(5000);
+      handle(frame('TEXT_MESSAGE_CONTENT', { delta: ' text' }));
+      // No raw link, and no chip that is not numbered.
+      expect(shown(spies)).toBe('Freeze starts Monday. More text');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts what streamed in characters, as the server does, so an emoji does not stop it taking the tidied text', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    const raw = 'Shipped 🚀 [Release process](ref1)';
+
+    handle(frame('TEXT_MESSAGE_START'));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: raw }));
+    const numbered = 'Shipped 🚀 Release process [1](https://h/record/r1)';
+    handle(tidied(numbered, Array.from(raw).length));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: ' next' }));
+    // The numbered copy was taken: its chip shows once the sentence goes on.
+    expect(shown(spies)).toBe(`${numbered} next`);
   });
 });

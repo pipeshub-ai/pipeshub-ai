@@ -1,5 +1,6 @@
 "use client";
 
+import { ProfileSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Text, Heading } from '@radix-ui/themes';
@@ -11,8 +12,9 @@ import {
   RolesPermissionsSection,
   PasswordSecuritySection,
   DemoDataSection,
+  ChatPanelSection,
 } from "./components";
-import { LottieLoader } from "@/app/components/ui/lottie-loader";
+import { ProfileExtraSections } from "@/config";
 import { useProfilePage } from "./hooks/use-profile-page";
 import { USER_ROLES } from "../constants";
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
@@ -63,13 +65,7 @@ export default function ProfilePage() {
 
   if (isLoading) {
     return (
-      <Flex
-        align="center"
-        justify="center"
-        style={{ height: "100%", width: "100%" }}
-      >
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <ProfileSkeleton />
     );
   }
 
@@ -91,7 +87,7 @@ export default function ProfilePage() {
           <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)' }}>
             {t('workspace.profile.title')}
           </Heading>
-          <Text size="2" style={{ color: 'var(--gray-10)', marginTop: 'var(--space-1)', display: 'block' }}>
+          <Text size="2" style={{ color: 'var(--gray-11)', marginTop: 'var(--space-1)', display: 'block' }}>
             {t('workspace.profile.subtitle')}
           </Text>
         </Box>
@@ -123,8 +119,13 @@ export default function ProfilePage() {
           <RolesPermissionsSection role={role} />
         </Box>
 
+        {/* ── Chat section: how the context panel starts ── */}
+        <ChatPanelSection />
+
         {/* ── Demo data section (only while the Acme Corp demo exists) ── */}
         <DemoDataSection isAdmin={role === USER_ROLES.ADMIN} />
+
+        <ProfileExtraSections />
 
         {/* ── Password & Security section ── */}
         {/* Extra bottom padding so save bar doesn't overlap last section */}

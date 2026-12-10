@@ -22,7 +22,7 @@ from app.agents.openapi import auth as auth_module
 from app.agents.openapi import executor as executor_module
 from app.agents.openapi import service
 from app.agents.openapi.auth import ApiToolsetAuthError
-from app.agents.openapi.models import ApiToolsetCredentials
+from app.agents.openapi.models import ApiToolsetCredentials, OAuthClient
 from app.agents.openapi.store import ApiToolsetStore
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.unit.agents.adapter.conftest import make_context
@@ -154,13 +154,15 @@ class TestLoading:
         registry = await _load(_context(config, [f"{instance.id}:list_tickets"], org_id="org-2"))
         assert _tools(registry) == []
 
-    async def test_service_accounts_use_shared_credentials_only(self, config: InMemoryConfigService) -> None:
+    # `service_agent`: the person's run of a service-account agent, whose actions never use the person's credential.
+    @pytest.mark.parametrize("flag", ["is_service_account", "service_agent"])
+    async def test_service_accounts_use_shared_credentials_only(self, config: InMemoryConfigService, flag: str) -> None:
         per_member = await _add_toolset(config)
         shared = await _add_toolset(config, name="Wiki", instance_id="c" * 32, shared=True)
         store = ApiToolsetStore(config)
         await store.save_credentials(per_member.id, "user-1", ApiToolsetCredentials(api_key="k"))
         await store.save_credentials(shared.id, "_shared", ApiToolsetCredentials(api_key="k"))
-        context = _context(config, [f"{per_member.id}:list_tickets", f"{shared.id}:list_tickets"], is_service_account=True)
+        context = _context(config, [f"{per_member.id}:list_tickets", f"{shared.id}:list_tickets"], **{flag: True})
 
         registry = await _load(context)
 
@@ -337,6 +339,9 @@ async def _call_with_token_endpoint_error(
     owner = service.credential_owner(instance, "user-1")
     expired = OAuthTokens(access_token="old", refresh_token="r1", expires_in=60,
                           created_at=datetime.now(timezone.utc) - timedelta(hours=1))
+    if scheme == "oauth2SignIn":
+        # A sign-in action always has its OAuth app, before anyone signs in; executors are refused without it.
+        await store.save_oauth_client(instance.id, OAuthClient(client_id="acme-client", client_secret="s"))
     await store.save_credentials(instance.id, owner, ApiToolsetCredentials(client_id="acme-client", client_secret="s", oauth=expired))
     executor = await service.build_executor(store, instance, owner)
     adapter = OpenAPIToolAdapter(instance, instance.operations[0], executor, name="api_acme_list_tickets")

@@ -44,9 +44,12 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.containers.connector import ConnectorAppContainer
+from app.edition import KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
 from app.models.entities import RecordType
 from app.modules.retrieval.selection_scope import names_below_apps
+from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS, author_people
 from app.utils.request_deadline import deadline_after, knowledge_hub_deadline_seconds
+from app.utils.user_lookup import raise_if_unavailable
 from app.utils.user_messages import action_failed
 
 # Handlers bind their own ``logger`` inside the request, so the module logger
@@ -66,6 +69,9 @@ HTTP_CLIENT_ERROR_MIN = 400
 HTTP_SERVER_ERROR_MIN = 500
 MIN_SEARCH_QUERY_LENGTH = 2
 MAX_COMMA_SEPARATED_ITEMS = 100
+MAX_AUTHOR_IDS = 20
+# A user or person node id as the graph stores write them. The value is never echoed in an error.
+_AUTHOR_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 
 
 async def get_knowledge_hub_service(request: Request) -> KnowledgeHubService:
@@ -125,6 +131,20 @@ def _parse_comma_separated_str(value: Optional[str]) -> Optional[List[str]]:
         )
     return items if items else None
 
+def _parse_author_ids(value: Optional[str]) -> Optional[list[str]]:
+    """``author_ids`` as distinct ids in the order sent: at most ``MAX_AUTHOR_IDS``, each an id."""
+    if not value:
+        return None
+    items = list(dict.fromkeys(item.strip() for item in value.split(",") if item.strip()))
+    if len(items) > MAX_AUTHOR_IDS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Too many author ids (max: {MAX_AUTHOR_IDS})",
+        )
+    if any(not _AUTHOR_ID.match(item) for item in items):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid author id format")
+    return items or None
+
 def _validate_uuid_format(value: Optional[str], field_name: str) -> None:
     """Validate UUID format for IDs."""
     if not value:
@@ -134,7 +154,7 @@ def _validate_uuid_format(value: Optional[str], field_name: str) -> None:
     if not uuid_pattern.match(value):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid UUID format for {field_name}: {value}"
+            detail=f"Invalid UUID format for {field_name}"
         )
 
 def _parse_date_range(value: Optional[str]) -> Optional[Dict[str, Optional[int]]]:
@@ -230,8 +250,9 @@ def _serialized(result: object) -> object:
     responses={
         400: {"model": KnowledgeHubErrorResponse},
         500: {"model": KnowledgeHubErrorResponse},
+        503: {"model": KnowledgeHubErrorResponse},
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ, service_scopes=KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES))],
 )
 async def get_knowledge_hub_root_nodes(
     request: Request,
@@ -245,6 +266,7 @@ async def get_knowledge_hub_root_nodes(
     record_types: Optional[str] = Query(None, description="Comma-separated record types"),
     origins: Optional[str] = Query(None, description="Comma-separated origins: COLLECTION, CONNECTOR"),
     connector_ids: Optional[str] = Query(None, description="Comma-separated connector instance IDs"),
+    author_ids: Optional[str] = Query(None, description=f"Comma-separated user or person ids, at most {MAX_AUTHOR_IDS}: records with an author edge to any of them"),
     indexing_status: Optional[str] = Query(None, description="Comma-separated indexing statuses"),
     created_at: Optional[str] = Query(None, description="Created date range: gte:timestamp,lte:timestamp"),
     updated_at: Optional[str] = Query(None, description="Updated date range: gte:timestamp,lte:timestamp"),
@@ -275,6 +297,7 @@ async def get_knowledge_hub_root_nodes(
         record_types=record_types,
         origins=origins,
         connector_ids=connector_ids,
+        author_ids=author_ids,
         indexing_status=indexing_status,
         created_at=created_at,
         updated_at=updated_at,
@@ -291,8 +314,9 @@ async def get_knowledge_hub_root_nodes(
     responses={
         400: {"model": KnowledgeHubErrorResponse},
         500: {"model": KnowledgeHubErrorResponse},
+        503: {"model": KnowledgeHubErrorResponse},
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ, service_scopes=KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES))],
 )
 async def get_knowledge_hub_children_nodes(
     request: Request,
@@ -308,6 +332,7 @@ async def get_knowledge_hub_children_nodes(
     record_types: Optional[str] = Query(None, description="Comma-separated record types"),
     origins: Optional[str] = Query(None, description="Comma-separated origins: COLLECTION, CONNECTOR"),
     connector_ids: Optional[str] = Query(None, description="Comma-separated connector instance IDs"),
+    author_ids: Optional[str] = Query(None, description=f"Comma-separated user or person ids, at most {MAX_AUTHOR_IDS}: records with an author edge to any of them"),
     indexing_status: Optional[str] = Query(None, description="Comma-separated indexing statuses"),
     created_at: Optional[str] = Query(None, description="Created date range: gte:timestamp,lte:timestamp"),
     updated_at: Optional[str] = Query(None, description="Updated date range: gte:timestamp,lte:timestamp"),
@@ -343,6 +368,7 @@ async def get_knowledge_hub_children_nodes(
         record_types=record_types,
         origins=origins,
         connector_ids=connector_ids,
+        author_ids=author_ids,
         indexing_status=indexing_status,
         created_at=created_at,
         updated_at=updated_at,
@@ -375,6 +401,7 @@ async def _handle_get_nodes(
     flattened: Optional[bool],
     include: Optional[str],
     cursor: Optional[str] = None,
+    author_ids: Optional[str] = None,
 ) -> Union[KnowledgeHubNodesResponse, Dict[str, Any]]:
     """Shared handler for both root and children node retrieval."""
     try:
@@ -408,6 +435,7 @@ async def _handle_get_nodes(
             carried = bounded.params
             q, node_types, record_types = carried.get("q"), carried.get("node_types"), carried.get("record_types")
             origins, connector_ids = carried.get("origins"), carried.get("connector_ids")
+            author_ids = carried.get("author_ids")
             indexing_status, size = carried.get("indexing_status"), carried.get("size")
             created_at, updated_at = carried.get("created_at"), carried.get("updated_at")
             sort_by, sort_order = carried.get("sort_by", sort_by), carried.get("sort_order", sort_order)
@@ -432,6 +460,7 @@ async def _handle_get_nodes(
         parsed_record_types = _parse_comma_separated_str(record_types)
         parsed_origins = _parse_comma_separated_str(origins)
         parsed_connector_ids = _parse_comma_separated_str(connector_ids)
+        parsed_author_ids = _parse_author_ids(author_ids)
         parsed_indexing_status = _parse_comma_separated_str(indexing_status)
         parsed_include = _parse_comma_separated_str(include)
 
@@ -480,6 +509,7 @@ async def _handle_get_nodes(
         listing_params = {
             "q": q, "sort_by": sort_by, "sort_order": sort_order, "node_types": node_types,
             "record_types": record_types, "origins": origins, "connector_ids": connector_ids,
+            "author_ids": ",".join(parsed_author_ids) if parsed_author_ids else None,
             "indexing_status": indexing_status, "created_at": created_at, "updated_at": updated_at,
             "size": size, "only_containers": only_containers, "flattened": flattened,
         }
@@ -499,6 +529,7 @@ async def _handle_get_nodes(
             "record_types": parsed_record_types,
             "origins": parsed_origins,
             "connector_ids": parsed_connector_ids,
+            "author_ids": parsed_author_ids,
             "indexing_status": parsed_indexing_status,
             "created_at": parsed_created_at,
             "updated_at": parsed_updated_at,
@@ -572,6 +603,7 @@ async def _handle_get_nodes(
     except HTTPException as he:
         raise he
     except Exception as e:
+        raise_if_unavailable(e)
         _log.error("_handle_get_nodes failed: %s", e, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -651,10 +683,11 @@ async def _root_inside_connection(
         if query["page"] > _MAX_PAGE_WALK:
             raise _page_walk_refused()
         flattened = query["flattened"]
-        searching = flattened if flattened is not None else service._has_flattening_filters(
+        # As the service decides it: an Author filter always searches.
+        searching = True if query["author_ids"] else flattened if flattened is not None else service._has_flattening_filters(
             query["q"], query["node_types"], query["record_types"], query["origins"],
             query["connector_ids"], query["indexing_status"], query["created_at"],
-            query["updated_at"], query["size"],
+            query["updated_at"], query["size"], author_ids=query["author_ids"],
         )
         mode, seen, position = ("search" if searching else "browse"), 0, Position()
     if mode == "search" and not cursor and query["page"] > _MAX_BOUNDED_SEARCH_PAGE:
@@ -683,8 +716,11 @@ def _offer_whole_apps_only(response: KnowledgeHubNodesResponse, whole_apps: list
         available.connectors = [option for option in available.connectors if option.id in whole]
 
 
-def _admits(item: NodeItem, query: dict[str, Any]) -> bool:
-    """Whether ``item`` passes the request's filters, as the listing query applies them."""
+def _admits(item: NodeItem, query: dict[str, Any], authored: frozenset[str] = frozenset()) -> bool:
+    """Whether ``item`` passes the request's filters, as the listing query applies them. ``authored``: the
+    records among the items with an Author-facet edge to one of ``author_ids`` (:func:`_authored`)."""
+    if query.get("author_ids") and not (item.nodeType == "record" and item.id in authored):
+        return False
     q = query["q"]
     if q and q.casefold() not in (item.name or "").casefold():
         return False
@@ -713,6 +749,22 @@ def _admits(item: NodeItem, query: dict[str, Any]) -> bool:
     return True
 
 
+async def _authored(graph_provider: Any, query: dict[str, Any], org_id: str, items: list[NodeItem]) -> frozenset[str]:  # noqa: ANN401
+    """The record items with an Author-facet edge to one of the request's ``author_ids``, read as the listing reads
+    them: of the request's org, to a user or a person node of it."""
+    author_ids = query.get("author_ids")
+    record_ids = [item.id for item in items if item.nodeType == "record"]
+    if not author_ids or not record_ids:
+        return frozenset()
+    people = author_people(author_ids)
+    found: set[str] = set()
+    for start in range(0, len(record_ids), RECORDS_MATCHING_MAX_IDS):
+        found |= await graph_provider.get_record_ids_matching(
+            record_ids[start:start + RECORDS_MATCHING_MAX_IDS], org_id, people=people,
+        )
+    return frozenset(found)
+
+
 def _counts(items: list[NodeItem]) -> CountsInfo:
     by_type: dict[str, int] = {}
     for item in items:
@@ -731,9 +783,10 @@ async def _named_root(
     group, folder and file its limit names that the user can read, as one
     listing with exact totals."""
     include = query["include"] or []
+    org_id = query["org_id"]
     bound = bound_key(connection_limit(request.state.user))
     named = await named_inside_connection(
-        request, request.app.state.graph_provider, query["org_id"], query["user_id"],
+        request, request.app.state.graph_provider, org_id, query["user_id"],
     )
     named_apps = {node.id for node in named if node.node_type == "app"}
     # Read over every app the limit touches; an app reached only through some
@@ -758,13 +811,14 @@ async def _named_root(
         if not batch.success:
             return batch
         rows += [item for item in batch.items if item.id in named_apps]
-    rows += [
-        item for item in await service.named_node_items(query["user_id"], query["org_id"], named)
-        if _admits(item, query)
-    ]
+    named_items = await service.named_node_items(query["user_id"], org_id, named)
+    authored = await _authored(request.app.state.graph_provider, query, org_id, named_items)
+    rows += [item for item in named_items if _admits(item, query, authored)]
     rows = _sorted_like_the_providers(rows, query["sort_by"], query["sort_order"])
     limit = query["limit"]
     page = rows[offset:offset + limit]
+    # The named rows are not from get_nodes: their records get their people here, for this page only.
+    await service.attach_people_for_user(page, query["user_id"], org_id)
     end = offset + len(page)
     return KnowledgeHubNodesResponse(
         success=True,

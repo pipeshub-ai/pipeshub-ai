@@ -36,9 +36,11 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from app.connectors.sources.localKB.handlers.kh_search import search_page
+from app.core.db.uow import reads_only
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 from . import oracle
+from .layers import world_org
 from .runner import OracleLayer
 
 if TYPE_CHECKING:
@@ -88,9 +90,10 @@ async def listing(layer: GraphCheckLayer, world: World, viewer: str, filters: di
     first = None
     totals: set[int] = set()
     for _ in range(MAX_PAGES):
-        page = await search_page(
-            layer._provider, user_key=ns.id(viewer), user_id=ns.id(viewer), org_id=ns.org, limit=PAGE,
-            filters=filters, cursor_token=token, secret=None)
+        with world_org(ns), reads_only():
+            page = await search_page(
+                layer._provider, user_key=ns.id(viewer), user_id=ns.id(viewer), org_id=ns.org, limit=PAGE,
+                filters=filters, cursor_token=token, secret=None)
         first = first or page
         totals.add(page.total or 0)
         rows += [{**r, "id": ns.local(r["id"])} for r in page.rows]
@@ -100,6 +103,13 @@ async def listing(layer: GraphCheckLayer, world: World, viewer: str, filters: di
     else:
         raise AssertionError("listing did not end")
     return Listing(rows, first.total or 0, first.counts_by_type or {}, totals)
+
+
+def is_stranger(world: World, viewer: str) -> bool:
+    """The viewer has no user node in the world's org (its orgId names another org, or is blank): not a person of the org, whatever
+    membership edge it holds (the oracle's rule; RULE-L23 to L25). The Knowledge Hub answers such a viewer 404 "User not found"
+    and any other viewer a listing, so a test that tolerates the 404 holds it to exactly these viewers."""
+    return next(p for p in world.principals if p.id == viewer and p.kind == "user").org is not None
 
 
 def visible(reference: OracleLayer, world: World, viewer: str) -> dict[str, Any]:
@@ -211,14 +221,19 @@ def chain_tops(reference: OracleLayer, world: World, viewer: str, node: str) -> 
     return out
 
 
-async def check_world(layer: GraphCheckLayer, world: World, scenario_id: str = "", *, browse_apps: bool = True) -> list[KhFinding]:
+async def check_world(
+    layer: GraphCheckLayer, world: World, scenario_id: str = "", *, browse_apps: bool = True, listed: dict[str, list[dict[str, Any]]] | None = None,
+) -> list[KhFinding]:
     """Every listing the viewer sees, held to the oracle. The browse starts at every App of the world (`_browse`), so an App's own children are
-    held to it as a folder's are, whatever ``browse_apps`` (kept for its callers) says."""
+    held to it as a folder's are, whatever ``browse_apps`` (kept for its callers) says. ``listed`` gets each viewer's whole listing, for a caller
+    that checks more of it without listing it again."""
     reference = OracleLayer(layer.shape)
     found: list[KhFinding] = []
     for viewer in world.users():
         seen = visible(reference, world, viewer)
         got = await listing(layer, world, viewer)
+        if listed is not None:
+            listed[viewer] = got.rows
         ids = [r["id"] for r in got.rows]
 
         def add(kind: str, detail: str, viewer: str = viewer) -> None:
@@ -309,10 +324,19 @@ async def children_of(
     )
 
     ns = await layer._ns(world)
-    page = await KnowledgeHubService(logging.getLogger("kh-layer"), layer._provider, _Config()).get_nodes(
-        user_id=ns.id(viewer), org_id=ns.org, parent_id=ns.id(node), parent_type=parent_type, limit=PAGE, sort_by="name", sort_order="asc",
-        only_containers=only_containers, flattened=flattened)
-    return {ns.local(i.id): bool(i.hasChildren) for i in page.items} if page.success else None
+    with world_org(ns), reads_only():
+        page = await KnowledgeHubService(logging.getLogger("kh-layer"), layer._provider, _Config()).get_nodes(
+            user_id=ns.id(viewer), org_id=ns.org, parent_id=ns.id(node), parent_type=parent_type, limit=PAGE, sort_by="name", sort_order="asc",
+            only_containers=only_containers, flattened=flattened)
+    return {ns.local(i.id): bool(i.hasChildren) for i in page.items} if _opened(page) else None
+
+
+def _opened(page: Any) -> bool:  # noqa: ANN401
+    """Whether the browse opened the node: a refusal (4xx) is False; a server error is no answer about access, so it raises instead of
+    reading as a refusal or an empty page."""
+    if not page.success and (page.errorCode or 0) >= 500:
+        raise RuntimeError(f"the browse failed with {page.errorCode}: {page.error}")
+    return bool(page.success)
 
 
 def held_to_rows(totals: list[int], capped: list[bool], rows: int) -> list[int]:
@@ -352,8 +376,9 @@ async def browse_pages(
                 "sort_by": "name", "sort_order": "asc", "include": ["counts"], "only_containers": only_containers}
         if cursor:
             args["cursor"] = cursor
-        page = await service.get_nodes(**args)
-        if not page.success:
+        with world_org(ns), reads_only():
+            page = await service.get_nodes(**args)
+        if not _opened(page):
             return None
         items += page.items
         totals.append(page.pagination.totalItems)
@@ -382,13 +407,15 @@ async def counts_from_the_second_page(
     service = KnowledgeHubService(logging.getLogger("kh-layer"), layer._provider, _Config())
     args = {"user_id": ns.id(viewer), "org_id": ns.org, "parent_id": ns.id(node), "parent_type": parent_type, "limit": page_size,
             "sort_by": "name", "sort_order": "asc"}
-    first = await service.get_nodes(**args)
+    with world_org(ns), reads_only():
+        first = await service.get_nodes(**args)
     assert first.success and first.counts is None, first.error
     items, cursor, pages = list(first.items), first.pagination.nextCursor, []
     for _ in range(MAX_PAGES):
         if not cursor:
             return items, pages
-        page = await service.get_nodes(**args, cursor=cursor, include=["counts"])
+        with world_org(ns), reads_only():
+            page = await service.get_nodes(**args, cursor=cursor, include=["counts"])
         assert page.success, page.error
         items += page.items
         by_type = {labels[c.label]: c.count for c in page.counts.items}

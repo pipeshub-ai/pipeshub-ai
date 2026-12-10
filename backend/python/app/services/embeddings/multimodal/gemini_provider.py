@@ -24,6 +24,8 @@ from app.services.llm_gateway.embedding_gateway import (
     get_embedding_gateway,
 )
 from app.services.llm_gateway.wire import refused_by_allowance
+from app.utils.aimodels import vetted_model_configuration
+from app.utils.error_class import failure_reason
 from app.utils.image_utils import get_mime_type_from_base64
 
 _CONCURRENCY_LIMIT = 5
@@ -48,9 +50,12 @@ class GeminiMultimodalProvider(IMultimodalEmbeddingProvider):
         normalize_fn: Callable[[str], Any] | None = None,
         logger: logging.Logger | None = None,
         sdk_retries: int | None = None,
+        *,
+        allow_ambient: bool = False,
     ) -> None:
         self.sdk_retries = sdk_retries
-        self.api_key = api_key
+        # When refused, the SDK must not read a key from the server environment.
+        self.api_key = api_key if allow_ambient else vetted_model_configuration("gemini", {"apiKey": api_key})["apiKey"]
         self.model_name = self._normalize_model_name(model_name)
         # Consumed by IMultimodalEmbeddingProvider.normalize().
         self._normalize_fn = normalize_fn
@@ -81,21 +86,22 @@ class GeminiMultimodalProvider(IMultimodalEmbeddingProvider):
             if self.sdk_retries is not None else None
         )
         client = genai.Client(api_key=self.api_key, http_options=http_options)
-        if self.sdk_retries is not None:
-            # With aiohttp installed the SDK sends async requests through it and sends one again after a lost reply, whatever
-            # the retry options say: through httpx it repeats nothing.
-            from app.services.llm_gateway.wire import route_genai_through_httpx
+        # Every client this provider builds, the health probe's included (it sets no retries): with aiohttp installed the
+        # SDK sends async requests through it, where no hook sees them, and sends one again after a lost reply whatever
+        # the retry options say. Through httpx it repeats nothing and the AI-mode guard sees every request.
+        from app.ai_mode.guard import install_ai_mode_guards
+        from app.services.llm_gateway.wire import (
+            find_http_clients,
+            install_wire_hook,
+            route_genai_through_httpx,
+        )
 
-            route_genai_through_httpx(client)
-            # This client does not come from a model factory, so its requests carry no hooks yet: install them, or a failed
-            # request is not counted in the wire scope of the gateway attempt.
-            from app.services.llm_gateway.wire import (
-                find_http_clients,
-                install_wire_hook,
-            )
-
-            for http in find_http_clients(client):
-                install_wire_hook(http)
+        route_genai_through_httpx(client)
+        # This client does not come from a model factory, so its requests carry no hooks yet: install them, or a failed
+        # request is not counted in the wire scope of the gateway attempt.
+        for http in find_http_clients(client):
+            install_wire_hook(http)
+        install_ai_mode_guards(client, "embedding", "gemini", None)
         semaphore = asyncio.Semaphore(_CONCURRENCY_LIMIT)
 
         async def embed_single(i: int, image_ref: str) -> ImageEmbeddingResult:
@@ -120,9 +126,10 @@ class GeminiMultimodalProvider(IMultimodalEmbeddingProvider):
                 except Exception as e:
                     if refused_by_allowance(e):
                         raise  # the job's send allowance is spent: not one image's failure
+                    reason = failure_reason(e)
                     if self.logger:
-                        self.logger.warning(f"Gemini image embed failed for index {i}: {e}")
-                    return ImageEmbeddingResult(index=i, error=str(e))
+                        self.logger.warning(f"Gemini image embed failed for index {i}: {reason}")
+                    return ImageEmbeddingResult(index=i, error=reason)
 
         return await gather_or_cancel(
             [embed_single(i, ref) for i, ref in enumerate(image_base64s)]

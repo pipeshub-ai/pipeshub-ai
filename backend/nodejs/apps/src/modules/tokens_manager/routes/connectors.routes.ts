@@ -69,6 +69,7 @@ import {
   getActiveAgentInstances,
   getConnectorStats,
   getPermissionStatus,
+  getConnectorDeletionStatus,
   setPermissionFilter,
   listMyPerUserConnectors,
   getMyConnectorConnection,
@@ -118,6 +119,11 @@ import {
 import { integerCheck } from '../../../libs/utils/zod-formats';
 import { ConnectorId, ConnectorIdToNameMap } from '../../../libs/types/connector.types';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import {
+  AllowlistOptions,
+  DelegatedAllowlist,
+  requireSessionAuthExcept,
+} from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { CrawlingSchedulerService } from '../../crawling_manager/services/crawling_service';
 
@@ -215,6 +221,44 @@ const refreshTokenFor = async (
     refreshTokenExpiry:
       googleExpiry ?? (expiryAhead ? storedExpiry : undefined),
   };
+};
+
+/**
+ * What a token may send when it changes or creates a connector: names, sync and filter
+ * settings, and which sign-in form the connector uses. Everything else the controllers read
+ * (`auth`, `baseUrl`, `oauthConfigId`, and any key added later) holds a credential, links an
+ * OAuth app or names the host credentials are sent to, so it takes an interactive session.
+ * Allowed keys, and why each is safe:
+ *  - `sync`, `filters`: schedules and what to index; neither holds a credential or a host.
+ *  - `connectorType`, `instanceName`, `scope`: which connector, what to call it, who owns it.
+ *  - `authType`: picks the sign-in form; the credentials for it are in `auth`, which is refused.
+ *  - `connectorId`: which saved connector the connection check reads stored settings from.
+ *  - `config` (create): only its `sync` and `filters`; `config.auth` is refused.
+ */
+const CONNECTOR_UPDATE_ALLOWED: DelegatedAllowlist = {
+  sync: true,
+  filters: true,
+};
+const CONNECTOR_AUTH_UPDATE_ALLOWED: DelegatedAllowlist = {};
+const CONNECTOR_CREATE_ALLOWED: DelegatedAllowlist = {
+  connectorType: true,
+  instanceName: true,
+  scope: true,
+  authType: true,
+  config: ['sync', 'filters'],
+};
+const CONNECTOR_TEST_ALLOWED: DelegatedAllowlist = {
+  authType: true,
+  connectorId: true,
+};
+
+// An off-list key is refused whenever it is present, even empty, because an empty `auth` on a
+// save route clears what is stored. These are the empty ones a real caller sends and that store
+// nothing: the SDK connection-check examples send `auth: {}` (and the check's schema requires
+// `auth`), and mcp-server `add_web_source` and the SDK create examples send `config: { auth: {} }`.
+const EMPTY_AUTH_OK: AllowlistOptions = { emptyAllowed: ['auth'] };
+const EMPTY_CONFIG_AUTH_OK: AllowlistOptions = {
+  emptyAllowed: ['config.auth'],
 };
 
 // ============================================================================
@@ -417,6 +461,20 @@ const saveConnectorInstanceFilterOptionsSchema = z.object({
 // The connector service pages filter options 100 at a time at most.
 const FILTER_OPTIONS_LIMIT_MESSAGE = 'Limit must be between 1 and 100.';
 
+// The same limit as the connector service's label lookup.
+const MAX_FILTER_LABEL_IDS = 100;
+const MAX_FILTER_LABEL_IDS_MESSAGE =
+  'At most 100 ids can be looked up at once.';
+
+// ``{"0": "a", "1": "b"}``: the values in index order. Any other key (``ids[a]=1``) is refused.
+const indexedStrings = z
+  .record(z.string().regex(/^\d+$/), z.string())
+  .transform((val) =>
+    Object.keys(val)
+      .sort((a, b) => Number(a) - Number(b))
+      .map((key) => val[key] as string),
+  );
+
 /**
  * Schema for getting filter field options (dynamic with pagination)
  */
@@ -448,6 +506,20 @@ const getFilterFieldOptionsSchema = z.object({
         if (val === undefined || val === null) return undefined;
         return Array.isArray(val) ? val : [val];
       }),
+    // Saved values to look up instead of listing options (the form shows their labels again). Express's query
+    // parser gives an object keyed by index, not an array, for more than 20 values of one key.
+    ids: z
+      .union([z.string(), z.array(z.string()), indexedStrings])
+      .optional()
+      .transform((val) =>
+        val === undefined || Array.isArray(val) ? val : [val],
+      )
+      .pipe(
+        z
+          .array(z.string())
+          .max(MAX_FILTER_LABEL_IDS, MAX_FILTER_LABEL_IDS_MESSAGE)
+          .optional(),
+      ),
   }),
 });
 
@@ -789,6 +861,7 @@ export function createConnectorRouter(
   router.post(
     '/registry/:connectorType/test-connection',
     authMiddleware.authenticate,
+    requireSessionAuthExcept(CONNECTOR_TEST_ALLOWED, EMPTY_AUTH_OK),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(testConnectorConnectionSchema),
     testConnectorConnection(config)
@@ -828,6 +901,9 @@ export function createConnectorRouter(
   router.post(
     '/',
     authMiddleware.authenticate,
+    // A token may create a connector without credentials; setting them, or linking an OAuth
+    // app, takes an interactive session.
+    requireSessionAuthExcept(CONNECTOR_CREATE_ALLOWED, EMPTY_CONFIG_AUTH_OK),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(createConnectorInstanceSchema),
     createConnectorInstance(config)
@@ -950,6 +1026,18 @@ export function createConnectorRouter(
     requireScopes(OAuthScopeNames.CONNECTOR_DELETE),
     ValidationMiddleware.validate(connectorIdParamSchema),
     deleteConnectorInstance(config, scheduler)
+  );
+
+  /**
+   * GET /:connectorId/deletion
+   * How far a connector's removal has got (an admin or the creator; 404 once it is gone)
+   */
+  router.get(
+    '/:connectorId/deletion',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.CONNECTOR_READ),
+    ValidationMiddleware.validate(connectorIdParamSchema),
+    getConnectorDeletionStatus(config),
   );
 
   // ============================================================================
@@ -1219,6 +1307,8 @@ export function createConnectorRouter(
   router.put(
     '/:connectorId/config',
     authMiddleware.authenticate,
+    // A token may change sync and filter settings; anything else takes an interactive session.
+    requireSessionAuthExcept(CONNECTOR_UPDATE_ALLOWED),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(updateConnectorInstanceConfigSchema),
     updateConnectorInstanceConfig(config, scheduler)
@@ -1231,6 +1321,8 @@ export function createConnectorRouter(
   router.put(
     '/:connectorId/config/auth',
     authMiddleware.authenticate,
+    // A token may send no key here: credential changes take an interactive session.
+    requireSessionAuthExcept(CONNECTOR_AUTH_UPDATE_ALLOWED),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(updateConnectorInstanceAuthConfigSchema),
     updateConnectorInstanceAuthConfig(config)
@@ -1503,7 +1595,8 @@ export function createConnectorRouter(
         const receivedScopes = tokenData.scope.split(' ');
         const enabledApps = Object.keys(scopeToAppMap)
           .filter((scope) => receivedScopes.includes(scope))
-          .map((scope) => scopeToAppMap[scope]);
+          .map((scope) => scopeToAppMap[scope])
+          .filter((app): app is GoogleWorkspaceApp => app !== undefined);
 
         // Prepare event for sync service. The producer is the container's shared one, connected at start-up and
         // reconnected by publish itself: it is neither started nor stopped here.

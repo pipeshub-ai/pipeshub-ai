@@ -1,6 +1,6 @@
 import { injectable, inject } from 'inversify'
 import { Logger } from '../../../libs/services/logger.service'
-import { BadRequestError, ForbiddenError } from '../../../libs/errors/http.errors'
+import { BadRequestError, ForbiddenError, ServiceUnavailableError } from '../../../libs/errors/http.errors'
 import { InvalidClientError, InvalidScopeError } from '../../../libs/errors/oauth.errors';
 import {
   DYNAMIC_ACCESS_TOKEN_LIFETIME,
@@ -12,6 +12,9 @@ import {
   AgentMcpScopes,
   McpToolScopes,
   mcpDiscoveryScopes,
+  RETIRED_SCOPE_MESSAGE,
+  RetiredTokenScopes,
+  withoutRetiredScopes,
 } from '../config/scopes.config';
 import { AppConfig } from '../../tokens_manager/config/config'
 import {
@@ -26,7 +29,13 @@ import {
   fetchClientMetadataDocument,
   isClientIdMetadataUrl,
 } from './client_metadata_document';
+import {
+  ClientAssertionRequest,
+  verifyClientAssertion,
+} from './client_assertion';
 import { dynamicClientOwnerOrg } from './dynamic-client-org';
+import { forEnumeratedOrg } from '../../../libs/context/orgContext';
+import { docStore } from '../../../libs/repositories/store-select';
 
 /** Who consented to an authorization request. */
 export interface Consenter {
@@ -118,7 +127,7 @@ export class OAuthDcrService {
     // Anyone may register, so no person did: the client is the instance's and names no creator.
     const orgId = await this.clientOrg()
     if (!orgId) {
-      throw new BadRequestError('Instance is not initialized')
+      throw new ServiceUnavailableError('Instance is not initialized')
     }
     const allowedScopes = this.resolveScopes(body.scope)
 
@@ -155,7 +164,44 @@ export class OAuthDcrService {
   }
 
   /**
-   * The client an authorization request names. A client id that is an https URL is a Client ID
+   * Authenticates a metadata document client at the token endpoint. A `none` client is public and
+   * proves nothing here (PKCE and the refresh token carry it, as for any public client); a
+   * `private_key_jwt` client must send a `client_assertion` signed with one of its keys. Clients
+   * whose id is not a document URL authenticate as before, with their stored secret if any. With
+   * CIMD turned off (`PIPESHUB_ENABLE_CIMD=false`), a client whose id is a document URL is refused.
+   *
+   * The document is fetched for `none` clients too, so their code exchange and refresh depend on
+   * the client's host. That is deliberate: the stored app does not record the method, and trusting
+   * a stale record would let a client that moved to private_key_jwt be refreshed without its key.
+   * A host that cannot answer is a `ClientMetadataUnavailableError`, which the token endpoint
+   * answers 503 `temporarily_unavailable`, so the client retries and keeps its refresh token.
+   */
+  async authenticateMetadataClient(
+    clientId: string,
+    request: ClientAssertionRequest,
+  ): Promise<void> {
+    if (!isClientIdMetadataUrl(clientId)) return;
+    // Turned off after such a client was stored: its document, and so the key it may require, is not
+    // read, so the client is refused rather than let refresh without the proof it declared.
+    if (!cimdEnabled()) {
+      throw new InvalidClientError(
+        'Client ID metadata document clients are turned off on this server',
+      );
+    }
+    // Fetched again, not taken from the stored app: the document is the client's registration,
+    // so a client that rotates keys or changes method is followed at once.
+    const doc = await fetchClientMetadataDocument(clientId);
+    if (doc.token_endpoint_auth_method !== 'private_key_jwt') return;
+    const issuer = this.appConfig.oauthIssuer;
+    await verifyClientAssertion(doc, request, [
+      `${issuer}/api/v1/oauth2/token`,
+      issuer,
+    ]);
+  }
+
+  /**
+   * The client an authorization request from a person of `orgId` names. A registered client of
+   * another workspace is refused as an unknown client_id. A client id that is an https URL is a Client ID
    * Metadata Document: it is fetched on every authorization request, so the consent page and the
    * redirect check follow the document as it is now.
    *
@@ -166,9 +212,12 @@ export class OAuthDcrService {
    * shortcut: the stored name and links keep their first fetch (they are overlaid from the
    * fresh document here); store them too if something reads them off the stored app.
    */
-  async resolveAuthorizeClient(clientId: string): Promise<AuthorizeClient> {
+  async resolveAuthorizeClient(
+    clientId: string,
+    orgId: string,
+  ): Promise<AuthorizeClient> {
     if (!cimdEnabled() || !isClientIdMetadataUrl(clientId)) {
-      const app = await this.oauthAppService.getAppByClientId(clientId);
+      const app = await this.oauthAppService.getAppForOrg(clientId, orgId);
       return { app, store: () => Promise.resolve(app) };
     }
     const doc = await fetchClientMetadataDocument(clientId);
@@ -191,8 +240,16 @@ export class OAuthDcrService {
       );
     }
     // A metadata document rarely names a scope, and its client cannot register one, so it gets what the /mcp tools use (with offline_access, for a refresh token).
-    const allowedScopes = doc.scope
-      ? this.resolveScopes(doc.scope)
+    // A published document cannot be corrected by its client on the spot, so a retired scope in it is dropped, not refused.
+    const docScope = doc.scope
+      ? withoutRetiredScopes(doc.scope.split(/\s+/).filter(Boolean)).join(' ')
+      : '';
+    // A document that names only retired scopes asked for nothing it can have; it does not get the default either.
+    if (doc.scope?.trim() && !docScope) {
+      throw new InvalidScopeError(RETIRED_SCOPE_MESSAGE);
+    }
+    const allowedScopes = docScope
+      ? this.resolveScopes(docScope)
       : this.mcpToolScopes();
     const fresh = {
       name: (doc.client_name || new URL(clientId).host).slice(0, 100),
@@ -211,13 +268,11 @@ export class OAuthDcrService {
         !sameMembers(stored.allowedScopes, allowedScopes) ||
         !sameMembers(stored.allowedGrantTypes, allowedGrantTypes)
       ) {
-        await getOAuthAppRepository().setDynamicGrant(
-          stored.orgId,
-          stored._id,
-          {
+        await this.inClientOrg(stored.orgId, () =>
+          getOAuthAppRepository().setDynamicGrant(stored.orgId, stored._id, {
             allowedScopes,
             allowedGrantTypes,
-          },
+          }),
         );
       }
       const app = { ...stored, ...fresh };
@@ -262,15 +317,17 @@ export class OAuthDcrService {
       throw new BadRequestError('Instance is not initialized');
     }
     try {
-      await this.oauthAppService.createDynamicClient({
-        ...fresh,
-        clientId,
-        orgId,
-        createdBy: consenter.userId,
-        isConfidential: false,
-      });
+      await this.inClientOrg(orgId, () =>
+        this.oauthAppService.createDynamicClient({
+          ...fresh,
+          clientId,
+          orgId,
+          createdBy: consenter.userId,
+          isConfidential: false,
+        }),
+      );
       this.logger.info('Stored client from its metadata document', {
-        clientId,
+        client_id: clientId,
       });
     } catch (error) {
       // Two first consents at once: the other one stored it. Anything else is a real failure.
@@ -279,6 +336,16 @@ export class OAuthDcrService {
       }
     }
     return this.oauthAppService.getAppByClientId(clientId);
+  }
+
+  /**
+   * Writes a stored client's row as the organisation that stores it (`clientOrg`, or the row's own), which may not be the
+   * consenting person's: PostgreSQL binds one organisation per unit of work. The server names it, never the request.
+   */
+  private inClientOrg<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
+    return docStore() === 'postgres'
+      ? forEnumeratedOrg(orgId, 'oauth.dynamic_client', fn)
+      : fn();
   }
 
   private mcpToolScopes(): string[] {
@@ -344,6 +411,9 @@ export class OAuthDcrService {
 
     const granted: string[] = []
     for (const s of requested) {
+      if (RetiredTokenScopes.has(s)) {
+        throw new InvalidScopeError(RETIRED_SCOPE_MESSAGE);
+      }
       if (!memberAllowed.has(s)) {
         throw new InvalidScopeError(`scope is not allowed: ${s}`)
       }

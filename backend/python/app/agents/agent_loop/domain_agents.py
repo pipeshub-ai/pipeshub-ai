@@ -52,6 +52,7 @@ from app.agents.agent_loop.answer_rules import multi_step_answer_rules
 from app.agents.agent_loop.search_query_guidance import keyword_search_query_rule
 from app.agents.agent_loop.sub_agent_prompt import build_sub_agent_prompt
 from app.utils.logging_fields import log_event
+from app.modules.agents.chat_extension import get_chat_extension
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.runtime.runtime import AgentRuntime
@@ -367,7 +368,10 @@ DOMAIN_AGENT_DEFINITIONS: tuple[DomainAgentDefinition, ...] = (
             "fetch that data with the real tools FIRST, then delegate only the "
             "computation/file-generation step to this agent; never delegate data "
             "RETRIEVAL from a connected system to it. Returns the final result "
-            "and paths of files it generated."
+            "and paths of files it generated. A file the user names by a path "
+            "(wiki/plan.md, data/clean.csv) belongs in this chat's workspace at "
+            "that path: say so in the goal (write it under $WORKSPACE_DIR at "
+            "exactly that path); $OUTPUT_DIR only attaches a file to the reply."
         ),
         tool_names=frozenset({
             "run_code", "install_packages", "read_sandbox_file",
@@ -390,9 +394,12 @@ DOMAIN_AGENT_DEFINITIONS: tuple[DomainAgentDefinition, ...] = (
             "data. run_code always sets $OUTPUT_DIR — write ONLY the final "
             "deliverable(s) there and they are attached to the response "
             "automatically as downloadable artifacts; never re-run code to "
-            "\"attach\" or \"provide\" a file already written there. Anything "
-            "written outside $OUTPUT_DIR (intermediates, page renders, scratch "
-            "data) stays inside the sandbox and is never shown to the user."
+            "\"attach\" or \"provide\" a file already written there. Notes, "
+            "data and files you or the user will come back to in a later turn go "
+            "under $WORKSPACE_DIR when run_code's description says it is the "
+            "chat's workspace (they are kept there, not attached); a file the user "
+            "names by a workspace path goes at that path there. Anything else "
+            "(intermediates, page renders, scratch data) stays inside the sandbox."
         ),
     ),
     DomainAgentDefinition(
@@ -421,6 +428,8 @@ DOMAIN_AGENT_DEFINITIONS: tuple[DomainAgentDefinition, ...] = (
             "knowledgegraph__list_files",
             "knowledgegraph__fetch_record",
             "knowledgegraph__find_records_by_person",
+            # In place of find_records_by_person when record query is on; only one is registered.
+            "knowledgegraph__find_records",
         }),
         instructions_factory=_internal_exploration_instructions,
         max_turns=_EXPLORATION_MAX_TURNS,
@@ -480,10 +489,13 @@ def plan_domain_agents(
     claims: dict[str, list[str]] = {}
     claimed: set[str] = set()
     registered = tool_registry.names()
+    # Sub-agents share the parent's `AgentContext`, so `invocation` cannot tell them
+    # apart; these tools stay with the top-level assistant by never being claimed.
+    top_level_only = get_chat_extension().top_level_only_tool_prefixes()
     for definition in definitions:
         names: list[str] = []
         for name in registered:
-            if name in claimed:
+            if name in claimed or name.startswith(top_level_only):
                 continue
             tool = tool_registry.resolve_by_name(name)
             app_name = tool.app_name

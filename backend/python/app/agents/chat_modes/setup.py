@@ -1,0 +1,1280 @@
+"""What a built-in assistant turn (`/chat/stream`, no agent) is built from.
+
+Every chat mode runs the agent loop's "quick" mode (flat ReAct,
+`skip_intent=True`, zero routing/intent LLM calls — see `policy.py`'s
+module docstring for why no `ToolPolicy`/`modes.py` changes were needed).
+Modes differ only in:
+
+- which tools are available this turn (`has_knowledge` / `web_search_
+  config` / `has_sql_knowledge` / `has_slack_knowledge` forced on the
+  `ChatState` dict before it becomes an `AgentContext`);
+- whether upfront retrieval (`prefetch.prefetch_retrieval()`) runs before
+  the agent's first turn, so simple internal-search queries pay retrieval
+  latency once and then answer in a single turn with zero tool calls;
+- a short mode-specific addendum folded into `context.instructions`.
+
+Both routes build a turn from these functions: the legacy stream
+(`stream_bridge.run_chat_stream`, which overlaps the prefetch with
+`PipesHubAgentFactory.create()`) and a durable run of the built-in
+assistant (`app.harness.assembly`, where the prefetch is a journaled
+pre-run step).
+
+No FastAPI types here: `query_info`/`user_info` are plain dicts.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Final
+
+import regex
+
+from app.agents.actions.knowledge_graph.ops.scope import ATTACHMENT_RECORD_IDS_KEY
+from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+from app.agents.agent_loop.answer_rules import (
+    READ_RECORDS_IN_FULL_STATE_KEY,
+    answer_composition_rules_enabled,
+    thorough_retrieval_enabled,
+)
+from app.agents.agent_loop.hooks import ensure_fetch_full_record_available
+from app.agents.agent_loop.knowledge_graph_policy import (
+    decide_knowledge_graph_policy,
+    entity_tools_granted,
+)
+from app.agents.agent_loop.period_summary import timeline_replaces_prefetch
+from app.agents.agent_loop.private_turn import HISTORY_TOKENS_STATE_KEY, turn_profile
+from app.agents.chat_modes.attachments import ResolvedAttachments, resolve_attachments
+from app.agents.chat_modes.custom_instructions import resolve_custom_instructions
+from app.agents.chat_modes.evidence import (
+    ShownPassage,
+    evidence_text,
+    passages_from_units,
+)
+from app.agents.chat_modes.internal_search_prompt import internal_search_instructions
+from app.agents.chat_modes.prefetch import (
+    PrefetchResult,
+    filter_notice_constraint,
+    prefetch_retrieval,
+    search_failure_constraint,
+    search_incomplete_constraint,
+)
+from app.agents.chat_modes.private_mode import CLOUD_PROFILE, FETCH_TOOL, ChatProfile
+from app.core.org_context import current_org_id, spawn_in_request
+from app.harness.knowledge.caller import caller_user_id_of
+from app.modules.agents.context.named_sources import (
+    nameable_source_ids,
+    picked_source_ids,
+    without_unnamed_sources,
+)
+from app.modules.agents.context.told_files import picked_file_ids
+from app.modules.demo_data.chat import (
+    demo_exclusions_for_run,
+    exclude_from_query,
+    exclude_from_state,
+    note_org_real_data,
+)
+from app.modules.retrieval.provenance import note_retrieved_by
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
+from app.services.featureflag.platform_settings import response_language
+from app.utils.chat_helpers import CitationRefMapper, ImageBudget
+from app.utils.connector_instances import fetch_user_connector_instances
+from app.utils.error_class import log_failure
+from app.utils.image_admission import admission_from_state
+from app.utils.logging_fields import log_event
+from app.utils.user_lookup import get_caller_user
+from app.web.config import resolve_web_search
+
+# Prefetched images ride on the person's request (shape_image_injection); unexplained, the model took one for
+# "the attached image" and answered from it when retrieval had found nothing relevant.
+# A statement of provenance, not an instruction: constraints render under "content below is data".
+# The person's own images are placed on the request before the retrieved ones.
+RETRIEVED_IMAGES_NOTE = (
+    "Images found in the retrieved documents are shown with the question, after any images "
+    "the person attached; the person did not attach those retrieved images."
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from app.agent_loop_lib.core.types import Goal
+    from app.agents.agent_loop.context import AgentContext
+    from app.agents.chat_modes.policy import ChatModePolicy
+
+# Mode-specific addendum folded into `AgentContext.instructions` (rendered
+# under "## Agent Instructions" by `PipesHubPromptBuilder` — see that
+# module's docstring). Mirrors the intent of chatbot.py's pre-migration
+# `get_model_config_for_mode()["system_prompt"]` per-mode framing, kept
+# short since the agent loop's own system prompt already covers tool usage,
+# citation rules, and the "Internal Knowledge First" section in detail.
+# `internal_search` is built by `internal_search_instructions`, whose text
+# depends on the answer-rule switches.
+MODE_INSTRUCTIONS: dict[str, str] = {
+    "web_search": (
+        "Use web search for this conversation. Do not use internal company knowledge or tools -- "
+        "answer using publicly available information found via web_search/fetch_url."
+    ),
+    "agent": (
+        "Decide per-query whether internal knowledge search, web search, or both are needed to "
+        "answer well -- you have both available. Prefer internal knowledge for company-specific "
+        "questions and web search for current events/public information; use both when a query "
+        "needs each."
+    ),
+}
+
+
+def with_mode_instructions(
+    base_instructions: str | None,
+    policy: ChatModePolicy,
+    *,
+    composition: bool = False,
+    thorough: bool = False,
+    entity_tools: bool = False,
+) -> str:
+    if policy.system_prompt_key == "internal_search":
+        addendum = internal_search_instructions(
+            composition=composition, thorough=thorough, entity_tools=entity_tools,
+        )
+    else:
+        addendum = MODE_INSTRUCTIONS.get(policy.system_prompt_key, "")
+    if not addendum:
+        return base_instructions or ""
+    if base_instructions and base_instructions.strip():
+        return f"{base_instructions.strip()}\n\n{addendum}"
+    return addendum
+
+
+def apply_mode_instructions(chat_state: dict[str, Any], policy: ChatModePolicy) -> None:
+    """Fold the mode text into `chat_state["instructions"]`, and tell the
+    prompt builder whether its fetch policy must ask for full reads to match.
+
+    Reads each switch once, so the mode text and the fetch policy can never
+    disagree within a request. Entity tools are granted exactly when
+    `entity_tools_granted` says so (`factory._initial_entity_tool_grant`), from
+    the knowledge-graph policy decided before this runs."""
+    internal_search = policy.system_prompt_key == "internal_search"
+    thorough = internal_search and thorough_retrieval_enabled()
+    chat_state["instructions"] = with_mode_instructions(
+        chat_state.get("instructions"), policy,
+        composition=internal_search and answer_composition_rules_enabled(),
+        thorough=thorough,
+        entity_tools=entity_tools_granted(chat_state),
+    )
+    chat_state[READ_RECORDS_IN_FULL_STATE_KEY] = thorough
+
+
+async def _none() -> None:
+    """Placeholder awaitable so a conditional lookup can still take a slot in
+    the `asyncio.gather` below without branching the result unpacking."""
+
+
+async def fetch_available_connectors(
+    *,
+    graph_provider: Any,  # noqa: ANN401
+    user_key: str | None,
+    user_id: str,
+    org_id: str,
+    log: logging.Logger,
+) -> list[dict[str, str]] | None:
+    """User-visible connector metadata as ``{id, name, type}`` dicts, for
+    ``chat_state["available_connectors"]``.
+
+    ``user_key`` comes from the user document the route already loaded
+    (`chatbot.py`); only a caller that didn't resolve one pays for the lookup
+    here. Failures return ``None`` so the chat mode degrades gracefully —
+    the catalog falls back to its lazy path inside each tool call.
+    """
+    try:
+        if not user_key:
+            user = await get_caller_user(graph_provider, user_id, org_id=org_id)
+            user_key = (user.get("_key") or user.get("id")) if user else None
+        if not user_key:
+            return None
+        options = await graph_provider.get_knowledge_hub_filter_options(
+            user_key=user_key, org_id=org_id,
+        )
+        apps = (options or {}).get("apps") or []
+        connectors = [
+            {"id": a.get("id", ""), "name": a.get("name", ""), "type": a.get("type", "")}
+            for a in apps
+            if isinstance(a, dict) and a.get("id")
+        ]
+        log.debug(
+            "run_chat_stream: prefetched %d connector(s) for catalog", len(connectors),
+        )
+        return connectors
+    except Exception as exc:
+        log_event(log, "connector_prefetch.failed", level=logging.DEBUG, error_type=type(exc).__name__)
+        return None
+
+
+def apply_policy_to_chat_state(
+    chat_state: dict[str, Any], policy: ChatModePolicy, web_search_config: dict[str, Any] | None,
+    sql_connector_ids: frozenset[str] = frozenset(),
+) -> None:
+    """Forces the tool-availability flags `PipesHubToolLoader`/`AgentContext.
+    from_chat_state` read, per `policy.py`'s module docstring. Chat modes
+    have no per-agent "knowledge scope" the way agents do, so SQL/Slack/code
+    tool availability mirrors connector PRESENCE (`has_sql_connector`/
+    `has_slack_connector`/`has_code_connector`, already resolved by the
+    caller), not a knowledge-attachment concept that doesn't exist here. For
+    the same reason the SQL tool's connector allowlist is the user's own SQL
+    connector instances (`sql_connector_ids`)."""
+    chat_state["has_knowledge"] = policy.has_knowledge
+    chat_state["has_sql_knowledge"] = policy.has_knowledge and bool(chat_state.get("has_sql_connector"))
+    chat_state["allowed_sql_connector_ids"] = (
+        sql_connector_ids if chat_state["has_sql_knowledge"] else frozenset()
+    )
+    chat_state["has_slack_knowledge"] = policy.has_knowledge and bool(chat_state.get("has_slack_connector"))
+    chat_state["has_code_knowledge"] = policy.has_knowledge and bool(chat_state.get("has_code_connector"))
+    chat_state["web_search_config"] = web_search_config if policy.include_web_search else None
+    chat_state["deep_research"] = policy.deep_research and chat_state["web_search_config"] is not None
+    chat_state["web_search_unset"] = policy.include_web_search and web_search_config is None
+    chat_state["chat_mode"] = policy.name
+
+
+def enrich_chat_identity(
+    user_info: dict[str, Any],
+    org_id: str | None,
+    user_doc: object,
+    org_doc: object,
+    user_context_flag: object,
+    log: logging.Logger,
+) -> dict[str, Any] | None:
+    """Adds the user's names and key (from their graph document) to
+    `user_info`, applies the org's user-context setting, and returns the org
+    info the prompt names. Each input may be the exception its lookup raised:
+    enrichment is best-effort."""
+    org_info: dict[str, Any] | None = None
+    if isinstance(user_doc, BaseException):
+        log.debug("Failed to load user doc for prompt enrichment", exc_info=user_doc)
+    elif user_doc and isinstance(user_doc, dict):
+        for field in ("fullName", "firstName", "lastName", "displayName"):
+            if user_doc.get(field):
+                user_info[field] = user_doc[field]
+        # Reused by `fetch_available_connectors` so the same user lookup is
+        # not repeated further down the request.
+        user_key = user_doc.get("_key") or user_doc.get("id")
+        if user_key:
+            user_info["userKey"] = user_key
+    if isinstance(org_doc, BaseException):
+        log.debug("Failed to load org doc for prompt enrichment", exc_info=org_doc)
+    elif org_doc and isinstance(org_doc, dict):
+        raw_account_type = str(org_doc.get("accountType", "")).lower()
+        org_info = {
+            "orgId": org_id,
+            "accountType": raw_account_type if raw_account_type in ("enterprise", "individual") else "",
+            "name": org_doc.get("name") or "",
+        }
+
+    if isinstance(user_context_flag, BaseException):
+        log.debug(
+            "Failed to read ENABLE_USER_CONTEXT; defaulting to enabled",
+            exc_info=user_context_flag,
+        )
+        user_context_enabled = True
+    else:
+        user_context_enabled = bool(user_context_flag)
+    if not user_context_enabled:
+        user_info["sendUserInfo"] = False
+    return org_info
+
+
+class TurnScopeRefused(Exception):
+    """The turn's scope cannot be searched (main #4255): ``code`` and ``message`` are what the routes answer;
+    ``error_class`` is what the turn's `agent_turn.end` line records."""
+
+    def __init__(self, code: str, message: str, *, error_class: str = "forbidden") -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.error_class = error_class
+
+
+async def _turn_filters(
+    query_info: dict[str, Any],
+    user_info: dict[str, Any],
+    org_id: str,
+    policy: ChatModePolicy,
+    graph_provider: Any,  # noqa: ANN401
+    resolved_attachments: ResolvedAttachments,
+    log: logging.Logger,
+) -> dict[str, Any]:
+    """The turn's filters with the server-set keys in place (``prepare_turn_scope``); a selection that cannot be
+    searched, or a turn that can only search what the user cannot read, is refused before the model runs."""
+    from app.modules.retrieval.selection_scope import (
+        SelectionNotReadyError,
+        SelectionTooLargeError,
+        prepare_turn_scope,
+        selection_error,
+    )
+
+    project_sources = query_info.get("allowedFilters")
+    try:
+        filters = await prepare_turn_scope(
+            graph_provider, user_info.get("userId", ""), org_id,
+            query_info.get("filters"),
+            project_sources=project_sources if isinstance(project_sources, dict) else None,
+            connection_sources=query_info.get("connectionLimit"),
+        )
+    except (SelectionTooLargeError, SelectionNotReadyError) as exc:
+        raise TurnScopeRefused(*selection_error(exc), error_class="bad_request") from exc
+    if policy.has_knowledge and not policy.include_web_search and not resolved_attachments.virtual_record_ids:
+        await refuse_unreadable_scope(graph_provider, user_info, org_id, filters, log)
+    return filters
+
+
+async def refuse_unreadable_scope(
+    graph_provider: Any,  # noqa: ANN401
+    user_info: dict[str, Any],
+    org_id: str,
+    filters: dict[str, Any],
+    log: logging.Logger,
+) -> None:
+    """Main's bridge rule (#4255) for a turn that can only search: raises ``TurnScopeRefused`` when the user can
+    read nothing its filters admit. The caller decides "can only search" (knowledge on, no web, no attachment)."""
+    from app.modules.retrieval.selection_scope import unreadable_scope_error
+
+    # Without this, such a turn retries its search tools until the run's time budget is spent.
+    try:
+        unreadable = await unreadable_scope_error(
+            graph_provider, user_info.get("userId", ""), org_id, filters,
+        )
+    except Exception as exc:
+        # The turn still runs.
+        log_failure(log, "turn_scope.check_failed", exc)
+        return
+    if unreadable is not None:
+        raise TurnScopeRefused(*unreadable)
+
+
+@dataclass
+class ChatSetup:
+    """A built-in assistant turn's state, before it becomes an `AgentContext`."""
+
+    chat_state: dict[str, Any]
+    query_info: dict[str, Any]
+    attachments: ResolvedAttachments
+    ref_mapper: CitationRefMapper
+    blob_store: Any
+
+
+async def prepare_chat_state(
+    query_info: dict[str, Any],
+    user_info: dict[str, Any],
+    llm: Any,  # noqa: ANN401 - a LangChain chat model
+    policy: ChatModePolicy,
+    log: logging.Logger,
+    *,
+    retrieval_service: Any,  # noqa: ANN401
+    graph_provider: Any,  # noqa: ANN401
+    reranker_service: Any,  # noqa: ANN401
+    config_service: Any,  # noqa: ANN401
+    org_info: dict[str, Any] | None,
+    model_name: str | None,
+    model_key: str | None,
+    is_multimodal_llm: bool,
+    system_prompts_config: dict[str, Any],
+    client_name: str | None,
+    entity_vector_store: Any = None,  # noqa: ANN401
+    org_id: str | None = None,
+    profile: ChatProfile = CLOUD_PROFILE,
+) -> ChatSetup:
+    """The `ChatState` of one turn in `policy`'s mode: connector flags, the
+    web-search provider, the attachments (which widen the KB filter), the
+    user's visible connectors, demo exclusions, and the mode's instructions.
+
+    ``entity_vector_store`` (optional) backs the knowledge-graph
+    ``search_entities``/``find_records_by_entity`` tools; with ``None`` they
+    are not granted (see ``factory._initial_entity_tool_grant``).
+
+    ``org_id``: the org a durable run's claim names; unset, the org the request's entry point bound."""
+    from app.modules.agents.qna.chat_state import build_initial_state
+    from app.modules.code_graph.connectors import connector_instances_have_code
+    from app.modules.transformers.blob_storage import BlobStorage
+    from app.utils.execute_query import (
+        connector_instances_have_sql,
+        sql_connector_instance_ids,
+    )
+    from app.utils.fetch_slack_thread import connector_instances_have_slack
+
+    # The turn acts for the org its entry point bound (the chat route's token) or its run's claim, never a payload's.
+    org_id = org_id or current_org_id()
+    blob_store = BlobStorage(logger=log, config_service=config_service, graph_provider=graph_provider)
+    ref_mapper = CitationRefMapper()
+
+    # Everything needed to build the initial state is independent, and all
+    # of it sits before the first streamed byte -- run it as one wave. The
+    # SQL and Slack checks used to issue the SAME `get_user_connector_
+    # instances` query twice; they now share one result.
+    connector_instances, web_search_config, resolved_attachments, available_connectors, demo_excluded = (
+        await asyncio.gather(
+            fetch_user_connector_instances(
+                graph_provider, user_info["userId"], org_id, log,
+            ),
+            resolve_web_search(config_service, log, use_cache=True) if policy.include_web_search else _none(),
+            resolve_attachments(
+                query_info.get("attachments"),
+                org_id=org_id, logger=log,
+                user_id=user_info.get("userId") or "",
+                graph_provider=graph_provider,
+                is_service_account=bool(user_info.get("isServiceAccount")),
+                conversation_id=query_info.get("conversationId"),
+                acl_version=query_info.get("aclVersion"),
+            ),
+            # Pre-fetch user-visible connectors so the catalog
+            # (ConnectorCatalog.build) and capability_summary can use them
+            # without an extra round-trip per tool call.
+            fetch_available_connectors(
+                graph_provider=graph_provider,
+                user_key=user_info.get("userKey"),
+                user_id=user_info.get("userId", ""),
+                org_id=org_id,
+                log=log,
+            ) if policy.has_knowledge else _none(),
+            demo_exclusions_for_run(graph_provider, config_service, user_info, log),
+        )
+    )
+    has_sql_connector = connector_instances_have_sql(connector_instances)
+    has_slack_connector = connector_instances_have_slack(connector_instances)
+    has_code_connector = connector_instances_have_code(connector_instances)
+    filters = await _turn_filters(query_info, user_info, org_id, policy, graph_provider, resolved_attachments, log)
+    if resolved_attachments.virtual_record_ids:
+        # Widened, never narrowed: an attachment scoped search must not
+        # accidentally EXCLUDE the rest of the org's knowledge the user
+        # didn't explicitly filter to.
+        existing_kb = list(filters.get("kb") or [])
+        filters["kb"] = list({*existing_kb, *resolved_attachments.virtual_record_ids})
+    query_info = {
+        **query_info, "filters": filters, "chatMode": policy.loop_chat_mode,
+        # From the request's own filters: the attachments added to `kb` above are part of the question, not a pick.
+        "pickedSourceIds": picked_source_ids(query_info.get("filters"), filters),
+        # The chat's files it picked: in a turn others read, with every member's, the only ones the model is told of.
+        "pickedFileIds": picked_file_ids(query_info.get("filters")),
+    }
+    query_info = exclude_from_query(query_info, demo_excluded)
+
+    chat_state = build_initial_state(
+        query_info, user_info, llm, log, retrieval_service, graph_provider,
+        reranker_service, config_service, model_name or "", model_key or "", org_info,
+        "react", has_sql_connector=has_sql_connector, is_multimodal_llm=is_multimodal_llm,
+        has_slack_connector=has_slack_connector,
+        has_code_connector=has_code_connector, client_name=client_name,
+        entity_vector_store=entity_vector_store,
+    )
+    apply_policy_to_chat_state(
+        chat_state, policy, web_search_config,
+        sql_connector_ids=sql_connector_instance_ids(connector_instances, org_id),
+    )
+    await decide_knowledge_graph_policy(chat_state)
+    apply_mode_instructions(chat_state, policy)
+    chat_state["custom_instructions"] = resolve_custom_instructions(system_prompts_config, policy)
+    chat_state["response_language"] = await response_language(config_service)
+    chat_state["citation_ref_mapper"] = ref_mapper
+    chat_state[ATTACHMENT_RECORD_IDS_KEY] = resolved_attachments.virtual_record_ids
+    # Read by `ConnectorCatalog.build`, which skips its own DB round-trip
+    # when this key is present.
+    if available_connectors is not None:
+        chat_state["available_connectors"] = available_connectors
+    exclude_from_state(chat_state, demo_excluded)
+    await note_org_real_data(chat_state, graph_provider, org_id, log)
+    if profile.private:
+        from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
+
+        chat_state[PROFILE_STATE_KEY] = profile
+    return ChatSetup(chat_state, query_info, resolved_attachments, ref_mapper, blob_store)
+
+
+def start_prefetch(
+    setup: ChatSetup,
+    context: AgentContext,
+    policy: ChatModePolicy,
+    *,
+    retrieval_service: Any,  # noqa: ANN401
+    graph_provider: Any,  # noqa: ANN401
+    is_multimodal_llm: bool,
+    log: logging.Logger,
+) -> asyncio.Future[PrefetchResult | None] | None:
+    """The mode's upfront retrieval, started at once (`None` when the mode has none)."""
+    query_info = setup.query_info
+    # A question over a span of time is answered period by period by the timeline search, so an
+    # upfront search for it would only crowd the context (main #4296).
+    if not policy.prefetch_retrieval or timeline_replaces_prefetch(query_info.get("query"), turn_profile(context).tools):
+        return None
+    # Shared with `retrieval.py`/`citations.py`'s tool-result image
+    # collection so the 50-image cap is enforced across the whole
+    # turn regardless of whether an image came from prefetch or a
+    # later search/fetch tool call -- see `ImageBudget`.
+    image_budget = context.tool_state.setdefault("image_budget", ImageBudget())
+    private = turn_profile(context).private
+    return spawn_in_request(
+        prefetch_retrieval(
+            query=(
+                contextual_query(query_info.get("query", ""), query_info.get("previous_conversations"))
+                if private else query_info.get("query", "")
+            ),
+            # A follow-up searches too: a Private mode asks no model to rewrite it, so the last question carries it.
+            force=private,
+            org_id=context.org_id, user_id=context.user_id,
+            retrieval_service=retrieval_service, graph_provider=graph_provider,
+            blob_store=setup.blob_store, filters=query_info.get("filters"),
+            # A Private mode's first stage: more candidates for rerank; the evidence budget still caps the prompt.
+            limit=(turn_profile(context).budget.first_stage_k if private else None) or query_info.get("limit"),
+            is_multimodal_llm=is_multimodal_llm,
+            previous_conversations=query_info.get("previous_conversations"), logger=log,
+            # Same mapper `web_search`/`fetch_url` (via `tool_loader.py`)
+            # already close over inside `factory.create()` -- see
+            # `prefetch_retrieval`'s `ref_mapper` docstring.
+            # In a Private mode only the passages shown get ids on the turn's mapper (`_apply_private_prefetch`), so
+            # nothing the model was not shown is citable; the prefetch's own rendering is not sent.
+            ref_mapper=CitationRefMapper() if private else setup.ref_mapper,
+            image_budget=image_budget,
+            image_admission=admission_from_state(context.tool_state),
+            caller_user_id=caller_user_id_of(context.user_info),
+            # Set by `apply_mode_instructions` before this runs: under the
+            # full-read policy the fetch tool takes no `query`.
+            read_in_full=bool(context.tool_state.get(READ_RECORDS_IN_FULL_STATE_KEY)),
+            time_range=query_info.get(TURN_TIME_RANGE_KEY),
+            code_vector_scope=query_info.get("codeVectorScope"),
+            # The turn's people: the graph context added to the hits names only what they admit.
+            admit_ids=lambda ids: ids_by_turn_people(context.tool_state, graph_provider, context.org_id, ids),
+        )
+    )
+
+
+def apply_prefetch(
+    context: AgentContext,
+    goal: Goal,
+    prefetch_result: PrefetchResult | None,
+    *,
+    registry: Any,  # noqa: ANN401 - the run's ToolRegistry
+    log: logging.Logger,
+) -> None:
+    """Folds a prefetch into the turn: its blocks and records into the tool
+    state the citations are built from, its images into the attachment
+    images, the context (with the coverage note and candidate list) into the
+    goal's constraints, and `fetch_full_record` into the registry. A search
+    that was filtered away, failed or came back incomplete says so in the goal."""
+    from app.modules.agents.qna.chat_state import remember_shown_results
+
+    if turn_profile(context).private:
+        _apply_private_prefetch(context, goal, prefetch_result, log=log)
+        return
+    if prefetch_result is not None and prefetch_result.filter_notice:
+        goal.constraints.append(filter_notice_constraint(prefetch_result.filter_notice))
+    elif prefetch_result is not None and prefetch_result.failure_notice:
+        goal.constraints.append(search_failure_constraint(prefetch_result.failure_notice, can_search=True))
+    if prefetch_result is None or prefetch_result.is_empty:
+        return
+    context.tool_state["final_results"] = [
+        *context.tool_state.get("final_results", []), *prefetch_result.final_results,
+    ]
+    context.tool_state["virtual_record_id_to_result"] = {
+        **context.tool_state.get("virtual_record_id_to_result", {}),
+        **prefetch_result.virtual_record_id_to_result,
+    }
+    context.tool_state["tool_records"] = [
+        *context.tool_state.get("tool_records", []), *prefetch_result.tool_records,
+    ]
+    remember_shown_results(
+        context.tool_state,
+        prefetch_result.ranked_results,
+        prefetch_result.virtual_record_id_to_result,
+    )
+    note_retrieved_by(context.tool_state, "prefetch", [
+        (vrid, record.get("id"), record.get("record_name"))
+        for vrid, record in prefetch_result.virtual_record_id_to_result.items()
+        if isinstance(record, dict)
+    ])
+    # No `citation_ref_mapper` reassignment here: `prefetch_result.
+    # citation_ref_mapper` IS the turn's mapper (passed to the prefetch),
+    # the same instance `context.tool_state["citation_ref_mapper"]`
+    # already holds and web_search/fetch_url already closed over.
+
+    if prefetch_result.collected_images:
+        # Prefetch produces plain text folded into
+        # `goal.constraints`, not a tool result -- so its images
+        # ride the SAME `shape_image_injection` PRE_MODEL hook
+        # that already delivers user-attachment images, rather
+        # than a multipart `ToolMessage`. Extend (not overwrite):
+        # `factory.create()` already ran and may have
+        # populated this from the user's own attachments.
+        context.attachment_image_blocks = [
+            *context.attachment_image_blocks,
+            *prefetch_result.collected_images,
+        ]
+        goal.constraints.append(RETRIEVED_IMAGES_NOTE)
+
+    # Compute coverage and candidate list for the prefetched results.
+    # The retrieval TOOL never runs in prefetch mode, so this is the
+    # only place where we can produce the "you have N of M blocks"
+    # coverage counts the model needs to judge whether a full fetch
+    # would add anything. Without this, the model is handed document
+    # blocks with no basis for knowing how much is missing.
+    from app.modules.agents.record_escalation import (
+        analyze_coverage,
+        build_candidates,
+        render_candidate_table,
+        render_coverage_note,
+    )
+    all_final = context.tool_state["final_results"]
+    vr_map = context.tool_state["virtual_record_id_to_result"]
+    coverage = analyze_coverage(all_final, vr_map)
+
+    # Build records in prefetch relevance order (final_results order,
+    # de-duped on first appearance), matching retrieval.py's approach.
+    seen_rids: set[str] = set()
+    records_in_order: list[dict] = []
+    for entry in all_final:
+        vrid = entry.get("virtual_record_id")
+        if not vrid:
+            continue
+        rec = vr_map.get(vrid)
+        if not rec:
+            continue
+        rid = rec.get("id")
+        if rid and rid not in seen_rids:
+            seen_rids.add(rid)
+            records_in_order.append(rec)
+
+    plan = build_candidates(
+        coverage=coverage,
+        records_in_relevance_order=records_in_order,
+        already_fetched_ids=set(),
+    )
+    context.tool_state["fetch_coverage"] = coverage
+    context.tool_state["fetch_plan"] = plan
+
+    candidate_suffix = ""
+    coverage_note = ""
+    read_in_full = bool(context.tool_state.get(READ_RECORDS_IN_FULL_STATE_KEY))
+    if plan.has_candidates:
+        candidate_suffix = render_candidate_table(
+            plan, needs_whole_document=context.needs_whole_document,
+            read_in_full=read_in_full,
+        )
+        # Leads the constraint: the table lands after the whole
+        # prefetched context, far enough down that the model may
+        # already be answering from the blocks by the time it
+        # reads how little of each record it holds.
+        coverage_note = render_coverage_note(
+            plan, needs_whole_document=context.needs_whole_document,
+            read_in_full=read_in_full,
+        )
+    log.debug(
+        "prefetch: needs_whole_document=%s | candidates=%d",
+        context.needs_whole_document, len(plan.candidates),
+    )
+
+    incomplete_note = (
+        search_incomplete_constraint(prefetch_result.incomplete_notice, can_search=True)
+        if prefetch_result.incomplete_notice else ""
+    )
+    context_with_candidates = (
+        incomplete_note + coverage_note + prefetch_result.formatted_context + candidate_suffix
+    )
+    # The records' headers name their sources, as a search tool's results do.
+    nameable = nameable_source_ids(context.tool_state)
+    if nameable is not None:
+        context_with_candidates = without_unnamed_sources(context_with_candidates, nameable)
+    goal.constraints.append(
+        "Relevant internal knowledge base context retrieved for this query "
+        f"(cite using the Citation IDs shown, e.g. [source](ref1)):\n{context_with_candidates}"
+    )
+    ensure_fetch_full_record_available(context, registry=registry)
+
+
+# A markdown link (a citation): its words stay, its target goes.
+_MD_LINK = re.compile(r"\[([^\[\]\n]*)\]\([^()\s]*\)")
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s|\n")
+# The answer's first sentence names the subject; past this it is a list, not a sentence.
+_ANSWER_CHARS = 300
+# A quoted term. The marks must stand apart from words, so an apostrophe ("didn't", "team's", "O'Brien") is no quote.
+_QUOTED = re.compile(r"(?<!\w)(?:'([^'\n]{3,40})'|\"([^\"\n]{3,40})\"|\u2018([^\u2019\n]{3,40})\u2019|\u201c([^\u201d\n]{3,40})\u201d)(?!\w)")
+# A word in any script, joined across ".-'" inside it ("E-22", "O'Brien", "3.3").
+_TOKEN = re.compile(r"[^\W_](?:[\w.'\u2019-]*[^\W_])?")
+# Words a sentence or question starts with: capitalised by grammar, never the start of a name.
+_NOT_NAME_START = frozenset(
+    "A An And Are At But By Can Could Did Do Does For From Had Has Have How I If In Is It Its Of On Or So That The "
+    "Their There These This Those To Was We Were What When Where Which Who Whom Whose Why Will With Would You Your"
+    .split()
+)
+
+
+def _named(text: str) -> list[str]:
+    """What ``text`` names: quoted terms, codes (a capital and a digit: "E-22", "ÉCOLE-3"), acronyms, and names of two
+    or more capitalised words in a row ("Café Müller"), in any script that has capitals."""
+    names = [next(group for group in m.groups() if group) for m in _QUOTED.finditer(text)]
+    run: list[str] = []
+    run_end = -1
+    for m in _TOKEN.finditer(text):
+        word = m.group(0)
+        letters = [c for c in word if c.isalpha()]
+        code = bool(letters) and word[0].isupper() and any(c.isdigit() for c in word)
+        acronym = len(letters) >= 2 and all(c.isupper() for c in letters)
+        capitalised = bool(letters) and word[0].isupper() and word not in _NOT_NAME_START
+        if run and not (capitalised and not code and not acronym and text[run_end:m.start()] == " "):
+            if len(run) >= 2:
+                names.append(" ".join(run))
+            run = []
+        if code or acronym:
+            names.append(word)
+        elif capitalised:
+            run.append(word)
+            run_end = m.end()
+    if len(run) >= 2:
+        names.append(" ".join(run))
+    return names
+
+
+def contextual_query(query: str, previous_conversations: list[dict[str, Any]] | None) -> str:
+    """The retrieval query of a follow-up turn without a rewrite: this question first, then what the previous turn
+    named (in its question and the first sentence of its answer), which a "that" or a "she" here refers to. The whole
+    previous question only when it named nothing: appended in full it outweighs this question in the search."""
+    rows = list(previous_conversations or [])
+    last = next(
+        (i for i in range(len(rows) - 1, -1, -1)
+         if rows[i].get("role") == "user_query" and str(rows[i].get("content") or "").strip()),
+        None,
+    )
+    if last is None:
+        return query
+    previous = str(rows[last]["content"]).strip()
+    # Only the answer to that question: a turn that failed has none, and an older answer is about something else.
+    answer = next(
+        (str(row.get("content") or "") for row in rows[last + 1:] if row.get("role") == "bot_response"), "",
+    )
+    sentence = _SENTENCE_END.split(_MD_LINK.sub(r"\1", answer).strip(), maxsplit=1)[0][:_ANSWER_CHARS]
+    named = dict.fromkeys(name for text in (previous, sentence) for name in _named(text))
+    return f"{query}\n{' '.join(named) or previous}"
+
+
+# After the evidence of a request that needs whole documents: fixed text, so the turn's message differs only by it.
+WHOLE_DOCUMENT_HINT = (
+    "[These passages are only parts of their documents. To list every item or summarize a document, first call "
+    f'{FETCH_TOOL} with that document\'s id and mode "full".]'
+)
+
+
+# Opens a whole-record read the server placed in the first call: the model has it and need not fetch it again.
+WHOLE_READ_NOTE = "[This document was read for this request, from its start or by what the request asks for:]"
+# A request about more than one document, by its wording: no single record is read for it.
+_MULTI_TARGET_RE = re.compile(
+    r"\b(?:compar(?:e[sd]?|ing|isons?)|contrast(?:s|ed|ing)?|versus|vs\.?|differ(?:s|ence|ences|ent)?|both|either|"
+    r"against|relat(?:es|ed|ing|ion|ionship) (?:to|with|between)|side[- ]by[- ]side|which is (?:better|worse|best)|"
+    r"each of|in (?:the )?light of|stacks? up)\b",
+    re.IGNORECASE,
+)
+# A clear target: the first passage's record holds at least this share of the passages the retrieval returned, and
+# no other record holds more than half as many.
+_TARGET_SHARE = 0.6
+# Another record holding at least this share of the retrieval keeps its best passage beside a server read, so the
+# model sees it and can fetch it by its ref.
+_KEEP_SHARE = 0.2
+# A word of a title or a request: letters with their combining marks (so Devanagari stays whole), digits, a
+# dotted version ("4.1") as one word.
+_TITLE_TOKEN_RE = regex.compile(r"\d+(?:\.\d+)+|[\p{L}\p{M}\p{N}\u200d]+")
+_FILE_EXTENSION_RE = re.compile(r"\.(?:pdf|docx?|xlsx?|pptx?|csv|txt|md|html?)$", re.IGNORECASE)
+# Words a request and a title share without naming the document: function words and the request's own verbs.
+_TITLE_STOP: Final = frozenset(
+    "a an and are as at be by can do does every all each for from full give has have how in into is it its list "
+    "me my of on or our out over please show summarise summarize summary tell than that the their them these this "
+    "those to up was what when where which who whole with complete document documents file files page pages pdf "
+    "doc docs about overview".split()
+)
+
+
+def _word(raw: str) -> str:
+    return raw[:-1] if len(raw) > 3 and raw.endswith("s") and raw[:-1].isalpha() else raw
+
+
+def _word_list(text: str) -> list[str]:
+    """``text``'s words in order, lower case, a file extension dropped, a plural ``s`` dropped; one letter only when
+    it is a digit."""
+    raw = _TITLE_TOKEN_RE.findall(_FILE_EXTENSION_RE.sub("", text.strip()).casefold())
+    return [_word(w) for w in raw if len(w) > 1 or w.isdigit()]
+
+
+def _words(text: str) -> set[str]:
+    return set(_word_list(text))
+
+
+def _title_tokens(title: str) -> set[str]:
+    """The words of a title that can name it: its words less function words, or all of them when it has no other
+    ("Summary")."""
+    words = _words(title)
+    return (words - _TITLE_STOP) or words
+
+
+def _name_matches(request: str, titles: Mapping[str, str]) -> dict[str, set[str]]:
+    """For each record of ``titles`` (record id to title) the request names, the words of its title the request uses
+    that no other title in the retrieval has. A word several titles share ("VBI", "Tidewatch") names none."""
+    asked = _words(request)
+    words = {record_id: _title_tokens(title) for record_id, title in titles.items()}
+    owners: dict[str, int] = {}
+    for title_words in words.values():
+        for word in title_words:
+            owners[word] = owners.get(word, 0) + 1
+    matches = {record_id: {w for w in title_words & asked if owners[w] == 1} for record_id, title_words in words.items()}
+    return {record_id: found for record_id, found in matches.items() if found}
+
+
+def _named_records(request: str, titles: Mapping[str, str]) -> set[str]:
+    """The records of ``titles`` the request names by a title word of their own (`_name_matches`)."""
+    return set(_name_matches(request, titles))
+
+
+# Words and marks that join two names as two things asked for: "Harbourline and Tidewatch", "X, then Y", "X aur Y".
+_JOINERS: Final = frozenset({
+    "and", "or", "plus", "with", "alongside", "then", "also", "well", "aur", "ya", "together",
+    # Hindi in Devanagari: and, or, as well as.
+    "और", "या", "तथा", "एवं",
+})
+_JOINER_MARK_RE = re.compile(r"[,&+/;]")
+
+
+def _joined(request: str, first: set[str], second: set[str]) -> bool:
+    """Whether the request joins a word of ``first`` and a word of ``second`` as two things ("the plan and the
+    report"), not one inside the other's phrase ("the leave section of the employee handbook")."""
+    pieces = regex.findall(r"\d+(?:\.\d+)+|[\p{L}\p{M}\p{N}\u200d]+|[,&+/;]", request.casefold())
+    words = [p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in pieces]
+    # One pass: a word of one title, then a joiner, then a word of the other (in either order) is a join.
+    seen_first = seen_second = first_then_joiner = second_then_joiner = False
+    for word in words:
+        if word in _JOINERS or _JOINER_MARK_RE.fullmatch(word):
+            first_then_joiner |= seen_first
+            second_then_joiner |= seen_second
+            continue
+        in_first, in_second = word in first, word in second
+        if (in_second and first_then_joiner) or (in_first and second_then_joiner):
+            return True
+        seen_first |= in_first
+        seen_second |= in_second
+    return False
+
+
+def _whole_read_target(request: str, records: list[str], titles: Mapping[str, str] | None = None) -> str | None:
+    """The one record a whole-document request is about, judged on the passages the retrieval returned
+    (``records``: their record ids, most relevant first), before the evidence budget or the read cut them: the first
+    passage's record, when it holds at least 60 % of them and no other record more than half as many, and the
+    request compares nothing. A request that names (by title, ``titles``) another record of the retrieval gets no
+    read when it does not name the first, names the other more strongly (more of its own title words), or joins
+    them as two ("the plan and the report", "Harbourline, then Tidewatch"), whatever each matched; "the leave
+    section of the employee handbook" beside a "Leave Policy" is one document. A named record the read goes ahead
+    beside keeps its best passage (`_read_turn_order`). None: no single clear target, and the model keeps the fetch
+    tool."""
+    if not records or _MULTI_TARGET_RE.search(request):
+        return None
+    top = records[0]
+    named = _name_matches(request, titles or {})
+    for other, words in named.items():
+        if other == top:
+            continue
+        if top not in named or len(words) > len(named[top]):
+            return None
+        if _joined(request, named[top], words):
+            # Two documents named as two ("the policy and the handbook"), however many title words each matched.
+            return None
+    counts = sorted((records.count(r) for r in set(records) if r != top), reverse=True)
+    held = records.count(top)
+    if held < _TARGET_SHARE * len(records) or (counts and 2 * counts[0] > held):
+        return None
+    return top
+
+
+def _unit_records(units: list[dict[str, Any]]) -> list[str]:
+    """The record id of each passage the retrieval returned, most relevant first, one per block link (as the evidence
+    counts them): the whole set, before the evidence budget or the read cut it."""
+    seen: set[str] = set()
+    records: list[str] = []
+    for unit in units:
+        url = unit.get("block_web_url")
+        record_id = (unit.get("metadata") or {}).get("recordId")
+        if url and record_id and url not in seen:
+            seen.add(url)
+            records.append(str(record_id))
+    return records
+
+
+def _unit_titles(units: list[dict[str, Any]], records: Mapping[str, Any]) -> dict[str, str]:
+    """Each retrieved record's title, by record id."""
+    titles: dict[str, str] = {}
+    for unit in units:
+        record_id = (unit.get("metadata") or {}).get("recordId")
+        record = records.get(unit.get("virtual_record_id") or "") or {}
+        title = record.get("record_name") or (unit.get("metadata") or {}).get("recordName")
+        if record_id and title:
+            titles.setdefault(str(record_id), str(title))
+    return titles
+
+
+def _read_turn_order(
+    units: list[dict[str, Any]], target: str, top_n: int, named: set[str] = frozenset(),  # type: ignore[assignment]
+) -> tuple[list[dict[str, Any]], int]:
+    """The units of a server-read turn in the order its evidence takes them: the target's best passage, then the
+    best passage of every other record in the first ``top_n`` passages (what an ordinary turn would show), of every
+    record holding at least 20 % of the retrieval and of every record the request names, most relevant first; then
+    the rest. The count is how many lead, which the evidence always shows: the read never hides a record an
+    ordinary turn would have shown, whatever its title says."""
+    records = _unit_records(units)
+    total = len(records) or 1
+    kept = {target} | set(records[:top_n]) | named
+    kept |= {r for r in set(records) if records.count(r) >= _KEEP_SHARE * total}
+    lead: list[dict[str, Any]] = []
+    for unit in units:
+        record_id = str((unit.get("metadata") or {}).get("recordId") or "")
+        if record_id in kept and unit.get("block_web_url"):
+            kept.discard(record_id)
+            lead.append(unit)
+    rest = [u for u in units if all(u is not k for k in lead)]
+    return [*lead, *rest], len(lead)
+
+
+async def read_whole_target(context: AgentContext, goal: Goal, *, log: logging.Logger, agent: Any = None) -> None:  # noqa: ANN401
+    """Reads the record `_apply_private_prefetch` chose for a whole-document request into the person's message, so
+    the first model call has it and no tool round-trip is needed: the same read as the model's ``mode="full"``
+    fetch (the asker's access checked again, in order or ranked, within the turn's room, the "record continues"
+    line when cut). A read that returns nothing, or fails, leaves the model the fetch tool, with the hint: the turn
+    answers from its evidence as it would without the read."""
+    from app.agents.actions.knowledge_graph.ops.fetch import (
+        NO_ROOM_NOTE,
+        execute_fetch_record,
+    )
+    from app.agents.agent_loop.private_turn import (
+        WHOLE_READ_FALLBACK_STATE_KEY,
+        WHOLE_READ_HISTORY_STATE_KEY,
+        WHOLE_READ_TARGET_STATE_KEY,
+        restore_history,
+        shrink_history_for_read,
+    )
+
+    state = context.tool_state
+    record_id = state.pop(WHOLE_READ_TARGET_STATE_KEY, None)
+    if not record_id:
+        state.pop(WHOLE_READ_HISTORY_STATE_KEY, None)
+        return
+    shrunk = await shrink_history_for_read(agent, context)
+    read = None
+    try:
+        output, mapper = await execute_fetch_record(
+            context=context, virtual_records=state.setdefault("virtual_record_id_to_result", {}),
+            citation_ref_mapper=state.get("citation_ref_mapper"), record_ids=[record_id],
+            reason="Reading the document the request is about", whole_record=True,
+        )
+        if mapper is not None:
+            state["citation_ref_mapper"] = mapper
+        data, images = _read_parts(output.data) if output.success else (None, [])
+        if data and data != NO_ROOM_NOTE:
+            read = data
+            if images:
+                # A multimodal read's images go in the first call beside its text: the fetch already counted the
+                # record as read, so a later fetch of it would be refused.
+                context.attachment_image_blocks = [*context.attachment_image_blocks, *images]
+                goal.constraints.append(RETRIEVED_IMAGES_NOTE)
+    except Exception as exc:  # the read is an addition to the turn: whatever fails in it must not fail the turn
+        log_failure(log, "prefetch.private_whole_read_failed", exc, include_error_text=False)
+    fallback = state.pop(WHOLE_READ_FALLBACK_STATE_KEY, None)
+    if read:
+        part = f"{WHOLE_READ_NOTE}\n{read.strip()}"
+    else:
+        part = WHOLE_DOCUMENT_HINT
+        if fallback is not None:
+            # No read: the evidence is what an ordinary turn shows, not the share it gave up for the read.
+            _restore_ordinary_evidence(context, goal, fallback)
+        if shrunk:
+            await restore_history(agent, context)
+    goal.attachment_text = f"{goal.attachment_text}\n\n{part}" if goal.attachment_text else part
+    if not read and fallback is not None:
+        from app.agents.agent_loop.private_turn import PLACED_TOKENS_STATE_KEY
+        from app.ai_mode.tokens import estimate_tokens
+
+        # The hint is in the message too: what a later fetch's room is measured against.
+        state[PLACED_TOKENS_STATE_KEY] = estimate_tokens(goal.request_text())
+    log.debug("prefetch.private whole_read=%s", bool(read))
+
+
+def _read_parts(data: object) -> tuple[str | None, list[dict[str, Any]]]:
+    """A fetch result's text and images: a string, or the text and image parts a multimodal fetch returns."""
+    if isinstance(data, str):
+        return data, []
+    if not isinstance(data, list):
+        return None, []
+    from app.agent_loop_lib.core.messages import ImagePart, TextPart, image_data_url
+
+    text = "\n".join(part.text for part in data if isinstance(part, TextPart))
+    images = [{"image_url": {"url": image_data_url(part.source)}} for part in data if isinstance(part, ImagePart)]
+    return text or None, images
+
+
+def _record_shown(
+    context: AgentContext, prefetch_result: Any, units: list[dict[str, Any]],  # noqa: ANN401
+    passages: list[ShownPassage], mapper: CitationRefMapper,
+) -> None:
+    """Records as read the prefetched units ``passages`` show. Only what the model was shown counts as read: the
+    answer's readers are judged on these records, so a passage the evidence share left out must not hide the answer
+    from someone who cannot open it."""
+    from app.modules.agents.qna.chat_state import remember_shown_results
+
+    shown_refs = {passage.ref for passage in passages}
+    shown_urls = {
+        url for unit in units
+        if (url := unit.get("block_web_url")) and mapper.peek_ref(url) in shown_refs
+    }
+    shown_units = [unit for unit in units if unit.get("block_web_url") in shown_urls]
+    shown_vrids = {unit.get("virtual_record_id") for unit in shown_units}
+    records = {
+        vrid: record for vrid, record in prefetch_result.virtual_record_id_to_result.items() if vrid in shown_vrids
+    }
+    state = context.tool_state
+    state["final_results"] = [
+        *state.get("final_results", []),
+        *(result for result in prefetch_result.final_results if result.get("block_web_url") in shown_urls),
+    ]
+    state["virtual_record_id_to_result"] = {**state.get("virtual_record_id_to_result", {}), **records}
+    state["tool_records"] = [
+        *state.get("tool_records", []),
+        *(record for record in prefetch_result.tool_records if record.get("virtual_record_id") in shown_vrids),
+    ]
+    remember_shown_results(state, shown_units, records)
+
+
+def _restore_ordinary_evidence(context: AgentContext, goal: Goal, fallback: dict[str, Any]) -> None:
+    """Replaces the evidence a server-read turn shrank with the ordinary turn's, keeping every passage already shown
+    (their ids are minted, so they stay in the message)."""
+    from app.agents.agent_loop.private_turn import (
+        PARTIAL_EVIDENCE_STATE_KEY,
+        PLACED_TOKENS_STATE_KEY,
+        SHOWN_STATE_KEY,
+    )
+    from app.ai_mode.tokens import estimate_tokens
+
+    state = context.tool_state
+    before: list[ShownPassage] = state.get(SHOWN_STATE_KEY) or []
+    mapper = state.get("citation_ref_mapper") or fallback["mapper"]
+    # Planned on a copy: an id is minted only for a passage the restore keeps, so the answer cannot cite one it
+    # never shows.
+    plan = mapper.copy()
+    ordinary = passages_from_units(
+        fallback["units"], fallback["records"], plan, max_tokens=fallback["share"],
+        first_max_tokens=fallback["share"], trim_first=True,
+    )
+    shown_before = {p.ref for p in before}
+    # The passages already shown stay (their ids are in the message) and are charged first, each once; new ones
+    # fill only what is left of the ordinary share, so the restored evidence never grows past it.
+    room = fallback["share"] - sum(p.tokens for p in before) if fallback["share"] is not None else None
+    admitted: list[ShownPassage] = []
+    for passage in ordinary:
+        if passage.ref in shown_before:
+            admitted.append(passage)
+            continue
+        if room is not None:
+            if passage.tokens > room:
+                continue
+            room -= passage.tokens
+        admitted.append(dataclasses.replace(passage, ref=mapper.get_or_create_ref(plan.ref_to_url[passage.ref])))
+    ordinary = admitted
+    kept_before = [p for p in before if p.ref not in {o.ref for o in ordinary}]
+    passages = [*ordinary, *kept_before]
+    newly_shown = [p for p in ordinary if p.ref not in shown_before]
+    _record_shown(context, fallback["prefetch"], fallback["units"], newly_shown, mapper)
+    # What is shown in part after the restore, and the counts of a record still partial.
+    state[PARTIAL_EVIDENCE_STATE_KEY] = _shown_in_part(context, passages, mapper)
+    _note_lead_coverage(context, passages, mapper)
+    shown = _evidence_message(fallback["notes"], passages, "")
+    if fallback["shown"] and fallback["shown"] in (goal.attachment_text or ""):
+        goal.attachment_text = goal.attachment_text.replace(fallback["shown"], shown, 1)
+    state[SHOWN_STATE_KEY] = passages
+    # Measured once, on the message as it now stands (the restored evidence is already in it).
+    state[PLACED_TOKENS_STATE_KEY] = estimate_tokens(goal.request_text())
+
+
+def _evidence_message(notes: list[str], passages: list[ShownPassage], hint: str) -> str:
+    return "\n\n".join(part for part in ("\n".join(n.strip() for n in notes), evidence_text(passages), hint) if part)
+
+
+def _read_fits(
+    context: AgentContext, goal: Goal, notes: list[str], ordered: list[dict[str, Any]], lead: int,
+    records: Mapping[str, Any], mapper: CitationRefMapper, ordinary: int | None,
+) -> tuple[int, int] | None | bool:
+    """Whether a server read is worth its place: the passages that must stay beside it fit an ordinary turn's
+    evidence, and the room left for the read, once the history keeps only what it must (`history_for_read`), is at
+    least an ordinary fetch. Returns the history plan for `shrink_history_for_read` (tokens, turns kept), True when
+    the history need not give way, or False. Measured on a copy of the mapper, so no id is minted for a turn that
+    will not read."""
+    from app.agents.agent_loop.private_turn import (
+        evidence_share,
+        history_for_read,
+        whole_read_room,
+    )
+    from app.ai_mode.tokens import estimate_tokens
+
+    must = passages_from_units(ordered[:lead], records, mapper.copy(), max_tokens=None)
+    if len(must) < lead or sum(p.tokens for p in must) > (ordinary or 0):
+        return False
+    share = evidence_share(context, goal.request_text(), whole_read=True)
+    shown = passages_from_units(
+        ordered, records, mapper.copy(), max_tokens=share, first_max_tokens=ordinary, keep=lead, trim_first=True,
+    )
+    placed = estimate_tokens(goal.request_text()) + estimate_tokens(_evidence_message(notes, shown, ""))
+    seeded = int(context.tool_state.get(HISTORY_TOKENS_STATE_KEY) or 0)
+    plan = history_for_read(context, goal.request_text(), placed)
+    history = min(seeded, plan[0]) if plan else seeded
+    room = whole_read_room(context, placed, history)
+    if room is not None and room < (turn_profile(context).budget.fetch_tokens or 0):
+        return False
+    return (plan[0], plan[1]) if plan and plan[0] < seeded else True
+
+
+def _shown_coverage(
+    context: AgentContext, passages: list[ShownPassage], mapper: CitationRefMapper,
+) -> dict[str, tuple[int, int]]:
+    """For each record the passages come from, how many of its blocks they show and how many it has
+    (`analyze_coverage`); a record whose blocks are not known is left out, so no note is added on a guess."""
+    from app.modules.agents.record_escalation import analyze_coverage
+
+    units = context.tool_state.get("final_results") or ()
+    records = context.tool_state.get("virtual_record_id_to_result") or {}
+    whole = {mapper.ref_to_url.get(p.ref) for p in passages if not p.trimmed}
+    cut = {mapper.ref_to_url.get(p.ref) for p in passages if p.trimmed}
+    coverage = analyze_coverage([u for u in units if u.get("block_web_url") in whole], records)
+    # A passage cut to fit showed only the start of its blocks: they do not count as held, and its record is partial.
+    for record_id, (_, total) in analyze_coverage([u for u in units if u.get("block_web_url") in cut], records).items():
+        held = coverage.get(record_id, (0, total))[0]
+        coverage[record_id] = (min(held, max(total - 1, 0)), total)
+    return coverage
+
+
+def _note_lead_coverage(context: AgentContext, passages: list[ShownPassage], mapper: CitationRefMapper) -> None:
+    """Records, for the partial-answer note, how much of the record the evidence leads with the passages show."""
+    from app.agents.agent_loop.private_turn import note_partial_coverage
+
+    if not passages:
+        return
+    coverage = _shown_coverage(context, passages, mapper)
+    units = context.tool_state.get("final_results") or ()
+    # The first passage whose record is still shown only in part: a record shown whole needs no note.
+    for passage in passages:
+        record = _unit_records([u for u in units if u.get("block_web_url") == mapper.ref_to_url.get(passage.ref)])
+        if record and record[0] in coverage and coverage[record[0]][0] < coverage[record[0]][1]:
+            note_partial_coverage(context, *coverage[record[0]])
+            return
+
+
+def _shown_in_part(context: AgentContext, passages: list[ShownPassage], mapper: CitationRefMapper) -> set[str]:
+    """The records whose blocks the passages shown leave some out of (`_shown_coverage`)."""
+    return {record_id for record_id, (held, total) in _shown_coverage(context, passages, mapper).items() if held < total}
+
+
+def _apply_private_prefetch(
+    context: AgentContext, goal: Goal, prefetch_result: PrefetchResult | None, *, log: logging.Logger,
+) -> None:
+    """A Private-mode prefetch: the passages go into the person's message, within the evidence budget, each under
+    its citation id (`evidence.passages_from_units`), so the system prompt stays the same bytes every turn. Their
+    ids are the only ones the answer may cite. A search that failed or was cut says so in the same message."""
+    from app.agents.agent_loop.private_turn import (
+        PARTIAL_EVIDENCE_STATE_KEY,
+        PLACED_TOKENS_STATE_KEY,
+        SHOWN_STATE_KEY,
+        WHOLE_READ_FALLBACK_STATE_KEY,
+        WHOLE_READ_HISTORY_STATE_KEY,
+        WHOLE_READ_TARGET_STATE_KEY,
+        evidence_share,
+        fixed_tool_turn,
+    )
+    from app.ai_mode.tokens import estimate_tokens
+
+    notes: list[str] = []
+    if prefetch_result is not None and prefetch_result.filter_notice:
+        notes.append(filter_notice_constraint(prefetch_result.filter_notice))
+    elif prefetch_result is not None and prefetch_result.failure_notice:
+        notes.append(search_failure_constraint(prefetch_result.failure_notice, can_search=True))
+    elif prefetch_result is not None and prefetch_result.incomplete_notice:
+        notes.append(search_incomplete_constraint(prefetch_result.incomplete_notice, can_search=True))
+    passages: list[ShownPassage] = []
+    mapper = CitationRefMapper()
+    fixed_tools = fixed_tool_turn(context)
+    target = None
+    history_plan: tuple[int, int] | None = None
+    fallback: dict[str, Any] | None = None
+    if prefetch_result is not None and not prefetch_result.is_empty:
+        mapper = context.tool_state.get("citation_ref_mapper") or prefetch_result.citation_ref_mapper
+        units = prefetch_result.ranked_results or prefetch_result.final_results
+        records = prefetch_result.virtual_record_id_to_result
+        ordinary = evidence_share(context, goal.request_text())
+        titles = _unit_titles(units, records)
+        if fixed_tools and context.needs_whole_document:
+            # Judged on the whole retrieval, before the evidence gives way to the read.
+            target = _whole_read_target(goal.request_text(), _unit_records(units), titles)
+        ordered, lead = units, 1
+        if target:
+            ordinary_count = len(passages_from_units(
+                units, records, mapper.copy(), max_tokens=ordinary, first_max_tokens=ordinary, trim_first=True,
+            ))
+            named = _named_records(goal.request_text(), titles)
+            ordered, lead = _read_turn_order(units, target, ordinary_count, named)
+            fits = _read_fits(context, goal, notes, ordered, lead, records, mapper, ordinary)
+            if not fits:
+                target, ordered, lead = None, units, 1
+            elif isinstance(fits, tuple):
+                history_plan = fits
+        share = evidence_share(context, goal.request_text(), whole_read=True) if target else ordinary
+        # The passages that must show (at least one; beside a read, the best of every large record) fit first; the
+        # read takes what is left.
+        passages = passages_from_units(
+            ordered, records, mapper, max_tokens=share, first_max_tokens=ordinary, keep=lead, trim_first=fixed_tools,
+        )
+        if target:
+            fallback = {
+                "units": units, "records": records, "share": ordinary, "mapper": mapper, "notes": notes,
+                "prefetch": prefetch_result,
+            }
+        _record_shown(context, prefetch_result, units, passages, mapper)
+        if prefetch_result.collected_images:
+            # As the ordinary prefetch does: the retrieved images ride the attachment images to the first call (a
+            # multimodal model on gpu_large), beside the passages placed in the message.
+            context.attachment_image_blocks = [*context.attachment_image_blocks, *prefetch_result.collected_images]
+            goal.constraints.append(RETRIEVED_IMAGES_NOTE)
+    context.tool_state[SHOWN_STATE_KEY] = passages
+    hint = ""
+    in_part = _shown_in_part(context, passages, mapper) if fixed_tools and passages and context.needs_whole_document else set()
+    if in_part:
+        # A list or summary request shown only parts of its documents: the passages read like an answer and are not.
+        # With one clear target the server reads it (`read_whole_target`); otherwise the model is told to.
+        context.tool_state[PARTIAL_EVIDENCE_STATE_KEY] = in_part
+        _note_lead_coverage(context, passages, mapper)
+        if target:
+            context.tool_state[WHOLE_READ_TARGET_STATE_KEY] = target
+        else:
+            hint = WHOLE_DOCUMENT_HINT
+    shown = _evidence_message(notes, passages, hint)
+    if target and fallback is not None and context.tool_state.get(WHOLE_READ_TARGET_STATE_KEY):
+        context.tool_state[WHOLE_READ_FALLBACK_STATE_KEY] = {**fallback, "shown": shown}
+        if history_plan:
+            # The history gives way for the read (`shrink_history_for_read`), never the evidence.
+            context.tool_state[WHOLE_READ_HISTORY_STATE_KEY] = history_plan
+    if fixed_tools:
+        context.tool_state[PLACED_TOKENS_STATE_KEY] = estimate_tokens(goal.request_text()) + estimate_tokens(shown)
+    if shown:
+        goal.attachment_text = f"{goal.attachment_text}\n\n{shown}" if goal.attachment_text else shown
+    log.debug("prefetch.private passages=%d", len(passages))
+
+
+__all__ = [
+    "MODE_INSTRUCTIONS",
+    "TurnScopeRefused",
+    "ChatSetup",
+    "apply_mode_instructions",
+    "apply_policy_to_chat_state",
+    "apply_prefetch",
+    "contextual_query",
+    "enrich_chat_identity",
+    "fetch_available_connectors",
+    "prepare_chat_state",
+    "read_whole_target",
+    "refuse_unreadable_scope",
+    "start_prefetch",
+    "with_mode_instructions",
+]

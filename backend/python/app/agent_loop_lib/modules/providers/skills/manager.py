@@ -3,18 +3,21 @@ from __future__ import annotations
 import json
 import logging
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
 from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.base import (
+    CandidateEdits,
     Skill,
     SkillCandidate,
+    SkillConflictError,
     SkillFilter,
     SkillInUseError,
     SkillMatch,
     SkillMetadata,
+    SkillProvenance,
     SkillReferentialUsage,
     SkillSource,
     SkillStatus,
@@ -35,6 +38,8 @@ from app.agent_loop_lib.modules.providers.skills.tracker import SkillUsageTracke
 from app.agent_loop_lib.modules.providers.skills.validator import SkillValidator
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from app.agent_loop_lib.core.types import AgentResult
     from app.agent_loop_lib.eval.decision_trace import DecisionTraceEntry
     from app.agent_loop_lib.modules.providers.skills.evaluator import SkillEvaluator
@@ -160,14 +165,14 @@ class SkillManager:
             await self._tracker.record_activation(name, session_id)
         return skill
 
-    async def load_resource(self, name: str, path: str) -> str:
-        """Tier 3 — a bundled resource file's contents."""
+    async def load_resource(self, name: str, path: str) -> str | bytes:
+        """Tier 3 — a bundled resource file's contents: text, or the bytes of a binary file."""
         content = await self._store.get_resource(name, path)
         if content is None:
             raise RegistryError(f"Resource {path!r} not found for skill {name!r}")
         return content
 
-    async def get_resources(self, name: str) -> dict[str, str]:
+    async def get_resources(self, name: str) -> dict[str, str | bytes]:
         """Bulk read of every bundled resource for `name` — `{path:
         content}`. Delegates to the store's `get_resources` (see
         `SkillReader.get_resources`); `SkillBundleResolver` calls this
@@ -207,9 +212,15 @@ class SkillManager:
 
     async def create(
         self, name: str, content: str, category: str | None = None, subcategory: str | None = None,
-        resources: dict[str, str] | None = None,
+        resources: Mapping[str, str | bytes] | None = None, *, provenance: SkillProvenance | None = None,
+        change_note: str | None = None, approved_by: str | None = None,
     ) -> SkillMetadata:
-        metadata = await self._store.create_skill(name, content, category, subcategory, resources)
+        # Passed only when there is one: a store that records no provenance (or no history) keeps its own signature.
+        extra: dict[str, Any] = {"provenance": provenance} if provenance is not None else {}
+        extra.update(_noted(change_note))
+        if approved_by:
+            extra["approved_by"] = approved_by
+        metadata = await self._store.create_skill(name, content, category, subcategory, resources, **extra)
         self._catalog[name] = metadata
         await self._index.add_entry(metadata)
         return metadata
@@ -221,9 +232,10 @@ class SkillManager:
         resources: dict[str, str] | None = None,
         *,
         expected_updated_at: int | None = None,
+        change_note: str | None = None,
     ) -> SkillMetadata:
         metadata = await self._store.update_skill(
-            name, content, resources, expected_updated_at=expected_updated_at,
+            name, content, resources, expected_updated_at=expected_updated_at, **_noted(change_note),
         )
         self._catalog[name] = metadata
         await self._index.update_entry(metadata)
@@ -236,31 +248,34 @@ class SkillManager:
         new_string: str,
         *,
         expected_updated_at: int | None = None,
+        change_note: str | None = None,
     ) -> bool:
         ok = await self._store.patch_skill(
-            name, old_string, new_string, expected_updated_at=expected_updated_at,
+            name, old_string, new_string, expected_updated_at=expected_updated_at, **_noted(change_note),
         )
         if ok:
             await self._resync_entry(name)
         return ok
 
     async def delete(self, name: str, *, detach: bool = False) -> bool:
+        # The first read binds the whole delete to one skill. Usage is read by name, so
+        # it belongs to that skill only while the binding still holds after it: a name
+        # created again in between is a conflict before any usage decides or is returned.
+        binding = await self._store.deletion_binding(name)
         usage = await self._store.get_referential_usage(name)
-        if usage.required_by_skills:
+        if binding is not None and await self._store.deletion_binding(name) != binding:
+            raise SkillConflictError(name, current_updated_at=0)
+        if usage.has_dependent_skills or (usage.has_agents and not detach):
             raise SkillInUseError(
                 name,
                 used_by_agents=list(usage.used_by_agents),
                 required_by_skills=list(usage.required_by_skills),
+                other_agent_count=usage.other_agent_count,
+                other_skill_count=usage.other_skill_count,
             )
-        if usage.used_by_agents and not detach:
-            raise SkillInUseError(
-                name,
-                used_by_agents=list(usage.used_by_agents),
-                required_by_skills=list(usage.required_by_skills),
-            )
-        if usage.used_by_agents and detach:
+        if usage.has_agents and detach:
             await self._store.detach_from_agents(name)
-        ok = await self._store.delete_skill(name)
+        ok = await self._store.delete_skill(name, expected=binding)
         if ok:
             self._catalog.pop(name, None)
             await self._index.remove_entry(name)
@@ -356,7 +371,7 @@ class SkillManager:
 
     # ---- Resource management -----------------------------------------------
 
-    async def write_resource(self, name: str, path: str, content: str) -> bool:
+    async def write_resource(self, name: str, path: str, content: str | bytes) -> bool:
         return await self._store.write_resource(name, path, content)
 
     async def remove_resource(self, name: str, path: str) -> bool:
@@ -370,6 +385,9 @@ class SkillManager:
         trajectory: dict | None = None,
         decision_trace: "list[DecisionTraceEntry] | None" = None,
         session_id: str | None = None,
+        *,
+        agent_key: str | None = None,
+        run_id: str | None = None,
     ) -> list[SkillCandidate]:
         """Extract, quality-gate, and route candidates from a finished run.
         Returns every candidate that passed evaluation — each already
@@ -391,6 +409,8 @@ class SkillManager:
         accepted: list[SkillCandidate] = []
         for candidate in raw_candidates[: self._config.max_candidates]:
             candidate.source_session_id = session_id
+            candidate.source_agent_key = agent_key
+            candidate.source_run_id = run_id
             if self._evaluator is not None:
                 passed, feedback = await self._evaluator.evaluate_candidate(candidate)
                 if not passed:
@@ -427,12 +447,33 @@ class SkillManager:
                 candidates.append(SkillCandidate(**json.load(f)))
         return candidates
 
-    async def approve_candidate(self, candidate_id: str) -> SkillMetadata:
+    async def find_candidate(self, candidate_id: str) -> SkillCandidate | None:
+        return await self._find_candidate(candidate_id)
+
+    async def approve_candidate(
+        self, candidate_id: str, edits: CandidateEdits | None = None, *, change_note: str | None = None,
+        approved_by: str | None = None,
+    ) -> SkillMetadata:
+        """The candidate as a skill, with the reviewer's ``edits`` laid over it: one create, so one version. It is
+        created by this manager's user, so the caller builds the manager as the candidate's owner-to-be;
+        ``approved_by`` names the reviewer."""
         candidate = await self._find_candidate(candidate_id)
         if candidate is None:
             raise RegistryError(f"Candidate {candidate_id!r} not found")
+        if edits is not None and not edits.empty:
+            candidate = edits.applied_to(candidate)
         content = _candidate_to_skill_md(candidate)
-        metadata = await self.create(candidate.name, content, candidate.category, candidate.subcategory)
+        # A person approved it, but its text is still the learning run's: it keeps that run's label and
+        # conversation (erased with it), as a reviewed memory does.
+        recorded = candidate.label is not None or candidate.source_session_id is not None
+        metadata = await self.create(
+            candidate.name, content, candidate.category, candidate.subcategory,
+            provenance=(
+                SkillProvenance(label=candidate.label, session_id=candidate.source_session_id) if recorded else None
+            ),
+            change_note=change_note,
+            approved_by=approved_by,
+        )
         await self._remove_candidate(candidate_id)
         await self._governor.on_skill_created(metadata)
         return metadata
@@ -475,6 +516,12 @@ class SkillManager:
         return await self._evaluator.evaluate_existing(experience)
 
 
+def _noted(change_note: str | None) -> dict[str, str]:
+    """The change note as a store keyword, only when there is one (a store without history takes none)."""
+    note = (change_note or "").strip()
+    return {"change_note": note} if note else {}
+
+
 def _candidate_to_skill_md(candidate: SkillCandidate) -> str:
     """Render an approved/human-approved `SkillCandidate` into a full
     SKILL.md string, tagging its provenance as agent-created."""
@@ -486,6 +533,7 @@ def _candidate_to_skill_md(candidate: SkillCandidate) -> str:
         tags=list(candidate.tags),
         source=SkillSource.AGENT_CREATED,
         created_at=candidate.created_at,
+        label=candidate.label,
     )
     import yaml
     frontmatter_yaml = yaml.safe_dump(metadata.to_frontmatter_dict(), sort_keys=False)

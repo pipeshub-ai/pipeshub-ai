@@ -1,6 +1,8 @@
-"""How a record's blocks become points under EMBED_POINT_POLICY A (default), B and C."""
+"""How a record's blocks become points under EMBED_POINT_POLICY A (default), B, C and W."""
 
-from collections.abc import Iterator
+import math
+from collections import Counter
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace as NS
 from typing import Any
 from unittest.mock import AsyncMock
@@ -14,6 +16,7 @@ from app.models.blocks import (
     BlockGroup,
     BlockGroupChildren,
     BlocksContainer,
+    BlockSubType,
     BlockType,
     DataFormat,
     GroupType,
@@ -633,3 +636,478 @@ async def test_a_record_whose_text_cannot_be_cut_to_fit_fails_to_index() -> None
     with pytest.raises(IndexingError):
         await store.vs.index_documents(container, "o", "rec", "vr")
     assert not store.points
+
+
+# Policy W: at most EMBED_SENTENCE_POINTS_PER_BLOCK sentence points a block.
+
+FRAGMENTS = " ".join(f"Item {i}." for i in range(120))
+
+
+def test_w_packs_the_sentences_of_a_block_with_many_into_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "10")
+    docs = _points("W", monkeypatch, text=FRAGMENTS)
+    windows, block = docs[:-1], docs[-1]
+    assert block.page_content == FRAGMENTS and block.metadata["isBlock"] is True
+    assert all(d.metadata["isBlock"] is False and d.metadata["blockId"] == "b" for d in windows)
+    assert len(windows) <= 10
+    # every sentence lands whole in exactly one window, in order, and the windows are about equal
+    assert " ".join(d.page_content for d in windows) == FRAGMENTS
+    sizes = [len(d.page_content) for d in windows]
+    assert max(sizes) <= 2 * min(sizes)
+
+
+def test_w_keeps_a_point_per_sentence_within_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "20")
+    assert [(d.page_content, d.metadata) for d in _points("W", monkeypatch)] == [
+        (d.page_content, d.metadata) for d in _points("A", monkeypatch)
+    ]
+
+
+@pytest.mark.parametrize("budget", [1, 2, 3, 7, 50, 119, 120])
+def test_w_never_exceeds_the_budget_and_loses_no_text(budget: int) -> None:
+    sentences = [f"s{i}" + "x" * (i % 13) + "." for i in range(120)]
+    windows = vs._sentence_windows(sentences, budget)
+    assert len(windows) <= budget
+    assert " ".join(windows) == " ".join(sentences)
+
+
+def test_w_writes_no_window_when_the_budget_is_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    # One window is the whole block again; the block point already holds it.
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "1")
+    assert [d.page_content for d in _points("W", monkeypatch)] == [LONG]
+
+
+def test_w_leaves_short_blocks_and_their_payload_as_a_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    short = "One sentence here. And another one."
+    assert [(d.page_content, d.metadata) for d in _points("W", monkeypatch, text=short)] == [
+        (d.page_content, d.metadata) for d in _points("A", monkeypatch, text=short)
+    ]
+
+
+def test_w_window_ids_are_distinct_and_stable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "10")
+    ids = [vs.deterministic_point_id(d.metadata, d.page_content) for d in _points("W", monkeypatch, text=FRAGMENTS)]
+    assert len(set(ids)) == len(ids)
+    assert ids == [vs.deterministic_point_id(d.metadata, d.page_content)
+                   for d in _points("W", monkeypatch, text=FRAGMENTS)]
+
+
+def test_w_ignores_the_model_window_and_rows_stay_one_per_point(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "10")
+    assert _points("W", monkeypatch, text=FRAGMENTS, window=vs._Window(16)) == _points("W", monkeypatch, text=FRAGMENTS)
+    assert vs._row_group_meta(1) == {}
+
+
+@pytest.mark.asyncio
+async def test_model_window_is_none_under_policy_w(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Local:
+        async def max_input_tokens(self) -> int:
+            return 512
+
+        def count_tokens(self, texts: list[str]) -> list[int]:
+            return [1 for _ in texts]
+
+    monkeypatch.setenv("EMBED_POINT_POLICY", "W")
+    assert await vs._model_window(Local()) is None
+
+
+def test_embed_key_of_other_policies_ignores_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deployment that never sets W keeps its key, so an interrupted run resumes across this change."""
+    store = _make_vectorstore_p1()
+    for policy in ("A", "B", "C"):
+        monkeypatch.setenv("EMBED_POINT_POLICY", policy)
+        monkeypatch.delenv("EMBED_SENTENCE_POINTS_PER_BLOCK", raising=False)
+        before = store._embed_key()
+        monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "9")
+        assert store._embed_key() == before
+
+
+def test_embed_key_changes_with_the_policy_and_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Points of another policy or budget are never resumed as this run's own."""
+    store = _make_vectorstore_p1()
+    monkeypatch.setenv("EMBED_POINT_POLICY", "A")
+    a = store._embed_key()
+    monkeypatch.setenv("EMBED_POINT_POLICY", "W")
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "32")
+    w32 = store._embed_key()
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "64")
+    assert len({a, w32, store._embed_key()}) == 3
+
+
+@pytest.mark.parametrize("raw", ["0", "-5", "lots"])
+def test_a_bad_budget_falls_back_to_a_usable_one(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", raw)
+    assert vs._sentence_points_per_block() >= 1
+
+
+def _text_blocks(texts: list[str]) -> BlocksContainer:
+    return BlocksContainer(blocks=[
+        Block(index=i, type=BlockType.TEXT, format=DataFormat.TXT, id=f"t{i}", data=t) for i, t in enumerate(texts)
+    ])
+
+
+def _texts_by_block(store: _Store) -> dict[str, list[str]]:
+    held: dict[str, list[str]] = {}
+    for p in store.points.values():
+        held.setdefault(p.payload["metadata"]["blockId"], []).append(p.payload["page_content"])
+    return held
+
+
+@pytest.mark.asyncio
+async def test_switching_a_to_w_replaces_an_edited_blocks_sentence_points_and_keeps_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An update after the switch writes W points for the blocks it re-embeds and leaves no A sentence point
+    of those blocks behind; untouched blocks keep their A points until the record is indexed again."""
+    monkeypatch.setenv("EMBED_POINT_POLICY", "A")
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "10")
+    # The splitter cuts FRAGMENTS' first piece to "Item ", which the filter would drop; the count below is A's own.
+    monkeypatch.setenv("EMBED_SENTENCE_MIN_ALNUM", "0")
+    store = _Store()
+    await _apply(store, _text_blocks([FRAGMENTS, FRAGMENTS + " Other."]), None, set())
+    before = _texts_by_block(store)
+    assert len(before["t0"]) == 121
+
+    monkeypatch.setenv("EMBED_POINT_POLICY", "W")
+    edited = FRAGMENTS + " Edited."
+    await _apply(store, _text_blocks([edited, FRAGMENTS + " Other."]), {"t0"}, set())
+    after = _texts_by_block(store)
+    expected = [d.page_content for d in _points("W", monkeypatch, text=edited)]
+    assert len(expected) <= 11
+    assert sorted(after["t0"]) == sorted(expected)
+    assert sorted(after["t1"]) == sorted(before["t1"])
+
+
+# Sentence points with too few letters and digits (EMBED_SENTENCE_MIN_ALNUM).
+
+CODE = "\n".join(
+    f"/**\n * Load page {i} of the customer export and retry when the server answers late.\n */\n"
+    f"try {{\n  fetchPage(client, {i});\n}} catch (err) {{\n  retryLater(err);\n}}"
+    for i in range(6)
+)
+
+
+def _sentence_texts(docs: list[Document]) -> list[str]:
+    return [d.page_content for d in docs if d.metadata["isBlock"] is False]
+
+
+@pytest.mark.parametrize("policy", [None, "W"])
+def test_sentence_points_without_words_are_not_written(monkeypatch: pytest.MonkeyPatch, policy: str | None) -> None:
+    monkeypatch.delenv("EMBED_SENTENCE_MIN_ALNUM", raising=False)
+    monkeypatch.setenv("EMBED_SENTENCE_POINTS_PER_BLOCK", "64")
+    docs = _points(policy, monkeypatch, text=CODE)
+    kept = _sentence_texts(docs)
+    assert kept and all(sum(c.isalnum() for c in t) >= 5 for t in kept)
+    assert any("customer export" in t for t in kept)
+    # the block point still holds every character
+    assert docs[-1].page_content == CODE and docs[-1].metadata["isBlock"] is True
+
+
+def test_the_filter_drops_what_the_splitter_cut_from_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_MIN_ALNUM", "0")
+    unfiltered = _sentence_texts(_points(None, monkeypatch, text=CODE))
+    monkeypatch.delenv("EMBED_SENTENCE_MIN_ALNUM")
+    filtered = _sentence_texts(_points(None, monkeypatch, text=CODE))
+    dropped = [t for t in unfiltered if t not in filtered]
+    assert dropped and all(sum(c.isalnum() for c in t) < 5 for t in dropped)
+    assert filtered == [t for t in unfiltered if t not in dropped]
+
+
+def test_prose_keeps_every_sentence_point(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_SENTENCE_MIN_ALNUM", raising=False)
+    with_filter = _points(None, monkeypatch)
+    monkeypatch.setenv("EMBED_SENTENCE_MIN_ALNUM", "0")
+    assert [(d.page_content, d.metadata) for d in with_filter] == [
+        (d.page_content, d.metadata) for d in _points(None, monkeypatch)
+    ]
+
+
+@pytest.mark.parametrize("raw, expected", [("", 5), ("lots", 5), ("-3", 0), ("0", 0), ("12", 12)])
+def test_min_alnum_setting(monkeypatch: pytest.MonkeyPatch, raw: str, expected: int) -> None:
+    monkeypatch.setenv("EMBED_SENTENCE_MIN_ALNUM", raw)
+    assert vs._min_alnum_for_sentence_point() == expected
+
+
+@pytest.mark.parametrize("text, at_least, expected", [
+    ("}", 5, False), ("try {", 5, False), ("else:", 5, False), ("| --- |", 5, False),
+    ("Call 911.", 5, True), ("我们今天开会。", 5, True), ("", 0, True), ("}", 1, False),
+])
+def test_has_alnum(text: str, at_least: int, expected: bool) -> None:
+    assert vs._has_alnum(text, at_least) is expected
+
+
+# ── Code text blocks (a diff or fenced snippet) and the sentence cap ──
+
+def _diff(lines: int) -> str:
+    return "@@ -1,%d +1,%d @@\n" % (lines, lines) + "\n".join(
+        f"{'+-'[i % 2]}    value_{i} = compute_record(row_{i}, index={i})" for i in range(lines)
+    )
+
+
+def _code_block(text: str) -> NS:
+    return NS(id="c", index=7, data=text, sub_type=BlockSubType.CODE, format=DataFormat.CODE)
+
+
+@pytest.mark.parametrize("policy", ["A", "W"])
+def test_a_long_code_block_is_packed_by_line_not_split_per_line(policy: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBED_POINT_POLICY", policy)
+    text = _diff(400)
+    assert not vs._exceeds_token_ceiling(text, vs._embed_token_ceiling())  # the sentence path, not the oversized one
+    packed: Counter = Counter()
+    docs = vs._build_text_documents([_code_block(text)], "v", "o", "en", None, {7: "File change: src/app.py"}, packed)
+    # 256 cl100k tokens: a 512-token piece is over the default local model's 512-token window and is cut there.
+    # Whole lines: every piece but the last is filled to within one line of its room.
+    costs = [vs._token_len(line) + 1 for line in text.split("\n")]
+    room = 256 - vs._token_len("File change: src/app.py") - 1
+    assert len(docs) <= math.ceil(sum(costs) / (room - max(costs))) + 1
+    assert all(vs._token_len(d.page_content) <= 256 for d in docs)
+    assert all(d.page_content.startswith("File change: src/app.py\n") for d in docs)
+    assert all(d.metadata["blockId"] == "c" and d.metadata["isBlock"] is False for d in docs)
+    assert packed == {"code": 1}
+
+
+def test_every_line_of_a_code_block_is_in_some_point(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    text = _diff(400)
+    docs = vs._build_text_documents([_code_block(text)], "v", "o", "en")
+    lines = {line for d in docs for line in d.page_content.split("\n")}
+    assert [line for line in text.split("\n") if line.strip() and line not in lines] == []
+
+
+def test_a_short_code_block_is_one_whole_point(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    docs = vs._build_text_documents([_code_block("x = 1\ny = 2")], "v", "o", "en", None, {7: "readme.md"})
+    assert [(d.page_content, d.metadata["isBlock"]) for d in docs] == [("readme.md\nx = 1\ny = 2", True)]
+
+
+def test_prose_still_gets_sentence_points_and_nothing_is_packed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    packed: Counter = Counter()
+    docs = vs._build_text_documents([NS(id="b", index=3, data=LONG)], "v", "o", "en", None, None, packed)
+    assert len(docs) == 21 and sum(d.metadata["isBlock"] for d in docs) == 1
+    assert not packed
+
+
+@pytest.mark.parametrize("cap, expected", [(None, 256), ("10", 10)])
+def test_a_block_with_more_sentences_than_the_cap_is_packed_and_keeps_its_text(
+    cap: str | None, expected: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    if cap is None:
+        monkeypatch.delenv("EMBED_SENTENCE_POINTS_CAP", raising=False)
+    else:
+        monkeypatch.setenv("EMBED_SENTENCE_POINTS_CAP", cap)
+    sentences = [f"Item {i} ok." for i in range(1000)]
+    text = " ".join(sentences)
+    assert not vs._exceeds_token_ceiling(text, vs._embed_token_ceiling())
+    packed: Counter = Counter()
+    docs = vs._build_text_documents([NS(id="b", index=3, data=text)], "v", "o", "en", None, None, packed)
+    parts = [d for d in docs if not d.metadata["isBlock"]]
+    assert 1 < len(parts) <= expected
+    assert " ".join(d.page_content for d in parts) == text
+    assert packed == {"sentences": 1}
+
+
+def test_the_heading_is_the_file_change_path_else_a_group_name_else_the_record() -> None:
+    from app.models.blocks import FileChangeMetadata, GroupSubType
+
+    groups = [
+        BlockGroup(index=0, name="block for file a.py", type=GroupType.FULL_CODE_PATCH,
+                   sub_type=GroupSubType.PR_FILE_CHANGE, file_change_metadata=FileChangeMetadata(path="a.py")),
+        BlockGroup(index=1, parent_index=0, type=GroupType.CODE),
+        BlockGroup(index=2, name="Setup", type=GroupType.TEXT_SECTION),
+        BlockGroup(index=3, parent_index=2, type=GroupType.CODE),
+    ]
+    blocks = [
+        NS(index=0, parent_index=1, sub_type=BlockSubType.CODE, format=DataFormat.CODE),
+        NS(index=1, parent_index=3, sub_type=BlockSubType.CODE, format=DataFormat.CODE),
+        NS(index=2, parent_index=None, sub_type=BlockSubType.CODE, format=DataFormat.CODE),
+        NS(index=3, parent_index=2, sub_type=BlockSubType.PARAGRAPH, format=DataFormat.MARKDOWN),
+    ]
+    assert vs.code_text_headings(blocks, groups, "README.md — docs/README.md") == {
+        0: "File change: a.py", 1: "Setup", 2: "README.md — docs/README.md",
+    }
+
+
+# ── A repository file read as its own lines (#7071's route) ──
+
+# Short lines with no URL: every line fits a piece whole (so the bound and the line check hold), and no link target is
+# dropped from the embedded text (anchor_text_only).
+_LOCALE_JSON = "{\n" + "\n".join(
+    f'  "settings.section_{i}.label": "Value number {i} for the settings page",' for i in range(300)
+) + "\n}\n"
+_LOCALE_HEADING = "en-US.json — frontend/lib/i18n/locales/en-US.json"
+
+
+@pytest.fixture
+def lines_route_knobs(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """The knobs a point count depends on, pinned so a developer's shell cannot change it."""
+    for name, value in {"EMBED_POINT_POLICY": "A", "EMBED_SENTENCE_MIN_ALNUM": "5", "EMBED_SENTENCE_MIN_WORDS": "100",
+                        "EMBED_SENTENCE_POINTS_CAP": "256", "PIPESHUB_EMBED_TOKEN_LIMIT": "8191"}.items():
+        monkeypatch.setenv(name, value)
+    return monkeypatch
+
+
+def _lines_route_documents(data_format: DataFormat) -> tuple[list, list[Document]]:
+    from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+
+    blocks = plain_text_to_blocks(_LOCALE_JSON, data_format).blocks
+    for block in blocks:
+        block.id = f"b{block.index}"
+    headings = vs.code_text_headings(blocks, [], _LOCALE_HEADING)
+    return blocks, vs._build_text_documents(blocks, "v", "o", "en", None, headings)
+
+
+@pytest.mark.parametrize("policy", ["A", "W"])
+def test_a_repository_data_file_read_as_lines_is_packed_by_line_not_a_point_per_line(
+    policy: str, lines_route_knobs: pytest.MonkeyPatch,
+) -> None:
+    lines_route_knobs.setenv("EMBED_POINT_POLICY", policy)
+    blocks, docs = _lines_route_documents(DataFormat.CODE)
+
+    assert len(blocks) > 1
+    room = 256 - vs._token_len(_LOCALE_HEADING) - 1
+    bound = 0
+    for block in blocks:
+        costs = [vs._token_len(line) + 1 for line in block.data.split("\n")]
+        bound += math.ceil(sum(costs) / (room - max(costs))) + 1
+    assert len(docs) <= bound
+    assert all(d.page_content.startswith(_LOCALE_HEADING + "\n") for d in docs)
+    assert all(vs._token_len(d.page_content) <= 256 for d in docs)
+    lines = {line for d in docs for line in d.page_content.split("\n")}
+    assert [line for line in _LOCALE_JSON.split("\n") if line.strip() and line not in lines] == []
+
+
+def test_a_repository_data_file_read_as_lines_has_a_tenth_of_the_points_it_had_as_prose(
+    lines_route_knobs: pytest.MonkeyPatch,
+) -> None:
+    _, as_prose = _lines_route_documents(DataFormat.TXT)
+    _, as_lines = _lines_route_documents(DataFormat.CODE)
+
+    assert len(as_prose) > 300  # the defect: a sentence point per line, plus each block's own point
+    assert len(as_lines) * 10 < len(as_prose)
+
+
+_MARKUP_LINES = {
+    "index.html": "\n".join(f'  <li class="item">Release note number {i} for the settings page</li>' for i in range(300)),
+    "LICENSE": "\n".join(f"Clause {i}: the licensee may copy and share this work freely" for i in range(300)),
+    "deploy.sh": "\n".join(f'echo "deploying service number {i} to the staging cluster"' for i in range(300)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_MARKUP_LINES))
+def test_markup_and_scripts_read_as_lines_keep_a_sentence_point_per_line(
+    name: str, lines_route_knobs: pytest.MonkeyPatch,
+) -> None:
+    """Exact lookups of an HTML, licence or script line found it by its own point; packing cost them 26 points of hit@1."""
+    from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+    from app.modules.parsers.text.source_text import packs_source_lines
+
+    text = _MARKUP_LINES[name]
+    blocks = plain_text_to_blocks(text, DataFormat.CODE if packs_source_lines(name) else DataFormat.TXT).blocks
+    for block in blocks:
+        block.id = f"b{block.index}"
+    docs = vs._build_text_documents(blocks, "v", "o", "en", None, vs.code_text_headings(blocks, [], name))
+
+    assert {b.format for b in blocks} == {DataFormat.TXT}
+    sentences = {d.page_content.strip() for d in docs if not d.metadata["isBlock"]}
+    assert all(line.strip() in sentences for line in text.split("\n"))
+
+
+def _github_file_change(diff: str) -> BlockGroup:
+    from app.models.blocks import FileChangeMetadata, GroupSubType
+    from app.utils.markdown_code import fenced_code
+
+    # The shape github_teams/comments.py gives a pull request's changed file.
+    return BlockGroup(
+        index=0, name="File change: src/app.py", type=GroupType.TEXT_SECTION, format=DataFormat.MARKDOWN,
+        sub_type=GroupSubType.PR_FILE_CHANGE, requires_processing=True,
+        data="\n\n".join(["[modified file]", f"Diff:\n{fenced_code(diff, 'diff')}"]),
+        file_change_metadata=FileChangeMetadata(path="src/app.py", status="modified"),
+    )
+
+
+def _gitlab_file_change(diff: str) -> BlockGroup:
+    from app.models.blocks import FileChangeMetadata, GroupSubType
+    from app.utils.markdown_code import fenced_code
+
+    # The shape gitlab/comments.py gives a merge request's changed file.
+    return BlockGroup(
+        index=0, name="block for file src/app.py", type=GroupType.FULL_CODE_PATCH, format=DataFormat.MARKDOWN,
+        sub_type=GroupSubType.PR_FILE_CHANGE, requires_processing=True,
+        data="\n\n".join(["Existing file", f"Diff content\n\n{fenced_code(diff, 'diff')}"]),
+        file_change_metadata=FileChangeMetadata(path="src/app.py", status="modified"),
+    )
+
+
+@pytest.mark.parametrize("build", [_github_file_change, _gitlab_file_change], ids=["github", "gitlab"])
+async def test_a_pull_request_file_change_is_a_few_points_end_to_end(
+    build: Callable[[str], BlockGroup], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import logging
+
+    from app.events.processor import Processor
+
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    diff = _diff(400)
+    processor = Processor.__new__(Processor)
+    processor.logger, processor.config_service, processor.parsers = logging.getLogger("test"), None, {}
+    container = await processor._process_blockgroups(
+        BlocksContainer(blocks=[], block_groups=[build(diff)]), "record", allow_remote_fetch=False,
+    )
+    text_blocks = [b for b in container.blocks if b.type == BlockType.TEXT]
+    headings = vs.code_text_headings(text_blocks, container.block_groups, "")
+    docs = vs._process_text_blocks(text_blocks, "v", "o", None, headings)
+    code = [d for d in docs if d.page_content.startswith("File change: src/app.py\n")]
+    assert code and len(docs) <= math.ceil(vs._token_len(diff) / 256) + 5
+    assert all(vs._token_len(d.page_content) <= 256 for d in code)
+    lines = {line for d in code for line in d.page_content.split("\n")}
+    assert all(line in lines for line in diff.split("\n"))
+
+
+def test_a_long_heading_is_cut_so_no_piece_outgrows_its_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    heading = "File change: " + "/".join(f"directory_{i}" for i in range(200))
+    assert vs._token_len(heading) > 256
+    docs = vs._build_text_documents([_code_block(_diff(400))], "v", "o", "en", None, {7: heading})
+    assert all(vs._token_len(d.page_content) <= 256 for d in docs)
+    assert all(d.page_content.startswith("File change: directory_0/") for d in docs)
+    assert len(docs) < 60
+
+
+async def test_a_diff_re_embedded_by_a_partial_update_keeps_its_file_change_heading() -> None:
+    from app.models.blocks import FileChangeMetadata, GroupSubType
+
+    groups = [
+        BlockGroup(index=0, id="g0", name="File change: src/app.py", type=GroupType.TEXT_SECTION,
+                   sub_type=GroupSubType.PR_FILE_CHANGE, file_change_metadata=FileChangeMetadata(path="src/app.py")),
+        BlockGroup(index=1, id="g1", parent_index=0, type=GroupType.CODE),
+    ]
+    code = Block(index=0, id="c0", parent_index=1, type=BlockType.TEXT, sub_type=BlockSubType.CODE,
+                 format=DataFormat.CODE, data=_diff(100))
+    store = _Store()
+    # Only the changed block reaches index_documents; its groups are left out of that container.
+    await _apply(store, BlocksContainer(blocks=[code], block_groups=groups), {"c0"}, set())
+    texts = [p.payload["page_content"] for p in store.points.values() if p.payload["metadata"].get("blockId") == "c0"]
+    assert texts and all(t.startswith("File change: src/app.py\n") for t in texts)
+
+
+@pytest.mark.parametrize("limit", ["128", "24"])
+def test_code_pieces_fit_a_lower_configured_embedding_limit(limit: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    monkeypatch.setenv("PIPESHUB_EMBED_TOKEN_LIMIT", limit)
+    text = _diff(400)
+    docs = vs._build_text_documents([_code_block(text)], "v", "o", "en", None, {7: "File change: " + "a/" * 80 + "x.py"})
+    assert all(vs._token_len(d.page_content) <= int(limit) for d in docs)
+    lines = {line for d in docs for line in d.page_content.split("\n")}
+    assert all(line in lines for line in text.split("\n"))
+
+
+def test_a_store_whose_client_was_never_built_is_classified_without_a_limit() -> None:
+    """``embedding_rate_limit`` has a class default, so a store that never built a client (or was made without ``__init__``)
+    classifies as unlimited instead of raising AttributeError."""
+    from app.modules.transformers.vectorstore import VectorStore
+
+    store = object.__new__(VectorStore)
+    store.embedding_provider, store.embedding_endpoint = "openAICompatible", "http://10.0.0.5:8000/v1"
+    assert store._is_local_cpu_embedding() is True

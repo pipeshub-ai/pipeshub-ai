@@ -32,12 +32,15 @@ from pydantic import BaseModel, Field
 
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
+from app.agent_loop_lib.tools.tags import TAG_OUTPUT_DERIVED, TAG_SINK_SELF
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.registry.auth_builder import AuthBuilder
 from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
+from app.modules.agents.privacy.ledger import CallKind, model_call_scope
 from app.modules.agents.qna.chat_state import ChatState
 from app.sandbox.artifact_upload import upload_bytes_artifact
 from app.services.artifact_registry.models import artifact_owner_id
@@ -106,7 +109,7 @@ class GenerateImageInput(BaseModel):
     )
 
 
-@ToolsetBuilder("Image Generator")\
+@ToolsetBuilder("Image Generator", provider=ToolProvider.PLATFORM)\
     .in_group("Internal Tools")\
     .with_description("Generative-AI image creation from a text prompt - always available, no authentication required")\
     .with_category(ToolsetCategory.UTILITY)\
@@ -214,7 +217,13 @@ class ImageGenerator:
                 default=None,
             ),
         ],
-        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action")],
+        # Self: the prompt reaches only the org's configured image model (as context reaches its chat model); the image lands in this conversation.
+        # Derived: the model reads back an acknowledgement built from the arguments (and, for an edit, the name of
+        # the artifact its record_id names); never the image or its source's content.
+        tags=[
+            Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="write"),
+            TAG_SINK_SELF, TAG_OUTPUT_DERIVED,
+        ],
     )
     async def generate_image(
         self,
@@ -275,9 +284,14 @@ class ImageGenerator:
         provider = image_config.get("provider")
         try:
             # Local import to avoid loading provider SDKs at module import time.
-            from app.utils.aimodels import get_image_generation_model
+            from app.utils.llm import (
+                ModelNotAllowedError,
+                build_image_generation_model,
+            )
 
-            adapter = get_image_generation_model(provider, image_config)
+            adapter = await build_image_generation_model(config_service, provider, image_config)
+        except ModelNotAllowedError as outside:
+            return self._result(False, {"success": False, "error": str(outside)})
         except Exception as e:
             logger.exception(
                 "[generate_image] failed to build image generation adapter",
@@ -309,12 +323,15 @@ class ImageGenerator:
         )
 
         try:
-            if is_edit:
-                images = await adapter.edit(
-                    prompt, input_image=source_image, size=size, n=n,
-                )
-            else:
-                images = await adapter.generate(prompt, size=size, n=n)
+            # A model-written prompt; an edit's source image was read through the
+            # artifact registry, which names it for the answer's label.
+            with model_call_scope("image_generation", CallKind.INSIDE_TOOL):
+                if is_edit:
+                    images = await adapter.edit(
+                        prompt, input_image=source_image, size=size, n=n,
+                    )
+                else:
+                    images = await adapter.generate(prompt, size=size, n=n)
         except NotImplementedError as e:
             logger.warning(
                 "[generate_image] provider=%s does not support image editing: %s",
@@ -370,6 +387,8 @@ class ImageGenerator:
         # Schedule the upload as a background conversation task so the
         # artifact markers are appended by ``_append_task_markers`` when the
         # streaming response completes (same pattern as coding_sandbox).
+        from app.agents.agent_loop.artifact_provenance import request_provenance
+
         self._schedule_artifact_upload(
             images=images,
             blob_store=blob_store,
@@ -380,6 +399,9 @@ class ImageGenerator:
             model_name=adapter.model,
             file_name_hint=file_name,
             edit_record_id=record_id if is_edit else None,
+            # The prompt carries what the request showed the model; an edit also
+            # keeps the edited artifact's earlier versions' sources.
+            provenance=request_provenance(self.chat_state, task_id="image_generator.generate_image"),
         )
 
         action_word = "Updated" if is_edit else "Generated"
@@ -506,7 +528,8 @@ class ImageGenerator:
         from app.services.artifact_registry import Actor, ArtifactRegistryService
 
         registry = ArtifactRegistryService(graph_provider, blob_store)
-        actor = Actor(org_id=org_id, user_id=user_id)
+        # The new version is this run's: who may open it is judged by the answer it writes.
+        actor = Actor(org_id=org_id, user_id=user_id, run_id=(self.chat_state or {}).get("run_id"))
         try:
             version, metadata = await registry.add_version(
                 actor=actor,
@@ -559,6 +582,7 @@ class ImageGenerator:
         model_name: str,
         file_name_hint: str | None = None,
         edit_record_id: str | None = None,
+        provenance: Any = None,  # noqa: ANN401 - ArtifactProvenance
     ) -> None:
         """Upload generated images in the background and register the task.
 
@@ -652,6 +676,7 @@ class ImageGenerator:
                             graph_provider=graph_provider,
                             connector_name=Connectors.IMAGE_GENERATION,
                             source_tool="image_generator.generate_image",
+                            run_id=(self.chat_state or {}).get("run_id"),
                         )
                 except Exception:
                     logger.exception(
@@ -659,6 +684,16 @@ class ImageGenerator:
                         idx, file_name,
                     )
                     continue
+                if entry and graph_provider is not None:
+                    from app.agents.agent_loop.artifact_provenance import (
+                        record_output_provenance,
+                    )
+                    from app.services.artifact_registry import ArtifactRegistryService
+
+                    await record_output_provenance(
+                        ArtifactRegistryService(graph_provider, store),
+                        entry.get("recordId"), entry.get("version"), provenance,
+                    )
                 if entry:
                     logger.info(
                         "[generate_image] uploaded %s — documentId=%s recordId=%s url=%s",

@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import TokenScopes, config_node_constants
 from app.core.org_context import OrgContext, bind
+from app.modules.authz.chat_content_access import can_read_record
 from app.utils import error_class, user_lookup
 from app.utils.logger import log_record_fields
 from app.utils.user_lookup import (
@@ -33,6 +34,7 @@ from app.utils.user_lookup import (
     get_org_or_503,
     get_record_or_503,
     get_user_or_503,
+    read_or_503,
 )
 from app.utils.user_messages import DATABASE_UNREACHABLE
 from tests.support.graph_read_errors import (
@@ -42,9 +44,10 @@ from tests.support.graph_read_errors import (
     unmarked,
 )
 from tests.support.log_capture import assert_text_free
+from tests.support.record_access import InMemoryRecordAccess
 
 
-async def _read_fails(user_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+async def _read_fails(user_id: str, *, raise_on_error: bool = False, **_: object) -> dict[str, Any] | None:
     if raise_on_error:
         raise RuntimeError(f"connection refused reading {user_id}")
     return None
@@ -295,25 +298,23 @@ class TestGetRecordOr503:
 
 class TestCheckRecordAccessOr503:
     async def test_a_failed_check_is_503(self) -> None:
-        graph = AsyncMock()
         failure = ConnectionError("graph down")
-        graph.check_record_access_with_details = AsyncMock(side_effect=failure)
+        access = InMemoryRecordAccess().fail_with(failure)
+        graph = access.serve(AsyncMock())
         with pytest.raises(HTTPException) as exc:
             await check_record_access_or_503(graph, "user-1", "org-1", "rec-1")
         _assert_outage(exc.value)
         assert exc.value.__cause__ is failure
-        graph.check_record_access_with_details.assert_awaited_once_with("user-1", "org-1", "rec-1")
+        assert access.asked_about == [("user-1", "org-1", "rec-1")]
 
     async def test_no_access_is_none(self) -> None:
-        graph = AsyncMock()
-        graph.check_record_access_with_details = AsyncMock(return_value=None)
+        graph = InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-1").serve(AsyncMock())
         assert await check_record_access_or_503(graph, "user-1", "org-1", "rec-1") is None
 
     async def test_the_details_are_returned_as_read(self) -> None:
-        details = {"record": {"id": "rec-1"}}
-        graph = AsyncMock()
-        graph.check_record_access_with_details = AsyncMock(return_value=details)
-        assert await check_record_access_or_503(graph, "user-1", "org-1", "rec-1") is details
+        graph = InMemoryRecordAccess().readable("user-1", "org-1", "rec-1").serve(AsyncMock())
+        details = await check_record_access_or_503(graph, "user-1", "org-1", "rec-1")
+        assert details is not None and details["record"]["id"] == "rec-1"
 
 
 def _team_request() -> MagicMock:
@@ -503,6 +504,7 @@ HELPERS = {
     "get_document_or_503": lambda g: lambda rid: get_document_or_503(g, rid, CollectionNames.RECORDS.value),
     "get_record_or_503": lambda g: lambda rid: get_record_or_503(g, rid),
     "check_record_access_or_503": lambda g: lambda rid: check_record_access_or_503(g, "u1", "org-1", rid),
+    "read_or_503": lambda g: lambda rid: read_or_503(can_read_record(g, user_id="u1", org_id="org-1", record=rid)),
 }
 
 
@@ -523,7 +525,8 @@ class TestTheRequestLogOfA503:
         assert_text_free([end], *SENTINELS)
 
     async def test_an_arango_strict_read_that_failed_names_no_graph_key(self, caplog: pytest.LogCaptureFixture) -> None:
-        """The real client's own GraphQueryError ("Could not read records/<key>: …") is raised after its record."""
+        """The real client's own GraphUnavailableError ("Could not read records/<key>: …", a GraphQueryError for a server
+        that cannot serve now) is raised after its record."""
         import logging
 
         from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
@@ -547,7 +550,7 @@ class TestTheRequestLogOfA503:
         graph.get_document = get_document
         status, end = await _request_end(_helper_app(HELPERS["get_document_or_503"](graph)), caplog)
         assert status == 503
-        assert log_record_fields(end)["cause_type"] == "GraphQueryError"
+        assert log_record_fields(end)["cause_type"] == "GraphUnavailableError"
         assert_text_free([end], GRAPH_KEY)
 
     async def test_the_503_keeps_its_cause_and_headers(self) -> None:
@@ -557,3 +560,17 @@ class TestTheRequestLogOfA503:
         assert raised.value.__cause__ is cause
         assert (raised.value.status_code, raised.value.detail) == (503, DATABASE_UNREACHABLE)
         assert raised.value.headers["Retry-After"] == "5"
+
+
+def test_raise_if_unavailable_is_a_503_to_retry_for_an_outage_and_returns_for_a_bug() -> None:
+    from fastapi import HTTPException
+
+    from app.utils.user_lookup import raise_if_unavailable
+    from app.utils.user_messages import DATABASE_UNREACHABLE
+
+    lost = ConnectionError("graph down")
+    with pytest.raises(HTTPException) as refused:
+        raise_if_unavailable(lost)
+    assert (refused.value.status_code, refused.value.detail, refused.value.headers) == (503, DATABASE_UNREACHABLE, {"Retry-After": "5"})
+    assert refused.value.__cause__ is lost
+    assert raise_if_unavailable(TypeError("bug")) is None

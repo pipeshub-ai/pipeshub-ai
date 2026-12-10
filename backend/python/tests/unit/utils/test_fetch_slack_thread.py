@@ -16,7 +16,25 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import Connectors
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.record_access import InMemoryRecordAccess
+
+
+class _Gate:
+    """A read gate that opens every record except ``closed`` (H1 FR-10)."""
+
+    def __init__(self, closed: frozenset[str] = frozenset()) -> None:
+        self.closed = closed
+
+    async def decide(self, record_id: str) -> str:
+        return "denied" if record_id in self.closed else "own"
+
+    async def decide_many(self, record_ids: list[str]) -> dict[str, str]:
+        return {rid: await self.decide(rid) for rid in record_ids}
+
+
+ALLOW = _Gate()
 
 # conftest.py may register a MagicMock for ``langchain_core`` when the package is
 # absent, which breaks ``@tool`` on fetch_slack_thread. Provide a minimal stub.
@@ -515,22 +533,22 @@ class TestResolveThreadRecordGroup:
 class TestResolveUserKey:
     async def test_none_without_user_id(self):
         graph = AsyncMock()
-        assert await fst.resolve_user_key(graph, None) is None
+        assert await fst.resolve_user_key(graph, None, "org-1") is None
         graph.get_user_by_user_id.assert_not_awaited()
 
     async def test_prefers_key_then_id(self):
         graph = AsyncMock()
         graph.get_user_by_user_id = AsyncMock(return_value={"_key": "k1", "id": "i1"})
-        assert await fst.resolve_user_key(graph, "u") == "k1"
+        assert await fst.resolve_user_key(graph, "u", "org-1") == "k1"
         graph.get_user_by_user_id = AsyncMock(return_value={"id": "i1"})
-        assert await fst.resolve_user_key(graph, "u") == "i1"
+        assert await fst.resolve_user_key(graph, "u", "org-1") == "i1"
 
     async def test_unknown_user_or_error_is_none(self):
         graph = AsyncMock()
         graph.get_user_by_user_id = AsyncMock(return_value=None)
-        assert await fst.resolve_user_key(graph, "u") is None
+        assert await fst.resolve_user_key(graph, "u", "org-1") is None
         graph.get_user_by_user_id = AsyncMock(side_effect=RuntimeError("db"))
-        assert await fst.resolve_user_key(graph, "u") is None
+        assert await fst.resolve_user_key(graph, "u", "org-1") is None
 
 
 @pytest.mark.asyncio
@@ -552,6 +570,17 @@ class TestUserCanAccessNode:
         assert await fst.user_can_access_node(graph, "r1", "ukey", "org1") is False
 
 
+def _gate(graph):
+    """The read gate over ``graph`` as user ``u1`` of ``org``, publications off: main's access check decides."""
+    from app.harness.knowledge.read_gate import RecordReadGate
+
+    class _Off:
+        async def enabled(self) -> bool:
+            return False
+
+    return RecordReadGate(graph, "org", "u1", publications=_Off())
+
+
 def _allowing(graph, allowed=None):
     """Graph mock whose batch access check admits ``allowed`` (default: all)."""
     graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key"})
@@ -565,73 +594,39 @@ def _allowing(graph, allowed=None):
 
 @pytest.mark.asyncio
 class TestFetchThreadRecordsImplAccess:
+    """The model's record id is untrusted: the gate decides it before the thread is resolved or listed."""
+
     @patch.object(fst, "_resolve_thread_record_group", new_callable=AsyncMock)
-    @patch.object(fst, "user_can_access_node", new_callable=AsyncMock)
-    @patch.object(fst, "resolve_user_key", new_callable=AsyncMock)
-    async def test_denied_record_returns_error_without_content(
-        self, mock_key, mock_access, mock_resolve,
-    ):
-        mock_key.return_value = "ukey"
-        mock_access.return_value = False
+    async def test_denied_record_returns_error_without_content(self, mock_resolve):
         graph = AsyncMock()
         out = await fst._fetch_thread_records_impl(
-            "private-rec",
-            {},
-            graph_provider=graph,
-            blob_store=MagicMock(),
-            org_id="org1",
-            user_id="outsider",
+            "private-rec", {}, graph_provider=graph, blob_store=MagicMock(), org_id="org1",
+            gate=_Gate(frozenset({"private-rec"})),
         )
         assert out["ok"] is False
-        assert "don't have access" in out["error"]
         assert "records" not in out
-        mock_access.assert_awaited_once_with(graph, "private-rec", "ukey", "org1")
         mock_resolve.assert_not_awaited()
         graph.get_records_by_record_group.assert_not_awaited()
 
     @patch.object(fst, "_resolve_thread_record_group", new_callable=AsyncMock)
-    @patch.object(fst, "resolve_user_key", new_callable=AsyncMock)
-    async def test_unresolved_user_is_rejected(self, mock_key, mock_resolve):
-        mock_key.return_value = None
+    async def test_unresolved_user_is_rejected(self, mock_resolve):
         out = await fst._fetch_thread_records_impl(
-            "rid",
-            {},
-            graph_provider=AsyncMock(),
-            blob_store=MagicMock(),
-            org_id="org1",
-            user_id=None,
+            "rid", {}, graph_provider=AsyncMock(), blob_store=MagicMock(), org_id="org1", gate=None,
         )
         assert out["ok"] is False
-        assert "user" in out["error"]
         mock_resolve.assert_not_awaited()
 
     @patch.object(fst, "_resolve_thread_record_group", new_callable=AsyncMock)
-    @patch.object(fst, "user_can_access_node", new_callable=AsyncMock)
-    @patch.object(fst, "resolve_user_key", new_callable=AsyncMock)
-    async def test_thread_listing_is_permission_filtered(
-        self, mock_key, mock_access, mock_resolve,
-    ):
-        mock_key.return_value = "ukey"
-        mock_access.return_value = True
-        mock_resolve.return_value = {
-            "record_group_id": "trg",
-            "connector_id": "c",
-            "org_id": "org1",
-        }
-        graph = _allowing(AsyncMock())
+    async def test_a_thread_of_another_org_is_not_a_thread(self, mock_resolve):
+        """Main #4255: the thread group must be the chat org's own; its records are never listed."""
+        mock_resolve.return_value = {"record_group_id": "trg", "connector_id": "c", "org_id": "org-other"}
+        graph = AsyncMock()
         graph.get_records_by_record_group = AsyncMock(return_value=[])
         out = await fst._fetch_thread_records_impl(
-            "rid",
-            {},
-            graph_provider=graph,
-            blob_store=MagicMock(),
-            org_id="org1",
-            user_id="member",
+            "rid", {}, graph_provider=graph, blob_store=MagicMock(), org_id="org1", gate=ALLOW,
         )
-        assert out["ok"] is True
-        kwargs = graph.get_records_by_record_group.await_args.kwargs
-        assert kwargs["user_key"] == "ukey"
-        assert kwargs["org_id"] == "org1"
+        assert out["ok"] is False
+        graph.get_records_by_record_group.assert_not_awaited()
 
 
     @patch.object(fst, "_fetch_record_by_id", new_callable=AsyncMock)
@@ -657,10 +652,44 @@ class TestFetchThreadRecordsImplAccess:
 
         out = await fst._fetch_thread_records_impl(
             "rid", {}, graph_provider=graph, blob_store=MagicMock(), org_id="org1",
-            user_id="member", scope_state=state,
+            gate=ALLOW, user_id="member", scope_state=state,
         )
 
         assert [r["id"] for r in out["records"]] == ["inside"]
+
+    @patch.object(fst, "_fetch_record_by_id", new_callable=AsyncMock)
+    @patch.object(fst, "_resolve_thread_record_group", new_callable=AsyncMock)
+    @patch.object(fst, "user_can_access_node", new_callable=AsyncMock)
+    @patch.object(fst, "resolve_user_key", new_callable=AsyncMock)
+    async def test_thread_messages_not_by_the_turns_people_are_left_out(
+        self, mock_key, mock_access, mock_resolve, mock_fetch,
+    ):
+        """An Author chip holds for a thread's messages too: only the ones the turn's people wrote are read."""
+        from app.modules.retrieval.allowed_scope import frozen_scope
+
+        mock_key.return_value = "ukey"
+        mock_access.return_value = True
+        mock_resolve.return_value = {"record_group_id": "trg", "connector_id": "c", "org_id": "org1"}
+        mock_fetch.side_effect = lambda rid, **_: {"id": rid}
+        graph = AsyncMock()
+        graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key"})
+        graph.check_access = AsyncMock(side_effect=lambda user_key, org_id, node_ids=(), scopes=(), **_: AccessCheck(
+            node_ids=frozenset(node_ids), node_ids_in_scope=frozenset(node_ids),
+        ))
+        graph.get_records_by_record_group = AsyncMock(return_value=[{"id": "by-them"}, {"id": "by-another"}])
+        graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda _c, _f, ids, **_: [{"id": i, "isFile": True} for i in ids])
+        retrieval = MagicMock()
+        mine = {"v-rid": "rid", "v-them": "by-them"}
+        retrieval.allowed_scope = AsyncMock(return_value=frozen_scope(checked=mine, accessible=mine, record_level=True))
+        state = {"org_id": "org1", "user_id": "member", "retrieval_service": retrieval,
+                 "filters": {"kb": [], "people": [{"roles": ["author"], "ids": ["u-them"]}]}}
+
+        out = await fst._fetch_thread_records_impl(
+            "rid", {}, graph_provider=graph, blob_store=MagicMock(), org_id="org1",
+            user_id="member", scope_state=state,
+        )
+
+        assert [r["id"] for r in out["records"]] == ["by-them"]
 
     @patch.object(fst, "_resolve_thread_record_group", new_callable=AsyncMock)
     @patch.object(fst, "user_can_access_node", new_callable=AsyncMock)
@@ -679,7 +708,7 @@ class TestFetchThreadRecordsImplAccess:
 
         out = await fst._fetch_thread_records_impl(
             "rid", {}, graph_provider=graph, blob_store=MagicMock(), org_id="org1",
-            user_id="member", scope_state={"filters": {"apps": [], "kb": [], "records": ["folder-a"]}},
+            gate=ALLOW, user_id="member", scope_state={"filters": {"apps": [], "kb": [], "records": ["folder-a"]}},
         )
 
         assert out["ok"] is False and "records" not in out
@@ -687,15 +716,6 @@ class TestFetchThreadRecordsImplAccess:
 
 @pytest.mark.asyncio
 class TestFetchThreadRecordsImpl:
-    @pytest.fixture(autouse=True)
-    def _allow_access(self):
-        with patch.object(
-            fst, "resolve_user_key", AsyncMock(return_value="ukey"),
-        ), patch.object(
-            fst, "user_can_access_node", AsyncMock(return_value=True),
-        ):
-            yield
-
     async def test_missing_graph_provider(self):
         out = await fst._fetch_thread_records_impl(
             "rid",
@@ -721,6 +741,7 @@ class TestFetchThreadRecordsImpl:
             graph_provider=graph,
             blob_store=MagicMock(),
             org_id="",
+            gate=ALLOW,
         )
         assert out["ok"] is False
         assert "org_id" in out["error"].lower()
@@ -743,7 +764,7 @@ class TestFetchThreadRecordsImpl:
             blob_store=None,
             org_id="org-from-record",
             config_service=None,
-            user_id="u1",
+            gate=ALLOW,
         )
         assert out["ok"] is False
         assert "config_service" in out["error"].lower()
@@ -766,7 +787,7 @@ class TestFetchThreadRecordsImpl:
             blob_store=None,
             org_id="org-from-record",
             config_service=MagicMock(),
-            user_id="u1",
+            gate=ALLOW,
         )
         assert out["ok"] is True
         mock_blob_cls.assert_called_once()
@@ -783,6 +804,7 @@ class TestFetchThreadRecordsImpl:
             graph_provider=graph,
             blob_store=blob,
             org_id="org",
+            gate=ALLOW,
         )
         assert out["ok"] is False
         assert "not part of a Slack thread" in out["error"]
@@ -803,6 +825,7 @@ class TestFetchThreadRecordsImpl:
             graph_provider=graph,
             blob_store=MagicMock(),
             org_id="org",
+            gate=ALLOW,
         )
         assert out["ok"] is False
         assert "Failed to list thread records" in out["error"]
@@ -823,7 +846,7 @@ class TestFetchThreadRecordsImpl:
             graph_provider=graph,
             blob_store=MagicMock(),
             org_id="org",
-            user_id="u1",
+            gate=ALLOW,
         )
         assert out["ok"] is True
         assert out["records"] == []
@@ -836,7 +859,7 @@ class TestFetchThreadRecordsImpl:
             "record_group_id": "trg",
             "connector_id": "c",
             "external_record_group_id": "ext-thread",
-            "org_id": "org",
+            "org_id": "org1",
         }
         graph = _allowing(AsyncMock())
         graph.get_records_by_record_group = AsyncMock(
@@ -861,8 +884,8 @@ class TestFetchThreadRecordsImpl:
             vmap,
             graph_provider=graph,
             blob_store=MagicMock(),
-            org_id="org",
-            user_id="u1",
+            org_id="org1",
+            gate=ALLOW,
         )
         assert out["ok"] is True
         assert [r["id"] for r in out["records"]] == ["r-earlier", "r-later"]
@@ -889,7 +912,7 @@ class TestFetchThreadRecordsImpl:
             graph_provider=graph,
             blob_store=MagicMock(),
             org_id="org",
-            user_id="u1",
+            gate=ALLOW,
         )
         assert out["ok"] is True
         assert out["records"] == []
@@ -917,7 +940,7 @@ class TestFetchThreadRecordsImpl:
             graph_provider=graph,
             blob_store=MagicMock(),
             org_id="org",
-            user_id="u1",
+            gate=ALLOW,
         )
         assert out["ok"] is True
         assert len(out["records"]) == 2
@@ -941,7 +964,7 @@ class TestFetchThreadRecordsImpl:
         graph = _allowing(AsyncMock(), allowed={"r1"})
         graph.get_records_by_record_group = AsyncMock(return_value=[{"id": "r1"}])
         out = await fst._fetch_thread_records_impl(
-            "start", {}, graph_provider=graph, blob_store=MagicMock(), org_id="org", user_id="u1",
+            "start", {}, graph_provider=graph, blob_store=MagicMock(), org_id="org", gate=_gate(graph),
         )
         assert out["ok"] is False
         assert "not part of a Slack thread" in out["error"]
@@ -955,13 +978,13 @@ class TestFetchThreadRecordsImpl:
         graph.get_records_by_record_group = AsyncMock(return_value=[{"id": "r1"}, {"id": "r2"}])
         mock_fetch.side_effect = lambda rid, **kwargs: {"id": rid}
         out = await fst._fetch_thread_records_impl(
-            "start", {}, graph_provider=graph, blob_store=MagicMock(), org_id="org", user_id="u1",
+            "start", {}, graph_provider=graph, blob_store=MagicMock(), org_id="org", gate=_gate(graph),
         )
         assert [r["id"] for r in out["records"]] == ["r1"]
         assert out["skipped_record_ids"] == []
-        _, org = graph.check_access.await_args.args
-        ids = graph.check_access.await_args.kwargs["node_ids"]
-        assert org == "org" and set(ids) == {"start", "r1", "r2"}
+        # The read gate asks main's one access check: the anchor, then the thread in one batch.
+        asked = [(c.args[1], set(c.kwargs["node_ids"])) for c in graph.check_access.await_args_list]
+        assert asked == [("org", {"start"}), ("org", {"r1", "r2"})]
 
     @patch.object(fst, "_fetch_record_by_id", new_callable=AsyncMock)
     @patch.object(fst, "_resolve_thread_record_group", new_callable=AsyncMock)
@@ -996,19 +1019,21 @@ class TestCreateFetchSlackThreadTool:
         assert kwargs["record_id"] == "rec-1"
         assert kwargs["virtual_record_id_to_result"] is vmap
         assert kwargs["config_service"] is not None
-        assert kwargs["user_id"] is None
+        assert kwargs["gate"] is None
 
     @patch.object(fst, "_fetch_thread_records_impl", new_callable=AsyncMock)
     async def test_tool_forwards_user_id(self, mock_impl):
         mock_impl.return_value = {"ok": True, "records": []}
+        access = InMemoryRecordAccess()
         tool_fn = fst.create_fetch_slack_thread_tool(
             {},
             org_id="o",
-            graph_provider=AsyncMock(),
+            graph_provider=access.serve(AsyncMock()),
             user_id="user-1",
         )
         await tool_fn.ainvoke({"record_id": "rec-1"})
-        assert mock_impl.await_args.kwargs["user_id"] == "user-1"
+        await mock_impl.await_args.kwargs["gate"].decide("rec-1")
+        assert access.asked_about[-1] == ("user-1", "o", "rec-1")
 
     @patch.object(fst, "_fetch_thread_records_impl", new_callable=AsyncMock)
     async def test_tool_exception_returns_error_dict(self, mock_impl):
@@ -1023,6 +1048,72 @@ class TestCreateFetchSlackThreadTool:
         assert result["ok"] is False
         assert "Failed to fetch Slack thread" in result["error"]
 
+
+@pytest.mark.asyncio
+class TestThreadAccess:
+    """H1 FR-10: the id is the model's and the thread's records land in the request's record map, so only
+    records the requesting user may read are returned (and none without a user to check)."""
+
+    @patch.object(fst, "_fetch_record_by_id", new_callable=AsyncMock)
+    @patch.object(fst, "_resolve_thread_record_group", new_callable=AsyncMock)
+    async def test_rb6_the_thread_is_decided_in_one_batch(self, mock_resolve, mock_fetch):
+        mock_resolve.return_value = {"record_group_id": "trg", "connector_id": "c", "org_id": "o"}
+        graph = AsyncMock()
+        graph.get_records_by_record_group = AsyncMock(return_value=[{"id": f"m{i}"} for i in range(12)])
+        mock_fetch.side_effect = lambda rid, **_: {"id": rid}
+        gate = _Gate(frozenset({"m3"}))
+        gate.decide_many = AsyncMock(side_effect=_Gate.decide_many.__get__(gate))  # type: ignore[method-assign]
+        out = await fst._fetch_thread_records_impl("m0", {}, graph_provider=graph, blob_store=MagicMock(), org_id="o", gate=gate)
+        assert out["record_count"] == 11
+        # The anchor, then every record of the thread at once.
+        assert [len(c.args[0]) for c in gate.decide_many.await_args_list] == [1, 12]
+
+    @patch.object(fst, "_resolve_thread_record_group", new_callable=AsyncMock)
+    async def test_a_record_the_user_cannot_read_reads_as_no_thread(self, mock_resolve):
+        out = await fst._fetch_thread_records_impl(
+            "secret", {}, graph_provider=AsyncMock(), blob_store=MagicMock(), org_id="o",
+            gate=_Gate(frozenset({"secret"})),
+        )
+        assert out["ok"] is False and "not part of a Slack thread" in out["error"]
+        mock_resolve.assert_not_awaited()
+
+    @patch.object(fst, "_resolve_thread_record_group", new_callable=AsyncMock)
+    async def test_without_a_user_nothing_is_read(self, mock_resolve):
+        out = await fst._fetch_thread_records_impl("rid", {}, graph_provider=AsyncMock(), blob_store=MagicMock(), org_id="o")
+        assert out["ok"] is False
+        mock_resolve.assert_not_awaited()
+
+    @patch.object(fst, "_fetch_record_by_id", new_callable=AsyncMock)
+    @patch.object(fst, "_resolve_thread_record_group", new_callable=AsyncMock)
+    async def test_thread_records_the_user_cannot_read_are_skipped_and_never_read(self, mock_resolve, mock_fetch):
+        mock_resolve.return_value = {"record_group_id": "trg", "connector_id": "c", "org_id": "o"}
+        graph = AsyncMock()
+        graph.get_records_by_record_group = AsyncMock(return_value=[{"id": "open"}, {"id": "private"}])
+        mock_fetch.side_effect = lambda rid, **_: {"id": rid}
+        out = await fst._fetch_thread_records_impl(
+            "open", {}, graph_provider=graph, blob_store=MagicMock(), org_id="o",
+            gate=_Gate(frozenset({"private"})),
+        )
+        assert [r["id"] for r in out["records"]] == ["open"]
+        assert "private" not in str(out)
+        assert [c.args[0] for c in mock_fetch.await_args_list] == ["open"]
+
+    @patch.object(fst, "_fetch_thread_records_impl", new_callable=AsyncMock)
+    async def test_the_tool_checks_as_its_user_and_caller(self, mock_impl):
+        mock_impl.return_value = {"ok": True, "records": []}
+        access = InMemoryRecordAccess()
+        graph = access.serve(AsyncMock())
+        tool_fn = fst.create_fetch_slack_thread_tool(
+            {}, org_id="o", graph_provider=graph, blob_store=MagicMock(), user_id="u1", caller_user_id="c1",
+        )
+        await tool_fn.ainvoke({"record_id": "r"})
+        gate = mock_impl.await_args.kwargs["gate"]
+        assert gate is not None
+        assert await gate.decide("r") == "denied"
+        assert access.asked_about[-1] == ("u1", "o", "r")
+        without = fst.create_fetch_slack_thread_tool({}, org_id="o", graph_provider=graph, blob_store=MagicMock())
+        await without.ainvoke({"record_id": "r"})
+        assert mock_impl.await_args.kwargs["gate"] is None
 
 class TestResolveThreadReadErrors:
     """A failed graph read is not "this record has no thread"."""
@@ -1111,8 +1202,10 @@ async def _read_thread(graph: AsyncMock, record_id: str, hydrated: dict[str, dic
     async def fetch(rid: str, **_: Any) -> dict | None:
         return hydrated.get(rid)
 
+    # The read gate decides every record, as fetch_full_record does (H1 FR-10): main's batch access
+    # check through ``_allowing``, publications off.
+    kwargs.setdefault("gate", _gate(graph))
     with patch.object(fst, "resolve_user_key", AsyncMock(return_value="ukey")), \
-            patch.object(fst, "user_can_access_node", AsyncMock(return_value=True)), \
             patch.object(fst, "_fetch_record_by_id", AsyncMock(side_effect=fetch)) as fetched:
         out = await fst._fetch_thread_records_impl(
             record_id, {}, graph_provider=graph, blob_store=MagicMock(), org_id=_ORG,
@@ -1154,9 +1247,9 @@ class TestChannelRecordThreads:
         assert [t["record_count"] for t in out["threads"]] == [2, 1]
         assert out["threads_not_read"] == 0
         assert "3 Slack messages; 2 of them started a thread" in out["note"]
-        # Every reply listing is the permission-filtered one, run as the user.
+        # Every reply listing is the org's; the read gate then decides each reply.
         for call in graph.get_records_by_record_group.await_args_list:
-            assert call.kwargs["user_key"] == "ukey" and call.kwargs["org_id"] == _ORG
+            assert call.kwargs["org_id"] == _ORG
 
     async def test_a_burst_without_replies_returns_itself(self):
         records = {"burst": _slack_meta(external_record_id="burst_C1_cd34")}
@@ -1175,13 +1268,11 @@ class TestChannelRecordThreads:
         """The tool result goes to the model; the graph's text (host, query, values) must not."""
         secret = "neo4j://graph-db.internal.example:7687 MATCH (u:User {id: 'gk-7f3a9c'})"
         graph = _slack_graph({"burst": _slack_meta(external_record_id="burst_C1_cd34")})
-
-        async def get_user(user_id, *, raise_on_error=False):
-            if raise_on_error:  # the strict read behind the access check; the lenient one answers
-                raise ConnectionError(secret)
-            return {"id": "user-key"}
-
-        graph.get_user_by_user_id = AsyncMock(side_effect=get_user)
+        # what the provider's access check raises when the graph does not answer (main #6059): its fixed text, the
+        # driver's error only as the cause
+        unavailable = PermissionVerificationUnavailableError()
+        unavailable.__cause__ = ConnectionError(secret)
+        graph.check_access = AsyncMock(side_effect=unavailable)
         tool_fn = fst.create_fetch_slack_thread_tool({}, org_id=_ORG, graph_provider=graph, blob_store=MagicMock(), user_id="u1")
         with patch.object(fst, "user_can_access_node", AsyncMock(return_value=True)):
             result = await tool_fn.ainvoke({"record_id": "burst"})
@@ -1600,3 +1691,76 @@ class TestAConnectedAppsLimit:
         assert [r.get("connector_instance_name") for r in out["records"]] == [named, named]
         assert mock_links.await_args.kwargs["connection_sources"] == limit
         assert mock_text.await_args.args[4] == limit
+
+
+@pytest.mark.asyncio
+class TestThePeopleScopeReachesTheLinks:
+    """The links named beside a thread's records keep to the turn's people; a read with no turn names none."""
+
+    @pytest.mark.parametrize("scope_state", [None, _LIMITED_TURN])
+    async def test_a_thread_read_passes_the_turns_people_on(self, scope_state):
+        links, text, scoped = TestAConnectedAppsLimit._patched()
+        gate = AsyncMock(return_value={"reply"})
+        with links as mock_links, text as mock_text, scoped, \
+                patch("app.agents.actions.knowledge_graph.ops.turn_people.ids_by_turn_people", gate), \
+                patch.object(fst, "_resolve_thread_record_group", AsyncMock(return_value={
+                    "record_group_id": "trg", "connector_id": "c", "org_id": "org-1",
+                })), \
+                patch.object(fst, "resolve_user_key", AsyncMock(return_value="ukey")), \
+                patch.object(fst, "user_can_access_node", AsyncMock(return_value=True)), \
+                patch("app.utils.chat_helpers.get_record",
+                      TestAConnectedAppsLimit._blob_read({"reply": {"id": "reply", "source_created_at": 1}})):
+            graph = _allowing(AsyncMock())
+            graph.get_records_by_record_group = AsyncMock(return_value=[{"id": "reply"}])
+            graph.get_record_by_id = AsyncMock(
+                return_value={"id": "reply", "virtual_record_id": "vr-reply", "connector_id": "c"},
+            )
+            graph.get_document = AsyncMock(return_value={"_key": "c", "name": "Eng Slack"})
+            await fst._fetch_thread_records_impl(
+                "rid", {}, graph_provider=graph, blob_store=MagicMock(), org_id="org-1",
+                user_id="u1", scope_state=scope_state,
+            )
+
+        admit = mock_links.await_args.kwargs["admit_ids"]
+        if scope_state is None:
+            assert admit is None
+            assert mock_text.await_args.kwargs["admit_ids"] is None
+            return
+        assert await admit({"reply", "other"}) == {"reply"}
+        gate.assert_awaited_once_with(scope_state, graph, "org-1", {"reply", "other"})
+        scrub = mock_text.await_args.kwargs["admit_ids"]
+        assert await scrub({"reply", "other"}) == {"reply"}
+
+    @pytest.mark.parametrize("scope_state", [None, _LIMITED_TURN])
+    async def test_a_channel_record_read_passes_the_turns_people_on(self, scope_state):
+        records = {
+            "burst": _slack_meta(external_record_id="burst_C1_cd34", id="burst", virtual_record_id="vr-burst"),
+            "r-1": _slack_meta(id="r-1", virtual_record_id="vr-r-1"),
+        }
+        hydrated = {
+            "burst": _hydrated("burst", ("1700000000.000100", True)),
+            "r-1": {"id": "r-1", "source_created_at": 5},
+        }
+        graph = _slack_graph(records, groups={"thread_C1_1700000000.000100": "rg"}, listings={"rg": ["r-1"]})
+        graph.get_document = AsyncMock(return_value={"_key": _CONNECTOR, "name": "Eng Slack"})
+        links, text, scoped = TestAConnectedAppsLimit._patched()
+        gate = AsyncMock(return_value={"r-1"})
+        with links as mock_links, text as mock_text, scoped, \
+                patch("app.agents.actions.knowledge_graph.ops.turn_people.ids_by_turn_people", gate), \
+                patch.object(fst, "resolve_user_key", AsyncMock(return_value="ukey")), \
+                patch.object(fst, "user_can_access_node", AsyncMock(return_value=True)), \
+                patch("app.utils.chat_helpers.get_record", TestAConnectedAppsLimit._blob_read(hydrated)):
+            await fst._fetch_thread_records_impl(
+                "burst", {}, graph_provider=graph, blob_store=MagicMock(), org_id=_ORG,
+                user_id="u1", scope_state=scope_state,
+            )
+
+        admit = mock_links.await_args.kwargs["admit_ids"]
+        if scope_state is None:
+            assert admit is None
+            assert mock_text.await_args.kwargs["admit_ids"] is None
+            return
+        assert await admit({"r-1", "other"}) == {"r-1"}
+        gate.assert_awaited_once_with(scope_state, graph, _ORG, {"r-1", "other"})
+        scrub = mock_text.await_args.kwargs["admit_ids"]
+        assert await scrub({"r-1", "other"}) == {"r-1"}

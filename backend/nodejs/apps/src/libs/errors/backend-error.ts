@@ -1,18 +1,25 @@
+import { STATUS_CODES } from 'http';
 import {
+  BadGatewayError,
   BadRequestError,
   ConflictError,
   ForbiddenError,
   GatewayTimeoutError,
+  GoneError,
   HttpError,
   InternalServerError,
+  LargePayloadError,
   NotFoundError,
+  NotImplementedError,
   PaymentRequiredError,
+  PreconditionFailedError,
   ServiceUnavailableError,
   TooManyRequestsError,
   UnauthorizedError,
   UnprocessableEntityError,
+  UnsupportedMediaTypeError,
 } from './http.errors';
-import { BaseError, withCause } from './base.error';
+import { BaseError, ErrorMetadata, withCause } from './base.error';
 
 /** The connector service's refusal of a write to a knowledge base that is being deleted. */
 export const KB_BEING_DELETED_MESSAGE =
@@ -31,28 +38,107 @@ import {
 export const SERVICE_UNAVAILABLE_MESSAGE =
   'PipesHub is having trouble reaching one of its services. Try again in a minute; if it continues, ask your admin to check the services page.';
 
+// The parts of a request FastAPI names first in a validation error's `loc`.
+const REQUEST_PARTS = new Set(['body', 'query', 'path', 'header', 'cookie']);
+
+// `connectorId` or `connector_id` as "Connector id", the way the Python services word a field.
+const fieldLabel = (name: string): string => {
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+// The field one FastAPI validation entry is about: `loc` without the request part, dot-separated.
+const validationField = (loc: unknown): string | undefined => {
+  if (!Array.isArray(loc)) return undefined;
+  const parts = loc.filter(
+    (part): part is string | number =>
+      typeof part === 'string' || typeof part === 'number',
+  );
+  if (typeof parts[0] === 'string' && REQUEST_PARTS.has(parts[0])) {
+    parts.shift();
+  }
+  return parts.some((part) => typeof part === 'string')
+    ? parts.join('.')
+    : undefined;
+};
+
 /**
- * FastAPI validation errors (422) send `detail` as an array of
- * `{loc, msg, type}` objects rather than a string. Stringifying that array
- * directly (e.g. in a template literal) yields "[object Object]" since
- * Array.prototype.toString calls the default Object.toString on each entry.
- * This extracts a readable message instead.
+ * One FastAPI validation entry in words. Pydantic's own `msg` ("Field required")
+ * names no field, so the field's label goes in front unless the sentence
+ * already says it ("Name is required").
  */
-export const stringifyErrorDetail = (detail: unknown): string => {
+const validationEntryText = (entry: unknown): string | undefined => {
+  if (typeof entry === 'string') return entry || undefined;
+  const item = asRecord(entry);
+  const msg = asText(item?.msg);
+  if (!msg) return undefined;
+  const name = validationField(item?.loc)
+    ?.split('.')
+    .reverse()
+    .find((part) => !/^\d+$/.test(part));
+  if (!name) return msg;
+  const label = fieldLabel(name);
+  return msg.toLowerCase().includes(label.toLowerCase())
+    ? msg
+    : `${label}: ${msg}`;
+};
+
+/**
+ * The reader's words in a service's `detail`, or undefined when it has none.
+ * A string is the message. A FastAPI validation array (422) is each entry's
+ * `msg` with its field named, joined by "; ". An object without a code is a
+ * refusal with extra fields (`{message, currentUpdatedAt}`,
+ * `{error: 'not_switchable', blockers}`): its `message`, else its `error`.
+ * Never JSON: the text goes in front of a person.
+ */
+const detailText = (detail: unknown): string | undefined => {
   if (typeof detail === 'string') return detail;
   if (Array.isArray(detail)) {
-    return detail
-      .map((entry) =>
-        entry && typeof entry === 'object' && 'msg' in entry
-          ? String((entry as { msg: unknown }).msg)
-          : JSON.stringify(entry),
-      )
-      .join('; ');
+    const parts = detail
+      .map(validationEntryText)
+      .filter((part): part is string => part !== undefined);
+    return parts.length > 0 ? parts.join('; ') : undefined;
   }
-  if (detail && typeof detail === 'object') {
-    return JSON.stringify(detail);
+  const record = asRecord(detail);
+  if (record) return asText(record.message) ?? asText(record.error);
+  return undefined;
+};
+
+/** The field-level problems of a FastAPI validation array, as the error body's `fieldErrors` takes them. */
+const validationFieldErrors = (
+  detail: unknown,
+): { field: string; message: string }[] | undefined => {
+  if (!Array.isArray(detail)) return undefined;
+  const out: { field: string; message: string }[] = [];
+  for (const entry of detail) {
+    const item = asRecord(entry);
+    const field = validationField(item?.loc);
+    const message = asText(item?.msg);
+    if (field && message) out.push({ field, message });
   }
-  return 'Unknown error';
+  return out.length > 0 ? out : undefined;
+};
+
+// Already in the answer as `message` and `reasonCode`.
+const RELAYED_ELSEWHERE = new Set(['message', 'reasonCode', 'code']);
+
+/**
+ * The other fields of a 4xx's object `detail` (`currentUpdatedAt`,
+ * `usedByAgents`, `blockers`), so a client can still act on them: the error
+ * middleware sends them as `error.details`.
+ */
+const relayedDetails = (detail: unknown): Indexed | undefined => {
+  if (Array.isArray(detail)) return undefined;
+  const record = asRecord(detail);
+  if (!record) return undefined;
+  const rest = Object.fromEntries(
+    Object.entries(record).filter(([key]) => !RELAYED_ELSEWHERE.has(key)),
+  );
+  return Object.keys(rest).length > 0 ? rest : undefined;
 };
 
 // The error middleware relays this as the Retry-After header.
@@ -110,9 +196,16 @@ const transientError = (
   statusCode: 429 | 503 | 504,
   upstreamDetail: unknown,
   error: { headers?: Record<string, unknown> } | undefined,
+  refusal: RelayedRefusal | undefined,
 ): HttpError => {
   const retry = retryAfterMetadata(error);
-  const detail = upstreamDetail ? stringifyErrorDetail(upstreamDetail) : '';
+  const metadata =
+    retry || refusal
+      ? { ...retry, ...(refusal && { reasonCode: refusal.reasonCode }) }
+      : undefined;
+  const detail =
+    refusal?.message ??
+    (upstreamDetail ? (detailText(upstreamDetail) ?? '') : '');
   // A 429 is about the caller, so the service's own words are worth repeating.
   // A 503 or 504 is about the service, so only a line we know a person wrote
   // survives; anything else would be our topology on someone's screen.
@@ -124,13 +217,41 @@ const transientError = (
   // Marked as we build it: without that the middleware would treat these as
   // plumbing and replace the very wording chosen here.
   if (statusCode === 429)
-    return markClientSafe(new TooManyRequestsError(message, retry));
+    return markClientSafe(new TooManyRequestsError(message, metadata));
   if (statusCode === 503)
-    return markClientSafe(new ServiceUnavailableError(message, retry));
-  return markClientSafe(new GatewayTimeoutError(message, retry));
+    return markClientSafe(new ServiceUnavailableError(message, metadata));
+  return markClientSafe(new GatewayTimeoutError(message, metadata));
 };
 
 type Indexed = Record<string, unknown>;
+
+/**
+ * A machine code a Python route refused with: the error middleware relays it as `error.reasonCode`. Lower or upper
+ * snake case (the AI mode's refusals are `AI_MODE_*`), never mixed: a word, never a sentence or an id.
+ */
+export const REASON_CODE_PATTERN =
+  /^(?:[a-z][a-z0-9_]{1,63}|[A-Z][A-Z0-9_]{1,63})$/;
+
+interface RelayedRefusal {
+  reasonCode: string;
+  message: string | undefined;
+}
+
+/**
+ * A Python route's typed refusal: FastAPI's `detail` carrying `{reasonCode | code, message}`
+ * (the MCP hub, the query service) or the same fields at the top of the body.
+ */
+const relayedRefusal = (
+  data: Indexed | undefined,
+): RelayedRefusal | undefined => {
+  const detail = asRecord(data?.detail);
+  const source = detail ?? data;
+  const code = detail ? (detail.reasonCode ?? detail.code) : data?.reasonCode;
+  if (!source || typeof code !== 'string' || !REASON_CODE_PATTERN.test(code)) {
+    return undefined;
+  }
+  return { reasonCode: code, message: asText(source.message) };
+};
 
 const asRecord = (value: unknown): Indexed | undefined =>
   typeof value === 'object' && value !== null ? (value as Indexed) : undefined;
@@ -216,12 +337,22 @@ export const unansweredCallError = (error: unknown): HttpError | null => {
   if (!kind) return null;
   const mapped =
     kind === 'timeout'
-      ? transientError(504, undefined, undefined)
+      ? transientError(504, undefined, undefined, undefined)
       : markClientSafe(
           new ServiceUnavailableError(SERVICE_UNAVAILABLE_MESSAGE),
         );
   return withCause(mapped, error);
 };
+
+/** How the failed call was made. */
+export interface BackendCallOptions {
+  /**
+   * `'service'` when the call carried a credential Node minted (a scoped
+   * service token), not the caller's own: a 401 or 403 then refuses Node, so it
+   * is answered 502, never relayed.
+   */
+  credential?: 'service';
+}
 
 /**
  * Turn a failed call to another PipesHub service into the error a caller can
@@ -229,9 +360,15 @@ export const unansweredCallError = (error: unknown): HttpError | null => {
  * return: `{ statusCode, data, message }`, axios's `{ response: { status, data } }`
  * and `{ statusCode, data, msg }`.
  *
- * A 4xx keeps the service's own words — those are written for the person who
- * made the request. A 5xx does not: the reader gets `operation` in plain words,
- * and the upstream's detail stays in the upstream's own log (same request id).
+ * A 4xx keeps its status and the service's own words — those are written for
+ * the person who made the request (405/406 are our wiring, so our 500; a 408
+ * is our call timing out, so a 504). A 5xx does not keep its words: the reader
+ * gets `operation` in plain words, and the upstream's detail stays in the
+ * upstream's own log (same request id). It is answered 502, the gateway's
+ * status for a service behind it that failed; 501 stays 501, and 503/504 are
+ * transient (Retry-After kept). A 401 or 403 to a call made with a credential
+ * Node minted (`{ credential: 'service' }`) refuses Node, not the caller, so it
+ * is that 502 too.
  *
  * Not logged here: the call's `upstream.call.end` line and the error
  * middleware's line report it. A mapped 5xx carries `{ status }` as its cause,
@@ -240,6 +377,7 @@ export const unansweredCallError = (error: unknown): HttpError | null => {
 export const handleBackendError = (
   error: unknown,
   operation: string,
+  { credential }: BackendCallOptions = {},
 ): Error => {
   // Already mapped (e.g. thrown by a pre-check and caught again); re-mapping
   // would turn any status outside the switch below into a 500.
@@ -264,10 +402,21 @@ export const handleBackendError = (
   const statusCode = typeof rawStatus === 'number' ? rawStatus : undefined;
   const data = asRecord(response ? response.data : source.data);
 
-  // Only the body's own words. The error's own `message` is axios's wording
+  // A validation array that came with its own summary (the query service's
+  // `{message, detail}`): the summary is the sentence, the array names the fields.
+  const listSummary =
+    data && Array.isArray(data.detail) ? asText(data.message) : undefined;
+  // Only the body's own words, else the status text (all a command keeps of a
+  // body that was not JSON). The error's own `message` is axios's wording
   // ("Request failed with status code 503"), which must never reach a reader.
   const bodyDetail =
-    data?.detail ?? data?.reason ?? data?.message ?? source.msg;
+    listSummary ??
+    data?.detail ??
+    data?.reason ??
+    data?.message ??
+    // Another Node service's error body (error.middleware.ts).
+    asText(asRecord(data?.error)?.message) ??
+    asText(source.msg);
   // A caught error's own message is a last resort, and only when it was not
   // written by the HTTP client.
   const ownMessage = asText(source.message);
@@ -282,10 +431,6 @@ export const handleBackendError = (
   }
 
   if (statusCode === undefined) {
-    // A validation failure sent as a bare `{ detail }`, with no status.
-    if (source.detail !== undefined && source.detail !== null) {
-      return new BadRequestError(stringifyErrorDetail(source.detail));
-    }
     const mapped = markClientSafe(
       new InternalServerError(serverFailureMessage(operation)),
     );
@@ -293,9 +438,34 @@ export const handleBackendError = (
     return cause ? withCause(mapped, cause) : mapped;
   }
 
-  const errorDetail = stringifyErrorDetail(
-    bodyDetail ?? fallbackDetail ?? 'Unknown error',
-  );
+  // Node signed this call's credential: the refusal is of Node, not of the caller's session or rights.
+  if (credential === 'service' && (statusCode === 401 || statusCode === 403)) {
+    return upstreamFailure(BadGatewayError, operation, statusCode);
+  }
+
+  const refusal = relayedRefusal(data);
+  // An object detail with no words of its own falls back like an absent one.
+  const errorDetail =
+    refusal?.message ??
+    detailText(bodyDetail) ??
+    fallbackDetail ??
+    STATUS_CODES[statusCode] ??
+    'Unknown error';
+  const coded: ErrorMetadata | undefined = refusal
+    ? { reasonCode: refusal.reasonCode }
+    : undefined;
+  // What a 4xx answer carries besides its sentence: the fields a form marks,
+  // and the refusal's other fields.
+  const fieldErrors = validationFieldErrors(data?.detail);
+  const details = relayedDetails(data?.detail);
+  const refused: ErrorMetadata | undefined =
+    coded || fieldErrors || details
+      ? {
+          ...coded,
+          ...(fieldErrors && { fieldErrors }),
+          ...(details && { relayedDetails: details }),
+        }
+      : undefined;
 
   return errorForStatus(
     statusCode,
@@ -303,6 +473,9 @@ export const handleBackendError = (
     bodyDetail,
     response ?? source,
     operation,
+    refusal,
+    coded,
+    refused,
   );
 };
 
@@ -318,50 +491,110 @@ export const safeCause = (error: unknown): Error | undefined => {
   return error instanceof Error ? error : undefined;
 };
 
+// These describe our request to the service, or the hop to it (a proxy's 407), not the reader's: our 500.
+const WIRING_STATUSES = new Set([405, 406, 407, 411, 414, 417, 421, 426, 431]);
+
+// `HTTP_<reason phrase>`, as the named classes spell theirs (HTTP_GONE).
+const statusName = (status: number): string =>
+  (STATUS_CODES[status] ?? 'Client Error')
+    .toUpperCase()
+    .replace(/[^A-Z]+/g, '_');
+
+// A service behind us failed: the plain sentence, and its status as the cause so the log can class why (upstream_5xx,
+// or misconfigured for a 401/403).
+const upstreamFailure = (
+  Failure: typeof BadGatewayError | typeof NotImplementedError,
+  operation: string,
+  status: number,
+  coded?: ErrorMetadata,
+): BaseError =>
+  withCause(
+    markClientSafe(new Failure(serverFailureMessage(operation), coded)),
+    { status },
+  );
+
 const errorForStatus = (
   statusCode: number,
   errorDetail: string,
   bodyDetail: unknown,
   source: { headers?: Record<string, unknown> },
   operation: string,
+  refusal: RelayedRefusal | undefined,
+  coded: ErrorMetadata | undefined,
+  // `coded` plus the field errors and details only a 4xx may carry.
+  refused: ErrorMetadata | undefined,
 ): BaseError => {
   switch (statusCode) {
     case 400:
-      return new BadRequestError(errorDetail);
+      return new BadRequestError(errorDetail, refused);
     case 401:
-      return new UnauthorizedError(errorDetail);
+      return new UnauthorizedError(errorDetail, refused);
     case 402:
       return new PaymentRequiredError(
         asText(asRecord(bodyDetail)?.message) ?? errorDetail,
+        refused,
       );
     case 403:
-      return new ForbiddenError(errorDetail);
+      return new ForbiddenError(errorDetail, refused);
     case 404:
-      return new NotFoundError(errorDetail);
+      return new NotFoundError(errorDetail, refused);
+    // Named so their codes stay put if Node renames a reason phrase (413 is "Content Too Large" in RFC 9110).
+    case 410:
+      return new GoneError(errorDetail, refused);
+    case 412:
+      return new PreconditionFailedError(errorDetail, refused);
+    case 413:
+      return new LargePayloadError(errorDetail, refused);
+    case 415:
+      return new UnsupportedMediaTypeError(errorDetail, refused);
     case 409:
       // The connector service words this refusal the same way everywhere (kb_service.py); it is
       // the one 409 a client may want to tell apart, because retrying the write can never work.
       if (errorDetail === KB_BEING_DELETED_MESSAGE) {
         return new HttpError('KB_BEING_DELETED', KB_BEING_DELETED_MESSAGE, 409);
       }
-      return new ConflictError(errorDetail);
+      return new ConflictError(errorDetail, refused);
     case 422:
-      return new UnprocessableEntityError(errorDetail);
+      return new UnprocessableEntityError(errorDetail, refused);
     // Transient: the caller should retry, so they must not read as a 500.
     case 429:
     case 503:
     case 504:
-      return transientError(statusCode, bodyDetail, source);
+      return transientError(statusCode, bodyDetail, source, refusal);
+    // The service says our call to it timed out: for the reader, a slow gateway.
+    case 408:
+      return transientError(504, bodyDetail, source, refusal);
     default:
-      // Every 5xx (502 included, as the upload pre-check documents), and
-      // anything unrecognised: the service's own words describe its internals,
-      // so the reader gets the plain sentence instead. The status as the cause
-      // lets the log class an upstream 5xx as theirs (a 405 stays ours).
-      return withCause(
-        markClientSafe(
-          new InternalServerError(serverFailureMessage(operation)),
-        ),
-        { status: statusCode },
-      );
+      break;
   }
+  const integer = Number.isInteger(statusCode);
+  if (integer && statusCode >= 500 && statusCode <= 599) {
+    // The service's own words describe its internals, so the reader gets the
+    // plain sentence. A 502's code (an MCP server it could not list, a runner
+    // that would not start) tells the reader which.
+    return upstreamFailure(
+      statusCode === 501 ? NotImplementedError : BadGatewayError,
+      operation,
+      statusCode,
+      statusCode === 502 ? coded : undefined,
+    );
+  }
+  if (
+    integer &&
+    statusCode >= 400 &&
+    statusCode <= 499 &&
+    !WIRING_STATUSES.has(statusCode)
+  ) {
+    return new HttpError(
+      statusName(statusCode),
+      errorDetail,
+      statusCode,
+      refused,
+    );
+  }
+  // A status no service should send, or our own wiring (WIRING_STATUSES): our 500.
+  return withCause(
+    markClientSafe(new InternalServerError(serverFailureMessage(operation))),
+    { status: statusCode },
+  );
 };

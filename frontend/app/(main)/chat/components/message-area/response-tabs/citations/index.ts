@@ -8,13 +8,13 @@ export { InlineCitationPopoverHost } from './inline-citation-popover-host';
 export { ReferenceCard } from './citation-card';
 export { SourcesTab } from './sources-tab';
 export { CitationsTab } from './citations-tab';
+export { CitationUnavailableBadge, CitationUnavailableCard } from './citation-unavailable';
 export {
   buildCitationMapsFromApi,
   buildCitationMapsFromStreaming,
   emptyCitationMaps,
   getConnectorConfig,
   getCitationCountBySource,
-  formatSyncLabel,
 } from './utils';
 export { useCitationActions } from './use-citation-actions';
 export {

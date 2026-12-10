@@ -560,23 +560,30 @@ describe('StorageController', () => {
       ])
     })
 
-    it('still removes the rows when one tagged document cannot be deleted from storage', async () => {
+    it('keeps every row and fails when a tagged document cannot be deleted from storage', async () => {
       const orgId = makeOrgId()
-      const flatDoc = { _id: new mongoose.Types.ObjectId(), documentPath: `${orgId}/PipesHub/records/vr-2` }
-      sinon.stub(DocumentModel, 'find').returns(cursorOf([flatDoc]) as any)
-      const deleteManyStub = sinon.stub(DocumentModel, 'deleteMany').resolves({ deletedCount: 1 } as any)
+      const failing = { _id: new mongoose.Types.ObjectId(), documentPath: `${orgId}/PipesHub/records/vr-2` }
+      const other = { _id: new mongoose.Types.ObjectId(), documentPath: `${orgId}/PipesHub/records/vr-3` }
+      sinon.stub(DocumentModel, 'find').returns(cursorOf([failing, other]) as any)
+      const deleteManyStub = sinon.stub(DocumentModel, 'deleteMany').resolves({ deletedCount: 2 } as any)
       adapter.deleteTree = sinon.stub().callsFake(async (path: string) => {
-        if (path.endsWith(String(flatDoc._id))) throw new Error('AccessDenied')
+        if (path.endsWith(String(failing._id))) throw new Error('AccessDenied')
         return { statusCode: 200 }
       })
+      const res = makeRes()
       const next = sinon.stub()
 
       await controller.deleteByConnector(
-        makeReq({ orgId, params: { connectorId: 'conn-1' } }), makeRes(), next,
+        makeReq({ orgId, params: { connectorId: 'conn-1' } }), res, next,
       )
 
-      expect(next.called).to.be.false
-      expect(deleteManyStub.calledOnce).to.be.true
+      // The other document's files are still deleted; no row goes, so a retry finds the failed one.
+      const deleted = adapter.deleteTree.getCalls().map((c: any) => c.args[0])
+      expect(deleted).to.include(`${other.documentPath}/${other._id}`)
+      expect(deleteManyStub.called).to.be.false
+      expect(res.body).to.equal(null)
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0].statusCode).to.equal(HTTP_STATUS.SERVICE_UNAVAILABLE)
       expect(mockLogger.warn.calledOnce).to.be.true
     })
   })
@@ -625,7 +632,7 @@ describe('StorageController', () => {
       stubFind([{ _id: deleted, orgId, isDeleted: true }])
       const res = makeRes()
 
-      await controller.findMissingDocuments(serviceReq(orgId, [String(deleted)]), res, sinon.stub())
+      await controller.findMissingDocuments(serviceReq(orgId, [String(deleted)]), res, sinon.stub<unknown[]>())
 
       expect(res.body).to.deep.equal({ missing: [String(deleted)] })
     })
@@ -636,9 +643,9 @@ describe('StorageController', () => {
       const orgId = makeOrgId()
       const res = makeRes()
 
-      await controller.findMissingDocuments(serviceReq(orgId, [String(doc)]), res, sinon.stub())
+      await controller.findMissingDocuments(serviceReq(orgId, [String(doc)]), res, sinon.stub<unknown[]>())
 
-      expect(String(findStub.firstCall.args[0].orgId)).to.equal(orgId)
+      expect(String(findStub.firstCall.args[0]!.orgId)).to.equal(orgId)
       expect(res.body).to.deep.equal({ missing: [String(doc)] })
     })
 
@@ -647,7 +654,7 @@ describe('StorageController', () => {
       const findStub = stubFind([])
       const res = makeRes()
 
-      await controller.findMissingDocuments(serviceReq(orgId, ['not-an-id', 'not-an-id']), res, sinon.stub())
+      await controller.findMissingDocuments(serviceReq(orgId, ['not-an-id', 'not-an-id']), res, sinon.stub<unknown[]>())
 
       expect(findStub.called).to.be.false
       expect(res.body).to.deep.equal({ missing: ['not-an-id'] })
@@ -933,7 +940,7 @@ describe('StorageController', () => {
       expect(next.firstCall.args[0].message).to.include('non-versioned')
     })
 
-    it('should throw BadRequestError on storage vendor mismatch', async () => {
+    it('answers 409 when the document is stored on another vendor', async () => {
       const doc = makeDocument({ storageVendor: StorageVendor.AzureBlob })
       sinon.stub(storageUtils, 'getDocumentInfo').resolves({ document: doc })
       mockKvs.get.resolves(JSON.stringify({ storageType: 's3' }))
@@ -945,6 +952,7 @@ describe('StorageController', () => {
       await controller.downloadDocument(req, res, next)
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0].message).to.include('mismatch')
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
   })
 
@@ -1850,6 +1858,27 @@ describe('StorageController', () => {
 describe('StorageController.moveTree collision handling', () => {
   afterEach(() => sinon.restore())
 
+  it('answers a move onto the same path with nothing moved, without touching storage', async () => {
+    // The body arrives trimmed: a computed path ending in a space reaches here equal to its stored twin.
+    const logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }
+    const controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any, 'test-secret')
+    const find = sinon.stub(DocumentModel, 'find')
+    const init = sinon.stub(controller, 'initializeStorageAdapter')
+    const res = makeRes()
+    const next = sinon.stub()
+
+    await controller.moveTree(
+      makeReq({ orgId: makeOrgId(), body: { oldPath: 'records/c1/Team/report', newPath: 'records/c1/Team/report', virtualRecordIds: ['v1'] } }),
+      res,
+      next,
+    )
+
+    expect(next.called).to.be.false
+    expect(res.body).to.deep.equal({ moved: 0 })
+    expect(find.called).to.be.false
+    expect(init.called).to.be.false
+  })
+
   it('moves only the named record\'s documents and never deletes the others at that path', async () => {
     const logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }
     const controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any)
@@ -1986,7 +2015,7 @@ describe('StorageController.moveTree collision handling', () => {
       await controller.moveTree(
         makeReq({ orgId, body: { oldPath: 'records/kb/Folder', newPath: 'records/kb/Moved', virtualRecordIds: ['v1'] } }),
         res,
-        sinon.stub(),
+        sinon.stub<unknown[]>(),
       )
 
       expect(moveRemote.called).to.be.false
@@ -2069,7 +2098,7 @@ describe('StorageController.moveTree collision handling', () => {
       await controller.moveTree(
         makeReq({ orgId, body: { oldPath: 'records/kb/a_b', newPath: 'records/kb/HR/a_b', virtualRecordIds: [] } }),
         res,
-        sinon.stub(),
+        sinon.stub<unknown[]>(),
       )
 
       expect(moveRemote.called).to.be.false
@@ -2080,7 +2109,7 @@ describe('StorageController.moveTree collision handling', () => {
 
   it('scopes the tree lookup by orgId, not just the path prefix', async () => {
     const logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }
-    const controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any)
+    const controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any, 'test-scoped-secret')
     sinon.stub(controller as any, 'getConfiguredStorageType').resolves('local')
     const orgId = makeOrgId()
     const find = sinon.stub(DocumentModel, 'find').returns({
@@ -2090,10 +2119,10 @@ describe('StorageController.moveTree collision handling', () => {
     await controller.moveTree(
       makeReq({ orgId, body: { oldPath: 'records/c1/Folder', newPath: 'records/c1/Renamed' } }),
       makeRes(),
-      sinon.stub(),
+      sinon.stub() as never,
     )
 
-    expect(String(find.firstCall.args[0].orgId)).to.equal(String(orgId))
+    expect(String(((find.firstCall.args as unknown[])[0] as { orgId?: unknown }).orgId)).to.equal(String(orgId))
   })
 
   it('allows folder names containing ".." but rejects a ".." segment', async () => {

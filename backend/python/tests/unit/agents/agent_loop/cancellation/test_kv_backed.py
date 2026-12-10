@@ -17,6 +17,7 @@ from app.agents.agent_loop.cancellation import kv_backed as kv_backed_module
 from app.agents.agent_loop.cancellation.kv_backed import KVBackedRunCancellationRegistry
 from app.agents.agent_loop.cancellation.registry import RunOwner
 from app.utils import logging_fields
+from tests.support.settle import settle
 
 
 def _owner(
@@ -155,7 +156,7 @@ class TestCrossProcessCancel:
             await running.wait()
             assert await other_registry.cancel("run-1", _owner()) == "cancelled"
             with pytest.raises(SandboxCallStopped):
-                await asyncio.wait_for(call, timeout=1.5)
+                await settle(call)
         finally:
             await owner_registry.unregister("run-1")
 
@@ -307,3 +308,20 @@ class TestPollFailures:
 
         warnings = [r for r in caplog.records if "poll failed" in r.getMessage() and r.levelno >= logging.WARNING]
         assert len(warnings) == 2
+
+
+class TestLegacyCancelPayload:
+    async def test_legacy_payload_from_another_user_is_refused_by_the_watcher(self) -> None:
+        store = _FakeKVStore()
+        owner_registry = KVBackedRunCancellationRegistry(store)
+        token = CancellationToken()
+        await owner_registry.register("run-1", token, _owner(user_id="user-a"))
+        try:
+            legacy = RunOwner(user_id="user-b", org_id="org-1", conversation_id="conv-1")
+            from app.agents.agent_loop.cancellation.kv_backed import _key
+
+            await store.create_key(_key("run-1"), legacy.model_dump_json())
+            await asyncio.sleep(0.1)
+            assert token.is_cancelled is False
+        finally:
+            await owner_registry.unregister("run-1")

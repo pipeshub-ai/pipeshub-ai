@@ -48,6 +48,7 @@ import * as seam from '../../../src/libs/services/structured-logging';
 import { FakeBackend, Reply } from '../tokens_manager/routes/connectors-http-harness';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
+import { recordOrgHarnessReader } from '../../../src/modules/agent-harness/config';
 
 const JWT_SECRET = 'n4c-audit-jwt-secret';
 const SCOPED_SECRET = 'n4c-audit-scoped-secret';
@@ -70,6 +71,18 @@ const TEAM_NAME = 'Platform Guild';
 type Row = Record<string, any>;
 
 describe('org, team and service-account audit lines (HTTP)', function () {
+  // An upstream suite: it runs as a release without the agent harness does (compatibility profile, Labs off).
+  let savedHardened: string | undefined;
+  beforeEach(() => {
+    savedHardened = process.env.PIPESHUB_HARDENED;
+    delete process.env.PIPESHUB_HARDENED;
+    recordOrgHarnessReader(() => Promise.resolve(false));
+  });
+  afterEach(() => {
+    if (savedHardened === undefined) delete process.env.PIPESHUB_HARDENED;
+    else process.env.PIPESHUB_HARDENED = savedHardened;
+  });
+
   this.timeout(20000);
   const backend = new FakeBackend();
   let server: Server;
@@ -110,7 +123,8 @@ describe('org, team and service-account audit lines (HTTP)', function () {
 
   async function send(method: string, path: string, who: Row, init: { body?: unknown; form?: FormData } = {}) {
     records.length = 0;
-    const headers: Record<string, string> = { 'x-request-id': `${OUR_REQUESTS}-${++seq}`, authorization: `Bearer ${token(who)}` };
+    const requestId = `${OUR_REQUESTS}-${++seq}`;
+    const headers: Record<string, string> = { 'x-request-id': requestId, authorization: `Bearer ${token(who)}` };
     if (init.body !== undefined) headers['content-type'] = 'application/json';
     const res = await fetch(`${baseUrl}${path}`, {
       method,
@@ -121,12 +135,15 @@ describe('org, team and service-account audit lines (HTTP)', function () {
     const text = await res.text();
     let parsed: any = text;
     try { parsed = text ? JSON.parse(text) : undefined; } catch { /* plain text */ }
-    // The access line is written on 'close'; wait for it, bounded, so every test sees whole requests.
+    // The access line is written on 'close', which can land after the next request has started: wait for this
+    // request's own, bounded, and keep only its lines, so a late line of the one before can neither end the wait
+    // early nor be counted here.
     const deadline = Date.now() + 2000;
-    while (!records.some((r) => r.message === 'http.request.end')) {
+    while (!records.some((r) => r.message === 'http.request.end' && r.request_id === requestId)) {
       if (Date.now() > deadline) expect.fail(`no http.request.end; saw ${records.map((r) => r.message).join(', ')}`);
       await new Promise((resolve) => setImmediate(resolve));
     }
+    records.splice(0, records.length, ...records.filter((r) => r.request_id === requestId));
     return { status: res.status, body: parsed };
   }
   const call = (method: string, path: string, who: Row, body?: unknown) => send(method, path, who, { body });
@@ -192,6 +209,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       removeFromAll: async () => undefined,
     }));
     sinon.stub(orgRepo, 'getOrgRepository').returns(fake('org', {
+      isActive: async () => true,
       getLive: async (o: string) => (o === orgId ? { _id: orgId, registeredName: 'Acme Ltd', isDeleted: false } : null),
       update: async (o: string, f: Row) => ({ _id: o, ...f }),
       softDelete: async (o: string) => ({ _id: o, isDeleted: true }),
@@ -336,9 +354,9 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       expect(audits()).to.deep.equal([{ event: 'team.create', outcome: 'success', reason: 'no_team_id', actor: ada._id }]);
     });
 
-    it('T1b [guard] the team service fails → 500, no line', async () => {
+    it('T1b [guard] the team service fails → 502, no line', async () => {
       reply('POST', '/api/v1/entity/team', refused(500, 'Failed to create team'));
-      expect((await call('POST', '/api/v1/teams', ada, { name: TEAM_NAME, userIds: [max._id] })).status).to.equal(500);
+      expect((await call('POST', '/api/v1/teams', ada, { name: TEAM_NAME, userIds: [max._id] })).status).to.equal(502);
       expect(audits()).to.deep.equal([]);
     });
 
@@ -404,6 +422,15 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       reply('PUT', teamPath(TEAM_ID), refused(409, 'A team with this name already exists'));
       expect((await call('PUT', `/api/v1/teams/${TEAM_ID}`, ada, { name: 'Taken' })).status).to.equal(409);
       expect(audits()).to.deep.equal([{ event: 'team.update', outcome: 'failure', reason: 'name_taken', actor: ada._id, target: TEAM_ID }]);
+    });
+
+    it('T5c another edit of the team kept winning (409 with its own reason) → no name_taken line; the reader gets its words', async () => {
+      const message = 'Someone else changed this team at the same time. Refresh the page and try again.';
+      reply('PUT', teamPath(TEAM_ID), { status: 409, body: { detail: { reasonCode: 'team_changed_meanwhile', message } } });
+      const res = await call('PUT', `/api/v1/teams/${TEAM_ID}`, ada, { updateUserRoles: [{ userId: max._id, role: 'WRITER' }] });
+      expect(res.status).to.equal(409);
+      expect(res.body.error).to.include({ message, reasonCode: 'team_changed_meanwhile' });
+      expect(audits()).to.deep.equal([]);
     });
 
     it('T6 delete → team.delete success', async () => {

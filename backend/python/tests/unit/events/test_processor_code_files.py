@@ -20,6 +20,7 @@ from app.events.processor import Processor
 from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
 from app.modules.parsers.code_parser import engine
 from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
+from app.modules.parsers.code_parser.routing import repository_text_skip
 from app.modules.parsers.csv.csv_parser import CSVParser
 from app.modules.parsers.excel.prompt_template import CSVHeaderDetection
 from app.services.messaging.config import IndexingEvent
@@ -93,9 +94,8 @@ class Harness:
         self.graph.update_node.return_value = True
         self.logger = MagicMock()
         self.pipeline = MagicMock()
-        self.pipeline.rewrite_or_delete_vector_membership = AsyncMock()
+        self.pipeline.release_abandoned_virtual_record = AsyncMock()
         self.sink = MagicMock()
-        self.sink.blob_storage.delete_storage_docs_for_vrid = AsyncMock()
 
         parsers = {
             ExtensionTypes.MD.value: self.md,
@@ -179,23 +179,76 @@ async def test_a_tsv_in_a_repository_is_read_by_the_tsv_parser(harness: Harness)
     assert not harness.parsed_as_markdown()
 
 
-async def test_a_json_file_in_a_repository_is_read_by_the_json_parser(harness: Harness) -> None:
-    events = await harness.run("fixtures.json", b'{"name": "x"}')
+async def test_a_json_file_in_a_repository_is_indexed_as_its_own_lines(harness: Harness) -> None:
+    events = await harness.run("fixtures.json", b'{\n  "zeta": 1,\n  "name": "x"\n}\n')
 
     assert events == DONE
+    harness.json.parse.assert_not_awaited()
+    assert not harness.parsed_as_markdown()
+    assert [b.data for b in _Pipeline.applied[0].record.block_containers.blocks] == ['{\n  "zeta": 1,\n  "name": "x"\n}']
+    # Marked as code text, the vector store packs its lines; as prose each line was a point of its own.
+    assert [b.format for b in _Pipeline.applied[0].record.block_containers.blocks] == [DataFormat.CODE]
+
+
+async def test_a_large_repository_data_file_parsed_in_a_worker_is_still_marked_code(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple] = []
+
+    async def submit(fn, *args, **_kw):  # noqa: ANN202
+        seen.append(args)
+        return fn(*args)
+
+    monkeypatch.setattr(processor_module.parse_pool, "should_offload", lambda _size: True)
+    monkeypatch.setattr(processor_module.parse_pool, "submit", submit)
+    await harness.run("fixtures.json", b'{\n  "name": "x"\n}\n')
+
+    assert [args[1:] for args in seen] == [(DataFormat.CODE,)]
+    assert [b.format for b in _Pipeline.applied[0].record.block_containers.blocks] == [DataFormat.CODE]
+
+
+async def test_a_plain_text_document_not_from_a_repository_stays_prose(harness: Harness) -> None:
+    """A log, a configuration file or a rejected file read as text keeps its sentence points: only source lines are packed."""
+    with patch.object(processor_module, "IndexingPipeline", _Pipeline):
+        events = [e.event async for e in harness.processor.process_plain_text_document("a.log", "rec-1", "one\ntwo\n", "vr-1")]
+    assert events == DONE
+    assert [b.format for b in _Pipeline.applied[0].record.block_containers.blocks] == [DataFormat.TXT]
+
+
+async def test_a_file_its_reader_rejected_is_read_as_prose_not_as_source_lines(harness: Harness) -> None:
+    """The text fallback of a rejected document (JSON, HTML, MSG) is not a repository's lines."""
+    async def plain(*_a: object, **_kw: object):  # noqa: ANN202
+        for event in DONE:
+            yield MagicMock(event=event)
+
+    harness.processor.process_plain_text_document = MagicMock(side_effect=plain)
+    async for _ in harness.processor._read_as_text(
+        "a.json", "rec-1", "{ not json", "vr-1", "json", None, None, ValueError("bad json"),
+    ):
+        pass
+    harness.processor.process_plain_text_document.assert_called_once()
+    assert not harness.processor.process_plain_text_document.call_args.kwargs.get("source_lines")
+
+
+async def test_an_uploaded_json_file_is_still_read_by_the_json_parser(harness: Harness) -> None:
+    harness.graph.get_document.return_value["connectorName"] = "KNOWLEDGE_BASE"
+    harness.graph.get_document.return_value["recordType"] = "FILE"
+    await harness.run("fixtures.json", b'{"name": "x"}')
+
     harness.json.parse.assert_awaited_once()
     assert harness.json.parse.await_args.args[0] == b'{"name": "x"}'
-    assert not harness.parsed_as_markdown()
 
 
 @pytest.mark.parametrize("name", ["values.yaml", "values.yml"])
-async def test_a_yaml_file_in_a_repository_is_read_by_the_yaml_parser(
+async def test_a_yaml_file_in_a_repository_is_indexed_as_its_own_lines(
     harness: Harness, name: str
 ) -> None:
-    await harness.run(name, b"name: x\n")
+    await harness.run(name, b"name: x\n# kept\n")
 
-    harness.yaml.parse.assert_awaited_once()
+    harness.yaml.parse.assert_not_awaited()
     assert not harness.parsed_as_markdown()
+    assert [b.data for b in _Pipeline.applied[0].record.block_containers.blocks] == ["name: x\n# kept"]
+    assert [b.format for b in _Pipeline.applied[0].record.block_containers.blocks] == [DataFormat.CODE]
 
 
 async def test_a_repository_csv_gets_the_csv_parsers_own_limits_not_the_code_limit(
@@ -253,19 +306,16 @@ async def test_a_skipped_file_loses_the_content_it_had_indexed(harness: Harness)
     harness.graph.update_node.side_effect = lambda *a: calls.append(
         "status" if "indexingStatus" in a[2] else f"detach={a[2]['virtualRecordId']}"
     ) or True
-    harness.pipeline.rewrite_or_delete_vector_membership.side_effect = lambda v: calls.append(f"vectors={v}")
-    harness.sink.blob_storage.delete_storage_docs_for_vrid.side_effect = (
-        lambda o, v: calls.append(f"blob={o}/{v}")
-    )
+    harness.pipeline.release_abandoned_virtual_record.side_effect = lambda o, v: calls.append(f"release={o}/{v}")
 
     assert await harness.run("package-lock.json", b"{}") == DONE
 
     # Detached before the purges, which keep anything a record still references.
-    assert calls == ["detach=None", "vectors=vr-1", "blob=org-1/vr-1", "status"]
+    assert calls == ["detach=None", "release=org-1/vr-1", "status"]
 
 
 async def test_a_failed_purge_of_a_skipped_file_propagates(harness: Harness) -> None:
-    harness.pipeline.rewrite_or_delete_vector_membership.side_effect = RuntimeError("qdrant down")
+    harness.pipeline.release_abandoned_virtual_record.side_effect = RuntimeError("qdrant down")
 
     with pytest.raises(Exception, match="qdrant down"):
         await harness.run("package-lock.json", b"{}")
@@ -334,16 +384,45 @@ async def test_oversized_source_is_marked_too_large_without_being_parsed(
     assert "CODE_FILE_MAX_SIZE_MB" in write["reason"]
 
 
-async def test_a_small_text_file_with_no_grammar_still_falls_back_to_text_parsing(
+async def test_a_small_text_file_with_no_grammar_in_a_repository_keeps_its_lines(
     harness: Harness,
 ) -> None:
-    events = await harness.run("deploy.sh", b"#!/bin/sh\necho deploying\n")
+    events = await harness.run("deploy.sh", b"#!/bin/sh\n * a star line\necho deploying\n")
 
     assert events == DONE
-    harness.md.parse_to_blocks.assert_awaited_once()
-    assert harness.md.parse_to_blocks.await_args.args[0] == "#!/bin/sh\necho deploying"
+    harness.md.parse_to_blocks.assert_not_awaited()
+    assert [b.data for b in _Pipeline.applied[0].record.block_containers.blocks] == ["#!/bin/sh\n * a star line\necho deploying"]
     assert harness.status_writes() == []
     assert len(_Pipeline.applied) == 1
+
+
+@pytest.mark.parametrize(("name", "content", "data_format"), [
+    ("deploy.sh", b"#!/bin/sh\necho deploying\n", DataFormat.TXT),
+    ("LICENSE", b"MIT License\n\nCopyright (c) 2024\n", DataFormat.TXT),
+    ("globals.css", b"body {\n  margin: 0;\n}\n", DataFormat.CODE),
+])
+async def test_only_a_repository_data_file_read_as_lines_is_marked_code(
+    harness: Harness, name: str, content: bytes, data_format: DataFormat,
+) -> None:
+    """Scripts and licence text keep a sentence point per line (exact lookups); CSS, like JSON and YAML, is packed."""
+    assert await harness.run(name, content) == DONE
+    assert {b.format for b in _Pipeline.applied[0].record.block_containers.blocks} == {data_format}
+
+
+async def test_a_markdown_file_in_a_repository_keeps_the_markdown_reader(harness: Harness) -> None:
+    await harness.run("README.md", b"# Title\n\ntext\n")
+
+    harness.md.parse_to_blocks.assert_awaited_once()
+
+
+async def test_an_uploaded_small_text_file_with_no_grammar_still_falls_back_to_text_parsing(
+    uploaded: Harness,
+) -> None:
+    events = await uploaded.run("deploy.sh", b"#!/bin/sh\necho deploying\n")
+
+    assert events == DONE
+    uploaded.md.parse_to_blocks.assert_awaited_once()
+    assert uploaded.md.parse_to_blocks.await_args.args[0] == "#!/bin/sh\necho deploying"
 
 
 async def test_source_with_a_grammar_still_goes_to_the_code_parser(harness: Harness) -> None:
@@ -388,6 +467,7 @@ async def test_a_skip_does_not_overwrite_a_parse_that_already_finished(harness: 
 def uploaded(harness: Harness) -> Harness:
     """The same code path, reached by a source file someone uploaded."""
     harness.graph.get_document.return_value["recordType"] = "FILE"
+    harness.graph.get_document.return_value["connectorName"] = "KNOWLEDGE_BASE"
     return harness
 
 
@@ -562,3 +642,57 @@ async def test_a_skipped_code_file_is_noted_as_skipped_after_its_status_write(
     assert at_write == [(ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value, None)]  # not yet noted when the status is written
     assert (noted.get("outcome"), noted.get("reason")) == ("skipped", "code_file_skipped")
     assert harness.status_writes()
+
+
+# -- a repository's data files read as lines keep the size and binary limits ------------------------------------
+
+
+@pytest.mark.parametrize("name", ["big.json", "big.yaml", "big.yml"])
+async def test_an_oversized_repository_data_file_is_skipped_not_indexed_as_lines(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024)
+
+    events = await harness.run(name, b'{"a": 1}\n' * 400)
+
+    assert events == DONE
+    (write,) = harness.status_writes()
+    assert write["indexingStatus"] == ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
+    assert "CODE_FILE_MAX_SIZE_MB" in write["reason"]
+    assert _Pipeline.applied == []
+    harness.json.parse.assert_not_awaited()
+
+
+@pytest.mark.parametrize("name", ["bin.json", "bin.yaml"])
+async def test_a_binary_repository_data_file_is_skipped_not_decoded(harness: Harness, name: str) -> None:
+    events = await harness.run(name, b"\x00\x01\x02" * 100)
+
+    assert events == DONE
+    (write,) = harness.status_writes()
+    assert write["indexingStatus"] == ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
+    assert "binary data" in write["reason"]
+    assert _Pipeline.applied == []
+
+
+async def test_a_repository_data_file_inside_the_limit_is_still_indexed_as_lines(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024)
+
+    assert await harness.run("small.json", b'{\n  "a": 1\n}\n') == DONE
+    assert [b.data for b in _Pipeline.applied[0].record.block_containers.blocks] == ['{\n  "a": 1\n}']
+
+
+async def test_an_uploaded_large_json_keeps_the_json_parser_and_no_repository_limit(
+    uploaded: Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024)
+
+    await uploaded.run("big.json", b'{"a": 1}\n' * 400)
+
+    uploaded.json.parse.assert_awaited_once()
+
+
+def test_the_skip_helper_is_what_the_text_fallback_applies() -> None:
+    assert repository_text_skip(b"plain\n") is None
+    assert repository_text_skip(b"\x00" * 10).skip_cause.value == "binary"

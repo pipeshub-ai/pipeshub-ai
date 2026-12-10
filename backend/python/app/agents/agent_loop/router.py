@@ -55,6 +55,7 @@ from app.agents.agent_loop.intent import IntentRouteDecision, parse_intent_and_r
 from app.agents.agent_loop.loops.orchestrator import OrchestratorLoop
 from app.agents.agent_loop.loops.plan_execute import PlanCritiqueExecuteLoop
 from app.agents.agent_loop.modes import ModeDefinition, resolve_mode
+from app.modules.agents.chat_extension import get_chat_extension
 
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
@@ -77,16 +78,24 @@ def _context_to_query_info(context: "AgentContext", query: str) -> dict[str, Any
     """Adapts `AgentContext`'s already-loaded fields into the plain-dict
     shape `parse_intent_and_route()` expects (same shape `chat_stream`
     used to pass to the now-deleted `_select_agent_graph_for_query`) — no
-    new data fetching."""
+    new data fetching. Its knowledge is what the turn's model calls may name
+    (`AgentContext.named_sources`), never more."""
+    named = context.named_sources
     return {
         "query": query,
-        "knowledge": context.agent_knowledge or [],
+        "knowledge": [dict(k) for k in named.knowledge],
+        "knowledgeUnnamed": named.unnamed,
+        "knowledgePicked": named.picked,
         "connector_configs": context.connector_configs or {},
         "filters": context.filters or {},
         "toolsets": context.agent_toolsets or [],
-        "previous_conversations": context.previous_conversations,
+        # The goal is rewritten from these: a reply like "yes, do it" binds only to the sender's turns.
+        "previous_conversations": get_chat_extension().sender_history(context),
         "attachments": context.tool_state.get("attachments") or [],
         "context_window": context.configured_context_window,
+        # Scopes the access checks on earlier attachments to this chat.
+        "conversationId": context.conversation_id,
+        "aclVersion": context.acl_version,
     }
 
 
@@ -127,6 +136,15 @@ def _base_constraints(attachments: list[dict[str, Any]] | None = None) -> list[s
         return []
     names = ", ".join(a.get("recordName", "unknown") for a in attachments)
     return [f"User attached file(s): {names}"]
+
+
+def _whole_in_hindi(context: AgentContext, query: str) -> bool:
+    """A Hindi or Hinglish whole-document request, on a fixed-tool Private turn only (cloud and the standard profile
+    keep the English check alone)."""
+    from app.agents.agent_loop.private_turn import fixed_tool_turn
+    from app.agents.chat_modes.hindi_intent import whole_document_in_hindi
+
+    return fixed_tool_turn(context) and whole_document_in_hindi(query)
 
 
 import re as _re
@@ -217,6 +235,7 @@ async def select_loop_and_goal(
     opik_active: bool = False,
     opik_project_name: str | None = None,
     transport_registry: "TransportRegistry | None" = None,
+    intent_logger: logging.Logger | None = None,
     resume: bool = False,
 ) -> tuple[LoopStrategy, Goal, list[AskUserQuestionItemInput], ModeDefinition]:
     """Single entry point `PipesHubAgentFactory.create()` calls to resolve
@@ -254,6 +273,9 @@ async def select_loop_and_goal(
       for Opik) a second one just for this one call. `None` (e.g. a
       caller/test with no registry of its own) falls back to
       `parse_intent_and_route()` building its own, unchanged.
+
+    `intent_logger`, when given, receives the intent call's own log lines (a
+    durable run passes a silent one: it logs no content).
 
     The 4th return value is the resolved `ModeDefinition` itself —
     `PipesHubAgentFactory.create()` reads `.compose_domain_agents`/
@@ -297,21 +319,22 @@ async def select_loop_and_goal(
         # No intent call — use the conservative regex fallback so pinpoint
         # queries (the majority) still cost zero tokens.
         from app.modules.agents.record_escalation.policy import needs_whole_document
-        context.needs_whole_document = needs_whole_document(None, query)
+        context.needs_whole_document = needs_whole_document(None, query) or _whole_in_hindi(context, query)
         context.tool_state["needs_whole_document"] = context.needs_whole_document
     else:
         include_routing = mode is None
+        from app.utils.record_access import attachment_reader_id
 
         decision = await parse_intent_and_route(
             _context_to_query_info(context, query),
-            logging.getLogger("app.agents.agent_loop.router.intent"),
+            intent_logger or logging.getLogger("app.agents.agent_loop.router.intent"),
             llm,
             include_routing=include_routing,
             config_service=context.config_service,
             graph_provider=context.graph_provider,
             is_multimodal_llm=context.is_multimodal_llm,
             org_id=context.org_id,
-            user_id=context.user_id,
+            user_id=attachment_reader_id(context.user_id, context.user_info),
             is_service_account=context.is_service_account,
             transport_registry=transport_registry,
             opik_active=opik_active,
@@ -330,7 +353,9 @@ async def select_loop_and_goal(
         if decision.whole_document:
             context.needs_whole_document = True
         else:
-            context.needs_whole_document = needs_whole_document(None, query, goal.description)
+            context.needs_whole_document = needs_whole_document(None, query, goal.description) or _whole_in_hindi(
+                context, query,
+            )
         context.tool_state["needs_whole_document"] = context.needs_whole_document
 
         if mode is None:

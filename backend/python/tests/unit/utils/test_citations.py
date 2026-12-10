@@ -1160,12 +1160,14 @@ class TestRenumberCitationLinksMarkdownPattern:
         out = _renumber_citation_links(text, matches, {page: 9})
         assert "[9]" in out
 
-    def test_descriptive_link_text_kept_before_numeric_badge(self):
+    def test_descriptive_link_text_stays_beside_the_numeric_badge(self):
+        """P4.11 CR-1: the anchor text is the sentence's, so it stays, followed by ``[N](full_url)``."""
         page = "https://readable.example/guide"
         text = f"Details in [Installation guide]({page}) please."
         matches = list(re.finditer(citations_mod._MD_LINK_PATTERN, text))
         out = _renumber_citation_links(text, matches, {page: 4})
         assert out == f"Details in Installation guide [4]({page}) please."
+        assert "[Installation guide]" not in out
 
 
 class TestChatDocCitation:
@@ -2058,14 +2060,14 @@ class TestExpandMultiRefLinks:
         text = "See [a](ref1, ref2) and [b](ref3, ref4)."
         result = _expand_multi_ref_links(text)
         assert "[a](ref1)" in result
-        assert "[a](ref2)" in result
+        assert "[source](ref2)" in result
         assert "[b](ref3)" in result
-        assert "[b](ref4)" in result
+        assert "[source](ref4)" in result
 
     def test_preserves_link_text(self):
         text = "[My Link Text](ref10, ref11)"
         result = _expand_multi_ref_links(text)
-        assert result == "[My Link Text](ref10) [My Link Text](ref11)"
+        assert result == "[My Link Text](ref10) [source](ref11)", "the label once, on the first"
 
 
 class TestWrapBareRefs:
@@ -2277,6 +2279,41 @@ class TestRecordLandingPageCitations:
             _, citations = normalize_citations_and_chunks_for_agent(answer, [], records=[])
         assert citations == []
         log.warning.assert_called()
+
+    @pytest.mark.parametrize("normalize", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    @pytest.mark.parametrize(("answer", "expected"), [
+        # A label goes, with the space before it and brackets it stood alone in.
+        ("The plan is owned by the sales team ([source]({landing})).", "The plan is owned by the sales team."),
+        ("The plan is owned by the sales team ( [1]({landing}) ).", "The plan is owned by the sales team."),
+        ("Owned by the sales team [1]({landing}) and run by finance.", "Owned by the sales team and run by finance."),
+        # Descriptive text stays in the sentence, without the link.
+        ("The plan is owned by the sales team ([the owner record]({landing})).", "The plan is owned by the sales team (the owner record)."),
+    ])
+    def test_a_record_page_link_whose_record_is_missing_keeps_no_link(self, normalize, answer, expected) -> None:
+        """A record page link no citation could be made for (a run resumed after an approval card lacks
+        the record its first part read) leaves no link: a reader would draw it as a badge carrying
+        another citation's number and title."""
+        landing = f"{BASE}/record/{REC1}"
+        result_text, citations = normalize(answer.format(landing=landing), [], records=[])
+        assert citations == []
+        assert result_text == expected
+
+    @pytest.mark.parametrize("normalize", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    def test_two_record_page_links_side_by_side_that_go_stay_two_words(self, normalize) -> None:
+        first, second = f"{BASE}/record/{REC1}", f"{BASE}/record/{REC2}"
+        result_text, citations = normalize(f"Open items: [renewal terms]({first})[invoice dates]({second}).", [], records=[])
+        assert citations == []
+        assert result_text == "Open items: renewal terms invoice dates."
+
+    @pytest.mark.parametrize("normalize", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    def test_the_other_citations_keep_their_numbers_when_a_record_page_link_goes(self, normalize) -> None:
+        landing = f"{BASE}/record/{REC1}"
+        wiki = "https://en.wikipedia.org/wiki/Larch"
+        web = [{"url": wiki, "title": "Larch - Wikipedia", "content": "The larch is a deciduous conifer."}]
+        answer = f"Owned by the sales team [1]({landing}). The larch is a conifer [2]({wiki}). See [the site](https://example.com/q)."
+        result_text, citations = normalize(answer, [], records=[], web_records=web)
+        assert result_text == f"Owned by the sales team. The larch is a conifer [1]({wiki}). See [the site](https://example.com/q)."
+        assert [c["chunkIndex"] for c in citations] == [1]
 
 
 class _TruthyButEmptyStr:
@@ -2683,7 +2720,9 @@ class TestBadgeUrl:
 # The patterns as they were before their scans were bounded, kept as the reference
 # for what must not change.
 _LEGACY_LABEL_RE = re.compile(
-    r'^\s*(?:(?:sources?|refs?|links?|citations?)\s*#?\s*\d*|\d+(?:\s*[,;]\s*\d+)*)?\s*$', re.IGNORECASE,
+    r'^\s*(?:(?:sources?|src|refs?|references?|links?|citations?|cite)\s*#?\s*\d*'
+    r'|\[?\^?\d+\]?(?:\s*[,;]\s*\d+)*)?\s*$',
+    re.IGNORECASE,
 )
 _LEGACY_LINK_PATTERNS = {
     "_MD_LINK_PATTERN": r'\[([^\]]*?)\]\((ref\d+|https?://[^)]+)\)',
@@ -2742,6 +2781,7 @@ class TestCitationScansAreBounded:
         tokens = [
             " ", "  ", "\t", "\n", " ", " ", "\x1c", "#", "1", "23", ",", ";", ", ", "source", "Sources",
             "REF", "refs", "link", "links", "citation", "Citations", "x", "s", "ref1", "-", ".", "(", "]", "é", "١",
+            "src", "cite", "Reference", "references", "[", "^", "[^",
         ]
         rng = random.Random(seed)
         for _ in range(20_000):

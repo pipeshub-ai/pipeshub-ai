@@ -17,6 +17,7 @@ type Filter = Record<string, any>
 const matchValue = (value: any, want: any): boolean => {
   if (want !== null && typeof want === 'object' && !(want instanceof mongoose.Types.ObjectId)) {
     if ('$in' in want) return want.$in.map(String).includes(String(value))
+    if ('$ne' in want) return String(value) !== String(want.$ne)
     if ('$elemMatch' in want) {
       return (value ?? []).some((el: Row) => matches(el, want.$elemMatch))
     }
@@ -185,11 +186,11 @@ describe('StorageController shared-content handover', () => {
         expect(row.customMetadata).to.deep.include({ key: 'compression', value: { algorithm: 'zstd' } })
         expect(row.s3.url).to.equal(`https://bucket/${to}/${moved._id}/${moved.documentName}.json`)
       }
-      expect(adapter.renameObject.firstCall.args).to.deep.equal([
+      expect(adapter.renameObject!.firstCall.args).to.deep.equal([
         `${from}/${record._id}/record_v1.json`,
         `${to}/${record._id}/record_v1.json`,
       ])
-      expect(adapter.deleteTree.calledWith(`${from}/${record._id}`)).to.be.true
+      expect(adapter.deleteTree!.calledWith(`${from}/${record._id}`)).to.be.true
       expect(find(mine._id).documentPath).to.equal(from)
     })
 
@@ -213,12 +214,12 @@ describe('StorageController shared-content handover', () => {
       doc({ documentName: 'record_v1', documentPath: `${base()}/records/conn-a/x`, customMetadata: tagged('conn-a') })
       const move = { virtualRecordId: 'v1', newPath: 'records/conn-b/y', connectorId: 'conn-b' }
       await relocate([move])
-      adapter.renameObject.resetHistory()
+      adapter.renameObject!.resetHistory()
 
       const again = await relocate([move])
 
       expect(again).to.deep.equal({ moved: ['v1'], failed: [], missing: [] })
-      expect(adapter.renameObject.called).to.be.false
+      expect(adapter.renameObject!.called).to.be.false
     })
 
     it('logs a copy already at the new path whose record cannot be re-tagged as one WARN with its id', async () => {
@@ -240,7 +241,7 @@ describe('StorageController shared-content handover', () => {
 
       expect(body.moved).to.deep.equal(['v1'])
       expect(tagOf(find(row._id))).to.equal('conn-b')
-      expect(adapter.renameObject.called).to.be.false
+      expect(adapter.renameObject!.called).to.be.false
     })
 
     it("never moves another organisation's documents, nor another connector's", async () => {
@@ -261,7 +262,7 @@ describe('StorageController shared-content handover', () => {
       expect(body).to.deep.equal({ moved: [], failed: [], missing: ['v1'] })
       expect(find(foreign._id).documentPath).to.equal(`${base(otherOrg)}/records/conn-a/x`)
       expect(tagOf(find(thirdConnector._id))).to.equal('conn-c')
-      expect(adapter.renameObject.called).to.be.false
+      expect(adapter.renameObject!.called).to.be.false
     })
 
     it("cannot move one organisation's copy with another organisation's token", async () => {
@@ -280,7 +281,7 @@ describe('StorageController shared-content handover', () => {
     it('reports a copy whose blob could not move as failed and leaves it where it was', async () => {
       const row = doc({ documentName: 'record_v1', documentPath: `${base()}/records/conn-a/x`, customMetadata: tagged('conn-a') })
       doc({ documentName: 'record_v2', documentPath: `${base()}/records/conn-a/z`, customMetadata: tagged('conn-a') })
-      adapter.renameObject.onFirstCall().rejects(new Error('AccessDenied'))
+      adapter.renameObject!.onFirstCall().rejects(new Error('AccessDenied'))
 
       const body = await relocate([
         { virtualRecordId: 'v1', newPath: 'records/conn-b/y', connectorId: 'conn-b' },
@@ -330,13 +331,13 @@ describe('StorageController shared-content handover', () => {
       const own = doc({ documentName: 'record_v2', documentPath: `${base()}/records/conn-a/z`, customMetadata: tagged('conn-a') })
       await relocate([{ virtualRecordId: 'v1', newPath: 'records/conn-b/y', connectorId: 'conn-b' }])
 
-      await controller.deleteByConnector(request({ params: { connectorId: 'conn-a' } }), makeRes(), sinon.stub())
+      await controller.deleteByConnector(request({ params: { connectorId: 'conn-a' } }), makeRes(), sinon.stub<unknown[]>())
 
       expect(rows.map((r) => String(r._id))).to.deep.equal([String(shared._id)])
       expect(rows.some((r) => String(r._id) === String(own._id))).to.be.false
 
       const res = makeRes()
-      await controller.purgeVirtualRecordDocuments(request({ params: { virtualRecordId: 'v1' } }), res, sinon.stub())
+      await controller.purgeVirtualRecordDocuments(request({ params: { virtualRecordId: 'v1' } }), res, sinon.stub<unknown[]>())
       expect(res.body).to.deep.equal({ purged: 1 })
       expect(rows).to.have.length(0)
     })
@@ -378,6 +379,62 @@ describe('StorageController shared-content handover', () => {
       expect(first.virtualRecordIds).to.have.length(2)
       expect(first.next).to.be.a('string')
       expect([...first.virtualRecordIds, ...second.virtualRecordIds].sort()).to.deep.equal(['v1', 'v2', 'v3'])
+      expect(second.next).to.equal(null)
+    })
+  })
+
+  describe('listConnectorDocuments', () => {
+    const list = async (connectorId: string, q: Row = {}, org = orgId) => {
+      const res = makeRes()
+      const next = sinon.stub()
+      await controller.listConnectorDocuments(request({ params: { connectorId }, query: q }, org), res, next)
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      return res.body
+    }
+    const pushFolder = (kb: string, org = orgId) => `${base(org)}/PipesHub/KnowledgeBase/push/${kb}`
+    const pushTags = (kb: string, key: string) => [
+      { key: 'connectorId', value: kb },
+      { key: 'pushRecordKey', value: key },
+      { key: 'compression', value: { algorithm: 'zstd' } },
+    ]
+
+    it("lists the live documents in the connector's folder with their string tags and creation time", async () => {
+      const mine = doc({ documentName: 'k1', documentPath: pushFolder('kb-1'), customMetadata: pushTags('kb-1', 'k1'), createdAt: 1000 })
+      doc({ documentName: 'k2', documentPath: pushFolder('kb-1'), customMetadata: pushTags('kb-1', 'k2'), isDeleted: true })
+      doc({ documentName: 'k3', documentPath: pushFolder('kb-2'), customMetadata: pushTags('kb-2', 'k3') })
+      doc({ documentName: 'k4', documentPath: pushFolder('kb-1'), customMetadata: pushTags('kb-other', 'k4') })
+      doc({ documentName: 'k5', documentPath: `${base()}/elsewhere`, customMetadata: pushTags('kb-1', 'k5') })
+      doc({ orgId: otherOrg, documentName: 'k6', documentPath: pushFolder('kb-1', otherOrg), customMetadata: pushTags('kb-1', 'k6') })
+
+      const body = await list('kb-1', { path: 'PipesHub/KnowledgeBase/push/kb-1' })
+
+      expect(body).to.deep.equal({
+        documents: [
+          {
+            documentId: String(mine._id),
+            documentName: 'k1',
+            documentPath: pushFolder('kb-1'),
+            createdAt: 1000,
+            tags: { connectorId: 'kb-1', pushRecordKey: 'k1' },
+          },
+        ],
+        next: null,
+      })
+    })
+
+    it('without a folder lists everything the connector owns, and pages by document id', async () => {
+      for (const key of ['k1', 'k2', 'k3']) {
+        doc({ documentName: key, documentPath: pushFolder('kb-1'), customMetadata: pushTags('kb-1', key) })
+      }
+      doc({ documentName: 'k4', documentPath: `${base()}/elsewhere`, customMetadata: pushTags('kb-1', 'k4') })
+
+      const first = await list('kb-1', { limit: 3 })
+      const second = await list('kb-1', { limit: 3, after: first.next })
+
+      expect(first.documents).to.have.length(3)
+      expect(first.next).to.equal(first.documents[2].documentId)
+      const names = [...first.documents, ...second.documents].map((d: Row) => d.documentName).sort()
+      expect(names).to.deep.equal(['k1', 'k2', 'k3', 'k4'])
       expect(second.next).to.equal(null)
     })
   })

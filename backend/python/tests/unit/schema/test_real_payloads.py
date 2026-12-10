@@ -224,7 +224,7 @@ _RECORD_CLASSES: dict[type, list[RecordType]] = {
     E.LinkRecord: [_RT.LINK],
     E.CommentRecord: [_RT.COMMENT, _RT.INLINE_COMMENT],
     E.TicketRecord: [_RT.TICKET, _RT.CASE, _RT.TASK],
-    E.ProjectRecord: [_RT.PROJECT],
+    E.ProjectRecord: [_RT.PROJECT, _RT.RELEASE, _RT.ITERATION],
     E.ProductRecord: [_RT.PRODUCT],
     E.DealRecord: [_RT.DEAL],
     E.MeetingRecord: [_RT.MEETING],
@@ -585,6 +585,7 @@ class TestNeo4jRoundTrip:
 # One realistic nested value per field the Neo4j path JSON-encodes (JSON_ENCODED_FIELDS).
 _NESTED_SAMPLES = {
     ("records", "recordProps"): {"owner": "ann", "tags": ["a", "b"], "score": 1.5, "flag": True},
+    ("records", "editionFields"): {"tag": "One", "score": 2, "gone": None},
     ("records", "pendingTaxonomyRefs"): [{"id": "cat-1", "type": "category"}, {"id": "top-1", "type": "topic"}],
     ("blocks", "typeTable"): {"a": {"t": "int", "n": [1, 2]}},
     ("blocks", "pendingEdges"): [{"to": "x", "kind": "CALLS", "meta": {"line": 3}}],

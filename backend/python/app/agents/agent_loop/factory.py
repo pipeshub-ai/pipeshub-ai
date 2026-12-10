@@ -45,7 +45,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -87,16 +86,14 @@ from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.artifact_store import build_artifact_store
 from app.agents.agent_loop.cancellation_transport import with_cancellation
+from app.agents.agent_loop.compact_prompt import (
+    CompactPromptBuilder,
+    grant_profile_tools,
+)
 from app.agents.agent_loop.direct_transport import build_direct_transport
 from app.agents.agent_loop.domain_agents import (
     plan_domain_agents,
     register_domain_agents,
-)
-from app.agents.agent_loop.entity_search_tool import (
-    ENTITY_SEARCH_OFFERED_STATE_KEY,
-    NAMED_ENTITIES_ENABLED_STATE_KEY,
-    SEARCH_BY_ENTITIES_TOOL_NAME,
-    entity_search_tool_offered,
 )
 from app.agents.agent_loop.history_window import (
     HISTORY_SHARE,
@@ -137,24 +134,38 @@ from app.agents.agent_loop.hooks import (
     sync_visible_tools_for_prompt,
 )
 from app.agents.agent_loop.hooks.attachment_resolver import default_message_budget
+from app.agents.agent_loop.hooks.context_reduction import report_context_reduction
+from app.agents.agent_loop.hooks.flow_guard import build_legacy_flow_guard
 from app.agents.agent_loop.hooks.progressive_tools import (
     ENTITY_TOOL_NAMES,
     PROGRESSIVE_TOOL_NAMES,
-    entity_tools_used_in_history,
+    RECORD_QUERY_TOOL_NAME,
+    progressive_tool_name,
 )
+from app.agents.agent_loop.hooks.unnamed_sources import keep_unnamed_sources_out
 from app.agents.agent_loop.image_guard import with_image_cap
+from app.agents.agent_loop.knowledge_graph_policy import (
+    SEARCH_BY_ENTITIES_TOOL_NAME,
+    decide_knowledge_graph_policy,
+    entity_tools_granted,
+    knowledge_graph_policy_in,
+)
 from app.agents.agent_loop.langchain_transport import LangChainTransport
 from app.agents.agent_loop.lazy_tools_wiring import (
     CONNECTORS_PARENT,
+    LAZY_ONLY_TOOL_NAMES,
     META_TOOL_NAMES,
     lazy_tools_enabled,
     lazy_tools_scope,
     make_lazy_tools_decider,
+    make_lazy_tools_planner,
     register_lazy_tool_meta_tools,
     register_tool_preloading,
 )
 from app.agents.agent_loop.loops.orchestrator import (
     COORDINATION_TOOL_NAMES,
+    COORDINATOR_MEMORY_TOOLS,
+    COORDINATOR_QUESTION_TOOLS,
     domain_spec_factory,
     install_phase_gate,
     register_coordination_tools,
@@ -164,17 +175,42 @@ from app.agents.agent_loop.loops.plan_execute import (
     register_planning_tools,
 )
 from app.agents.agent_loop.mcp_tool_loader import MCPToolProvider
+from app.agents.agent_loop.model_call_interceptor import (
+    model_fingerprint,
+    with_model_call_interceptor,
+)
+from app.agents.agent_loop.not_connected_tools import register_not_connected_tools
 from app.agents.agent_loop.openapi_tool_loader import OpenAPIToolProvider
 from app.agents.agent_loop.output_cap_transport import (
     max_turn_output_chars,
     with_output_cap,
 )
-from app.agents.agent_loop.parked_turn import ASK_USER_QUESTION_RESUME_PREFIX
 from app.agents.agent_loop.period_summary import period_summary_hint
+from app.agents.agent_loop.private_turn import (
+    MESSAGE_BUDGET_STATE_KEY,
+    private_stream_text,
+    seed_private_history,
+    shown_record_ids,
+    turn_profile,
+)
 from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
 from app.agents.agent_loop.prompt_cache import cache_strategy_for
 from app.agents.agent_loop.protocol.agui_emitter import AGUIEventEmitter
 from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
+from app.agents.agent_loop.resume import (  # noqa: F401  (re-exported)
+    ASK_USER_QUESTION_RESUME_PREFIX,
+    _answered_questions,
+    _asked_questions,
+    _turn_asked_questions,
+    any_card_shown,
+    card_already_answered,
+    cards_in_request,
+    is_ask_user_question_resume_query,
+    is_open_card_reply,
+    is_typed_card_reply,
+    last_real_user_query,
+    questions_asked_in_request,
+)
 from app.agents.agent_loop.router import select_loop_and_goal
 from app.agents.agent_loop.sandbox_bridge import (
     build_coding_sandbox_manager,
@@ -182,15 +218,18 @@ from app.agents.agent_loop.sandbox_bridge import (
     register_coding_sandbox_tools,
     sandbox_network_enabled,
 )
+from app.agents.agent_loop.schedule_tool import register_schedule_tool
 from app.agents.agent_loop.skills_wiring import (
     DOMAIN_SHARED_SKILL_TOOL_NAMES,
     build_skill_manager,
+    catalog_size,
     register_skill_learning,
     register_skill_preloading,
     register_skill_tools,
     skills_enabled,
 )
 from app.agents.agent_loop.sse_emitter import SSEEventEmitter
+from app.agents.agent_loop.text_tool_calls import with_text_tool_calls
 from app.agents.agent_loop.tool_approvals import (
     WAITING_PREFIX,
     approval_gate,
@@ -208,17 +247,28 @@ from app.agents.agent_loop.tool_loader import (
 from app.agents.agent_loop.tool_summarizer import PipesHubToolSummarizer
 from app.agents.agent_loop.usage_transport import with_usage_reporting
 from app.agents.mcp.service import is_mcp_enabled
+from app.modules.agents.chat_extension import HistoryTurnRenderer, get_chat_extension
+from app.modules.agents.privacy.hooks import install_label_hooks
+from app.modules.agents.privacy.ledger import (
+    current_ledger,
+    note_history_results,
+    note_tool_finished,
+    note_tool_started,
+)
+from app.modules.agents.privacy.transport import with_ledger
 from app.services.featureflag.platform_settings import (
-    is_named_entity_extraction_enabled,
+    is_agent_harness_on,
     is_skills_enabled,
 )
 from app.utils.citations import rewrite_request_refs
+from app.utils.env_utils import env_positive_int
 from app.utils.image_policy import resolve_image_policy
 from app.utils.logging_fields import log_event, log_once
 from app.utils.render_budget import fetch_result_cap
+from harness_core.context.results import RESULT_CAP_STATE, loop_result_cap
 
 
-def _register_final_answer_if_enabled(tool_registry: "ToolRegistry") -> None:  # noqa: F821
+def _register_final_answer_if_enabled(tool_registry: "ToolRegistry") -> None:
     """Register FinalAnswerTool when PIPESHUB_ENABLE_FINAL_ANSWER is set."""
     from app.agent_loop_lib.tools.builtin.planning.final_answer import (
         FinalAnswerTool,
@@ -238,9 +288,13 @@ if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
 
     from app.agent_loop_lib.core.types import Goal
+    from app.agent_loop_lib.hooks.middleware.context import ToolCallContext
+    from app.agent_loop_lib.hooks.middleware.pipeline import Middleware
+    from app.agent_loop_lib.tools.registry import ToolRegistry
     from app.agent_loop_lib.transport.base import LLMTransport
     from app.agents.actions.internal_tools.intrim_tools import AskUserQuestionItemInput
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.chat_modes.private_mode import ChatProfile
 
 logger = logging.getLogger(__name__)
 
@@ -297,6 +351,20 @@ _SWITCHED_TOOL_NAMES: frozenset[str] = frozenset({SEARCH_BY_ENTITIES_TOOL_NAME, 
 _MAX_TURNS = 15
 # Deep research searches, reads and cross-checks before answering; its web budget bounds the cost.
 _DEEP_RESEARCH_MAX_TURNS = 30
+MAX_TURNS_ENV_VAR = "PIPESHUB_AGENT_MAX_TURNS"
+DEEP_RESEARCH_MAX_TURNS_ENV_VAR = "PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH"
+# Long tasks (a coding benchmark, a large migration) need more turns than a chat; the ceiling keeps a stray extra
+# digit from letting one request run, and bill, for thousands of model calls.
+_MAX_TURNS_CEILING = 200
+
+
+def _max_turns(deep_research: bool) -> int:  # noqa: FBT001
+    """The root agent's turn cap, read per request so an operator's change applies without a restart.
+    A value below 1 or not a number falls back to the default (logged once per process); one above the ceiling
+    is clamped. Classic chat only: a harness run keeps its policy's `budgets.maxTurns`."""
+    if deep_research:
+        return min(env_positive_int(DEEP_RESEARCH_MAX_TURNS_ENV_VAR, _DEEP_RESEARCH_MAX_TURNS, once=True), _MAX_TURNS_CEILING)
+    return min(env_positive_int(MAX_TURNS_ENV_VAR, _MAX_TURNS, once=True), _MAX_TURNS_CEILING)
 
 #: Traversal results L3 keeps past its turn window. A walk spans more turns
 #: than the window holds, and each hop is the address the next one needs —
@@ -332,7 +400,7 @@ def _transport_provider() -> str:
     "azure_direct" is accepted as a deprecated alias so existing deployments,
     compose files and load-test scripts keep working across the rename.
 
-    Read per call rather than cached so an arm can be switched by restarting the
+    Read per call rather than cached so a mode can be switched by restarting the
     service, without a rebuild.
     """
     raw = os.getenv("PIPESHUB_AGENT_TRANSPORT", LANGCHAIN_TRANSPORT).strip().lower()
@@ -366,8 +434,11 @@ _PROTECTED_TOOLS = frozenset({
 
 def _chat_context_profile(
     context: "AgentContext", transport_registry: Any, model_name: str,  # noqa: ANN401
+    *, reduce_history: bool = True, harness_on: bool = True,
 ) -> ContextProfile:
-    """The chat agent's PRE_MODEL profile for `build_context_pipeline`."""
+    """The chat agent's PRE_MODEL profile for `build_context_pipeline`. ``reduce_history=False`` leaves out the
+    layers that cut history (L2-L8): a durable run reduces it only through its journaled ladder. ``harness_on=False``
+    (the org's harness off, ADR-OPS-08) reports no reduction, as a release without the harness did not."""
     # Fetch sized by characters gets a cap equal to its own budget, so the
     # shared 64K cap never cuts a fetch in the middle.
     fetch_cap = fetch_result_cap(context.context_length)
@@ -376,13 +447,24 @@ def _chat_context_profile(
         clearing_kept_tools=_CODE_TRAVERSAL_TOOLS,
         summarizer=(
             make_llm_summarizer(transport_registry, "langchain", model_name)
-            if transport_registry is not None else None
+            if transport_registry is not None and turn_profile(context).side_call("compaction") else None
         ),
         image_injectors=(shape_image_injection(context),),
+        # Measures what L4-L9 take off the request and tells the person (QAFIX4).
+        before_history=(report_context_reduction(context),) if reduce_history and harness_on else (),
+        max_result_chars=loop_result_cap(context.tool_state.get(RESULT_CAP_STATE)),
         tool_caps={FETCH_RECORD_TOOL_NAME: fetch_cap} if fetch_cap else {},
+        disabled=frozenset() if reduce_history else _HISTORY_LAYERS,
         artifact_keep_last_n_turns=2,
         auto_compact_tail_ratios=_AUTO_COMPACT_TAIL_RATIOS,
     )
+
+
+# The layers that cut history, left out of a durable run's pipeline.
+_HISTORY_LAYERS = frozenset({
+    "artifact_compaction", "tool_result_clearing", "loop_compaction", "deterministic_compact",
+    "auto_compact", "sliding_window", "synthesis_guard",
+})
 
 
 def _composed_agents_enabled() -> bool:
@@ -392,16 +474,61 @@ def _composed_agents_enabled() -> bool:
     return os.getenv("PIPESHUB_USE_COMPOSED_AGENTS", "true").strip().lower() == "true"
 
 
+# Results L3 (and, with the context compiler, the clear rung) never clear: the plan tools'
+# results are the plan; WebToolAdapter's Citation IDs (`url/Citation ID: ...`) are only
+# readable from the result itself, so clearing it makes every citation the model already saw
+# unciteable on a later turn (`shape_artifact_compaction` still summarizes these after
+# `keep_last_n_turns=2`; see `_find_web_record_by_url`'s page-level fallback); fetch_full_record
+# results carry the [refN] markers AnswerFinalizer needs to build citations; code-graph walks
+# need each earlier hop (`_CODE_TRAVERSAL_TOOLS`).
+UNCLEARED_RESULT_TOOLS = frozenset({
+    "create_plan", "critique_plan",
+    "dynamic__web_search", "dynamic__fetch_url",
+    "knowledgegraph__fetch_record",
+}) | _CODE_TRAVERSAL_TOOLS
+
+
 def _initial_entity_tool_grant(tool_names: list[str], context: "AgentContext") -> list[str]:
     """Entity tools are hidden when no entity store is wired (they could only
-    fail). ``find_records_by_entity`` needs an entityId, so it starts hidden
-    until ``search_entities`` runs (``hooks/progressive_tools.py``) — unless an
-    earlier turn already used an entity tool and its ids are in the history."""
-    if not context.tool_state.get("entity_vector_store"):
-        return [n for n in tool_names if n not in ENTITY_TOOL_NAMES]
-    if entity_tools_used_in_history(context.previous_conversations):
-        return tool_names
-    return [n for n in tool_names if n not in PROGRESSIVE_TOOL_NAMES]
+    fail) or the request's knowledge-graph mode has none. Otherwise they are
+    granted from the start: a chat's tool list is fixed at its first request
+    (R4), and ``find_records_by_entity``'s own description says it takes an
+    entityId from ``search_entities``. Only this request's listing tool is
+    granted: ``find_records`` and ``find_records_by_entity`` overlap."""
+    if not entity_tools_granted(context.tool_state):
+        # find_records reads the graph alone, and in record-query mode it is the only listing tool left.
+        kept = {RECORD_QUERY_TOOL_NAME} if knowledge_graph_policy_in(context.tool_state).record_query else set()
+        return [n for n in tool_names if n not in ENTITY_TOOL_NAMES - kept]
+    listing = progressive_tool_name(context.tool_state)
+    return [n for n in tool_names if n not in PROGRESSIVE_TOOL_NAMES - {listing}]
+
+
+def session_tool_grant(tool_names: list[str], context: "AgentContext", registry: "ToolRegistry") -> list[str]:
+    """A grant with what the loop used to grant mid-run already in it, since a chat's tool list is fixed at its
+    first request (R4): the entity tools (``_initial_entity_tool_grant``), and ``fetch_record``, which the loop
+    granted once any tool returned records. Which tool will return records is not known until one does, so every
+    agent with tools gets it, except deep mode's orchestrator, whose grant stays its coordination tools (the tool is
+    registered for its children, granted to none but this agent). Its description says it reads a record a search
+    returned."""
+    from app.agents.agent_loop.hooks.citations import (
+        _FETCH_FULL_RECORD_TOOL_NAME,  # pyright: ignore[reportPrivateUsage]
+        register_fetch_full_record,
+    )
+
+    names = _initial_entity_tool_grant(tool_names, context)
+    if not names:
+        return names
+    register_fetch_full_record(context, registry)
+    if set(names) <= {*COORDINATION_TOOL_NAMES, *COORDINATOR_QUESTION_TOOLS, *COORDINATOR_MEMORY_TOOLS} or _FETCH_FULL_RECORD_TOOL_NAME in names:
+        return names
+    return [*names, _FETCH_FULL_RECORD_TOOL_NAME]
+
+
+def _turn_window(profile: "ChatProfile", configured: int | None, model_window: int | None) -> int | None:
+    if not profile.private:
+        return configured
+    window = configured or model_window
+    return profile.window(window) if window else configured
 
 
 class PipesHubAgentFactory:
@@ -460,9 +587,19 @@ class PipesHubAgentFactory:
         ).max_images_per_request
 
         output_cap = max_turn_output_chars()
-        configured_window = context.configured_context_window
         cache_settings = PromptCacheSettings.from_env()
         cache_scope = CacheScope(context.org_id, context.conversation_id)
+
+        chat_profile = turn_profile(context)
+        # A Private turn is shaped for its profile's window whatever the caller passed (a saved agent passes the
+        # model's stored context length, uncapped).
+        configured_window = _turn_window(chat_profile, context.configured_context_window, context.context_length)
+
+        def _private(transport: "LLMTransport") -> "LLMTransport":
+            # Only the fixed-tool profiles (cpu, gpu_small) take a call written as text; gpu_large's standard profile
+            # runs as before.
+            fixed_tools = chat_profile.private and chat_profile.tools is not None
+            return with_text_tool_calls(transport, lambda: shown_record_ids(context)) if fixed_tools else transport
 
         def _langchain_transport() -> LangChainTransport:
             return LangChainTransport(
@@ -480,14 +617,19 @@ class PipesHubAgentFactory:
         # Every agent of this request resolves its model from this registry, so
         # its transports are where each call's usage is counted and logged.
         usage_sink = context.usage_ledger.add
+        # And each call's prompt is observed for the answer's label.
+        label_ledger = current_ledger()
         transport_registry = TransportRegistry()
+        # Outside usage reporting: a call an interceptor answers reaches no provider, and is reported to the usage sink
+        # as its own row (the interceptor's label, the usage its response carries). With none installed
+        # `with_model_call_interceptor` returns the factory it is given.
         transport_registry.register(
             "langchain",
-            with_usage_reporting(traced_transport_factory(
-                lambda: with_output_cap(_langchain_transport(), output_cap, context_window=configured_window),
+            with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
+                lambda: _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)),
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink),
+            ), usage_sink), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
         )
         # Same model as "langchain" above, reached through the provider's own
         # SDK instead. LangChain builds an AIMessageChunk per streamed token and
@@ -516,24 +658,24 @@ class PipesHubAgentFactory:
                 # `CancellationToken` wiring of their own -- they live in
                 # `agent_loop_lib` and know nothing about PipesHub's
                 # per-provider image policy or Stop Generation -- so both
-                # nets the LangChain arm applies inline (`max_images_per_
+                # nets the LangChain mode applies inline (`max_images_per_
                 # request`, `cancellation_token=` above) are wrapped around
                 # them here instead. `with_cancellation` is a no-op when
                 # `context.cancellation_token` is `None` (no `runId`
                 # registered for this request).
-                return with_cancellation(
+                return _private(with_cancellation(
                     with_output_cap(with_image_cap(direct, image_cap), output_cap, context_window=configured_window),
                     context.cancellation_token,
-                )
-            return with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)
+                ))
+            return _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window))
 
         transport_registry.register(
             DIRECT_TRANSPORT,
-            with_usage_reporting(traced_transport_factory(
+            with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
                 _direct_or_langchain,
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink),
+            ), usage_sink), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
         )
 
         # Gate on the SAME resolution the legacy LangGraph path uses
@@ -564,11 +706,9 @@ class PipesHubAgentFactory:
         skip_apps: set[str] = {"coding_sandbox", "database_sandbox"}
         if context.has_knowledge:
             skip_apps |= {"retrieval", "knowledgehub"}
+        skip_apps |= await get_chat_extension().skip_apps(context)
         _mark("f:transports")
-        context.tool_state[NAMED_ENTITIES_ENABLED_STATE_KEY] = await is_named_entity_extraction_enabled(
-            context.tool_state.get("config_service"),
-        )
-        context.tool_state[ENTITY_SEARCH_OFFERED_STATE_KEY] = entity_search_tool_offered(context.tool_state)
+        await decide_knowledge_graph_policy(context.tool_state)
         tool_registry = await PipesHubToolLoader().load(
             context, skip_apps=skip_apps,
         )
@@ -602,6 +742,8 @@ class PipesHubAgentFactory:
         # reveal and are not worth two extra bound schemas every turn.
         _mark("f:mcp_load")
         register_lazy_tool_meta_tools(tool_registry, context)
+        # Not counted for lazy disclosure: a stub alone must not hide the agent's real tools.
+        uncounted_names = _SWITCHED_TOOL_NAMES | frozenset(register_not_connected_tools(tool_registry, context))
 
         # Resolved ONCE per request and threaded into every surface the
         # model sees or that shapes `run_code`'s actual behavior — the
@@ -616,10 +758,11 @@ class PipesHubAgentFactory:
             _mark("f:pre_sandbox")
             try:
                 sandbox_manager = await build_coding_sandbox_manager(
-                    allow_network=network_enabled, ctx=context,
+                    allow_network=network_enabled, ctx=context, require_healthy=True,
                 )
             except SandboxUnavailableError as exc:
-                # Fail closed but keep the chat: no SANDBOX_MODE (or a typo)
+                # Fail closed but keep the chat: no SANDBOX_MODE (or a typo),
+                # or a backend that fails its health probe (Docker unreachable),
                 # means no code execution this turn, not an in-process
                 # fallback and not a 500.
                 code_exec_enabled = False
@@ -646,17 +789,26 @@ class PipesHubAgentFactory:
             _mark("f:sandbox")
             skill_manager = await build_skill_manager(context, transport_registry)
             if skill_manager is not None:
-                register_skill_tools(tool_registry, skill_manager)
-                log_event(logger, "skills.enabled", level=logging.DEBUG, skills=len(skill_manager.catalog_snapshot()))
+                register_skill_tools(
+                    tool_registry, skill_manager, run_skill_files=context.skill_sandbox_files,
+                    code_execution=sandbox_manager is not None,
+                )
+                log_event(logger, "skills.enabled", level=logging.DEBUG, skills=catalog_size(skill_manager))
 
         _mark("f:sandbox+skills")
         artifact_store = build_artifact_store(context)
+        harness_on = await is_agent_harness_on(context.config_service)
+        # Today's loop cannot hold a call for approval: the flow guard refuses there (UX3). Where the agent harness is
+        # off for the org the loop runs as a release without the harness, which had no flow guard (ADR-OPS-08).
+        legacy_flow_guard = (await build_legacy_flow_guard(context))[0] if harness_on else None
         hooks = self._build_hooks(
             context, sandbox_manager, allow_network=network_enabled,
             artifact_store=artifact_store, tool_registry=tool_registry,
-            transport_registry=transport_registry, model_name=model_name,
+            transport_registry=transport_registry, model_name=model_name, query=query,
+            harness_on=harness_on, legacy_flow_guard=legacy_flow_guard,
         )
         tool_registry.register_tool(RetrieveArtifactContentTool(store=artifact_store))
+        _ = await register_schedule_tool(tool_registry, context)
         _register_final_answer_if_enabled(tool_registry)
         if skill_manager is not None:
             register_skill_preloading(hooks, skill_manager)
@@ -689,29 +841,15 @@ class PipesHubAgentFactory:
             composition_plan.top_level_names if composition_plan is not None else tool_registry.names()
         )
 
-        resume_answers = query if is_ask_user_question_resume_query(query) else None
-        # Answers with no card in the history to answer (sent by hand, or the card's turn is not in
-        # this requester's history) are an ordinary message: resuming would drop their text and
-        # carry on an earlier request instead.
-        if resume_answers is not None and not any_card_shown(context.previous_conversations):
-            log_event(logger, "ask_card.answers_without_card")
-            resume_answers = None
-        # Typing instead of tapping answers the open card, as when a chat asks in text. A message
-        # that carries files answers it too: every later reader of the history counts it so.
-        typed_reply = resume_answers is None and is_open_card_reply(context.previous_conversations, query)
-        if typed_reply:
-            resume_answers = query
         # An answer to a tool approval card carries on the turn that stopped on it.
         approval_resume = bool(context.previous_conversations) and begin_resume(context, query)
-        goal_query = (
-            last_real_user_query(
-                context.previous_conversations, query, answers="" if typed_reply else resume_answers,
-            )
-            if resume_answers or approval_resume
-            else query
-        )
+        chat_extension = get_chat_extension()
+        resume_answers, goal_query = chat_extension.resolve_resume(query, context, approval_resume=approval_resume)
+        typed_reply = is_typed_card_reply(resume_answers)
         if resume_answers:
             context.tool_state["ask_user_question_resume"] = resume_answers
+
+        chat_extension.install_run_hooks(hooks, context, query=query, resume_answers=resume_answers)
 
         loop, goal, clarifying_questions, mode = await select_loop_and_goal(
             chat_mode=chat_mode,
@@ -814,6 +952,8 @@ class PipesHubAgentFactory:
             # `step()`'s per-tool-call check) when this is set, so those
             # callers are unaffected.
             cancellation_token=context.cancellation_token,
+            checkpoint_store=context.durable_checkpoint_store,
+            invocation_journal=context.durable_checkpoint_store,
         )
         if skill_manager is not None:
             # `hooks` here is the SAME HookRegistry instance now held by
@@ -823,7 +963,8 @@ class PipesHubAgentFactory:
             # doesn't exist until this line.
             register_skill_learning(
                 hooks, skill_manager, runtime, provider=_transport_provider(), model_name=model_name,
-                context_window=configured_window,
+                context_window=configured_window, conversation_id=context.conversation_id,
+                agent_key=context.agent_key, context=context,
             )
 
         # Domain-agent composition, registration half: now that the
@@ -867,7 +1008,7 @@ class PipesHubAgentFactory:
                 apply=lazy_tools_enabled() and lazy_tools_scope() in ("domain", "both"),
                 essential_names=frozenset(essential_toolset_names),
                 context=context,
-                uncounted_names=_SWITCHED_TOOL_NAMES,
+                uncounted_names=uncounted_names,
             )
             composed_names = register_domain_agents(
                 composition_plan, tool_registry, runtime, context,
@@ -889,6 +1030,7 @@ class PipesHubAgentFactory:
                     provider=_transport_provider(), model_name=model_name,
                     default_tool_names=_initial_entity_tool_grant(composed_names, context),
                     context=context, context_window=configured_window,
+                    grant=lambda names: session_tool_grant(names, context, tool_registry),
                 )
             elif mode.loop_kind == "plan_execute":
                 # `composition_plan` was snapshotted by `plan_domain_agents()`
@@ -912,6 +1054,7 @@ class PipesHubAgentFactory:
                     context,
                 ),
                 context=context, context_window=configured_window,
+                grant=lambda names: session_tool_grant(names, context, tool_registry),
             )
 
         # `run_code`'s own description (see `CodingSandboxTool.description`)
@@ -949,7 +1092,7 @@ class PipesHubAgentFactory:
         # scope for this pass). No-op (returns `tool_names` unchanged,
         # `tool_disclosure="eager"`) whenever the flag is off, this scope
         # wasn't selected, or `tool_names` doesn't exceed the threshold.
-        top_level_lazy_tools = make_lazy_tools_decider(
+        top_level_lazy_tools = make_lazy_tools_planner(
             apply=(
                 lazy_tools_enabled()
                 and mode.loop_kind != "orchestrator"
@@ -957,9 +1100,9 @@ class PipesHubAgentFactory:
             ),
             essential_names=frozenset(essential_toolset_names),
             context=context,
-            uncounted_names=_SWITCHED_TOOL_NAMES,
+            uncounted_names=uncounted_names,
         )
-        tool_names, tool_disclosure = top_level_lazy_tools(tool_registry, tool_names)
+        tool_names, tool_disclosure, on_demand_pins = top_level_lazy_tools(tool_registry, tool_names)
         # `list_toolsets`/`fetch_tools` were appended unconditionally above
         # (before this decision existed) so they'd be available to append
         # again — a no-op — if disclosure went lazy. If it didn't, they have
@@ -971,7 +1114,7 @@ class PipesHubAgentFactory:
         # that does real work in eager mode (auth-aware global discovery,
         # including now the MCP `mcp_unavailable` hits from step 5).
         if tool_disclosure != "lazy":
-            tool_names = [n for n in tool_names if n not in ("list_toolsets", "fetch_tools")]
+            tool_names = [n for n in tool_names if n not in LAZY_ONLY_TOOL_NAMES]
         # Every toolset group `group_connector_toolsets` was told to leave
         # alone (skills, plus whichever internal toolsets loaded with
         # `essential=True` metadata this request — see
@@ -984,13 +1127,32 @@ class PipesHubAgentFactory:
         # `fetch_tools` round trip — same reasoning `ControlPlane.start()`
         # already applies for skills (see `control_plane.py`'s "skills"
         # auto-pin), generalized here to every declared-essential toolset.
-        pinned_toolsets = essential_toolset_names if tool_disclosure == "lazy" else []
+        # A grant lazy only for an on-demand toolset (ADR-SCH-03 D8) keeps every other group it holds listed.
+        pinned_toolsets = [*essential_toolset_names, *on_demand_pins] if tool_disclosure == "lazy" else []
         if tool_disclosure == "lazy":
             grouped = sorted(g.name for g in tool_registry.children_of(CONNECTORS_PARENT))
         else:
             grouped = []
 
-        tool_names = _initial_entity_tool_grant(tool_names, context)
+        tool_names = session_tool_grant(tool_names, context, tool_registry)
+        from app import edition_services
+
+        tool_names = edition_services.extend_tool_grant(tool_names, context, tool_registry)
+        if chat_profile.tools is not None:
+            # The fixed profiles' tools are the knowledge tools: with internal search off they grant none, whatever
+            # else registered a fetch (an attachment's session grant).
+            profile_tools = chat_profile.tools if context.has_knowledge else ()
+            tool_names = grant_profile_tools(tool_registry, profile_tools, compact_schemas=chat_profile.compact)
+            tool_disclosure, pinned_toolsets = "eager", []
+            if not tool_names:
+                # None of the profile's tools is on this request (internal search off): no tools at all. The kernel
+                # reads an empty grant as "every registered tool", so what was loaded is withdrawn.
+                for name in tool_registry.names():
+                    tool_registry.withdraw(name)
+        if chat_profile.compact:
+            prompt_builder = CompactPromptBuilder(
+                context.custom_instructions, context.project_instructions, context.response_language,
+            )
 
         spec = AgentSpec(
             name="pipeshub-agent",
@@ -998,9 +1160,14 @@ class PipesHubAgentFactory:
             tool_names=tool_names,
             tool_disclosure=tool_disclosure,
             pinned_toolsets=pinned_toolsets,
-            model=ModelSpec(provider=_transport_provider(), model=model_name, context_window=configured_window),
+            model=ModelSpec(
+                provider=_transport_provider(), model=model_name, context_window=configured_window,
+                # A Private mode's window is its prompt cap plus its answer (`ChatProfile.window`): keep exactly the
+                # answer's share, so the messages get the prompt cap less the system prompt and tools.
+                reserved_output_tokens=chat_profile.budget.max_output_tokens if chat_profile.private else None,
+            ),
             loop=loop,
-            max_turns=_DEEP_RESEARCH_MAX_TURNS if context.deep_research else _MAX_TURNS,
+            max_turns=_max_turns(context.deep_research),
         )
         # Let `hooks/citations.py` grant `dynamic_fetch_full_record` to this
         # spec too once any nested search populates it — see
@@ -1008,13 +1175,20 @@ class PipesHubAgentFactory:
         context.root_agent_spec = spec
 
         # Stop Generation (Phase 3a): `context.run_id`, when already set by
-        # `stream_bridge.py`/`bridge.py` from the client-supplied `runId`,
+        # `stream_bridge.py` from the client-supplied `runId`,
         # becomes the root run's OWN `RunContext.run_id` — so every AG-UI
         # frame this run emits already carries the id the client used to
         # register the cancel-able run, with no separate mapping to keep
-        # in sync. `None` (callers that never set one) falls through to
-        # `Agent.__init__`'s own `RunContext` default (a fresh uuid4).
-        agent = Agent(spec, runtime, session_id=session_id, run_id=context.run_id)
+        # in sync. A durable harness run pins its own run id instead, since
+        # checkpoints and the invocation journal are keyed on it. `None`
+        # (callers that never set one) falls through to `Agent.__init__`'s
+        # own `RunContext` default (a fresh uuid4).
+        agent = Agent(
+            spec,
+            runtime,
+            session_id=session_id,
+            run_id=context.durable_run_id or context.run_id,
+        )
         # `AGUIFormatter` (direct EventSink writers — see protocol/formatter.py)
         # has no Agent/RunContext reference of its own; stash the top-level
         # run_id here, the one place both `context` and the freshly-built
@@ -1023,11 +1197,19 @@ class PipesHubAgentFactory:
 
         _mark("f:runtime+compose")
         message_budget = _message_budget_tokens(spec, runtime, goal)
+        if chat_profile.private:
+            context.tool_state[MESSAGE_BUDGET_STATE_KEY] = message_budget
         if not clarifying_questions:
             await _attach_current_files(goal, context, runtime, message_budget)
             _mark("f:current_attachments")
 
-        if context.previous_conversations:
+        # The fixed-tool profiles replay questions and answers only; gpu_large's standard profile keeps the replay of
+        # prior tool calls and results.
+        if context.previous_conversations and chat_profile.private and chat_profile.tools is not None:
+            await seed_private_history(agent, context, chat_profile)
+            _mark("f:seed_history")
+            hold_history(context, agent)
+        elif context.previous_conversations:
             await self._seed_conversation_history(
                 agent, context.previous_conversations, context, message_budget_tokens=message_budget,
             )
@@ -1050,7 +1232,7 @@ class PipesHubAgentFactory:
             toolsets_grouped=len(grouped), toolsets_pinned=len(pinned_toolsets),
             domain_agents=len(composition_plan.agent_names) if composition_plan is not None and mode.compose_domain_agents else 0,
             code_execution=code_execution, sandbox_network=network_enabled, has_knowledge=bool(context.has_knowledge),
-            skills=len(skill_manager.catalog_snapshot()) if skill_manager is not None else None,
+            skills=catalog_size(skill_manager) if skill_manager is not None else None,
             duration_ms=round((time.perf_counter() - build_started) * 1000),
         )
         return agent, runtime, goal, clarifying_questions
@@ -1068,7 +1250,10 @@ class PipesHubAgentFactory:
         if context.event_sink is None:
             return None
         if context.protocol == "agui":
-            emitter = AGUIEventEmitter(context.event_sink, thread_id=context.conversation_id or "")
+            emitter = AGUIEventEmitter(
+                context.event_sink, thread_id=context.conversation_id or "",
+                text_filter=lambda text, final: private_stream_text(context, text, final=final),
+            )
             collector = TranscriptCollector(ref_to_url=context.citation_ref_to_url)
             context.transcript_collector = collector
             return CompositeEmitter([emitter, collector])
@@ -1078,13 +1263,35 @@ class PipesHubAgentFactory:
     def _build_hooks(
         context: "AgentContext", sandbox_manager: Any = None, *, allow_network: bool = False,  # noqa: ANN401
         artifact_store: Any = None, tool_registry: Any = None,  # noqa: ANN401
-        transport_registry: Any = None, model_name: str = "",  # noqa: ANN401
+        transport_registry: Any = None, model_name: str = "", query: str = "",  # noqa: ANN401
+        error_tracker: ToolErrorTracker | None = None,
+        repeated_reads: RepeatedReadGuard | None = None,
+        reduce_history: bool = True,
+        harness_on: bool = True,
+        legacy_flow_guard: Middleware[ToolCallContext] | None = None,
     ) -> HookRegistry:
         """Phase 5's hooks, wired onto a fresh `HookRegistry` (never a
         shared/global one — see that phase's hook docstrings for why
         per-request instances matter for `ToolErrorTracker`/`CitationCollector`
-        state isolation across concurrent requests)."""
+        state isolation across concurrent requests). `query` is the message
+        the run answers.
+
+        `error_tracker` and `repeated_reads`, when given, are the ones the hooks
+        use (a durable run rebuilds their state from the journal); fresh ones otherwise.
+        `reduce_history=False` leaves out the shapers that cut history (L2-L8): a durable
+        run reduces it only through its journaled ladder (`app/harness/assembly/hooks.py`).
+        `harness_on=False` (the org's harness off, ADR-OPS-08) streams what a release without the harness streamed:
+        no context-compacted row and the provider wait as the plain ``status`` frame.
+        `legacy_flow_guard`: today's loop's flow guard (``build_legacy_flow_guard``), registered just before the
+        approval gate."""
         hooks = HookRegistry()
+        # First, so every call that reaches the executor is tagged for the
+        # answer's label, refused ones included.
+        install_label_hooks(hooks, current_ledger())
+        # Next, so no later middleware (the artifact store among them) keeps a source name the run may not give.
+        unnamed_sources = keep_unnamed_sources_out(context)
+        if unnamed_sources is not None:
+            hooks.on(HookEvent.POST_TOOL_USE).use(unnamed_sources)
 
         # --- POST_TOOL_USE: artifact registration (Phase 1 of two-phase compaction) ---
         # Large tool results (>2K tokens) are persisted in the artifact store
@@ -1113,20 +1320,28 @@ class PipesHubAgentFactory:
         # (context/pipeline.py); this profile is what chat changes. L0 puts
         # image attachments on a copy of the current request (no-op when
         # context.attachment_image_blocks is empty — deferred check).
-        for layer in build_context_pipeline(_chat_context_profile(context, transport_registry, model_name)):
+        profile = _chat_context_profile(
+            context, transport_registry, model_name, reduce_history=reduce_history, harness_on=harness_on,
+        )
+        for layer in build_context_pipeline(profile):
             hooks.on(HookEvent.PRE_MODEL).use(layer)
 
         # LLM transport retry (429/5xx/network) with SSE "retrying..." status
         # feedback — see retry_with_status.py's docstring for why this lives
         # here instead of agent_loop_lib's own RetryHook (which ControlPlane
         # wires by default but this adapter path never goes through).
-        hooks.wrapper(HookEvent.PRE_MODEL_CALL).use(retry_with_status(context.event_sink))
+        hooks.wrapper(HookEvent.PRE_MODEL_CALL).use(retry_with_status(
+            context.event_sink,
+            **({"wait_frames": lambda retry_at, message: context.formatter.provider_wait(
+                context, retry_at=retry_at, message=message,
+            )} if harness_on else {}),
+        ))
 
-        error_tracker = ToolErrorTracker()
+        error_tracker = error_tracker or ToolErrorTracker()
         hooks.on(HookEvent.PRE_TOOL_USE).use(error_tracker.pre_tool_use)
         hooks.on(HookEvent.POST_TOOL_USE).use(error_tracker.post_tool_use)
         # Successful repeats aren't failures: without this an identical MCP read can fill every turn.
-        repeated_reads = RepeatedReadGuard(context)
+        repeated_reads = repeated_reads or RepeatedReadGuard(context)
         hooks.on(HookEvent.PRE_TOOL_USE).use(repeated_reads.pre_tool_use)
         hooks.on(HookEvent.POST_TOOL_USE).use(repeated_reads.post_tool_use)
 
@@ -1146,6 +1361,7 @@ class PipesHubAgentFactory:
 
         hooks.on(HookEvent.PRE_TOOL_USE).use(ask_user_question_gate(context))
         hooks.on(HookEvent.POST_TOOL_USE).use(ask_user_question_sse(context))
+        get_chat_extension().install_tool_result_hooks(hooks, context)
 
         # Answers an approval card: settles the stopped call before the loop starts.
         hooks.on(HookEvent.PRE_AGENT).use(resume_parked_call(context))
@@ -1161,6 +1377,9 @@ class PipesHubAgentFactory:
 
         # Recovers from empty model responses (no text, no tool calls).
         hooks.on(HookEvent.POST_MODEL).use(completion_gate(context))
+        from app import edition_services
+
+        edition_services.register_extra_agent_hooks(hooks, context)
         # Last: a reply the gates above already sent back is not checked for a text question.
         hooks.on(HookEvent.POST_MODEL).use(ask_in_text_recovery(context))
 
@@ -1174,6 +1393,9 @@ class PipesHubAgentFactory:
                 allow_network=allow_network, artifact_store=artifact_store,
             )
 
+        get_chat_extension().install_egress_hooks(hooks, context, query=query)
+        if legacy_flow_guard is not None:
+            hooks.on(HookEvent.PRE_TOOL_USE).use(legacy_flow_guard)
         # Per-tool approvals. Last, so no later middleware can still deny a call it leaves
         # waiting for a person (the card would show for a call that was refused anyway).
         hooks.on(HookEvent.PRE_TOOL_USE).use(approval_gate(context))
@@ -1189,90 +1411,19 @@ class PipesHubAgentFactory:
         message_budget_tokens: int | None = None,
     ) -> int:
         """Loads prior turns into the agent's `ContextManager` so the model
-        sees them as ordinary conversation history on turn 0 — the
-        agent-loop equivalent of `nodes.py::_build_conversation_messages`.
-
-        What is replayed fits the history share of `message_budget_tokens`
-        (`history_window.py`): the newest exchanges whole, older ones reduced
-        to question, answer opening and tool names, the oldest left out with a
-        note saying how many. Document attachments of exchanges kept whole are
-        rendered from blob storage within the history's attachment share;
-        others are named with how to read them. ``virtual_record_id_to_result``
-        and ``citation_ref_mapper`` are populated as a side-effect so
-        ``dynamic_fetch_full_record`` remains available.
-
-        `message_budget_tokens` is the budget the run's model calls will have
-        (the factory passes it); without it the model's window alone sizes it.
-        Returns the estimated tokens replayed.
-        """
+        sees them as ordinary conversation history on turn 0 (see
+        `history_messages`). Returns the estimated tokens replayed."""
         from app.agent_loop_lib.context.manager import ContextManager
         from app.agent_loop_lib.core.tokens import count_tokens
-        from app.utils.render_budget import RenderBudget
-
-        if message_budget_tokens is None:
-            message_budget_tokens = default_message_budget(context)
-        history_tokens = share_tokens(message_budget_tokens, HISTORY_SHARE)
-        exchanges = split_exchanges(previous_conversations, _opens_an_exchange)
-
-        attachments = _HistoryAttachments(context, RenderBudget(max_chars=earlier_attachment_chars(history_tokens)))
-        # Newest first, and only as far back as exchanges could still be kept
-        # whole: when the share runs out it is the oldest files that are named,
-        # and an exchange that will be reduced costs no blob read or image slot.
-        spent = 0
-        for index in range(len(exchanges) - 1, -1, -1):
-            spent += exchange_tokens(exchanges[index])
-            if spent > history_tokens:
-                break
-            await attachments.render(index, exchanges[index])
-            spent += attachments.tokens(index)
-        plan = plan_history(exchanges, history_tokens, [attachments.tokens(i) for i in range(len(exchanges))])
 
         ctx = ContextManager()
-        history: list[Message] = []
-        if plan.omitted:
-            history.append(UserMessage(content=omitted_note(plan.omitted), injected=True))
-        tool_results_at: dict[str, int] = {}
-        after_answer = False
-        unanswered = 0
-        for index in plan.kept:
-            whole = index in plan.whole
-            for position, turn in enumerate(exchanges[index] if whole else reduce_exchange(exchanges[index])):
-                if turn.get("role") == "user_query" and is_tool_approval_resume_query(str(turn.get("content") or "")):
-                    _drop_closing_text(history)
-                    after_answer = True
-                    continue
-                messages = _convert_conversation_turn(turn)
-                if messages and _opens_a_new_question(turn) and _ends_on_open_question(history):
-                    history.append(AssistantMessage(content=UNANSWERED_ANSWER))
-                    unanswered += 1
-                if turn.get("role") == "user_query" and messages and turn.get("attachments"):
-                    attachments.attach(messages[0], index, turn, whole=whole and position == 0)
-                _append_turn(history, messages, tool_results_at, fold=after_answer and turn.get("role") == "bot_response")
-                after_answer = after_answer and turn.get("role") != "bot_response"
-
-        # The run adds the current request next.
-        if _ends_on_open_question(history):
-            history.append(AssistantMessage(content=UNANSWERED_ANSWER))
-            unanswered += 1
-
-        # After the fold: folding an approval answer relies on its repeated id.
-        dedupe_tool_call_ids(history, set())
+        history = await history_messages(
+            previous_conversations, context, message_budget_tokens=message_budget_tokens,
+        )
         for message in history:
             await ctx.add(message)
         agent.seed_context(ctx)
-        replayed = count_tokens(history)
-        statuses = [turn.get("status") for turn in previous_conversations if turn.get("role") == "bot_response"]
-        logger.info(
-            "history_seeded run_id=%s conversation_id=%s turns=%d exchanges=%d whole=%d reduced=%d omitted=%d "
-            "messages=%d tokens=%d share=%d failed=%d stopped=%d unanswered=%d "
-            "attachment_chars=%d attachments_truncated=%d attachments_named=%d",
-            context.run_id, context.conversation_id, len(previous_conversations), len(exchanges),
-            len(plan.whole), plan.reduced, plan.omitted, len(history), replayed, history_tokens,
-            statuses.count(FAILED), statuses.count(STOPPED), unanswered,
-            attachments.chars_rendered(plan.whole), attachments.truncated(plan.whole),
-            attachments.named,
-        )
-        return replayed
+        return count_tokens(history)
 
 
 def _message_budget_tokens(spec: AgentSpec, runtime: AgentRuntime, goal: Any) -> int:  # noqa: ANN401
@@ -1289,6 +1440,7 @@ def _message_budget_tokens(spec: AgentSpec, runtime: AgentRuntime, goal: Any) ->
     prompt_tokens = count_text_tokens(build_system_prompt(spec, runtime, goal)) + count_schema_tokens(schemas)
     return ContextBudget.for_model(
         spec.model.model, context_window=spec.model.context_window, reserved_prompt_tokens=prompt_tokens,
+        reserved_output_tokens=spec.model.reserved_output_tokens,
     ).effective_max_tokens
 
 
@@ -1358,6 +1510,7 @@ class _HistoryAttachments:
         if question.get("role") != "user_query" or not attachments or not context.blob_store:
             return
         from app.utils.image_admission import admission_from_state
+        from app.utils.record_access import attachment_reader_id
 
         state = context.tool_state
         outcomes: list[Any] = []
@@ -1367,11 +1520,13 @@ class _HistoryAttachments:
             is_multimodal_llm=context.is_multimodal_llm,
             image_budget=state["image_budget"],
             image_admission=admission_from_state(state),
-            user_id=context.user_id,
+            user_id=attachment_reader_id(context.user_id, context.user_info),
             graph_provider=context.graph_provider,
             is_service_account=context.is_service_account,
             render_budget=self._budget,
             outcomes=outcomes,
+            conversation_id=context.conversation_id,
+            acl_version=context.acl_version,
         )
         self._rendered[index] = (text, image_blocks, outcomes)
 
@@ -1431,6 +1586,108 @@ def _opens_an_exchange(turn: dict[str, Any]) -> bool:
     return _opens_a_new_question(turn) and not is_tool_approval_resume_query(str(turn.get("content") or ""))
 
 
+async def history_messages(
+    previous_conversations: list[dict[str, Any]],
+    context: "AgentContext",
+    *,
+    message_budget_tokens: int | None = None,
+) -> list[Message]:
+    """Prior turns as the messages the model sees before this request's goal —
+    the agent-loop equivalent of `nodes.py::_build_conversation_messages`. A
+    durable run renders the history it imported with this same function.
+
+    What is replayed fits the history share of `message_budget_tokens`
+    (`history_window.py`): the newest exchanges whole, older ones reduced
+    to question, answer opening and tool names, the oldest left out with a
+    note saying how many. Document attachments of exchanges kept whole are
+    rendered from blob storage within the history's attachment share;
+    others are named with how to read them. ``virtual_record_id_to_result``
+    and ``citation_ref_mapper`` are populated as a side-effect so
+    ``dynamic_fetch_full_record`` remains available.
+
+    `message_budget_tokens` is the budget the run's model calls will have;
+    without it the model's window alone sizes it.
+    """
+    from app.agent_loop_lib.core.tokens import count_tokens
+    from app.utils.render_budget import RenderBudget
+
+    if message_budget_tokens is None:
+        message_budget_tokens = default_message_budget(context)
+    history_tokens = share_tokens(message_budget_tokens, HISTORY_SHARE)
+    exchanges = split_exchanges(previous_conversations, _opens_an_exchange)
+
+    attachments = _HistoryAttachments(context, RenderBudget(max_chars=earlier_attachment_chars(history_tokens)))
+    # Newest first, and only as far back as exchanges could still be kept
+    # whole: when the share runs out it is the oldest files that are named,
+    # and an exchange that will be reduced costs no blob read or image slot.
+    spent = 0
+    for index in range(len(exchanges) - 1, -1, -1):
+        spent += exchange_tokens(exchanges[index])
+        if spent > history_tokens:
+            break
+        await attachments.render(index, exchanges[index])
+        spent += attachments.tokens(index)
+    plan = plan_history(exchanges, history_tokens, [attachments.tokens(i) for i in range(len(exchanges))])
+
+    renderer = get_chat_extension().history_renderer(context)
+    history: list[Message] = []
+    if plan.omitted:
+        history.append(UserMessage(content=omitted_note(plan.omitted), injected=True))
+    tool_results_at: dict[str, int] = {}
+    after_answer = False
+    # Who asked for the newest reply (`askedByRef`): an approval answer folds only into its own person's turn.
+    last_reply_by: Any = None
+    unanswered = 0
+    # Tracked by row rather than read off the last message: a room's notes, quotes and shared
+    # answers replay as user messages too, and none of them is a question left without an answer.
+    question_open = False
+    for index in plan.kept:
+        whole = index in plan.whole
+        for position, turn in enumerate(exchanges[index] if whole else reduce_exchange(exchanges[index])):
+            if turn.get("role") == "user_query" and is_tool_approval_resume_query(str(turn.get("content") or "")):
+                after_answer = True
+                if last_reply_by == turn.get("authorRef"):
+                    _drop_closing_text(history)
+                    continue
+                # Someone else wrote after the turn it answers: their rows stay, the turn's closing words go
+                # where they are (`_append_turn`), and this answer is the person's words between their rows and
+                # the reply that carries the turn on.
+            messages = _convert_conversation_turn(turn, renderer=renderer)
+            if messages and _opens_a_new_question(turn) and question_open:
+                history.append(AssistantMessage(content=UNANSWERED_ANSWER))
+                unanswered += 1
+            if turn.get("role") == "user_query" and messages and turn.get("attachments"):
+                attachments.attach(messages[0], index, turn, whole=whole and position == 0)
+            _append_turn(history, messages, tool_results_at, fold=after_answer and turn.get("role") == "bot_response")
+            after_answer = after_answer and turn.get("role") != "bot_response"
+            if turn.get("role") == "bot_response":
+                last_reply_by = turn.get("askedByRef")
+            if messages and turn.get("role") in ("user_query", "bot_response"):
+                question_open = turn.get("role") == "user_query"
+
+    # The run adds the current request next.
+    if question_open:
+        history.append(AssistantMessage(content=UNANSWERED_ANSWER))
+        unanswered += 1
+
+    # After the fold: folding an approval answer relies on its repeated id.
+    dedupe_tool_call_ids(history, set())
+    # Covered by the earlier rows they came from, which are the answer's parents.
+    note_history_results(m.tool_call_id for m in history if isinstance(m, ToolMessage) and m.tool_call_id)
+    statuses = [turn.get("status") for turn in previous_conversations if turn.get("role") == "bot_response"]
+    logger.info(
+        "history_seeded run_id=%s conversation_id=%s turns=%d exchanges=%d whole=%d reduced=%d omitted=%d "
+        "messages=%d tokens=%d share=%d failed=%d stopped=%d unanswered=%d "
+        "attachment_chars=%d attachments_truncated=%d attachments_named=%d",
+        context.run_id, context.conversation_id, len(previous_conversations), len(exchanges),
+        len(plan.whole), plan.reduced, plan.omitted, len(history), count_tokens(history), history_tokens,
+        statuses.count(FAILED), statuses.count(STOPPED), unanswered,
+        attachments.chars_rendered(plan.whole), attachments.truncated(plan.whole),
+        attachments.named,
+    )
+    return history
+
+
 def _inject_images_into_message(
     msg: UserMessage,
     image_blocks: list[dict[str, Any]],
@@ -1478,209 +1735,12 @@ _NEUTRAL_NOTE_HEADER = "About these findings:"
 _EMPTY_ANSWER_FALLBACK = "I wasn't able to generate a response. Please try rephrasing."
 
 
-def is_ask_user_question_resume_query(text: str | None) -> bool:
-    return isinstance(text, str) and text.lstrip().startswith(ASK_USER_QUESTION_RESUME_PREFIX)
-
-
 def _is_empty_fallback_assistant(msg: Message) -> bool:
     return (
         isinstance(msg, AssistantMessage)
         and not msg.tool_calls
         and (msg.text or "").strip() == _EMPTY_ANSWER_FALLBACK
     )
-
-
-def _question_key(text: str) -> str:
-    """Two askings of one question differ in case, spacing or the closing mark (as the card compares them)."""
-    return re.sub(r"[\s?!.:]+$", "", re.sub(r"\s+", " ", text.lower())).strip()
-
-
-_ANSWER_LINE = re.compile(r'^\s*\d+\.\s*"(.*)"\s*→', re.MULTILINE)
-
-
-def _answered_questions(answers: str | None) -> set[str]:
-    """The questions a `User selections:` reply answers: one `N. "question" → answer` line each."""
-    return {_question_key(q) for q in _ANSWER_LINE.findall(answers or "")}
-
-
-def _asked_questions(*values: Any) -> set[str]:  # noqa: ANN401
-    """Question texts in an ask_user_question call's arguments or result, parsed or as JSON."""
-    found: set[str] = set()
-    stack = list(values)
-    while stack:
-        value = stack.pop()
-        if isinstance(value, str):
-            try:
-                value = json.loads(value)
-            except ValueError:
-                continue
-        if isinstance(value, dict):
-            question = value.get("question")
-            if isinstance(question, str):
-                found.add(_question_key(question))
-            stack.extend(v for v in value.values() if isinstance(v, (dict, list)))
-        elif isinstance(value, list):
-            stack.extend(value)
-    return found
-
-
-def _turn_asked_questions(turn: dict[str, Any]) -> set[str] | None:
-    """What a saved bot turn asked with ask_user_question; None when it asked nothing."""
-    rows = [
-        row for row in turn.get("tool_results") or []
-        if isinstance(row, dict) and "ask_user_question" in str(row.get("tool_name") or "")
-    ]
-    if not rows:
-        return None
-    return _asked_questions(*(v for row in rows for v in (row.get("args"), row.get("result"))))
-
-
-def _turn_showed_card(turn: Any) -> bool:  # noqa: ANN401
-    """A saved bot turn that put a question card in front of the user; a failed call showed none."""
-    return isinstance(turn, dict) and turn.get("role") == "bot_response" and any(
-        isinstance(row, dict)
-        and "ask_user_question" in str(row.get("tool_name") or "")
-        and row.get("status") != "error"
-        for row in turn.get("tool_results") or []
-    )
-
-
-def any_card_shown(previous_conversations: list[dict[str, Any]] | None) -> bool:
-    """Whether any saved reply put a question card in front of the user."""
-    return any(_turn_showed_card(turn) for turn in previous_conversations or [])
-
-
-def _is_card_reply(turns: list[dict[str, Any]], index: int) -> bool:
-    """A user message that answers a card: tapped answers to a card shown before it, or text typed
-    while the card was open. Answers with no card before them were run as a request of their own."""
-    content = str(turns[index].get("content") or "")
-    if is_ask_user_question_resume_query(content):
-        return any_card_shown(turns[:index])
-    return index > 0 and _turn_showed_card(turns[index - 1])
-
-
-def is_open_card_reply(previous_conversations: list[dict[str, Any]] | None, query: str | None) -> bool:
-    """Whether `query`, typed rather than tapped, answers the card the last reply ended on."""
-    if not isinstance(query, str) or not query.strip():
-        return False
-    if is_ask_user_question_resume_query(query) or is_tool_approval_resume_query(query):
-        return False
-    return bool(previous_conversations) and _turn_showed_card(previous_conversations[-1])
-
-
-def _request_cards(previous_conversations: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """The cards shown since the person's last request: the one this run answers, and any before it."""
-    turns = previous_conversations or []
-    cards: list[dict[str, Any]] = []
-    for index in range(len(turns) - 1, -1, -1):
-        turn = turns[index]
-        if turn.get("role") == "bot_response":
-            if _turn_showed_card(turn):
-                cards.append(turn)
-        elif turn.get("role") == "user_query" and not _is_card_reply(turns, index):
-            content = str(turn.get("content") or "")
-            if not is_tool_approval_resume_query(content):
-                break
-    return cards
-
-
-def cards_in_request(previous_conversations: list[dict[str, Any]] | None) -> int:
-    """How many cards the person's current request has shown."""
-    return len(_request_cards(previous_conversations))
-
-
-def questions_asked_in_request(previous_conversations: list[dict[str, Any]] | None) -> set[str]:
-    """The questions the current request's cards already put to the user (`_question_key` form).
-    A later request may need the same kind of answer again (a second bug, a new project), so only
-    the current request's questions are off limits, as a form's slots are scoped to its intent."""
-    asked: set[str] = set()
-    for turn in _request_cards(previous_conversations):
-        asked |= _turn_asked_questions(turn) or set()
-    return asked
-
-
-def card_already_answered(previous_conversations: list[dict[str, Any]] | None, answers: str | None) -> bool:
-    """Whether the card these `User selections:` answers are for has already had its reply, so
-    running them would repeat that work: a second tab, or a stale one. A failed answer leaves no
-    reply (errors are not in the history) and a stopped one did not finish, so either can be
-    sent again."""
-    if not is_ask_user_question_resume_query(answers):
-        return False
-    turns = previous_conversations or []
-    answered = _answered_questions(answers)
-    card_at: int | None = None
-    latest_card: int | None = None
-    for index, turn in enumerate(turns):
-        if not _turn_showed_card(turn):
-            continue
-        latest_card = index
-        if answered & (_turn_asked_questions(turn) or set()):
-            card_at = index
-    card_at = card_at if card_at is not None else latest_card
-    if card_at is None:
-        return False
-    card_questions = _turn_asked_questions(turns[card_at]) or set()
-    replied = False
-    for index in range(card_at + 1, len(turns)):
-        turn = turns[index]
-        if turn.get("role") == "user_query":
-            content = str(turn.get("content") or "")
-            # Only this card's own answers count, or text typed while it was the open card: the
-            # answers to another card, or a later request, leave it unanswered.
-            if is_ask_user_question_resume_query(content):
-                replied = bool(_answered_questions(content) & card_questions)
-            elif not is_tool_approval_resume_query(content):
-                replied = index == card_at + 1
-        elif turn.get("role") == "bot_response" and replied and turn.get("status") != "stopped" and (
-            str(turn.get("content") or "").strip() or _turn_showed_card(turn)
-        ):
-            return True
-    return False
-
-
-def last_real_user_query(
-    previous_conversations: list[dict[str, Any]] | None,
-    fallback: str,
-    *,
-    answers: str | None = None,
-) -> str:
-    """Original user goal when this request answers a card (ask_user_question or a tool approval).
-
-    `answers` (an ask_user_question reply) picks the user text that opened the card it answers, not
-    the latest chat: resuming from a later chat made the model redo that reply and the UI painted it
-    onto the card. A card is matched by its question text, so an older card left open while a newer
-    one was answered keeps its own goal; without a match the latest card is the one.
-    """
-    turns = previous_conversations or []
-    if answers is not None:
-        answered = _answered_questions(answers)
-        latest_card: str | None = None
-        matching_card: str | None = None
-        last_user: str | None = None
-        for index, turn in enumerate(turns):
-            role = turn.get("role")
-            content = str(turn.get("content") or "").strip()
-            if role == "user_query":
-                if content and not _is_card_reply(turns, index) and not is_tool_approval_resume_query(content):
-                    last_user = content
-            elif role == "bot_response" and last_user:
-                asked = _turn_asked_questions(turn)
-                if asked is None:
-                    continue
-                latest_card = last_user
-                if answered & asked:
-                    matching_card = last_user
-        goal = matching_card or latest_card
-        if goal:
-            return goal
-    for index in range(len(turns) - 1, -1, -1):
-        turn = turns[index]
-        if turn.get("role") != "user_query":
-            continue
-        content = str(turn.get("content") or "").strip()
-        if content and not _is_card_reply(turns, index) and not is_tool_approval_resume_query(content):
-            return content
-    return fallback
 
 
 def _find_ask_user_question_call(
@@ -1707,11 +1767,6 @@ def _find_ask_user_question_call(
             tool_call_id = call.id
             break
     return keep_through, tool_call_id
-
-
-def _ends_on_open_question(history: list[Message]) -> bool:
-    """Whether the last message is the person's, with no answer after it."""
-    return bool(history) and isinstance(history[-1], UserMessage) and not history[-1].injected
 
 
 def _opens_a_new_question(turn: dict[str, Any]) -> bool:
@@ -1743,6 +1798,8 @@ def _append_turn(history: list[Message], messages: list[Message], tool_results_a
         return isinstance(earlier, ToolMessage) and isinstance(earlier.content, str) and earlier.content.startswith(WAITING_PREFIX)
 
     repeated = {m.tool_call_id for m in messages if isinstance(m, ToolMessage) and _foldable(m.tool_call_id)}
+    for call_id in repeated:
+        _fold_away_closing_words(history, tool_results_at[call_id], tool_results_at)
     for message in messages:
         kept = message
         if isinstance(message, ToolMessage) and message.tool_call_id in repeated:
@@ -1756,6 +1813,24 @@ def _append_turn(history: list[Message], messages: list[Message], tool_results_a
         if isinstance(kept, ToolMessage) and kept.tool_call_id:
             tool_results_at[kept.tool_call_id] = len(history)
         history.append(kept)
+
+
+def _fold_away_closing_words(history: list[Message], result_at: int, tool_results_at: dict[str, int]) -> None:
+    """The closing words of the turn whose waiting result is at `result_at`, still there when other
+    people's rows followed that turn: they go, and those rows stay. The results recorded after them
+    move up by as many places, so `tool_results_at` still points at each."""
+    start = result_at + 1
+    while start < len(history) and isinstance(history[start], ToolMessage):
+        start += 1
+    stop = start
+    while stop < len(history) and parked_turn.closes_a_stopped_turn(history[stop]):
+        stop += 1
+    if stop == start:
+        return
+    del history[start:stop]
+    for call_id, at in tool_results_at.items():
+        if at >= stop:
+            tool_results_at[call_id] = at - (stop - start)
 
 
 _NO_PREFERENCE = "[No preference]"
@@ -1845,6 +1920,10 @@ async def inject_ask_user_question_resume(
                 arguments={},
             )],
         ))
+        # No model made this call, so it is tagged here as the label hooks tag one that runs: its
+        # result is the person's own answers.
+        note_tool_started(tool_call_id, "/tools/internaltools/ask_user_question", "internaltools__ask_user_question")
+        note_tool_finished(tool_call_id)
     else:
         # Calls made alongside the question ran; their results stay with them.
         alongside = {call.id for call in messages[keep_through].tool_calls} - {tool_call_id}
@@ -1868,7 +1947,9 @@ def _scrub_legacy_system_note(text: str) -> str:
     return text.replace(_V2_NOTE_HEADER, _NEUTRAL_NOTE_HEADER)
 
 
-def _convert_conversation_turn(turn: dict[str, Any]) -> list[Message]:
+def _convert_conversation_turn(
+    turn: dict[str, Any], *, renderer: HistoryTurnRenderer | None = None,
+) -> list[Message]:
     """One `previousConversations` entry -> zero or more agent-loop
     `Message`s. `user_query` is always a single `UserMessage`.
 
@@ -1897,10 +1978,12 @@ def _convert_conversation_turn(turn: dict[str, Any]) -> list[Message]:
     content = str(turn.get("content", "")).strip()
 
     if role == "user_query":
-        return [UserMessage(content=content)] if content else []
+        if not content:
+            return []
+        return [UserMessage(content=renderer.user_text(content, turn) if renderer else content)]
 
     if role != "bot_response":
-        return []
+        return renderer.other_turn(role, content, turn) if renderer else []
     content = replayed_answer(content, turn.get("status"))
 
     messages: list[Message] = []
@@ -1977,8 +2060,11 @@ def _convert_conversation_turn(turn: dict[str, Any]) -> list[Message]:
         messages.append(AssistantMessage(content=[], tool_calls=tool_calls))
         messages.extend(tool_messages)
     if content:
-        messages.append(AssistantMessage(content=_scrub_legacy_system_note(content)))
+        answer = _scrub_legacy_system_note(content)
+        if renderer:
+            answer = renderer.answer_text(answer, turn)
+        messages.append(AssistantMessage(content=answer))
     return messages
 
 
-__all__ = ["PipesHubAgentFactory"]
+__all__ = ["PipesHubAgentFactory", "history_messages"]

@@ -5,8 +5,12 @@ import { pagePaddingX } from '@/app/components/ui/responsive';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useAuthStore, UsersPageHeaderActions } from '@/config';
+import { useAuthStore, useMemberAccountActions, UsersPageHeaderActions } from '@/config';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { asSentence } from '@/lib/api/error-description';
+import { useNewestRequest } from '@/lib/hooks/use-newest-request';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { formatDate } from '@/lib/utils/formatters';
 import { FilterDropdown, DateRangePicker } from '@/app/components/ui';
@@ -25,17 +29,24 @@ import {
 } from '../components';
 import type { BulkAction } from '../components';
 import type { ColumnConfig } from '../components';
+import { isOwnerHandoverRefusal } from '../components/owner-handover';
 import type { FilterChipConfig } from '../components/entity-filter-bar';
 import type { RowAction } from '../components/entity-row-action-menu';
-import { isProcessedError } from '@/lib/api';
-import { USER_ROLES, INVITE_ROLE_OPTIONS, isMaxOrgAdminsErrorMessage, userRoleLabel } from '../constants';
+import { USER_ROLES, INVITE_ROLE_OPTIONS, userRoleLabel } from '../constants';
 import { useUsersStore } from './store';
-import { UsersApi } from './api';
-import { ProfileApi } from '../profile/api';
+import { UsersApi, type BulkResult } from './api';
+import { describeBulkFailures } from './bulk-failures';
+import { useChangeRole } from './use-change-role';
 import { SmtpApi } from '../mail/api';
 import type { User } from './types';
 import { dateFilterToRange } from './date-filter';
 import { InviteUsersSidebar, UserProfileSidebar } from './components';
+import { RemoveUserDialog, removedUserDescription } from './components/remove-user-dialog';
+import {
+  DeactivateUserDialog,
+  userStatus,
+  type AccountSwitch,
+} from './components/deactivate-user-dialog';
 import { PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
 
 // ========================================
@@ -66,6 +77,18 @@ const STATUS_OPTIONS = [
 // Page Component
 // ========================================
 
+/** The list a bulk action's selection belongs to: page, page size, search and filters. */
+type BulkListView = readonly unknown[];
+
+function currentBulkListView(): BulkListView {
+  const { page, limit, searchQuery, filters } = useUsersStore.getState();
+  return [page, limit, searchQuery, filters];
+}
+
+function isSameBulkListView(a: BulkListView, b: BulkListView): boolean {
+  return a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+}
+
 function UsersPageContent() {
   const { t } = useTranslation();
   const currentUser = useAuthStore((s) => s.user);
@@ -74,6 +97,7 @@ function UsersPageContent() {
   const searchParams = useSearchParams();
   const isAdmin = useUserStore(selectIsAdmin);
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
+  const memberActions = useMemberAccountActions(isAdmin);
 
   // Remove user confirmation state
   const [removeTarget, setRemoveTarget] = useState<User | null>(null);
@@ -83,6 +107,8 @@ function UsersPageContent() {
   const [cancelInviteTarget, setCancelInviteTarget] = useState<User | null>(null);
   const [isCancellingInvite, setIsCancellingInvite] = useState(false);
   const [unblockTarget, setUnblockTarget] = useState<User | null>(null);
+  const [accountSwitch, setAccountSwitch] = useState<{ user: User; action: AccountSwitch } | null>(null);
+  const [isSwitchingAccount, setIsSwitchingAccount] = useState(false);
   const [isUnblocking, setIsUnblocking] = useState(false);
   const [roleChangeTarget, setRoleChangeTarget] = useState<{
     user: User;
@@ -141,7 +167,9 @@ function UsersPageContent() {
   }, []);
 
   // ── Fetch users (server-paginated + server-filtered) ──────────────────
+  const beginRequest = useNewestRequest();
   const fetchUsers = useCallback(async () => {
+    const isStale = beginRequest();
     setLoading(true);
     setError(null);
     try {
@@ -195,27 +223,41 @@ function UsersPageContent() {
       params.joinedTo = joined.to;
 
       const result = await UsersApi.fetchMergedUsers(params);
+      if (isStale()) return;
       setUsers(result.users, result.totalCount);
 
       // Restore profile panel when navigating directly to ?panel=profile&userId=xxx
       const pendingId = pendingProfileUserIdRef.current;
       if (pendingId) {
-        const match = result.users.find((u) => u.userId === pendingId);
-        if (match) openProfilePanel(match);
+        // Not on this page (the list holds 25, or a search left from before narrows it): look the person up.
+        const match = result.users.find((u) => u.userId === pendingId) ?? (await UsersApi.findListedUser(pendingId));
+        // While it was looked up, a newer list request may own the restoring, or another panel been chosen: then
+        // this one opens nothing (a newer request still restores while the address names the person).
+        if (isStale() || pendingProfileUserIdRef.current !== pendingId) return;
+        const panels = useUsersStore.getState();
+        const chosen = panels.isInvitePanelOpen || (panels.isProfilePanelOpen && panels.profileUser?.userId !== pendingId);
+        if (match && !chosen) openProfilePanel(match);
         // Always clear so subsequent fetches don't re-open
         pendingProfileUserIdRef.current = null;
       }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to load users';
+      if (isStale()) return;
+      const message = getUserFacingErrorMessage(err, 'Failed to load users');
       setError(message);
     } finally {
-      setLoading(false);
+      if (!isStale()) setLoading(false);
     }
-  }, [page, limit, searchQuery, filters, setUsers, setLoading, setError, openProfilePanel]);
+  }, [beginRequest, page, limit, searchQuery, filters, setUsers, setLoading, setError, openProfilePanel]);
+
+  // A bulk action asks for a refresh when it ends rather than calling the
+  // `fetchUsers` of the render it started in: that one would load the page it
+  // started on, over the page (or search, filters) the user has moved to.
+  const [refreshRequests, setRefreshRequests] = useState(0);
+  const refreshCurrentView = useCallback(() => setRefreshRequests((n) => n + 1), []);
 
   useEffect(() => {
     fetchUsers();
-  }, [fetchUsers]);
+  }, [fetchUsers, refreshRequests]);
 
   // ── URL ↔ Store panel sync ──────────────────────────────────────────
   // Same pattern as groups page — see docs/url-driven-panel-state.md
@@ -226,6 +268,11 @@ function UsersPageContent() {
   useEffect(() => {
     const panel = searchParams.get('panel');
     const urlKey = panel ?? '';
+    // A profile still being restored from the address is no longer wanted once the address names another panel.
+    const restoring = pendingProfileUserIdRef.current;
+    if (restoring && (panel !== 'profile' || searchParams.get('userId') !== restoring)) {
+      pendingProfileUserIdRef.current = null;
+    }
 
     if (pendingUrlRef.current === urlKey) {
       pendingUrlRef.current = null;
@@ -417,58 +464,72 @@ function UsersPageContent() {
     [selectedUsersList]
   );
 
-  const handleBulkRemove = useCallback(async () => {
-    const userIds = selectedUsersList.map((u) => u.userId);
-    const { succeeded, failed } = await UsersApi.bulkRemoveUsers(userIds);
-    if (succeeded > 0) {
-      addToast({
-        variant: 'success',
-        title: t('workspace.users.bulk.removeSuccess', {
-          count: succeeded,
-          defaultValue: `${succeeded} user(s) removed from workspace`,
-        }),
-        duration: 3000,
-      });
-    }
-    if (failed > 0) {
+  /**
+   * One toast for a bulk action. When some items failed it is the error toast:
+   * how many went through, then who failed and the server's reason, grouped by
+   * reason. A success toast first would be replaced at once (one toast shows
+   * at a time). The people who failed stay selected, so a retry is one click.
+   * When the user moved to another page (or changed the search, filters or page
+   * size) while the action ran, the selection they made there is left alone:
+   * the failed people are not on that page.
+   */
+  const reportBulkResult = useCallback(
+    (
+      batch: User[],
+      startedOn: BulkListView,
+      { succeeded, failed }: BulkResult,
+      keys: { success: string; failure: string }
+    ) => {
+      // Nothing went through and nothing to report (every call was cancelled or
+      // the session ended): no "0 users removed", and the selection stays.
+      if (succeeded === 0 && failed.length === 0) return;
+      const sameView = isSameBulkListView(startedOn, currentBulkListView());
+      const successLine = t(keys.success, { count: succeeded });
+      if (failed.length === 0) {
+        addToast({ variant: 'success', title: successLine, duration: 3000 });
+        if (sameView) setSelectedUsers(new Set());
+        return;
+      }
+      const byUserId = new Map(batch.map((u) => [u.userId, u]));
+      const failures = describeBulkFailures(
+        failed,
+        (id) => byUserId.get(id)?.name || byUserId.get(id)?.email || id,
+        t
+      );
       addToast({
         variant: 'error',
-        title: t('workspace.users.bulk.removePartialError', {
-          count: failed,
-          defaultValue: `Failed to remove ${failed} user(s)`,
-        }),
-        duration: 5000,
+        title: t(keys.failure, { count: failed.length }),
+        description: succeeded > 0 ? `${asSentence(successLine)} ${failures}` : failures,
+        duration: 10000,
       });
-    }
-    setSelectedUsers(new Set());
-    fetchUsers();
-  }, [selectedUsersList, addToast, t, setSelectedUsers, fetchUsers]);
+      if (!sameView) return;
+      setSelectedUsers(
+        new Set(failed.map((f) => byUserId.get(f.id)?.id).filter((id): id is string => !!id))
+      );
+    },
+    [addToast, t, setSelectedUsers]
+  );
+
+  const handleBulkRemove = useCallback(async () => {
+    const batch = selectedUsersList;
+    const startedOn = currentBulkListView();
+    const result = await UsersApi.bulkRemoveUsers(batch.map((u) => u.userId));
+    reportBulkResult(batch, startedOn, result, {
+      success: 'workspace.users.bulk.removeSuccess',
+      failure: 'workspace.users.bulk.removePartialError',
+    });
+    refreshCurrentView();
+  }, [selectedUsersList, reportBulkResult, refreshCurrentView]);
 
   const handleBulkResendInvite = useCallback(async () => {
-    const userIds = selectedUsersList.map((u) => u.userId);
-    const { succeeded, failed } = await UsersApi.bulkResendInvites(userIds);
-    if (succeeded > 0) {
-      addToast({
-        variant: 'success',
-        title: t('workspace.users.bulk.resendSuccess', {
-          count: succeeded,
-          defaultValue: `Invite resent to ${succeeded} user(s)`,
-        }),
-        duration: 3000,
-      });
-    }
-    if (failed > 0) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.bulk.resendPartialError', {
-          count: failed,
-          defaultValue: `Failed to resend invite to ${failed} user(s)`,
-        }),
-        duration: 5000,
-      });
-    }
-    setSelectedUsers(new Set());
-  }, [selectedUsersList, addToast, t, setSelectedUsers]);
+    const batch = selectedUsersList;
+    const startedOn = currentBulkListView();
+    const result = await UsersApi.bulkResendInvites(batch.map((u) => u.userId));
+    reportBulkResult(batch, startedOn, result, {
+      success: 'workspace.users.bulk.resendSuccess',
+      failure: 'workspace.users.bulk.resendPartialError',
+    });
+  }, [selectedUsersList, reportBulkResult]);
 
   const showDemoteAdminBeforeCancelToast = useCallback(() => {
     addToast({
@@ -493,38 +554,15 @@ function UsersPageContent() {
       showDemoteAdminBeforeCancelToast();
       return;
     }
-    const userIds = selectedUsersList.map((u) => u.userId);
-    const { succeeded, failed } = await UsersApi.bulkCancelInvites(userIds);
-    if (succeeded > 0) {
-      addToast({
-        variant: 'success',
-        title: t('workspace.users.bulk.cancelSuccess', {
-          count: succeeded,
-          defaultValue: `${succeeded} invite(s) cancelled`,
-        }),
-        duration: 3000,
-      });
-    }
-    if (failed > 0) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.bulk.cancelPartialError', {
-          count: failed,
-          defaultValue: `Failed to cancel ${failed} invite(s)`,
-        }),
-        duration: 5000,
-      });
-    }
-    setSelectedUsers(new Set());
-    fetchUsers();
-  }, [
-    selectedUsersList,
-    addToast,
-    t,
-    setSelectedUsers,
-    fetchUsers,
-    showDemoteAdminBeforeCancelToast,
-  ]);
+    const batch = selectedUsersList;
+    const startedOn = currentBulkListView();
+    const result = await UsersApi.bulkCancelInvites(batch.map((u) => u.userId));
+    reportBulkResult(batch, startedOn, result, {
+      success: 'workspace.users.bulk.cancelSuccess',
+      failure: 'workspace.users.bulk.cancelPartialError',
+    });
+    refreshCurrentView();
+  }, [selectedUsersList, reportBulkResult, refreshCurrentView, showDemoteAdminBeforeCancelToast]);
 
   /** Bulk actions shown in the floating bar — varies by selection composition */
   const hasAdminSelected = useMemo(
@@ -612,11 +650,7 @@ function UsersPageContent() {
         label: t('workspace.users.columns.status'),
         width: '110px',
         render: (user) => (
-          <StatusBadge
-            status={
-              user.isBlocked ? 'Blocked' : user.hasLoggedIn ? 'Active' : 'Pending'
-            }
-          />
+          <StatusBadge status={userStatus(user)} />
         ),
       },
       {
@@ -626,7 +660,8 @@ function UsersPageContent() {
         width: '130px',
         render: (user) => (
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {user.updatedAtTimestamp ? formatDate(user.updatedAtTimestamp) : '-'}
+            {/* An invitation nobody accepted has no activity or join date yet. */}
+            {user.hasLoggedIn && user.updatedAtTimestamp ? formatDate(user.updatedAtTimestamp) : '-'}
           </Text>
         ),
       },
@@ -637,7 +672,7 @@ function UsersPageContent() {
         width: '130px',
         render: (user) => (
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {user.createdAtTimestamp ? formatDate(user.createdAtTimestamp) : '-'}
+            {user.hasLoggedIn && user.createdAtTimestamp ? formatDate(user.createdAtTimestamp) : '-'}
           </Text>
         ),
       },
@@ -663,27 +698,30 @@ function UsersPageContent() {
   }, [removeTarget]);
 
   // ── Row actions ────────────
-  const handleRemoveUser = useCallback(async () => {
+  const handleRemoveUser = useCallback(async (workspace: string, deleteData: boolean) => {
     if (!removeTarget) return;
     setIsRemoving(true);
     try {
-      await UsersApi.deleteUser(removeTarget.userId);
+      await UsersApi.deleteUser(removeTarget.userId, { deleteData });
       addToast({
         variant: 'success',
         title: t('workspace.users.actions.removeSuccess'),
-        description: t('workspace.users.actions.removeSuccessDescription', {
-          name: removeTarget.name || removeTarget.email,
-        }),
+        description: removedUserDescription(t, removeTarget, workspace),
         duration: 3000,
       });
       setRemoveTarget(null);
       fetchUsers();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.actions.removeError'),
-        duration: 5000,
-      });
+    } catch (error) {
+      if (isOwnerHandoverRefusal(error)) {
+        addToast({
+          variant: 'error',
+          title: t('workspace.users.actions.removeError'),
+          description: t('workspace.users.actions.removeNoAdminForHandover'),
+          duration: 8000,
+        });
+      } else {
+        toastApiFailure(error, t('workspace.users.actions.removeError'));
+      }
     } finally {
       setIsRemoving(false);
     }
@@ -722,12 +760,8 @@ function UsersPageContent() {
       });
       setCancelInviteTarget(null);
       fetchUsers();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.actions.cancelInviteError'),
-        duration: 5000,
-      });
+    } catch (error) {
+      toastApiFailure(error, t('workspace.users.actions.cancelInviteError'));
     } finally {
       setIsCancellingInvite(false);
     }
@@ -745,79 +779,41 @@ function UsersPageContent() {
       });
       setUnblockTarget(null);
       fetchUsers();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.actions.unblockError', 'Failed to unblock user'),
-        duration: 5000,
-      });
+    } catch (error) {
+      toastApiFailure(error, t('workspace.users.actions.unblockError', 'Failed to unblock user'));
     } finally {
       setIsUnblocking(false);
     }
   }, [unblockTarget, addToast, t, fetchUsers]);
 
+  const handleConfirmAccountSwitch = useCallback(async () => {
+    if (!accountSwitch) return;
+    const { user, action } = accountSwitch;
+    const name = user.name || user.email;
+    setIsSwitchingAccount(true);
+    try {
+      if (action === 'deactivate') await UsersApi.deactivateUser(user.userId);
+      else await UsersApi.reactivateUser(user.userId);
+      addToast({
+        variant: 'success',
+        title: t(`workspace.users.actions.${action}Success`),
+        description: t(`workspace.users.actions.${action}SuccessDescription`, { name }),
+        duration: 4000,
+      });
+      setAccountSwitch(null);
+      void fetchUsers();
+    } catch (error) {
+      toastApiFailure(error, t(`workspace.users.actions.${action}Error`));
+    } finally {
+      setIsSwitchingAccount(false);
+    }
+  }, [accountSwitch, addToast, t, fetchUsers]);
+
   const unblockConfirmKeyword =
     unblockTarget?.name?.trim() || unblockTarget?.email || '';
 
   // ── Change Role handler ──
-  const handleChangeRole = useCallback(
-    async (user: User, newRole: string) => {
-      const currentRole = user.role || 'Member';
-      if (newRole === currentRole) return;
-
-      try {
-        await ProfileApi.updateUser(
-          user.userId,
-          {
-            role: newRole === USER_ROLES.ADMIN ? 'admin' : 'member',
-          },
-          { suppressErrorToast: true },
-        );
-
-        addToast({
-          variant: 'success',
-          title: t('workspace.users.actions.changeRoleSuccess', 'Role updated'),
-          description: t(
-            'workspace.users.actions.changeRoleSuccessDescription',
-            {
-              name: user.name || user.email,
-              role: newRole,
-              defaultValue: `${user.name || user.email} is now ${newRole}`,
-            }
-          ),
-          duration: 3000,
-        });
-
-        // Refresh users list to reflect the change
-        fetchUsers();
-      } catch (err: unknown) {
-        const apiMessage = isProcessedError(err) ? err.message : undefined;
-        if (isMaxOrgAdminsErrorMessage(apiMessage)) {
-          addToast({
-            variant: 'error',
-            title: t(
-              'workspace.users.actions.maxAdminsReachedTitle',
-              'Cannot add another admin'
-            ),
-            description: t(
-              'workspace.users.actions.maxAdminsReached',
-              'An organization can have at most 5 admins.'
-            ),
-            duration: 5000,
-          });
-        } else {
-          addToast({
-            variant: 'error',
-            title: t('workspace.users.actions.changeRoleError', 'Failed to change role'),
-            ...(apiMessage ? { description: apiMessage } : {}),
-            duration: 5000,
-          });
-        }
-        throw err;
-      }
-    },
-    [addToast, t, fetchUsers]
-  );
+  const handleChangeRole = useChangeRole({ addToast, t, onChanged: fetchUsers });
 
   const requestChangeRole = useCallback((user: User, newRole: string) => {
     const currentRole = user.role || 'Member';
@@ -855,12 +851,8 @@ function UsersPageContent() {
           ),
           duration: 3000,
         });
-      } catch {
-        addToast({
-          variant: 'error',
-          title: t('workspace.users.actions.resendInviteError', 'Failed to resend invite'),
-          duration: 5000,
-        });
+      } catch (error) {
+        toastApiFailure(error, t('workspace.users.actions.resendInviteError', 'Failed to resend invite'));
       }
     },
     [addToast, t]
@@ -897,15 +889,35 @@ function UsersPageContent() {
       const isPending = !user.hasLoggedIn && user.isActive;
       // Expired: invited but never logged in and invite is no longer active
       const isPendingExpired = !user.hasLoggedIn && !user.isActive;
-      // Deactivated: has logged in before but account is now inactive
-      const isDeactivated = user.hasLoggedIn && !user.isActive;
+      // Deactivated by an admin (SEC-AZ-08), whatever else is true of the account
+      const isDeactivated = user.isDisabled === true;
       // Active: logged in and currently active
       const isActive = user.hasLoggedIn && user.isActive;
       const currentRole = user.role || 'Member';
 
       let actions: (RowAction | false)[];
 
-      if (user.isBlocked) {
+      if (isDeactivated) {
+        actions = [
+          {
+            icon: 'visibility',
+            label: t('workspace.users.actions.viewProfile'),
+            onClick: () => navigateToProfilePanel(user),
+          },
+          isAdmin && {
+            icon: 'person_check',
+            label: t('workspace.users.actions.reactivate'),
+            onClick: () => setAccountSwitch({ user, action: 'reactivate' }),
+          },
+          isAdmin && currentRole !== 'Admin' && {
+            icon: 'person_remove',
+            label: t('workspace.users.actions.removeFromWorkspace'),
+            variant: 'danger' as const,
+            separatorBefore: true,
+            onClick: () => setRemoveTarget(user),
+          },
+        ];
+      } else if (user.isBlocked) {
         actions = [
           {
             icon: 'visibility',
@@ -974,9 +986,6 @@ function UsersPageContent() {
             onClick: () => requestCancelInvite(user),
           },
         ];
-      } else if (isDeactivated) {
-        // TODO: Handle deactivated user — e.g. Reactivate, Remove from Workspace
-        actions = [];
       } else if (isActive && currentRole === 'Admin') {
         actions = [
           {
@@ -994,6 +1003,7 @@ function UsersPageContent() {
               options: ROLE_SUB_MENU_OPTIONS,
             },
           },
+          memberActions.action(user),
           isAdmin && {
             icon: 'person_remove',
             label: t('workspace.users.actions.removeFromWorkspace'),
@@ -1033,6 +1043,12 @@ function UsersPageContent() {
             },
           },
           isAdmin && {
+            icon: 'person_off',
+            label: t('workspace.users.actions.deactivate'),
+            onClick: () => setAccountSwitch({ user, action: 'deactivate' }),
+          },
+          memberActions.action(user),
+          isAdmin && {
             icon: 'person_remove',
             label: t('workspace.users.actions.removeFromWorkspace'),
             variant: 'danger' as const,
@@ -1056,6 +1072,7 @@ function UsersPageContent() {
       handleEditInvite,
       requestCancelInvite,
       ROLE_SUB_MENU_OPTIONS,
+      memberActions.action,
     ]
   );
 
@@ -1121,11 +1138,11 @@ function UsersPageContent() {
             gap="2"
             style={{ flex: 1, padding: 'var(--space-6)' }}
           >
-            <MaterialIcon name="filter_list_off" size={32} color="var(--slate-8)" />
+            <MaterialIcon name="filter_list_off" size={32} color="var(--slate-11)" />
             <Text size="2" weight="medium" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.users.noFilterResults', 'No users match the applied filters')}
             </Text>
-            <Text size="1" style={{ color: 'var(--slate-9)' }}>
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.users.noFilterResultsHint', 'Try adjusting or clearing the filters above')}
             </Text>
           </Flex>
@@ -1141,6 +1158,7 @@ function UsersPageContent() {
               renderRowActions={renderRowActions}
               isLoading={isLoading}
               onRowClick={(user) => navigateToProfilePanel(user)}
+              ariaLabel={t('workspace.users.title')}
             />
           </>
         )}
@@ -1178,6 +1196,8 @@ function UsersPageContent() {
       {/* User Profile Sidebar */}
       <UserProfileSidebar />
 
+      {memberActions.dialog}
+
       {/* Change Role Confirmation Dialog */}
       <ConfirmationDialog
         open={!!roleChangeTarget}
@@ -1199,35 +1219,19 @@ function UsersPageContent() {
         onConfirm={() => void handleConfirmChangeRole()}
       />
 
-      {/* Remove User Confirmation Dialog */}
-      <ConfirmationDialog
-        open={!!removeTarget}
-        onOpenChange={(open) => {
-          if (!open) setRemoveTarget(null);
-        }}
-        title={t('workspace.users.actions.removeUserTitle')}
-        message={
-          <>
-            {t('workspace.users.actions.removeUserMessage', {
-              email: removeTarget?.email || removeTarget?.name || '',
-              workspace: 'Pipeshub',
-            })}
-            {removeTargetAppCount ? (
-              <>
-                {' '}
-                {removeTargetAppCount === 1
-                  ? t('workspace.users.actions.removeUserOAuthAppsOne')
-                  : t('workspace.users.actions.removeUserOAuthAppsMany', {
-                      count: removeTargetAppCount,
-                    })}
-              </>
-            ) : null}
-          </>
-        }
-        confirmLabel={t('workspace.users.actions.removeButton')}
-        cancelLabel={t('workspace.users.actions.cancelButton')}
-        confirmVariant="danger"
+      <DeactivateUserDialog
+        target={accountSwitch?.user ?? null}
+        action={accountSwitch?.action ?? 'deactivate'}
+        isLoading={isSwitchingAccount}
+        onClose={() => setAccountSwitch(null)}
+        onConfirm={() => void handleConfirmAccountSwitch()}
+      />
+
+      <RemoveUserDialog
+        target={removeTarget}
+        oauthAppCount={removeTargetAppCount}
         isLoading={isRemoving}
+        onClose={() => setRemoveTarget(null)}
         onConfirm={handleRemoveUser}
       />
 

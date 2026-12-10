@@ -3,10 +3,9 @@
 import React, { useEffect, useState } from 'react';
 import { AlertDialog, Button, Checkbox, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { isAxiosError } from 'axios';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useUserStore, selectUserEmail } from '@/lib/store/user-store';
-import { extractApiErrorMessage, getUserFacingErrorMessage, processError } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { useConnectorsStore } from '../../store';
 import { useDemoDataStore } from '../store';
 import { findSampleAccounts, removeDemoData, type SampleAccount } from '../remove-demo-data';
@@ -16,14 +15,6 @@ interface RemoveDemoDataDialogProps {
   onOpenChange: (open: boolean) => void;
   /** Demo connector instances to delete. */
   connectorIds: string[];
-}
-
-function describeError(error: unknown, fallback: string): string {
-  if (isAxiosError(error)) {
-    const fromBody = extractApiErrorMessage(error.response?.data);
-    return getUserFacingErrorMessage(fromBody ? { message: fromBody } : processError(error), fallback);
-  }
-  return getUserFacingErrorMessage(error, fallback);
 }
 
 /**
@@ -71,7 +62,8 @@ export function RemoveDemoDataDialog({ open, onOpenChange, connectorIds }: Remov
           variant: 'warning',
           title: t('demoData.removeDialog.partialTitle'),
           description: t('demoData.removeDialog.partialDescription', {
-            emails: failedAccounts.map((a) => a.email).join(', '),
+            // Each account with the server's reason, so the admin knows what to fix before deleting it.
+            emails: failedAccounts.map((a) => (a.reason ? `${a.email} (${a.reason})` : a.email)).join(', '),
           }),
         });
       } else {
@@ -83,11 +75,7 @@ export function RemoveDemoDataDialog({ open, onOpenChange, connectorIds }: Remov
         });
       }
     } catch (error: unknown) {
-      addToast({
-        variant: 'error',
-        title: t('demoData.removeDialog.errorTitle'),
-        description: describeError(error, t('demoData.removeDialog.errorDescription')),
-      });
+      toastApiFailure(error, t('demoData.removeDialog.errorTitle'), t('demoData.removeDialog.errorDescription'));
     } finally {
       setBusy(false);
     }

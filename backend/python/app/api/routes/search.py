@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -18,7 +19,10 @@ from app.agents.actions.knowledge_graph.ops.outside_dates import (
     shown_ids,
     wants_outside_dates,
 )
-from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
+from app.agents.actions.knowledge_graph.ops.time_range import (
+    parse_time_range,
+    with_request_field_names,
+)
 from app.agents.actions.knowledge_graph.ops.timeline import (
     PERIOD_SEARCH_LIMIT,
     auto_timeline_field,
@@ -37,10 +41,13 @@ from app.api.middlewares.auth import (
 from app.api.routes.chatbot import load_entity_vector_store
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import OAuthScopes
-from app.core.org_context import current_org_id, spawn_in_request
+from app.core.org_context import current_org_id, peek, spawn_in_request
 from app.edition_config import resolve_llm_for_search
 from app.exceptions.fastapi_responses import Status
+from app.models.blocks import BlockSubType, BlockType
+from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.demo_data.chat import demo_exclusions_for_run
+from app.modules.retrieval.allowed_scope import is_record_level
 from app.modules.retrieval.entity_permissions import (
     SEARCH_DEADLINE_SECONDS as ENTITY_SEARCH_DEADLINE_SECONDS,
 )
@@ -50,11 +57,15 @@ from app.modules.retrieval.filter_schema import (
     TAXONOMY_FILTER_KEYS,
     validate_request_filters,
 )
-from app.modules.retrieval.retrieval_service import RetrievalService
+from app.modules.retrieval.retrieval_service import (
+    SEARCH_TIMED_OUT_MESSAGE,
+    RetrievalService,
+)
 from app.modules.retrieval.selection_scope import (
     limits_rows,
     resolve_request_scopes,
     resolve_user_key,
+    unreached_source_ids,
     within_connection,
 )
 from app.modules.retrieval.title_hits import UnindexedMatch, find_unindexed_matches
@@ -122,8 +133,16 @@ class SearchQuery(BaseModel):
     # on that date, and a plain ranked search otherwise. "off" is always the
     # plain ranked search.
     timeline: Literal["created", "modified", "off"] | None = None
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
 
     _validate_filters = field_validator("filters")(validate_request_filters)
+
+
+def _code_scope_kwargs(body: "SearchQuery | RetrieveQuery") -> dict[str, str]:
+    """``code_vector_scope`` for the search, only when the request set it, so other requests make the call they always made."""
+    return {"code_vector_scope": body.codeVectorScope} if body.codeVectorScope else {}
 
 
 DEFAULT_RETRIEVE_LIMIT = 8
@@ -156,31 +175,19 @@ class RetrieveQuery(BaseModel):
     # Off by default, unlike /search: a retrieval call is latency-bound, and the
     # caller usually wrote the query itself.
     rewriteQuery: bool = False
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
 
     _validate_filters = field_validator("filters")(validate_request_filters)
 
-
-# The parser names the assistant tool's parameters; this route receives the
-# camelCase fields of the request body.
-_REQUEST_FIELD_NAMES = {
-    "created_after": "createdAfter",
-    "created_before": "createdBefore",
-    "modified_after": "modifiedAfter",
-    "modified_before": "modifiedBefore",
-}
-_LABEL = "|".join(_REQUEST_FIELD_NAMES)
-# Only the parser's labels: the one that opens the message, and the second
-# bound of "x must be on or before y". A rejected value quoted later in the
-# message is left as the caller sent it.
-_LEADING_LABEL = re.compile(rf"^({_LABEL})\b")
-_RANGE_LABEL = re.compile(rf"^(\w+ must be on or before )({_LABEL})( — )")
-
-
-def _with_request_field_names(message: str) -> str:
-    message = _LEADING_LABEL.sub(lambda m: _REQUEST_FIELD_NAMES[m.group(1)], message)
-    return _RANGE_LABEL.sub(
-        lambda m: m.group(1) + _REQUEST_FIELD_NAMES[m.group(2)] + m.group(3), message
-    )
+    @field_validator("query")
+    @classmethod
+    def _query_has_text(cls, query: str) -> str:
+        # Spaces alone would run a search for nothing; refused like an empty query.
+        if not query.strip():
+            raise ValueError("Query is required.")
+        return query
 
 
 # The request fields that bound a timeline's span, and the time-range keys
@@ -206,7 +213,7 @@ def _search_time_range(body: "SearchQuery | RetrieveQuery") -> dict[str, int] | 
     )
     if error is not None:
         message = json.loads(error).get("message", "Invalid date filter.")
-        raise HTTPException(status_code=400, detail=_with_request_field_names(message))
+        raise HTTPException(status_code=400, detail=with_request_field_names(message))
     return time_range
 
 
@@ -457,10 +464,7 @@ async def _timeline_search(
 # fixed sentence: Node passes a 503's message on only when it is listed word for
 # word in READER_WRITTEN_MESSAGES (backend/nodejs/apps/src/libs/errors/
 # reader-friendly.ts), so the deadline itself is logged, not said.
-SEARCH_TIMED_OUT_MESSAGE = (
-    "This search took too long, so it was stopped and no results are shown. "
-    "Try again, or narrow it with filters or a shorter date range."
-)
+# (``SEARCH_TIMED_OUT_MESSAGE`` lives in retrieval_service: a search under people that runs out of time says it too.)
 
 
 def _timed_out_response(seconds: float) -> dict[str, Any]:
@@ -471,6 +475,17 @@ def _timed_out_response(seconds: float) -> dict[str, Any]:
         "status_code": 503,
         "message": SEARCH_TIMED_OUT_MESSAGE,
     }
+
+
+# Fixed, matching EMBEDDING_RATE_LIMITED_MESSAGE: the provider's own wait tells how busy the provider account is.
+_RATE_LIMITED_RETRY_AFTER_SECONDS = 60
+
+
+def _failed_search_headers(results: dict[str, Any]) -> dict[str, str] | None:
+    """Retry-After for a search the embedding provider refused as rate limited, else None."""
+    if results.get("status") != Status.EMBEDDING_RATE_LIMITED.value:
+        return None
+    return {"Retry-After": str(_RATE_LIMITED_RETRY_AFTER_SECONDS)}
 
 
 # A date-bounded search that found nothing in its dates answers 404 (no
@@ -549,10 +564,10 @@ async def _unindexed_matches(
         if limits_rows(filter_groups):
             # Apps a selection or limit reaches only through folders or records
             # are not in ``apps``; without them a strict scope reaches nothing.
-            user_key = await resolve_user_key(graph_provider, user_id)
+            user_key = await resolve_user_key(graph_provider, user_id, org_id)
             if user_key:
                 _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filter_groups)
-                source_ids += [c for sc in scopes for c in sorted(sc.connector_ids - sc.app_ids)]
+                source_ids += unreached_source_ids(scopes)
         context = await get_entity_access_context(
             None,
             graph_provider,
@@ -594,7 +609,25 @@ def _with_unindexed_matches(results: dict[str, Any], matches: list[UnindexedMatc
     return payload
 
 
-@router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE))])
+_logger = logging.getLogger(__name__)
+
+
+async def _model_rewrite_allowed(config_service: ConfigurationService) -> bool:
+    """Whether the org's AI mode lets a model rewrite and expand the query. A Private mode that keeps those side
+    calls off, or a mode that cannot be decided now, searches the query as typed: retrieval needs no chat model."""
+    from app.agents.chat_modes.private_mode import chat_profile
+    from app.core.org_context import bound_org_id
+
+    try:
+        profile = await chat_profile(config_service, bound_org_id())
+    except Exception:
+        _logger.warning("search.rewrite_skipped", extra={"reason": "ai_mode_unavailable"})
+        return False
+    return profile.side_call("rewrite") and profile.side_call("expansion")
+
+
+# Node's POST /search accepts semantic:read or semantic:write.
+@router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE, OAuthScopes.SEMANTIC_READ))])
 @inject
 async def search(
     request: Request,
@@ -625,7 +658,7 @@ async def search(
                 config_service=container.config_service(),
                 container=container,
             ):
-                if body.rewriteQuery:
+                if body.rewriteQuery and await _model_rewrite_allowed(container.config_service()):
                     queries = await _rewritten_queries(request, retrieval_service, body.query, logger)
                 else:
                     queries = _queries_for_search(body.query, None, None)
@@ -641,11 +674,12 @@ async def search(
                         filter_groups=filter_groups,
                         knowledge_search=True,
                         time_range=bounds,
+                        **_code_scope_kwargs(body),
                     )
 
-                # Names are not matched by date or entity filters, so a search with
-                # either would list records outside it. Runs beside the content search.
-                if span is None and not time_range and not any(
+                # Names are not matched by date, entity, people or type filters, so a search
+                # with any of them would list records outside it. Runs beside the content search.
+                if span is None and not time_range and not is_record_level(filter_groups) and not any(
                     filter_groups.get(key) for key in (ENTITY_FILTERS_KEY, *TAXONOMY_FILTER_KEYS)
                 ):
                     by_name_task = spawn_in_request(
@@ -665,7 +699,10 @@ async def search(
                 if span is None:
                     # A timeline's ``limit`` is per period, so only a ranked search is cut.
                     results = _apply_result_limit(results, limit, body.query)
-                if by_name_task is not None and (matches := await by_name_task):
+                if by_name_task is not None and results.get("status_code") not in (200, 404):
+                    # An error (a filter too broad, an outage) lists no titles: the lookup stops here.
+                    by_name_task.cancel()
+                elif by_name_task is not None and (matches := await by_name_task):
                     results = _with_unindexed_matches(results, matches)
                 await hide_record_parents_outside_connection(
                     request, graph_provider, request.state.user.get("orgId"), request.state.user.get("userId"), results,
@@ -697,7 +734,9 @@ async def search(
                     "search_type": "timeline" if timeline else "search",
                 })
 
-                return JSONResponse(status_code=custom_status_code, content=results)
+                return JSONResponse(
+                    status_code=custom_status_code, content=results, headers=_failed_search_headers(results),
+                )
 
     except HTTPException:
         raise
@@ -731,6 +770,182 @@ _EMPTY_RETRIEVAL_STATUSES = {
 }
 
 
+# A passage that is one Markdown heading and nothing else, e.g. "# New Hire Guide".
+_HEADING_ONLY = re.compile(r"#{1,6}[ \t]+\S[^\n]*")
+
+
+def _is_heading_only(hit: dict[str, Any]) -> bool:
+    """A heading block of its document, or a passage that is one Markdown heading line."""
+    text = hit.get("content")
+    if not isinstance(text, str) or "\n" in text.strip():
+        return False
+    if hit.get("block_sub_type") == BlockSubType.HEADING.value:
+        return True
+    # "# configuration" in a code block is a comment, not a heading.
+    if hit.get("block_type") not in (None, BlockType.TEXT.value):
+        return False
+    return _HEADING_ONLY.fullmatch(text.strip()) is not None
+
+
+def _chunk_id(hit: dict[str, Any], md: dict[str, Any]) -> str:
+    """``<virtual record id>:<block>``, stable across calls for the same indexed block."""
+    block = hit.get("block_index")
+    if block is None:
+        # A record's summary is not one block of the record, so it has no index.
+        block = "summary" if hit.get("block_type") == BlockType.RECORD_SUMMARY.value else "record"
+    return f"{hit.get('virtual_record_id') or md.get('virtualRecordId')}:{block}"
+
+
+def _block_key(hit: dict[str, Any]) -> tuple[str, int] | None:
+    vid = hit.get("virtual_record_id") or (hit.get("metadata") or {}).get("virtualRecordId")
+    block = hit.get("block_index")
+    if not vid or not isinstance(block, int) or isinstance(block, bool):
+        return None
+    return str(vid), block
+
+
+def _fold_headings(hits: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str, Any]]:
+    """``(hit, text, score)`` per passage, in rank order, with heading-only passages folded forward.
+
+    A passage that is only a heading answers nothing and takes a slot. When the
+    passage after it in the same record is in the result too, the heading is put
+    at the start of that passage instead, which then ranks where the better of
+    the two ranked. A heading whose next passage is not in the result is kept.
+    """
+    by_block: dict[tuple[str, int], dict[str, Any]] = {}
+    for hit in hits:
+        key = _block_key(hit)
+        if key is not None:
+            by_block.setdefault(key, hit)
+    # Last block first, so a run of headings ends at the passage they head.
+    target: dict[tuple[str, int], tuple[str, int]] = {}
+    for key in sorted(by_block, key=lambda k: (k[0], -k[1])):
+        after = (key[0], key[1] + 1)
+        target[key] = target[after] if after in by_block and _is_heading_only(by_block[key]) else key
+    texts: dict[tuple[str, int], list[str]] = {}
+    for key in sorted(by_block):
+        texts.setdefault(target[key], []).append(by_block[key]["content"])
+
+    entries: list[tuple[int, dict[str, Any], str, Any]] = []
+    placed: dict[tuple[str, int], int] = {}
+    for position, hit in enumerate(hits):
+        key = _block_key(hit)
+        if key is None or by_block[key] is not hit:
+            # Not an indexed block, or a repeat of one: passed on as it is.
+            entries.append((position, hit, hit["content"], hit.get("score")))
+            continue
+        final = target[key]
+        if final in placed:
+            continue
+        placed[final] = len(entries)
+        # Hits are in rank order, so the first member seen holds the best rank and score.
+        entries.append((position, by_block[final], "\n\n".join(texts[final]), hit.get("score")))
+    return [(hit, text, score) for _, hit, text, score in entries]
+
+
+# How many blocks after a lone heading are read to give it its section's opening text.
+_HEADING_FOLLOW_BLOCKS = 3
+
+
+def _block_text(block: Any) -> str | None:  # noqa: ANN401
+    """A text block's text, or a table row's sentence; None for any other block."""
+    if not isinstance(block, dict):
+        return None
+    data = block.get("data")
+    if block.get("type") == BlockType.TABLE_ROW.value and isinstance(data, dict):
+        data = data.get("row_natural_language_text")
+    elif block.get("type") != BlockType.TEXT.value:
+        return None
+    return data.strip() if isinstance(data, str) and data.strip() else None
+
+
+def _markdown_heading_level(text: str) -> int | None:
+    """The level of a one-line Markdown heading ("## Setup" is 2), else None."""
+    stripped = text.strip()
+    if _HEADING_ONLY.fullmatch(stripped) is None:
+        return None
+    return len(stripped) - len(stripped.lstrip("#"))
+
+
+def _section_opening(blocks: list[Any], index: int) -> list[str]:
+    """The text after the heading at ``index``: the first text block under it or the
+    first rows of a table, through any sub-headings. Nothing when no such text follows.
+
+    A heading block records no level, so a following heading is read as a sub-heading
+    only when both are Markdown headings and it is deeper ("## Setup" under "# Guide").
+    Any other heading may be a peer ("# Employees" after "# Contractors") and ends the
+    section: its text belongs to another one.
+    """
+    texts: list[str] = []
+    in_rows = False
+    level = _markdown_heading_level(_block_text(blocks[index]) or "") if index < len(blocks) else None
+    for block in blocks[index + 1 : index + 1 + _HEADING_FOLLOW_BLOCKS]:
+        text = _block_text(block)
+        is_row = isinstance(block, dict) and block.get("type") == BlockType.TABLE_ROW.value
+        if text is None or (in_rows and not is_row):
+            break
+        is_heading = not is_row and (
+            block.get("sub_type") == BlockSubType.HEADING.value or _markdown_heading_level(text) is not None
+        )
+        if is_heading:
+            deeper = _markdown_heading_level(text)
+            if level is None or deeper is None or deeper <= level:
+                break
+            level = deeper
+            texts.append(text)
+            continue
+        texts.append(text)
+        if is_row:
+            in_rows = True
+        else:
+            return texts
+    # Rows are content; sub-headings alone are not.
+    return texts if in_rows else []
+
+
+async def _complete_lone_headings(
+    results: dict[str, Any], blob_store: Any, logger: "Logger",  # noqa: ANN401
+) -> dict[str, Any]:
+    """Give a heading that matched alone the opening text of its section.
+
+    ``_fold_headings`` joins a heading to the passage after it when that passage
+    is in the result too. When it is not, the heading is all the chunk would hold:
+    the passage after it in the stored record is read and added, so the chunk
+    answers something. The heading keeps its id and citation. A record that cannot
+    be read leaves the heading as it is.
+    """
+    hits = [h for h in results.get("searchResults") or [] if isinstance(h, dict)]
+    present = {key for h in hits if (key := _block_key(h)) is not None}
+    lone = [
+        h for h in hits
+        if (key := _block_key(h)) is not None and (key[0], key[1] + 1) not in present and _is_heading_only(h)
+    ]
+    ctx = peek()
+    org_id = ctx.org_id if ctx is not None else None
+    if not lone or not org_id:
+        return results
+
+    async def blocks_of(vid: str) -> list[Any]:
+        try:
+            record = await record_artifact_reader(blob_store).read_record(vid, org_id)
+            return list(((record or {}).get("block_containers") or {}).get("blocks") or [])
+        except Exception as exc:
+            logger.debug("Retrieve: could not read a record to complete a heading (%s)", type(exc).__name__)
+            return []
+
+    vids = sorted({key[0] for h in lone if (key := _block_key(h)) is not None})
+    blocks_by_vid = dict(zip(vids, await asyncio.gather(*(blocks_of(v) for v in vids)), strict=True))
+    completed: dict[int, dict[str, Any]] = {}
+    for hit in lone:
+        vid, index = _block_key(hit)  # type: ignore[misc]
+        opening = _section_opening(blocks_by_vid.get(vid, []), index)
+        if opening:
+            completed[id(hit)] = {**hit, "content": "\n\n".join([hit["content"].strip(), *opening])}
+    if not completed:
+        return results
+    return {**results, "searchResults": [completed.get(id(h), h) for h in results.get("searchResults") or []]}
+
+
 def _retrieve_chunks(results: dict[str, Any], max_per_record: int | None) -> list[dict[str, Any]]:
     """The search response as a flat, ranked chunk list with a citation each."""
     records = {r.get("_key"): r for r in results.get("records") or [] if isinstance(r, dict)}
@@ -740,14 +955,15 @@ def _retrieve_chunks(results: dict[str, Any], max_per_record: int | None) -> lis
     # document order; the passage that matched (distanceFromMatch 0) goes first
     # so a per-record cap keeps it over its neighbours.
     hits = sorted(
-        results.get("searchResults") or [],
+        (
+            h for h in results.get("searchResults") or []
+            if (h.get("metadata") or {}).get("recordId") and h.get("content")
+        ),
         key=lambda h: (-(h.get("score") or 0.0), h.get("distanceFromMatch") or 0),
     )
-    for hit in hits:
+    for hit, text, score in _fold_headings(hits):
         md = hit.get("metadata") or {}
         record_id = md.get("recordId")
-        if not record_id or not hit.get("content"):
-            continue
         if max_per_record is not None and per_record.get(record_id, 0) >= max_per_record:
             continue
         per_record[record_id] = per_record.get(record_id, 0) + 1
@@ -762,9 +978,9 @@ def _retrieve_chunks(results: dict[str, Any], max_per_record: int | None) -> lis
         pages = [p for p in (pages if isinstance(pages, list) else [pages]) if p is not None] or None
         chunks.append({
             # Stable across calls for the same indexed block, so callers can dedupe and cache.
-            "id": f"{hit.get('virtual_record_id') or md.get('virtualRecordId')}:{hit.get('block_index')}",
-            "text": hit["content"],
-            "score": hit.get("score"),
+            "id": _chunk_id(hit, md),
+            "text": text,
+            "score": score,
             "record": {
                 "recordId": record_id,
                 "name": doc.get("recordName") or md.get("recordName"),
@@ -783,6 +999,18 @@ def _retrieve_chunks(results: dict[str, Any], max_per_record: int | None) -> lis
     return chunks
 
 
+# Said, in place of "nothing is indexed yet", when the caller's own filters
+# leave nothing to search: the filters are what to check.
+FILTERS_MATCH_NOTHING_MESSAGE = (
+    "No documents you can access match these filters. Check the ids in filters, "
+    "or search without them."
+)
+
+
+def _has_filters(filters: dict[str, Any] | None) -> bool:
+    return any(bool(values) for values in (filters or {}).values())
+
+
 @router.post("/retrieve", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE))])
 @inject
 async def retrieve(
@@ -798,60 +1026,95 @@ async def retrieve(
     time_range = _search_time_range(body)
     user = request.state.user
     fetch_limit = _retrieve_fetch_limit(body.limit, body.maxChunksPerRecord)
+    timer = StageTimer()
+    # The same bound as /search: a slow call answers within it, with what was
+    # found or a 503 that says to retry, instead of holding the caller open.
+    deadline = search_deadline_seconds()
+    guard = asyncio.timeout(deadline)
+    stages: dict[str, list[float]] = {}
     try:
-        async with call_scope(
-            principal_from_request_user(user),
-            Workload.SEARCH,
-            config_service=container.config_service(),
-            container=container,
-        ):
-            if body.rewriteQuery:
-                queries = await _rewritten_queries(request, retrieval_service, body.query, logger)
-            else:
-                queries = _queries_for_search(body.query, None, None)
-            results = await retrieval_service.search_with_filters(
-                queries=queries,
-                org_id=user.get("orgId"),
-                user_id=user.get("userId"),
-                limit=fetch_limit,
-                filter_groups=within_connection(body.filters, connection_limit(user)),
-                knowledge_search=True,
-                time_range=time_range,
-            )
-            if body.maxChunksPerRecord is None:
-                results = _apply_result_limit(results, body.limit, body.query)
-            # With a cap, nothing is cut here: _retrieve_chunks caps each record
-            # over every candidate, then the page is cut to `limit`. Cutting first
-            # lets one expanded section fill the window and leaves the page short.
-            await hide_record_parents_outside_connection(
-                request, graph_provider, user.get("orgId"), user.get("userId"), results,
-            )
-            hide_record_source_paths(request, results)
-            status_code = results.get("status_code", 500)
-            record_event("retrieve_performed", {
-                "orgId": user.get("orgId"),
-                "userId": user.get("userId"),
-                "domain": domain_from_email(user.get("email")),
-                "status_code": status_code,
-                "num_queries": len(queries),
-            })
-            if not results.get("searchResults"):
-                # Nothing matched, nothing accessible, nothing indexed yet: still an
-                # answer. A failure (index or permission check down, bad filter) is not.
-                if status_code == 200 or results.get("status") in _EMPTY_RETRIEVAL_STATUSES:
-                    return JSONResponse(status_code=200, content={
-                        "chunks": [],
-                        # A source that did not run makes "nothing found" unreliable.
-                        "incomplete": bool(results.get("searchIncomplete")),
-                        "message": results.get("message"),
-                    })
-                return JSONResponse(status_code=status_code, content={"message": results.get("message")})
-            return JSONResponse(status_code=200, content={
-                "chunks": _retrieve_chunks(results, body.maxChunksPerRecord)[: body.limit],
-                "incomplete": bool(results.get("searchIncomplete")),
-            })
+        with collect_spans() as stages, deadline_after(deadline):
+            async with guard, call_scope(
+                principal_from_request_user(user),
+                Workload.SEARCH,
+                config_service=container.config_service(),
+                container=container,
+            ):
+                if body.rewriteQuery and await _model_rewrite_allowed(container.config_service()):
+                    queries = await _rewritten_queries(request, retrieval_service, body.query, logger)
+                else:
+                    queries = _queries_for_search(body.query, None, None)
+                timer.mark("query_transform")
+                results = await retrieval_service.search_with_filters(
+                    queries=queries,
+                    org_id=user.get("orgId"),
+                    user_id=user.get("userId"),
+                    limit=fetch_limit,
+                    filter_groups=within_connection(body.filters, connection_limit(user)),
+                    knowledge_search=True,
+                    time_range=time_range,
+                    **_code_scope_kwargs(body),
+                )
+                if body.maxChunksPerRecord is None:
+                    results = _apply_result_limit(results, body.limit, body.query)
+                # With a cap, nothing is cut here: _retrieve_chunks caps each record
+                # over every candidate, then the page is cut to `limit`. Cutting first
+                # lets one expanded section fill the window and leaves the page short.
+                await hide_record_parents_outside_connection(
+                    request, graph_provider, user.get("orgId"), user.get("userId"), results,
+                )
+                hide_record_source_paths(request, results)
+                results = await _complete_lone_headings(
+                    results, getattr(retrieval_service, "blob_store", None), logger,
+                )
+                timer.mark("retrieval")
+                timer.emit(
+                    logger, "retrieve", detail=format_spans(stages),
+                    rewrite="on" if body.rewriteQuery else "off", queries=len(queries),
+                )
+                status_code = results.get("status_code", 500)
+                record_event("retrieve_performed", {
+                    "orgId": user.get("orgId"),
+                    "userId": user.get("userId"),
+                    "domain": domain_from_email(user.get("email")),
+                    "status_code": status_code,
+                    "num_queries": len(queries),
+                })
+                if not results.get("searchResults"):
+                    # Nothing matched, nothing accessible, nothing indexed yet: still an
+                    # answer. A failure (index or permission check down, bad filter) is not.
+                    if status_code == 200 or results.get("status") in _EMPTY_RETRIEVAL_STATUSES:
+                        message = results.get("message")
+                        if (
+                            results.get("status") == Status.ACCESSIBLE_RECORDS_NOT_FOUND.value
+                            and _has_filters(body.filters)
+                        ):
+                            message = FILTERS_MATCH_NOTHING_MESSAGE
+                        return JSONResponse(status_code=200, content={
+                            "chunks": [],
+                            # A source that did not run makes "nothing found" unreliable.
+                            "incomplete": bool(results.get("searchIncomplete")),
+                            "message": message,
+                        })
+                    return JSONResponse(
+                        status_code=status_code, content={"message": results.get("message")},
+                        headers=_failed_search_headers(results),
+                    )
+                return JSONResponse(status_code=200, content={
+                    "chunks": _retrieve_chunks(results, body.maxChunksPerRecord)[: body.limit],
+                    "incomplete": bool(results.get("searchIncomplete")),
+                })
     except HTTPException:
         raise
+    except TimeoutError as e:
+        if deadline is None or not guard.expired():
+            # Not this route's deadline: a step's own timeout that got out.
+            logger.error("Retrieve failed: %s", e, exc_info=True)
+            raise HTTPException(status_code=500, detail=action_failed("retrieve passages")) from e
+        timer.mark("retrieval")
+        timer.emit(logger, "retrieve", detail=format_spans(stages), timed_out=f"{deadline:g}s")
+        logger.warning("Retrieve stopped at its %gs deadline", deadline)
+        return JSONResponse(status_code=503, content={"message": SEARCH_TIMED_OUT_MESSAGE})
     except Exception as e:
         logger.error("Retrieve failed: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("retrieve passages")) from e

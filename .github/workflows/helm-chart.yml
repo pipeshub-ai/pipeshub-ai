@@ -9,18 +9,32 @@ name: Helm chart
 # install: install into a throwaway kind cluster with the published slim image
 #          and wait for every core service to report healthy.
 #
+# A manual run with build_image builds the slim image from the checkout and installs it on the neo4j-kafka leg, which
+# then also checks that the parsing service passes its liveness probe on the shallow route the image carries.
+#
 # The weekly run also catches drift between the chart and the image on Docker
 # Hub, which moves without any change to this repository.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    # Heavy: on a pull request its jobs run only with the ci:full or ci:e2e label (CONTRIBUTING.md).
     branches:
       - main
     paths:
       - 'deployment/helm/**'
+      - 'deployment/neo4j/**'
+      - 'deployment/docker-compose/neo4j/**'
       - '.github/workflows/helm-chart.yml'
   schedule:
     - cron: '0 7 * * 1'
   workflow_dispatch:
+    inputs:
+      build_image:
+        description: >-
+          Build the slim app image from this tree and install that, instead of the published one. Needed to try
+          what the published image does not have yet (the neo4j-kafka leg only: one build, not one per leg).
+        type: boolean
+        default: false
 
 # Every job runs pull-request code with no secrets and a read-only token, on
 # GitHub-hosted runners, and checks out without persisting credentials.
@@ -28,7 +42,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: helm-chart-${{ github.event.pull_request.number || github.run_id }}
+  group: helm-chart-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
 env:
@@ -49,6 +63,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # test_security_profile.py renders the newest release's chart to check what `helm upgrade` changes.
+      - name: Fetch the newest release tag
+        run: |
+          set -euo pipefail
+          # Stable releases only: a vX.Y.Z-rc.N prerelease sorts above the release before it.
+          tag=$(git ls-remote --tags --refs origin 'v[0-9]*' | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          git fetch --no-tags --depth=1 origin "+refs/tags/$tag:refs/tags/$tag"
+          echo "HELM_UPGRADE_BASELINE=$tag" >> "$GITHUB_ENV"
+
       - name: Set up Helm
         uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
         with:
@@ -60,12 +83,12 @@ jobs:
           python-version: '3.12'
 
       - name: Install PyYAML
-        run: python -m pip install pyyaml==6.0.2
+        run: backend/python/requirements/install.sh tools
 
       - name: Install kubeconform
         run: |
           set -euo pipefail
-          curl -fsSLo kubeconform.tar.gz \
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --max-time 120 -o kubeconform.tar.gz \
             "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
           echo "${KUBECONFORM_SHA256}  kubeconform.tar.gz" | sha256sum -c -
           tar xzf kubeconform.tar.gz kubeconform
@@ -77,6 +100,11 @@ jobs:
 
   install:
     name: Install on kind (${{ matrix.variant }})
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -101,10 +129,37 @@ jobs:
       - name: Install kind
         run: |
           set -euo pipefail
-          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          # The release asset itself (kind.sigs.k8s.io only redirects to it), retried: a one-off failed download must not fail the install
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --max-time 120 -o kind \
+            "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
           echo "${KIND_SHA256}  kind" | sha256sum -c -
           sudo install kind /usr/local/bin/kind
           rm kind
+
+      # From GHCR, so CI neither spends nor inflates Docker Hub pulls. The slim python-deps base is what the smoke is sized
+      # for (one 4-CPU node, 45 minutes): a plain `docker build .` would use the full one.
+      - name: Pull pre-built base images
+        if: inputs.build_image && matrix.variant == 'neo4j-kafka'
+        run: |
+          set -euo pipefail
+          for pair in PYTHON_DEPS_IMAGE=python-deps-slim RUNTIME_BASE_IMAGE=runtime; do
+            image="ghcr.io/pipeshub-ai/pipeshub-ai-base:${pair#*=}"
+            if ! docker pull "$image"; then
+              echo "::error::Could not pull ${image} (missing, or the package is not public yet). See the header of .github/workflows/base-images.yml."
+              exit 1
+            fi
+            echo "${pair%%=*}=${image}" >> "$GITHUB_ENV"
+          done
+
+      - name: Build the slim app image from this tree
+        if: inputs.build_image && matrix.variant == 'neo4j-kafka'
+        run: |
+          set -euo pipefail
+          docker build \
+            --build-arg PYTHON_DEPS_IMAGE="${PYTHON_DEPS_IMAGE}" \
+            --build-arg RUNTIME_BASE_IMAGE="${RUNTIME_BASE_IMAGE}" \
+            -t pipeshub-ai:ci .
+          echo "APP_IMAGE=pipeshub-ai:ci" >> "$GITHUB_ENV"
 
       - name: Install and check health
         env:

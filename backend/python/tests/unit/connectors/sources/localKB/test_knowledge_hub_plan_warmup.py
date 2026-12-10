@@ -1,6 +1,7 @@
 """The plan warm-up: one browse of each kind for a sample user, answers dropped."""
 
 import logging
+from collections.abc import Iterator
 from unittest.mock import AsyncMock
 
 import pytest
@@ -8,8 +9,15 @@ import pytest
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
+from app.core import org_context
 
 SAMPLE = {"userId": "u-1", "orgId": "org-1", "appId": "app-1", "groupId": "group-1", "recordId": "record-1"}
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[None]:
+    """No org from the package's fixture: the warm-up binds each sample's own org."""
+    yield
 
 
 @pytest.fixture
@@ -44,6 +52,14 @@ async def test_each_kind_of_place_is_browsed_as_the_ui_does(service) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_collection_sample_has_no_group_to_browse(service) -> None:
+    service.graph_provider.get_knowledge_hub_warm_samples.return_value = [{**SAMPLE, "groupId": None}]
+    assert await service.warm_browse_plans() == 5
+    places = [(c.kwargs.get("parent_type"), c.kwargs.get("parent_id")) for c in service.get_nodes.await_args_list]
+    assert places == [(None, None), (None, None), ("app", "app-1"), ("app", "app-1"), ("record", "record-1")]
+
+
+@pytest.mark.asyncio
 async def test_a_failing_request_does_not_stop_the_rest(service) -> None:
     service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE]
     service.get_nodes.side_effect = [RuntimeError("graph unavailable")] + [None] * 6
@@ -69,3 +85,27 @@ async def test_no_browse_when_every_sample_is_switched_off(service) -> None:
     service._excluded_apps = AsyncMock(return_value=frozenset({"app-1"}))
     assert await service.warm_browse_plans() == 0
     service.get_nodes.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_every_read_is_made_inside_the_samples_own_org(service) -> None:
+    """The keeper has no request, so nothing else binds an org: each sample's reads are bound to that sample's org only."""
+    other = {**SAMPLE, "userId": "u-2", "orgId": "org-2", "appId": "app-2"}
+    service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE, other]
+    bound: list[tuple[str, str | None]] = []
+
+    async def excluded(_user: str, org: str) -> frozenset[str]:
+        bound.append((org, org_context.current_org_id()))
+        return frozenset({"app-1"})
+
+    async def get_nodes(*, org_id: str, **_kwargs: object) -> None:
+        bound.append((org_id, org_context.current_org_id()))
+
+    service._excluded_apps = excluded
+    service.get_nodes = AsyncMock(side_effect=get_nodes)
+
+    assert await service.warm_browse_plans() == 7
+
+    assert bound[:2] == [("org-1", "org-1"), ("org-2", "org-2")]
+    assert bound[2:] == [("org-2", "org-2")] * 7
+    assert org_context.peek() is None

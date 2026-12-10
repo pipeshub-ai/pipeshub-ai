@@ -15,6 +15,7 @@ from app.modules.indexing.record_diagnostics import (
     with_run_patch,
 )
 from app.modules.pipeline import parser_identity
+from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     RecordVisibility,
@@ -25,7 +26,13 @@ from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
     DUPLICATE_RECONCILE_GRACE_MS,
     DUPLICATE_RECONCILE_PENDING_FIELD,
-    promoted_duplicate_extraction_status,
+    DUPLICATE_RECONCILE_TOKEN_FIELD,
+    EXTRACTION_WAITING_KINDS,
+    OWED_FIELDS,
+    OWED_SINCE_FIELD,
+    copy_enrichment_fields,
+    next_reconcile_token,
+    other_owed_marker,
 )
 from app.services.graph_db.postgres.base import _VALIDATOR, PgBase, _arango, _doc, _j
 from app.services.graph_db.postgres.records import _vis
@@ -40,6 +47,10 @@ _TOKENS = CollectionNames.PAGE_TOKENS.value
 
 def _relation(doc: object, from_id: str, to_id: str) -> dict:
     return {**_doc(doc), "from_id": from_id, "from_collection": "users", "to_id": to_id, "to_collection": "apps"}
+
+
+#: The largest page ``graph.records_owed_due`` answers (its p_limit range).
+OWED_DUE_PAGE_MAX = 1000
 
 
 class SyncStateMixin(PgBase):
@@ -195,22 +206,22 @@ class SyncStateMixin(PgBase):
         return len(rows or [])
 
     async def update_queued_duplicates_status(self, record_id: str, new_indexing_status: str, virtual_record_id: str | None = None,
-                                              transaction: str | None = None, reason: str | None = None) -> int:
-        """Give the QUEUED live records of the same org with the reference record's md5 (and size, when it has one) its new status. The count
-        updated; -1 on a failure; 0 when the reference record has no md5 or org, or its enrichment has not ended."""
+                                              transaction: str | None = None, reason: str | None = None, *, entities_owed: bool = False) -> int:
+        """Give the QUEUED live records of the same org with the reference record's md5 (and size, when it has one) its new status. One statement
+        writes the status, the vrid and ``copy_enrichment_fields`` (the owed markers and due times) of every promoted copy, so a copy never holds
+        COMPLETED without the markers of the enrichment it still owes. The count updated; -1 on a failure; 0 when the reference record has no md5
+        or org."""
         org = current_org_id()
         try:
-            ref = await self._one("/* pipeshub:graph.queued_duplicates_ref */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = $2", org, record_id, transaction=transaction)
+            ref = await self._one("/* pipeshub:graph.queued_duplicates_ref */ SELECT doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2"
+                                  " AND coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb", org, record_id, transaction=transaction)
             if not ref or not ref.get("md5Checksum") or not ref.get(_ORG_FIELD):
                 return 0      # a record without a checksum has nothing waiting on it; one without an org matches no one (fails closed, as dedup does)
-            extraction_status = promoted_duplicate_extraction_status(new_indexing_status, _arango(ref, "records"))
-            if extraction_status is None:
-                return 0
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.queued_duplicates */ SELECT n.id, n.doc->>'mimeType' AS mime,
                   n.doc->>'recordName' AS record_name, n.doc->>'recordType' AS record_type, f.doc->>'extension' AS extension
                 FROM graph.nodes n LEFT JOIN graph.nodes f ON f.org_id = n.org_id AND f.coll = 'files' AND f.id = n.id
                 WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'md5Checksum' = $2 AND n.id <> $3 AND n.doc->>'indexingStatus' = 'QUEUED'
-                  AND n.doc->>'orgId' = $4 AND coalesce((n.doc->>'isDeleted')::boolean, false) = false
+                  AND n.doc->>'orgId' = $4 AND coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb
                   AND n.doc->>'refreshIntentId' IS NULL
                   AND ($5::jsonb IS NULL OR n.doc->'sizeInBytes' = $5::jsonb) ORDER BY n.id""",
                                                   org, ref["md5Checksum"], record_id, ref[_ORG_FIELD],
@@ -227,15 +238,116 @@ class SyncStateMixin(PgBase):
             rows = [r for r in rows if plan is None or r["id"] in plan]
             if not rows:
                 return 0
+            enrichment = copy_enrichment_fields(new_indexing_status, _arango(ref, "records"), now, entities_owed=entities_owed)
             updates = [{"id": r["id"], "indexingStatus": new_indexing_status, **indexed_copy_fields(new_indexing_status), "lastIndexTimestamp": now,
-                        "isDirty": False, "virtualRecordId": virtual_record_id, "extractionStatus": extraction_status, **({"reason": reason} if reason else {}),
+                        "isDirty": False, "virtualRecordId": virtual_record_id, **enrichment, **({"reason": reason} if reason else {}),
                         **reference({}, WriteKind.STATUS_VAR, now, status=new_indexing_status), **(plan or {}).get(r["id"], {})}
                        for r in rows]
             if new_indexing_status in _RECONCILED_STATUSES:     # first: a crash between the writes leaves a marker that finds no copies, never promoted copies with nothing to trigger their taxonomy
-                await self.batch_update_nodes([{"id": record_id, DUPLICATE_RECONCILE_PENDING_FIELD: True, DUPLICATE_RECONCILE_ATTEMPTS_FIELD: 0,
-                                                DUPLICATE_RECONCILE_DUE_AT_FIELD: now + DUPLICATE_RECONCILE_GRACE_MS}], "records", transaction)
+                bookkeeping_ok = await self.batch_update_nodes([{"id": record_id, DUPLICATE_RECONCILE_PENDING_FIELD: True, DUPLICATE_RECONCILE_ATTEMPTS_FIELD: 0, DUPLICATE_RECONCILE_TOKEN_FIELD: next_reconcile_token(_arango(ref, "records")),
+                                                                 DUPLICATE_RECONCILE_DUE_AT_FIELD: now + DUPLICATE_RECONCILE_GRACE_MS}], "records", transaction)
+                if not bookkeeping_ok:
+                    return -1
             return await self._promote_queued_copies(updates, transaction)
+        except SchemaValidationError:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="update_queued_duplicates_status")
             return -1
+
+    # ---- duplicate copies that owe a stage's enrichment ------------------------------------------------------------------
+    @staticmethod
+    def _owed(stage: str) -> tuple[str, str]:
+        """The (marker, due-time) field names of ``stage``. They are constants of the interface, formatted into a statement (not bound), so that the
+        partial index of the field is the one the planner reads."""
+        if stage not in OWED_FIELDS:
+            raise ValueError(f"unknown stage {stage!r}")
+        return OWED_FIELDS[stage]
+
+    async def owed_copies_for_revision(self, org_id: str, virtual_record_id: str, rev: str, stage: str, after_key: str, limit: int) -> list[dict]:
+        org = current_org_id()
+        marker, _due = self._owed(stage)
+        if not org_id or org_id != org or limit <= 0:
+            return []
+        if not virtual_record_id:
+            return []
+        # Through the vetted reads by virtual record: under row-level security a plain statement cannot seek ``doc->>'virtualRecordId'`` (not
+        # leakproof) and reads the whole org. A revision's records are few; the marker and the page are applied to them.
+        if rev:
+            sql = """/* pipeshub:graph.owed_copies_for_revision */ SELECT r.doc FROM graph.records_by_revision(ARRAY[$1]::text[], ARRAY[$2]::text[]) r
+                WHERE coalesce(r.doc->>'contentRev', '') = $2 AND r.doc->>$3::text = 'true' AND r.node_id > $4 ORDER BY r.node_id LIMIT $5"""
+        else:
+            sql = """/* pipeshub:graph.owed_copies_for_revision */ SELECT r.doc FROM graph.records_by_virtual_id(ARRAY[$1]::text[]) r
+                WHERE coalesce(r.doc->>'contentRev', '') = $2 AND r.doc->>$3::text = 'true' AND r.node_id > $4 ORDER BY r.node_id LIMIT $5"""
+        rows = await self._q(lambda tx: tx.fetch(sql, virtual_record_id, rev, marker, after_key, limit), None)
+        return [_arango(_doc(r["doc"]), "records") for r in rows]
+
+    async def get_extraction_waiting_page(self, org_id: str, kind: str, after_key: str | None, limit: int) -> list[dict]:
+        """One literal statement per set: its partial index (``nodes_record_extraction_queued`` / ``_deferred``) is chosen only when the
+        predicate names its fields in the text; the page is a seek of the index in its own ``(org_id, id)`` order."""
+        if kind not in EXTRACTION_WAITING_KINDS:
+            raise ValueError(f"get_extraction_waiting_page pages {EXTRACTION_WAITING_KINDS}, not {kind!r}")
+        org = current_org_id()
+        if not org_id or org_id != org or limit <= 0:
+            return []
+        if kind == "queued":
+            sql = """/* pipeshub:graph.extraction_waiting_page */ SELECT n.doc FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'indexingStatus' = 'COMPLETED' AND n.doc->>'extractionStatus' = 'QUEUED'
+                  AND n.id > $2 ORDER BY n.id LIMIT $3"""
+        else:
+            sql = """/* pipeshub:graph.extraction_waiting_page */ SELECT n.doc FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'indexingStatus' = 'COMPLETED' AND n.doc->>'extractionStatus' = 'NOT_STARTED'
+                  AND n.doc->>'extractionDeferred' = 'true' AND n.id > $2 ORDER BY n.id LIMIT $3"""
+        rows = await self._q(lambda tx: tx.fetch(sql, org, after_key or "", limit), None)
+        return [_arango(_doc(r["doc"]), "records") for r in rows]
+
+    async def owed_copies_due(self, org_id: str, stage: str, due_at_or_before_ms: int, after: tuple[int, str] | None, limit: int) -> list[dict]:
+        """Through the vetted ``graph.records_owed_due`` (graph_0039): under row-level security a plain statement cannot seek the due bound (a cast
+        of ``->>``, not leakproof) and reads every owed row of the org; the function reads the stage's partial index from the bound."""
+        org = current_org_id()
+        self._owed(stage)
+        if not org_id or org_id != org or limit <= 0:
+            return []
+        if limit > OWED_DUE_PAGE_MAX:
+            raise ValueError(f"owed_copies_due pages at most {OWED_DUE_PAGE_MAX} rows (the vetted function's limit), not {limit}")
+        after_due, after_id = after if after is not None else (None, "")
+        rows = await self._q(lambda tx: tx.fetch(
+            "/* pipeshub:graph.owed_copies_due */ SELECT doc FROM graph.records_owed_due($1, $2, $3, $4, $5)",
+            stage, due_at_or_before_ms, limit, after_due, after_id), None)
+        return [_arango(_doc(r["doc"]), "records") for r in rows]
+
+    async def settle_owed_copy(self, record_id: str, rev: str, stage: str, fields: dict, *, keep_marker: bool = False,
+                               expected_due_ms: int | None = None, fence_due: bool = False) -> bool:
+        org = current_org_id()
+        marker, due = self._owed(stage)
+        _VALIDATOR.validate_node_update("records", fields)
+        dropped = [due] if keep_marker else [marker, due]
+        # owedSince leaves with the last marker: when this one goes and the other stage's is absent.
+        since = "" if keep_marker else OWED_SINCE_FIELD
+        return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.settle_owed_copy */ WITH u AS (UPDATE graph.nodes n
+            SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each((n.doc || $4::jsonb) - $5::text[]
+                - CASE WHEN n.doc->>$11::text IS NULL THEN $10::text ELSE '' END) AS _nv WHERE _nv.value <> 'null'::jsonb)
+            WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2 AND n.doc->>'indexingStatus' = 'COMPLETED' AND coalesce(n.doc->>'contentRev', '') = $3
+              AND n.doc->>$6::text = 'true' AND (NOT $9::boolean OR n.doc->>$7::text IS NOT DISTINCT FROM $8::bigint::text) RETURNING 1) SELECT count(*) FROM u""",
+                                                  org, record_id, rev, _j(fields), dropped, marker, due, expected_due_ms, fence_due, since,
+                                                  other_owed_marker(stage)), None, write=True))
+
+    async def set_owed_due_time(self, record_id: str, rev: str, stage: str, due_at_ms: int | None, *, expected_due_ms: int | None = None,
+                                fence_due: bool = False) -> bool:
+        org = current_org_id()
+        marker, due = self._owed(stage)
+        return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.set_owed_due_time */ WITH u AS (UPDATE graph.nodes n
+            SET doc = CASE WHEN $4::bigint IS NULL THEN n.doc - $6::text ELSE n.doc || jsonb_build_object($6::text, $4::bigint) END
+            WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2 AND coalesce(n.doc->>'contentRev', '') = $3 AND n.doc->>$5::text = 'true'
+              AND (NOT $8::boolean OR n.doc->>$6::text IS NOT DISTINCT FROM $7::bigint::text) RETURNING 1) SELECT count(*) FROM u""",
+                                                  org, record_id, rev, due_at_ms, marker, due, expected_due_ms, fence_due), None, write=True))
+
+    async def remove_orphan_owed_markers(self, record_id: str, rev: str) -> bool:
+        org = current_org_id()
+        keys = [name for pair in OWED_FIELDS.values() for name in pair] + [OWED_SINCE_FIELD]
+        return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.remove_orphan_owed_markers */ WITH u AS (UPDATE graph.nodes n
+            SET doc = n.doc - $4::text[]
+            WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2
+              AND n.doc->>'indexingStatus' IS DISTINCT FROM 'COMPLETED' AND coalesce(n.doc->>'contentRev', '') = $3
+              AND n.doc ?| $4::text[] RETURNING 1) SELECT count(*) FROM u""", org, record_id, rev, keys), None, write=True))

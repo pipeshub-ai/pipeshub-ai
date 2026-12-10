@@ -143,7 +143,7 @@ class TestLayering:
 
     def test_custom_instructions_included_when_set(self) -> None:
         """Org-level "Custom Instructions" (workspace settings, mode-resolved
-        by `chat_modes.bridge`) must render as its own section, distinct
+        by `chat_modes.setup`) must render as its own section, distinct
         from the per-agent `## Agent Instructions`."""
         context = make_context(custom_instructions="Always respond in Spanish.")
         result = _build(context)
@@ -174,6 +174,34 @@ class TestLayering:
         assert "Escalate anything about pricing." in result
         assert "## Custom Instructions" in result
         assert "Always respond in Spanish." in result
+
+    def test_response_language_section_when_set(self) -> None:
+        context = make_context(response_language="Hindi")
+        result = _build(context)
+        assert "## Response Language" in result
+        assert "in Hindi" in result
+
+    def test_no_response_language_section_when_unset(self) -> None:
+        """Agent Builder agents get no language, so their prompt must not change."""
+        assert "## Response Language" not in _build(make_context())
+
+    def test_no_response_language_section_when_blank(self) -> None:
+        assert "## Response Language" not in _build(make_context(response_language=""))
+
+    def test_labs_language_replaces_the_locale_line(self) -> None:
+        """Two language directives in one prompt would contradict each other."""
+        locale_only = _build(make_context(locale="en-US"))
+        both = _build(make_context(locale="en-US", response_language="Hindi"))
+        assert locale_only != both
+        assert both.count("in Hindi") == 1
+        assert both.replace("in Hindi", "") .count("English") <= locale_only.count("English") - 1
+
+    def test_response_language_sits_after_the_operating_rules(self) -> None:
+        context = make_context(
+            instructions="Answer in English only.", response_language="Hindi",
+        )
+        result = _build(context)
+        assert result.index("Answer in English only.") < result.index("## Response Language")
 
     def test_project_instructions_included_when_set(self) -> None:
         """Author-set Project instructions (Node `ProjectService.
@@ -1193,7 +1221,18 @@ class TestEntityFilterInBandC:
         assert "## Entity filter" in volatile and "## Entity filter" not in stable
         assert 'organization) whose name starts with "Northwind Logistics"' in volatile
         assert "Searches through `knowledgegraph__search` for this request" in volatile
-        assert "find_records_by_* lookups are not limited by it" in volatile
+        assert "Listing, browsing, fetching and the find_records_by_* lookups are not limited by it." in volatile
+
+    def test_with_record_query_on_the_line_names_find_records_too(self) -> None:
+        # find_records reads every record the turn may open, not the filtered search; it is named only where offered.
+        from app.agents.agent_loop.knowledge_graph_policy import KnowledgeGraphPolicy
+
+        with patch(
+            "app.agents.agent_loop.prompt_builder.knowledge_graph_policy_in",
+            lambda _state: KnowledgeGraphPolicy(record_query=True),
+        ):
+            _, volatile = self._blocks(self.FILTER, ["knowledgegraph__search"])
+        assert "Listing, browsing, fetching, find_records and the find_records_by_* lookups are not limited by it." in volatile
 
     def test_a_parent_that_searches_through_the_exploration_agent_is_told_too(self) -> None:
         """Composed modes (react, planExecute) give the parent only the delegate."""

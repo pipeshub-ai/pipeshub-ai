@@ -77,6 +77,31 @@ export interface ContentProjects {
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
+  deleted_at: Date | null;
+}
+
+export interface ContentPrompts {
+  org_id: string;
+  id: string;
+  created_by: string;
+  title: string;
+  content: string;
+  visibility: Generated<string>;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface ConversationAnswerClosures {
+  org_id: string;
+  id: string;
+  session_id: string;
+  row_id: string;
+  ver: string;
+  rev: number;
+  payload: unknown;
+  size: number;
+  digest: string;
+  at: Date;
 }
 
 export interface ConversationChatMessages {
@@ -102,6 +127,22 @@ export interface ConversationChatMessages {
   parts: Generated<unknown>;
   created_at: Date;
   updated_at: Date;
+  sender_id: string | null;
+  label: unknown;
+  harness: unknown;
+  label_ver: string | null;
+  provenance: unknown;
+  label_history: Generated<unknown>;
+  consent: unknown;
+  consent_to: Generated<unknown>;
+  share_requests: Generated<unknown>;
+  unavailable_tools: Generated<unknown>;
+  change_rev: number | null;
+  removed_at: Date | null;
+  removed_by: string | null;
+  author_user_id: string | null;
+  requested_by: string | null;
+  in_reply_to: string | null;
 }
 
 export interface ConversationChatSessionMembers {
@@ -146,6 +187,19 @@ export interface ConversationChatSessions {
   nulls: Generated<string[]>;
   created_at: Date;
   updated_at: Date;
+  harness_version: string | null;
+  harness_ledger: unknown;
+  erasure_requested_at: string | null;
+  coding_engine: string | null;
+  coding_engine_pin: string | null;
+  repository: unknown;
+  harness_seen: unknown;
+  deleted_at: string | null;
+  access_revoked_at: string | null;
+  rev: Generated<number>;
+  failed_run_by: string | null;
+  is_temporary: Generated<boolean>;
+  expires_at: Date | null;
 }
 
 export interface ConversationCitations {
@@ -210,6 +264,11 @@ export interface IdentityOrgLogos {
   version: Generated<number>;
 }
 
+export interface IdentityOrgSlugs {
+  slug: string;
+  org_id: string;
+}
+
 export interface IdentityOrgs {
   org_id: string;
   slug: Generated<string>;
@@ -226,6 +285,23 @@ export interface IdentityOrgs {
   admin_role_guard_at: Date | null;
   signup_channel: string | null;
   signup_referrer_domain: string | null;
+  version: Generated<number>;
+  created_at: Date;
+  updated_at: Date;
+  deleted_at: Date | null;
+  erase: unknown;
+}
+
+export interface IdentitySessionFamilies {
+  org_id: string;
+  family_id: string;
+  user_id: string;
+  current_token_id: string;
+  previous_token_id: string | null;
+  rotated_at: Date | null;
+  expires_at: Date;
+  revoked_at: Date | null;
+  revoked_reason: string | null;
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
@@ -292,6 +368,7 @@ export interface IdentityUserGroups {
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
+  deleted_at: string | null;
 }
 
 export interface IdentityUserPictures {
@@ -327,6 +404,8 @@ export interface IdentityUsers {
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
+  deleted_at: Date | null;
+  purge: unknown;
 }
 
 export interface IntegrationsSlackThreads {
@@ -335,6 +414,20 @@ export interface IntegrationsSlackThreads {
   bot_id: string;
   email: string;
   conversation_id: string;
+  version: Generated<number>;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface IntegrationsSlackUserLinks {
+  org_id: string;
+  workspace_id: string;
+  slack_user_id: string;
+  team_id: string;
+  user_id: string;
+  email: string;
+  slack_name: Generated<string>;
+  linked_at: Date;
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
@@ -433,6 +526,7 @@ export interface OauthApps {
   created_at: Date;
   updated_at: Date;
   owner_format: number | null;
+  deleted_at: string | null;
 }
 
 export interface OauthAuthorizationCodes {
@@ -547,6 +641,27 @@ export interface PlatformDocstoreChanges {
   at: Generated<Date>;
 }
 
+export interface PlatformDocstoreKeymap {
+  org_id: string;
+  collection: string;
+  source_id: string;
+  source_oid: boolean;
+  row_key: string;
+}
+
+export interface PlatformDocstoreKeymapDeployment {
+  collection: string;
+  source_id: string;
+  source_oid: boolean;
+  row_key: string;
+}
+
+export interface PlatformDocstoreRefused {
+  collection: string;
+  source_id: string;
+  reason: string;
+}
+
 export interface PlatformMailLog {
   org_id: string;
   id: string;
@@ -578,6 +693,7 @@ export interface PlatformNotifications {
   version: Generated<number>;
   updated_at: Date;
   visible_at: Date | null;
+  dedupe_key: string | null;
 }
 
 export interface PlatformOutbox {
@@ -611,6 +727,8 @@ export interface DB {
   'content.documents': ContentDocuments;
   'content.project_members': ContentProjectMembers;
   'content.projects': ContentProjects;
+  'content.prompts': ContentPrompts;
+  'conversation.answer_closures': ConversationAnswerClosures;
   'conversation.chat_messages': ConversationChatMessages;
   'conversation.chat_session_members': ConversationChatSessionMembers;
   'conversation.chat_sessions': ConversationChatSessions;
@@ -619,7 +737,9 @@ export interface DB {
   'conversation.semantic_searches': ConversationSemanticSearches;
   'identity.org_auth_config': IdentityOrgAuthConfig;
   'identity.org_logos': IdentityOrgLogos;
+  'identity.org_slugs': IdentityOrgSlugs;
   'identity.orgs': IdentityOrgs;
+  'identity.session_families': IdentitySessionFamilies;
   'identity.slug_counters': IdentitySlugCounters;
   'identity.used_reset_links': IdentityUsedResetLinks;
   'identity.user_activities': IdentityUserActivities;
@@ -629,6 +749,7 @@ export interface DB {
   'identity.user_pictures': IdentityUserPictures;
   'identity.users': IdentityUsers;
   'integrations.slack_threads': IntegrationsSlackThreads;
+  'integrations.slack_user_links': IntegrationsSlackUserLinks;
   'oauth.access_tokens': OauthAccessTokens;
   'oauth.agent_call_events': OauthAgentCallEvents;
   'oauth.agent_registrations': OauthAgentRegistrations;
@@ -640,6 +761,9 @@ export interface DB {
   'oauth.service_account_delegations': OauthServiceAccountDelegations;
   'platform.connectors_config': PlatformConnectorsConfig;
   'platform.docstore_changes': PlatformDocstoreChanges;
+  'platform.docstore_keymap': PlatformDocstoreKeymap;
+  'platform.docstore_keymap_deployment': PlatformDocstoreKeymapDeployment;
+  'platform.docstore_refused': PlatformDocstoreRefused;
   'platform.mail_log': PlatformMailLog;
   'platform.notifications': PlatformNotifications;
   'platform.outbox': PlatformOutbox;

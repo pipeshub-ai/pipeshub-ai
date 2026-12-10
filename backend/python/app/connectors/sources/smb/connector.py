@@ -21,6 +21,7 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectionCheckResult,
     replace_action_item,
 )
+from app.connectors.core.base.error.stream_errors import is_source_outage
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
@@ -61,6 +62,7 @@ from app.connectors.sources.network_share.operations import (
     stream_file,
     walk_shares,
 )
+from app.connectors.sources.network_share.permissions import share_permissions
 from app.connectors.sources.network_share.record_mapper import RecordMapper
 from app.connectors.sources.smb.auth import STANDARD_PORTS, auth_problems, port_of
 from app.connectors.sources.smb.common.apps import SmbApp
@@ -291,6 +293,8 @@ class SmbConnector(BaseConnector):
         except (DirectoryListingError, ShareListingError, OSError, FileNotFoundError) as exc:
             self.logger.warning("SMB connection test failed: %r", exc)
             await self._auth_error("Connection test failed", await self._describe(exc))
+            if is_source_outage(exc):
+                raise
             return False
 
     @classmethod
@@ -375,6 +379,8 @@ class SmbConnector(BaseConnector):
             )
             raise
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """Only a walk that read everything may let a full sync unlink what it did not see."""
         return self._last_walk.coverage() if self._last_walk is not None else FullSyncCoverage(complete=False)
@@ -401,9 +407,7 @@ class SmbConnector(BaseConnector):
             processor=self.data_entities_processor,
             connector_name=self.connector_name,
             connector_id=self.connector_id,
-            scope=self.scope,
-            created_by=self.created_by,
-            creator_email=self.creator_email,
+            permissions=await share_permissions(self),
             description_prefix="SMB share",
         )
         report = await walk_shares(

@@ -11,6 +11,7 @@ import {
   sha256Hex,
   writePlan,
 } from '../import';
+import { shapeHarnessFields } from './pg-schema';
 
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
@@ -76,6 +77,13 @@ export function sessionRow(d: NeutralDoc): Row | null {
     is_archived: d.isArchived ?? false,
     archived_by: idText(d.archivedBy),
     is_pinned: d.isPinned === true,
+    is_temporary: d.isTemporary === true,
+    expires_at:
+      d.expiresAt instanceof Date
+        ? d.expiresAt
+        : typeof d.expiresAt === 'string' || typeof d.expiresAt === 'number'
+          ? new Date(d.expiresAt)
+          : null,
     last_activity_at: msToIso(d.lastActivityAt),
     status: str(d.status),
     fail_reason: str(d.failReason),
@@ -96,6 +104,17 @@ export function sessionRow(d: NeutralDoc): Row | null {
         : null,
     project_id: idText(d.projectId),
     project_visibility: str(d.projectVisibility),
+    harness_version: str(d.harnessVersion),
+    harness_ledger: obj(d.harnessLedger),
+    erasure_requested_at:
+      typeof d.erasureRequestedAt === 'number' ? d.erasureRequestedAt : null,
+    harness_seen: obj(d.harnessSeen),
+    // The session's change counter and who asked the run it failed on (conversation_0010).
+    rev: typeof d.rev === 'number' ? d.rev : 0,
+    failed_run_by: idText(d.failedRunBy),
+    deleted_at: typeof d.deletedAt === 'number' ? d.deletedAt : null,
+    access_revoked_at:
+      typeof d.accessRevokedAt === 'number' ? d.accessRevokedAt : null,
     version: typeof d.__v === 'number' ? d.__v : 0,
     nulls: nullsOf(d),
     created_at: d.createdAt,
@@ -164,8 +183,27 @@ export function messageRow(d: NeutralDoc): Row | null {
     tools: arr(d.tools),
     reasoning: arr(d.reasoning),
     parts: arr(d.parts),
+    sender_id: idText(d.senderId),
+    label: d.label ?? null,
+    harness: shapeHarnessFields(d),
     created_at: d.createdAt,
     updated_at: d.updatedAt ?? d.createdAt,
+    // Copied whole: a label is never rebuilt field by field.
+    label_ver: str(d.labelVer),
+    provenance: obj(d.provenance),
+    label_history: arr(d.labelHistory),
+    // How the answer is shared, copied whole like its label.
+    consent: obj(d.consent),
+    consent_to: arr(d.consentTo),
+    share_requests: arr(d.shareRequests),
+    unavailable_tools: arr(d.unavailableTools),
+    // Who asked a row, the question an answer replies to, its change stamp, and a removal (conversation_0010).
+    author_user_id: idText(d.authorUserId),
+    requested_by: idText(d.requestedBy),
+    in_reply_to: idText(d.inReplyTo),
+    change_rev: typeof d.changeRev === 'number' ? d.changeRev : null,
+    removed_at: d.removedAt ?? null,
+    removed_by: idText(d.removedBy),
   };
 }
 
@@ -203,6 +241,16 @@ export async function importConversationDocs(
     const sessions: Row[] = [];
     const members: Row[] = [];
     for (const d of docs) {
+      // A Compare models branch is a chat of its own that the chat list leaves out. This store keeps no branch marker,
+      // so a copied branch would be listed as an ordinary chat. It is not copied, and its messages are refused with it
+      // because their session has no row.
+      if (d.compareOf !== undefined && d.compareOf !== null) {
+        skip(
+          d,
+          'a Compare models branch: Compare models is off on the PostgreSQL document store, so branches are not copied',
+        );
+        continue;
+      }
       const r = sessionRow(d);
       if (!r) {
         skip(

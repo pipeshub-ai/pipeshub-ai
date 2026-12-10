@@ -122,6 +122,7 @@ def _store(have_units: set[str]) -> VectorStore:
     vs._process_document_chunks = AsyncMock()
     vs._resync_membership_after_write = AsyncMock()
     vs.vector_db_service.filter_collection = AsyncMock(side_effect=lambda **kw: kw)
+    vs.vector_db_service.existing_point_ids = AsyncMock(side_effect=lambda _collection, ids: set(ids))  # every write lands
 
     async def scroll(collection_name, scroll_filter, limit, offset=None, with_payload=None) -> ScrollResult:
         wanted, block_ids = scroll_filter["must"]["virtualRecordId"], scroll_filter["must"]["blockId"]
@@ -352,16 +353,15 @@ async def test_a_lease_lost_during_a_page_stops_before_the_next_record_and_write
 async def test_the_units_and_the_re_read_residue_are_built_off_the_loop(monkeypatch) -> None:
     """Building units tokenizes the whole file; the backfill runs on the consumers' loop, so every build
     runs in a thread, the residue of the re-read blob too."""
-    import asyncio
-
     from app.modules.transformers import vectorstore as vectorstore_module
     threaded: list[str] = []
-    real = asyncio.to_thread
+    real = vectorstore_module.to_thread_in
 
-    async def to_thread(func, *args, **kwargs) -> object:
+    async def to_thread_in(executor, func, *args, **kwargs) -> object:
+        assert executor is vectorstore_module._RECORD_CPU
         threaded.append(func.__name__)
-        return await real(func, *args, **kwargs)
-    monkeypatch.setattr(vectorstore_module.asyncio, "to_thread", to_thread)
+        return await real(executor, func, *args, **kwargs)
+    monkeypatch.setattr(vectorstore_module, "to_thread_in", to_thread_in)
     graph = Graph({"a": (WITH_CLASSES, "COMPLETED")})
     await _run(graph, _store(have_units=set()), Blobs({"vr-a": WITH_CLASSES}), Config())
     assert threaded == ["code_documents_for_record", "code_residue_documents"]
@@ -487,3 +487,15 @@ async def test_a_lease_lost_while_waiting_for_the_precision_stops_the_run() -> N
     await _run(graph, vs, blobs, config, keep_lease=lease, precision_retry_seconds=0.01)
     assert vs.index_class_units.await_count == 1
     assert FLAG not in config.values
+
+
+async def test_a_record_whose_units_did_not_all_land_is_counted_failed_not_embedded(monkeypatch) -> None:
+    from app.modules.transformers import vectorstore as vsmod
+
+    monkeypatch.setattr(vsmod, "_WRITE_VERIFY_DEADLINE_S", 0.0)
+    graph = Graph({"a": (WITH_CLASSES, "COMPLETED")})
+    vs = _store(have_units=set())
+    vs.vector_db_service.existing_point_ids = AsyncMock(return_value=set())  # the write was acknowledged, nothing is there
+    counts = await _run(graph, vs, Blobs({"vr-a": WITH_CLASSES}), Config())
+    assert (counts.embedded, counts.units, counts.failed) == (0, 0, 1)
+    assert vs._process_document_chunks.await_count == 1, "a write without the lease sends nothing again"

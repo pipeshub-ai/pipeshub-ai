@@ -8,7 +8,7 @@ import io
 import json
 import tarfile
 import zipfile
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -18,6 +18,7 @@ from app.services.skills.package_importer import (
     ImportPreview,
     PackageImportError,
     SkillPackageImporter,
+    _canonical_archive_path,
 )
 from app.utils.public_http import (
     PublicFetchError,
@@ -97,7 +98,9 @@ class TestPreviewUpload:
             "assets/logo.png": b"\x89PNG\r\n\x1a\n\x00\x01\x02\xff\xfe",
         })
         importer = SkillPackageImporter()
-        preview = importer.preview_upload("archive.zip", data)
+        # The default: no edition policy admits a binary file.
+        with patch("app.edition_services.skill_binary_resource_policy", return_value=None):
+            preview = importer.preview_upload("archive.zip", data)
         assert preview.resources == {}
         assert preview.skipped_binary_resources == ["assets/logo.png"]
         assert any("binary" in w for w in preview.warnings)
@@ -144,10 +147,13 @@ class TestPreviewUpload:
         preview = importer.preview_upload("archive.zip", data)
         assert preview.resources == {"assets/ok.txt": "kept"}
 
-    def test_resources_exceeding_the_total_byte_budget_raise(self) -> None:
+    def test_resources_exceeding_the_total_byte_budget_raise(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Each file stays under the per-file cap; the SUM crosses the
         # per-skill cap — proves the total check fires independently of
         # the per-file check.
+        from app.agent_loop_lib.modules.providers.skills import validator
+
+        monkeypatch.setattr(validator, "MAX_SKILL_RESOURCE_BYTES", 5 * 1024 * 1024)
         chunk = ("x" * (900 * 1024)).encode()
         data = _make_zip({
             "SKILL.md": _VALID_SKILL_MD.encode(),
@@ -161,6 +167,33 @@ class TestPreviewUpload:
         importer = SkillPackageImporter()
         with pytest.raises(PackageImportError, match="per-skill limit"):
             importer.preview_upload("archive.zip", data)
+
+    def test_the_preview_counts_skill_md_towards_the_per_skill_cap_as_the_save_does(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """AP-51: at the cap's edge the preview and the save agree (a preview the save refuses is refused)."""
+        from app.agent_loop_lib.modules.providers.skills import validator
+
+        cap = 64 * 1024
+        monkeypatch.setattr(validator, "MAX_SKILL_RESOURCE_BYTES", cap)
+        skill_md = _VALID_SKILL_MD.encode()
+        fits = b"x" * (cap - len(skill_md))
+        importer = SkillPackageImporter()
+        preview = importer.preview_upload("archive.zip", _make_zip({"SKILL.md": skill_md, "assets/a.txt": fits}))
+        validator.SkillValidator().validate_resource_budget(preview.resources, skill_md=preview.content)
+        with pytest.raises(PackageImportError, match="SKILL.md total"):
+            importer.preview_upload("archive.zip", _make_zip({"SKILL.md": skill_md, "assets/a.txt": fits + b"x"}))
+
+    def test_a_skipped_unsafe_path_is_named_in_the_warnings_escaped(self) -> None:
+        """AP-63: a path the skill can't hold is skipped, and the person is told which, with its control or bidi
+        characters escaped rather than rendered."""
+        bidi = "assets/‮txt.exe"
+        data = _make_zip({"SKILL.md": _VALID_SKILL_MD.encode(), bidi: b"x", "assets/ok.txt": b"kept"})
+        preview = SkillPackageImporter().preview_upload("archive.zip", data)
+        assert preview.resources == {"assets/ok.txt": "kept"}
+        (warning,) = [w for w in preview.warnings if "can't hold" in w]
+        assert "\\u202e" in warning
+        assert "‮" not in warning
 
     def test_missing_skill_md_raises(self) -> None:
         data = _make_zip({"README.md": b"no skill here"})
@@ -202,9 +235,60 @@ class TestPreviewUpload:
         with pytest.raises(PackageImportError, match="unsafe path"):
             importer.preview_upload("archive.zip", buf.getvalue())
 
+    @pytest.mark.parametrize("path", ["scripts\\run.py", "scripts//run.py", "scripts/./run.py"])
+    def test_noncanonical_cross_platform_paths_are_rejected(self, path: str) -> None:
+        data = _make_zip({"SKILL.md": _VALID_SKILL_MD.encode(), path: b"unsafe"})
+        with pytest.raises(PackageImportError, match="unsafe path"):
+            SkillPackageImporter().preview_upload("archive.zip", data)
+
+    def test_nul_path_is_rejected_by_archive_path_boundary(self) -> None:
+        # ZipInfo truncates NUL-containing names, so exercise the boundary directly.
+        with pytest.raises(PackageImportError, match="unsafe path"):
+            _canonical_archive_path("scripts/\x00run.py")
+
+    def test_case_folded_duplicate_paths_are_rejected(self) -> None:
+        data = _make_zip({
+            "SKILL.md": _VALID_SKILL_MD.encode(),
+            "scripts/Run.py": b"first",
+            "scripts/run.py": b"second",
+        })
+        with pytest.raises(PackageImportError, match="duplicate path"):
+            SkillPackageImporter().preview_upload("archive.zip", data)
+
+    def test_encrypted_zip_is_rejected(self) -> None:
+        data = bytearray(_make_zip({"SKILL.md": _VALID_SKILL_MD.encode()}))
+        # Set the "encrypted" general-purpose flag bit in the central directory entry.
+        central_dir = data.rfind(b"PK\x01\x02")
+        data[central_dir + 8] |= 0x1
+        with pytest.raises(PackageImportError, match="Encrypted zip"):
+            SkillPackageImporter().preview_upload("archive.zip", bytes(data))
+
+    def test_oversized_archive_member_is_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(package_importer, "_MAX_ARCHIVE_MEMBER_BYTES", 8)
+        data = _make_zip({
+            "SKILL.md": b"x" * 4,
+            "scripts/run.py": b"123456789",
+        })
+        with pytest.raises(PackageImportError, match="member is too large"):
+            SkillPackageImporter().preview_upload("archive.zip", data)
+
+    def test_tar_link_is_rejected(self) -> None:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            skill = _VALID_SKILL_MD.encode()
+            skill_info = tarfile.TarInfo("SKILL.md")
+            skill_info.size = len(skill)
+            tf.addfile(skill_info, io.BytesIO(skill))
+            link = tarfile.TarInfo("scripts/run.py")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "/etc/passwd"
+            tf.addfile(link)
+        with pytest.raises(PackageImportError, match="link or special"):
+            SkillPackageImporter().preview_upload("archive.tar.gz", buf.getvalue())
+
     def test_too_large_upload_rejected(self) -> None:
         importer = SkillPackageImporter()
-        oversized = b"0" * (25 * 1024 * 1024 + 1)
+        oversized = b"0" * (package_importer.MAX_UPLOAD_BYTES + 1)
         with pytest.raises(PackageImportError, match="too large"):
             importer.preview_upload("archive.zip", oversized)
 
@@ -335,11 +419,11 @@ class TestPreviewNpm:
     async def test_oversized_tarball_rejected(self) -> None:
         fetcher = _FakeFetcher({
             _MANIFEST_URL: _manifest(),
-            _TARBALL_URL: ResponseTooLargeError("Response body exceeds 26214400 bytes"),
+            _TARBALL_URL: ResponseTooLargeError("Response body exceeds 52428800 bytes"),
         })
         with pytest.raises(PackageImportError, match="too large"):
             await SkillPackageImporter(fetcher).preview_npm(PackageSpec(name="pdf-extractor"))
-        assert fetcher.calls[1][1].max_bytes == 25 * 1024 * 1024
+        assert fetcher.calls[1][1].max_bytes == package_importer.MAX_UPLOAD_BYTES == 50 * 1024 * 1024
 
 
 class TestPreviewUrl:
@@ -565,6 +649,41 @@ class TestGitHubSubdirectoryAndCatalog:
         )
         assert preview.name == "pptx"
 
+    async def test_a_tree_url_whose_listing_is_refused_falls_back_to_the_repository_archive(self) -> None:
+        # Unauthenticated Contents API requests run out (403); the archive at the ref holds the same directory.
+        tarball = _make_tar({
+            "skills-main/skills/pptx/SKILL.md": _skill_md("pptx"),
+            "skills-main/skills/pptx/scripts/x.py": b"print(1)",
+            "skills-main/skills/xlsx/SKILL.md": _skill_md("xlsx"),
+        })
+        fetcher = _FakeFetcher({
+            "https://api.github.com/repos/anthropics/skills/contents/skills/pptx?ref=main": _response(status=403),
+            "https://codeload.github.com/anthropics/skills/tar.gz/main": _response(tarball),
+        })
+        preview = await SkillPackageImporter(fetcher).preview_url(
+            "https://github.com/anthropics/skills/tree/main/skills/pptx"
+        )
+        assert preview.name == "pptx"
+        assert preview.resources == {"scripts/x.py": "print(1)"}
+
+    async def test_a_repository_archive_with_many_files_still_yields_its_one_skill(self) -> None:
+        # The repository holds far more files than one skill may; only the chosen skill is held to the skill limits.
+        others = {f"repo/skills/other/f{i}.md": b"x" for i in range(800)}
+        tarball = _make_tar({
+            **others,
+            "repo/skills/other/SKILL.md": _skill_md("other"),
+            "repo/skills/pptx/SKILL.md": _skill_md("pptx"),
+        })
+        fetcher = _FakeFetcher({
+            "https://api.github.com/repos/anthropics/skills/contents/skills/pptx": _response(status=403),
+            "https://api.github.com/repos/anthropics/skills/contents/pptx": _response(status=403),
+            "https://codeload.github.com/anthropics/skills/tar.gz/HEAD": _response(tarball),
+        })
+        preview = await SkillPackageImporter(fetcher).preview_url(
+            "https://github.com/anthropics/skills", skill_filter="pptx",
+        )
+        assert preview.name == "pptx" and preview.resources == {}
+
     async def test_catalog_slug_follows_github_source(self) -> None:
         catalog = json.dumps({
             "urls": {
@@ -585,3 +704,86 @@ class TestGitHubSubdirectoryAndCatalog:
     def test_github_tarball_url_includes_ref(self) -> None:
         result = SkillPackageImporter._normalize_url("https://github.com/acme/my-skill#v1.2.3")
         assert result == "https://codeload.github.com/acme/my-skill/tar.gz/v1.2.3"
+
+
+_TREE_URL = "https://github.com/acme/skills/tree/main/deck"
+_RAW = "https://raw.githubusercontent.com/acme/skills/main/"
+
+
+def _contents_url(path: str) -> str:
+    return f"https://api.github.com/repos/acme/skills/contents/{path}?ref=main"
+
+
+def _listing(*items: dict) -> PublicFetchResponse:
+    return _response(json.dumps(list(items)).encode())
+
+
+def _file(path: str, size: int | None = None) -> dict:
+    item: dict = {"type": "file", "path": path, "download_url": _RAW + path}
+    if size is not None:
+        item["size"] = size
+    return item
+
+
+class TestGitHubDirectoryBudget:
+    """A GitHub directory read file by file holds no more than an archive may, across all its subdirectories."""
+
+    async def test_files_are_fetched_with_the_per_file_cap(self) -> None:
+        from app.agent_loop_lib.modules.providers.skills.validator import (
+            MAX_RESOURCE_FILE_BYTES,
+        )
+
+        fetcher = _FakeFetcher({
+            _contents_url("deck"): _listing(_file("deck/SKILL.md")),
+            _RAW + "deck/SKILL.md": _response(_skill_md("deck")),
+        })
+        await SkillPackageImporter(fetcher).preview_url(_TREE_URL)
+        assert dict(fetcher.calls)[_RAW + "deck/SKILL.md"].max_bytes == MAX_RESOURCE_FILE_BYTES
+
+    async def test_a_file_declared_over_the_per_file_cap_is_not_downloaded(self) -> None:
+        from app.agent_loop_lib.modules.providers.skills.validator import (
+            MAX_RESOURCE_FILE_BYTES,
+        )
+
+        fetcher = _FakeFetcher({
+            _contents_url("deck"): _listing(_file("deck/big.bin", size=MAX_RESOURCE_FILE_BYTES + 1)),
+        })
+        with pytest.raises(PackageImportError, match="too large"):
+            await SkillPackageImporter(fetcher).preview_url(_TREE_URL)
+        assert [url for url, _ in fetcher.calls] == [_contents_url("deck")]
+
+    async def test_the_total_counts_files_in_subdirectories(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _small_budget(monkeypatch, entries=500, size=10)
+        fetcher = _FakeFetcher({
+            _contents_url("deck"): _listing(_file("deck/a.md"), {"type": "dir", "path": "deck/sub"}),
+            _contents_url("deck/sub"): _listing(_file("deck/sub/b.md")),
+            _RAW + "deck/a.md": _response(b"123456"),
+            _RAW + "deck/sub/b.md": _response(b"123456"),
+        })
+        with pytest.raises(PackageImportError, match="too large"):
+            await SkillPackageImporter(fetcher).preview_url(_TREE_URL)
+
+    async def test_the_file_count_is_capped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _small_budget(monkeypatch, entries=2, size=1 << 20)
+        fetcher = _FakeFetcher({
+            _contents_url("deck"): _listing(_file("deck/a.md"), _file("deck/b.md"), _file("deck/c.md")),
+            _RAW + "deck/a.md": _response(b"a"),
+            _RAW + "deck/b.md": _response(b"b"),
+        })
+        with pytest.raises(PackageImportError, match="too many files"):
+            await SkillPackageImporter(fetcher).preview_url(_TREE_URL)
+
+    async def test_nesting_is_capped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(package_importer, "_MAX_GITHUB_DIR_DEPTH", 1)
+        fetcher = _FakeFetcher({
+            _contents_url("deck"): _listing({"type": "dir", "path": "deck/a"}),
+            _contents_url("deck/a"): _listing({"type": "dir", "path": "deck/a/b"}),
+            _contents_url("deck/a/b"): _listing(_file("deck/a/b/SKILL.md")),
+        })
+        with pytest.raises(PackageImportError, match="nested too deeply"):
+            await SkillPackageImporter(fetcher).preview_url(_TREE_URL)
+
+
+def _small_budget(monkeypatch: pytest.MonkeyPatch, entries: int, size: int) -> None:
+    budget = package_importer._GitHubBudget
+    monkeypatch.setattr(package_importer, "_GitHubBudget", lambda: budget(entries_left=entries, bytes_left=size))

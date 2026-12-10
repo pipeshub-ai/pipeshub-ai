@@ -13,7 +13,6 @@ from app.services.parsing.interface import (
 )
 from app.services.parsing.registry import ParserRegistry
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -167,12 +166,15 @@ def test_supported_code_file_extensions_normalize() -> None:
         "html": "html",
         "htm": "html",
         "md": "md",
+        "markdown": "md",
+        "proto": "txt",  # an upload's or another connector's .proto is text; a repository one goes as code_lines
     }
     for ext in SUPPORTED_CODE_FILE_EXTENSIONS:
         format_key = _normalize_format("", ext)
         assert format_key is not None, f"missing registry mapping for .{ext}"
         want = expected.get(ext, "code" if ext in SUPPORTED_CODE_EXTENSIONS else "txt")
         assert format_key == want, f".{ext} mapped to {format_key!r}, expected {want!r}"
+    assert _normalize_format("text/plain", "code_lines") == "code"  # what a repository .proto is sent as
 
 
 def test_every_grammar_backed_extension_maps_to_code() -> None:

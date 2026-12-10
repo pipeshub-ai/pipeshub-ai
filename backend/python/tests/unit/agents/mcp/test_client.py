@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -45,6 +46,7 @@ from app.agents.mcp.errors import (
 )
 from app.agents.mcp.models import MCPAuthMode, MCPServerConfig, MCPTransport
 from app.utils.logger import log_record_fields
+from harness_core.testing.virtual_time import on_virtual_time, run_on_virtual_time
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
@@ -183,7 +185,7 @@ def sdk() -> Iterator[_Script]:
     script.stderr_paths: list[Path | None] = []  # type: ignore[attr-defined]
     script.transports: list[_Transport] = []  # type: ignore[attr-defined]
 
-    def _build(config: MCPServerConfig, *, env: Any = None, headers: Any = None, stderr_log_file: Path | None = None) -> _Transport:  # noqa: ANN401
+    def _build(config: MCPServerConfig, *, env: Any = None, headers: Any = None, stderr_log_file: Path | None = None, runner: Any = None) -> _Transport:  # noqa: ANN401
         script.stderr_paths.append(stderr_log_file)  # type: ignore[attr-defined]
         transport = _Transport("streams", http_clients=[MagicMock(headers={})])
         script.transports.append(transport)  # type: ignore[attr-defined]
@@ -380,6 +382,21 @@ class TestStderrHelpers:
 
         assert _new_stderr_capture_path(_http_config()) is None
 
+    def test_a_stdio_capture_file_is_marked_for_the_temp_sweep_and_removed_with_its_marker(self) -> None:
+        import fnmatch
+
+        from app.agents.mcp.client import (
+            _cleanup_stderr_capture_path,
+            _new_stderr_capture_path,
+        )
+        from app.utils.temp_sweep import MARKER_SUFFIX, SWEEP_PATTERNS
+
+        path = _new_stderr_capture_path(_config())
+        assert any(fnmatch.fnmatchcase(path.name, p) for p in SWEEP_PATTERNS)
+        assert os.path.exists(str(path) + MARKER_SUFFIX)
+        _cleanup_stderr_capture_path(path)
+        assert not path.exists() and not os.path.exists(str(path) + MARKER_SUFFIX)
+
     def test_cleanup_stderr_capture_path_noop_for_none(self) -> None:
         from app.agents.mcp.client import _cleanup_stderr_capture_path
 
@@ -389,6 +406,88 @@ class TestStderrHelpers:
         from app.agents.mcp.client import _read_stderr_tail
 
         assert _read_stderr_tail(None) == ""
+
+    def test_read_stderr_tail_masks_a_sent_value_the_cut_would_split(self, tmp_path: Path) -> None:
+        from app.agents.mcp.client import _read_stderr_tail
+
+        big_key = "k" + "Q7z" * 5_461
+        log = tmp_path / "stderr.log"
+        log.write_text(f"auth {big_key} refused\n")
+
+        tail = _read_stderr_tail(log, (big_key,))
+
+        assert big_key[-20:] not in tail
+        assert tail == "auth [REDACTED] refused"
+
+    def test_a_status_line_masks_a_longest_allowed_token_that_is_the_whole_first_line(self) -> None:
+        from mcp.shared.exceptions import MCPError
+        from mcp.types import INVALID_PARAMS
+
+        from app.agents.mcp.client import _server_said
+
+        big_key = "k" + "Q7z" * 5_461
+        said = _server_said(MCPError(INVALID_PARAMS, f"{big_key}\nsecond line"), (f"Bearer {big_key}",))
+
+        assert big_key[:20] not in said
+        assert said == "[REDACTED]"
+
+    def test_a_handshake_error_without_a_status_masks_what_this_attempt_sent(self) -> None:
+        from mcp.shared.exceptions import MCPError
+        from mcp.types import INVALID_REQUEST
+
+        from app.agents.mcp import wire
+
+        manager = MCPClientManager(_config(), headers={"Authorization": "Bearer q7Rz2mXv9LpT4wKsN3bY"})
+        error = manager._connect_error(MCPError(INVALID_REQUEST, "token q7Rz2mXv9LpT4wKsN3bY expired"), wire.WireRecord(), "")
+
+        assert "q7Rz2m" not in str(error)
+        assert str(error) == "token [REDACTED] expired"
+
+    def test_a_transport_error_masks_what_this_attempt_sent(self) -> None:
+        from app.agents.mcp import wire
+
+        manager = MCPClientManager(_config(), headers={"Authorization": "Bearer q7Rz2mXv9LpT4wKsN3bY"})
+        record = wire.WireRecord(unsent=OSError("proxy refused Authorization: Bearer q7Rz2mXv9LpT4wKsN3bY"))
+
+        error = manager._connect_error(RuntimeError("connect failed"), record, "")
+
+        assert "q7Rz2m" not in str(error)
+        assert str(error) == "Couldn't reach the MCP server: proxy refused Authorization: [REDACTED]"
+
+    def test_a_status_line_masks_a_header_value_pattern_redaction_would_change(self) -> None:
+        from mcp.shared.exceptions import MCPError
+        from mcp.types import INVALID_PARAMS
+
+        from app.agents.mcp.client import _server_said
+
+        header = "q7Rz2mXv9LpT4wKsN3bY password=hidden"
+        said = _server_said(MCPError(INVALID_PARAMS, f"bad header {header}"), (header,))
+
+        assert said == "bad header [REDACTED]"
+
+    @pytest.mark.parametrize(("key", "in_path"), [
+        ("q7Rz2mXv9LpT4wKsN3bY", "q7Rz2mXv9LpT4wKsN3bY"),
+        ("q7Rz2mXv9L?pT4wKsN3bY", "q7Rz2mXv9L?pT4wKsN3bY"),
+        ("q7Rz2mXv9L#pT4wKsN3bY", "q7Rz2mXv9L#pT4wKsN3bY"),
+        ("q7Rz2mXv9L?pT4wKsN3bY", "q7Rz2mXv9L%3FpT4wKsN3bY"),
+        ("q7Rz2mXv9L#pT4wKsN3bY", "q7Rz2mXv9L%23pT4wKsN3bY"),
+        ("q7Rz2mXv9L?pT4w[KsN3bY", "q7Rz2mXv9L%3FpT4w[KsN3bY"),
+        ("q7Rz2mXv9L?pT4w|KsN3bY", "q7Rz2mXv9L%3FpT4w|KsN3bY"),
+        ("q7Rz2mXv9L%?pT4wKsN3bY", "q7Rz2mXv9L%%3FpT4wKsN3bY"),
+    ])
+    def test_an_http_status_line_masks_a_sent_value_in_the_url_path(self, key: str, in_path: str) -> None:
+        import httpx
+
+        from app.agents.mcp.client import _describe_error
+
+        request = httpx.Request("GET", f"https://mcp.example.com/keys/{in_path}/mcp?token=x")
+        error = httpx.HTTPStatusError("boom", request=request, response=httpx.Response(403, request=request))
+
+        described = _describe_error(error, (key,))
+
+        assert "q7Rz2m" not in described
+        assert "pT4wKs" not in described
+        assert described.startswith("HTTP 403 Forbidden from ")
 
     def test_read_stderr_tail_returns_empty_on_oserror(self, tmp_path: Path) -> None:
         from app.agents.mcp.client import _read_stderr_tail
@@ -1205,38 +1304,49 @@ class TestProgressKeepsACallAlive:
 
         sdk.answer = _answer
 
+    @on_virtual_time
     async def test_progress_carries_a_call_past_its_timeout(self, sdk: _Script) -> None:
         self._reporting(sdk, every=0.05, then_answer_after=0.6)
         manager = await _open(sdk, _config(call_timeout_seconds=0.25))
 
         assert await manager.call_tool_in_session("export", {}) == {"result": "export ok"}
 
-    async def test_without_progress_it_still_ends_at_the_call_timeout(self, sdk: _Script) -> None:
+    def test_without_progress_it_still_ends_at_the_call_timeout(self, sdk: _Script) -> None:
         async def _hang(*_args: object) -> Any:  # noqa: ANN401
             await asyncio.sleep(3600)
 
         sdk.answer = _hang
-        manager = await _open(sdk, _config(call_timeout_seconds=0.1))
-        started = asyncio.get_running_loop().time()
 
-        with pytest.raises(TimeoutError, match="didn't finish within") as caught:
-            await manager.call_tool_in_session("export", {})
-        assert not isinstance(caught.value, client_module.MCPCallTooLongError)
-        assert asyncio.get_running_loop().time() - started < 2
+        async def main() -> tuple[BaseException, float]:
+            manager = await _open(sdk, _config(call_timeout_seconds=0.1))
+            started = asyncio.get_running_loop().time()
+            with pytest.raises(TimeoutError, match="didn't finish within") as caught:
+                await manager.call_tool_in_session("export", {})
+            return caught.value, asyncio.get_running_loop().time() - started
 
-    async def test_the_limit_for_one_call_holds_against_endless_progress(
+        error, elapsed = run_on_virtual_time(main)
+
+        assert not isinstance(error, client_module.MCPCallTooLongError)
+        assert elapsed == pytest.approx(0.1)
+
+    def test_the_limit_for_one_call_holds_against_endless_progress(
         self, sdk: _Script, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.delenv(client_module.MAX_CALL_SECONDS_ENV, raising=False)
         monkeypatch.setattr(client_module, "DEFAULT_MAX_CALL_SECONDS", 0.4)
         self._reporting(sdk, every=0.05)
-        manager = await _open(sdk, _config(call_timeout_seconds=0.15))
-        started = asyncio.get_running_loop().time()
 
-        with pytest.raises(client_module.MCPCallTooLongError, match="the limit for one call") as caught:
-            await manager.call_tool_in_session("export", {})
-        assert caught.value.limit_seconds == 0.4
-        assert 0.35 < asyncio.get_running_loop().time() - started < 2
+        async def main() -> tuple[client_module.MCPCallTooLongError, float]:
+            manager = await _open(sdk, _config(call_timeout_seconds=0.15))
+            started = asyncio.get_running_loop().time()
+            with pytest.raises(client_module.MCPCallTooLongError, match="the limit for one call") as caught:
+                await manager.call_tool_in_session("export", {})
+            return caught.value, asyncio.get_running_loop().time() - started
+
+        error, elapsed = run_on_virtual_time(main)
+
+        assert error.limit_seconds == 0.4
+        assert elapsed == pytest.approx(0.4)
 
     async def test_whoever_asked_hears_each_report(self, sdk: _Script) -> None:
         self._reporting(sdk, every=0.01, then_answer_after=0.03, message="page 1")
@@ -1453,18 +1563,29 @@ class TestResultsThatMissTheirSchemaAreKept:
         assert log_record_fields(record) == {"error_type": "RuntimeError"}
         assert "sentinel-v" not in caplog.text
 
-    async def test_a_failing_validation_listing_does_not_fail_the_call(self) -> None:
+    async def test_the_installed_sdk_lists_the_server_to_check_a_tool_its_session_never_listed(self) -> None:
+        from mcp.types import CallToolResult, ListToolsResult
+
+        session = self._session()
+        session._tool_output_schemas = {}
+        session.list_tools = AsyncMock(return_value=ListToolsResult(tools=[]))
+        await session.validate_tool_result("search", CallToolResult(content=[], structured_content={"b": 1}))
+        session.list_tools.assert_awaited_once()
+
+    async def test_r31journey_fu9_a_call_on_a_session_that_never_listed_the_tool_lists_nothing(self) -> None:
+        """R31JOURNEY-FU-9: the job's first call on a new pooled session made the SDK list its parent's server again,
+        the one listing the carried pin exists to save."""
         from mcp.types import CallToolResult
 
         from app.agents.mcp.client import _keep_results_that_miss_their_schema
 
         session = self._session()
-        # Not listed yet: the SDK lists tools first.
         session._tool_output_schemas = {}
         session.list_tools = AsyncMock(side_effect=MCPError(CONNECTION_CLOSED, "Connection closed"))
         _keep_results_that_miss_their_schema(SimpleNamespace(session=session))  # type: ignore[arg-type]
 
         await session.validate_tool_result("search", CallToolResult(content=[], structured_content={"b": 1}))
+        session.list_tools.assert_not_awaited()
 
     async def test_open_installs_it(self, sdk: _Script) -> None:
         manager = await _open(sdk, _config())

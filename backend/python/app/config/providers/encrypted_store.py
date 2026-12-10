@@ -1,8 +1,8 @@
 import ast
 import asyncio
-import hashlib
 import json
 import os
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any, Callable, Dict, Generic, List, Optional, TypeVar, Union
 
@@ -12,6 +12,8 @@ from app.config.constants.service import config_node_constants
 from app.config.constants.store_type import StoreType
 from app.config.key_value_store import KeyValueStore
 from app.config.key_value_store_factory import KeyValueStoreFactory, StoreConfig
+from app.config.providers.etcd.etcd_env import etcd_store_config
+from app.utils.encryption.component_key import process_cipher_key
 from app.utils.encryption.encryption_service import EncryptionService
 
 dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
@@ -23,16 +25,29 @@ UNENCRYPTED_KEYS = (
     config_node_constants.STORAGE.value,
     config_node_constants.MIGRATIONS.value,
     config_node_constants.DEPLOYMENT.value,
+    # Read by the Node health route without decryption; holds no secret.
+    config_node_constants.PRECISION_VERDICT.value,
 )
 # Directories whose keys are all plaintext: Node reads them without the Python encryption
-# (the artifact-rollout membership entries, which hold no secret).
-UNENCRYPTED_PREFIXES = ("/services/platform/artifactRollout/membership/",)
+# (the artifact-rollout membership entries and the janitor's task states, which hold no secret).
+# The sign-out times Node records (see `SESSION_ENDED_PREFIX` in the Node API): a timestamp, no secret.
+UNENCRYPTED_PREFIXES = (
+    "/services/platform/artifactRollout/membership/",
+    "/services/platform/sessionEnded/",
+    "/services/janitor/",
+)
 
 
 def is_unencrypted_key(key: str) -> bool:
     return key in UNENCRYPTED_KEYS or key.startswith(UNENCRYPTED_PREFIXES)
 
 T = TypeVar("T")
+
+
+class _Ciphertext(str):
+    """An encrypted value: kept in the store as its own text (``iv:ciphertext:tag``), not JSON-encoded, which is how Node keeps
+    the values it encrypts. Every reader takes that text: this store's reader falls back to the text when it is not JSON, and
+    Node's decrypts it as it reads it."""
 
 
 class _DatetimeSafeEncoder(json.JSONEncoder):
@@ -60,15 +75,9 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
 
         self.logger.debug("Initializing EncryptedKeyValueStore")
 
-        # Get and hash the secret key to ensure 32 bytes
-        secret_key = os.getenv("SECRET_KEY")
-        if not secret_key:
-            raise ValueError("SECRET_KEY environment variable is required")
-
-        # Hash the secret key to get exactly 32 bytes and convert to hex
-        hashed_key = hashlib.sha256(secret_key.encode()).digest()
-        hex_key = hashed_key.hex()
-        self.logger.debug("Secret key hashed to 32 bytes and converted to hex")
+        # The platform cipher's key (ADR-KEY-02): HKDF of SECRET_KEY, or of this component's own key on the
+        # sandbox plane, which never holds SECRET_KEY.
+        hex_key = process_cipher_key()
 
         self.encryption_service = EncryptionService.get_instance(
             "aes-256-gcm", hex_key, logger
@@ -85,6 +94,15 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         self.logger.debug("KeyValueStore initialized successfully")
 
     @property
+    def cipher(self) -> object:
+        """The edition's cipher of the values (app.edition_services.kv_cipher), made on first use from the platform cipher."""
+        if (cipher := self.__dict__.get("_cipher")) is None:
+            from app import edition_services
+
+            cipher = self._cipher = edition_services.kv_cipher(lambda: self.encryption_service)
+        return cipher
+
+    @property
     def client(self) -> object:
         """Expose the underlying client for watchers and diagnostics."""
         return self.store.client
@@ -93,6 +111,8 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         """Create the appropriate key-value store based on configuration."""
 
         def serialize(value: Union[str, int, float, bool, Dict, list, None]) -> bytes:
+            if isinstance(value, _Ciphertext):
+                return value.encode("utf-8")
             if value is None:
                 return b""
             if isinstance(value, (str, int, float, bool)):
@@ -159,30 +179,9 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         """Create an etcd-backed key-value store."""
         self.logger.debug("Creating ETCD store configuration...")
 
-        etcd_url = os.getenv("ETCD_URL")
-        if not etcd_url:
+        config = etcd_store_config()
+        if config is None:
             raise ValueError("ETCD_URL environment variable is required")
-
-        self.logger.debug("ETCD URL: %s", etcd_url)
-        self.logger.debug("ETCD Timeout (ms): %s", os.getenv("ETCD_TIMEOUT", "5000"))
-
-        # Remove protocol if present
-        if "://" in etcd_url:
-            etcd_url = etcd_url.split("://")[1]
-
-        # Split host and port
-        parts = etcd_url.split(":")
-        etcd_host = parts[0]
-        etcd_port = parts[1] if len(parts) > 1 else "2379"
-
-        config = StoreConfig(
-            host=etcd_host,
-            port=int(etcd_port),
-            # ETCD_TIMEOUT is in milliseconds (consistent with Node.js), convert to seconds
-            timeout=float(os.getenv("ETCD_TIMEOUT", "5000")) / 1000,
-            username=os.getenv("ETCD_USERNAME", None),
-            password=os.getenv("ETCD_PASSWORD", None),
-        )
 
         store = KeyValueStoreFactory.create_store(
             store_type=StoreType.ETCD3,
@@ -208,30 +207,8 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
             self.logger.debug("Skipping existing key: %s", key)
             return False  # Key was not created (already exists)
 
-        # Convert value to JSON string
-        # Use datetime-safe encoder to handle any datetime objects that may have leaked into the config
-        value_json = json.dumps(value, cls=_DatetimeSafeEncoder)
-
         encrypt_value = not is_unencrypted_key(key)
-
-        if encrypt_value:
-            # Encrypt the value
-            store_value = self.encryption_service.encrypt(value_json)
-        else:
-            # The underlying store serializes what it is given (Redis and
-            # PostgreSQL json.dumps it, etcd writes a str as-is and json.dumps
-            # anything else). So pass the decoded structure, never value_json:
-            # a pre-dumped string would be encoded a second time, and Node,
-            # which reads these keys with one JSON.parse, would get a string
-            # where it expects an object. Round-tripping through value_json
-            # keeps the datetime-safe encoding. A str stays a JSON string
-            # (value_json) so "123" or "true" reads back as the str that was
-            # written; None has no one-layer form either.
-            store_value = (
-                value_json
-                if isinstance(value, str) or value is None
-                else json.loads(value_json)
-            )
+        store_value = self._encode_value(key, value)
 
         self.logger.debug("Encrypted value for key %s", key)
 
@@ -244,9 +221,7 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
             encrypted_stored_value = await self.store.get_key(key)
             if encrypted_stored_value:
                 if encrypt_value:
-                    decrypted_value = self.encryption_service.decrypt(
-                        encrypted_stored_value
-                    )
+                    decrypted_value = self.cipher.decrypt(key, encrypted_stored_value)
                     stored_value = json.loads(decrypted_value)
                 else:
                     stored_value = encrypted_stored_value
@@ -257,14 +232,40 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
                     return False
 
             return True
-        else:
-            self.logger.error("Failed to store key: %s", key)
+        if not overwrite:
+            # Another writer created it between the read above and this write; a
+            # create-if-absent caller expects that and handles the False.
+            self.logger.debug("Key already exists, not overwritten: %s", key)
             return False
+        self.logger.error("Failed to store key: %s", key)
+        return False
+
+    def _encode_value(self, key: str, value: T) -> object:
+        # Datetime-safe: a datetime that slipped into a config value must not fail the write.
+        value_json = json.dumps(value, cls=_DatetimeSafeEncoder)
+        if not is_unencrypted_key(key):
+            # kept as its own text, as Node keeps what it encrypts (_Ciphertext)
+            return _Ciphertext(self.cipher.encrypt(key, value_json))
+        # The underlying store serializes what it is given (Redis and PostgreSQL json.dumps it, etcd writes a str as-is
+        # and json.dumps anything else), so a plaintext key gets the decoded structure, never value_json: a pre-dumped
+        # string would be encoded twice and Node, which reads these keys with one JSON.parse, would get a string where
+        # it expects an object. A str stays a JSON string so "123" or "true" reads back as the str that was written;
+        # None has no one-layer form either.
+        return value_json if isinstance(value, str) or value is None else json.loads(value_json)
 
     async def update_value(
         self, key: str, value: T, ttl: Optional[int] = None
     ) -> None:
         return await self.create_key(key, value, True, ttl)
+
+    async def compare_and_set(self, key: str, expected: Optional[T], new: T) -> bool:
+        # Compared decrypted: the same value encrypts to different bytes every time (a random IV),
+        # so the inner store is asked to swap the exact ciphertext read here.
+        stored = await self.store.get_key(key, raise_on_error=True)
+        current = None if stored is None else self._decode_value(key, stored)
+        if current != expected:
+            return False
+        return await self.store.compare_and_set(key, stored, self._encode_value(key, new))
 
     async def get_key(self, key: str, *, raise_on_error: bool = False) -> Optional[T]:
         try:
@@ -305,7 +306,7 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
 
         needs_decryption = not is_unencrypted_key(key)
         value = (
-            self.encryption_service.decrypt(stored)
+            self.cipher.decrypt(key, stored)
             if needs_decryption
             else stored
         )
@@ -396,8 +397,12 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
     # etcd's native watch, or the in-memory no-op) so this wrapper never
     # branches on backend type.
 
-    async def subscribe_changes(self, callback: Callable[[str], None]) -> Optional[Any]:
-        return await self.store.subscribe_changes(callback)
+    async def subscribe_changes(
+        self, callback: Callable[[str], None], *, keys: Collection[str] | None = None
+    ) -> Optional[Any]:
+        if keys is None:
+            return await self.store.subscribe_changes(callback)
+        return await self.store.subscribe_changes(callback, keys=keys)
 
     async def publish_change(self, key: str) -> None:
         await self.store.publish_change(key)

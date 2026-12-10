@@ -13,14 +13,22 @@ import pytest
 
 from app.core import org_context
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.vector_db import membership
-from app.services.vector_db.models import CollectionConfig
+from app.services.vector_db.models import (
+    CollectionConfig,
+    FieldCondition,
+    FilterExpression,
+    HybridSearchRequest,
+    VectorPoint,
+)
 from app.services.vector_db.pgvector.config import PgVectorConfig
 from app.services.vector_db.pgvector.errors import (
     CollectionAlreadyExistsError,
     CollectionNotFoundError,
     OrgRequired,
     PgVectorError,
+    SpaceMismatch,
 )
 from app.services.vector_db.pgvector.pgvector import PgVectorService
 from tests.integration.db.conftest import cluster, env, make  # noqa: F401  (fixtures)
@@ -123,6 +131,34 @@ async def test_the_info_and_questions_about_spaces_are_each_orgs_own(svc, env) -
         assert await svc.org_holds_points() is False
     with pytest.raises(OrgRequired):
         await svc.org_holds_points()
+
+
+def _vp(org: str, name: str, model: str, dim: int, **meta: str) -> VectorPoint:
+    return VectorPoint(id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{org}/{name}")), dense_vector=[1.0] + [0.0] * (dim - 1),
+                       payload={"page_content": name, "metadata": {"orgId": org, "embeddingModel": model, **meta}})
+
+
+async def test_entity_points_alone_do_not_hold_the_space_and_a_new_model_re_pins_it_once_they_are_dropped(svc) -> None:
+    """The entity index embedded at the org's creation pins its space (8 dims); the model picked afterwards has 4."""
+    org = "c3" * 12
+    of_org = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=org)])
+    with in_org(org):
+        await svc.upsert_points("entities", [_vp(org, f"e{i}", "default:built-in:8", 8, entityId=f"e{i}", entityType="topic") for i in range(4)])
+        assert await svc.org_holds_points() is True
+        assert await svc.org_holds_points(except_collection="entities") is False      # the guard lets the change through
+        assert await svc.org_space_accepts("p:small:4", 4) is False
+        with pytest.raises(SpaceMismatch):                                              # what the new model met before the fix
+            await svc.upsert_points("entities", [_vp(org, "n1", "p:small:4", 4, entityId="n1", entityType="topic")])
+
+        await svc.delete_points("entities", of_org)                                    # the rebuild drops the old entity points
+        await svc.upsert_points("entities", [_vp(org, "n1", "p:small:4", 4, entityId="n1", entityType="topic")])
+        assert await svc.org_space_accepts("p:small:4", 4) is True
+        [hits] = await svc.query_nearest_points("entities", [HybridSearchRequest(dense_query=[1.0, 0.0, 0.0, 0.0], filter=of_org, limit=5)])
+        assert [h.payload["metadata"]["entityId"] for h in hits] == ["n1"]
+
+        await svc.upsert_points("records", [_vp(org, "b1", "p:small:4", 4, virtualRecordId="r1", blockId="b1")])
+        assert await svc.org_holds_points(except_collection="entities") is True       # indexed content still holds the space
+        assert await svc.org_holds_points(except_collection="nope") is True             # an unknown name skips nothing
 
 
 async def test_orgs_of_virtual_records_names_only_orgs_that_hold_them(svc, env) -> None:  # noqa: F811
@@ -240,7 +276,7 @@ async def test_the_orphan_sweep_keeps_and_releases_each_orgs_mapping_row(svc, en
     monkeypatch.setattr(m, "_orphan_kept_until", {})
     holder, vrid, mapping = "c3" * 12, "vr-swept", CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
     graph = PostgresGraphProvider(logging.getLogger("test"), await make("indexing", env.start_bouncer()))
-    pipeline = IndexingPipeline(logging.getLogger("test"), MagicMock(), graph, make_collection_registry("records"), svc)
+    pipeline = IndexingPipeline(logging.getLogger("test"), MagicMock(), graph, make_collection_registry("records"), svc, stored_content=StoredContentCleanup(logging.getLogger("test"), graph, AsyncMock()))
     pipeline.collection_locator.all_collections = AsyncMock(return_value=["records"])
     for org in (ORG_A, ORG_B, holder):
         await svc._catalog.activate_space(org, "p:m:4", 4)

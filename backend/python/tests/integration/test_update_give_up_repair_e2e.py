@@ -7,8 +7,8 @@ marked stale, and one syncVectorMembership is queued; delivering that event heal
 the record had before. A repair that fails too is given up once, and a real update that lands in between is not
 overwritten.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml \
-    -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml \
+    -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait qdrant-vector-it neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/test_update_give_up_repair_e2e.py -m integration
 """
@@ -38,6 +38,7 @@ from app.models.entities import FileRecord, RecordType
 from app.modules.indexing import run as run_module
 from app.modules.indexing.connector_off_events import SameBytesSkipPending
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.pipeline.ingress import StageIngress
@@ -73,6 +74,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support import it_backends
 from tests.support.vector_db import make_config_service
 from tests.unit.modules.pipeline.fakes import RecordingProducer
 
@@ -89,7 +91,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(run_module, "EMPTY_CONFIRM_DELAY_SECONDS", 0)
     monkeypatch.setattr(membership_module, "EMPTY_CONFIRM_DELAY_SECONDS", 0)
     async with contextlib.AsyncExitStack() as cleanup:
-        qdrant = QdrantService(QdrantConfig(host=os.environ.get("QDRANT_IT_HOST", "localhost"),
+        qdrant = QdrantService(QdrantConfig(host=it_backends.endpoint("QDRANT_IT_HOST"),
                                             port=int(os.environ.get("QDRANT_IT_PORT", "6343")), prefer_grpc=False, timeout=30))
         await qdrant.connect()
         cleanup.push_async_callback(qdrant.disconnect)
@@ -110,7 +112,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         w.graph = graph
         w.collection = await registry.ensure_collection(RecordContext(org_id=w.org), embedding_size=DIM)
         pipeline = IndexingPipeline(logger=logger, config_service=make_config_service(), graph_provider=graph,
-                                    collection_registry=registry, vector_db_service=qdrant)
+                                    collection_registry=registry, vector_db_service=qdrant, stored_content=StoredContentCleanup(logger, graph, AsyncMock()))
         now = get_epoch_timestamp_in_ms()
         await graph.batch_upsert_nodes([
             {"id": k, "userId": u, "orgId": w.org, "email": f"{u}@example.com", "fullName": "QA", "isActive": True,
@@ -175,7 +177,6 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         processor.process_delimited_document = MagicMock(side_effect=parse)
         w.ep = EventProcessor(logger, processor, graph, make_config_service(), stage_ingress=StageIngress(coordinator, graph=graph, logger=logger))
         w.ep._check_duplicate_by_md5 = AsyncMock(return_value=DedupDecision())
-        w.ep._spawn_abandoned_vrid_cleanup = MagicMock()
         w.payload = {"recordId": w.rec, "orgId": w.org, "virtualRecordId": w.vrid, "connectorId": w.conn, "version": 2,
                      "connectorName": "DRIVE", "mimeType": "text/csv", "extension": "csv", "recordName": "data.csv", "buffer": BYTES}
 

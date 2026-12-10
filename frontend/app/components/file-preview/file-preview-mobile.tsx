@@ -13,7 +13,7 @@ import { VersionSwitcher } from './version-switcher';
 import { useTranslation } from 'react-i18next';
 import { useCitationSync } from './use-citation-sync';
 import { usePdfZoom } from './use-pdf-zoom';
-import { downloadPreviewFile, shouldShowPagination, resolvePreviewIconExtension } from './utils';
+import { downloadPreviewFile, getRendererType, shouldShowPagination, resolvePreviewIconExtension } from './utils';
 import { resolveWebUrl } from './resolve-web-url';
 import { useOrgHref } from '@/lib/navigation';
 import {
@@ -46,6 +46,7 @@ export function FilePreviewMobile({
   latestVersion,
   onVersionChange,
   isSwitchingVersion,
+  defaultTab,
 }: FilePreviewProps) {
   const { t } = useTranslation();
   const hasCitations = citations && citations.length > 0;
@@ -54,11 +55,11 @@ export function FilePreviewMobile({
     !!showDownload && !isLoading && !hasError && (!!file.blob || !!file.url);
   const externalWebUrl = resolveWebUrl(recordDetails?.record, file.webUrl);
   const linkedWebUrl = useOrgHref(externalWebUrl ?? undefined);
-  const [showFileInfo, setShowFileInfo] = useState(false);
+  const [showFileInfo, setShowFileInfo] = useState(defaultTab === 'file-details' && !hideFileDetails);
   const [showCitationsSheet, setShowCitationsSheet] = useState(false);
   const [currentPage, setCurrentPage] = useState(initialPage ?? 1);
   const [totalPages, setTotalPages] = useState<number | null>(null);
-  const { pdfScale, setPdfScale, handlePdfZoomIn, handlePdfZoomOut, isZoomLocked, toggleZoomLock } =
+  const { pdfScale, pdfScaleValue, setPdfScale, handlePdfZoomIn, handlePdfZoomOut, isZoomLocked, toggleZoomLock } =
     usePdfZoom(file.id, file.url, initialPage);
 
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -134,7 +135,7 @@ export function FilePreviewMobile({
     totalPages,
     onPageChange: handlePageChange,
     onTotalPagesDetected: handleTotalPagesDetected,
-    scale: pdfScale,
+    scale: pdfScaleValue,
     onScaleChange: setPdfScale,
   };
 
@@ -168,7 +169,7 @@ export function FilePreviewMobile({
       >
         <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
           <FileIcon
-            extension={resolvePreviewIconExtension(recordDetails, file.type)}
+            extension={resolvePreviewIconExtension(recordDetails, file.type, file.sourceType)}
             filename={file.name}
             mimeType={file.type}
             size={16}
@@ -211,7 +212,7 @@ export function FilePreviewMobile({
 
         <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
           {onChat && (
-            <Button size="1" variant="surface" onClick={onChat}>
+            <Button className="touch-hit" size="1" variant="soft" onClick={onChat} style={{ fontWeight: 500, gap: 'var(--space-1)', cursor: 'pointer' }}>
               <MaterialIcon name="assistant" size={16} />
               {t('kb.chatWithSelection')}
             </Button>
@@ -264,7 +265,9 @@ export function FilePreviewMobile({
                 flexShrink: 0,
               }}
             >
-              <IconButton className="touch-hit"
+              <IconButton
+                className="touch-hit"
+                aria-label={t('common.back')}
                 variant="ghost"
                 color="gray"
                 size="1"
@@ -315,7 +318,7 @@ export function FilePreviewMobile({
                 gap="3"
                 style={{ height: '100%', padding: 'var(--space-6)' }}
               >
-                <MaterialIcon name="error_outline" size={48} color="var(--red-9)" />
+                <MaterialIcon name="error_outline" size={48} color="var(--red-11)" />
                 <Text size="3" weight="medium" color="red">
                   {error}
                 </Text>
@@ -323,6 +326,9 @@ export function FilePreviewMobile({
             ) : (
               <Box
                 style={{
+                  // The PDF viewer fills its parent (height: 100%) and draws no pages without a
+                  // definite height. Other previews keep an auto height so long ones scroll here.
+                  height: getRendererType(file.type || '', file.name) === 'pdf' ? '100%' : undefined,
                   minHeight: '100%',
                   width: '100%',
                   maxWidth: '100%',
@@ -421,13 +427,15 @@ export function FilePreviewMobile({
                   <MaterialIcon
                     name={isZoomLocked ? 'lock' : 'lock_open'}
                     size={ICON_SIZES.SECONDARY}
-                    color={isZoomLocked ? 'var(--accent-9)' : undefined}
+                    color={isZoomLocked ? 'var(--accent-11)' : undefined}
                   />
                 </IconButton>
 
                 <Box style={PREVIEW_TOOLBAR_DIVIDER} aria-hidden />
 
-                <IconButton className="touch-hit"
+                <IconButton
+                  className="touch-hit"
+                  aria-label={t('common.previousPage')}
                   variant="ghost"
                   color="gray"
                   size="1"
@@ -450,7 +458,9 @@ export function FilePreviewMobile({
                   </Text>
                 </Box>
 
-                <IconButton className="touch-hit"
+                <IconButton
+                  className="touch-hit"
+                  aria-label={t('common.nextPage')}
                   variant="ghost"
                   color="gray"
                   size="1"
@@ -520,7 +530,9 @@ export function FilePreviewMobile({
               <Text size="1" weight="medium" style={{ color: 'var(--neutral-a12)' }}>
                 {t('chat.citations')}
               </Text>
-              <IconButton className="touch-hit"
+              <IconButton
+                className="touch-hit"
+                aria-label={t('common.close')}
                 variant="ghost"
                 color="gray"
                 size="2"

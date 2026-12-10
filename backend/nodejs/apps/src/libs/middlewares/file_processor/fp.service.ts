@@ -1,13 +1,17 @@
 import multer from 'multer';
-import { createMulter } from '../../utils/multer.utils';
+import { createMulter, isUploadLimit } from '../../utils/multer.utils';
 import {
   CustomMulterFile,
-  FileBufferInfo,
   FileProcessorConfiguration,
   IFileUploadService,
   RejectedFileInfo,
 } from './fp.interface';
-import { BadRequestError, HttpError, NotImplementedError } from '../../errors/http.errors';
+import {
+  BadRequestError,
+  HttpError,
+  LargePayloadError,
+  NotImplementedError,
+} from '../../errors/http.errors';
 import { NextFunction, RequestHandler, Request, Response } from 'express';
 import { FileProcessingType, FileRejectionReason } from './fp.constant';
 import { Logger } from '../../services/logger.service';
@@ -22,6 +26,50 @@ const logger = Logger.getInstance({ service: 'FileProcessorService' });
 // each carries the resolved `filePath`). Kept off req.body so multer's field
 // parsing cannot clobber it.
 const REJECTED_FILES_KEY = '__fpRejectedFiles';
+
+// Leading bytes of types with a well-known signature, keyed by MIME type.
+// Types without one (txt, csv, md, html, svg, ...) are not checked.
+const startsWith =
+  (...sigs: string[]) =>
+  (b: Buffer): boolean =>
+    sigs.some((s) => b.subarray(0, s.length / 2).equals(Buffer.from(s, 'hex')));
+const ZIP = startsWith('504b0304');
+const OLE = startsWith('d0cf11e0a1b11ae1');
+export const CONTENT_MISMATCH_MESSAGE =
+  "This file's content doesn't match its type. Upload the original file.";
+const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
+  'image/png': startsWith('89504e470d0a1a0a'),
+  'image/jpeg': startsWith('ffd8ff'),
+  'image/gif': startsWith('474946383761', '474946383961'),
+  'image/webp': (b) =>
+    b.subarray(0, 4).toString('latin1') === 'RIFF' &&
+    b.subarray(8, 12).toString('latin1') === 'WEBP',
+  // Readers accept a header anywhere in the first 1 KB.
+  'application/pdf': (b) => b.subarray(0, 1024).includes('%PDF-'),
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+    ZIP,
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ZIP,
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation':
+    ZIP,
+  'application/msword': OLE,
+  'application/vnd.ms-excel': OLE,
+  'application/vnd.ms-powerpoint': OLE,
+};
+
+/** Whether `mimeType` has a known signature, so `contentMatchesType` really checks it. */
+export const hasContentSignature = (
+  mimeType: string | null | undefined,
+): mimeType is string =>
+  typeof mimeType === 'string' && mimeType in CONTENT_SIGNATURES;
+
+/** Whether `buffer` starts like `mimeType`; true for a type with no known signature. */
+export const contentMatchesType = (
+  buffer: Buffer,
+  mimeType: string | null | undefined,
+): boolean => {
+  const check = mimeType ? CONTENT_SIGNATURES[mimeType] : undefined;
+  return check === undefined || check(buffer);
+};
 
 /**
  * Memory storage that enforces a hard per-file byte ceiling WITHOUT aborting the
@@ -83,13 +131,14 @@ function createCappedMemoryStorage(
       stream.on('data', (chunk: Buffer) => {
         if (finished) return;
         size += chunk.length;
-        const requestBytes = (reqState.__cappedRequestBytes ?? 0) + chunk.length;
+        const requestBytes =
+          (reqState.__cappedRequestBytes ?? 0) + chunk.length;
         reqState.__cappedRequestBytes = requestBytes;
 
         if (requestBytes > maxRequestBytes) {
           // Whole-request budget blown → abort (multer fails the request).
           fail(
-            new BadRequestError(
+            new LargePayloadError(
               `This upload is larger than the ${Math.round(
                 maxRequestBytes / (1024 * 1024),
               )} MB total limit. Upload fewer files at a time.`,
@@ -155,7 +204,10 @@ export class FileProcessorService implements IFileUploadService {
       this.configuration.maxFileSize,
     );
     const storage = this.configuration.partialUpload
-      ? createCappedMemoryStorage(this.configuration.maxFileSize, maxRequestBytes)
+      ? createCappedMemoryStorage(
+          this.configuration.maxFileSize,
+          maxRequestBytes,
+        )
       : multer.memoryStorage();
 
     this.multerUpload = createMulter({
@@ -219,8 +271,9 @@ export class FileProcessorService implements IFileUploadService {
   }
 
   /** What to tell the person when multer (or our storage) refuses the whole upload. */
-  uploadErrorMessage(err: { code?: string; message?: string } | null | undefined): string {
-    if (err instanceof HttpError) return err.message;
+  uploadErrorMessage(
+    err: { code?: string; message?: string } | null | undefined,
+  ): string {
     const mb = Math.round(this.configuration.maxFileSize / (1024 * 1024));
     switch (err?.code) {
       case 'LIMIT_FILE_SIZE':
@@ -254,6 +307,8 @@ export class FileProcessorService implements IFileUploadService {
         return extension
           ? `PipesHub can't read .${extension} files. Convert it to a supported format such as PDF, DOCX or TXT and upload it again.`
           : "PipesHub can't read this type of file. Convert it to a supported format such as PDF, DOCX or TXT and upload it again.";
+      case FileRejectionReason.EMPTY_FILE:
+        return 'This file is empty. Add some content to it and upload it again.';
       default:
         return "This file couldn't be uploaded. Try uploading it again.";
     }
@@ -273,10 +328,34 @@ export class FileProcessorService implements IFileUploadService {
     return resolved || file.mimetype;
   }
 
+  /**
+   * Whether the leading bytes match the type the file is stored and served as
+   * (its stored path's extension, else the MIME this service hands on), and
+   * the type of its own file name, which storage also reads. The client's
+   * MIME alone is not checked: browsers send `application/vnd.ms-excel` for
+   * CSV files, for one.
+   */
+  private contentMatchesClaim(file: Express.Multer.File): boolean {
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a batch can hold holes, as processBufferFiles allows
+    if (!file?.buffer) return true;
+    const resolve = (name: string): string | null | undefined => {
+      const ext = getFileExtension(name);
+      return ext ? this.configuration.resolveMimeType?.(ext) : null;
+    };
+    const filePath = (file as CustomMulterFile).filePath ?? file.originalname;
+    return (
+      contentMatchesType(
+        file.buffer,
+        resolve(filePath) || this.effectiveMimeType(file),
+      ) && contentMatchesType(file.buffer, resolve(file.originalname))
+    );
+  }
+
   private recordRejection(
     req: Request,
     file: Express.Multer.File,
     reason: FileRejectionReason,
+    error?: string,
   ): void {
     const customFile = file as CustomMulterFile;
     const ext = getFileExtension(file.originalname);
@@ -286,7 +365,7 @@ export class FileProcessorService implements IFileUploadService {
       size: file.size ?? 0,
       mimetype: file.mimetype,
       reason,
-      error: this.rejectionMessage(reason, ext),
+      error: error ?? this.rejectionMessage(reason, ext),
     });
   }
 
@@ -320,10 +399,23 @@ export class FileProcessorService implements IFileUploadService {
         : this.multerUpload.single(fieldName);
 
       // Use the selected upload handler with proper error handling and continuation
-      uploadHandler(req, res, (err: any) => {
+      uploadHandler(req, res, (err: unknown) => {
         if (err) {
-          logger.error('upload middleware failed with error: ', err.message);
-          return next(new BadRequestError(this.uploadErrorMessage(err)));
+          const refusal = err as { code?: string; message?: string };
+          // The error middleware logs the refusal once; a 4xx is not an error of ours.
+          logger.debug('Upload refused', {
+            code: refusal.code,
+            message: refusal.message,
+          });
+          const Refusal = isUploadLimit(refusal.code)
+            ? LargePayloadError
+            : BadRequestError;
+          // The meter's own 413 (or our storage's) is already the answer.
+          return next(
+            err instanceof HttpError
+              ? err
+              : new Refusal(this.uploadErrorMessage(refusal)),
+          );
         }
 
         // Now check if files were actually uploaded
@@ -337,7 +429,9 @@ export class FileProcessorService implements IFileUploadService {
         try {
           this.processFileMetadata(req, files);
         } catch (metadataError) {
-          logger.error('File metadata processing failed', { error: metadataError });
+          logger.error('File metadata processing failed', {
+            error: metadataError,
+          });
           return next(metadataError);
         }
 
@@ -467,6 +561,17 @@ export class FileProcessorService implements IFileUploadService {
         return next();
       }
 
+      // The client's name and MIME type are not proof of what the bytes are.
+      // Partial uploads report this per file in processBufferFiles.
+      if (
+        this.configuration.processingType === FileProcessingType.BUFFER &&
+        this.configuration.checkContent &&
+        !this.configuration.partialUpload &&
+        files.some((file) => !this.contentMatchesClaim(file))
+      ) {
+        return next(new BadRequestError(CONTENT_MISMATCH_MESSAGE));
+      }
+
       try {
         switch (this.configuration.processingType) {
           case FileProcessingType.JSON:
@@ -543,11 +648,28 @@ export class FileProcessorService implements IFileUploadService {
             );
             return false;
           }
+          // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the same guard as the size check above
+          if (this.configuration.rejectEmptyFiles && (file.size ?? 0) === 0) {
+            this.recordRejection(req, file, FileRejectionReason.EMPTY_FILE);
+            return false;
+          }
           if ((file.size ?? 0) > this.configuration.maxFileSize) {
             this.recordRejection(
               req,
               file,
               FileRejectionReason.EXCEEDS_SIZE_LIMIT,
+            );
+            return false;
+          }
+          if (
+            this.configuration.checkContent &&
+            !this.contentMatchesClaim(file)
+          ) {
+            this.recordRejection(
+              req,
+              file,
+              FileRejectionReason.UNSUPPORTED_TYPE,
+              CONTENT_MISMATCH_MESSAGE,
             );
             return false;
           }
@@ -578,7 +700,7 @@ export class FileProcessorService implements IFileUploadService {
               size: file.size,
               lastModified: lastModified,
               filePath: filePath,
-            } as FileBufferInfo;
+            };
           })
           .filter(Boolean);
         logger.debug('Processed multiple buffer files', {
@@ -607,7 +729,7 @@ export class FileProcessorService implements IFileUploadService {
             size: file.size,
             lastModified: lastModified,
             filePath: filePath,
-          } as FileBufferInfo;
+          };
           logger.debug('Processed single buffer file');
         }
       } else {

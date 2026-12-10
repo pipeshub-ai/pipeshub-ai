@@ -1,8 +1,9 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import http from 'http';
+import { Readable } from 'stream';
 import type { AddressInfo } from 'net';
 import { containsXSSPattern } from '../../../src/utils/xss-sanitization';
 import * as mdToMrkdwn from '../../../src/integrations/slack-bot/src/utils/md_to_mrkdwn';
@@ -40,6 +41,9 @@ import {
   readMessageFromObject,
   readMessageFromTextPayload,
   extractSlackErrorMessage,
+  SLACK_BACKEND_TROUBLE_MESSAGE,
+  resolveSlackErrorMessage,
+  resolveSlackErrorMessageAsync,
   normalizeSlackErrorMessage,
   formatSlackErrorMessage,
   isReadableStreamLike,
@@ -47,6 +51,10 @@ import {
   truncateForSlackStreamMarkdown,
   truncateFromEnd,
   resolveThreadId,
+  slackClientMessageId,
+  slackMessageTime,
+  isRepeatedSlackDelivery,
+  sendUserFacingSlackErrorMessage,
   resolveSlackBotForEvent,
   splitByLengthPreferringNewlines,
   describeSlackFile,
@@ -324,6 +332,22 @@ describe('slack-bot/helpers', () => {
         expect(await fetchPriorThreadMessages(clientReturning({ messages: replies }), message)).to.deep.equal(thread.messages);
       });
 
+      it('keeps the thread before the message by its time: a reply posted after it (a retry) changes nothing', async () => {
+        const later = [{ ts: '1', user: 'U1' }, { ts: '2', user: 'U2' }, { ts: '9', user: 'U1' }, { ts: '10', user: 'UBOT' }];
+        expect((await fetchPriorThread(clientReturning({ messages: later }), message)).messages.map((m) => m.ts)).to.deep.equal(['1', '2']);
+        const real = { ts: '1792183630.868055', thread_ts: '1792183000.000100', channel: 'C1', user: 'U1' };
+        const replies2 = [
+          { ts: '1792183000.000100', user: 'U1' },
+          { ts: '1792183630.86805', user: 'U2' },
+          { ts: '1792183630.868055', user: 'U1' },
+          { ts: '1792183631.000001', user: 'UBOT' },
+        ];
+        expect((await fetchPriorThread(clientReturning({ messages: replies2 }), real)).messages.map((m) => m.ts)).to.deep.equal([
+          '1792183000.000100',
+          '1792183630.86805',
+        ]);
+      });
+
       it('is incomplete when Slack has more, even on a short page', async () => {
         expect((await fetchPriorThread(clientReturning({ messages: replies, has_more: true }), message)).complete).to.equal(false);
         expect(
@@ -343,6 +367,16 @@ describe('slack-bot/helpers', () => {
         expect(await resolveOwnBotIdentity(client, 'cache-test-1')).to.deep.equal({ userId: 'UBOT', botId: 'BOWN' });
         expect(apiCall.callCount).to.equal(1);
         expect(apiCall.firstCall.args[0]).to.equal('auth.test');
+      });
+
+      it("names the bot's own workspace, the one a sender must belong to (SEC-C-03)", async () => {
+        const apiCall = sinon.stub().resolves({ ok: true, user_id: 'UBOT', bot_id: 'BOWN', team_id: 'T0HOME' });
+        const client = { apiCall } as unknown as TypedSlackClient;
+        expect(await resolveOwnBotIdentity(client, 'cache-test-team')).to.deep.equal({
+          userId: 'UBOT',
+          botId: 'BOWN',
+          teamId: 'T0HOME',
+        });
       });
 
       it('falls back to the known user id and retries after a failure', async () => {
@@ -926,6 +960,80 @@ describe('slack-bot/helpers', () => {
       });
     });
 
+    describe('a failed backend call never posts the text axios wrote', () => {
+      const axiosError = (message: string, status?: number, data?: unknown) =>
+        new AxiosError(
+          message,
+          undefined,
+          undefined,
+          {},
+          status === undefined ? undefined : ({ status, data } as any),
+        );
+      const both = async (error: unknown) => [
+        resolveSlackErrorMessage(error),
+        await resolveSlackErrorMessageAsync(error),
+      ];
+
+      for (const [label, error] of [
+        ['a 502 with no body', axiosError('Request failed with status code 502', 502, '')],
+        ['a 503 with an unreadable body', axiosError('Request failed with status code 503', 503, {})],
+        ['a refused connection', axiosError('connect ECONNREFUSED 10.0.0.5:8000')],
+      ] as const) {
+        it(`says PipesHub is having trouble for ${label}`, async () => {
+          expect(await both(error)).to.deep.equal([
+            SLACK_BACKEND_TROUBLE_MESSAGE,
+            SLACK_BACKEND_TROUBLE_MESSAGE,
+          ]);
+        });
+      }
+
+      it('never posts the text or HTML body of a 5xx, whether it arrives as text or as a stream', async () => {
+        const page = '<html><body>502 upstream backend-7.internal:8000</body></html>';
+        for (const body of [page, Buffer.from(page), Readable.from([page])]) {
+          expect(await resolveSlackErrorMessageAsync(axiosError('Request failed', 502, body))).to.equal(
+            SLACK_BACKEND_TROUBLE_MESSAGE,
+          );
+        }
+        const json = JSON.stringify({ message: 'The model is not configured.' });
+        expect(await resolveSlackErrorMessageAsync(axiosError('Request failed', 502, json))).to.equal(
+          'The model is not configured.',
+        );
+      });
+
+      it('still shows a plain-text reason below 500', async () => {
+        expect(await resolveSlackErrorMessageAsync(axiosError('Request failed', 400, 'Query is too long.'))).to.equal(
+          'Query is too long.',
+        );
+      });
+
+      for (const status of [401, 404]) {
+        it(`uses the default sentence for a ${status} with no body`, async () => {
+          const error = axiosError(`Request failed with status code ${status}`, status);
+          expect(await both(error)).to.deep.equal([
+            DEFAULT_SLACK_ERROR_MESSAGE,
+            DEFAULT_SLACK_ERROR_MESSAGE,
+          ]);
+        });
+      }
+
+      it('keeps the message the server sent', async () => {
+        const error = axiosError('Request failed with status code 502', 502, {
+          error: { message: 'The model is not configured.' },
+        });
+        expect(await both(error)).to.deep.equal([
+          'The model is not configured.',
+          'The model is not configured.',
+        ]);
+      });
+
+      it('keeps the message of an error that is not from axios', async () => {
+        expect(await both(new Error('Failed to start Slack stream'))).to.deep.equal([
+          'Failed to start Slack stream',
+          'Failed to start Slack stream',
+        ]);
+      });
+    });
+
     describe('formatSlackErrorMessage', () => {
       it('returns default for empty normalized message', () => {
         expect(formatSlackErrorMessage('   ')).to.equal(DEFAULT_SLACK_ERROR_MESSAGE);
@@ -1010,6 +1118,85 @@ describe('slack-bot/helpers', () => {
       it('falls back to ts when thread_ts is absent', () => {
         const msg = { ts: 'msg-1' } as SlackMessagePayload;
         expect(resolveThreadId(msg)).to.equal('msg-1');
+      });
+    });
+
+    describe('slackClientMessageId', () => {
+      it('is the same for the same Slack message, even in a thread, and fits the 64-character limit', () => {
+        const msg = { channel: 'C0123456789', ts: '1792183630.868055', thread_ts: '1792183000.000100' } as SlackMessagePayload;
+        expect(slackClientMessageId(msg)).to.equal('slack:C0123456789:1792183630.868055');
+        expect(slackClientMessageId({ ...msg })).to.equal(slackClientMessageId(msg));
+        expect(slackClientMessageId(msg).length).to.be.at.most(64);
+      });
+
+      it('differs between messages in the same thread', () => {
+        const a = { channel: 'C1', ts: '1.000001', thread_ts: '1.000000' } as SlackMessagePayload;
+        const b = { channel: 'C1', ts: '1.000002', thread_ts: '1.000000' } as SlackMessagePayload;
+        expect(slackClientMessageId(a)).to.not.equal(slackClientMessageId(b));
+      });
+    });
+
+    describe('isRepeatedSlackDelivery', () => {
+      const conflict = '{"error":{"code":"HTTP_AGENT_HARNESS_IDEMPOTENCY_CONFLICT","message":"The idempotency key was already used with a different payload"}}';
+      const axiosError = (status: number, data: unknown) =>
+        new AxiosError('failed', 'ERR_BAD_REQUEST', undefined, undefined, { status, data, statusText: '', headers: {}, config: {} as never } as never);
+
+      it('a 409 conflict on the message key is a repeated delivery, as text or as a stream', async () => {
+        expect(await isRepeatedSlackDelivery(axiosError(409, conflict))).to.equal(true);
+        expect(await isRepeatedSlackDelivery(axiosError(409, Readable.from([Buffer.from(conflict)])))).to.equal(true);
+        expect(await isRepeatedSlackDelivery(axiosError(409, JSON.parse(conflict)))).to.equal(true);
+      });
+
+      it('any other error is not, and a stream it read stays readable as text', async () => {
+        expect(await isRepeatedSlackDelivery(axiosError(409, '{"error":{"code":"CONVERSATION_BUSY"}}'))).to.equal(false);
+        expect(await isRepeatedSlackDelivery(axiosError(500, conflict))).to.equal(false);
+        expect(await isRepeatedSlackDelivery(new Error(conflict))).to.equal(false);
+        const err = axiosError(409, Readable.from([Buffer.from('{"error":{"code":"OTHER","message":"Nope"}}')]));
+        expect(await isRepeatedSlackDelivery(err)).to.equal(false);
+        expect(err.response?.data).to.equal('{"error":{"code":"OTHER","message":"Nope"}}');
+      });
+
+      it('posts nothing for a repeated delivery, and the error for anything else', async () => {
+        const postMessage = sinon.stub().resolves({ ok: true });
+        const client = { chat: { postMessage } } as unknown as TypedSlackClient;
+        const msg = { channel: 'C1', ts: '1.000001' } as SlackMessagePayload;
+        await sendUserFacingSlackErrorMessage(client, msg, axiosError(409, conflict));
+        expect(postMessage.called).to.equal(false);
+        await sendUserFacingSlackErrorMessage(client, msg, axiosError(409, '{"error":{"code":"OTHER","message":"Nope"}}'));
+        expect(postMessage.calledOnce).to.equal(true);
+      });
+
+      it('a 409 whose body fails mid-read is no repeated delivery, and the error reply still posts', async () => {
+        const failing = new Readable({
+          read() {
+            this.destroy(new Error('socket hang up'));
+          },
+        });
+        const postMessage = sinon.stub().resolves({ ok: true });
+        const client = { chat: { postMessage } } as unknown as TypedSlackClient;
+        const msg = { channel: 'C1', ts: '1.000001' } as SlackMessagePayload;
+        // The failed stream never settles a second read: the reply must not wait on it.
+        const sent = sendUserFacingSlackErrorMessage(client, msg, axiosError(409, failing)).then(() => 'sent');
+        const stuck = new Promise((resolve) => setTimeout(() => resolve('stuck'), 2000));
+        expect(await Promise.race([sent, stuck])).to.equal('sent');
+        expect(postMessage.calledOnce).to.equal(true);
+      });
+    });
+
+    describe('slackMessageTime', () => {
+      it('is the time the message was sent, the same on every resend of it, whatever the clock says', () => {
+        const msg = { channel: 'C1', ts: '1792183630.868055' } as SlackMessagePayload;
+        const first = slackMessageTime(msg, () => new Date('2026-12-10T07:00:00Z'));
+        const resend = slackMessageTime({ ...msg }, () => new Date('2026-12-10T07:05:00Z'));
+        expect(first).to.equal(new Date(1792183630868).toISOString());
+        expect(resend, 'another replica, minutes later').to.equal(first);
+      });
+
+      it('falls back to the clock only when the ts cannot be read', () => {
+        const clock = () => new Date('2026-12-10T07:00:00Z');
+        for (const ts of [undefined, '', 'abc', '0']) {
+          expect(slackMessageTime({ ts } as SlackMessagePayload, clock)).to.equal('2026-12-10T07:00:00.000Z');
+        }
       });
     });
 

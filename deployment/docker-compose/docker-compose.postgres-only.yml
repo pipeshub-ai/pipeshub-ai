@@ -8,9 +8,10 @@
 #
 # Needs Docker Compose v2.24.4 or later (!override, !reset), a repository checkout (the PostgreSQL and migration images are built
 # from ./postgres and backend/db/Dockerfile) and, by hand, the nine PG_*_PASSWORD values in .env (see env.template). The postgres, pgbouncer and pipeshub-migrate services start without
-# their profiles. Start order: postgres healthy, pgbouncer healthy, pipeshub-migrate exits 0, then the placement and fold workers
-# and the app; if the migration fails the app never starts (see postgres/README.md).
-# The PostgreSQL metrics exporters keep their opt-in `postgres-metrics` profile here too; switching it on needs PG_MONITOR_PASSWORD in .env.
+# their profiles. Start order: postgres healthy, pgbouncer healthy, pipeshub-migrate exits 0, then the placement, fold and upkeep
+# workers and the app; if the migration fails the app never starts (see postgres/README.md).
+# The PostgreSQL metrics exporters keep their `postgres-metrics` profile here too: install.sh adds it (PIPESHUB_PG_METRICS=off leaves it
+# out); by hand, add it to COMPOSE_PROFILES with PG_MONITOR_PASSWORD in .env.
 services:
   # Removed from the project, not moved to a profile: `--profile "*"` would start a profiled service again.
   mongodb: !reset null
@@ -21,6 +22,14 @@ services:
   etcd: !reset null
   zookeeper: !reset null
   kafka-1: !reset null
+  # Part of their stores (SEC-D-06): kafka-init writes Kafka's SCRAM login into ZooKeeper, etcd-tls makes etcd's certificates.
+  kafka-init: !reset null
+  etcd-tls: !reset null
+  # The sandbox plane's broker and egress proxy read their component documents with Redis or etcd users of their own, and this file
+  # removes both stores: on PostgreSQL alone code runs use SANDBOX_MODE=docker (the default), and the `sandbox-broker` profile has
+  # nothing to start.
+  sandbox-broker: !reset null
+  egress-proxy: !reset null
 
   postgres:
     profiles: !reset []
@@ -37,6 +46,10 @@ services:
       context: ../..
       dockerfile: backend/db/Dockerfile
     command: ["python", "-m", "db.maintain", "placement", "--watch"]
+    # The migration image runs as uid 1000 and needs no capability, as pipeshub-migrate (the base file's baseline).
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     environment:
       - PG_MIGRATE_URL=postgresql+psycopg://pipeshub_migrate:${PG_MIGRATE_PASSWORD:?PG_MIGRATE_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
       - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
@@ -48,6 +61,7 @@ services:
       resources:
         limits:
           memory: 256M
+          pids: 512
     networks:
       - pipeshub
 
@@ -59,6 +73,9 @@ services:
       context: ../..
       dockerfile: backend/db/Dockerfile
     command: ["python", "-m", "db.maintain", "fold", "--watch"]
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     environment:
       - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
     depends_on:
@@ -69,6 +86,33 @@ services:
       resources:
         limits:
           memory: 256M
+          pids: 512
+    networks:
+      - pipeshub
+
+  # Purges the vector rows of deleted collections, collects empty groups and runs the nightly tombstone purge; see backend/db/README.md.
+  pipeshub-upkeep:
+    image: ${PIPESHUB_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate}:${IMAGE_TAG:-latest}
+    pull_policy: build
+    build:
+      context: ../..
+      dockerfile: backend/db/Dockerfile
+    command: ["python", "-m", "db.maintain", "upkeep", "--watch"]
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - PG_MIGRATE_URL=postgresql+psycopg://pipeshub_migrate:${PG_MIGRATE_PASSWORD:?PG_MIGRATE_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
+      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
+    depends_on:
+      pipeshub-migrate:
+        condition: service_completed_successfully
+    restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          pids: 512
     networks:
       - pipeshub
 
@@ -90,6 +134,7 @@ services:
       - PG_CORE_QUERY_URL=postgresql://pipeshub_query_login:${PG_QUERY_PASSWORD:?PG_QUERY_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       - PG_CORE_INDEXING_URL=postgresql://pipeshub_indexing_login:${PG_INDEXING_PASSWORD:?PG_INDEXING_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       - PG_CORE_CONNECTORS_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?PG_CONNECTORS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
+      - PG_CORE_KH_READ_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?PG_CONNECTORS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub_kh
       - PG_CORE_URL=postgresql://pipeshub_kv_login:${PG_KV_PASSWORD:?PG_KV_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       - PG_RUNTIME_SERVICE=kv
       # LISTEN needs a session, so this one bypasses the transaction pooler; the login only listens.

@@ -5,12 +5,34 @@ backend is chosen at import time, and ``app.edition_config`` pulls in routers
 that import telemetry, so importing it from there would cycle.
 """
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # annotations only: nothing is imported at run time
+    from app.config.configuration_service import ConfigurationService
+    from app.config.providers.postgres_store import PostgresKeyValueStore
+
 # Used when TELEMETRY_COLLECTION_FLAG is unset.
 TELEMETRY_DEFAULT_ENABLED = True
+
+# The most characters of a tool call's arguments the chat transcript keeps; the live stream sends the
+# same preview as ``argsPreview``, which the chat shows as it is.
+TOOL_ARGS_PREVIEW_CHARS = 2000
+
+# Request filter keys a build adds besides the standard ones. Like the selection keys they keep their case, are never
+# read as metadata terms, and reach ``extra_request_scopes`` as the request carried them. None here.
+EXTRA_REQUEST_FILTER_KEYS: tuple[str, ...] = ()
 
 # Extra migration module directories, relative to ``backend/`` (e.g. ``"db/extra/usage"``), added to the
 # ones under ``backend/db/versions/``. Read by ``backend/db`` by file path: keep this module import-free.
 EXTRA_MIGRATION_LOCATIONS: list[str] = []
+
+# One more family of server-set bounds, ANDed on every hit like a saved agent's, a project's and a connected app's.
+# Filter key -> what it lists (``apps``, ``recordGroups`` or ``records``); the family is the keys of one build. None here.
+EXTRA_BOUND_FILTER_KEYS: dict[str, str] = {}
+
+# Service-token scopes the knowledge hub's two browse routes admit, for a build whose Node server lists the hub as
+# another identity on an administrator's behalf. None here: those routes refuse every service token.
+KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES: tuple[str, ...] = ()
 
 
 def structured_logging_provider() -> object:
@@ -33,6 +55,19 @@ def sandbox_org_share() -> float | None:
     return None
 
 
+def db_org_limits() -> object:
+    """The org limits hook every ``KernelDB`` of this process gets (``app.core.db.uow.OrgLimitsHook``): an async function of
+    an org id that returns ``OrgLimits``, which can only lower the statement class defaults. ``None`` for the class defaults.
+    Typed ``object`` so this module stays import-free. Here there is none."""
+    return None
+
+
+def kv_key_binds_org(key: str) -> bool:
+    """Whether the PostgreSQL key-value store binds the ambient org (``app.org_id``) while it reads or writes ``key`` (for a
+    listing, the prefix it lists). This build's keys belong to the whole install, so it binds none."""
+    return False
+
+
 def check_runtime_settings() -> None:
     """Raise to refuse, at service start, a combination of settings this build does not run.
 
@@ -48,3 +83,48 @@ def extra_node_collections() -> dict[str, tuple[tuple[str, ...], ...]]:
     ``id`` constraint per collection, which keeps ``MERGE`` an index seek, and each declared index; a node keeps its
     key as ``id`` there, so a declared ``_key`` is indexed as ``id``). Here there are none."""
     return {}
+
+
+def kv_key_org(key: str) -> str | None:
+    """The org a key-value entry belongs to, or ``None`` for an entry of the whole install. Tools that copy or rewrite entries
+    outside a request (``app.scripts.kv_redis_to_postgres``) bind this org for each entry's writes. This build's keys belong to
+    the whole install, so none."""
+    return None
+
+
+async def kv_list_keys(store: "PostgresKeyValueStore[bytes]", directory: str) -> list[str]:
+    """Every key the PostgreSQL key-value store holds under ``directory``, for a tool that compares the whole store with another
+    (``app.scripts.kv_redis_to_postgres``). This build's keys all show to one listing."""
+    return await store.list_keys_in_directory(directory)
+
+
+async def kv_copy_prepare(store: "PostgresKeyValueStore[bytes]", key: str, value: bytes) -> None:
+    """Runs before ``app.scripts.kv_redis_to_postgres`` writes ``value`` to ``key`` (and before its rolled-back check of that write),
+    bound to the org ``kv_key_org`` names. This build's store admits every entry the login may write, so it does nothing."""
+
+
+async def save_config_record(config_service: "ConfigurationService", key: str, value: object) -> bool:
+    """Saves a config record with no lifetime that is written again whenever it changes (a person's or an instance's
+    tool rules, ``app.agents.agent_loop.tool_approvals``). ``True`` once it is stored. Here ``set_config`` replaces it."""
+    return bool(await config_service.set_config(key, value, keep_in_cache=False))
+
+
+def extra_embed_call_sites() -> tuple[tuple[str, str, str, str | None], ...]:
+    """Embedding call sites this build adds to ``embed_call_sites.CALL_SITES``: ``(site, kind, reason, debit_kind)``, the site
+    named ``<path under app/>::<qualified function>``, the kind ``"admit"``, ``"debit"`` or ``"exempt"``, and ``debit_kind``
+    (``"index"`` or ``"query"``) for a debit, else ``None``. Plain tuples so this module stays import-free. Here there are none."""
+    return ()
+
+
+def worker_config_service(base: object) -> object:
+    """The configuration service the parsing and extraction services read settings through, built on ``base`` (their
+    ``ConfigurationService``). These services answer requests for an org, so a build whose settings are kept per org
+    returns a service that reads the requesting org's. Typed ``object`` so this module stays import-free. Here settings
+    belong to the whole install, so it is ``base``."""
+    return base
+
+
+def extra_reason_writers() -> tuple[tuple[str, str, str, int], ...]:
+    """Writers of a record's ``reason`` that this build has besides the shared ones listed in
+    ``tests/unit/test_wait_reason_writers.py``: (file under ``app/``, form, value written, how many). None here."""
+    return ()

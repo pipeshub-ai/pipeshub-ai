@@ -16,6 +16,7 @@ unless it is one of those. Keys built at run time from other values are not seen
 import ast
 import functools
 import io
+import json
 import re
 import tokenize
 from collections.abc import Iterator
@@ -24,13 +25,18 @@ from pathlib import Path
 import pytest
 
 from db import bootstrap_roles
+from db.locations import extra_locations
 
 from .conftest import EXTENSIONS, VETTED, _drop_roles, run_migrate
 
 PYTHON = Path(__file__).resolve().parents[2] / "python"
 KEY = re.compile(r"^(/services/|/migrations/|state:)")
-# REST paths of the Salesforce API, not key-value keys
-NOT_KEYS = ("app/sources/external/salesforce/", "app/sources/client/salesforce/", "app/connectors/sources/salesforce/")
+# Salesforce REST paths that look like keys (a vendor API's URL path, not a key-value key). They are recognised by what they say, not by
+# the file that holds them: the connector's code moves between folders (it was split between app/connectors/sources/ and app/ee/), and
+# a path list of files would then report the new location's URLs as keys. A root that real keys also live under (/services/auth/, which
+# Salesforce's Headless Identity API shares) cannot be listed here: those strings are classified in NOT_READ instead, and
+# test_no_real_key_is_taken_for_a_rest_path fails if a real key ever falls under a listed root.
+REST_PATHS = re.compile(r"^/services/(data|oauth2|Soap|apexrest|async)(/|$)")
 
 # the role each service connects as (process_monitor.sh: its own login when set; the configuration-only services use the kv login)
 SERVICES = {
@@ -51,12 +57,14 @@ _META = "re:^/services/connectors/[^/]+/metadataSchemas/"
 READS = {
     "kv": {
         "/services/aiModels": ("app/embedding_main.py::_local_model_in_use", "config_node_constants.AI_MODELS.value"),         # also utils/llm.py::is_local_cpu_embedding_configured (docling, parsing), extraction/client.py::ExtractionClient._context_length_ceiling
+        # the AI mode resolver lowers a Private mode to what the probed local endpoints serve (ai_mode/resolver.py, StoredCapsReader)
+        "/services/aiEndpointCaps": ("app/ai_mode/caps.py::CapsStore.all", "get_config(ENDPOINT_CAPS_KEY"),
         "/services/secretKeys": ("app/api/middlewares/auth.py::isJwtTokenValid", "config_node_constants.SECRET_KEYS.value"),  # parsing and extraction routes; policy_store.py::IdentityPolicyStore.pseudonym_key (pseudonyms)
         "/services/aiGateway/identityPolicy": ("app/services/model_identity/policy_store.py::IdentityPolicyStore._load", "config_node_constants.AI_GATEWAY_IDENTITY_POLICY.value"),  # routes/parsing.py::_parse_file, routes/extraction.py::classify
         "/services/metricsCollection": ("app/telemetry/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),  # embedding, docling (pusher bound at start)
-        "/migrations/etcd_to_redis": ("app/config/configuration_service.py::ConfigurationService._start_watch.watch_worker", "get_key(migration_flag_key)"),  # every ConfigurationService
+        "/migrations/etcd_to_redis": ("app/config/configuration_service.py::ConfigurationService._start_watch.watch_worker", "_migration_completed(migration_flag_key)"),  # every ConfigurationService
         # parsing and extraction bind the fleet breaker at start (fleet_redis.bind_service_fleet): created if absent, then read
-        "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_SECRET_KEY"),
+        "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_HMAC_KEY_PATH"),
         "/services/redis": ("app/config/configuration_service.py::ConfigurationService.get_redis_config", "config_node_constants.REDIS.value"),  # the same: fleet_redis.py::fleet_redis_config
     },
     "indexing": {
@@ -66,6 +74,13 @@ READS = {
         "/services/platform/artifactRollout/membership/*": ("app/services/messaging/membership.py::read_entries_from_config", "list_keys_in_directory(MEMBERSHIP_DIRECTORY)"),
         "/services/entityCleanup/*": ("app/connectors/services/entity_cleanup_intents.py::_STORE", "ConnectorIntentStore(PENDING_DIRECTORY"),  # entity_index_rebuild.py::EntityIndexRebuilder._reconcile_entity_cleanup
         "/migrations/class_units_backfill/*": ("app/modules/indexing/class_units_backfill.py::_backfill_pass", "get_config(flag_key"),
+        # the PDF page limit audit (indexing_main.py::run_pdf_page_limit_audit_once): its done flag, cursor and rerun count (platform_0013)
+        "/migrations/pdf_page_limit_audit*": ("app/modules/indexing/pdf_page_limit_audit.py::run_pdf_page_limit_audit", "get_config(FLAG_KEY"),
+        # the vector storage autotuner's rebuild claim (indexing_main.py builds SharedRebuildGate), read and written (platform_0016)
+        "/services/vectorStorage/autotune/rebuildClaim": (
+            "app/services/vector_db/layout_autotune/rebuild_gate.py::SharedRebuildGate.seconds_since_last_rebuild",
+            "get_config(REBUILD_CLAIM_KEY",
+        ),
         "/services/secretKeys": ("app/core/envelope.py::configure_from_config.load", "config_node_constants.SECRET_KEYS.value"),
         "/services/endpoints": ("app/modules/transformers/blob_storage.py::BlobStorage._get_auth_and_config", "config_node_constants.ENDPOINTS.value"),
         "/services/storage": ("app/modules/transformers/blob_storage.py::BlobStorage._get_auth_and_config", "config_node_constants.STORAGE.value"),
@@ -77,18 +92,26 @@ READS = {
         "/services/opensearch": ("app/services/vector_db/opensearch/opensearch.py::OpenSearchService.connect", "config_node_constants.OPENSEARCH.value"),
         "/services/redis-vector": ("app/services/vector_db/redis/redis_vector.py::RedisVectorService._load_config", "config_node_constants.REDIS_VECTOR.value"),
         "/services/aiModels": ("app/modules/transformers/entity_vectorstore.py::EntityVectorStore._load_embedding_configs", "config_node_constants.AI_MODELS.value"),
+        # the AI mode resolver lowers a Private mode to what the probed local endpoints serve (ai_mode/resolver.py, StoredCapsReader)
+        "/services/aiEndpointCaps": ("app/ai_mode/caps.py::CapsStore.all", "get_config(ENDPOINT_CAPS_KEY"),
         "/services/aiGateway/identityPolicy": ("app/services/model_identity/policy_store.py::IdentityPolicyStore._load", "config_node_constants.AI_GATEWAY_IDENTITY_POLICY.value"),
         "/services/namedEntities": ("app/modules/named_entities/domain/config.py::load_named_entity_config", "config_node_constants.NAMED_ENTITIES.value"),
         "/services/metricsCollection": ("app/telemetry/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),
-        "/services/platform/settings": ("app/services/featureflag/platform_settings.py::read_platform_feature_flag", "PLATFORM_SETTINGS_KEY"),  # pipeline stages
+        "/services/platform/settings": ("app/services/featureflag/platform_settings.py::read_platform_feature_flags", "PLATFORM_SETTINGS_KEY"),  # pipeline stages
         "/services/file_types/config": ("app/services/messaging/kafka/handlers/record.py::RecordEventHandler._disabled_file_types", "get_config(file_types.FILE_TYPES_CONFIG_KEY"),  # the record event handler
         "/migrations/kh_listing_state_v1": ("app/services/graph_db/neo4j/neo4j_provider.py::Neo4jProvider._kh_listing_state_ready", "get_config(KH_LISTING_STATE_FLAG"),
-        "/migrations/etcd_to_redis": ("app/config/configuration_service.py::ConfigurationService._start_watch.watch_worker", "get_key(migration_flag_key)"),
+        "/migrations/etcd_to_redis": ("app/config/configuration_service.py::ConfigurationService._start_watch.watch_worker", "_migration_completed(migration_flag_key)"),
         _META: ("app/modules/record_metadata/schemas.py::MetadataSchemaRegistry._read", "self._get(schema_key("),  # sink_orchestrator.py::SinkOrchestrator._project_properties (indexing)
         "/services/indexing/spendGuard": ("app/modules/pipeline/pause_judge.py::spend_limits_source.read", "get_config(SPEND_GUARD_KEY"),  # the pause judge (pipeline/runtime.py::build_pipeline_runtime)
-        "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_SECRET_KEY"),  # indexing_main.py::_bind_fleet_state, at start
+        "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_HMAC_KEY_PATH"),  # indexing_main.py::_bind_fleet_state, at start
         # the class admission's live numbers: indexing_main.py::lifespan attaches the store (attach_parse_admission_config)
         "/services/indexing/parseAdmission": ("app/modules/parse_engine/admission.py::LiveAdmissionConfig.refresh", "ADMISSION_CONFIG_KEY"),
+        # the record index backfill (app/scripts/record_index_backfill.py, run in indexing's environment): the catalog, and its checkpoints
+        "/services/recordIndex/catalog/*": ("app/modules/record_index/stores.py::ConfigCatalogStore.load", "CATALOG_ROOT"),
+        "/services/recordIndex/backfill/*": ("app/modules/record_index/stores.py::ConfigCheckpointStore.load", "self._key(org_id, connector_id)"),
+        # points repair (indexing_main.py runs it per org): its cursor, read and written (platform_0018), and whether the org's erase was asked for
+        "/services/indexing/pointsRepair/*": ("app/modules/indexing/points_repair.py::repair_completed_without_points", "get_config(state_key(org_id)"),
+        "/services/janitor/orgPurge/requested/*": ("app/services/principal_lifecycle/purge_results.py::org_purge_requested", "get_config(org_requested_key(org_id)"),
     },
 }
 
@@ -108,24 +131,40 @@ _COMMON_NOT_READ = {
     "/services/aiModelApiModes": "read only by query, which creates the store at start (query_main.py::initialize_container); elsewhere get_llm_api_mode_store() is None",
     "/services/systemPrompts": _QUERY, "/services/demoData/*": "demo data markers: the connectors service and query's retrieval",
     "/services/softDeletePurge/*": _CJOBS, "/services/storageRelease/*": _CJOBS, "/services/lateWriteSweep/*": _CJOBS,
-    "/services/storageMigration/*": _CJOBS, "/migrations/*": _CJOBS,
+    "/services/storageMigration/*": _CJOBS, "/migrations/*": _CJOBS, "/services/janitor/*": _CJOBS,
+    "re:^/services/auth/headless/": "Salesforce Headless Identity REST paths (sources/external/salesforce/salesforce_data_source.py), not keys; "
+                                    "/services/auth/ is also the Node API's own settings, so the root cannot go in REST_PATHS",
     "/services/deployment": "read by the connectors container at start (containers/connector.py::initialize_container); " + _LIST,
     "/services/migrations": _DEAD, "/services/inheritance": _DEAD, "/services/neo4j": _DEAD, "/services/message-broker": _DEAD,
     "/services/redis-streams": _DEAD, "/services/aiModels/*": _DEAD + " (/services/aiModels/embedding)",
+    # the agent harness and the control plane: reachable through shared modules (configuration_service.py names the sandbox-plane
+    # component documents; the agent loop and the credential service name the rest), read by none of these services
+    "/services/agentHarness/components/*": "sandbox-plane component documents: read only by a process started with a component identity "
+                                           "(egress proxy, sandbox broker; utils/encryption/component_key.py)",
+    "/services/agentHarness/*": "the agent harness's settings, credential vault and role credentials: the Node API, query's agents, "
+                                "the connectors service's token refresh and the harness worker and gateways",
+    "/services/controlPlane/*": "control-plane bindings and their credentials: the Node API, query's agents and the connectors service",
     "/services/sandbox/alerts*": "the code sandbox load alerts' cooldown claims (sandbox_alerts/cooldown.py::AlertCooldown.key): query only, "
                                  "which starts the alert loop (query_main.py::lifespan) and writes them (platform_0011)",
+    "/services/licence/*": "the licence answer for copying permissions (permission_sync_gate.py): read only in the connectors service, by "
+                           "the sync processor its factory initializes (connector_factory.py), the connector registry and the licence "
+                           "watch (licence_lift.py::watch_licence)",
     "/services/mongodb": _ADMIN, "/services/smtp": _ADMIN, "/services/slackBot": _ADMIN, "/services/auth/*": _ADMIN, "crawl:*": _ADMIN,
 }
 NOT_READ = {
     "indexing": {**_COMMON_NOT_READ,
                  "/services/platform/*": "only settings (READS) and the rollout membership (READS) under it are read",
-                 "/services/scopeFields*": "the keys under /services/scopeFields/ are in READS"},
+                 "/services/scopeFields*": "the keys under /services/scopeFields/ are in READS",
+                 "/services/recordIndex/catalog": "the root of the catalog's keys: the keys under it are in READS",
+                 "/services/recordIndex/backfill": "the root of the backfill checkpoints: the keys under it are in READS"},
     "kv": {**_COMMON_NOT_READ,
            "state:*": "runtime locks, leases and retry counters: the message consumers (connectors, indexing, query)",
+           "/services/recordIndex/*": "the record index's attribute catalog and backfill checkpoints: the connectors service, query and indexing",
            "/services/scopeFields*": "register_scope_generation runs in connectors_main, indexing_main and query_main only",
            "/services/vectordb/*": "vector collection settings: indexing and query",
            "/services/platform/*": "feature flags and rollout membership: read by the indexing pipeline, query and the connectors service",
            "/services/entityCleanup/*": "cleanup intents: the connectors service and indexing",
+           "/services/indexing/pointsRepair/*": "points repair state: indexing (indexing_main.py runs the repair) and the org purge in the connectors service",
            "/services/endpoints": "service URLs: read by query, indexing and the connectors service (caller_role.py is not mounted here)",
            "/services/storage": "storage settings: the Node API and indexing's blob reads",
            "/services/namedEntities": "named-entity settings: indexing and query",
@@ -137,6 +176,23 @@ NOT_READ = {
            "/services/indexing/parseAdmission": "the class admission's numbers: only indexing_main.py::lifespan attaches the store; elsewhere "
                                                 "the wiring's LiveAdmissionConfig(None) reads no key (parse_engine/wiring.py::_Registry)"},
 }
+
+
+# The function the policies on platform.kv_entries judge a key with. A build whose migrations add their own policies names its
+# function, and the entries for the keys its own code reaches, in a kv_access.json beside them ("READS", "NOT_READ": an entry
+# replaces the same key's entry in the other map).
+MATRIX = "platform.kv_may"
+for _path in (Path(location) / "kv_access.json" for location in extra_locations()):
+    if not _path.is_file():
+        continue
+    _overlay = json.loads(_path.read_text(encoding="utf-8"))
+    for _mine, _other in (("READS", NOT_READ), ("NOT_READ", READS)):
+        for _role, _entries in _overlay.get(_mine, {}).items():
+            for _key in _entries:
+                _other[_role].pop(_key, None)
+            (READS if _mine == "READS" else NOT_READ)[_role].update(
+                {k: tuple(v) if isinstance(v, list) else v for k, v in _entries.items()})
+    MATRIX = _overlay.get("MATRIX", MATRIX)
 
 
 def _scope(node: ast.AST) -> Iterator[tuple[str, ast.AST]]:
@@ -183,17 +239,17 @@ def cited_line(path: Path, where: str, snippet: str) -> int | None:
     return next((i for i in span(n) if i not in skip and snippet in lines[i - 1]), None)
 
 
-def _module_file(mod: str) -> Path | None:
-    p = PYTHON / mod.replace(".", "/")
+def _module_file(mod: str, root: Path | None = None) -> Path | None:
+    p = (root or PYTHON) / mod.replace(".", "/")
     return p.with_suffix(".py") if p.with_suffix(".py").exists() else (p / "__init__.py" if (p / "__init__.py").exists() else None)
 
 
-def _closure(entry: str) -> dict[str, ast.Module]:
+def _closure(entry: str, root: Path | None = None) -> dict[str, ast.Module]:
     seen: dict[str, ast.Module] = {}
     todo = [entry]
     while todo:
         mod = todo.pop()
-        f = _module_file(mod)
+        f = _module_file(mod, root)
         if mod in seen or f is None:
             continue
         tree = seen[mod] = ast.parse(f.read_text(encoding="utf-8"))
@@ -212,29 +268,31 @@ def _closure(entry: str) -> dict[str, ast.Module]:
     return seen
 
 
-def _constants() -> dict[str, str]:
-    tree = ast.parse((PYTHON / "app/config/constants/service.py").read_text(encoding="utf-8"))
+def _constants(root: Path | None = None) -> dict[str, str]:
+    tree = ast.parse(((root or PYTHON) / "app/config/constants/service.py").read_text(encoding="utf-8"))
     cls = next(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "config_node_constants")
     return {s.targets[0].id: s.value.value for s in cls.body if isinstance(s, ast.Assign) and isinstance(s.value, ast.Constant)}
 
 
+def is_key(text: str) -> bool:
+    return KEY.match(text) is not None and REST_PATHS.match(text) is None
+
+
 @functools.cache
-def reachable_keys(entry: str) -> dict[str, str]:
-    """{key as written (placeholders as x): the first module that names it}"""
-    consts, out = _constants(), {}
-    for mod, tree in sorted(_closure(entry).items()):
-        if any(str(_module_file(mod)).startswith(str(PYTHON / p)) for p in NOT_KEYS):
-            continue
+def reachable_keys(entry: str, root: Path | None = None) -> dict[str, str]:
+    """{key as written (placeholders as x): the first module that names it}; ``root`` is the python folder (the tests' own tree)"""
+    consts, out = _constants(root), {}
+    for mod, tree in sorted(_closure(entry, root).items()):
         for n in ast.walk(tree):
             key = None
             if (isinstance(n, ast.Attribute) and n.attr == "value" and isinstance(n.value, ast.Attribute)
                     and isinstance(n.value.value, ast.Name) and n.value.value.id == "config_node_constants"):
                 key = consts[n.value.attr]
-            elif isinstance(n, ast.Constant) and isinstance(n.value, str) and KEY.match(n.value):
+            elif isinstance(n, ast.Constant) and isinstance(n.value, str) and is_key(n.value):
                 key = n.value
             elif isinstance(n, ast.JoinedStr):
                 s = "".join(v.value if isinstance(v, ast.Constant) else "x" for v in n.values)
-                key = s if KEY.match(s) else None
+                key = s if is_key(s) else None
             if key is not None:
                 out.setdefault(key, mod)
     return out
@@ -261,6 +319,32 @@ def test_the_scan_finds_the_keys_it_must():
               "state:lease:", "/migrations/etcd_to_redis"):
         assert k in keys, k
     assert not any(k.startswith("/services/data/") for k in keys)          # Salesforce REST paths are not keys
+
+
+def test_a_url_path_is_not_a_key(tmp_path):
+    """A vendor REST path next to a config read is not a key, wherever the module sits; a key beside it, or a near miss, still is."""
+    mod = tmp_path / "app" / "ee" / "anywhere"
+    mod.mkdir(parents=True)
+    (tmp_path / "app" / "config" / "constants").mkdir(parents=True)
+    (tmp_path / "app" / "config" / "constants" / "service.py").write_text("class config_node_constants:\n    X = '/services/x'\n")
+    (mod / "reader.py").write_text(
+        'async def f(api_version, cfg):\n'
+        '    urls = (f"/services/data/v{api_version}/query/", "/services/oauth2/revoke", "/services/data", "/services/Soap/u/x",\n'
+        '            "/services/apexrest/x", f"/services/async/{api_version}")\n'
+        '    near = ("/services/dataRetention", "/services/datax", "/services/oauth/x", "/services/oauths/x", "/services/soap/x",\n'
+        '            "/services/asyncJobs")\n'
+        '    return urls, near, await cfg.get_config("/services/real/key")\n')
+    assert set(reachable_keys.__wrapped__("app.ee.anywhere.reader", tmp_path)) == {
+        "/services/real/key", "/services/dataRetention", "/services/datax", "/services/oauth/x", "/services/oauths/x", "/services/soap/x",
+        "/services/asyncJobs"}
+
+
+def test_no_real_key_is_taken_for_a_rest_path():
+    """The keys the code really uses (the Python constants and the Node API's paths) are never under a root REST_PATHS drops."""
+    node = (PYTHON.parent / "nodejs/apps/src/modules/configuration_manager/paths/paths.ts").read_text(encoding="utf-8")
+    real = {*_constants().values(), *re.findall(r"'(/services/[^']*|/migrations/[^']*)'", node)}
+    assert len(real) > 20, real                                            # the scan of paths.ts found its keys
+    assert [k for k in sorted(real) if KEY.match(k) and not is_key(k)] == []
 
 
 @pytest.mark.parametrize("role", sorted(READS))
@@ -344,7 +428,7 @@ def matrix(cluster):
         def may(role: str, key: str) -> bool:
             a.execute(f"SET ROLE pipeshub_{role}")
             try:
-                return a.execute("SELECT platform.kv_may(%s, false)", (key,)).fetchone()[0]
+                return a.execute(f"SELECT {MATRIX}(%s, false)", (key,)).fetchone()[0]
             finally:
                 a.execute("RESET ROLE")
         yield may

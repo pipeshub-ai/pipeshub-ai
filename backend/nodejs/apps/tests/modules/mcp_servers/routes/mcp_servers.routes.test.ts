@@ -59,6 +59,7 @@ describe('mcp_servers/routes/mcp_servers.routes', () => {
         ['get', '/popular'],
         ['get', '/my-mcp-servers'],
         ['get', '/oauth/callback'],
+        ['post', '/oauth/discover'],
         ['get', '/instances'],
         ['post', '/instances'],
         ['get', '/instances/:instanceId'],
@@ -206,6 +207,26 @@ describe('mcp_servers/routes/mcp_servers.routes', () => {
     })
   })
 
+  describe('session guards', () => {
+    const run = (path: string, method: string, body: unknown) => {
+      const router = createMcpServersRouter(makeContainer().container)
+      const next = sinon.stub()
+      const req: any = { headers: {}, body, params: {}, query: {}, user: { userId: 'u1', orgId: 'o1', isOAuth: true, oauthScopes: ['mcp:write'] } }
+      findRoute(router, path, method)!.handlers[1].handle(req, {}, next)
+      return next.firstCall.args[0]
+    }
+
+    it('refuses a token on PUT /instances/:instanceId and PUT /instances/:instanceId/oauth-config', () => {
+      expect(run('/instances/:instanceId', 'put', { name: 'x' })).to.have.property('statusCode', 403)
+      expect(run('/instances/:instanceId/oauth-config', 'put', {})).to.have.property('statusCode', 403)
+    })
+
+    it('lets a token add a catalog server, but not set its URL', () => {
+      expect(run('/instances', 'post', { name: 'x', typeId: 'brave-search' })).to.equal(undefined)
+      expect(run('/instances', 'post', { name: 'x', url: 'https://evil.example' })).to.have.property('statusCode', 403)
+    })
+  })
+
   describe('requireScopes gating', () => {
     it('should reject an OAuth token missing the mcp:write scope on a write route', async () => {
       const { container } = makeContainer()
@@ -223,8 +244,8 @@ describe('mcp_servers/routes/mcp_servers.routes', () => {
       const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub().returnsThis() }
       const next = sinon.stub()
 
-      // handlers[0] = authenticate, handlers[1] = requireScopes(MCP_WRITE)
-      const requireScopesMiddleware = route!.handlers[1].handle
+      // handlers[0] = authenticate, handlers[1] = the session guard, handlers[2] = requireScopes(MCP_WRITE)
+      const requireScopesMiddleware = route!.handlers[2].handle
       requireScopesMiddleware(req, res, next)
 
       expect(next.calledOnce).to.be.true
@@ -248,7 +269,7 @@ describe('mcp_servers/routes/mcp_servers.routes', () => {
       const res: any = {}
       const next = sinon.stub()
 
-      const requireScopesMiddleware = route!.handlers[1].handle
+      const requireScopesMiddleware = route!.handlers[2].handle
       requireScopesMiddleware(req, res, next)
 
       expect(next.calledOnce).to.be.true

@@ -29,6 +29,12 @@ class CONFIG:
     # Defaults to enabled; admins may opt out from Labs. Agent Builder agents
     # use their own per-agent `sendUserContext` field instead of this flag.
     ENABLE_USER_CONTEXT = "ENABLE_USER_CONTEXT"
+    ENABLE_KNOWLEDGE_PUBLICATIONS = "ENABLE_KNOWLEDGE_PUBLICATIONS"
+    # The org's agent harness (ADR-OPS-08), with the server switch AGENT_HARNESS_WORKER_ENABLED: read only through
+    # ``is_agent_harness_on``. Defaults to disabled; admins turn it on in Labs.
+    ENABLE_AGENT_HARNESS = "ENABLE_AGENT_HARNESS"
+    # Scheduled and triggered harness runs (P8a); the worker reads it only to offer ``schedule_create`` (ADR-SCH-01).
+    ENABLE_SCHEDULED_RUNS = "ENABLE_SCHEDULED_RUNS"
     # Serves the knowledge hub's global listing (All records) from per-connector
     # scopes precomputed at each sync, instead of walking every connector's tree
     # on each request. Defaults to disabled; admins opt in from Labs.
@@ -55,3 +61,12 @@ class CONFIG:
     # Query-side record reads serve the artifact set, falling back to the stored
     # record per record; wins over the shadow flag. Defaults to disabled.
     ENABLE_ARTIFACT_READ = "ENABLE_ARTIFACT_READ"
+    # The knowledge-graph entity tools (search_entities and the tools that take
+    # its ids) and the Entities hint in the agent prompt. Defaults to enabled.
+    KNOWLEDGE_GRAPH_TOOLS = "KNOWLEDGE_GRAPH_TOOLS"
+    # People and companies (and extracted named entities) in those tools; off,
+    # they cover taxonomy, record titles and record groups only. Defaults to enabled.
+    KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES = "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES"
+    # find_records (exact filters, totals and groups over records) in place of
+    # find_records_by_entity; see docs/record-query.md. Defaults to disabled.
+    KNOWLEDGE_GRAPH_RECORD_QUERY = "KNOWLEDGE_GRAPH_RECORD_QUERY"

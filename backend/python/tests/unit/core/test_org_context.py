@@ -1,6 +1,7 @@
 """OrgContext primitives: binding rules, fail-closed access, explicit task propagation."""
 
 import asyncio
+import contextvars
 
 import pytest
 
@@ -82,6 +83,17 @@ async def test_context_flows_into_child_tasks_only_when_explicit() -> None:
             await spawn_detached(read())
 
 
+async def test_child_work_can_run_in_the_request_context_captured_earlier() -> None:
+    async def read() -> str:
+        return current().org_id
+
+    with bind(_ctx("org_a")):
+        captured = contextvars.copy_context()
+    with bind(_ctx("org_b")):  # the caller is another request: the task still runs as the one it belongs to
+        assert await spawn_in_request(read(), context=captured) == "org_a"
+        assert await spawn_in_request(read()) == "org_b"
+
+
 class _LazyClient:
     """Stands in for a broker/Redis client that starts a background loop when first used."""
 
@@ -128,7 +140,7 @@ async def test_lazy_client_created_in_request_never_captures_that_orgs_context()
 def test_shadow_mode_logs_counts_and_lets_missing_and_mismatched_access_through(monkeypatch, caplog) -> None:
     from app.core import org_context as oc
 
-    monkeypatch.delenv("ORG_CONTEXT_MODE", raising=False)
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "shadow")
     from app.utils import logging_fields
 
     monkeypatch.setattr(logging_fields, "_log_once_last", {})
@@ -171,7 +183,7 @@ async def test_graph_provider_methods_are_checked_at_the_org_id_argument(monkeyp
 
     Fake.__abstractmethods__ = frozenset()  # only the wrapping is under test
     assert getattr(Fake.get_users, "_org_checked", False) and not getattr(Fake.no_org, "_org_checked", False)
-    monkeypatch.delenv("ORG_CONTEXT_MODE", raising=False)
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "shadow")
     with bind(_ctx("org_a")):
         assert await Fake().get_users("org_b") == ["org_b"]  # shadow: mismatch passes
         assert await Fake().get_users(org_id="org_a") == ["org_a"]
@@ -195,8 +207,23 @@ def test_unknown_org_context_mode_is_rejected(monkeypatch) -> None:
             oc.ambient_org("org_x", site="s")
     monkeypatch.setenv("ORG_CONTEXT_MODE", " Enforce ")
     assert oc.validate_mode() is True
-    monkeypatch.delenv("ORG_CONTEXT_MODE")
-    assert oc.validate_mode() is False
+
+
+def test_enforce_is_the_default_and_shadow_warns_once(monkeypatch, caplog) -> None:
+    from app.core import org_context as oc
+    from app.utils import logging_fields
+
+    monkeypatch.delenv("ORG_CONTEXT_MODE", raising=False)
+    assert oc.validate_mode() is True
+    with pytest.raises(MissingOrgContext):
+        oc.ambient_org("org_x", site="s")
+    monkeypatch.setenv("ORG_CONTEXT_MODE", " ")  # an empty value, as compose passes an unset one
+    assert oc.validate_mode() is True
+    monkeypatch.setattr(logging_fields, "_log_once_last", {})
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "shadow")
+    with caplog.at_level("WARNING"):
+        assert oc.validate_mode() is False and oc.validate_mode() is False
+    assert caplog.text.count("ORG_CONTEXT_MODE=shadow") == 1
 
 
 def test_for_org_without_an_org_is_a_typed_error() -> None:
@@ -218,3 +245,14 @@ def test_bootstrap_system_org_is_counted_apart_and_refused_in_enforce(monkeypatc
         monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
         with pytest.raises(OrgMismatch):
             oc.ambient_org("org_b", site="s")
+
+
+def test_the_reported_caller_is_the_code_behind_the_timing_wrapper(monkeypatch) -> None:
+    """Every store call goes through db_metrics' wrapper; naming it would report the same caller for all of them."""
+    from app.core import org_context as oc
+
+    scope: dict = {"oc": oc}
+    wrapper = "/srv/app/telemetry/modules/db_metrics.py"
+    exec(compile("def wrapped():\n    return oc._caller(1)\n", wrapper, "exec"), scope)
+    exec(compile("def job():\n    return wrapped()\n", "/srv/app/jobs/some_job.py", "exec"), scope)
+    assert scope["job"]() == "jobs/some_job.py:2"

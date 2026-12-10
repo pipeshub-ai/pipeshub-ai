@@ -7,6 +7,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
+import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 import express, { RequestHandler } from 'express'
 import http from 'http'
 import type { AddressInfo } from 'net'
@@ -24,6 +25,7 @@ import {
   ExpiredTokenError,
   InvalidClientError,
   InvalidGrantError,
+  InvalidRedirectUriError,
   InvalidScopeError,
   InvalidTokenError,
   ServerError,
@@ -66,8 +68,13 @@ describe('OAuthProviderController failures', function () {
       introspectToken: sinon.stub(),
       audienceFor: sinon.stub().returns(undefined),
     },
-    device: { createAuthorization: sinon.stub(), poll: sinon.stub() },
-    dcr: { resolveAuthorizeClient: sinon.stub() },
+    // The refresh grant caps the app's scopes through allowedScopesOf before it reaches refreshTokens.
+    device: {
+      createAuthorization: sinon.stub(),
+      poll: sinon.stub(),
+      allowedScopesOf: sinon.stub().callsFake((a: { allowedScopes?: string[] }) => a.allowedScopes),
+    },
+    dcr: { resolveAuthorizeClient: sinon.stub(), register: sinon.stub(), authenticateMetadataClient: sinon.stub().resolves() },
   })
   let records: LogRecord[]
   let app: ReturnType<typeof stubs>['app']
@@ -194,11 +201,14 @@ describe('OAuthProviderController failures', function () {
       })
     }
 
-    it('logs an outage we wrapped (a 503 BaseError) at WARN, class unavailable', async () => {
+    // A state that passes (a store we wrapped as down, an identity being restored): the client retries.
+    it('answers an outage we wrapped (a 503 BaseError) 503 temporarily_unavailable, logged at WARN, class unavailable', async () => {
       app.verifyClientCredentials.rejects(new ServiceUnavailableError('broker down'))
       const a = await call(await tokenEndpoint(), 'POST', { grant_type: 'client_credentials', ...CLIENT })
 
-      expect(a.status).to.equal(500)
+      expect(a.status).to.equal(503)
+      // Our own wording (an HttpError), as the error middleware would answer it.
+      expect(a.body).to.deep.equal({ error: 'temporarily_unavailable', error_description: 'broker down' })
       expect(failed(a).map(level)).to.deep.equal(['warn'])
       expect(accessLine(a).error_class).to.equal('unavailable')
     })
@@ -230,6 +240,24 @@ describe('OAuthProviderController failures', function () {
         expect(refused.code).to.equal(code)
         // Only a /token schema refusal carries errors; the controller's line is just the code.
         expect(refused.metadata?.errors).to.equal(undefined)
+      })
+    }
+
+    // RFC 6749 5.2: the grant exists, this client may not use it.
+    for (const grant of [
+      { grant_type: 'authorization_code', code: 'pha_code', redirect_uri: 'https://client.example/cb' },
+      { grant_type: 'client_credentials' },
+      { grant_type: 'refresh_token', refresh_token: 'pha_rt' },
+    ]) {
+      it(`answers ${grant.grant_type} for an app without that grant 400 unauthorized_client`, async () => {
+        app.getAppByClientId.resolves({ isConfidential: false })
+        app.verifyClientCredentials.resolves({ allowedScopes: ['org:read'], orgId: ORG })
+        app.isGrantTypeAllowed.returns(false)
+        const a = await call(await tokenEndpoint(), 'POST', { ...grant, ...CLIENT })
+
+        expect(a.status).to.equal(400)
+        expect(a.body).to.deep.equal({ error: 'unauthorized_client', error_description: `${grant.grant_type} grant not allowed for this app` })
+        expect(above(a, ['info', 'warn', 'error'])).to.deep.equal([])
       })
     }
 
@@ -279,6 +307,49 @@ describe('OAuthProviderController failures', function () {
       expect(app.verifyClientCredentials.called).to.equal(false)
       expect(above(a, ['info', 'warn', 'error'])).to.deep.equal([])
       expect(a.lines.find((r) => r.message === 'oauth.request.refused')!.code).to.equal('invalid_client')
+    })
+
+    // RFC 6749 5.2: a client that authenticated with the Authorization header is told which scheme to use.
+    it('answers a wrong Basic secret 401 invalid_client with WWW-Authenticate: Basic', async () => {
+      app.verifyClientCredentials.rejects(new InvalidClientError('Invalid client credentials'))
+      const basic = Buffer.from('pha_client:wrong', 'utf-8').toString('base64')
+      const res = await fetch(await tokenEndpoint(), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Basic ${basic}` },
+        body: JSON.stringify({ grant_type: 'client_credentials' }),
+      })
+
+      expect(res.status).to.equal(401)
+      expect((await res.json()).error).to.equal('invalid_client')
+      expect(res.headers.get('www-authenticate')).to.equal('Basic realm="pipeshub"')
+    })
+
+    it('answers a wrong secret in the body 401 without WWW-Authenticate', async () => {
+      app.verifyClientCredentials.rejects(new InvalidClientError('Invalid client credentials'))
+      const res = await fetch(await tokenEndpoint(), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ grant_type: 'client_credentials', ...CLIENT }),
+      })
+
+      expect(res.status).to.equal(401)
+      expect(res.headers.get('www-authenticate')).to.equal(null)
+    })
+
+    // The header goes with the 401 only: another refusal sent with Basic auth carries none.
+    it('answers a Basic-auth request refused with invalid_grant 400 without WWW-Authenticate', async () => {
+      app.getAppByClientId.resolves({ isConfidential: false })
+      token.refreshTokens.rejects(new InvalidGrantError('Refresh token has already been used'))
+      const basic = Buffer.from('pha_device:', 'utf-8').toString('base64')
+      const res = await fetch(await tokenEndpoint(), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Basic ${basic}` },
+        body: JSON.stringify({ grant_type: 'refresh_token', refresh_token: 'pha_rt' }),
+      })
+
+      expect(res.status).to.equal(400)
+      expect((await res.json()).error).to.equal('invalid_grant')
+      expect(res.headers.get('www-authenticate')).to.equal(null)
     })
   })
 
@@ -364,7 +435,9 @@ describe('OAuthProviderController failures', function () {
   })
 
   describe('POST /introspect', () => {
-    it('still answers active:false on our failure, and logs it once', async () => {
+    // RFC 7662 2.3: an answer we could not compute is an error, never active:false (which tells the caller to drop the token).
+    it('answers our failure 503 temporarily_unavailable, without our text, and logs it once', async () => {
+      app.getAppByClientId.resolves({ isConfidential: true })
       app.verifyClientCredentials.resolves({})
       token.introspectToken.rejects(new Error(STORE_DOWN))
       const c = controller()
@@ -372,33 +445,76 @@ describe('OAuthProviderController failures', function () {
         token: 'pha_at', ...CLIENT,
       })
 
-      expect(a.status).to.equal(200)
-      expect(a.body).to.deep.equal({ active: false })
+      expect(a.status).to.equal(503)
+      expect(a.body).to.deep.equal({ error: 'temporarily_unavailable', error_description: OAUTH_SERVER_FAILURE })
+      expect(a.text).to.not.contain('10.20.30.40')
       expect(failed(a).map(level)).to.deep.equal(['error'])
       expect(loggedCause(a)).to.equal(STORE_DOWN)
     })
   })
 
   describe('POST /introspect, refusal', () => {
-    // A refusal from the store read is not our failure: active:false as before, and no line above DEBUG.
-    it('answers an invalid token active:false and logs nothing above DEBUG', async () => {
-      app.verifyClientCredentials.resolves({})
-      token.introspectToken.rejects(new InvalidTokenError('Invalid access token'))
-      const c = controller()
-      const a = await call(await serve('post', '/oauth2/introspect', c.introspect.bind(c)), 'POST', {
-        token: 'pha_at', ...CLIENT,
-      })
+    // A refusal thrown by the store read is not our failure: active:false as before, and no line above DEBUG.
+    for (const error of [
+      new InvalidTokenError('Invalid access token'),
+      new NotFoundError('Token not found'),
+      new BadRequestError('token issued to another client'),
+    ]) {
+      it(`answers a thrown ${error.constructor.name} active:false and logs nothing above DEBUG`, async () => {
+        app.getAppByClientId.resolves({ isConfidential: true })
+        app.verifyClientCredentials.resolves({})
+        token.introspectToken.rejects(error)
+        const c = controller()
+        const a = await call(await serve('post', '/oauth2/introspect', c.introspect.bind(c)), 'POST', {
+          token: 'pha_at', ...CLIENT,
+        })
 
-      expect(a.status).to.equal(200)
-      expect(a.body).to.deep.equal({ active: false })
-      expect(above(a, ['info', 'warn', 'error'])).to.deep.equal([])
+        expect(a.status).to.equal(200)
+        expect(a.body).to.deep.equal({ active: false })
+        expect(failed(a)).to.deep.equal([])
+        expect(above(a, ['info', 'warn', 'error'])).to.deep.equal([])
+      })
+    }
+  })
+
+  describe('POST /register', () => {
+    const register = () => {
+      const c = controller()
+      return serve('post', '/oauth2/register', c.register.bind(c))
+    }
+
+    // RFC 7591 3.2.2
+    it('answers a refused redirect URI 400 invalid_redirect_uri', async () => {
+      dcr.register.rejects(new InvalidRedirectUriError('redirect_uri must use https'))
+      const a = await call(await register(), 'POST', { redirect_uris: ['http://client.example/cb'] })
+
+      expect(a.status).to.equal(400)
+      expect(a.body).to.deep.equal({ error: 'invalid_redirect_uri', error_description: 'redirect_uri must use https' })
+    })
+
+    it('answers an instance not set up yet 503 temporarily_unavailable', async () => {
+      dcr.register.rejects(new ServiceUnavailableError('Instance is not initialized'))
+      const a = await call(await register(), 'POST', {})
+
+      expect(a.status).to.equal(503)
+      expect(a.body).to.deep.equal({ error: 'temporarily_unavailable', error_description: 'Instance is not initialized' })
+    })
+
+    it('answers our failure 500 server_error in RFC shape, without our text', async () => {
+      dcr.register.rejects(new Error(STORE_DOWN))
+      const a = await call(await register(), 'POST', {})
+
+      expect(a.status).to.equal(500)
+      expect(a.body).to.deep.equal({ error: 'server_error', error_description: OAUTH_SERVER_FAILURE })
+      expect(failed(a).map(level)).to.deep.equal(['error'])
     })
   })
 
   describe('GET /authorize', () => {
+    // As the session middleware does: the user on the request and the org bound for the handler.
     const signedIn: RequestHandler = (req, _res, next) => {
       ;(req as any).user = { userId: '64b0000000000000000000a1', orgId: ORG, email: 'ada@acme.test' }
-      next()
+      runWithOrgContext(makeOrgContext({ orgId: ORG, userId: '64b0000000000000000000a1', kind: 'user', source: 'test' }), next)
     }
     const authorize = () => {
       const c = controller()

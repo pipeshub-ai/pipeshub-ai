@@ -77,6 +77,14 @@ const ENTITY_RECORDS_SEARCH_FIELDS = [
   'limit',
   'maxChunksPerRecord',
 ] as const;
+/** The query parameters `GET /search/people` sends on; anything else in the query string is dropped. */
+const PEOPLE_QUERY_FIELDS = [
+  'q',
+  'agentKey',
+  'role',
+  'limit',
+  'connectorIds',
+] as const;
 const NEIGHBOR_FIELDS = [
   'entityId',
   'entityType',
@@ -98,9 +106,19 @@ const forward =
     path: string,
     fields: readonly string[] | null,
     what: string,
+    queryFields: readonly string[] = [],
   ): Handler =>
   async (req, res, next) => {
     try {
+      // Only the named query parameters, as the validator left them: the query cannot name another user or organisation.
+      const queryParams: Record<string, string | number> = {};
+      const query = req.query as Record<string, unknown>;
+      for (const key of queryFields) {
+        const value = query[key];
+        if (typeof value === 'string' || typeof value === 'number') {
+          queryParams[key] = value;
+        }
+      }
       // `null` fields: a GET, which sends no body.
       let body: Record<string, unknown> | undefined;
       if (fields) {
@@ -114,6 +132,7 @@ const forward =
       try {
         aiResponse = await new AIServiceCommand<Record<string, unknown>>({
           uri: `${appConfig.aiBackend}/api/v1/search/${path}`,
+          ...(queryFields.length ? { queryParams } : {}),
           method: fields ? HttpMethod.POST : HttpMethod.GET,
           headers: req.headers as Record<string, string>,
           body,
@@ -122,11 +141,9 @@ const forward =
         // an unreachable or slow AI service is a 503 or 504, as for every other route that calls it
         throw handleBackendError(error, what);
       }
-      if (!aiResponse.data) {
-        throw new InternalServerError('Failed to get response from AI service');
-      }
       if (aiResponse.statusCode === 501) {
-        // the AI service says this deployment cannot serve the route; handleBackendError has no 501 and would make it a 500
+        // the AI service says this deployment cannot serve the route; its words tell the reader why, and handleBackendError
+        // would give our generic sentence instead
         const data = aiResponse.data as { detail?: unknown } | undefined;
         throw new NotImplementedError(
           typeof data?.detail === 'string'
@@ -135,12 +152,10 @@ const forward =
         );
       }
       if (aiResponse.statusCode !== 200) {
-        throw handleBackendError(
-          {
-            response: { status: aiResponse.statusCode, data: aiResponse.data },
-          },
-          what,
-        );
+        throw handleBackendError(aiResponse, what);
+      }
+      if (!aiResponse.data) {
+        throw new InternalServerError('Failed to get response from AI service');
       }
       res.status(200).json(aiResponse.data);
     } catch (error) {
@@ -163,6 +178,10 @@ export const entityNeighbors = (appConfig: AppConfig): Handler =>
 /** GET /api/v1/search/entities/capabilities */
 export const entityCapabilities = (appConfig: AppConfig): Handler =>
   forward(appConfig, 'entities/capabilities', null, 'Entity lookup');
+
+/** GET /api/v1/search/people */
+export const searchPeople = (appConfig: AppConfig): Handler =>
+  forward(appConfig, 'people', null, 'People lookup', PEOPLE_QUERY_FIELDS);
 
 /** POST /api/v1/search/entities/records */
 export const entityRecords = (appConfig: AppConfig): Handler =>

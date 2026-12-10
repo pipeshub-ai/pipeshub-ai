@@ -114,7 +114,12 @@ _INTENT_INSTRUCTIONS = (
     "3. Preserve every explicit ID, name, key, date, or value from the "
     "original query VERBATIM.\n"
     "4. Do NOT add assumptions, new constraints, or invented detail — only "
-    "surface what the request already implies.\n\n"
+    "surface what the request already implies.\n"
+    "5. You see only the conversation; the agent can search the "
+    "organization's knowledge and connected tools, and looks things up "
+    "itself. Do NOT say that information is missing, unknown or not "
+    "provided, add caveats about what may not apply to the user, or tell "
+    "the agent to ask the user for details.\n\n"
     "Structure your markdown with these headings, skipping any that don't "
     "apply to this request (this is guidance, not a schema — write "
     "whatever headings and depth best capture the request):\n"
@@ -185,7 +190,7 @@ def _parse_clarify_block(text: str) -> list["AskUserQuestionItemInput"] | None:
         return None
 
 
-def _build_intent_prompt(include_routing: bool, capability_block: str, sql_verify_override: str, n_knowledge: int) -> str:
+def _build_intent_prompt(include_routing: bool, capability_block: str, sql_verify_override: str, n_knowledge: int | None) -> str:
     if not include_routing:
         return _INTENT_INSTRUCTIONS + _CLARIFY_INSTRUCTIONS
     return (
@@ -391,6 +396,8 @@ async def parse_intent_and_route(
                     ContextBudget.for_model(model_name or None, context_window=context_window).effective_max_tokens,
                     count_text_tokens(user_query),
                 )),
+                conversation_id=query_info.get("conversationId"),
+                acl_version=query_info.get("aclVersion"),
             )
             if attachment_blocks:
                 human_content = [

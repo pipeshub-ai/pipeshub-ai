@@ -21,7 +21,7 @@ from app.services.graph_db.postgres.kg.writers import KgWriter
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from tests.support import plan_gate
 
-from .pg_support import new_org
+from .pg_support import new_org, statements
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
@@ -176,6 +176,7 @@ async def test_a_hierarchy_edge_to_another_collection_does_not_count_as_a_child_
     assert got == {("records", "real")}
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_has_children_reads_one_child_per_parent_not_all_of_them(pg_db) -> None:
     """A parent's ``leaf`` needs one existing hierarchy child, never the list: a batch that touches a record group of 3,000 children reads a few edges of it, fresh and analysed.
     Children whose node is gone, and links that are not hierarchy links, still do not count."""
@@ -213,6 +214,7 @@ async def test_has_children_reads_one_child_per_parent_not_all_of_them(pg_db) ->
         assert read <= 2, f"{state}: {read} edge rows read to learn that 2 parents have a child; plan {plan}"
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_the_children_of_a_page_of_records_are_read_by_seeks_not_by_the_orgs_relations(pg_db) -> None:
     """A restamp page asks for the children of its 200 records: the read costs their own edges, not the org's 6,000 relations under three large folders, fresh and analysed."""
     from .test_kg_read import _admin
@@ -282,3 +284,24 @@ async def test_the_listing_columns_follow_the_hub_node_type_the_hidden_children_
     assert await listing_columns(p, org) == {
         "app1": (False, False, False), "hide": (False, True, False), "show": (False, False, False),
         "bymime": (True, False, False), "bytype": (True, False, False), "file": (False, False, False), "other": (False, False, True)}
+
+
+async def test_seeks_reads_and_turns_off_the_settings_in_one_statement_and_puts_back_what_the_unit_had(pg_db, monkeypatch) -> None:
+    """A ``seeks`` block costs two statements around its body (read and turn off, put back), not three. The settings it puts back are those the unit had
+    before it turned them off: a unit with sequential scans off and JIT on keeps them so."""
+    names = ("enable_sort", "enable_incremental_sort", "enable_bitmapscan", "enable_seqscan", "jit")
+    now = "SELECT " + ", ".join(f"current_setting('{n}')" for n in names)
+
+    async def go(tx) -> tuple:
+        await tx.execute("SELECT set_config('enable_seqscan', 'off', true), set_config('jit', 'on', true)")
+        before = tuple(await tx.fetchrow(now))
+        with statements(monkeypatch) as seen:
+            async with reader.seeks(tx):
+                inside = tuple(await tx.fetchrow(now))
+        return before, inside, tuple(await tx.fetchrow(now)), dict(seen)
+    with ctx(new_org()):
+        before, inside, after, seen = await pg_db.run(go)
+    assert before == ("on", "on", "on", "off", "on"), before
+    assert inside == ("off",) * 5, inside
+    assert after == before, after
+    assert seen == {"kg.seek_on": 1, "?": 1, "kg.seek_set": 1}, seen

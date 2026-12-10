@@ -1,12 +1,23 @@
 import asyncio
 import contextvars
+import dataclasses
+import functools
 import logging
 import math
 import os
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any, Final
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -14,8 +25,10 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import (
-    DEFAULT_EMBEDDING_MODEL,
+    LOCAL_QUERY_EMBEDDING_DEADLINE_SECONDS,
     QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS,
+    embedder_in_use,
+    fallback_embedding_model,
 )
 
 # from langchain_cohere import CohereEmbeddings
@@ -24,24 +37,49 @@ from app.config.constants.arangodb import (
     RecordTypes,
 )
 from app.config.constants.service import config_node_constants
+from app.core import org_context
+from app.core.org_context import spawn_in_request
+from app.edition import EXTRA_REQUEST_FILTER_KEYS
 from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.harness.knowledge.service import KnowledgePublications, PublishedMap
 from app.models.blocks import GroupType
 from app.models.entities import substitute_user_email
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
-from app.modules.retrieval import degraded_notice
-from app.services.permissions import access_status
+from app.modules.retrieval import degraded_notice, search_trace
+from app.modules.retrieval.allowed_scope import (
+    Scope,
+    ScopeFlights,
+    frozen_scope,
+    is_record_level,
+    scope_key,
+)
 from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
     EntityFilterResolver,
     EntityFilterUnavailableError,
 )
+from app.modules.retrieval.exact_match import pin_exact_matches
+from app.modules.retrieval.filter_schema import PEOPLE_FILTER_KEY
 from app.modules.retrieval.lexical_search import (
     LexicalHit,
     LexicalSearchResult,
     LexicalSearchUnavailableError,
 )
+from app.modules.retrieval.narrowing_chunks import (
+    candidate_virtual_ids,
+    join_flags,
+    merge_chunk_responses,
+)
+from app.modules.retrieval.people_filter import (
+    resolve_people_refs,
+)
+from app.modules.retrieval.query_embed_rate import (
+    apply_query_limits,
+    reporting_throttles,
+)
+from app.modules.retrieval.query_embedding_cache import QueryEmbeddingCache
 from app.modules.retrieval.record_cut import (
     RecordCut,
     active_record_cut,
@@ -50,11 +88,21 @@ from app.modules.retrieval.record_cut import (
     passages_per_record,
     point_record_id,
 )
-from app.modules.retrieval.source_diversity import (
-    SourceDiversity,
-    active_source_diversity,
-    record_source,
+from app.modules.retrieval.record_filter.engine import (
+    Deadline,
+    Engine,
+    RecordFilterTimedOut,
+    RecordFilterTooBroad,
+    engine_input,
 )
+from app.modules.retrieval.record_filter.kinds import PeopleKind
+from app.modules.retrieval.result_merging import (
+    CollectionResults,
+    ResultMerger,
+    merge_collection_results,
+    merger_for,
+)
+from app.modules.retrieval.result_provenance import attach_provenance
 from app.modules.retrieval.selection_scope import (
     SELECTION_EMPTY_MESSAGE,
     SELECTION_NOT_READY_MESSAGE,
@@ -62,18 +110,19 @@ from app.modules.retrieval.selection_scope import (
     SelectionNotReadyError,
     SelectionScope,
     SelectionTooLargeError,
+    VectorNarrowing,
     connection_bound_scope,
     connection_sources_of,
     require_membership_ready,
     resolve_request_scopes,
 )
-from app.modules.retrieval.result_merging import (
-    CollectionResults,
-    ResultMerger,
-    merge_collection_results,
-    merger_for,
+from app.modules.retrieval.source_diversity import (
+    SourceDiversity,
+    active_source_diversity,
+    record_source,
 )
 from app.modules.transformers.blob_storage import BlobStorage
+from app.services.graph_db.common.record_filter_spec import PeopleSpec
 from app.services.graph_db.interface.graph_db_provider import (
     ALLOWED_FILTER_KEYS,
     CONTAINER_SCOPE_FILTER_KEYS,
@@ -85,15 +134,21 @@ from app.services.graph_db.interface.graph_db_provider import (
     _unsupported_container_filters,
     requested_scope_ids,
 )
+from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
+from app.services.llm_gateway.fleet_breaker import install_secret_bound
 from app.services.model_identity.call_context import narrow_workload
 from app.services.model_identity.workload import Workload
+from app.services.permissions import access_status
 from app.services.permissions.metrics import SERVING_DEGRADED
+from app.services.spend_guard.retry_policy import RetryKind
+from app.services.vector_db.code_scope import summary_only_for_code
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
     ROOT_RECORD_GROUP_IDS_FIELD,
 )
+from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
     FusionMethod,
@@ -108,11 +163,9 @@ from app.services.vector_db.sparse_embeddings import SparseEmbedder
 from app.services.vector_db.strategy import ContextAxis, QueryContext
 from app.sources.client.http.exception.exception import VectorDBEmptyError
 from app.utils.aimodels import (
-    embedding_config_hash,
-    get_default_embedding_model,
-    get_embedding_model,
-    get_generator_model,
+    embedding_client_key,
     is_local_cpu_embedding_provider,
+    rate_limit_of,
 )
 from app.utils.chat_helpers import (
     GRAPH_BATCH_CHUNK_SIZE,
@@ -127,18 +180,136 @@ from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurre
 from app.utils.embedding_retry import await_with_retry, is_quota_exhausted
 from app.utils.error_class import log_failure
 from app.utils.image_utils import get_extension_from_mimetype
+from app.utils.llm import (
+    LLMUnavailableError,
+    ModelNotAllowedError,
+    build_embeddings,
+    get_llm,
+    require_embeddings_placement,
+)
 from app.utils.query_instruction import instruct_query
-from app.utils.stage_timer import span, spanned
+from app.utils.stage_timer import nested_spans, span, spanned
 from app.utils.user_lookup import get_caller_user
+from harness_core.knowledge.publications import (
+    Publication,
+    ScopeInputs,
+    effective_scope,
+)
 
 # OPTIMIZATION: User data cache with TTL
-_user_cache: dict[str, tuple] = {}  # {user_id: (user_data, timestamp)}
+_user_cache: dict[tuple[str, str], tuple] = {}  # {(user_id, org_id): (user_data, timestamp)}
 USER_CACHE_TTL = 300  # 5 minutes
 MAX_USER_CACHE_SIZE = 1000  # Max number of users to keep in cache
+
+
+if TYPE_CHECKING:
+    from app.modules.retrieval.context.evidence import EvidencePlan
+
+
+@dataclass(frozen=True)
+class _PublicationScope:
+    """What a principal's publications add (P2.13); ``caller_own`` is set when the search runs as an agent's
+    creator on a caller's behalf, and then bounds the creator's scope."""
+
+    published: PublishedMap
+    caller_own: dict[str, str] | None
+
 
 # Applied when a caller passes no limit at all. Matches `search_with_filters`'s
 # own default so the None path and the omitted path retrieve the same amount.
 DEFAULT_SEARCH_LIMIT = 20
+#: Seconds one search may spend running chunked narrowing (the chunks after the first are skipped past it, and the answer says it may be incomplete).
+_NARROWING_REQUEST_SECONDS = 30.0
+
+
+class _ChunkSink(dict):
+    """Receives the edition's chunked narrowing from the first run (``sink["narrowing"] = plan``) and says so, so the caller can put that run under the deadline."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.chunked = asyncio.Event()
+
+    def __setitem__(self, key: Any, value: Any) -> None:  # noqa: ANN401
+        super().__setitem__(key, value)
+        if key == "narrowing" and value is not None:
+            self.chunked.set()
+
+
+#: Most records the one search that fuses the chunks' answers may name (the best of what the chunks found; a chunk's own list is as long).
+_NARROWING_FUSE_CANDIDATES = 5_000
+
+# Virtual record ids per access check when a search under people checks its whole allow-list.
+_READER_CHECK_BATCH = 1_000
+
+
+class _RecordCopies(dict):
+    """The enumerated map under people: vrid -> its smallest enumerated record, with every enumerated
+    record of each vrid in ``copies`` (``get_accessible_virtual_record_copies``). The reader check decides from
+    ``copies``; the one value per vrid decides nothing."""
+
+    def __init__(self, copies: Mapping[str, tuple[str, ...]]) -> None:
+        kept = {v: tuple(ids) for v, ids in copies.items() if ids}
+        super().__init__({v: ids[0] for v, ids in kept.items()})
+        self.copies: Mapping[str, tuple[str, ...]] = kept
+
+
+def _batches_of_records(vrids: Sequence[str], copies: Mapping[str, tuple[str, ...]]) -> Iterable[list[str]]:
+    """``vrids`` in runs whose records number at most ``_READER_CHECK_BATCH`` (a vrid with more is a run alone)."""
+    run: list[str] = []
+    size = 0
+    for v in vrids:
+        n = len(copies[v])
+        if run and size + n > _READER_CHECK_BATCH:
+            yield run
+            run, size = [], 0
+        run.append(v)
+        size += n
+    if run:
+        yield run
+
+
+def _caller_copies(caller_own: Mapping[str, Any] | None) -> frozenset[str] | None:
+    """The record ids of the copies a caller's enumeration passed (``_publication_scope``'s ``caller_own``, read with
+    copies): what bounds a search under people on that caller's behalf. ``None``: no caller bounds it. An empty map
+    admits nothing. A map without copies cannot bound by record: raises ``PermissionVerificationUnavailableError``."""
+    if caller_own is None:
+        return None
+    if not caller_own:
+        return frozenset()
+    theirs = getattr(caller_own, "copies", None)
+    if theirs is None:
+        raise PermissionVerificationUnavailableError()
+    return frozenset(i for ids in theirs.values() for i in ids)
+
+
+def _shared_copies(
+    reader: Mapping[str, tuple[str, ...]], caller_own: Mapping[str, str] | None,
+) -> dict[str, tuple[str, ...]]:
+    """The reader's copies, each vrid narrowed to the records the caller's enumeration passed too (by record, not by
+    vrid). ``caller_own`` None: no caller bounds the search. An empty caller map admits nothing. A caller map without
+    copies (a one-record map) cannot be intersected by record: raises ``PermissionVerificationUnavailableError``."""
+    if caller_own is None:
+        return {v: tuple(ids) for v, ids in reader.items()}
+    if not caller_own:
+        return {}
+    theirs = getattr(caller_own, "copies", None)
+    if theirs is None:
+        raise PermissionVerificationUnavailableError()
+    shared: dict[str, tuple[str, ...]] = {}
+    for v, ids in reader.items():
+        passed = frozenset(theirs.get(v, ()))
+        shared[v] = tuple(r for r in ids if r in passed)
+    return shared
+
+
+def _deciders(vrids: Iterable[str], copies: Mapping[str, tuple[str, ...]], passed: Collection[str]) -> dict[str, str]:
+    """vrid -> the smallest of its records in ``passed``, for each vrid with one."""
+    out: dict[str, str] = {}
+    for v in vrids:
+        found = [r for r in copies[v] if r in passed]
+        if found:
+            out[v] = min(found)
+    return out
 
 _RETRIEVAL_EMBED_MAX_RETRIES = 3
 # All a hit is read for (`_point_to_result`, `point_record_id`); the membership
@@ -182,6 +353,7 @@ _OVERFETCH_MAX_MULTIPLIER = 3.0
 # bounds one leg; the product is bounded by the retry cap. The record cut's
 # deeper fusion (`record_cut.py`) stays under it as well.
 _OVERFETCH_ABSOLUTE_CAP = 300
+_OVERFETCH_MAX_MULTIPLIER_INT = int(_OVERFETCH_MAX_MULTIPLIER)
 
 # How long a search scope that the container filter could not fill keeps going
 # straight to the record-id filter. Matches the accessible-records cache TTL, so
@@ -250,6 +422,7 @@ class _NarrowAccessMemo:
 
 narrow_access_memo = _NarrowAccessMemo()
 
+
 @dataclass
 class _RecordIdSearch:
     """What the record-id search after a container shortfall found.
@@ -291,6 +464,8 @@ class _QueryPlan:
 
     dense: list | None = None
     sparse: list | None = None
+    # The model that produced ``dense``: a settings refresh during the embed may already have replaced the cached one.
+    embedding_model: str | None = None
     collections: list[str] | None = None
     access_notices: list[dict[str, str]] = field(default_factory=list)  # codes for the viewer; the client words them
     access_apps: list[dict[str, Any]] = field(default_factory=list)  # the connectors those codes came from, for the empty-result variant
@@ -315,6 +490,11 @@ class _QueryPlan:
     # Every connector the viewer is gated into is served and exact (``ServingPlanner.plan_exact``): the filter decides every point, so the first fetch is
     # exactly the limit asked. Meaningless without ``scope_filter``.
     served_exact: bool = False
+    #: An edition's narrowing of the vector filter could not be built in full, so the search ran without it (the access check still decided every hit).
+    narrowing_incomplete: bool = False
+    # Under an evidence plan the record-id searches fetch past the page and cut it after the access check, so the
+    # page holds that many readable passages however many denied ones ranked above them.
+    fill_after_check: bool = False
 
     def incomplete_notice(self) -> str | None:
         if self.failed_collections:
@@ -350,9 +530,20 @@ SEARCH_INDEX_TIMEOUT_MESSAGE = (
     "The search index took too long to respond, so no results are shown. "
     "Please try again in a minute."
 )
+# Said when a search is stopped at its deadline (the route's SEARCH_DEADLINE_SECONDS, or the record-filter engine's own
+# when the caller set none). One fixed sentence: Node passes a 503's message on only when it is listed word for word in
+# READER_WRITTEN_MESSAGES (backend/nodejs/apps/src/libs/errors/reader-friendly.ts).
+SEARCH_TIMED_OUT_MESSAGE = (
+    "This search took too long, so it was stopped and no results are shown. "
+    "Try again, or narrow it with filters or a shorter date range."
+)
 SEARCH_INDEX_UNREACHABLE_MESSAGE = (
     "We couldn't reach the search index just now, so no results are shown. "
     "Please try again in a minute."
+)
+EMBEDDER_MISMATCH_MESSAGE = (
+    "Search can't run because the knowledge base was indexed with a different embedding model than the one now "
+    "configured. An admin can switch back to that model, or reindex."
 )
 _SEARCH_INDEX_FAILURE_MESSAGES = {
     SearchFailureKind.TIMEOUT: SEARCH_INDEX_TIMEOUT_MESSAGE,
@@ -363,6 +554,12 @@ _SEARCH_INDEX_FAILURE_MESSAGES = {
 EMBEDDING_OUT_OF_CREDIT_MESSAGE = (
     "Search can't run because the embedding model's provider account is out of credit. "
     "An admin can add credit with the provider, or choose another embedding model in Workspace > AI Models."
+)
+# The embedding provider kept refusing the query as rate limited (another workload can be using the same limit).
+# Allowlisted by the Node gateway like the messages above.
+EMBEDDING_RATE_LIMITED_MESSAGE = (
+    "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. "
+    "Please try again in a minute."
 )
 # Some collections answered and some failed (timed out, or any other error):
 # the results stand, with this said.
@@ -390,6 +587,11 @@ ENTITY_FILTER_NO_MATCH_MESSAGE = "No documents match this search and its entity 
 ENTITY_FILTER_UNAVAILABLE_MESSAGE = (
     "We couldn't apply the entity filter just now. Please try again in a minute."
 )
+NO_RELEVANT_DOCUMENTS_MESSAGE = (
+    "No relevant documents found for your search query. Try using different keywords or broader search terms."
+)
+# Fixed text: the clause that failed is never repeated back.
+PEOPLE_FILTER_INVALID_MESSAGE = "The people filter is not valid. Check its roles and the people it names."
 
 
 def _record_cut_for(scope_virtual_ids: list[str] | None) -> RecordCut | None:
@@ -406,6 +608,11 @@ def _record_cut_for(scope_virtual_ids: list[str] | None) -> RecordCut | None:
     if all(vid == first for vid in scope_virtual_ids):
         return None
     return record_cut
+
+
+def _record_id_fetch(limit: int, plan: "_QueryPlan") -> int:
+    """What a record-id search asks the vector store for: the page, or past it when the page is cut after the check."""
+    return min(limit * _OVERFETCH_MAX_MULTIPLIER_INT, max(limit, _OVERFETCH_ABSOLUTE_CAP)) if plan.fill_after_check else limit
 
 
 def _vary_sources(
@@ -472,12 +679,40 @@ def _vary_sources(
     return kept_hits, kept_map, record_rank
 
 
+def _links_admission(
+    filter_groups: dict[str, Any] | None, scope: Scope, graph_provider: Any, org_id: str,  # noqa: ANN401
+) -> Callable[[set[str]], Awaitable[set[str] | None]] | None:
+    """The request's people as a check over the ids a record's links name: the scope the search itself computed,
+    folders, record groups and apps kept. That is ``Scope.accessible`` (the people the request names, read by the
+    user, before any entity or id narrowing) and, when the request carries no people predicate, ``Scope.checked``. None for a request without people; a request with
+    people whose scope holds no check answers none of them (the caller names no link)."""
+    if not (filter_groups or {}).get(PEOPLE_FILTER_KEY):
+        return None
+
+    async def admit(ids: set[str]) -> set[str] | None:
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            ids_by_people_scope,
+            people_scope_of_checked,
+        )
+
+        held = scope.accessible if scope.people_filtered else scope.checked
+        if held is None:
+            raise PermissionVerificationUnavailableError()
+        return await ids_by_people_scope(people_scope_of_checked(held), None, graph_provider, org_id, ids)
+
+    return admit
+
+
 def _graph_filters(filter_groups: dict[str, Any] | None) -> dict[str, Any]:
     """``filter_groups`` in the shape ``get_accessible_virtual_record_ids`` expects."""
     filters: dict[str, Any] = {}
     for key, values in (filter_groups or {}).items():
         # Lowercased it would become a metadata term the graph does not understand.
         if key == "entityFilters":
+            continue
+        # Not metadata terms: as one they would skip the accessible-records cache and put a
+        # person's email into the graph's filter log line.
+        if key == PEOPLE_FILTER_KEY:
             continue
         # strictScope is a control flag, not a metadata filter
         # key — lowercasing it to "strictscope" would silently
@@ -494,6 +729,29 @@ def _graph_filters(filter_groups: dict[str, Any] | None) -> dict[str, Any]:
     return filters
 
 
+_ORG_KEYS = frozenset({"orgId", "metadata.orgId"})
+
+
+def _with_narrowing(must: dict[str, Any], narrowing: VectorNarrowing | None) -> dict[str, Any] | None:
+    """``must`` with an edition's narrowing ANDed in as one more condition, so it can only narrow; ``must`` as it is when there is
+    none (or an incomplete one that names no condition). ``incomplete`` only flags the answer: a coarser condition still applies.
+    None when the narrowing leaves nothing to match: no values, a key that could name the org, or a field ``must`` already
+    bounds whose ids it shares none of."""
+    if narrowing is None or (narrowing.incomplete and not (narrowing.key and narrowing.values)):
+        return must
+    if not narrowing.key or narrowing.key in _ORG_KEYS or not narrowing.values:
+        return None
+    ids = list(dict.fromkeys(narrowing.values))
+    if narrowing.key in must:
+        current = must[narrowing.key]
+        current = current if isinstance(current, (list, tuple)) else [current]
+        wanted = set(ids)
+        ids = [i for i in current if i in wanted]
+        if not ids:
+            return None
+    return {**must, narrowing.key: ids}
+
+
 def _narrow_virtual_ids(current: list[str] | None, allowed: list[str]) -> list[str]:
     if not current:
         return allowed
@@ -504,15 +762,61 @@ def _narrow_virtual_ids(current: list[str] | None, allowed: list[str]) -> list[s
 # Filter keys that carry a selection below app level or an allow-list. They
 # keep their case and never reach the permission queries as metadata filters.
 _SELECTION_REQUEST_KEYS = frozenset(
-    (*SELECTION_FILTER_KEYS, *ALLOWED_FILTER_KEYS, SELECTION_APPS_FILTER_KEY)
+    (*SELECTION_FILTER_KEYS, *ALLOWED_FILTER_KEYS, SELECTION_APPS_FILTER_KEY, *EXTRA_REQUEST_FILTER_KEYS)
 )
+
+class QueryEmbeddingRateLimitedError(Exception):
+    """The embedding provider refused the query with a rate limit (429), after any retries."""
+
+    def __init__(self) -> None:
+        super().__init__("the embedding provider is rate limiting queries")
+
+
+@contextmanager
+def _naming_rate_limits() -> Iterator[None]:
+    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError``, anything else as it is."""
+    try:
+        yield
+    except Exception as exc:
+        if EmbeddingGateway.retry_kind(exc) is not RetryKind.THROTTLE:
+            raise
+        raise QueryEmbeddingRateLimitedError from exc
+
+
+
+# The search's spans an evidence plan reports, as the names its log fields take.
+_EVIDENCE_STAGES: Final = {"embed": "query_embed_ms", "vector": "first_stage_ms", "access": "permission_check_ms"}
+
+
+def _evidence_timed(search: Callable[..., Awaitable[dict[str, Any]]]) -> Callable[..., Awaitable[dict[str, Any]]]:
+    """For a search with an evidence plan, the time of its query embedding, vector search and permission checks on
+    the plan (``EvidencePlan.timings_ms``), which ``evidence.selected`` logs. Any other search runs as before."""
+
+    @functools.wraps(search)
+    async def timed(self: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+        if not kwargs.get("evidence_for"):
+            return await search(self, *args, **kwargs)
+        with nested_spans() as spans:
+            result = await search(self, *args, **kwargs)
+        plan = result.get("evidencePlan") if isinstance(result, dict) else None
+        if plan is not None:
+            plan.timings_ms.update(
+                {field: round(sum(spans.get(name, ()))) for name, field in _EVIDENCE_STAGES.items()}
+            )
+        return result
+
+    return timed
 
 class RetrievalService:
     # Local models may load or download on first use, so their queries get no deadline.
     # A class default, so an instance built without __init__ (as some tests do) has it too.
     _cached_embedding_is_local = True
+    # What the cached client was built under: whether its config carried a limit, and whether the install secret was bound.
+    _cached_embedding_limited = False
+    _cached_rate_secret_bound = False
     _shadow = None
     _planner = None
+    _ai_mode_resolver = None
 
     def __init__(
         self,
@@ -540,6 +844,7 @@ class RetrievalService:
         self.blob_store = blob_store
         self.vector_db_service = vector_db_service
         self.collection_registry = collection_registry
+        self.publications = KnowledgePublications(graph_provider, config_service)
         # Compares the scope filter with the post-check on the side (ACL_FILTER_MODE=shadow); None in every other mode.
         self._shadow = self._build_shadow(graph_provider)
         # Reads a container search with the viewer's scope filter (ACL_FILTER_MODE scopes, or shadow for a connector an admin switched); None in legacy.
@@ -558,6 +863,7 @@ class RetrievalService:
         self._cached_dense_embeddings: Embeddings | None = None
         self._cached_embedding_config_hash: str | None = None
         self._embedding_model_lock = asyncio.Lock()
+        self._query_embeddings = QueryEmbeddingCache()
 
         self.logger.info(
             f"Retrieval service initialised: strategy='{collection_registry.strategy_name}', "
@@ -588,6 +894,7 @@ class RetrievalService:
 
         shadow_plan = _QueryPlan(dense=plan.dense, sparse=plan.sparse, collections=plan.collections)
 
+        @search_trace.isolated_call     # the comparator's own searches are not the traced search's
         async def run_scoped(flt: Any) -> list[dict[str, Any]]:  # noqa: ANN401
             token = _SHADOW_SCOPE_FILTER.set(flt)
             try:
@@ -609,6 +916,24 @@ class RetrievalService:
             self._shadow.submit(org_id, user_key or "", returned_vids, set(accessible), run_scoped, check, served=_served(plan, scope_connector_ids))
         except Exception as exc:  # the shadow must never cost a search
             self.logger.warning("acl shadow comparison not started: %s", type(exc).__name__)
+
+    async def evidence_plan(self, org_id: str, query: str) -> "EvidencePlan | None":
+        """How the chat path should rerank and cut this query's results; None (today's behaviour) outside a Private
+        mode. Raises what chat raises when the org's mode cannot be read: nothing is sent while it is unknown."""
+        from app.ai_mode.probe import CapsBudgetProbe
+        from app.modules.reranker.factory import reranker_for_class
+        from app.modules.retrieval.evidence_plan import evidence_plan_for
+
+        if self._ai_mode_resolver is None:
+            from app.ai_mode.runtime import shared_resolver
+
+            # The process's one resolver: it holds each org's last mode and listens for changes.
+            self._ai_mode_resolver = shared_resolver(self.config_service)
+        resolved = await self._ai_mode_resolver.resolve_for_chat(org_id)
+        return await evidence_plan_for(
+            resolved, query, reranker_for=lambda cls: reranker_for_class(cls, self.config_service),
+            probe=CapsBudgetProbe(self.config_service),
+        )
 
     @property
     def _result_merger(self) -> ResultMerger:
@@ -640,6 +965,8 @@ class RetrievalService:
         return self._sparse_embedder
 
     async def get_llm_instance(self, use_cache: bool = False) -> BaseChatModel | None:
+        """The default LLM (else the first), built inside the org's region pin; ``None`` when none is set up or
+        it cannot be built."""
         try:
             self.logger.debug("Getting LLM")
             ai_models = await self.config_service.get_config(
@@ -651,29 +978,7 @@ class RetrievalService:
                 # The normal state until an admin configures a model, not an error.
                 self.logger.info("No LLM configured")
                 return self.llm
-
-            # For now, we'll use the first available provider that matches our supported types
-            # We will add logic to choose a specific provider based on our needs
-
-            for config in llm_configs:
-                if config.get("isDefault", False):
-                    provider = config["provider"]
-                    self.llm = await asyncio.to_thread(get_generator_model, provider, config)
-                if self.llm:
-                    break
-
-            if not self.llm:
-                self.logger.info("No default LLM found, using first available provider")
-
-            if not self.llm:
-                for config in llm_configs:
-                    provider = config["provider"]
-                    self.llm = await asyncio.to_thread(get_generator_model, provider, config)
-                    if self.llm:
-                        break
-                if not self.llm:
-                    raise ValueError("No supported LLM provider found in configuration")
-
+            self.llm, _ = await get_llm(self.config_service, llm_configs)
             self.logger.info("LLM created successfully")
             return self.llm
         except Exception as e:
@@ -693,43 +998,74 @@ class RetrievalService:
                 config_node_constants.AI_MODELS.value, use_cache=use_cache
             )
             embedding_configs = (ai_models or {}).get("embedding")
-            config_hash = embedding_config_hash(embedding_configs)
+            config_hash = embedding_client_key(embedding_configs)
 
+            selected_config = (
+                next((c for c in embedding_configs if c.get("isDefault", False)), embedding_configs[0])
+                if embedding_configs
+                else None
+            )
+            # Limits are applied in place and never rebuild a client. A failed read (None) leaves the registry alone: only a
+            # successful read without a limit clears one.
+            limited = (
+                apply_query_limits(self.config_service, selected_config)
+                if ai_models is not None and selected_config is not None
+                else False
+            )
             if (
                 self._cached_dense_embeddings is not None
                 and self._cached_embedding_config_hash == config_hash
+                # Rebuilt only when a limit flips the local classification, or when the install secret was bound after
+                # the client was built (its bucket key was made without it).
+                and self._cached_embedding_limited == limited
+                and self._cached_rate_secret_bound == install_secret_bound()
             ):
+                # A pin saved after the client was built binds it from the next query on (MG-15).
+                await require_embeddings_placement(self.config_service, selected_config)
                 return self._cached_dense_embeddings
 
             async with self._embedding_model_lock:
                 if (
                     self._cached_dense_embeddings is not None
                     and self._cached_embedding_config_hash == config_hash
+                    and self._cached_embedding_limited == limited
+                    and self._cached_rate_secret_bound == install_secret_bound()
                 ):
                     return self._cached_dense_embeddings
+                secret_bound = install_secret_bound()
 
-                if not embedding_configs:
+                if selected_config is None:
                     self.logger.info("No embedding config found; using default embedding model")
-                    dense_embeddings = await asyncio.to_thread(get_default_embedding_model)
+                    dense_embeddings = await build_embeddings(self.config_service, None)
                     is_local = True
                 else:
-                    selected_config = next(
-                        (c for c in embedding_configs if c.get("isDefault", False)),
-                        embedding_configs[0],
-                    )
                     provider = selected_config["provider"]
                     self.logger.info(f"Using embedding provider: {provider}")
-                    dense_embeddings = await asyncio.to_thread(
-                        get_embedding_model, provider, selected_config
+                    # A client with a limit does not repeat a throttled request inside its SDK: the retry loop
+                    # that resends it reports each 429, so the pause reaches indexing.
+                    dense_embeddings = await build_embeddings(
+                        self.config_service, selected_config, sdk_retries=0 if limited else None
                     )
                     is_local = is_local_cpu_embedding_provider(
-                        provider, (selected_config.get("configuration") or {}).get("endpoint")
+                        provider,
+                        (selected_config.get("configuration") or {}).get("endpoint"),
+                        rate_limit=rate_limit_of(selected_config.get("configuration")),
                     )
+
+                if selected_config is not None and install_secret_bound() != secret_bound:
+                    # The secret was bound while the client was being built: the limits above were registered under the key
+                    # made without it, and this query would go out uncounted. Register them under the key it resolves now.
+                    apply_query_limits(self.config_service, selected_config)
 
                 self._cached_dense_embeddings = dense_embeddings
                 self._cached_embedding_config_hash = config_hash
                 self._cached_embedding_is_local = is_local
+                self._cached_embedding_limited = limited
+                self._cached_rate_secret_bound = secret_bound
                 return dense_embeddings
+        except (ModelNotAllowedError, LLMUnavailableError):
+            # Says why nothing was embedded; folded into ``None`` it would read as "no embedding model".
+            raise
         except Exception as e:
             self.logger.error(f"Error getting embedding model: {str(e)}")
             return None
@@ -742,31 +1078,28 @@ class RetrievalService:
                 config_node_constants.AI_MODELS.value,
                 use_cache=use_cache
             )
-            embedding_configs = (ai_models or {}).get("embedding") or []
-            if embedding_configs:
-                # The model that embeds: the default one, else the first, as
-                # get_embedding_model_instance picks it.
-                config = next(
-                    (c for c in embedding_configs if c.get("isDefault", False)),
-                    embedding_configs[0],
-                )
-                model = (config.get("configuration") or {}).get("model")
-                if model:
-                    return model
-
-            # Return default model if no embedding config found
-            return DEFAULT_EMBEDDING_MODEL
+            # The default entry, else the first, as get_embedding_model_instance picks it; none saved: the default model.
+            return embedder_in_use(ai_models)[1]
         except Exception as e:
             self.logger.error(f"Error getting current embedding model name: {str(e)}")
-            return DEFAULT_EMBEDDING_MODEL
+            return fallback_embedding_model()
+
+    def _query_embedding_model(self, dense: Embeddings | None = None) -> str | None:
+        """The model this search's query vectors come from: the given instance, else the one built just before."""
+        if dense is None:
+            dense = getattr(self, "_cached_dense_embeddings", None)
+        if dense is None:
+            return None
+        # Named as the write path names it: an embedder that names no model matches no collection of a known model.
+        return self.get_embedding_model_name(dense) or "unknown"
 
     def get_embedding_model_name(self, dense_embeddings: Embeddings) -> str | None:
-        if hasattr(dense_embeddings, "model_name"):
-            return dense_embeddings.model_name
-        elif hasattr(dense_embeddings, "model"):
-            return dense_embeddings.model
-        else:
-            return None
+        # Bedrock's embeddings name their model in ``model_id`` only.
+        return (
+            getattr(dense_embeddings, "model_name", None)
+            or getattr(dense_embeddings, "model", None)
+            or getattr(dense_embeddings, "model_id", None)
+        )
 
     @staticmethod
     def to_qdrant_sparse(sparse: Any) -> Any:
@@ -807,69 +1140,133 @@ class RetrievalService:
             formatted_results.append(formatted_result)
         return formatted_results
 
-    async def search_with_filters(
+    async def scope_for(
         self,
-        queries: list[str],
         user_id: str,
         org_id: str,
-        filter_groups: dict[str, list[str]] | None = None,
-        limit: int | None = 20,
+        filter_groups: dict[str, Any],
+        flights: ScopeFlights | None,
+        *,
+        virtual_record_ids_from_tool: list[str] | None,
+        time_range: dict[str, int] | None,
+        caller_user_id: str | None,
+        people_self_user_id: str | None,
+    ) -> Scope:
+        """``allowed_scope``, shared through ``flights`` only under people: an unfiltered or container
+        search computes its own, inline."""
+        kwargs: dict[str, Any] = {
+            "virtual_record_ids_from_tool": virtual_record_ids_from_tool, "time_range": time_range,
+            "caller_user_id": caller_user_id, "people_self_user_id": people_self_user_id,
+        }
+        if flights is None or not is_record_level(filter_groups):
+            return await self.allowed_scope(user_id, org_id, filter_groups, **kwargs)
+        key = scope_key(
+            org_id=org_id, user_id=user_id, caller_user_id=caller_user_id, people_self_user_id=people_self_user_id,
+            filter_groups=filter_groups, time_range=time_range, virtual_record_ids=virtual_record_ids_from_tool,
+        )
+        groups = dict(filter_groups)
+        return await flights.get(key, lambda: self.allowed_scope(user_id, org_id, groups, **kwargs))
+
+    @search_trace.isolated_call
+    async def allowed_scope(
+        self,
+        user_id: str,
+        org_id: str,
+        filter_groups: dict[str, Any] | None,
+        *,
         virtual_record_ids_from_tool: list[str] | None = None,
-        knowledge_search: bool = False,
         time_range: dict[str, int] | None = None,
-    ) -> dict[str, Any]:
-        """Perform semantic search on records the given user may access (graph permission checks)."""
+        caller_user_id: str | None = None,
+        people_self_user_id: str | None = None,
+    ) -> Scope:
+        """The scope ``search_with_filters`` searches in, for these inputs (see ``allowed_scope.Scope``).
 
-        try:
-            # Get accessible records
-            if not self.graph_provider:
-                raise ValueError("GraphProvider is required for permission checking")
+        Computed without the notes a search makes: the search notes ``trace_path`` and ``early_notices`` itself, so a
+        scope shared by several searches is never noted by its computation.
+        """
+        filter_groups = filter_groups or {}
+        entity_filters = filter_groups.get("entityFilters")
+        trace_path: tuple[str, bool] | None = None
 
-            # `None` reaches here from the prefetch path, which forwards the
-            # request's optional `limit` verbatim (chat_modes/bridge.py ->
-            # prefetch.py). A default argument cannot cover that -- an explicit
-            # None overrides it -- and HybridSearchRequest is a plain dataclass,
-            # so the None survived all the way to `req.limit * 2` in
-            # qdrant/utils.py and took the whole search down with a TypeError
-            # that the except below logged as `search.failed`,
-            # returning an empty result set. The turn then answered with no
-            # retrieved context and no visible error.
-            if limit is None:
-                limit = DEFAULT_SEARCH_LIMIT
+        def early(response: dict[str, Any], notices: list[dict[str, str]] | None = None) -> Scope:
+            return frozen_scope(early=response, early_notices=notices or (), trace_path=trace_path)
 
-            filter_groups = filter_groups or {}
-            # Read, not popped: callers reuse their filter_groups across searches.
-            entity_filters = filter_groups.get("entityFilters")
+        filters = _graph_filters(filter_groups)
+        scope_request: dict[str, Any] = {
+            key: values for key, values in (filter_groups or {}).items() if key in _SELECTION_REQUEST_KEYS
+        }
+        # People are a record predicate that narrows the accessible map, never a metadata term (``_graph_filters``).
+        people_clauses = filter_groups.get(PEOPLE_FILTER_KEY)
+        record_level = people_clauses is not None
 
-            # Extract KB IDs for response metadata
-            kb_ids = filter_groups.get('kb', None) if filter_groups else None
+        # A selection below app level. The permission queries below keep
+        # seeing app ids only: the apps the selection touches.
+        selection: SelectionScope | None = None
+        scopes: list[SelectionScope] = []
+        if scope_request:
+            resolved = await self._resolve_selection(user_id, org_id, filters, scope_request)
+            if isinstance(resolved, dict):
+                return early(resolved)
+            selection, scopes = resolved
+            if selection is not None:
+                filters = {k: v for k, v in filters.items() if k not in CONTAINER_SCOPE_FILTER_KEYS}
+                filters["apps"] = sorted(selection.connector_ids)
 
-            filters = _graph_filters(filter_groups)
-            scope_request: dict[str, Any] = {
-                key: values for key, values in (filter_groups or {}).items() if key in _SELECTION_REQUEST_KEYS
-            }
-
-            # A selection below app level. The permission queries below keep
-            # seeing app ids only: the apps the selection touches.
-            selection: SelectionScope | None = None
-            scopes: list[SelectionScope] = []
-            if scope_request:
-                resolved = await self._resolve_selection(user_id, org_id, filters, scope_request)
-                if isinstance(resolved, dict):
-                    return resolved
-                selection, scopes = resolved
-                if selection is not None:
-                    filters = {k: v for k, v in filters.items() if k not in CONTAINER_SCOPE_FILTER_KEYS}
-                    filters["apps"] = sorted(selection.connector_ids)
-
-            fallback_on = narrow_access_fallback_enabled()
-            memo_key = narrow_access_memo.key(org_id, user_id, filters)
-            remembered = fallback_on and narrow_access_memo.is_narrow(memo_key)
+        if people_clauses is not None and (people_clauses or not isinstance(people_clauses, list)):
+            # The record-filter engine is the only way a search under people is answered (a malformed value too: its
+            # people lookup refuses it as an invalid filter). On a caller's behalf the caller's own access check on
+            # each copy bounds it, whether or not publications are on, and with publications on the caller's own
+            # enumerated copies too (people admit nothing published: ``_publication_scope``).
+            caller_key: str | None = None
+            delegated = bool(caller_user_id) and caller_user_id != user_id
             try:
+                publication_scope = await self._publication_scope(
+                    user_id, org_id, caller_user_id, filters, time_range, record_level=True,
+                )
+                caller_copies = _caller_copies(publication_scope.caller_own) if publication_scope is not None else None
+                if delegated:
+                    caller = await self._get_user_cached(caller_user_id, org_id)
+                    caller_key = str((caller or {}).get("_key") or (caller or {}).get("id") or "")
+            except Exception as exc:  # an unreadable bound is an outage, never "no bound"
+                log_failure(self.logger, "search.access_unreadable", exc, include_error_text=False)
+                return early(self._create_empty_response(
+                    PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
+                ))
+            return await self._engine_scope(
+                user_id, org_id, filters, selection, scopes, time_range, people_clauses,
+                token_user_id=people_self_user_id or caller_user_id or user_id, entity_filters=entity_filters,
+                virtual_record_ids_from_tool=virtual_record_ids_from_tool, caller_copies=caller_copies,
+                caller_key=caller_key, caller_checked=delegated,
+            )
+
+        published_via: dict[str, Publication] = {}
+        fallback_on = narrow_access_fallback_enabled()
+        memo_key = narrow_access_memo.key(org_id, user_id, filters)
+        # A search with people always takes the record-id path, so the route memo is neither read nor
+        # written for it: a filtered search never shares an entry with an unfiltered one.
+        remembered = fallback_on and not record_level and narrow_access_memo.is_narrow(memo_key)
+        try:
+            publication_scope = await self._publication_scope(
+                user_id, org_id, caller_user_id, filters, time_range,
+                record_level=record_level,
+            )
+            if publication_scope is not None:
+                # The exact record-id path: the publication union (or the caller's bound) is built up
+                # front, so the narrow-access memo, which only picks a route for own access, has no say.
+                remembered = False
+                containers = None
+                accessible_virtual_id_to_record_id, user, published_via = (
+                    await self._resolve_published_scope(
+                        user_id, org_id, filters, time_range, publication_scope,
+                        record_level=record_level,
+                    )
+                )
+            else:
                 try:
                     containers, accessible_virtual_id_to_record_id, user = (
                         await self._resolve_search_scope(
                             user_id, org_id, filters, time_range, prefer_record_ids=remembered,
+                            record_level=record_level,
                         )
                     )
                 except PermissionVerificationUnavailableError as exc:
@@ -882,7 +1279,10 @@ class RetrievalService:
                     remembered = False
                     log_failure(self.logger, "search.remembered_scope_unreadable", exc, include_error_text=False)
                     containers, accessible_virtual_id_to_record_id, user = (
-                        await self._resolve_search_scope(user_id, org_id, filters, time_range)
+                        await self._resolve_search_scope(
+                            user_id, org_id, filters, time_range,
+                            record_level=record_level,
+                        )
                     )
                 if remembered and containers is None and not accessible_virtual_id_to_record_id:
                     # The remembered route found an empty record list. Access
@@ -896,58 +1296,508 @@ class RetrievalService:
                         "trying the container search", user_id, org_id,
                     )
                     containers, accessible_virtual_id_to_record_id, user = (
-                        await self._resolve_search_scope(user_id, org_id, filters, time_range)
+                        await self._resolve_search_scope(
+                            user_id, org_id, filters, time_range,
+                            record_level=record_level,
+                        )
                     )
-            except PermissionVerificationUnavailableError as exc:
-                log_failure(self.logger, "search.access_unreadable", exc, include_error_text=False)
-                return self._create_empty_response(
+        except PermissionVerificationUnavailableError as exc:
+            log_failure(self.logger, "search.access_unreadable", exc, include_error_text=False)
+            return early(self._create_empty_response(
+                PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
+            ))
+        use_containers = containers is not None
+        if use_containers and record_level:
+            # No container carries a person or a type: a container search here would answer unfiltered.
+            self.logger.error("search.record_predicate_on_container_path org_id=%s", org_id)
+            return early(self._create_empty_response(
+                PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
+            ))
+        trace_path = ("container" if use_containers else "record_id", remembered)
+        # The connectors this search reached, on either path: what a notice may be about.
+        notice_apps = await self._notice_apps(
+            await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
+        )
+
+        def nothing_found(message: str, status: Status = Status.ACCESSIBLE_RECORDS_NOT_FOUND) -> Scope:
+            response = self._create_empty_response(message, status)
+            notices = access_status.notices(notice_apps, empty=True)
+            if notices:
+                response["accessNotices"] = notices
+            return early(response, notices)
+
+        # Under container scoping the accessible map is not built up front —
+        # it is the *output* of adjudicating what the search returned. So
+        # "reaches nothing" is a property of the containers instead.
+        #
+        # warning, not error, on both legs: #3254 downgraded this for the
+        # record-id path because a user who reaches nothing is not a system
+        # fault. The container leg states the same condition, so it matches.
+        if use_containers and containers.is_empty:
+            self.logger.warning(f"No accessible containers for user {user_id} and org {org_id}")
+            return nothing_found(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE)
+
+        def no_records() -> Scope:
+            self.logger.warning(f"No accessible documents found for user {user_id} and org {org_id}")
+            return nothing_found(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE)
+
+        if not use_containers and not accessible_virtual_id_to_record_id:
+            return no_records()
+
+        # Under people every later decision reads only what the reader may read (``checked``): the
+        # enumerated map admits a RESTRICTED page to every member of its space, and a page counted in a match, a
+        # "too broad" count, an empty-map answer or the vector top-k would tell whether such a page exists.
+        reader_checked: dict[str, str] | None = None
+        scope_map = accessible_virtual_id_to_record_id
+        if record_level:
+            try:
+                reader_checked = await self._reader_checked(
+                    accessible_virtual_id_to_record_id, user, org_id, filters, scopes, published_via,
+                    caller_user_id=caller_user_id if publication_scope is not None
+                    and publication_scope.caller_own is not None else None,
+                )
+            except Exception as exc:
+                log_failure(self.logger, "search.reader_check_failed", exc, include_error_text=False)
+                return early(self._create_empty_response(
                     PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
-                )
-            use_containers = containers is not None
-            # The connectors this search reached, on either path: what a notice may be about.
-            notice_apps = await self._notice_apps(
-                await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
+                ))
+            if not reader_checked:
+                return no_records()
+            scope_map = dict(reader_checked)
+
+        # The entity filter runs inside the permission scope. Under people it reads ``checked``, so
+        # neither its match nor "too broad" depends on a record this user cannot read; otherwise it reads the
+        # enumerated map, whose hits are checked after the search.
+        entity_filtered = False
+
+        def nothing_matched(message: str) -> Scope:
+            # As the search's own empty answer says it once the entity filter has narrowed the scope.
+            return nothing_found(ENTITY_FILTER_NO_MATCH_MESSAGE if entity_filtered else message, Status.EMPTY_RESPONSE)
+
+        if entity_filters is not None:
+            entity_vids, early_response = await self._entity_filter_virtual_ids(
+                org_id, user_id, entity_filters, filters, time_range,
+                None if use_containers else scope_map,
+                record_exact=record_level,
             )
+            if early_response is not None:
+                return early(early_response)
+            if entity_vids is not None:
+                entity_filtered = True
+                virtual_record_ids_from_tool = _narrow_virtual_ids(virtual_record_ids_from_tool, entity_vids)
+                if not virtual_record_ids_from_tool:
+                    return nothing_matched(ENTITY_FILTER_NO_MATCH_MESSAGE)
 
-            def nothing_found(message: str, status: Status = Status.ACCESSIBLE_RECORDS_NOT_FOUND) -> dict[str, Any]:
-                response = self._create_empty_response(message, status)
-                if notices := access_status.notices(notice_apps, empty=True):
-                    degraded_notice.note_access(notices)
-                    response["accessNotices"] = notices
-                return response
+        # A people filter never reaches here: the engine answers it above. An empty people list names no one and narrows
+        # nothing, but keeps the record-level scope.
+        people_filtered = False
 
-            # Under container scoping the accessible map is not built up front —
-            # it is the *output* of adjudicating what the search returned. So
-            # "reaches nothing" is a property of the containers instead.
-            #
-            # warning, not error, on both legs: #3254 downgraded this for the
-            # record-id path because a user who reaches nothing is not a system
-            # fault. The container leg states the same condition, so it matches.
-            if use_containers:
-                if containers.is_empty:
-                    self.logger.warning(f"No accessible containers for user {user_id} and org {org_id}")
-                    return nothing_found(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE)
-            elif not accessible_virtual_id_to_record_id:
-                self.logger.warning(f"No accessible documents found for user {user_id} and org {org_id}")
-                return nothing_found(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE)
+        if reader_checked is not None:
+            if virtual_record_ids_from_tool is not None:
+                reader_checked = {v: reader_checked[v] for v in virtual_record_ids_from_tool if v in reader_checked}
+            if not reader_checked:
+                return nothing_matched(NO_RELEVANT_DOCUMENTS_MESSAGE)
 
-            # The entity filter runs inside the permission scope: what it matches in
-            # records this user cannot read must change neither the answer nor "too broad".
-            entity_filtered = False
-            if entity_filters is not None:
-                entity_vids, early = await self._entity_filter_virtual_ids(
-                    org_id, user_id, entity_filters, filters, time_range,
-                    None if use_containers else accessible_virtual_id_to_record_id,
-                )
-                if early is not None:
-                    return early
-                if entity_vids is not None:
-                    entity_filtered = True
-                    virtual_record_ids_from_tool = _narrow_virtual_ids(virtual_record_ids_from_tool, entity_vids)
-                    if not virtual_record_ids_from_tool:
-                        return nothing_found(ENTITY_FILTER_NO_MATCH_MESSAGE, Status.EMPTY_RESPONSE)
+        return frozen_scope(
+            filters=filters, selection=selection, scopes=scopes, containers=containers,
+            # Under people the deciders, never the smallest enumerated copy (which may be unreadable).
+            use_containers=use_containers, accessible=scope_map if record_level else accessible_virtual_id_to_record_id,
+            user=user, published_via=published_via, publication_scope=publication_scope, notice_apps=notice_apps,
+            record_level=record_level, entity_filtered=entity_filtered,
+            people_filtered=people_filtered, narrowed_tool_vrids=virtual_record_ids_from_tool,
+            memo_key=memo_key, trace_path=trace_path, checked=reader_checked,
+        )
 
+    async def _engine_scope(
+        self,
+        user_id: str,
+        org_id: str,
+        filters: dict[str, Any],
+        selection: SelectionScope | None,
+        scopes: Sequence[SelectionScope],
+        time_range: dict[str, int] | None,
+        people_clauses: list[dict],
+        *,
+        token_user_id: str,
+        entity_filters: Any,  # noqa: ANN401
+        virtual_record_ids_from_tool: list[str] | None,
+        caller_copies: frozenset[str] | None = None,
+        caller_key: str | None = None,
+        caller_checked: bool = False,
+    ) -> Scope:
+        """``allowed_scope`` under people, through the record-filter engine (``record_filter.engine``): the matches
+        are found from the people's own records, never by enumerating what the reader can read. Each vrid is decided by
+        the smallest copy that passes the enumeration's conditions (connectors, metadata filters, dates) and every
+        people clause, and that the reader may read. Past ``RECORD_FILTER_K`` readable matches: too broad. Run out of
+        time: the generic timed-out error, never a part."""
+        trace_path: tuple[str, bool] = ("record_id", False)
+
+        def early(response: dict[str, Any], notices: Sequence[dict[str, str]] = ()) -> Scope:
+            return frozen_scope(early=response, early_notices=notices, trace_path=trace_path)
+
+        def unavailable() -> Scope:
+            return early(self._create_empty_response(PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE))
+
+        if not org_id or not token_user_id:
+            self.logger.error("search.people_filter_identity_missing")
+            return unavailable()
+        bound = org_context.bound_org_id()
+        if bound is not None and bound != org_id:
+            self.logger.error("search.people_filter_org_mismatch org_id=%s", org_id)
+            return unavailable()
+        try:
+            with nullcontext() if bound is not None else org_context.for_org(org_id, job="search.people_filter"):
+                # Every read that builds the engine's input runs under the engine's own deadline.
+                deadline = Deadline()
+                excluded = await deadline.within(self._excluded_demo_apps(user_id, org_id))
+                user = await deadline.within(self._get_user_cached(user_id, org_id))
+                user_key = str((user or {}).get("_key") or (user or {}).get("id") or "")
+                if not user_key:
+                    return unavailable()
+                notice_apps = await deadline.within(self._notice_apps(
+                    await deadline.within(self._notice_app_ids(None, user, org_id, filters)), user_id, org_id,
+                ))
+                try:
+                    refs = await deadline.within(resolve_people_refs(
+                        self.graph_provider, org_id=org_id, user_id=token_user_id, clauses=people_clauses,
+                    ))
+                except ValueError:
+                    return early(self._create_empty_response(PEOPLE_FILTER_INVALID_MESSAGE, Status.INVALID_FILTER))
+                matched: dict[str, str] = {}
+                if refs is not None:
+                    ready = bool(await deadline.within(self.graph_provider.record_filter_indexes_ready()))
+                    engine = Engine(self.graph_provider, await deadline.within(engine_input(
+                        self.graph_provider, org_id=org_id, user_key=user_key,
+                        kinds=[PeopleKind(PeopleSpec.from_ref(ref)) for ref in refs],
+                        filters=filters, time_range=time_range, scopes=scopes, excluded=excluded, user_id=user_id,
+                        indexes_ready=ready, caller_copies=caller_copies, caller_key=caller_key,
+                    )), deadline=deadline)
+                    matched = await engine.run()
+                entity_answer: tuple[list[str] | None, dict[str, Any] | None] = (None, None)
+                if matched and entity_filters is not None:
+                    # Inside the org binding and the engine's deadline, over the readable matches only: no org-wide
+                    # lookup whose cost or failure could depend on records the reader cannot read.
+                    entity_answer = await deadline.within(self._entity_filter_virtual_ids(
+                        org_id, user_id, entity_filters, filters, time_range, matched, record_exact=True, within_only=True,
+                    ))
+        except RecordFilterTooBroad:
+            return early(self._create_empty_response(TOO_BROAD_MESSAGE, Status.INVALID_FILTER))
+        except RecordFilterTimedOut:
+            self.logger.warning("search.record_filter_timed_out org_id=%s", org_id)
+            return early(self._create_empty_response(SEARCH_TIMED_OUT_MESSAGE, Status.SEARCH_TIMED_OUT))
+        except PermissionVerificationUnavailableError as exc:
+            log_failure(self.logger, "search.people_filter_unavailable", exc, include_error_text=False)
+            return unavailable()
+        except Exception as exc:  # a failed graph read is an outage, never "no match"
+            log_failure(self.logger, "search.people_filter_unavailable", exc, include_error_text=False)
+            return unavailable()
+
+        entity_filtered = False
+
+        def nothing_matched() -> Scope:
+            response = self._create_empty_response(
+                ENTITY_FILTER_NO_MATCH_MESSAGE if entity_filtered else NO_RELEVANT_DOCUMENTS_MESSAGE, Status.EMPTY_RESPONSE,
+            )
+            notices = access_status.notices(notice_apps, empty=True)
+            if notices:
+                response["accessNotices"] = notices
+            return early(response, notices)
+
+        if not matched:
+            return nothing_matched()
+        if entity_filters is not None:
+            entity_vids, early_response = entity_answer
+            if early_response is not None:
+                return early(early_response)
+            if entity_vids is not None:
+                entity_filtered = True
+                virtual_record_ids_from_tool = _narrow_virtual_ids(virtual_record_ids_from_tool, entity_vids)
+                if not virtual_record_ids_from_tool:
+                    return nothing_matched()
+        virtual_record_ids_from_tool = _narrow_virtual_ids(virtual_record_ids_from_tool, sorted(matched))
+        checked = {v: matched[v] for v in virtual_record_ids_from_tool if v in matched}
+        if not checked:
+            return nothing_matched()
+        return frozen_scope(
+            filters=filters, selection=selection, scopes=scopes, containers=None, use_containers=False,
+            accessible=matched, user=user, published_via={}, publication_scope=None, notice_apps=notice_apps,
+            record_level=True, entity_filtered=entity_filtered, people_filtered=True,
+            narrowed_tool_vrids=virtual_record_ids_from_tool, memo_key=narrow_access_memo.key(org_id, user_id, filters),
+            trace_path=trace_path, checked=checked, caller_checked=caller_checked,
+        )
+
+    async def _reader_checked(
+        self,
+        allowed: dict[str, str],
+        user: dict[str, Any] | None,
+        org_id: str,
+        filters: dict[str, Any],
+        scopes: Sequence[SelectionScope],
+        published_via: Mapping[str, Publication],
+        *,
+        caller_user_id: str | None,
+    ) -> dict[str, str]:
+        """vrid -> the record that decides it, for the vrids of ``allowed`` (a ``_RecordCopies``) with a readable copy.
+        Every later decision (people, entity, the vector query, the citation, the order) reads that record. A record
+        only a publication admits is kept as enumerated: it is decided apart. Raises
+        ``PermissionVerificationUnavailableError`` when the reader has no graph key, the copies are missing or a check
+        cannot answer.
+
+        Several records can share a virtual record id. The decider must not depend on a record the reader cannot
+        read, so it is chosen from the copies alone, never from the one the enumeration happened to name:
+          - the candidates are every record of the vrid that passed the whole enumeration (selection, scope,
+            metadata filters, the demo exclusion, dates, not internal);
+          - each is checked for the reader, by record, in this search's scopes and requested connectors (indexed,
+            not a placeholder); delegated, for the caller too;
+          - the smallest record id that passed decides; with none, the vrid is dropped."""
+        user_key = ((user or {}).get("_key") or (user or {}).get("id")) or ""
+        copies = getattr(allowed, "copies", None)
+        if not user_key or copies is None:
+            raise PermissionVerificationUnavailableError()
+        connector_ids = requested_scope_ids(filters)
+        own = sorted(v for v in allowed if v not in published_via)
+        if any(not copies.get(v) for v in own):
+            raise PermissionVerificationUnavailableError()
+        readable: set[str] = set()
+        for batch in _batches_of_records(own, copies):
+            records = sorted({r for v in batch for r in copies[v]})
+            check = await search_trace.watch_check(self.graph_provider.check_access(
+                user_key, org_id, node_ids=records, indexed_only=True,
+                connector_ids=frozenset(connector_ids) if connector_ids is not None else None,
+                scopes=scopes,
+            ), batch, form="node", nodes=records)
+            passed = (check.node_ids_in_scope - check.placeholder_ids) & frozenset(records)
+            search_trace.note_access_check(
+                batch, _deciders(batch, copies, passed), form="node", nodes=records,
+            )
+            readable |= passed
+        if caller_user_id is not None:
+            readable = await self._caller_reads_records(
+                {v: tuple(r for r in copies[v] if r in readable) for v in own}, caller_user_id, org_id,
+            )
+        permitted = _deciders(own, copies, readable)
+        permitted.update({v: allowed[v] for v in allowed if v in published_via})
+        return permitted
+
+    async def _caller_reads_records(
+        self, candidates: Mapping[str, tuple[str, ...]], caller_user_id: str, org_id: str,
+    ) -> set[str]:
+        """The records of ``candidates`` (vrid -> the reader's readable copies) the caller may read too, by record: a
+        copy only the reader may read never decides a delegated search (see ``_reader_checked``)."""
+        candidates = {v: ids for v, ids in candidates.items() if ids}
+        if not candidates:
+            return set()
+        nodes = sorted({r for ids in candidates.values() for r in ids})
+        caller = await search_trace.watch_check(
+            self._get_user_cached(caller_user_id, org_id), candidates, via="caller", form="node", nodes=nodes, issued=False,
+        )
+        caller_key = (caller.get("_key") or caller.get("id")) if caller else None
+        if not caller_key:
+            search_trace.note_access_check(candidates, (), via="caller", form="node", nodes=nodes, issued=False)
+            return set()
+        kept: set[str] = set()
+        for batch in _batches_of_records(sorted(candidates), candidates):
+            records = sorted({r for v in batch for r in candidates[v]})
+            check = await search_trace.watch_check(self.graph_provider.check_access(
+                caller_key, org_id, node_ids=records, indexed_only=True,
+            ), batch, via="caller", form="node", nodes=records)
+            passed = (check.node_ids - check.placeholder_ids) & frozenset(records)
+            search_trace.note_access_check(
+                batch, _deciders(batch, candidates, passed), via="caller", form="node", nodes=records,
+            )
+            kept |= passed
+        return kept
+
+    @search_trace.traced_call
+    @_evidence_timed
+    async def search_with_filters(
+        self,
+        queries: list[str],
+        user_id: str,
+        org_id: str,
+        filter_groups: dict[str, list[str]] | None = None,
+        limit: int | None = 20,
+        virtual_record_ids_from_tool: list[str] | None = None,
+        knowledge_search: bool = False,
+        time_range: dict[str, int] | None = None,
+        caller_user_id: str | None = None,
+        people_self_user_id: str | None = None,
+        scope_flights: ScopeFlights | None = None,
+        code_vector_scope: str | None = None,
+        evidence_for: str | None = None,
+    ) -> dict[str, Any]:
+        """Perform semantic search on records the given user may access (graph permission checks).
+
+        ``caller_user_id``: whom the search answers when ``user_id`` is not them (a service-account agent
+        retrieving as its creator). With knowledge publications on it bounds the creator's scope (D21).
+        ``people_self_user_id``: the token user, the only person ``self`` in ``filters.people`` names. A
+        service-account agent searches as its own identity (``user_id``), yet ``self`` is still the person asking.
+        ``scope_flights``: the tool call's shared scope computations; a search with people takes its scope
+        from there, so other searches of the call under the same filters read the same map (``allowed_scope``).
+
+        ``code_vector_scope``: ``"summary"`` leaves a code file's unit, class and residue points out of this
+        search, so only its record-summary point can match (every other record is searched as before).
+        ``"units"`` or None changes nothing. It only narrows: access is decided as it always was.
+
+        ``evidence_for``: the question the results will be evidence for (the chat path). In a Private mode the
+        search then returns the first stage's readable passages and, under ``evidencePlan``, how the context
+        builder is to rerank and cut them; elsewhere it changes nothing.
+
+        An edition's narrowing whose ids do not fit one query (``VectorNarrowing.chunks``) makes this run the search once per chunk, inside one deadline
+        (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter."""
+        started = time.monotonic()
+        sink = _ChunkSink()
+        args = (queries, user_id, org_id, filter_groups, limit, virtual_record_ids_from_tool)
+        opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id,
+                "people_self_user_id": people_self_user_id, "scope_flights": scope_flights,
+                "code_vector_scope": code_vector_scope,
+                # Only when set, so a search without it makes the calls it always made.
+                **({"evidence_for": evidence_for} if evidence_for else {})}
+        deadline = started + _NARROWING_REQUEST_SECONDS
+        # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
+        # a search without chunks keeps its own timing.
+        first_run = spawn_in_request(self._search_with_filters_once(*args, **opts, _chunk_sink=sink), name="narrowing-first-chunk")
+        chunked = spawn_in_request(sink.chunked.wait(), name="narrowing-chunked")
+        try:
+            await asyncio.wait({first_run, chunked}, return_when=asyncio.FIRST_COMPLETED)
+            if not first_run.done():
+                await asyncio.wait({first_run}, timeout=max(deadline - time.monotonic(), 0.0))
+        finally:
+            chunked.cancel()
+            if not first_run.done():
+                first_run.cancel()
+                await asyncio.gather(first_run, return_exceptions=True)
+        if first_run.cancelled():
+            # The first chunk did not finish inside the deadline: the search was cut, not empty, and the answer says so.
+            return {**self._create_empty_response(
+                "The search did not finish in time. Please try again.", Status.EMPTY_RESPONSE,
+            ), "narrowingIncomplete": True}
+        first = first_run.result()
+        plan = sink.get("narrowing")
+        if plan is None:
+            return first
+        size = DEFAULT_SEARCH_LIMIT if limit is None else limit
+        answers = [first]
+        cut = False
+        rest = plan.alternatives[1:] if plan.alternatives else [dataclasses.replace(plan, values=chunk, chunks=[]) for chunk in plan.chunks[1:]]
+        for narrowing in rest:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                cut = True
+                break
+            try:
+                answers.append(await asyncio.wait_for(
+                    self._search_with_filters_once(*args, **opts, _narrowing=narrowing), timeout=remaining,
+                ))
+            except asyncio.TimeoutError:
+                cut = True                              # one slow chunk is bounded by what is left of the deadline
+                break
+        # The first stage's depth, as each run widened its own limit to it: the reranker is to see every readable passage found.
+        evidence = next((a["evidencePlan"] for a in answers if a.get("evidencePlan") is not None), None)
+        if evidence is not None:
+            size = max(size, evidence.search_limit)
+        merged = merge_chunk_responses(answers, size, incomplete=cut)
+        candidates = candidate_virtual_ids(answers, _NARROWING_FUSE_CANDIDATES)
+        # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition. Alternatives are fused too:
+        # each of their keys is a field every point of a virtual record carries alike (see VectorNarrowing.alternatives), so the points of the records they
+        # found all meet the alternative that found them.
+        if candidates is None or (plan.key != "virtualRecordId" and not plan.alternatives) or merged.get("status") != Status.SUCCESS.value:
+            return merged
+        # The chunks' scores do not compare when the fusion is rank based: the records they found are searched ONCE together, so the dense and the sparse ranks are
+        # fused over all of them in one query (the one-query answer).
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {**merged, "narrowingIncomplete": True}
+        try:
+            final = await asyncio.wait_for(
+                self._search_with_filters_once(
+                    *args, **opts, _narrowing=dataclasses.replace(plan, key="virtualRecordId", values=candidates, chunks=[], alternatives=[]),
+                ), timeout=remaining,
+            )
+        except asyncio.TimeoutError:
+            return {**merged, "narrowingIncomplete": True}
+        if final.get("status") != Status.SUCCESS.value:
+            return join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
+        return join_flags(final, merged)
+
+    async def _search_with_filters_once(
+        self,
+        queries: list[str],
+        user_id: str,
+        org_id: str,
+        filter_groups: dict[str, list[str]] | None = None,
+        limit: int | None = 20,
+        virtual_record_ids_from_tool: list[str] | None = None,
+        *,
+        knowledge_search: bool = False,
+        time_range: dict[str, int] | None = None,
+        caller_user_id: str | None = None,
+        people_self_user_id: str | None = None,
+        scope_flights: ScopeFlights | None = None,
+        code_vector_scope: str | None = None,
+        evidence_for: str | None = None,
+        _narrowing: VectorNarrowing | None = None,
+        _chunk_sink: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """One search; ``_narrowing`` stands in for the edition's, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk)."""
+
+        try:
+            # Get accessible records
+            if not self.graph_provider:
+                raise ValueError("GraphProvider is required for permission checking")
+
+            # `None` reaches here from the prefetch path, which forwards the
+            # request's optional `limit` verbatim (chat_modes/setup.py ->
+            # prefetch.py). A default argument cannot cover that -- an explicit
+            # None overrides it -- and HybridSearchRequest is a plain dataclass,
+            # so the None survived all the way to `req.limit * 2` in
+            # qdrant/utils.py and took the whole search down with a TypeError
+            # that the except below logged as `search.failed`,
+            # returning an empty result set. The turn then answered with no
+            # retrieved context and no visible error.
+            if limit is None:
+                limit = DEFAULT_SEARCH_LIMIT
+            evidence_plan = await self.evidence_plan(org_id, evidence_for) if evidence_for else None
+            if evidence_plan is not None:
+                # The first stage is a count of readable passages: the permission filter below fills it.
+                limit = max(limit, evidence_plan.search_limit)
+
+            filter_groups = filter_groups or {}
+
+            # Extract KB IDs for response metadata
+            kb_ids = filter_groups.get('kb', None) if filter_groups else None
+
+            scope = await self.scope_for(
+                user_id, org_id, filter_groups, scope_flights,
+                virtual_record_ids_from_tool=virtual_record_ids_from_tool, time_range=time_range,
+                caller_user_id=caller_user_id, people_self_user_id=people_self_user_id,
+            )
+            if scope.trace_path is not None:
+                search_trace.note_path(scope.trace_path[0], memo=scope.trace_path[1])
+            if scope.early is not None:
+                if scope.early_notices:
+                    degraded_notice.note_access(list(scope.early_notices))
+                return dict(scope.early)
+            # Copied: a scope may be shared with another search, and this search changes its maps as hits are checked.
+            filters = dict(scope.filters)
+            selection, scopes = scope.selection, list(scope.scopes)
+            containers, use_containers = scope.containers, scope.use_containers
+            accessible_virtual_id_to_record_id = dict(scope.accessible)
+            if scope.checked is not None:
+                # Under people the vector query runs over what the reader may read, not the enumeration.
+                accessible_virtual_id_to_record_id = dict(scope.checked)
+            user = scope.user
+            published_via = dict(scope.published_via)
+            publication_scope = scope.publication_scope
+            caller_checked = scope.caller_checked
+            notice_apps = list(scope.notice_apps)
+            entity_filtered, people_filtered = scope.entity_filtered, scope.people_filtered
+            virtual_record_ids_from_tool = (
+                list(scope.narrowed_tool_vrids) if scope.narrowed_tool_vrids is not None else None
+            )
+            memo_key = scope.memo_key
             plan = _QueryPlan()
+            plan.fill_after_check = evidence_plan is not None
             plan.access_apps = notice_apps
             plan.access_notices = access_status.notices(notice_apps)
             degraded_notice.note_access(plan.access_notices)
@@ -955,6 +1805,9 @@ class RetrievalService:
             def empty(message: str, status: Status) -> dict[str, Any]:
                 if entity_filtered and status in (Status.EMPTY_RESPONSE, Status.ACCESSIBLE_RECORDS_NOT_FOUND):
                     message, status = ENTITY_FILTER_NO_MATCH_MESSAGE, Status.EMPTY_RESPONSE
+                elif people_filtered and status == Status.ACCESSIBLE_RECORDS_NOT_FOUND:
+                    # Narrowed by people, nothing left is a search that matched nothing.
+                    message, status = NO_RELEVANT_DOCUMENTS_MESSAGE, Status.EMPTY_RESPONSE
                 response = self._create_empty_response(message, status)
                 incomplete = plan.incomplete_notice()
                 if incomplete:
@@ -964,6 +1817,8 @@ class RetrievalService:
                     response["searchIncomplete"] = incomplete
                 if plan.degraded:
                     response["searchDegraded"] = True
+                if plan.narrowing_incomplete:
+                    response["narrowingIncomplete"] = True
                 # Nothing found: a syncing connector is now worth saying, whatever its history.
                 notices = access_status.notices(plan.access_apps, empty=True)
                 if notices:
@@ -982,8 +1837,34 @@ class RetrievalService:
                     PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
                 )
 
+            narrowing: VectorNarrowing | None = None
+            # The scope's own selection request (as ``allowed_scope`` reads it), where an edition's keys ride.
+            scope_request = {group: ids for group, ids in filter_groups.items() if group in _SELECTION_REQUEST_KEYS}
+            whole_incomplete = False
+            if scope_request:
+                from app import edition_services
+
+                if _narrowing is not None:
+                    narrowing = _narrowing
+                else:
+                    narrowing = await edition_services.extra_vector_narrowing(self.graph_provider, org_id, user_key, scope_request)
+                    if narrowing is not None and (narrowing.chunks or narrowing.alternatives):
+                        if _chunk_sink is not None:
+                            _chunk_sink["narrowing"] = narrowing
+                        # The whole narrowing's flag marks the first answer (every answer's flag reaches the merged one); it is not folded into the first
+                        # alternative, whose own condition must stay as it is: an incomplete condition that names nothing is not applied at all.
+                        whole_incomplete = narrowing.incomplete
+                        narrowing = narrowing.alternatives[0] if narrowing.alternatives else dataclasses.replace(narrowing, values=narrowing.chunks[0], chunks=[])
+                plan.narrowing_incomplete = bool(narrowing is not None and (narrowing.incomplete or whole_incomplete))
+                if narrowing is not None and not narrowing.incomplete and not narrowing.values:
+                    # What the edition narrows to names nothing: no vector query, and the answer of a search that matched nothing.
+                    return empty(
+                        "No relevant documents found for your search query. Try using different keywords or broader search terms.",
+                        Status.EMPTY_RESPONSE,
+                    )
             permission_filter = await self._permission_filter(
-                org_id, containers, accessible_virtual_id_to_record_id, virtual_record_ids_from_tool, selection,
+                org_id, containers, accessible_virtual_id_to_record_id, virtual_record_ids_from_tool, selection, narrowing,
+                code_vector_scope=code_vector_scope,
             )
             if permission_filter is None:
                 return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
@@ -995,12 +1876,14 @@ class RetrievalService:
             # The search API's first page, varied across sources: the plain
             # search runs as always, and a deeper read supplies candidates for
             # the places a capped source gives up (SEARCH_SOURCE_DIVERSITY).
+            # Not under a publication scope: the deeper read checks own access only, and would neither
+            # admit what a publication discloses nor hold a delegated search to its caller's access.
             diversity = (
                 active_source_diversity(
                     scope_ids=requested_scope_ids(filters),
                     scope_virtual_ids=scope_virtual_ids,
                 )
-                if knowledge_search
+                if knowledge_search and publication_scope is None and not caller_checked
                 else None
             )
             enumerated_map: dict[str, str] | None = None
@@ -1042,7 +1925,7 @@ class RetrievalService:
                     try:
                         replacement = await self._search_by_record_ids(
                             queries, limit, org_id, user_id, user_key, filters, time_range,
-                            virtual_record_ids_from_tool, selection, scopes, plan,
+                            virtual_record_ids_from_tool, selection, scopes, plan, code_vector_scope,
                         )
                     except Exception as exc:
                         if not search_results:
@@ -1086,6 +1969,7 @@ class RetrievalService:
                         search_results = replacement.results
                         accessible_virtual_id_to_record_id = replacement.accessible
                         replaced_by_record_ids = True
+                        search_trace.note_path("container_record_id")
                         narrow_access_memo.mark(memo_key)
                         self.logger.info(
                             "container search denied too much (user=%s org=%s); "
@@ -1094,22 +1978,51 @@ class RetrievalService:
                         )
             if not use_containers:
                 search_results = await self._execute_parallel_searches(
-                    queries, filter, limit, org_id, user_id, plan=plan, record_cut=record_cut
+                    queries, filter, _record_id_fetch(limit, plan), org_id, user_id, plan=plan, record_cut=record_cut
                 )
                 try:
                     enumerated = enumerated_map = accessible_virtual_id_to_record_id
+                    # Own access is decided hit by hit by the one access check, within every scope; what a
+                    # publication discloses is not the reader's own and is admitted apart (SYNC4 S9).
                     accessible_virtual_id_to_record_id = await self._keep_permitted_hits(
-                        search_results, enumerated, user_key, org_id,
+                        search_results,
+                        {vrid: rid for vrid, rid in enumerated.items() if vrid not in published_via},
+                        user_key, org_id,
                         scope_connector_ids=requested_scope_ids(filters),
                         scopes=scopes,
+                        record_exact=scope.checked is not None,
+                    )
+                    if caller_checked or (publication_scope is not None and publication_scope.caller_own is not None):
+                        accessible_virtual_id_to_record_id = await self._within_caller_access(
+                            accessible_virtual_id_to_record_id, caller_user_id, org_id,
+                            record_exact=scope.checked is not None,
+                        )
+                    published_via = await self._published_hits(
+                        search_results, enumerated, published_via, scopes, org_id,
+                    )
+                    accessible_virtual_id_to_record_id.update(
+                        {vrid: enumerated[vrid] for vrid in published_via}
                     )
                     denied = enumerated.keys() - accessible_virtual_id_to_record_id.keys()
+                    if scope.checked is not None:
+                        backstop_denied = len(denied & {
+                            (result.get("metadata") or {}).get("virtualRecordId")
+                            for result in search_results if isinstance(result, dict)
+                        })
+                        if backstop_denied:
+                            # The reader check already ran on every id the query could return: a denial here
+                            # means access changed in between, or the two checks disagree.
+                            self.logger.warning(
+                                "search.checked_hit_denied org_id=%s denied_count=%d", org_id, backstop_denied,
+                            )
                     # A denied hit is gone, so all of them denied reads as no match.
                     search_results = [
                         result for result in search_results
                         if not isinstance(result, dict)
                         or (result.get("metadata") or {}).get("virtualRecordId") not in denied
                     ]
+                    if plan.fill_after_check:
+                        search_results = search_results[:limit]
                 except Exception as exc:
                     log_failure(self.logger, "search.hit_check_failed", exc, include_error_text=False)
                     return self._create_empty_response(
@@ -1120,7 +2033,7 @@ class RetrievalService:
 
             if not search_results:
                 self.logger.debug("No search results found")
-                return empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
+                return empty(NO_RELEVANT_DOCUMENTS_MESSAGE, Status.EMPTY_RESPONSE)
 
             plain_points: set[Any] = set()
             if diversity is not None:
@@ -1137,7 +2050,7 @@ class RetrievalService:
                 async def read_by_record_ids(depth: int, candidate_plan: _QueryPlan) -> "_RecordIdSearch":
                     return await self._search_by_record_ids(
                         queries, depth, org_id, user_id, user_key, filters, time_range,
-                        virtual_record_ids_from_tool, selection, scopes, candidate_plan,
+                        virtual_record_ids_from_tool, selection, scopes, candidate_plan, code_vector_scope,
                     )
 
                 candidates, candidate_map = await self._diversity_candidates(
@@ -1151,6 +2064,7 @@ class RetrievalService:
                     user_key=user_key,
                     scope_connector_ids=requested_scope_ids(filters),
                     scopes=scopes,
+                    record_exact=scope.checked is not None,
                 )
             if candidates:
                 search_results = [
@@ -1235,6 +2149,13 @@ class RetrievalService:
                 search_results, virtual_to_record_map, record_rank = _vary_sources(
                     diversity, search_results, virtual_to_record_map, plain_points,
                 )
+            for vid, publication in published_via.items():
+                entry = virtual_to_record_map.get(vid)
+                if entry:
+                    # Copied, not mutated: the fetched record may be shared by other vids.
+                    virtual_to_record_map[vid] = {
+                        **entry, "publicationId": publication.id, "publicationMode": publication.mode,
+                    }
 
             unique_record_ids = {r.get("_key") for r in virtual_to_record_map.values() if r}
 
@@ -1259,6 +2180,11 @@ class RetrievalService:
                     record = record_id_to_record_map.get(record_id)
 
                     result["metadata"]["recordId"] = record_id
+                    publication = published_via.get(virtual_id)
+                    if publication is not None:
+                        # The label and every raw read key off these (P2.13).
+                        result["metadata"]["publicationId"] = publication.id
+                        result["metadata"]["publicationMode"] = publication.mode
                     if record:
                         result["metadata"]["origin"] = record.get("origin")
                         result["metadata"]["connector"] = record.get("connectorName", None)
@@ -1423,6 +2349,8 @@ class RetrievalService:
                         user_key=user_key or "",
                         record_docs=record_id_to_record_map,
                         connection_limit=limit_scope,
+                        trails_out=display_trails,
+                        failed_out=display_failed,
                     )
                     self.logger.debug(
                         "fetch_locations: %d/%d trails resolved",
@@ -1435,6 +2363,8 @@ class RetrievalService:
                     return {}
 
             locations_map: dict[str, str] = {}
+            display_trails: dict[str, list] = {}
+            display_failed: set[str] = set()
             if file_record_ids_to_fetch or mail_record_ids_to_fetch or unique_record_ids:
                 files_map, mails_map, locations_map = await asyncio.gather(
                     fetch_files(), fetch_mails(), fetch_locations()
@@ -1586,6 +2516,12 @@ class RetrievalService:
                 await describe_search_records(
                     records, self.graph_provider, org_id, user_id=user_id,
                     connection_sources=connection_sources_of(filter_groups),
+                    admit_ids=_links_admission(filter_groups, scope, self.graph_provider, org_id),
+                )
+                await attach_provenance(
+                    {"searchResults": search_results, "records": records}, graph_provider=self.graph_provider,
+                    org_id=org_id, viewer_user_key=user_key, logger=self.logger, trails=display_trails,
+                    failed=display_failed,
                 )
             if search_results or records:
                 response_data = {
@@ -1596,6 +2532,8 @@ class RetrievalService:
                     "message": "Query processed successfully. Relevant records retrieved.",
                     "virtual_to_record_map": virtual_to_record_map,
                 }
+                if evidence_plan is not None:
+                    response_data["evidencePlan"] = evidence_plan
                 if omitted_passages:
                     # recordId -> passages left out, so a caller can say how many
                     # each record matched in all.
@@ -1605,6 +2543,8 @@ class RetrievalService:
                     response_data["searchIncomplete"] = incomplete
                 if plan.degraded:
                     response_data["searchDegraded"] = True
+                if plan.narrowing_incomplete:
+                    response_data["narrowingIncomplete"] = True
                 if plan.access_notices:
                     response_data["accessNotices"] = plan.access_notices
 
@@ -1624,6 +2564,9 @@ class RetrievalService:
             return self._create_empty_response(
                 _SEARCH_INDEX_FAILURE_MESSAGES[exc.kind], Status.SEARCH_INDEX_UNAVAILABLE,
             )
+        except EmbedderMismatchError:
+            self.logger.error("search.embedder_mismatch", extra={"org_id": org_id})
+            return self._create_empty_response(EMBEDDER_MISMATCH_MESSAGE, Status.SEARCH_INDEX_UNAVAILABLE)
         except VectorDBEmptyError:
             self.logger.error("VectorDBEmptyError")
             return self._create_empty_response(
@@ -1633,6 +2576,9 @@ class RetrievalService:
         except ValueError as e:
             self.logger.error("Filtered search failed with a ValueError: %s", e, exc_info=True)
             return self._create_empty_response("Unexpected server error during search.", Status.ERROR)
+        except QueryEmbeddingRateLimitedError as e:
+            log_failure(self.logger, "search.failed", e, include_error_text=False)
+            return self._create_empty_response(EMBEDDING_RATE_LIMITED_MESSAGE, Status.EMBEDDING_RATE_LIMITED)
         except Exception as e:
             # A refused query embedding lands here too, its text the provider's body.
             log_failure(self.logger, "search.failed", e, include_error_text=False)
@@ -1640,6 +2586,93 @@ class RetrievalService:
                 return self._create_empty_response(EMBEDDING_OUT_OF_CREDIT_MESSAGE, Status.EMBEDDING_OUT_OF_CREDIT)
             return self._create_empty_response("Unexpected server error during search.", Status.ERROR)
 
+    async def _publication_scope(
+        self,
+        user_id: str,
+        org_id: str,
+        caller_user_id: str | None,
+        filters: dict[str, list[str]],
+        time_range: dict[str, int] | None,
+        *,
+        record_level: bool = False,
+    ) -> _PublicationScope | None:
+        """``None``: today's search (publications off, or none disclose anything here to a principal reading
+        as itself). For a search on a caller's behalf the caller always bounds it, even with nothing published.
+        A search with people (``record_level``) admits nothing published: a publication admits a container,
+        and no container carries a person or a type (narrower, never wider)."""
+        if not await self.publications.enabled():
+            return None
+        delegated = bool(caller_user_id) and caller_user_id != user_id
+        audience_user = caller_user_id if delegated else user_id
+        try:
+            principal = await self.publications.principal(audience_user, org_id)
+            published = (
+                await self.publications.published_map(principal, filters, time_range)
+                if principal is not None and not record_level
+                else {}
+            )
+        except Exception as exc:
+            if delegated:
+                raise PermissionVerificationUnavailableError() from exc
+            self.logger.warning(
+                "publications.read_failed orgId=%s errorType=%s choice=own_access_only",
+                org_id, type(exc).__name__,
+            )
+            return None
+        if not delegated:
+            return _PublicationScope(published, None) if published else None
+        if principal is None:
+            self.logger.warning(
+                "publications.caller_unresolved orgId=%s choice=empty_scope", org_id
+            )
+            return _PublicationScope({}, {})
+        caller_own = await self._get_accessible_virtual_ids_task(
+            audience_user, org_id, filters, self.graph_provider, time_range=time_range,
+            exclude_app_ids=await self._excluded_demo_apps(audience_user, org_id),
+            copies=record_level,
+        )
+        return _PublicationScope(published, caller_own)
+
+    async def _resolve_published_scope(
+        self,
+        user_id: str,
+        org_id: str,
+        filters: dict[str, list[str]],
+        time_range: dict[str, int] | None,
+        scope: _PublicationScope,
+        *,
+        record_level: bool = False,
+    ) -> tuple[dict[str, str], dict[str, Any] | None, dict[str, Publication]]:
+        """The record-id path with the union (or the caller's bound) applied: exact, so the vector filter is
+        built from exactly what the principal may see."""
+        excluded = await self._excluded_demo_apps(user_id, org_id)
+        own, user = await asyncio.gather(
+            self._get_accessible_virtual_ids_task(
+                user_id, org_id, filters, self.graph_provider, time_range=time_range,
+                exclude_app_ids=excluded, copies=record_level,
+            ),
+            self._get_user_cached(user_id, org_id),
+        )
+        admitted = effective_scope(
+            ScopeInputs(principal_own=own, published=scope.published, caller_own=scope.caller_own)
+        )
+        accessible = {vid: entry.value for vid, entry in admitted.items()}
+        via = {vid: entry.publication for vid, entry in admitted.items() if entry.publication is not None}
+        if isinstance(own, _RecordCopies):
+            # People admit nothing published (``_publication_scope``): every entry is the reader's own, and
+            # each keeps all its copies for the reader check. Delegated, a copy is a candidate only when both
+            # enumerations passed it, each under its own demo exclusion: a vrid the caller reaches only through a
+            # copy the caller cannot read must not admit another copy (``_shared_copies``).
+            accessible = _RecordCopies(_shared_copies(
+                {v: own.copies[v] for v in accessible if v in own.copies and v not in via}, scope.caller_own,
+            ))
+            via = {}
+        self.logger.info(
+            "publications.scope_applied orgId=%s delegated=%s own=%d published=%d admitted=%d viaPublication=%d",
+            org_id, scope.caller_own is not None, len(own), len(scope.published), len(accessible), len(via),
+        )
+        return accessible, user, via
+    @search_trace.in_phase(search_trace.CANDIDATES)     # the deeper read's checks are not the page's
     async def _diversity_candidates(
         self,
         queries: list[str],
@@ -1658,6 +2691,7 @@ class RetrievalService:
         user_key: str | None,
         scope_connector_ids: "tuple[str, ...] | None",
         scopes: Sequence[SelectionScope],
+        record_exact: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, str]]:
         """Hits from a deeper read of the same search, checked the same way.
 
@@ -1682,7 +2716,7 @@ class RetrievalService:
                 )
                 accessible = await self._keep_permitted_hits(
                     hits, enumerated, user_key, org_id,
-                    scope_connector_ids=scope_connector_ids, scopes=scopes,
+                    scope_connector_ids=scope_connector_ids, scopes=scopes, record_exact=record_exact,
                 )
             else:
                 if not record_ids_first:
@@ -1703,6 +2737,7 @@ class RetrievalService:
                     # As for the page: the record-id search, with its own cut and check. Its hits replace the container search's, and so does its
                     # partial search: only what this search said joins the response.
                     candidate_plan.degraded, candidate_plan.degraded_reasons = False, set()
+                    search_trace.note_path("record_id")     # the candidates depend on the user's own record list (kept apart from the page's route)
                     found = await by_record_ids(depth, candidate_plan)
                     hits, accessible = found.results, found.accessible
         except Exception as exc:
@@ -1725,16 +2760,37 @@ class RetrievalService:
         filters: dict[str, list[str]],
         time_range: dict[str, int] | None,
         accessible: dict[str, str] | None,
+        *,
+        record_exact: bool = False,
+        within_only: bool = False,
     ) -> tuple[list[str] | None, dict[str, Any] | None]:
         """Virtual record ids the entity filter matches among records this user may
         read (None when it constrains nothing), or a response to return instead.
 
-        ``accessible`` is the user's vrid -> recordId map when the search already
-        built one; under container scoping it is None and the search adjudicates
-        the hits afterwards. A match too broad across the org is counted again over
-        the records the user may read, so "too broad" never reflects what they cannot.
+        ``within_only`` (under people, where ``accessible`` is the engine's readable
+        matches): the match reads only those records, never the org-wide lookup first,
+        and a failed read raises to the caller instead of answering here, so it takes
+        the people filter's one unavailable or timed-out answer.
+
+        ``accessible`` is the map the search scopes to: the reader-checked map under
+        people (then ``record_exact``: a hit counts only through the very
+        record the map names), else the enumerated map (which can hold a RESTRICTED page
+        the user cannot open; its hits are checked after the search). Under container
+        scoping it is None and this reads the enumerated map. A match too broad across
+        the org is counted again over ``accessible``, so under people "too
+        broad" never reflects what the user cannot read.
         """
         resolver = EntityFilterResolver(self.graph_provider)
+        if within_only:
+            match = await resolver.match(org_id, raw, within=list(dict.fromkeys((accessible or {}).values())))
+            if match.error:
+                return None, self._create_empty_response(match.error, Status.INVALID_FILTER)
+            if not match.constrained:
+                return None, None
+            return list(dict.fromkeys(
+                hit.virtual_record_id for hit in match.hits
+                if hit.virtual_record_id and (accessible or {}).get(hit.virtual_record_id) == hit.record_id
+            )), None
         try:
             match = await resolver.match(org_id, raw)
             if match.error == TOO_BROAD_MESSAGE:
@@ -1754,6 +2810,13 @@ class RetrievalService:
             return None, self._create_empty_response(match.error, Status.INVALID_FILTER)
         if not match.constrained:
             return None, None
+        if record_exact and accessible is not None:
+            # Matched through the record ``accessible`` names, never through another copy of its content: a copy the
+            # user cannot read must not decide (see ``_reader_checked``).
+            return list(dict.fromkeys(
+                hit.virtual_record_id for hit in match.hits
+                if hit.virtual_record_id and accessible.get(hit.virtual_record_id) == hit.record_id
+            )), None
         vids = match.virtual_record_ids
         if accessible is not None:
             vids = [vid for vid in vids if vid in accessible]
@@ -1770,7 +2833,7 @@ class RetrievalService:
         record must lie in (the selection, and an agent's or project's
         allow-list), or the response to return when there is nothing to search.
         """
-        user = await self._get_user_cached(user_id)
+        user = await self._get_user_cached(user_id, org_id)
         user_key = (user.get("_key") or user.get("id")) if user else None
         if not user_key:
             return self._create_empty_response(
@@ -1806,6 +2869,7 @@ class RetrievalService:
         time_range: dict[str, int] | None,
         *,
         prefer_record_ids: bool = False,
+        record_level: bool = False,
     ) -> tuple["AccessibleContainers | None", dict[str, str], dict[str, Any] | None]:
         """Decide how this search's permission filter is built.
 
@@ -1822,12 +2886,12 @@ class RetrievalService:
         def _legacy():
             return self._get_accessible_virtual_ids_task(
                 user_id, org_id, filters, self.graph_provider, time_range=time_range,
-                exclude_app_ids=excluded,
+                exclude_app_ids=excluded, copies=record_level,
             )
 
         # Before the access reads, not beside them: for a brand-new caller this lookup is what writes their graph
         # user, and a read that ran first would answer for a user who is not there yet.
-        user = await self._get_user_cached(user_id)
+        user = await self._get_user_cached(user_id, org_id)
 
         # A container scope cannot leave one app out, so an exclusion keeps the
         # record-id path. So does a scope the container filter recently could
@@ -1839,8 +2903,8 @@ class RetrievalService:
         # Recognised locally, without asking the graph: no container expresses a
         # date range or a per-record metadata term, so those keep the record-id
         # path. This is a capability gap, not a preference. `apps` and `kb` are
-        # containers and do not land here.
-        if _unsupported_container_filters(filters, time_range):
+        # containers and do not land here. Nor does a person (``record_level``): it never reaches ``filters``.
+        if record_level or _unsupported_container_filters(filters, time_range):
             return None, await _legacy(), user
 
         containers = await self.graph_provider.get_accessible_containers(user_id, org_id, filters, time_range)
@@ -1887,13 +2951,34 @@ class RetrievalService:
         accessible_virtual_id_to_record_id: dict[str, str],
         virtual_record_ids: list[str] | None,
         selection: SelectionScope | None = None,
+        narrowing: VectorNarrowing | None = None,
+        *,
+        code_vector_scope: str | None = None,
     ) -> tuple[Any, list[str] | None] | None:
         """The vector filter confining a search to what this user may reach, and
         the virtual record ids it is confined to (None when the containers decide
         and any number of records may match). None when nothing is reachable.
+        ``code_vector_scope`` may narrow it further (``summary_only_for_code``), never widen it.
         """
+        reach = await self._reachable_filter(
+            org_id, containers, accessible_virtual_id_to_record_id, virtual_record_ids, selection, narrowing
+        )
+        if reach is None:
+            return None
+        vector_filter, scope_ids = reach
+        return summary_only_for_code(vector_filter, code_vector_scope), scope_ids
+
+    async def _reachable_filter(
+        self,
+        org_id: str,
+        containers: "AccessibleContainers | None",
+        accessible_virtual_id_to_record_id: dict[str, str],
+        virtual_record_ids: list[str] | None,
+        selection: SelectionScope | None,
+        narrowing: VectorNarrowing | None = None,
+    ) -> tuple[Any, list[str] | None] | None:
         if containers is not None:
-            clauses = self._build_container_clauses(org_id, containers, virtual_record_ids, selection)
+            clauses = self._build_container_clauses(org_id, containers, virtual_record_ids, selection, narrowing)
             if clauses is None:
                 return None
             must, should = clauses
@@ -1909,14 +2994,20 @@ class RetrievalService:
             ]
             if not scoped_virtual_ids:
                 return None
+            must = _with_narrowing({"orgId": org_id, "virtualRecordId": scoped_virtual_ids}, narrowing)
+            if must is None:
+                return None
             vector_filter = await self.vector_db_service.filter_collection(
-                must={"orgId": org_id, "virtualRecordId": scoped_virtual_ids},
+                must=must,
                 **({"should": selection.should_clauses()} if selection else {}),
             )
             return vector_filter, scoped_virtual_ids
         scope_virtual_ids = list(accessible_virtual_id_to_record_id.keys())
+        must = _with_narrowing({"orgId": org_id, "virtualRecordId": scope_virtual_ids}, narrowing)
+        if must is None:
+            return None
         vector_filter = await self.vector_db_service.filter_collection(
-            must={"orgId": org_id, "virtualRecordId": scope_virtual_ids},
+            must=must,
             **({"should": selection.should_clauses()} if selection else {}),
         )
         return vector_filter, scope_virtual_ids
@@ -1927,6 +3018,7 @@ class RetrievalService:
         containers: "AccessibleContainers",
         virtual_record_ids_from_tool: list[str] | None,
         selection: SelectionScope | None = None,
+        narrowing: VectorNarrowing | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """``(must, should)`` for a container-scoped filter, or None if nothing is reachable.
 
@@ -1971,6 +3063,11 @@ class RetrievalService:
             # Narrowing, not authorising — the containers in `should` still
             # decide what this user may see.
             must["virtualRecordId"] = list(virtual_record_ids_from_tool)
+        # An edition's narrowing is one more condition beside the org: ANDed, so each hit is still decided by the containers above
+        # and by the access check.
+        must = _with_narrowing(must, narrowing)
+        if must is None:
+            return None
         return must, should
 
     @staticmethod
@@ -2064,6 +3161,7 @@ class RetrievalService:
         selection: "SelectionScope | None",
         scopes: Sequence[SelectionScope],
         plan: "_QueryPlan",
+        code_vector_scope: str | None = None,
     ) -> "_RecordIdSearch":
         """The record-id path for a search the container filter could not serve.
 
@@ -2078,13 +3176,13 @@ class RetrievalService:
         if not enumerated:
             return _RecordIdSearch(empty_scope=True)
         permission_filter = await self._permission_filter(
-            org_id, None, enumerated, virtual_record_ids_from_tool, selection,
+            org_id, None, enumerated, virtual_record_ids_from_tool, selection, code_vector_scope=code_vector_scope,
         )
         if permission_filter is None:
             return _RecordIdSearch(empty_scope=True)
         id_filter, scope_virtual_ids = permission_filter
         results = await self._execute_parallel_searches(
-            queries, id_filter, limit, org_id, user_id, plan=plan,
+            queries, id_filter, _record_id_fetch(limit, plan), org_id, user_id, plan=plan,
             record_cut=_record_cut_for(scope_virtual_ids),
         )
         accessible = await self._keep_permitted_hits(
@@ -2097,6 +3195,8 @@ class RetrievalService:
             if not isinstance(result, dict)
             or (result.get("metadata") or {}).get("virtualRecordId") not in denied
         ]
+        if plan.fill_after_check:
+            results = results[:limit]
         return _RecordIdSearch(results=results, accessible=accessible)
 
     @staticmethod
@@ -2230,14 +3330,14 @@ class RetrievalService:
                 break
 
             try:
-                accessible = (await self.graph_provider.check_access(
+                accessible = (await search_trace.watch_check(self.graph_provider.check_access(
                     user_key or "",
                     org_id,
                     virtual_record_ids=returned_vids,
                     indexed_only=True,
                     connector_ids=scope_connector_ids,
                     scopes=scopes,
-                )).records_by_vrid
+                ), returned_vids)).records_by_vrid
             except PermissionVerificationUnavailableError as exc:
                 # The caller turns this into a 503 rather than telling a user
                 # with a full workspace that nothing matched.
@@ -2247,6 +3347,8 @@ class RetrievalService:
                     self.logger, "container_search.verification_unavailable", exc,
                     include_error_text=False, vrid_count=len(returned_vids),
                 )
+            else:
+                search_trace.note_access_check(returned_vids, accessible)
             surviving = sum(
                 1
                 for result in search_results
@@ -2344,19 +3446,23 @@ class RetrievalService:
             return False
 
     async def lexical_store_chunks(self, org_id: str, user_id: str) -> int | None:
-        """Chunks held by the collections this org's search reads, or None
-        when a collection reports no count. A collection shared with other
-        orgs counts all of its chunks, so this never under-counts. A provider
-        that cannot be asked raises."""
+        """This org's chunks in the collections its search reads, or None when a
+        store cannot count them. Only this org's points are counted: a collection
+        shared with other orgs must not let their volume decide how this org's
+        search runs (and so what it says). A provider that cannot be asked raises."""
         collections = await self._resolve_search_collections(org_id, user_id)
-        infos = await asyncio.gather(
-            *(self.vector_db_service.get_collection_info(name) for name in collections),
-        )
-        counts = [getattr(info, "points_count", None) for info in infos]
+        org_filter = await self.vector_db_service.filter_collection(must={"orgId": org_id})
+        try:
+            counts = await asyncio.gather(
+                *(self.vector_db_service.count_points(name, org_filter) for name in collections),
+            )
+        except NotImplementedError:
+            return None
         if not all(isinstance(count, int) for count in counts):
             return None
         return sum(counts)
 
+    @search_trace.traced_call
     async def search_lexical(
         self,
         queries: list[str],
@@ -2400,6 +3506,7 @@ class RetrievalService:
                 filters = {k: v for k, v in filters.items() if k not in CONTAINER_SCOPE_FILTER_KEYS}
                 filters["apps"] = sorted(selection.connector_ids)
         containers, accessible, user = await self._resolve_search_scope(user_id, org_id, filters, None)
+        search_trace.note_path("container" if containers is not None else "record_id")
         if (containers is not None and containers.is_empty) or (containers is None and not accessible):
             return LexicalSearchResult.nothing(len(queries))
         permission_filter = await self._permission_filter(
@@ -2427,8 +3534,10 @@ class RetrievalService:
         failed_collections = searched_collections = 0
         degraded: list[str] = []
         if requests:
+            collections = await self._resolve_search_collections(org_id, user_id)
+            search_trace.note_path(collections=collections)
             per_collection, failed_collections = await self._lexical_fan_out(
-                await self._resolve_search_collections(org_id, user_id), requests, limit, degraded=degraded,
+                collections, requests, limit, degraded=degraded,
             )
             searched_collections = len(per_collection) + failed_collections
             for j, i in enumerate(sent):
@@ -2449,28 +3558,30 @@ class RetrievalService:
         }
         user_key = ((user or {}).get("_key") or (user or {}).get("id")) or ""
         if containers is not None and returned and scopes:
-            check = await self.graph_provider.check_access(
+            check = await search_trace.watch_check(self.graph_provider.check_access(
                 user_key, org_id, virtual_record_ids=returned, indexed_only=True,
                 connector_ids=(
                     frozenset(containers.scope_connector_ids)
                     if containers.scope_connector_ids is not None else None
                 ),
                 scopes=scopes,
-            )
+            ), returned)
             accessible = dict(check.records_by_vrid)
+            search_trace.note_access_check(returned, accessible)
         elif containers is not None:
-            accessible = (
-                await self.graph_provider.filter_accessible_virtual_record_ids(
-                    list(returned),
-                    user_id,
-                    org_id,
-                    trusted_app_ids=containers.app_ids_trusted,
-                    trusted_group_ids=containers.record_group_ids_trusted,
-                    scope_connector_ids=containers.scope_connector_ids,
-                )
-                if returned
-                else {}
-            ) or {}
+            accessible = {}
+            if returned:
+                accessible = (
+                    await search_trace.watch_check(self.graph_provider.filter_accessible_virtual_record_ids(
+                        list(returned),
+                        user_id,
+                        org_id,
+                        trusted_app_ids=containers.app_ids_trusted,
+                        trusted_group_ids=containers.record_group_ids_trusted,
+                        scope_connector_ids=containers.scope_connector_ids,
+                    ), returned)
+                ) or {}
+                search_trace.note_access_check(returned, accessible)
         else:
             # The enumerated map does not apply the access rules: every hit is
             # checked, as search_with_filters checks its hits.
@@ -2550,10 +3661,17 @@ class RetrievalService:
         org_id: str,
         scope_connector_ids: "tuple[str, ...] | None" = None,
         scopes: Sequence[SelectionScope] = (),
+        *,
+        record_exact: bool = False,
     ) -> dict[str, str]:
         """The part of the enumerated ``{vrid: recordId}`` map that the hits use
         and the permission model admits. A substitute copy is cited only from
         the request's scope (``scope_connector_ids``; None is unscoped).
+
+        With ``record_exact`` (people: ``accessible`` is ``Scope.checked``)
+        no copy is substituted: a hit keeps the record that decided it when that
+        record is still readable in every scope, and is denied otherwise, so the
+        citation is always the record the filters accepted.
 
         The enumeration does not apply the access rules (it admits a RESTRICTED
         page to every member of its space), so the record it chose for each hit
@@ -2569,28 +3687,106 @@ class RetrievalService:
         if not hits:
             return hits
         connector_ids = frozenset(scope_connector_ids) if scope_connector_ids is not None else None
+        if record_exact:
+            check = await search_trace.watch_check(self.graph_provider.check_access(
+                user_key or "", org_id, node_ids=hits.values(), indexed_only=True,
+                connector_ids=connector_ids, scopes=scopes,
+            ), hits, form="node", nodes=hits.values())
+            citable = check.node_ids_in_scope - check.placeholder_ids
+            permitted = {vrid: record_id for vrid, record_id in hits.items() if record_id in citable}
+            search_trace.note_access_check(hits, permitted, form="node", nodes=hits.values())
+            return permitted
         if scopes:
             # The enumerated record may lie outside the selection, and asking
             # for it by id would keep it: cite only what the scopes admit.
-            check = await self.graph_provider.check_access(
+            check = await search_trace.watch_check(self.graph_provider.check_access(
                 user_key or "", org_id, virtual_record_ids=hits.keys(), indexed_only=True,
                 connector_ids=connector_ids, scopes=scopes,
-            )
-            return {vrid: check.records_by_vrid[vrid] for vrid in hits if vrid in check.records_by_vrid}
-        check = await self.graph_provider.check_access(
+            ), hits)
+            permitted = {vrid: check.records_by_vrid[vrid] for vrid in hits if vrid in check.records_by_vrid}
+            search_trace.note_access_check(hits, permitted)
+            return permitted
+        check = await search_trace.watch_check(self.graph_provider.check_access(
             user_key or "", org_id, node_ids=hits.values(),
             virtual_record_ids=hits.keys(), indexed_only=True,
             connector_ids=connector_ids,
-        )
+        ), hits, form="node", nodes=hits.values())
         # A placeholder is in node_ids so navigate can open it. It is not a
         # citation: a stub has no content, and a real copy of the same virtual
         # record id is the one to name.
         citable = check.node_ids - check.placeholder_ids
-        return {
+        permitted = {
             vrid: record_id if record_id in citable else check.records_by_vrid[vrid]
             for vrid, record_id in hits.items()
             if record_id in citable or vrid in check.records_by_vrid
         }
+        search_trace.note_access_check(hits, permitted, form="node", nodes=hits.values())
+        return permitted
+
+    async def _published_hits(
+        self,
+        search_results: list[dict[str, Any]],
+        enumerated: Mapping[str, str],
+        published_via: Mapping[str, Publication],
+        scopes: Sequence[SelectionScope],
+        org_id: str,
+    ) -> dict[str, Publication]:
+        """The hits only a publication discloses, each inside every scope of the turn by where its record sits
+        (SYNC4 S9/S11, MAINSTUDY B4): a selection, an agent's or a project's sources bound the turn, and a
+        publication never widens them. A search with no scope admits every published hit."""
+        from app.harness.knowledge.scope_overlay import within_scopes_by_place
+
+        hit_vrids = {(r.get("metadata") or {}).get("virtualRecordId") for r in search_results if isinstance(r, dict)}
+        hits = {vrid: pub for vrid, pub in published_via.items() if vrid in hit_vrids and vrid in enumerated}
+        if not scopes or not hits:
+            if hits:
+                search_trace.note_access_check(hits, hits, via="publication")
+            return hits
+        inside = await search_trace.watch_check(
+            within_scopes_by_place(self.graph_provider, org_id, scopes, [enumerated[v] for v in hits]),
+            hits, via="publication",
+        )
+        admitted = {vrid: pub for vrid, pub in hits.items() if enumerated[vrid] in inside}
+        search_trace.note_access_check(hits, admitted, via="publication")
+        return admitted
+
+    async def _within_caller_access(
+        self, permitted: dict[str, str], caller_user_id: str | None, org_id: str, *, record_exact: bool = False,
+    ) -> dict[str, str]:
+        """``permitted`` (the creator's own hits, for a service-account agent) narrowed to what the caller may
+        access too, by the same one access check: the creator's clearance never opens a record to its caller. With
+        ``record_exact`` (people) the cited record itself must be the caller's: another copy of its vrid
+        does not keep it."""
+        if not permitted:
+            return permitted
+        caller = (
+            await search_trace.watch_check(
+                self._get_user_cached(caller_user_id, org_id), permitted, via="caller", form="node", nodes=permitted.values(),
+                issued=False,
+            )
+            if caller_user_id else None
+        )
+        caller_key = (caller.get("_key") or caller.get("id")) if caller else None
+        if not caller_key:
+            # No graph user to ask about: nothing is sent, and the caller is denied everything.
+            search_trace.note_access_check(
+                permitted, (), via="caller", form="node", nodes=permitted.values(), issued=False,
+            )
+            return {}
+        check = await search_trace.watch_check(self.graph_provider.check_access(
+            caller_key, org_id, node_ids=permitted.values(),
+            virtual_record_ids=() if record_exact else permitted.keys(), indexed_only=True,
+        ), permitted, via="caller", form="node", nodes=permitted.values())
+        if record_exact:
+            nodes = check.node_ids - check.placeholder_ids
+            kept = {vrid: rid for vrid, rid in permitted.items() if rid in nodes}
+        else:
+            kept = {
+                vrid: rid for vrid, rid in permitted.items()
+                if rid in check.node_ids or vrid in check.records_by_vrid
+            }
+        search_trace.note_access_check(permitted, kept, via="caller", form="node", nodes=permitted.values())
+        return kept
 
     async def _get_accessible_virtual_ids_task(
         self,
@@ -2600,9 +3796,12 @@ class RetrievalService:
         graph_provider: IGraphDBProvider,
         time_range: dict[str, int] | None = None,
         exclude_app_ids: frozenset[str] = frozenset(),
+        *,
+        copies: bool = False,
     ) -> dict[str, str]:
         """
         Separate task for getting accessible virtualRecordId -> recordId mapping (optimized version).
+        With ``copies`` (people), a ``_RecordCopies`` that keeps every enumerated record of each vrid.
 
         Returns a dict mapping each accessible virtualRecordId to the specific recordId that the
         user has permission to access, preventing cross-connector leakage.
@@ -2612,6 +3811,11 @@ class RetrievalService:
         as "no documents are available", the wrong thing to tell this user.
         """
         try:
+            if copies:
+                return _RecordCopies(await graph_provider.get_accessible_virtual_record_copies(
+                    user_id=user_id, org_id=org_id, filters=filters, time_range=time_range,
+                    exclude_app_ids=exclude_app_ids,
+                ))
             return await graph_provider.get_accessible_virtual_record_ids(
                 user_id=user_id, org_id=org_id, filters=filters, time_range=time_range,
                 raise_on_error=True, exclude_app_ids=exclude_app_ids,
@@ -2666,27 +3870,28 @@ class RetrievalService:
             log_failure(self.logger, "search.demo_setting_failed", exc, include_error_text=False)
             return frozenset()
 
-    async def _get_user_cached(self, user_id: str) -> dict[str, Any] | None:
+    async def _get_user_cached(self, user_id: str, org_id: str) -> dict[str, Any] | None:
         """
         OPTIMIZATION: Get user data with caching to avoid repeated DB calls.
         Cache expires after USER_CACHE_TTL seconds (default 5 minutes).
+        The user node of ``org_id``: a person in two orgs has one node in each, so the cache is keyed by both.
         """
         global _user_cache
 
-        # Check cache
-        if user_id in _user_cache:
-            user_data, timestamp = _user_cache[user_id]
+        cache_key = (user_id, org_id)
+        if cache_key in _user_cache:
+            user_data, timestamp = _user_cache[cache_key]
             if time.time() - timestamp < USER_CACHE_TTL:
                 self.logger.debug(f"User cache hit for user_id: {user_id}")
                 return user_data
             else:
                 # Cache expired, remove it
-                del _user_cache[user_id]
+                del _user_cache[cache_key]
 
         # Cache miss - fetch from database
         self.logger.debug(f"User cache miss for user_id: {user_id}")
         try:
-            user_data = await get_caller_user(self.graph_provider, user_id, raise_on_error=True)
+            user_data = await get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
         if user_data is None:
@@ -2694,7 +3899,7 @@ class RetrievalService:
             return None
 
         # Store in cache
-        _user_cache[user_id] = (user_data, time.time())
+        _user_cache[cache_key] = (user_data, time.time())
 
         # Simple cache size management - keep only last MAX_USER_CACHE_SIZE users
         if len(_user_cache) > MAX_USER_CACHE_SIZE:
@@ -2729,7 +3934,7 @@ class RetrievalService:
         return names or None
 
     async def _resolve_search_collections(
-        self, org_id: str, user_id: str | None = None
+        self, org_id: str, user_id: str | None = None, *, embedding_model: str | None = None
     ) -> list[str]:
         """Which collection(s) this org's search should fan out to.
 
@@ -2739,11 +3944,25 @@ class RetrievalService:
         nothing in. Falling back to a fabricated name would, under a strategy
         that resolves per org or per connector, name a collection belonging to
         nobody.
+
+        ``embedding_model`` is the model of the query vectors to search with; without it, the cached instance's.
         """
         connector_names = await self._accessible_connector_names(user_id, org_id)
         return await self.collection_registry.resolve_for_query(
-            QueryContext(org_id=org_id, accessible_connector_names=connector_names)
+            QueryContext(
+                org_id=org_id, accessible_connector_names=connector_names,
+                embedding_model=embedding_model or self._query_embedding_model(),
+            )
         )
+
+    def _query_embed_bounds(self) -> tuple[float | None, float | None]:
+        """(per-attempt timeout, deadline for all attempts) for embedding a search query."""
+        if self._cached_embedding_is_local:
+            # A local model may be loading, so no attempt is cut short; but one deadline over all of
+            # them, so a server that accepts the connection and never answers can't hold the search
+            # for the client's own timeout, while a quick transient error is still retried.
+            return None, LOCAL_QUERY_EMBEDDING_DEADLINE_SECONDS
+        return QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS, None
 
     async def _execute_parallel_searches(
         self, queries, filter, limit, org_id: str, user_id: str | None = None,
@@ -2771,33 +3990,47 @@ class RetrievalService:
             return await self._run_searches(
                 queries, filter, limit, org_id, user_id,
                 dense_query_embeddings, sparse_query_embeddings, plan=plan, record_cut=record_cut,
+                embedding_model=plan.embedding_model,
             )
 
         dense_embeddings = await self.get_embedding_model_instance()
         if not dense_embeddings:
             raise ValueError("No dense embeddings found")
+        embedding_model = self._query_embedding_model(dense_embeddings)
         # Read before the next await, while it still describes the instance just returned.
-        attempt_timeout = None if self._cached_embedding_is_local else QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS
+        attempt_timeout, deadline = self._query_embed_bounds()
+        # Read with it: the config the vectors below come from, the key they are cached under.
+        config_hash = getattr(self, "_cached_embedding_config_hash", None)
 
         sparse_embedder = await self._ensure_sparse_embedder()
 
-        dense_tasks = [
-            await_with_retry(
-                lambda q=query: asyncio.wait_for(
-                    dense_embeddings.aembed_query(instruct_query(dense_embeddings, q)),
-                    timeout=attempt_timeout,
+        # The same query is searched with the same vector for a while (see
+        # query_embedding_cache): a remote model's vectors vary slightly per call.
+        cache: QueryEmbeddingCache | None = getattr(self, "_query_embeddings", None)
+        instructed = [instruct_query(dense_embeddings, query) for query in queries]
+
+        async def embed(text: str) -> list[float]:
+            if cache is not None and (cached := cache.get(org_id, config_hash, text)) is not None:
+                return cached
+            vector = await asyncio.wait_for(await_with_retry(
+                # A provider 429 pauses the key for the fleet; this search still retries and answers as before.
+                lambda: reporting_throttles(
+                    dense_embeddings, asyncio.wait_for(dense_embeddings.aembed_query(text), timeout=attempt_timeout)
                 ),
                 max_retries=_RETRIEVAL_EMBED_MAX_RETRIES,
                 operation="aembed_query",
                 service_name="retrieval",
-            )
-            for query in queries
-        ]
+            ), timeout=deadline)
+            if cache is not None and isinstance(vector, list):
+                cache.put(org_id, config_hash, text, vector)
+            return vector
+
+        dense_tasks = [embed(text) for text in instructed]
         supports_sparse = self._capabilities.supports_sparse_vectors
 
         # The tasks gather() starts copy the context when they are created, so the
         # scope has to be open across the awaits, not just where the coroutines are built.
-        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"):
+        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"), _naming_rate_limits():
             if sparse_embedder is not None and supports_sparse:
                 # Parallelise dense and sparse embedding generation
                 sparse_tasks = [sparse_embedder.embed_query(query) for query in queries]
@@ -2812,10 +4045,12 @@ class RetrievalService:
         if plan is not None:
             plan.dense = dense_query_embeddings
             plan.sparse = sparse_query_embeddings
+            plan.embedding_model = embedding_model
 
         return await self._run_searches(
             queries, filter, limit, org_id, user_id,
             dense_query_embeddings, sparse_query_embeddings, plan=plan, record_cut=record_cut,
+            embedding_model=embedding_model,
         )
 
     async def _run_searches(
@@ -2830,6 +4065,7 @@ class RetrievalService:
         *,
         plan: "_QueryPlan | None" = None,
         record_cut: RecordCut | None = None,
+        embedding_model: str | None = None,
     ) -> list[dict[str, Any]]:
         """Everything downstream of embedding: build requests, fan out, dedupe.
 
@@ -2866,9 +4102,10 @@ class RetrievalService:
         if plan is not None and plan.collections is not None:
             collections = plan.collections
         else:
-            collections = await self._resolve_search_collections(org_id, user_id)
+            collections = await self._resolve_search_collections(org_id, user_id, embedding_model=embedding_model)
             if plan is not None:
                 plan.collections = collections
+        search_trace.note_path(collections=collections)
         failed_collections: list[str] = []
         degraded: list[str] = []
         search_results = await self._fan_out_searches(
@@ -2881,6 +4118,8 @@ class RetrievalService:
             plan.degraded = True
             plan.degraded_reasons.update(degraded)
             SERVING_DEGRADED.inc("scopes" if requests and requests[0].scope_filter is not None and _SHADOW_SCOPE_FILTER.get() is None else "legacy")
+        # Before the record cut, so the cut keeps the pinned hit.
+        search_results = pin_exact_matches(queries, search_results)
         if record_cut is not None:
             search_results = self._cut_batches(record_cut, search_results, limit)
         # Measured after the cut, so "exhausted" still means a query came back
@@ -3024,9 +4263,11 @@ class RetrievalService:
             # 503 so every caller that reads a failed search by its status code keeps doing so, and the gateway
             # passes the message through.
             Status.EMBEDDING_OUT_OF_CREDIT: 503,
+            Status.EMBEDDING_RATE_LIMITED: 503,
             Status.SELECTION_TOO_LARGE: 422,
             Status.SELECTION_NOT_READY: 422,
             Status.SELECTION_EMPTY: 404,
+            Status.SEARCH_TIMED_OUT: 503,
         }
 
         status_code = status_code_mapping.get(status, 500)  # Default to 500 for unknown status

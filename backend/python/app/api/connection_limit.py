@@ -137,6 +137,13 @@ async def refuse_outside_connection(
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CONNECTION_OUTSIDE_MESSAGE)
 
 
+async def refuse_any_connection_limit(request: Request) -> None:
+    """Router dependency for a view of the whole organisation, which no limit
+    can bound: a connected app that is limited to some connections is refused."""
+    if connection_limit(request.state.user) is not None:
+        raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CONNECTION_OUTSIDE_MESSAGE)
+
+
 #: Path parameters that name a knowledge base, record group, folder or record.
 _INNER_PATH_PARAMS = ("folder_id", "parent_folder_id", "record_id")
 _NODE_PATH_PARAMS = ("kb_id", "record_group_id", *_INNER_PATH_PARAMS)
@@ -266,6 +273,7 @@ def hide_record_parents_unchecked(request: Request, payload: object) -> None:
 
 #: A file's path in its source system, which names every folder above it.
 SOURCE_PATH_FIELDS = ("path", "filePath", "localFsRelativePath")
+SOURCE_TRAIL_FIELD = "location"
 
 
 def _clear_source_paths(value: object) -> None:
@@ -273,6 +281,9 @@ def _clear_source_paths(value: object) -> None:
         for key in SOURCE_PATH_FIELDS:
             if isinstance(value.get(key), str):
                 value[key] = None
+        # A hit's displayed folder trail names the same folders a path does.
+        if isinstance(value.get(SOURCE_TRAIL_FIELD), list):
+            value[SOURCE_TRAIL_FIELD] = None
         for child in value.values():
             _clear_source_paths(child)
     elif isinstance(value, list):

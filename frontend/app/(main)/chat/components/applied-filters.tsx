@@ -7,6 +7,8 @@ import type { NodeType } from '@/app/(main)/knowledge-base/types';
 import type { AppliedFilterNode, AppliedFilters as AppliedFiltersData } from '../types';
 import { useTranslation } from 'react-i18next';
 import { BELOW_APP_KEYS, selectedNodeKind, type SelectedNodeKind } from '../utils/tree-selection';
+import { composerFilterCount, fromAppliedFilters } from '../stores/composer-filters-store';
+import { SentComposerFilters } from './composer-filters/composer-filters-row';
 
 interface ResolvedFilterNode {
   id: string;
@@ -25,6 +27,8 @@ function iconNodeType(item: ResolvedFilterNode): NodeType {
 
 interface AppliedFiltersProps {
   appliedFilters: AppliedFiltersData;
+  /** Opens a chip: a file in the preview panel, a folder, collection or connector in its details panel. */
+  onOpenNode?: (node: AppliedFilterNode) => void;
 }
 
 function toResolvedNodes(data: AppliedFiltersData, aloneLabel: (name: string) => string): ResolvedFilterNode[] {
@@ -32,8 +36,9 @@ function toResolvedNodes(data: AppliedFiltersData, aloneLabel: (name: string) =>
   for (const item of data.apps ?? []) {
     nodes.push({ id: item.id, name: item.name, kind: item.nodeType === 'app' ? 'connector' : 'collection', node: item });
   }
+  // `kb` holds collections only: an agent's own may be stored with its record group's type, which draws a folder.
   for (const item of data.kb ?? []) {
-    nodes.push({ id: item.id, name: item.name, kind: 'collection', node: item });
+    nodes.push({ id: item.id, name: item.name, kind: 'collection', node: { ...item, nodeType: 'app', connector: 'KB' } });
   }
   for (const bucket of BELOW_APP_KEYS) {
     for (const item of data[bucket] ?? []) {
@@ -48,27 +53,47 @@ function toResolvedNodes(data: AppliedFiltersData, aloneLabel: (name: string) =>
   return nodes;
 }
 
-export function AppliedFilters({ appliedFilters }: AppliedFiltersProps) {
+export function AppliedFilters({ appliedFilters, onOpenNode }: AppliedFiltersProps) {
   const { t } = useTranslation();
   const resolvedNodes = useMemo(
     () => toResolvedNodes(appliedFilters, (name) => t('chat.selectedAlone', { name })),
     [appliedFilters, t]
   );
 
-  if (resolvedNodes.length === 0) return null;
+  const composer = useMemo(() => fromAppliedFilters(appliedFilters), [appliedFilters]);
+  const hasComposer = composerFilterCount(composer) > 0;
+
+  if (resolvedNodes.length === 0 && !hasComposer) return null;
 
   return (
     <Flex align="center" gap="2" wrap="wrap" style={{ marginTop: 'var(--space-2)' }}>
-      {resolvedNodes.map((node) => (
+      {resolvedNodes.map((node) => {
+        // Filters saved before node types were kept fall back to the kind they were listed under.
+        const open = onOpenNode ? () => onOpenNode({ ...node.node, nodeType: iconNodeType(node) }) : undefined;
+        return (
         <Flex
           key={node.id}
           align="center"
           gap="1"
+          {...(open && {
+            role: 'button',
+            tabIndex: 0,
+            title: node.node.name,
+            className: 'chat-file-chip',
+            onClick: open,
+            onKeyDown: (e: React.KeyboardEvent) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                open();
+              }
+            },
+          })}
           style={{
-            backgroundColor: 'var(--olive-a2)',
-            border: '1px solid var(--slate-4)',
-            borderRadius: 'var(--radius-full)',
-            padding: '2px var(--space-2)',
+            backgroundColor: 'var(--gray-a2)',
+            border: '1px solid var(--border-default)',
+            borderRadius: 'var(--radius-2)',
+            // Even 6px from the border to the icon on every side.
+            padding: '4px 5px',
             maxWidth: '180px',
             flexShrink: 0,
           }}
@@ -85,7 +110,7 @@ export function AppliedFilters({ appliedFilters }: AppliedFiltersProps) {
           <Text
             size="1"
             style={{
-              color: 'var(--slate-11)',
+              color: 'var(--text-secondary)',
               whiteSpace: 'nowrap',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -94,7 +119,9 @@ export function AppliedFilters({ appliedFilters }: AppliedFiltersProps) {
             {node.name}
           </Text>
         </Flex>
-      ))}
+        );
+      })}
+      {hasComposer && <SentComposerFilters filters={composer} />}
     </Flex>
   );
 }

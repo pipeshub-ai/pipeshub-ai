@@ -1,6 +1,7 @@
 """Tests for app.utils.fetch_full_record — record fetching tools."""
 
 from collections.abc import Iterator
+from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
@@ -11,7 +12,30 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     matches_visibility,
 )
-from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from harness_core.knowledge.publications import ReadGrant
+from tests.support.record_access import InMemoryRecordAccess
+
+
+def _r1_owned(graph: Any, *, access: bool = True) -> Any:  # noqa: ANN401
+    """The graph answers record access from the shared fake: user ``u1`` of ``org-1`` owns ``r1`` (or not)."""
+    graph.access = InMemoryRecordAccess().user("u1", "org-1")
+    if access:
+        graph.access.readable("u1", "org-1", "r1")
+    return graph.access.serve(graph)
+
+
+class _Readable:
+    """A read gate that admits every record: these cases are about what a served record carries (H1 FR covers
+    the decision itself, ``test_fetch_full_record_access.py``)."""
+
+    async def decide(self, record_id: str) -> str:
+        return "own"
+
+    async def decide_grants(self, record_ids: list[str]) -> dict[str, ReadGrant]:
+        return dict.fromkeys(record_ids, ReadGrant("own"))
+
+
+ALLOW = _Readable()
 
 
 class TestFetchFullRecordArgs:
@@ -160,6 +184,45 @@ class TestEnrichSqlTableWithFkRelations:
         said = repr(result)
         assert "customers" not in said
         assert "reviews" not in said
+
+    @pytest.mark.asyncio
+    async def test_a_related_table_outside_the_turns_people_is_not_named(self) -> None:
+        from app.utils.fetch_full_record import _enrich_sql_table_with_fk_relations
+
+        admit = AsyncMock(side_effect=lambda ids: set(ids) & {"products"})
+        result = await _enrich_sql_table_with_fk_relations(
+            {"id": "orders", "record_name": "orders"}, _shop(), "user-1", "org-1", admit_ids=admit,
+        )
+
+        assert set(admit.await_args.args[0]) == {"customers", "products", "reviews"}
+        said = repr(result)
+        assert "products" in said
+        assert "customers" not in said
+        assert "reviews" not in said
+
+    @pytest.mark.asyncio
+    async def test_related_tables_are_unchanged_without_a_people_scope(self) -> None:
+        from app.utils.fetch_full_record import _enrich_sql_table_with_fk_relations
+
+        plain = await _enrich_sql_table_with_fk_relations({"id": "orders"}, _shop(), "user-1", "org-1")
+        scoped = await _enrich_sql_table_with_fk_relations(
+            {"id": "orders"}, _shop(), "user-1", "org-1", admit_ids=AsyncMock(return_value=None),
+        )
+
+        assert scoped == plain
+        assert "customers" in repr(plain)
+
+    @pytest.mark.asyncio
+    async def test_no_related_table_is_named_when_the_people_scope_fails(self) -> None:
+        from app.utils.fetch_full_record import _enrich_sql_table_with_fk_relations
+
+        result = await _enrich_sql_table_with_fk_relations(
+            {"id": "orders", "record_name": "orders"}, _shop(), "user-1", "org-1",
+            admit_ids=AsyncMock(side_effect=RuntimeError("scope down")),
+        )
+
+        said = repr(result)
+        assert "customers" not in said and "products" not in said and "reviews" not in said
 
     @pytest.mark.asyncio
     async def test_checks_every_neighbour_in_one_live_lookup(self) -> None:
@@ -487,11 +550,35 @@ class TestResolverPassesViewerToLiveTicketCheck:
         resolver._org_id = "org-9"
         resolver._user_id = "user-9"
         resolver._connection_sources = None
+        resolver._admit_ids = None
         record = {"id": "r", "record_type": "FILE"}
         with patch("app.utils.fetch_full_record._apply_live_ticket_context_metadata", new=AsyncMock()) as apply:
             await resolver._enrich(record)
         assert apply.await_args.kwargs["org_id"] == "org-9"
         assert apply.await_args.kwargs["user_id"] == "user-9"
+
+    @pytest.mark.asyncio
+    async def test_resolver_enrich_hands_the_turns_people_to_the_ticket_and_the_table(self) -> None:
+        from app.utils.fetch_full_record import _RecordResolver
+
+        admit = AsyncMock(return_value=None)
+        resolver = _RecordResolver.__new__(_RecordResolver)
+        resolver._config_service = MagicMock()
+        resolver._graph_provider = AsyncMock()
+        resolver._frontend_url = "http://f"
+        resolver._org_id = "org-9"
+        resolver._user_id = "user-9"
+        resolver._connection_sources = None
+        resolver._admit_ids = admit
+        resolver._ensure_blob_store = MagicMock()
+        record = {"id": "r", "record_type": "SQL_TABLE"}
+        extension = MagicMock(enrich_sql_table=AsyncMock(return_value=record))
+        with patch("app.utils.fetch_full_record._apply_live_ticket_context_metadata", new=AsyncMock()) as apply, \
+                patch("app.modules.agents.sql_extension.get_sql_extension", return_value=extension):
+            await resolver._enrich(record)
+
+        assert apply.await_args.kwargs["admit_ids"] is admit
+        assert extension.enrich_sql_table.await_args.kwargs["admit_ids"] is admit
 
 
 # ===========================================================================
@@ -517,9 +604,82 @@ class TestFetchMultipleRecordsImpl:
             "vr1": {"id": "r1", "record_name": "test1", "content": "Record 1 data"},
             "vr2": {"id": "r2", "record_name": "test2", "content": "Record 2 data"},
         }
-        result = await _fetch_multiple_records_impl(["r1", "r2"], records_map)
+        result = await _fetch_multiple_records_impl(["r1", "r2"], records_map, gate=ALLOW)
         assert result["ok"] is True
         assert len(result["records"]) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("admit", [None, AsyncMock(return_value={"x"})])
+    async def test_the_turns_people_reach_the_links_named_beside_a_record(self, admit) -> None:
+        from app.utils.fetch_full_record import _fetch_multiple_records_impl
+
+        records_map = {"vr1": {"id": "r1", "record_name": "test1"}}
+        with patch("app.utils.fetch_full_record.enrich_read_records_with_address_links", new=AsyncMock()) as links, \
+                patch("app.utils.fetch_full_record.keep_record_text_inside_connection", new=AsyncMock()) as text:
+            result = await _fetch_multiple_records_impl(
+                ["r1"], records_map, graph_provider=AsyncMock(), org_id="org-1", user_id="u1", admit_ids=admit, gate=ALLOW,
+            )
+
+        assert result["ok"] is True
+        assert links.await_args.kwargs["admit_ids"] is admit
+        assert text.await_args.kwargs["admit_ids"] is admit
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("admit", "named"), [
+        (AsyncMock(side_effect=lambda ids: set(ids) & {"in-chip"}), False),
+        (AsyncMock(side_effect=RuntimeError("scope down")), False),
+        (AsyncMock(return_value=None), True),
+        (None, True),
+    ])
+    async def test_a_not_indexed_records_header_names_only_what_the_people_admit(self, admit, named) -> None:
+        from app.utils.fetch_full_record import _fetch_multiple_records_impl
+
+        class _Resolver:
+            def __init__(self, **_kwargs: object) -> None:
+                self.waiting = []
+                self.not_indexed = {"r1": {"status": "queued", "context": "Record ID: r1\n* Linked Record ID: out-chip"}}
+
+            async def decide(self, record_ids: list[str]) -> None:
+                return None
+
+            async def resolve(self, record_id: str) -> tuple[str, None, str]:
+                return record_id, None, "not indexed yet"
+
+        with patch("app.utils.fetch_full_record._RecordResolver", _Resolver):
+            result = await _fetch_multiple_records_impl(
+                ["r1"], {}, graph_provider=AsyncMock(), org_id="org-1", user_id="u1", admit_ids=admit,
+            )
+
+        assert ("out-chip" in result["not_indexed_records"]["r1"]["context"]) is named
+
+    @pytest.mark.asyncio
+    async def test_the_read_hands_the_turns_people_to_its_resolver(self) -> None:
+        from app.utils.fetch_full_record import (
+            _fetch_multiple_records_impl,
+            _RecordResolver,
+        )
+
+        admit = AsyncMock(return_value=None)
+        spy = MagicMock(wraps=_RecordResolver)
+        with patch("app.utils.fetch_full_record._RecordResolver", spy), \
+                patch("app.utils.fetch_full_record.enrich_read_records_with_address_links", new=AsyncMock()):
+            await _fetch_multiple_records_impl(
+                ["r1"], {"vr1": {"id": "r1", "record_name": "test1"}},
+                graph_provider=AsyncMock(), org_id="org-1", user_id="u1", admit_ids=admit,
+            )
+
+        assert spy.call_args.kwargs["admit_ids"] is admit
+
+    @pytest.mark.asyncio
+    async def test_the_fetch_tool_hands_the_turns_people_to_the_read(self) -> None:
+        from app.utils.fetch_full_record import create_fetch_full_record_tool
+
+        admit = AsyncMock(return_value=None)
+        tool = create_fetch_full_record_tool({}, org_id="org-1", graph_provider=AsyncMock(), user_id="u1", admit_ids=admit)
+        with patch("app.utils.fetch_full_record._fetch_multiple_records_impl", new=AsyncMock(return_value={"ok": True})) as read:
+            await tool.coroutine(record_ids=["r1"])
+
+        assert read.await_args.kwargs["admit_ids"] is admit
 
     @pytest.mark.asyncio
     async def test_map_hit_ticket_upgrades_live_context_metadata(self):
@@ -544,6 +704,7 @@ class TestFetchMultipleRecordsImpl:
                 ["r1"],
                 records_map,
                 graph_provider=graph_provider,
+                gate=ALLOW,
             )
 
         assert result["ok"] is True
@@ -557,7 +718,7 @@ class TestFetchMultipleRecordsImpl:
 
         records_map = {}
         graph_provider = AsyncMock()
-        graph_provider.check_record_access_with_details = AsyncMock(return_value=True)
+        _r1_owned(graph_provider)
         graph_provider.get_document = AsyncMock(return_value={
             "indexingStatus": ProgressStatus.COMPLETED.value,
             "virtualRecordId": "vrid-1",
@@ -605,7 +766,7 @@ class TestFetchMultipleRecordsImpl:
         records_map = {
             "vr1": {"id": "r1", "record_name": "test", "content": "data"},
         }
-        result = await _fetch_multiple_records_impl(["r1", "r_missing"], records_map)
+        result = await _fetch_multiple_records_impl(["r1", "r_missing"], records_map, gate=ALLOW)
         assert result["ok"] is True
         assert len(result["records"]) == 1
         assert "r_missing" in result["not_available_ids"]
@@ -643,7 +804,7 @@ class TestFetchMultipleRecordsImpl:
             "vr1": None,
             "vr2": {"id": "r2", "record_name": "test", "content": "data"},
         }
-        result = await _fetch_multiple_records_impl(["r2"], records_map)
+        result = await _fetch_multiple_records_impl(["r2"], records_map, gate=ALLOW)
         assert result["ok"] is True
         assert len(result["records"]) == 1
 
@@ -655,7 +816,7 @@ class TestFetchMultipleRecordsImpl:
             "vr1": {"id": "products", "record_name": "products", "record_type": "SQL_TABLE"},
         }
         result = await _fetch_multiple_records_impl(
-            ["products"], records_map, graph_provider=_shop(), org_id="org-1"
+            ["products"], records_map, graph_provider=_shop(), org_id="org-1", gate=ALLOW
         )
 
         assert result["ok"] is True
@@ -673,7 +834,7 @@ class TestFetchMultipleRecordsImpl:
         }
         result = await _fetch_multiple_records_impl(
             ["orders", "products"], records_map,
-            graph_provider=_shop(trashed=("customers", "suppliers")), org_id="org-1",
+            graph_provider=_shop(trashed=("customers", "suppliers")), org_id="org-1", gate=ALLOW,
         )
 
         by_id = {rec["id"]: rec for rec in result["records"]}
@@ -692,7 +853,7 @@ class TestFetchMultipleRecordsImpl:
         records_map = {
             "vr1": {"id": "r1", "record_name": "test", "record_type": "SQL_TABLE"},
         }
-        result = await _fetch_multiple_records_impl(["r1"], records_map)
+        result = await _fetch_multiple_records_impl(["r1"], records_map, gate=ALLOW)
 
         assert result["ok"] is True
         rec = result["records"][0]
@@ -708,7 +869,7 @@ class TestFetchMultipleRecordsImpl:
         graph_provider = AsyncMock()
 
         result = await _fetch_multiple_records_impl(
-            ["r1"], records_map, graph_provider=graph_provider
+            ["r1"], records_map, graph_provider=graph_provider, gate=ALLOW
         )
 
         assert result["ok"] is True
@@ -722,7 +883,7 @@ class TestFetchMultipleRecordsImpl:
 
         records_map = {}
         graph_provider = AsyncMock()
-        graph_provider.check_record_access_with_details = AsyncMock(return_value=True)
+        _r1_owned(graph_provider)
         graph_provider.get_document = AsyncMock(return_value={
             "indexingStatus": ProgressStatus.COMPLETED.value,
             "virtualRecordId": "vrid-1",
@@ -761,7 +922,7 @@ class TestFetchMultipleRecordsImpl:
 
         records_map = {}
         graph_provider = _shop(trashed=("customers",))
-        graph_provider.check_record_access_with_details = AsyncMock(return_value=True)
+        InMemoryRecordAccess().user("u1", "org-1").readable("u1", "org-1", "orders").serve(graph_provider)
         graph_provider.get_document = AsyncMock(return_value={
             "indexingStatus": ProgressStatus.COMPLETED.value,
             "virtualRecordId": "vrid-1",
@@ -802,7 +963,7 @@ class TestFetchMultipleRecordsImpl:
             "vr1": {"id": "suppliers", "record_name": "suppliers", "recordType": "SQL_TABLE"},
         }
         result = await _fetch_multiple_records_impl(
-            ["suppliers"], records_map, graph_provider=_shop(), org_id="org-1"
+            ["suppliers"], records_map, graph_provider=_shop(), org_id="org-1", gate=ALLOW
         )
 
         assert result["ok"] is True
@@ -832,15 +993,7 @@ class TestFetchMultipleRecordsImplGraphFallback:
         gp.config_service.get_config = AsyncMock(
             return_value=endpoints if endpoints is not None else {},
         )
-        gp.check_record_access_with_details = AsyncMock(
-            return_value={"record": {"_key": "r1"}} if access else None,
-        )
-        gp.get_user_by_user_id = AsyncMock(return_value={"id": "user-key"})
-        gp.check_access = AsyncMock(
-            side_effect=lambda _user_key, _org_id, node_ids=(), **_: AccessCheck(
-                node_ids=frozenset(node_ids) if access else frozenset(),
-            ),
-        )
+        _r1_owned(gp, access=access)
         return gp
 
     @pytest.mark.asyncio
@@ -1127,15 +1280,7 @@ class TestColdPathAccessControl:
         gp = MagicMock()
         gp.config_service = MagicMock()
         gp.config_service.get_config = AsyncMock(return_value={})
-        gp.check_record_access_with_details = AsyncMock(
-            return_value={"record": {"_key": "r1"}} if access else None,
-        )
-        gp.get_user_by_user_id = AsyncMock(return_value={"id": "user-key"})
-        gp.check_access = AsyncMock(
-            side_effect=lambda _user_key, _org_id, node_ids=(), **_: AccessCheck(
-                node_ids=frozenset(node_ids) if access else frozenset(),
-            ),
-        )
+        _r1_owned(gp, access=access)
         gp.get_document = AsyncMock(return_value={
             "indexingStatus": "COMPLETED", "virtualRecordId": "vrid-1",
         })
@@ -1183,23 +1328,23 @@ class TestColdPathAccessControl:
         assert result["ok"] is False
         graph_provider.get_document.assert_not_awaited()
 
+    @pytest.mark.parametrize("access", [True, False])
     @pytest.mark.asyncio
-    async def test_records_in_the_map_are_checked_in_one_batch_not_per_id(self) -> None:
-        """The map is not only filled by ACL-filtered search (attachments and FK
-        enrichment write to it too), so its entries are checked as well: once,
-        for all ids together."""
+    async def test_records_already_in_the_map_are_re_checked(self, access) -> None:
+        """H1 (P2.13 FW-4): more than an ACL-filtered search writes the map, and an
+        entry outlives a revocation, so a map hit is checked as a miss is."""
         from app.utils import fetch_full_record as ffr
 
-        graph_provider = self._graph_provider(access=True)
+        graph_provider = self._graph_provider(access=access)
 
         result = await ffr._fetch_multiple_records_impl(
             ["r1"], {"vr1": {"id": "r1", "record_name": "test", "content": "data"}},
             org_id="org-1", graph_provider=graph_provider, user_id="u1",
         )
 
-        assert result["ok"] is True
-        graph_provider.check_access.assert_awaited_once()
-        graph_provider.check_record_access_with_details.assert_not_awaited()
+        assert result["ok"] is access
+        assert graph_provider.access.asked_about == [("u1", "org-1", "r1")]
+        graph_provider.get_document.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_denied_record_in_the_map_is_not_served(self) -> None:
@@ -1237,7 +1382,11 @@ class TestCreateFetchFullRecordTool:
         from app.utils.fetch_full_record import create_fetch_full_record_tool
 
         records_map = {"vr1": {"id": "r1", "record_name": "test", "content": "data"}}
-        tool = create_fetch_full_record_tool(records_map)
+        graph_provider = AsyncMock()
+        graph_provider.config_service = MagicMock()
+        graph_provider.config_service.get_config = AsyncMock(return_value={})
+        _r1_owned(graph_provider)
+        tool = create_fetch_full_record_tool(records_map, org_id="org-1", graph_provider=graph_provider, user_id="u1")
         result = await tool.ainvoke({"record_ids": ["r1"], "reason": "test"})
         assert result["ok"] is True
 
@@ -1319,5 +1468,6 @@ class TestCreateFetchFullRecordTool:
         assert call_args.kwargs["graph_provider"] is mock_gp
         assert call_args.kwargs["blob_store"] is mock_bs
         assert call_args.kwargs["org_id"] == "org-1"
+
 
 

@@ -13,6 +13,7 @@ import { useChatStore } from '../../store';
 import { cancelStreamForSlot } from '../../streaming';
 import { columnIsThinking, columnStatus } from '../column-state';
 import { chooseAnswer, retryBranch } from '../compare-controller';
+import { withReason } from '../../utils/failure-reason';
 import type { ColumnStatus, CompareTurn } from '../types';
 import type { ChatSlot, ModelInfo } from '../../types';
 
@@ -68,7 +69,7 @@ function ColumnShell({ label, status, thinking, onStop, stopDisabled, onRetry, o
           <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
             {label}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-10)' }} aria-live="polite">
+          <Text size="1" style={{ color: 'var(--slate-11)' }} aria-live="polite">
             {t(STATUS_KEYS[status])}
           </Text>
         </Flex>
@@ -217,7 +218,7 @@ export function CompareColumns({
     turn.chooseError === 'conflict'
       ? t('chat.compare.chooseConflict')
       : turn.chooseError
-        ? t('chat.compare.chooseFailed')
+        ? withReason(t('chat.compare.chooseFailed'), turn.chooseReason)
         : null;
 
   return (

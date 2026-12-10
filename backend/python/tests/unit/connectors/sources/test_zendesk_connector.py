@@ -53,6 +53,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.models.work_state import StateCategory
 from app.services.notification.types import NotificationSeverity, NotificationType
 from tests.support.data_store import runs_in_its_transaction
 
@@ -71,6 +72,10 @@ def mock_data_entities_processor(mock_tx_store):
     proc = MagicMock()
     proc.org_id = "org-zd-1"
     proc.on_new_app_users = AsyncMock()
+    proc.get_app_user_links = AsyncMock(return_value=[])
+    proc.withdraw_app_user_access = AsyncMock()
+    proc.withdraw_reported_unusable = AsyncMock()
+    proc.skips_permission_writes = AsyncMock(return_value=False)
     proc.on_new_record_groups = AsyncMock()
     proc.on_new_records = AsyncMock()
     proc.on_new_user_groups = AsyncMock()
@@ -1083,6 +1088,26 @@ class TestTicketStatusAndType:
         assert record.source_status == "In Progress"
         assert "(Zendesk: In Progress)" in record.to_llm_context()
 
+    @pytest.mark.parametrize(("status", "category"), [
+        ("new", StateCategory.NOT_STARTED),
+        ("open", StateCategory.IN_PROGRESS),
+        ("pending", StateCategory.IN_PROGRESS),
+        ("hold", StateCategory.IN_PROGRESS),
+        ("solved", StateCategory.DONE),
+        ("closed", StateCategory.DONE),
+    ])
+    async def test_the_status_category_is_the_sources_category(
+        self, zendesk_connector, status: str, category: StateCategory,
+    ) -> None:
+        # A custom status sits in one of these six, so its label never changes the category.
+        zendesk_connector._custom_status_labels = {"501": "Waiting on engineering"}
+
+        record, _ = await zendesk_connector._ticket_to_record({
+            "id": 602, "subject": "Category", "group_id": 7, "status": status, "custom_status_id": 501,
+        })
+
+        assert record.state_category == category
+
     async def test_without_custom_statuses_the_category_is_kept(self, zendesk_connector) -> None:
         record, _ = await zendesk_connector._ticket_to_record({
             "id": 601, "subject": "Parked", "group_id": 7, "status": "hold", "custom_status_id": 999,
@@ -1496,6 +1521,50 @@ class TestAllTicketsAccess:
             if group.source_user_group_id == "group_7"
         )
         assert [m.source_user_id for m in support] == ["1"]
+
+    @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
+           new_callable=AsyncMock, return_value=({}, {}))
+    @pytest.mark.parametrize("complete", [True, False])
+    async def test_a_suspended_or_deleted_user_is_not_linked(
+        self, _f, zendesk_connector, mock_data_entities_processor, complete: bool
+    ) -> None:
+        """Neither can sign in; linked, one sharing an active agent's address would take that address. One linked
+        before is withdrawn, as is one the export no longer lists (4: deleted or demoted), unless it was truncated."""
+        from types import SimpleNamespace
+
+        _ready(zendesk_connector)
+        users = {k: _app_user(k, "maya@acme.com") for k in ("1", "2", "3")}
+        mock_data_entities_processor.get_app_user_links = AsyncMock(return_value=[
+            SimpleNamespace(id=f"n-{k}", source_user_id=k, email=None) for k in ("1", "2", "3", "4")
+        ])
+
+        async def _users():
+            zendesk_connector._user_id_to_data = {
+                "1": {"id": 1, "role": "agent", "active": True},
+                "2": {"id": 2, "role": "agent", "active": True, "suspended": True},
+                "3": {"id": 3, "role": "agent", "active": False},
+            }
+            zendesk_connector._user_id_to_app_user = dict(users)
+            return list(users.values()), users, complete
+
+        zendesk_connector._fetch_users = AsyncMock(side_effect=_users)
+        zendesk_connector._fetch_groups = AsyncMock(return_value=([], [], True))
+        zendesk_connector._fetch_organizations = AsyncMock(return_value=([], True))
+        zendesk_connector._sync_tickets = AsyncMock(return_value=0)
+        zendesk_connector._sync_help_center_articles = AsyncMock(return_value=0)
+
+        await zendesk_connector.run_sync()
+
+        linked = mock_data_entities_processor.on_new_app_users.await_args.args[0]
+        assert [u.source_user_id for u in linked] == ["1"]
+        withdraw = mock_data_entities_processor.withdraw_app_user_access
+        if complete:
+            assert sorted(u.source_user_id for u in withdraw.await_args.args[1]) == ["2", "3", "4"]
+        else:
+            # A cut export takes nobody for gone (4 stays), but withdraws whom its pages reported suspended or deleted.
+            withdraw.assert_not_awaited()
+            mock_data_entities_processor.withdraw_reported_unusable.assert_awaited_once_with(
+                zendesk_connector.connector_id, {"2", "3"})
 
     async def test_record_groups_grant_all_tickets_group(self, zendesk_connector) -> None:
         datasource = _ready(zendesk_connector)
@@ -3547,6 +3616,22 @@ class TestArticleStreaming:
         )
 
         with pytest.raises(Exception, match="Failed to fetch Zendesk article"):
+            await zendesk_connector._process_article_blockgroups_for_streaming(self._record())
+
+    async def test_raises_when_the_article_comments_cannot_all_be_read(self, zendesk_connector) -> None:
+        """A failed comment list must not stream the body alone as if the article had no comments."""
+        datasource = _ready(zendesk_connector)
+        self._no_attachments(datasource)
+        datasource.show_article = AsyncMock(return_value=_make_response(data={
+            "article": {"id": 55, "title": "T", "body": "<p>Body</p>"}}))
+        walk = zendesk_connector._fetch_paginated_list_checked
+
+        async def checked(api_method, key, **kwargs):
+            return ([], False) if key == "comments" else await walk(api_method, key, **kwargs)
+
+        zendesk_connector._fetch_paginated_list_checked = checked
+
+        with pytest.raises(RuntimeError, match="every comment for Zendesk article 55"):
             await zendesk_connector._process_article_blockgroups_for_streaming(self._record())
 
     async def test_stream_record_dispatches_webpage(self, zendesk_connector) -> None:
@@ -5961,6 +6046,61 @@ class TestConverterReachesTheBlock:
 
 
 # ===========================================================================
+# Without a licence key (app/ee/permission_sync/zendesk.py)
+# ===========================================================================
+
+
+class TestUnlicensedSync:
+    """A company-wide connector without a licence key reads no access from Zendesk, and still syncs its content."""
+
+    async def test_a_ticket_is_written_with_no_grants_of_its_own(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        mock_data_entities_processor.skips_permission_writes.return_value = True
+        zendesk_connector._user_id_to_data = {"10": {"email": "req@acme.com", "name": "Req User"}}
+
+        record, permissions = await zendesk_connector._ticket_to_record({
+            "id": 555, "subject": "Printer on fire", "group_id": 7, "requester_id": 10,
+            "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
+        })
+
+        # The processor keeps the stored grants; who reads the ticket is the connector's access limit.
+        assert permissions == []
+        assert record.external_record_id == "555" and record.reporter_email == "req@acme.com"
+
+    @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
+           new_callable=AsyncMock, return_value=({}, {}))
+    async def test_a_sync_reads_no_access_and_still_writes_folders_tickets_and_articles(
+        self, _filters, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        mock_data_entities_processor.skips_permission_writes.return_value = True
+        datasource = _ready(zendesk_connector)
+        datasource.list_groups = AsyncMock(return_value=_make_response(data={
+            "groups": [{"id": 7, "name": "Technical Support"}],
+        }))
+        datasource.list_group_memberships = AsyncMock()
+        zendesk_connector.records_sync_point.read_sync_point = AsyncMock(
+            return_value={"lastEndTime": 1767312000, "grantModel": TICKET_GRANT_MODEL}
+        )
+        user = _app_user()
+        zendesk_connector._fetch_users = AsyncMock(return_value=([user], {"1": user}, True))
+        zendesk_connector._call_incremental = AsyncMock()
+        zendesk_connector._sync_tickets = AsyncMock(return_value=3)
+        zendesk_connector._sync_help_center_articles = AsyncMock(return_value=4)
+
+        await zendesk_connector.run_sync()
+
+        # No custom roles, group members, organizations, their people, or revoked users were asked for.
+        datasource.list_custom_roles.assert_not_awaited()
+        datasource.list_group_memberships.assert_not_awaited()
+        datasource.list_organization_users.assert_not_awaited()
+        zendesk_connector._call_incremental.assert_not_awaited()
+        # The ticket groups are still written as the folders tickets are filed in, and nothing was left unread.
+        (folders,), _ = mock_data_entities_processor.on_new_record_groups.await_args
+        assert [folder.external_group_id for folder, _ in folders] == ["group_7", UNASSIGNED_GROUP_ID]
+        zendesk_connector._sync_tickets.assert_awaited_once()
+        zendesk_connector._sync_help_center_articles.assert_awaited_once()
+        assert zendesk_connector._skipped_this_sync == []
 # What a full sync unlinks when it ends
 # ===========================================================================
 
@@ -6016,6 +6156,10 @@ class _ZendeskTenant:
             }],
             56: [],
         }
+        # Changed within the minute before the request: the ticket export leaves them out.
+        self.just_changed: set[int] = set()
+        # People only the by-id ticket lookup names: no export page or user list does.
+        self.named_only_by_id: list[dict] = []
         self.fail: set[str] = set()
         self.fail_comments_of: set[int] = set()
         self.fail_attachments_of: set[int] = set()
@@ -6024,7 +6168,7 @@ class _ZendeskTenant:
         for name in (
             "list_users", "list_groups", "list_group_memberships", "incremental_organizations",
             "show_organization", "list_organization_users", "incremental_tickets",
-            "list_comments", "show_ticket", "list_categories", "list_sections",
+            "list_comments", "show_ticket", "show_multiple_tickets", "list_categories", "list_sections",
             "incremental_articles", "list_articles", "show_article", "list_article_attachments",
             "list_custom_roles",
         ):
@@ -6063,9 +6207,19 @@ class _ZendeskTenant:
 
     async def _incremental_tickets(self, **_):
         return self._answer("incremental_tickets", {
-            "tickets": list(self.tickets.values()),
+            "tickets": [
+                ticket for ticket_id, ticket in self.tickets.items()
+                if ticket_id not in self.just_changed
+            ],
             "users": [self.customer],
             "end_of_stream": True,
+        })
+
+    async def _show_multiple_tickets(self, ids, **_):
+        wanted = [int(ticket_id) for ticket_id in str(ids).split(",") if ticket_id]
+        return self._answer("show_multiple_tickets", {
+            "tickets": [self.tickets[ticket_id] for ticket_id in wanted if ticket_id in self.tickets],
+            "users": [self.customer, *self.named_only_by_id],
         })
 
     async def _list_comments(self, ticket_id, **_):
@@ -6597,6 +6751,261 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
             call.kwargs["title"] for call in graph.connector.notify.await_args_list
             if call.kwargs["severity"] == NotificationSeverity.WARNING
         ] == ["Zendesk sync skipped some data"]
+
+    @staticmethod
+    def _change_in_the_last_minute(graph, *ticket_ids: int) -> None:
+        for ticket_id in ticket_ids:
+            graph.tenant.tickets[ticket_id] = {
+                **graph.tenant.tickets[ticket_id], "updated_at": "2026-01-03T00:00:00Z",
+            }
+        graph.tenant.just_changed.update(ticket_ids)
+
+    async def test_a_ticket_changed_in_the_last_minute_keeps_its_links(self, graph) -> None:
+        """The export leaves out the last minute; the ticket and its attachment are still there."""
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], ["record:102"])
+        assert "org_9" in self._grants(graph, "101")
+
+    async def test_tickets_left_out_of_the_export_are_looked_up_a_hundred_at_a_time(
+        self, graph
+    ) -> None:
+        for ticket_id in range(201, 351):
+            self._add_ticket(graph, ticket_id, 9)
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, *range(201, 351))
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], ["record:102"])
+        assert graph.connector.data_source.show_multiple_tickets.await_count == 2
+        graph.connector.data_source.show_ticket.assert_not_awaited()
+
+    async def test_a_failed_lookup_of_a_ticket_left_out_of_the_export_unlinks_nothing_still_there(
+        self, graph
+    ) -> None:
+        await self._seed(graph)
+        stored_record = graph.records["101"]
+        self._change_in_the_last_minute(graph, 101)
+        graph.tenant.fail.update({"show_multiple_tickets", "show_ticket"})
+
+        done, unlinked = await graph.full_sync()
+
+        # 102 was in the same unanswered lookup, so nothing says it is gone yet.
+        assert done is True
+        assert sorted(unlinked) == []
+        assert graph.records["101"] is stored_record
+
+        graph.tenant.fail.clear()
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], ["record:102"])
+
+    async def test_a_ticket_looked_up_by_id_grants_the_people_only_that_answer_names(
+        self, graph
+    ) -> None:
+        await self._seed(graph)
+        graph.tenant.named_only_by_id.append({
+            "id": 60, "email": "cc@client.com", "name": "CC", "role": "end-user",
+            "organization_id": 9,
+        })
+        graph.tenant.tickets[101]["collaborator_ids"] = [60]
+        self._change_in_the_last_minute(graph, 101)
+        on_new_user_groups = graph.connector.data_entities_processor.on_new_user_groups
+        on_new_user_groups.reset_mock()
+
+        done, unlinked = await graph.full_sync()
+
+        assert (done, sorted(unlinked)) == (True, ["record:102"])
+        assert {p.email for p in graph.permissions["101"]} >= {"cc@client.com", "cust@client.com"}
+        assert "cc@client.com" in {
+            user.email
+            for call in on_new_user_groups.await_args_list
+            if call.kwargs.get("replace_members") is False
+            for group, users in call.args[0]
+            if group.source_user_group_id == "org_9"
+            for user in users
+        }
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            pytest.param(lambda ticket: {"users": []}, id="no-tickets-key"),
+            pytest.param(lambda ticket: {"tickets": None}, id="tickets-null"),
+            pytest.param(lambda ticket: {"tickets": ticket}, id="tickets-not-a-list"),
+            pytest.param(lambda ticket: {"tickets": [ticket, None]}, id="null-entry"),
+            pytest.param(lambda ticket: {"tickets": [ticket, "102"]}, id="non-object-entry"),
+            pytest.param(
+                lambda ticket: {"tickets": [ticket, {"subject": "x"}]}, id="entry-without-id"
+            ),
+            pytest.param(
+                lambda ticket: {"tickets": [ticket, {"id": None}]}, id="entry-with-null-id"
+            ),
+        ],
+    )
+    async def test_a_malformed_lookup_answer_unlinks_nothing_still_there(
+        self, graph, answer
+    ) -> None:
+        """An answer that cannot be read whole says nothing about the tickets it was asked for."""
+        await self._seed(graph)
+        stored_record = graph.records["101"]
+        self._change_in_the_last_minute(graph, 101)
+        graph.connector.data_source.show_multiple_tickets = AsyncMock(
+            return_value=_make_response(data=answer(graph.tenant.tickets[101]))
+        )
+
+        done, unlinked = await graph.full_sync()
+
+        # 102 is gone at the source, but this answer does not say so.
+        assert (done, unlinked) == (True, set())
+        assert graph.records["101"] is stored_record
+
+    async def test_an_empty_lookup_answer_means_the_tickets_are_gone(self, graph) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.connector.data_source.show_multiple_tickets = AsyncMock(
+            return_value=_make_response(data={"tickets": []})
+        )
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert sorted(unlinked) == [
+            "record:101", "record:102", "record:ticket_101_comment_5_attachment_88",
+        ]
+
+    async def test_a_pending_ticket_the_retry_rewrote_is_not_looked_up_again(self, graph) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.states.clear()
+        graph.states[SYNC_POINT_KEY] = {"pendingTicketIds": ["101"]}
+
+        await graph.connector.run_sync()
+
+        assert graph.connector._rebuild_ticket_edges is True
+        show_many = graph.connector.data_source.show_multiple_tickets
+        assert [call.kwargs["ids"] for call in show_many.await_args_list] == ["102"]
+
+    async def test_a_stored_ticket_with_a_non_numeric_id_is_left_to_the_unlink(
+        self, graph
+    ) -> None:
+        await self._seed(graph)
+        graph.records["legacy-1"] = graph.records["101"].model_copy(
+            update={"id": "rec-legacy-1", "external_record_id": "legacy-1"}
+        )
+        self._change_in_the_last_minute(graph, 101)
+
+        done, unlinked = await graph.full_sync()
+
+        assert (done, sorted(unlinked)) == (True, ["record:102", "record:legacy-1"])
+        show_many = graph.connector.data_source.show_multiple_tickets
+        assert [call.kwargs["ids"] for call in show_many.await_args_list] == ["101,102"]
+
+    async def test_a_ticket_looked_up_by_id_and_now_deleted_is_removed(self, graph) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.tenant.tickets[101]["status"] = "deleted"
+        graph.connector.data_entities_processor.note_kept_records.reset_mock()
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert {"101", "ticket_101_comment_5_attachment_88"}.isdisjoint(graph.records)
+        assert sorted(unlinked) == ["record:102"]
+        graph.connector.data_entities_processor.note_kept_records.assert_not_called()
+
+    async def test_comments_failing_for_a_ticket_looked_up_by_id_owes_a_full_sync(
+        self, graph
+    ) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.tenant.fail_comments_of.add(101)
+        graph.connector.notify.reset_mock()
+
+        done, unlinked = await graph.full_sync()
+
+        assert (done, sorted(unlinked)) == (False, [])
+        assert "101" in graph.states[SYNC_POINT_KEY]["pendingTicketIds"]
+        assert [
+            call.kwargs["title"] for call in graph.connector.notify.await_args_list
+            if call.kwargs["severity"] == NotificationSeverity.WARNING
+        ] == ["Zendesk sync skipped some data"]
+
+    async def test_a_failed_keep_of_an_unanswered_ticket_unlinks_nothing(self, graph) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.tenant.fail.add("show_multiple_tickets")
+        graph.connector.data_entities_processor.note_kept_records = MagicMock(
+            side_effect=RuntimeError("store unavailable")
+        )
+
+        done, unlinked = await graph.full_sync()
+
+        assert graph.connector.full_sync_coverage().complete is False
+        assert (done, sorted(unlinked)) == (False, [])
+
+    async def test_an_unreadable_ticket_listing_unlinks_nothing(
+        self, graph, mock_tx_store
+    ) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        working = mock_tx_store.get_records_by_record_type.side_effect
+
+        async def tickets_unreadable(connector_id, record_type):
+            if record_type == RecordType.TICKET.value:
+                raise RuntimeError("store down")
+            return await working(connector_id, record_type)
+
+        mock_tx_store.get_records_by_record_type = AsyncMock(side_effect=tickets_unreadable)
+
+        done, unlinked = await graph.full_sync()
+
+        assert (done, sorted(unlinked)) == (False, [])
+        graph.connector.data_source.show_multiple_tickets.assert_not_awaited()
+
+    async def test_a_ticket_left_out_and_gone_at_lookup_is_still_unlinked(self, graph) -> None:
+        self._add_ticket(graph, 103, 9)
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101, 103)
+        del graph.tenant.tickets[103]
+        graph.connector.data_entities_processor.note_kept_records.reset_mock()
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert sorted(unlinked) == ["record:102", "record:103"]
+        show_many = graph.connector.data_source.show_multiple_tickets
+        assert [call.kwargs["ids"] for call in show_many.await_args_list] == ["101,102,103"]
+        graph.connector.data_entities_processor.note_kept_records.assert_not_called()
+
+    async def test_tickets_the_export_returned_are_not_looked_up_again(self, graph) -> None:
+        assert (await graph.full_sync()) == (True, set())
+
+        done, unlinked = await graph.full_sync()
+
+        assert (done, unlinked) == (True, set())
+        graph.connector.data_source.show_multiple_tickets.assert_not_awaited()
+
+    async def test_an_incremental_sync_does_not_look_up_stored_tickets(
+        self, graph, mock_tx_store
+    ) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        mock_tx_store.get_records_by_record_type.reset_mock()
+
+        await graph.connector.run_sync()
+
+        assert graph.connector._rebuild_ticket_edges is False
+        assert RecordType.TICKET.value not in [
+            call.args[1] for call in mock_tx_store.get_records_by_record_type.await_args_list
+        ]
+        graph.connector.data_source.show_multiple_tickets.assert_not_awaited()
 
     async def test_coverage_resets_each_run(self, graph) -> None:
         graph.tenant.fail.add("list_categories")

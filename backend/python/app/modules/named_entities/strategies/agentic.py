@@ -6,7 +6,6 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
-from zoneinfo import ZoneInfo
 
 from app.agent_loop_lib.agent import Agent
 from app.agent_loop_lib.agent.loops import ReActLoop
@@ -34,6 +33,7 @@ from app.modules.named_entities.strategies.base import (
     StrategyResult,
 )
 from app.utils import error_class
+from app.utils.time_conversion import resolve_zone
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.types import AgentResult
@@ -238,6 +238,10 @@ def _reason(result: AgentResult, forced: str | None) -> str:
         return forced
     if getattr(result, "cancelled", False):
         return "no_progress"
+    # The loop ends a run its budget or turn limit stopped on a final answer, flagged (BUDGETEND).
+    truncated = getattr(result, "truncated_by", None)
+    if truncated in ("budget", "turns"):
+        return "budget_tokens" if truncated == "budget" else "budget_turns"
     budget = _budget_reason(getattr(result, "error", None) or "")
     if budget:
         return budget
@@ -257,8 +261,5 @@ def _budget_reason(message: str) -> str | None:
 def _reference_label(reference_time_ms: int | None, tz: str) -> str:
     if not reference_time_ms:
         return "unknown"
-    try:
-        zone = ZoneInfo(tz)
-    except Exception:
-        zone = UTC
+    zone = resolve_zone(tz) or UTC
     return datetime.fromtimestamp(reference_time_ms / 1000, tz=zone).strftime("%Y-%m-%d (%A)")

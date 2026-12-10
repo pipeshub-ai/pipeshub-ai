@@ -1,6 +1,5 @@
 import asyncio
 import json
-import ssl
 import time
 from collections import deque
 from logging import Logger
@@ -11,11 +10,12 @@ from pydantic import ValidationError
 
 from app.core.envelope import DuplicateEnvelope, EnvelopeRejected, Inbox, decode_message, open_configured, record_processed
 from app.core.org_context import spawn_detached
+from app.exceptions.non_retryable import NonRetryableError
 from app.services.messaging import message_log
 from app.services.messaging.config import MessageHandler, StreamMessage, messaging_env
 from app.services.messaging.error_classifier import MessageErrorClassifier, MessageErrorType
 from app.services.messaging.interface.consumer import IMessagingConsumer
-from app.services.messaging.kafka.config.kafka_config import KafkaConsumerConfig
+from app.services.messaging.kafka.config.kafka_config import KafkaConsumerConfig, kafka_security_kwargs
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -114,18 +114,7 @@ class KafkaMessagingConsumer(IMessagingConsumer):
             'topics': kafka_config.topics  # Include topics in the dictionary
         }
 
-        # Add SSL/SASL configuration
-        if kafka_config.ssl:
-            config["ssl_context"] = ssl.create_default_context()
-            sasl_config = kafka_config.sasl or {}
-            if sasl_config.get("username"):
-                config["security_protocol"] = "SASL_SSL"
-                config["sasl_mechanism"] = sasl_config.get("mechanism", "SCRAM-SHA-512").upper()
-                config["sasl_plain_username"] = sasl_config["username"]
-                config["sasl_plain_password"] = sasl_config["password"]
-            else:
-                config["security_protocol"] = "SSL"
-
+        config.update(kafka_security_kwargs(ssl_enabled=kafka_config.ssl, sasl=kafka_config.sasl))
         return config
 
     # implementing abstract methods from IMessagingConsumer
@@ -239,12 +228,12 @@ class KafkaMessagingConsumer(IMessagingConsumer):
                 message_log.note(reason="unparseable", size_bytes=size_bytes)
                 return False, e
 
-            if not (self.message_handler and parsed_message):
-                message_log.note(reason="no_handler" if parsed_message else "unparseable", size_bytes=size_bytes)
+            if not self.message_handler:
+                message_log.note(reason="no_handler", size_bytes=size_bytes)
                 return False, ValueError("No message handler available")
             if not isinstance(parsed_message, dict):
                 message_log.note(reason="unparseable", size_bytes=size_bytes)
-                return False, TypeError("message is not an envelope")
+                return False, NonRetryableError("message is not an envelope")
 
             # Carry the producer's trace id into consumer-side logs.
             message_log.bind_envelope(parsed_message)

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DropdownMenu, Flex, IconButton, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { connectionCta, connectionStatus, kindCounts, type ConnectionStatus } from '../toolset-form';
 import type { ApiToolset } from '../types';
 
@@ -92,16 +93,14 @@ export function ApiActionCard({ toolset, isAdmin, onOpen, onEdit, onDelete }: Ap
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content size="1" align="end" onClick={(e) => e.stopPropagation()}>
                   {onEdit ? (
-                    <DropdownMenu.Item onSelect={onEdit}>
-                      <MaterialIcon name="edit" size={14} />
+                    <IconMenuItem icon="edit" onSelect={onEdit}>
                       {t('workspace.apiToolsets.cta.edit')}
-                    </DropdownMenu.Item>
+                    </IconMenuItem>
                   ) : null}
                   {onDelete ? (
-                    <DropdownMenu.Item color="red" onSelect={onDelete}>
-                      <MaterialIcon name="delete" size={14} />
+                    <IconMenuItem icon="delete" color="red" onSelect={onDelete}>
                       {t('workspace.apiToolsets.cta.delete')}
-                    </DropdownMenu.Item>
+                    </IconMenuItem>
                   ) : null}
                 </DropdownMenu.Content>
               </DropdownMenu.Root>
@@ -128,10 +127,10 @@ export function ApiActionCard({ toolset, isAdmin, onOpen, onEdit, onDelete }: Ap
         </Flex>
 
         <Flex align="center" gap="3" wrap="wrap">
-          <Text size="1" style={{ color: 'var(--gray-10)' }}>
+          <Text size="1" style={{ color: 'var(--gray-11)' }}>
             {t(`workspace.apiToolsets.authType.${toolset.authType}`)}
           </Text>
-          <Text size="1" style={{ color: 'var(--gray-10)' }}>
+          <Text size="1" style={{ color: 'var(--gray-11)' }}>
             {(['read', 'write', 'destructive'] as const)
               .filter((kind) => counts[kind] > 0)
               .map((kind) => t(`workspace.apiToolsets.kindCount.${kind}`, { count: counts[kind] }))

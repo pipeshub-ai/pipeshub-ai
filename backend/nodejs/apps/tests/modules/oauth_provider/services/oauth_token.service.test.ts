@@ -17,6 +17,9 @@ import {
 import { createMockLogger, createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger'
 import { FIRST_PARTY_DEVICE_CLIENT_ID } from '../../../../src/modules/oauth_provider/constants/constants'
 import { NO_APP_CREATOR } from '../../../../src/libs/repositories/oauth-app'
+import { setIdentityLookup, type IdentityLookup } from '../../../../src/libs/repositories/identity-lookup'
+import { setOAuthTokenRepository, type OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token'
+import { forOrg, getCurrentOrgId } from '../../../../src/libs/context/orgContext'
 
 // OAuthAccessToken.findOne is read with .lean(); a fake has to answer it.
 const leanResult = (value: unknown): any => ({ lean: () => Promise.resolve(value) })
@@ -529,8 +532,8 @@ describe('OAuthTokenService', () => {
       // The prefix must never leak into the hash lookup — a phpat_-prefixed
       // token has to resolve to the same stored hash as its bare JWT.
       const bareResult = await service.verifyAccessToken(token)
-      expect(findOneStub.firstCall.args[0].tokenHash).to.deep.equal(
-        findOneStub.secondCall.args[0].tokenHash,
+      expect(findOneStub.firstCall.args[0]!.tokenHash).to.deep.equal(
+        findOneStub.secondCall.args[0]!.tokenHash,
       )
       expect(bareResult.userId).to.equal('user-1')
     })
@@ -803,6 +806,78 @@ describe('OAuthTokenService', () => {
       expect(result).to.be.true
       expect(refreshStub.calledOnce).to.be.true
     })
+
+    describe('on PostgreSQL, with no session', () => {
+      const bound: Array<[string, string | undefined]> = []
+      beforeEach(() => {
+        bound.length = 0
+        process.env.DOC_STORE = 'postgres'
+        setOAuthTokenRepository({
+          revokeAccessByHash: async () => {
+            bound.push(['access', getCurrentOrgId()])
+            return false
+          },
+          revokeRefreshByHash: async () => {
+            bound.push(['refresh', getCurrentOrgId()])
+            return true
+          },
+        } as unknown as OAuthTokenRepository)
+      })
+      afterEach(() => {
+        delete process.env.DOC_STORE
+        setOAuthTokenRepository()
+        setIdentityLookup()
+      })
+
+      it('revokes as the org that holds both tokens', async () => {
+        setIdentityLookup({
+          resolveToken: async () => ({ orgId: 'org-a' }),
+          resolveRefresh: async () => ({ orgId: 'org-a' }),
+        } as unknown as IdentityLookup)
+
+        expect(await service.revokeToken('token', 'client-1')).to.be.true
+        expect(bound).to.deep.equal([['access', 'org-a'], ['refresh', 'org-a']])
+      })
+
+      it("refuses another org's token: the revoke runs as the bound org and finds no row", async () => {
+        // The store matches a row only in its holder's org (org_id = the bound org), as the PostgreSQL repository does.
+        const holder = 'org-other'
+        setOAuthTokenRepository({
+          revokeAccessByHash: async () => {
+            bound.push(['access', getCurrentOrgId()])
+            return getCurrentOrgId() === holder
+          },
+          revokeRefreshByHash: async () => {
+            bound.push(['refresh', getCurrentOrgId()])
+            return getCurrentOrgId() === holder
+          },
+        } as unknown as OAuthTokenRepository)
+        setIdentityLookup({
+          resolveToken: async () => ({ orgId: holder }),
+          resolveRefresh: async () => ({ orgId: holder }),
+        } as unknown as IdentityLookup)
+
+        expect(await forOrg('org-a', 'test', () => service.revokeToken('token', 'client-1'))).to.be.false
+        expect(bound).to.deep.equal([['access', 'org-a'], ['refresh', 'org-a']])
+      })
+
+      it('runs as before for a token no org holds', async () => {
+        setIdentityLookup({ resolveToken: async () => null, resolveRefresh: async () => null } as unknown as IdentityLookup)
+
+        expect(await service.revokeToken('token', 'client-1')).to.be.true
+        expect(bound).to.deep.equal([['access', undefined], ['refresh', undefined]])
+      })
+
+      it('keeps an org already bound and asks no lookup', async () => {
+        const refuse = async () => {
+          throw new Error('no lookup with an org bound')
+        }
+        setIdentityLookup({ resolveToken: refuse, resolveRefresh: refuse } as unknown as IdentityLookup)
+
+        expect(await forOrg('org-a', 'test', () => service.revokeToken('token', 'client-1'))).to.be.true
+        expect(bound).to.deep.equal([['access', 'org-a'], ['refresh', 'org-a']])
+      })
+    })
   })
 
   describe('revokeAllTokensForApp', () => {
@@ -925,6 +1000,48 @@ describe('OAuthTokenService', () => {
       const result = await service.introspectToken('invalid-token', 'client-1')
       expect(result.active).to.be.false
     })
+
+    it('returns inactive for an expired token', async () => {
+      const token = jwt.sign(
+        { userId: 'user-1', orgId: 'org-1', iss: testIssuer, scope: 'org:read', client_id: 'client-1', tokenType: 'oauth' },
+        testSecret,
+        { algorithm: 'HS256', expiresIn: -10 },
+      )
+      expect(await service.introspectToken(token, 'client-1')).to.deep.equal({ active: false })
+    })
+
+    // RFC 7662 2.3: a token we could not look up is not an inactive one; the controller answers 503.
+    it('rejects when the store cannot be read, instead of calling the token inactive', async () => {
+      const token = jwt.sign(
+        { userId: 'user-1', orgId: 'org-1', iss: testIssuer, scope: 'org:read', client_id: 'client-1', tokenType: 'oauth', jti: 'jti-1' },
+        testSecret,
+        { algorithm: 'HS256' },
+      )
+      sinon.stub(OAuthAccessToken, 'findOne').throws(new Error('connection closed'))
+
+      const error = await service.introspectToken(token, 'client-1').then(() => null, (e: unknown) => e)
+      expect(error).to.be.instanceOf(Error)
+      expect((error as Error).message).to.equal('connection closed')
+    })
+
+    it('rejects when the agent registration cannot be read, instead of calling the token inactive', async () => {
+      const token = jwt.sign(
+        { userId: 'user-1', orgId: 'org-1', iss: testIssuer, scope: 'org:read', client_id: 'client-1', tokenType: 'oauth', jti: 'jti-1', agent_registration_id: 'reg_r1' },
+        testSecret,
+        { algorithm: 'HS256' },
+      )
+      setIdentityLookup({ resolveToken: async () => ({ orgId: 'org-1', userId: 'user-1' }) } as unknown as IdentityLookup)
+      setOAuthTokenRepository({
+        findAgentRegistrationById: async () => { throw new Error('registration store down') },
+      } as unknown as OAuthTokenRepository)
+      try {
+        const error = await service.introspectToken(token, 'client-1').then(() => null, (e: unknown) => e)
+        expect((error as Error).message).to.equal('registration store down')
+      } finally {
+        setOAuthTokenRepository()
+        setIdentityLookup()
+      }
+    })
   })
 
   describe('listTokensForApp', () => {
@@ -960,7 +1077,7 @@ describe('OAuthTokenService', () => {
       const tokens = await service.listTokensForApp('client-1')
       expect(tokens).to.have.lengthOf(2)
       // Should be sorted by createdAt desc
-      expect(tokens[0].tokenType).to.equal('refresh')
+      expect(tokens[0]!.tokenType).to.equal('refresh')
     })
   })
 
@@ -1060,8 +1177,8 @@ describe('OAuthTokenService', () => {
         clientId: { $eq: 'client-1' },
       })
       expect(tokens).to.have.lengthOf(1)
-      expect(tokens[0].name).to.equal('ci token')
-      expect(tokens[0].lastUsedAt).to.equal(now)
+      expect(tokens[0]!.name).to.equal('ci token')
+      expect(tokens[0]!.lastUsedAt).to.equal(now)
       expect(mockLogger.warn.called).to.be.false
     })
 
@@ -1655,6 +1772,34 @@ describe('OAuthTokenService - branch coverage', () => {
 
       const result = await service.revokeToken('token', 'client-1')
       expect(result).to.be.true
+    })
+
+    it('should revoke a refresh token sent with an access_token hint', async () => {
+      const accessStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+      const refreshStub = sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 1 } as any)
+
+      const result = await service.revokeToken('token', 'client-1', 'access_token')
+      expect(result).to.be.true
+      expect(accessStub.calledBefore(refreshStub)).to.be.true
+      expect(refreshStub.firstCall.args[0]).to.deep.include({ clientId: { $eq: 'client-1' } })
+    })
+
+    it('should revoke an access token sent with a refresh_token hint', async () => {
+      const accessStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({ modifiedCount: 1 } as any)
+      const refreshStub = sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+
+      const result = await service.revokeToken('token', 'client-1', 'refresh_token')
+      expect(result).to.be.true
+      expect(refreshStub.calledBefore(accessStub)).to.be.true
+      expect(accessStub.firstCall.args[0]).to.deep.include({ clientId: { $eq: 'client-1' } })
+    })
+
+    it('should return false without throwing for an unknown token with a hint', async () => {
+      sinon.stub(OAuthAccessToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+      sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+
+      const result = await service.revokeToken('token', 'client-1', 'refresh_token')
+      expect(result).to.be.false
     })
   })
 

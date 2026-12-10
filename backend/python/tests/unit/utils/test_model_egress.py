@@ -3,22 +3,26 @@ the checked address. The DNS answer can change after a config is saved (or the n
 have resolved at all then), so the save-time check alone cannot keep a client off the cloud
 metadata service.
 
-Names are answered by a fake resolver and every TCP connect is recorded and refused, so
-nothing leaves the host.
+Names are answered by a fake resolver and every TCP connect is refused, so nothing leaves the
+host; the test's own connects are recorded.
 """
 
 from __future__ import annotations
 
 import base64
 import contextlib
+import errno
 import ipaddress
+import queue
 import socket
-from collections.abc import Awaitable, Callable
+import threading
+from collections.abc import Awaitable, Callable, Iterator
 from unittest.mock import MagicMock
 
 import httpcore
 import httpx
 import pytest
+import tiktoken
 
 from app.services.embeddings.multimodal.config import MultimodalProviderConfig
 from app.services.embeddings.multimodal.factory import MultimodalEmbeddingFactory
@@ -36,6 +40,7 @@ from app.utils.model_egress import (
     VettedAsyncBackend,
     VettedSyncBackend,
     env_proxy_applies,
+    guard_botocore_client,
     guard_httpx_client,
     guarded_async_client,
 )
@@ -58,6 +63,28 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
     # The suite-wide stub answers every save-time lookup; here the fake resolver does.
     monkeypatch.setattr(aimodels, "_resolved_addresses", _real_resolved_addresses)
+
+
+class _OfflineEncoding:
+    """Stands in for a tiktoken vocabulary: one token per character, nothing to download."""
+
+    def encode(self, text: str, **_: object) -> list[int]:
+        return [ord(char) for char in text]
+
+    encode_ordinary = encode
+
+    def decode(self, tokens: list[int]) -> str:
+        return "".join(chr(token) for token in tokens)
+
+
+@pytest.fixture(autouse=True)
+def offline_tokenizer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Azure embeddings client token-encodes its input, and tiktoken fetches the vocabulary from OpenAI's public
+    blob storage the first time it is used on a host. That fetch is not model traffic and is not what this module
+    checks, but its connect landed in ``connects`` on any host that had not used the vocabulary yet (a fresh CI
+    runner), so the result depended on what ran before. Every encoding comes from memory here."""
+    monkeypatch.setattr(tiktoken, "encoding_for_model", lambda _name: _OfflineEncoding())
+    monkeypatch.setattr(tiktoken, "get_encoding", lambda _name: _OfflineEncoding())
 
 
 @pytest.fixture
@@ -93,15 +120,28 @@ def dns(monkeypatch: pytest.MonkeyPatch) -> dict[str, Answer]:
 
 @pytest.fixture
 def connects(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
-    """Every TCP connect the process attempts; none succeeds."""
+    """Every TCP connect this test attempts; none succeeds, nor does any other thread's.
+
+    Only the test's own thread and threads started during it are counted: the patch is
+    process-wide, and a daemon thread an earlier test left running (H8: Opik's sender dialling
+    Opik Cloud) would otherwise be counted as the model client's dial."""
     attempted: list[tuple] = []
+    foreign = frozenset(threading.enumerate()) - {threading.current_thread()}
+
+    def record(address) -> None:
+        if threading.current_thread() not in foreign:
+            attempted.append(address[:2])
 
     def fake_connect(self, address) -> None:
-        attempted.append(address[:2])
+        record(address)
         raise ConnectionRefusedError("test: connect blocked")
 
+    def fake_connect_ex(self, address) -> int:
+        record(address)
+        return errno.ECONNREFUSED
+
     monkeypatch.setattr(socket.socket, "connect", fake_connect)
-    monkeypatch.setattr(socket.socket, "connect_ex", lambda self, address: (attempted.append(address[:2]), 111)[1])
+    monkeypatch.setattr(socket.socket, "connect_ex", fake_connect_ex)
     return attempted
 
 
@@ -110,6 +150,22 @@ def _config(endpoint: str, **configuration: object) -> dict:
 
 
 ENDPOINT = "http://models.example:8000/v1"
+# Bedrock's optional private runtime endpoint (an interface VPC endpoint): botocore dials it, not httpx.
+BEDROCK_ENDPOINT = "http://models.example:8000"
+
+
+def _bedrock_config(**configuration: object) -> dict:
+    return {
+        "isDefault": True,
+        "configuration": {
+            "model": "anthropic.claude-3-haiku-20240307-v1:0",
+            "region": "eu-west-1",
+            "awsAccessKeyId": "AK",
+            "awsAccessSecretKey": "SK",
+            "endpoint_url": BEDROCK_ENDPOINT,
+            **configuration,
+        },
+    }
 AZURE = {"deploymentName": "d", "apiVersion": "2024-02-01"}
 _IMAGE = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
 
@@ -127,6 +183,20 @@ MODEL_CALLS: dict[str, ModelCall] = {
         MultimodalProviderConfig(provider="ollama", model_name="m", base_url=ENDPOINT, logger=MagicMock())
     ).embed_images([_IMAGE]),
     "provider-image-download": lambda: aimodels._download_provider_image(f"{ENDPOINT}/x.png"),
+    "bedrock-llm": lambda: get_generator_model("bedrock", _bedrock_config(maxRetries=0)).ainvoke("hi"),
+    "bedrock-embedding": lambda: get_embedding_model("bedrock", _bedrock_config(), "cohere.embed-v4").aembed_query("hi"),
+    "multimodal-bedrock": lambda: MultimodalEmbeddingFactory.create(
+        MultimodalProviderConfig(
+            provider="bedrock",
+            model_name="amazon.titan-embed-image-v1",
+            base_url=BEDROCK_ENDPOINT,
+            region_name="eu-west-1",
+            aws_access_key_id="AK",
+            aws_secret_access_key="SK",
+            sdk_retries=0,
+            logger=MagicMock(),
+        )
+    ).embed_images([_IMAGE]),
 }
 
 
@@ -183,6 +253,44 @@ async def test_platform_ollama_exempt_from_private_but_not_metadata(
     assert connects == dialled
 
 
+@pytest.mark.parametrize(("switch", "dialled"), [("", [(PRIVATE, 8000)]), ("true", [])], ids=["default", "blocked"])
+async def test_bedrock_private_endpoint_answer_refused_only_in_blocked_mode(
+    monkeypatch: pytest.MonkeyPatch, dns: dict, connects: list, switch: str, dialled: list
+) -> None:
+    """An interface VPC endpoint resolves to a private address: allowed unless the deployment blocks private ones."""
+    monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, switch)
+    dns["models.example"] = [PRIVATE]
+    await _call(MODEL_CALLS["bedrock-embedding"])
+    assert set(connects) == set(dialled)
+
+
+def test_bedrock_regional_client_keeps_botocores_own_connections() -> None:
+    from botocore.awsrequest import AWSHTTPSConnectionPool
+
+    client = aimodels._create_bedrock_client(
+        {"region": "eu-west-1", "awsAccessKeyId": "AK", "awsAccessSecretKey": "SK"}, allow_ambient=False
+    )
+    assert client._endpoint.http_session._manager.pool_classes_by_scheme["https"] is AWSHTTPSConnectionPool
+
+
+def test_bedrock_endpoint_client_is_guarded_and_proxies_keep_their_own_pools() -> None:
+    from botocore.awsrequest import AWSHTTPSConnectionPool
+
+    client = aimodels._create_bedrock_client(
+        {"region": "eu-west-1", "awsAccessKeyId": "AK", "awsAccessSecretKey": "SK", "endpoint_url": BEDROCK_ENDPOINT},
+        allow_ambient=False,
+    )
+    session = client._endpoint.http_session
+    assert session._manager.pool_classes_by_scheme["https"] is not AWSHTTPSConnectionPool
+    assert issubclass(session._manager.pool_classes_by_scheme["https"], AWSHTTPSConnectionPool)
+    assert session._pool_classes_by_scheme["https"] is AWSHTTPSConnectionPool
+
+
+def test_a_client_without_botocores_session_is_refused_not_left_unguarded() -> None:
+    with pytest.raises(TypeError, match="unexpected HTTP session"):
+        guard_botocore_client(MagicMock(), BEDROCK_ENDPOINT)
+
+
 async def test_name_is_looked_up_once_per_connection(dns: dict, connects: list) -> None:
     dns["models.example"] = [PUBLIC]
     await _call(MODEL_CALLS["ollama-embedding"])
@@ -204,6 +312,52 @@ def test_sync_clients_are_guarded_too(dns: dict, connects: list) -> None:
     with pytest.raises(Exception):  # noqa: B017
         get_embedding_model("openAICompatible", _config(ENDPOINT, maxRetries=0)).embed_query("hi")
     assert set(connects) == {(PUBLIC, 8000)}
+
+
+@pytest.fixture
+def earlier_thread() -> Iterator[Callable[[tuple], BaseException | None]]:
+    """A thread started before ``connects``, as one an earlier test left running: dials on request."""
+    requests: queue.Queue[tuple | None] = queue.Queue()
+    results: queue.Queue[BaseException | None] = queue.Queue()
+
+    def serve() -> None:
+        while (address := requests.get()) is not None:
+            with socket.socket() as sock:
+                try:
+                    sock.connect(address)
+                except OSError as e:
+                    results.put(e)
+                else:
+                    results.put(None)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+
+    def dial(address: tuple) -> BaseException | None:
+        requests.put(address)
+        return results.get(timeout=10)
+
+    yield dial
+    requests.put(None)
+    thread.join(timeout=10)
+
+
+class TestConnectRecording:
+    def test_a_thread_running_before_the_test_is_refused_but_not_counted(
+        self, earlier_thread: Callable[[tuple], BaseException | None], connects: list
+    ) -> None:
+        assert isinstance(earlier_thread(("192.0.2.1", 443)), ConnectionRefusedError)
+        assert connects == []
+
+    def test_a_thread_started_during_the_test_is_counted(self, connects: list) -> None:
+        def dial() -> None:
+            with socket.socket() as sock, contextlib.suppress(ConnectionRefusedError):
+                sock.connect(("192.0.2.1", 443))
+
+        thread = threading.Thread(target=dial)
+        thread.start()
+        thread.join(timeout=10)
+        assert connects == [("192.0.2.1", 443)]
 
 
 class TestSaveAndCallTogether:
