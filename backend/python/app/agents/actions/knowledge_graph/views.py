@@ -464,7 +464,13 @@ def _cap_whole_matches(
     cut = next((i for i, (_, rid) in enumerate(owners) if rid not in shown), None)
     if cut is None:
         return text, emitted
-    kept = "\n".join(lines[: starts[cut]]).strip()
+    joined = "\n".join(lines)
+    lead = len(joined.encode("utf-8")) - len(joined.lstrip().encode("utf-8"))
+    before = "\n".join(lines[: starts[cut]])
+    if starts[cut] and len(before.encode("utf-8")) + 1 - lead >= _MAX_RESPONSE_BYTES:
+        # The cap fell before this match's first line: nothing of it shows, and `_cap`'s text already holds the cap.
+        return text, emitted
+    kept = before.strip()
     if not kept:
         return _TRUNCATION_LINE, []
     return kept + "\n" + _TRUNCATION_LINE, emitted
