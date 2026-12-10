@@ -162,11 +162,11 @@ async def _put_agent(
 class TestUpdateCredentials:
     async def test_declared_fields_are_saved(self, put) -> None:
         stored = {"isAuthenticated": True, "authType": "API_TOKEN", "auth": {"apiToken": "old"}, "credentials": {}}
-        result, cs = await put({"baseUrl": "https://x", "apiToken": "new"}, [API_TOKEN_INSTANCE], stored)
+        result, cs = await put({"baseUrl": "https://x.atlassian.net", "apiToken": "new"}, [API_TOKEN_INSTANCE], stored)
 
         assert result["status"] == "success"
         saved = cs.set_config.await_args.args[1]
-        assert saved["auth"] == {"baseUrl": "https://x", "apiToken": "new"}
+        assert saved["auth"] == {"baseUrl": "https://x.atlassian.net", "apiToken": "new"}
 
     async def test_non_secret_declared_fields_are_saved(self, put) -> None:
         stored = {"isAuthenticated": True, "authType": "BASIC_AUTH", "auth": {}, "credentials": {}}
@@ -268,7 +268,7 @@ class TestAuthenticateRefusesUndeclaredFields:
         cs = _config_service(None)
         with patch(f"{_ROUTES}._load_toolset_instances", new_callable=AsyncMock, return_value=[API_TOKEN_INSTANCE]):
             result = await authenticate_toolset_instance(
-                "i1", _request({"baseUrl": "https://x", "email": "a@b.c", "apiToken": "t"}), cs
+                "i1", _request({"baseUrl": "https://x.atlassian.net", "email": "a@b.c", "apiToken": "t"}), cs
             )
         assert result["isAuthenticated"] is True
         assert cs.set_config.await_args.args[1]["auth"]["apiToken"] == "t"
