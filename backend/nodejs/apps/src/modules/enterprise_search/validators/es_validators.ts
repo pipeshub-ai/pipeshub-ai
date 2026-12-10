@@ -368,8 +368,11 @@ export const assistantChatModeSchema = z.enum(UNIVERSAL_STREAM_CHAT_MODES, {
 });
 
 /** The mode a stream turn runs in when the request names none. */
-export const DEFAULT_STREAM_CHAT_MODE: (typeof UNIVERSAL_STREAM_CHAT_MODES)[number] = 'agent';
-const streamChatModeSchema = assistantChatModeSchema.default(DEFAULT_STREAM_CHAT_MODE);
+export const DEFAULT_STREAM_CHAT_MODE: (typeof UNIVERSAL_STREAM_CHAT_MODES)[number] =
+  'agent';
+const streamChatModeSchema = assistantChatModeSchema.default(
+  DEFAULT_STREAM_CHAT_MODE,
+);
 
 /**
  * Which harness a chat turn asks for. `durable`: the assistant's Agent mode
@@ -740,8 +743,11 @@ const agentChatModeSchema = z.enum(AGENT_CHAT_MODES, {
 });
 
 /** The mode an agent turn runs in when the request names none, on every agent route (the non-streaming ones always fell back to it). */
-export const DEFAULT_AGENT_CHAT_MODE: (typeof AGENT_CHAT_MODES)[number] = 'quick';
-const agentStreamChatModeSchema = agentChatModeSchema.default(DEFAULT_AGENT_CHAT_MODE);
+export const DEFAULT_AGENT_CHAT_MODE: (typeof AGENT_CHAT_MODES)[number] =
+  'quick';
+const agentStreamChatModeSchema = agentChatModeSchema.default(
+  DEFAULT_AGENT_CHAT_MODE,
+);
 
 const agentAddMessageBodyFields = addMessageBodyFields.extend({
   chatMode: agentStreamChatModeSchema,

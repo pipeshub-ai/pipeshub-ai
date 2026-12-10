@@ -55,7 +55,7 @@ export const appliedScopeOf = (input: {
   filters?: unknown;
 }): { appliedFilters?: Record<string, unknown> } => {
   const scope = storedScopeOf({
-    appliedFilters: input.appliedFilters as IAppliedFilters | undefined,
+    appliedFilters: input.appliedFilters,
     filters: input.filters,
   });
   return scope === undefined
