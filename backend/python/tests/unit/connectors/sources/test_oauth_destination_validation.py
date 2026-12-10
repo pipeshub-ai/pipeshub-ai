@@ -444,16 +444,18 @@ async def test_an_edit_that_corrects_a_stored_http_top_level_token_url_is_saved(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [{"clientId": "c2"}, {"clientId": "c2", "tokenUrl": ""}], ids=["omitted", "blank"])
 async def test_an_edit_that_keeps_a_stored_http_top_level_token_url_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, sent: dict[str, str],
 ) -> None:
+    """A blank token URL is not a new value: the stored top-level one stays, and is still checked."""
     monkeypatch.setattr(router, "is_request_admin", lambda _request: True)
     apps = _CachedApps([{**_stored_app(tokenUrl="https://auth.example.com/oauth/token"),
                          "tokenUrl": "http://auth.example.com/oauth/token"}])
 
     with pytest.raises(HTTPException) as refused:
         await router.update_oauth_config(
-            "CustomApp", "app-1", _update_request({"config": {"clientId": "c2"}}), config_service=apps,
+            "CustomApp", "app-1", _update_request({"config": sent}), config_service=apps,
         )
 
     assert refused.value.status_code == HttpStatusCode.BAD_REQUEST.value
