@@ -671,7 +671,9 @@ line.
     the services deploy in any order.
 - Embedding runs before the per-entity locks are taken. The locks only cover
   the read, merge and write, so records sharing a popular entity do not wait
-  on each other's embedding call.
+  on each other's embedding call. A point the first, unlocked read finds
+  already current takes no lock at all, unless a delete of it is pending or
+  ran during the read.
 - The `entities` vector collection has a `metadata.level` payload index. The
   store ensures its payload indexes on every start (index creation is
   idempotent on every backend), so an existing collection picks it up too.

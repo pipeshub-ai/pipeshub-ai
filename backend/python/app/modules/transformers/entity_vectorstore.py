@@ -53,7 +53,7 @@ import time
 import uuid
 import weakref
 from collections import Counter, OrderedDict
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -418,6 +418,10 @@ class EntityVectorStore:
         self._entity_locks: "weakref.WeakValueDictionary[tuple[int, str], asyncio.Lock]" = (
             weakref.WeakValueDictionary()
         )
+        # Entity keys a delete holds or awaits the locks of, and a count bumped as each delete starts and ends; see
+        # ``_delete_locks``.
+        self._deleting: Counter[str] = Counter()
+        self._delete_turns = 0
 
     # ------------------------------------------------------------------
     # Initialisation (lazy, and again when the embedding config changes)
@@ -1272,10 +1276,12 @@ class EntityVectorStore:
 
         Embedding happens before the entities' locks are taken (see
         ``_entity_lock``), so records sharing a popular entity do not wait on
-        each other's embedding call. Under the locks the state is read again
-        and membership is merged against that read, so two concurrent
-        batches cannot drop each other's update; a point whose content
-        changed between the two reads is embedded there.
+        each other's embedding call. A point the unlocked first read finds
+        already current is counted unchanged there, without its lock, unless
+        a delete may remove it unseen (see ``_delete_locks``). Every other
+        point is read again under the locks and its membership merged against
+        that read, so two concurrent batches cannot drop each other's update;
+        a point whose content changed between the two reads is embedded there.
 
         ``merge_membership=False`` writes ``entity.connector_ids``/
         ``record_group_ids`` as-is instead of unioning with what is already
@@ -1384,6 +1390,7 @@ class EntityVectorStore:
         # Read and embed without the locks. A failed read in merge mode skips
         # the batch: merging against an assumed-empty state would drop every
         # other writer's membership.
+        turn = self._delete_turns
         try:
             early = await self._fetch_existing_states(collection, named, fence)
         except _MembershipReadError as exc:
@@ -1391,6 +1398,19 @@ class EntityVectorStore:
                 raise
             self.logger.warning("Entity state read failed; rewriting %d points in full: %s", len(named), exc)
             early = {}
+        # A point the unlocked read finds already current is settled here, not under its lock. The record-group point is in
+        # every file's batch, so with the lock the files of one repo queued on it through each other's whole write.
+        # Not while a delete may remove the point unseen: see ``_delete_locks``.
+        undisturbed = turn == self._delete_turns
+        current = {self._key_of(e) for e in named if undisturbed
+                   and not self._deleting[self._entity_key(e.org_id, e.entity_type.value, e.entity_id)]
+                   and self._already_current(
+                       early.get(self._key_of(e)), e, fingerprint, pinned, merge_membership=merge_membership)}
+        outcome.unchanged += len(current)
+        settled.update(current)
+        named = [e for e in named if self._key_of(e) not in current]
+        if not named:
+            return
         vectors = await self._embed_changed(named, early, fingerprint, pinned)
 
         async with contextlib.AsyncExitStack() as locks:
@@ -1427,7 +1447,9 @@ class EntityVectorStore:
                         list(existing["connectorIds"]) != connector_ids
                         or list(existing["recordGroupIds"]) != record_group_ids
                     )
-                    if membership_moved or facets:
+                    if not self._already_current(
+                        existing, entity, fingerprint, pinned, merge_membership=merge_membership,
+                    ):
                         self._raise_if_model_changed(generation)
                         # The stored vector is still right; only the arrays
                         # or facets move. Written by id: a search-based update
@@ -1675,6 +1697,33 @@ class EntityVectorStore:
             self._entity_locks[lock_map_key] = lock
         return lock
 
+    @contextlib.asynccontextmanager
+    async def _delete_locks(self, keys: list[str]) -> AsyncIterator[None]:
+        """Hold the entities' locks (``keys`` sorted) for a delete that judges them by a read made under the locks.
+
+        Such a delete relies on an upsert that its read missed waiting on the lock and rewriting the point after it.
+        ``_upsert_batch`` settles a point its unlocked read finds current without the lock, so it does that only when
+        no delete of the entity was held or awaited at the read's end and none started or ended during the read. A
+        delete starting later reads after the upsert began, so it sees the record that the upsert writes for.
+
+        A delete *starting* during the read matters because of the connector-cleanup strip of a shared point
+        (``_strip_or_delete``): it never asks the graph, so it can strip the point after the read took it even though the
+        upsert's record exists. Keep the turn counter; a snapshot of ``_deleting`` at the read's start would miss it.
+        """
+        self._delete_turns += 1
+        self._deleting.update(keys)
+        try:
+            async with contextlib.AsyncExitStack() as locks:
+                for key in keys:
+                    await locks.enter_async_context(self._entity_lock(key))
+                yield
+        finally:
+            self._deleting.subtract(keys)
+            for key in keys:
+                if self._deleting[key] <= 0:
+                    del self._deleting[key]
+            self._delete_turns += 1
+
     async def _retrieve(self, collection: str, org_id: str, ids: list[str]) -> list[VectorPoint]:
         """A read by id, which names no org itself: it takes the one bound for the
         call (a job such as the rebuild has none; a bound other org is refused)."""
@@ -1694,8 +1743,10 @@ class EntityVectorStore:
         first-ever write. A lookup *failure* raises ``_MembershipReadError``:
         the point ID is deterministic, so upserting against an assumed-empty
         state would replace the stored membership with only what this caller
-        knows about. Caller must hold the entities' locks (``_entity_lock``)
-        across this read and the eventual write.
+        knows about. A read that a write follows must be made under the
+        entities' locks (``_entity_lock``), held until the write; the unlocked
+        first read of ``_upsert_batch`` only chooses what to embed and which
+        points are already current.
         """
         ids = [
             self._point_id(e.org_id, e.entity_type.value, e.entity_id) for e in entities
@@ -1778,6 +1829,19 @@ class EntityVectorStore:
         if stored != wanted or not set(stored_facets) <= set(wanted_facets):
             return None
         return {f: v for f, v in wanted_facets.items() if stored_facets.get(f) != v}
+
+    @classmethod
+    def _already_current(
+        cls, existing: dict[str, Any] | None, entity: EntityRecord, fingerprint: str, precision: str | None,
+        *, merge_membership: bool,
+    ) -> bool:
+        """True when the stored point is what the write would leave: same content, model and precision, and the
+        membership it would write (the union with what is stored when merging, the entity's own otherwise)."""
+        if not existing or cls._facets_to_add(existing, entity, fingerprint, precision) != {}:
+            return False
+        base = existing if merge_membership else {"connectorIds": [], "recordGroupIds": []}
+        return (list(existing["connectorIds"]) == cls._union_ids(base["connectorIds"], entity.connector_ids)
+                and list(existing["recordGroupIds"]) == cls._union_ids(base["recordGroupIds"], entity.record_group_ids))
 
     @staticmethod
     def _union_ids(existing: list[str], new: list[str]) -> list[str]:
@@ -1895,9 +1959,7 @@ class EntityVectorStore:
         if not org_id or not wanted or not await self.collection_exists():
             return
         gone: dict[str, list[str]] = {}
-        async with contextlib.AsyncExitStack() as locks:
-            for key in sorted({self._entity_key(org_id, t, i) for t, i in wanted}):
-                await locks.enter_async_context(self._entity_lock(key))
+        async with self._delete_locks(sorted({self._entity_key(org_id, t, i) for t, i in wanted})):
             unreached = await unreached_lookup([{"id": i, "type": t} for t, i in wanted])
             # Only what was asked for: a lookup can never widen the delete.
             for entity_type, entity_id in sorted(set(unreached) & set(wanted)):
@@ -2186,9 +2248,9 @@ class EntityVectorStore:
         refs = [ref for ref in refs if ref[0] not in handled]
         if not refs:
             return _Page.ALREADY_DONE
-        async with contextlib.AsyncExitStack() as locks:
-            for key in sorted({self._entity_key(org_id, entity_type, entity_id) for _, entity_type, entity_id in refs}):
-                await locks.enter_async_context(self._entity_lock(key))
+        async with self._delete_locks(
+            sorted({self._entity_key(org_id, entity_type, entity_id) for _, entity_type, entity_id in refs})
+        ):
             fresh = {
                 point.id: point.payload or {}
                 for point in await self._retrieve(collection, org_id, [point_id for point_id, _, _ in refs])

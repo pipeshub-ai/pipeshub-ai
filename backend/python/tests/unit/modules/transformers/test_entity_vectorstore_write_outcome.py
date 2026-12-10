@@ -11,15 +11,19 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
 from app.modules.transformers.entity_vectorstore import (
     EMBEDDING_MODEL_FIELD,
+    FP32,
+    INT8,
+    POINT_PRECISION,
     EntityVectorStore,
     EntityWriteOutcome,
 )
@@ -144,9 +148,9 @@ class TestEmbeddingOutsideTheLocks:
         assert held and not any(held)
 
     async def test_content_changed_before_the_lock_is_embedded_under_it(self) -> None:
-        """First read: unchanged, so nothing is embedded up front. Another
-        writer then changes the stored text; the locked re-read sees it and
-        the point is embedded and rewritten."""
+        """First read: same text, only membership moved, so nothing is embedded
+        up front. Another writer then changes the stored text; the locked
+        re-read sees it and the point is embedded and rewritten."""
         db = _DB()
         store = _store(db)
         await store.upsert_entities_batch([_topic("a")], merge_membership=False)
@@ -157,7 +161,7 @@ class TestEmbeddingOutsideTheLocks:
             db.points[_pid("a")]["page_content"] = "Renamed elsewhere"
 
         db.on_read = [lambda: None, _someone_renames_it]  # pre-read, then locked re-read
-        outcome = await store.upsert_entities_batch([_topic("a")], merge_membership=False)
+        outcome = await store.upsert_entities_batch([_topic("a", connectors=("c2",))], merge_membership=False)
         assert outcome.written == 1
         assert embed.call_count == 1
         assert db.points[_pid("a")]["page_content"] == "Topic a"
@@ -220,3 +224,209 @@ async def test_a_failed_write_counts_only_the_entities_it_left_unwritten(caplog)
     assert outcome == EntityWriteOutcome(membership_only=1, unchanged=1, failed=1)
     message = next(r.getMessage() for r in caplog.records if "not written" in r.getMessage())
     assert "topic/new" in message and "topic/moved" not in message and "topic/same" not in message
+
+
+class TestCurrentPointsSkipTheLock:
+    """A point the unlocked read finds current is settled there. Every file of a repo writes its record-group point
+    in its own batch; taking that one lock made the files queue through each other's whole write (D5)."""
+
+    @pytest.mark.parametrize("merge", [True, False])
+    async def test_a_current_point_is_read_once_and_its_lock_never_taken(self, merge: bool) -> None:
+        db = _DB()
+        store = _store(db)
+        await store.upsert_entities_batch([_topic("group")], merge_membership=merge)
+        reads: list[int] = []
+        db.on_read = [lambda: reads.append(1)] * 3
+        lock = store._entity_lock(store._entity_key(ORG, "topic", "group"))
+        await lock.acquire()  # held by another batch: a write that wanted it would wait for ever
+        try:
+            outcome = await asyncio.wait_for(store.upsert_entities_batch([_topic("group")], merge_membership=merge), 2)
+        finally:
+            lock.release()
+        assert outcome == EntityWriteOutcome(unchanged=1)
+        assert len(reads) == 1 and db.upserted == [_pid("group")]
+
+    async def test_only_the_changed_point_of_a_batch_goes_under_the_lock(self) -> None:
+        db = _DB()
+        store = _store(db)
+        await store.upsert_entities_batch([_topic("group")], merge_membership=False)
+        lock = store._entity_lock(store._entity_key(ORG, "topic", "group"))
+        await lock.acquire()
+        try:
+            outcome = await asyncio.wait_for(
+                store.upsert_entities_batch([_topic("record"), _topic("group")], merge_membership=False), 2,
+            )
+        finally:
+            lock.release()
+        assert outcome == EntityWriteOutcome(written=1, unchanged=1)
+        assert db.upserted == [_pid("group"), _pid("record")]
+
+    @pytest.mark.parametrize(("merge", "connectors"), [(False, ("c2",)), (False, ("c1", "c2")), (True, ("c2",))])
+    async def test_a_membership_change_is_not_current(self, merge: bool, connectors: tuple[str, ...]) -> None:
+        db = _DB()
+        store = _store(db)
+        await store.upsert_entities_batch([_topic("a", connectors=("c1",))], merge_membership=False)
+        outcome = await store.upsert_entities_batch([_topic("a", connectors=connectors)], merge_membership=merge)
+        assert outcome == EntityWriteOutcome(membership_only=1)
+
+    async def test_a_renamed_point_is_not_current(self) -> None:
+        db = _DB()
+        store = _store(db)
+        await store.upsert_entities_batch([_topic("a")], merge_membership=False)
+        outcome = await store.upsert_entities_batch([_topic("a", name="Renamed")], merge_membership=False)
+        assert outcome == EntityWriteOutcome(written=1)
+        assert db.points[_pid("a")]["page_content"] == "Renamed"
+
+    @pytest.mark.parametrize("merge", [True, False])
+    async def test_a_point_of_another_model_is_not_current(self, merge: bool) -> None:
+        db = _DB()
+        store = _store(db)
+        await store.upsert_entities_batch([_topic("a")], merge_membership=merge)
+        db.points[_pid("a")]["metadata"][EMBEDDING_MODEL_FIELD] = "other-model"
+        outcome = await store.upsert_entities_batch([_topic("a")], merge_membership=merge)
+        assert outcome == EntityWriteOutcome(written=1)
+        assert db.points[_pid("a")]["metadata"][EMBEDDING_MODEL_FIELD] == store._fingerprint()
+
+    @pytest.mark.parametrize(("stored", "pin", "current"), [(INT8, FP32, False), (FP32, INT8, False), (INT8, INT8, True), (INT8, None, True)])
+    def test_a_point_tagged_with_another_precision_than_the_pin_is_not_current(
+        self, stored: str, pin: str | None, current: bool,
+    ) -> None:
+        store = _store(_DB())
+        entity = _topic("a")
+        existing = {
+            "exists": True, "connectorIds": ["c1"], "recordGroupIds": [], "page_content": entity.embedding_text,
+            "metadata": {**entity.to_vector_payload(), EMBEDDING_MODEL_FIELD: store._fingerprint(), POINT_PRECISION: stored},
+        }
+        for merge in (True, False):
+            assert store._already_current(existing, entity, store._fingerprint(), pin, merge_membership=merge) is current
+
+    async def test_a_merge_into_a_stored_superset_is_current_and_keeps_the_extras(self) -> None:
+        db = _DB()
+        store = _store(db)
+        await store.upsert_entities_batch([_topic("a", connectors=("c1", "c2"))], merge_membership=False)
+        outcome = await store.upsert_entities_batch([_topic("a", connectors=("c2",))], merge_membership=True)
+        assert outcome == EntityWriteOutcome(unchanged=1)
+        assert db.points[_pid("a")]["connectorIds"] == ["c1", "c2"]
+
+    @pytest.mark.parametrize("connectors", [("c2",), ("c2", "c1")])
+    async def test_a_replace_that_shrinks_or_reorders_membership_is_not_current(self, connectors: tuple[str, ...]) -> None:
+        db = _DB()
+        store = _store(db)
+        await store.upsert_entities_batch([_topic("a", connectors=("c1", "c2"))], merge_membership=False)
+        outcome = await store.upsert_entities_batch([_topic("a", connectors=connectors)], merge_membership=False)
+        assert outcome == EntityWriteOutcome(membership_only=1)
+        assert db.points[_pid("a")]["connectorIds"] == list(connectors)
+
+    async def test_a_failed_first_read_in_replace_mode_leaves_the_judgement_to_the_locked_read(self) -> None:
+        db = _DB()
+        store = _store(db)
+        await store.upsert_entities_batch([_topic("a")], merge_membership=False)
+        db.on_read = [lambda: (_ for _ in ()).throw(RuntimeError("down"))]
+        assert await store.upsert_entities_batch([_topic("a")], merge_membership=False) == EntityWriteOutcome(unchanged=1)
+
+    async def test_writers_finding_the_point_current_keep_a_concurrent_writers_connector(self) -> None:
+        db = _DB()
+        store = _store(db)
+        await store.upsert_entities_batch([_topic("g", connectors=("c1",))], merge_membership=True)
+        outcomes = await asyncio.gather(*(
+            store.upsert_entities_batch([_topic("g", connectors=(c,))], merge_membership=True)
+            for c in ("c1", "c2", "c1", "c3", "c1")
+        ))
+        assert sorted(db.points[_pid("g")]["connectorIds"]) == ["c1", "c2", "c3"]
+        assert sum(o.unchanged + o.membership_only + o.written for o in outcomes) == 5
+
+
+def _delete_from(db: _DB):  # noqa: ANN202
+    async def _delete(org_id: str, entity_type: str, ids: list, **_: object) -> None:
+        for i in ids:
+            db.points.pop(EntityVectorStore._point_id(org_id, entity_type, i), None)
+    return _delete
+
+
+class TestDeletesRacingTheSkip:
+    """A delete judges a point by a read under its lock and relies on an upsert it missed waiting on that lock. A point
+    found current without the lock must not be skipped while such a delete may remove it unseen (``_delete_locks``).
+
+    Each race waits for the writer's unlocked read (signalled by the fake store), lets the writer take one step past
+    it, and only then lets the delete go on."""
+
+    async def test_an_unreached_delete_holding_the_lock_does_not_remove_a_point_the_writer_found_current(self) -> None:
+        db = _DB()
+        store = _store(db)
+        await store.upsert_entities_batch([_topic("e")], merge_membership=True)
+        lookup_started, edges_committed, writer_read = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def _lookup(refs: list) -> list:  # ran before the writer committed its edge: it sees no record
+            lookup_started.set()
+            await edges_committed.wait()
+            return [("topic", "e")]
+
+        with patch.object(store, "collection_exists", AsyncMock(return_value=True)), \
+                patch.object(store, "delete_entities", side_effect=_delete_from(db)):
+            deleter = asyncio.create_task(store.delete_unreached_entities(ORG, [{"id": "e", "type": "topic"}], _lookup))
+            await lookup_started.wait()
+            db.on_read = [writer_read.set]
+            # The writer: its edge committed, then the point written (the delete_unreached_entities contract).
+            writer = asyncio.create_task(store.upsert_entities_batch([_topic("e")], merge_membership=True))
+            await writer_read.wait()
+            await asyncio.sleep(0)
+            edges_committed.set()
+            await asyncio.gather(deleter, writer)
+        assert _pid("e") in db.points, "point deleted although a record links to it"
+
+    @pytest.mark.parametrize("connectors", [("c1",), ("c1", "c2")], ids=["exclusive", "shared"])
+    async def test_connector_cleanup_holding_the_lock_keeps_the_connector_of_a_point_the_writer_found_current(
+        self, connectors: tuple[str, ...],
+    ) -> None:
+        """Exclusive: the cleanup would delete the point; shared: it would strip the connector."""
+        db = _DB()
+        store = _store(db)
+        await store.upsert_entities_batch([_topic("e", connectors=connectors)], merge_membership=True)
+        retrieve, cleanup_reading, release, writer_read = store._retrieve, asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def _gated_retrieve(*args: object) -> list:  # the cleanup's locked read, held until the writer has read
+            if not cleanup_reading.is_set():
+                cleanup_reading.set()
+                await release.wait()
+            return await retrieve(*args)
+
+        async def _delete_points(collection: str, filter_expr: object, **_: object) -> None:
+            db.points.pop(_pid("e"), None)
+
+        db.delete_points = _delete_points
+        with patch.object(store, "_retrieve", side_effect=_gated_retrieve), \
+                patch.object(store, "_entities_filter", AsyncMock(return_value=None)):
+            cleanup = asyncio.create_task(store._strip_or_delete(
+                "c", [VectorPoint(id=_pid("e"), payload=dict(db.points[_pid("e")]))], ORG, "c1", set()))
+            await cleanup_reading.wait()
+            db.on_read = [writer_read.set]
+            writer = asyncio.create_task(store.upsert_entities_batch([_topic("e")], merge_membership=True))
+            await writer_read.wait()
+            await asyncio.sleep(0)
+            release.set()
+            await asyncio.gather(cleanup, writer)
+        assert "c1" in db.points.get(_pid("e"), {}).get("connectorIds", []), "connector lost although its record links to it"
+
+    async def test_a_delete_that_ends_during_the_unlocked_read_does_not_remove_the_point(self) -> None:
+        """The read took the point before the delete removed it, and returned after the delete let go of the lock."""
+        db = _DB()
+        store = _store(db)
+        await store.upsert_entities_batch([_topic("e")], merge_membership=True)
+        retrieve, read_taken, release = store._retrieve, asyncio.Event(), asyncio.Event()
+
+        async def _slow_retrieve(*args: object) -> list:  # the writer's first read: taken, then late to return
+            points = await retrieve(*args)
+            if not read_taken.is_set():
+                read_taken.set()
+                await release.wait()
+            return points
+
+        with patch.object(store, "_retrieve", side_effect=_slow_retrieve), \
+                patch.object(store, "collection_exists", AsyncMock(return_value=True)), \
+                patch.object(store, "delete_entities", side_effect=_delete_from(db)):
+            writer = asyncio.create_task(store.upsert_entities_batch([_topic("e")], merge_membership=True))
+            await read_taken.wait()
+            await store.delete_unreached_entities(ORG, [{"id": "e", "type": "topic"}], AsyncMock(return_value=[("topic", "e")]))
+            release.set()
+            await writer
+        assert _pid("e") in db.points
