@@ -550,6 +550,15 @@ describe('licence: trial, development key, purchase and renewal through the bill
         },
       };
       expect((await getRoute('plans')).status).to.equal(502);
+
+      replies['GET /v1/plans'] = {
+        status: 200,
+        body: {
+          ...prices,
+          launchOffer: { percentOff: 30, endsAt: 'not-a-date' },
+        },
+      };
+      expect((await getRoute('plans')).status).to.equal(502);
     });
   });
 

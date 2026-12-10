@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
+import { SWRConfig } from 'swr';
 import { AxiosError, AxiosHeaders } from 'axios';
 import '@/lib/__tests__/test-i18n';
 
@@ -92,11 +93,14 @@ const refusal = (reasonCode: string | undefined, message = 'The site says no.', 
   return { message, originalError: new AxiosError(message, '409', undefined, undefined, response) };
 };
 
+// A fresh SWR cache per render, so one test's prices never answer another's.
 const renderPage = () =>
   render(
-    <Theme>
-      <LicensePage />
-    </Theme>,
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <Theme>
+        <LicensePage />
+      </Theme>
+    </SWRConfig>,
   );
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
@@ -403,15 +407,79 @@ describe('License page: buying', () => {
     expect((screen.getByLabelText('Number of users') as HTMLInputElement).value).toBe('10');
   });
 
-  it('is hidden while a bought key runs, and back in its grace, when the subscription ended', async () => {
-    api.getStatus.mockResolvedValue(view({ status: 'active', license: license({ type: 'pro' }) }));
+  it('is hidden while a bought key runs or may still renew, and back in its grace once the subscription ended', async () => {
+    const grace = view({ status: 'grace', license: license({ type: 'pro' }) });
+    const sub = (status: string): SubscriptionView => ({
+      status,
+      plan: 'enterprise_annual',
+      seats: 10,
+      currentPeriodEnd: iso(-1),
+      cancelAtPeriodEnd: false,
+      licenseExpiresAt: iso(-1),
+    });
+    const cases: [LicenseStatusView, SubscriptionView | null, boolean][] = [
+      [view({ status: 'active', license: license({ type: 'pro' }) }), null, false],
+      [grace, sub('active'), false],
+      [grace, sub('past_due'), false],
+      [grace, sub('canceled'), true],
+      [grace, null, true],
+    ];
+    for (const [status, subscription, shown] of cases) {
+      api.getStatus.mockResolvedValue(status);
+      api.subscription.mockResolvedValue({ subscription, revoked: false, keyUpdated: false });
+      renderPage();
+      await waitFor(() => expect(api.subscription).toHaveBeenCalled());
+      await screen.findByText('Subscription');
+      if (shown) expect(await screen.findByRole('button', { name: 'Buy' })).toBeTruthy();
+      else expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
+      cleanup();
+      api.subscription.mockClear();
+    }
+  });
+
+  it('locks the order while the checkout opens, so the order sent is the one on screen', async () => {
+    let verified: () => void = () => undefined;
+    api.startEmailCheck.mockResolvedValue({ requestId: 'req_3', expiresAt: iso(0) });
+    api.verifyEmail.mockReturnValue(new Promise<void>((resolve) => (verified = resolve)));
+    api.checkout.mockRejectedValue(refusal('too_many_checkouts'));
     renderPage();
-    await screen.findByText('Subscription');
-    expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
-    cleanup();
-    api.getStatus.mockResolvedValue(view({ status: 'grace', license: license({ type: 'pro' }) }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    type('Number of users', '10');
+    type('Email for the receipt and the key', 'buyer@example.com');
+    click('Send code');
+    await screen.findByLabelText('6-digit code');
+    type('6-digit code', '111222');
+    click('Continue to payment');
+    await waitFor(() => expect((screen.getByLabelText('Number of users') as HTMLInputElement).disabled).toBe(true));
+    verified();
+    // A refusal unlocks it again.
+    await screen.findByRole('alert');
+    expect((screen.getByLabelText('Number of users') as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it('hides an offer whose end has passed while the page was open', async () => {
+    api.plans.mockResolvedValue({
+      plans: [{ id: 'enterprise_annual', unitAmount: 24000, currency: 'usd' }],
+      launchOffer: { percentOff: 30, endsAt: iso(-1) },
+    });
     renderPage();
-    expect(await screen.findByRole('button', { name: 'Buy' })).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    type('Number of users', '10');
+    await screen.findByText('$240.00 per user a year × 10 = $2,400.00 a year');
+    expect(screen.queryByText(/Launch offer/)).toBeNull();
+  });
+
+  it('keeps an unsent trial code on Back from another page: only the flow that left asks for a new one', async () => {
+    api.getStatus.mockResolvedValue(view());
+    api.startTrial.mockResolvedValue({ requestId: 'req_1', expiresAt: iso(0) });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Start 14-day trial' }));
+    type('Work email', 'admin@example.com');
+    click('Send code');
+    await screen.findByLabelText('6-digit code');
+    type('6-digit code', '123');
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    expect((screen.getByLabelText('6-digit code') as HTMLInputElement).value).toBe('123');
   });
 
   it('words a refused purchase plainly', async () => {

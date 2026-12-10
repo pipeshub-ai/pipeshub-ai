@@ -44793,6 +44793,8 @@ paths:
           $ref: '#/components/responses/LicenseUnauthorized'
         '403':
           $ref: '#/components/responses/LicenseNotAdmin'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
         '502':
           $ref: '#/components/responses/LicenseBillingUnreachable'
   /license/checkout:

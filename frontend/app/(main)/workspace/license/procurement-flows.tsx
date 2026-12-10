@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
 import { Button, Callout, Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { SWR_NS } from '@/lib/api/swr-cache';
 import { LicenseApi, licenseErrorReason, procurementReason } from './api';
 import type { CodeSent, InstallResult, Plan, PlansView, SubscriptionAnswer } from './types';
 import { installErrorMessage, procurementErrorMessage } from './license-text';
@@ -95,16 +97,23 @@ function EmailCode({
     setError(null);
     setBusy(true);
     try {
-      if ((await work()) === 'leaving') return;
+      if ((await work()) === 'leaving') {
+        left.current = true;
+        return;
+      }
     } catch (failure) {
       setError(errorText(failure));
     }
     setBusy(false);
   };
 
-  // Back from another page: the code was used, so ask for a new one, keeping the address.
+  // Set once `verify` sent the browser away: its code was used.
+  const left = useRef(false);
+  // Back from another page: free the buttons; if this flow was the one that left, ask for a new code, keeping the address.
   usePageRestored(() => {
     setBusy(false);
+    if (!left.current) return;
+    left.current = false;
     setCode('');
     setStep('email');
   });
@@ -245,27 +254,32 @@ export function DevelopmentFlow({ onInstalled }: { onInstalled: Installed }) {
 }
 
 /** Plan and users, then the buyer's email and its code, then the browser goes to the payment page. */
+/** The prices, with an offer whose end has already passed dropped (this browser's clock may be ahead of billing's). */
+async function fetchPlans(): Promise<PlansView> {
+  const answer = await LicenseApi.plans();
+  const ended = answer.launchOffer && Date.parse(answer.launchOffer.endsAt) <= Date.now();
+  return ended ? { ...answer, launchOffer: null } : answer;
+}
+
 export function BuyFlow() {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const [plan, setPlan] = useState<Plan>('enterprise_annual');
   const [seats, setSeats] = useState('');
-  const [prices, setPrices] = useState<PlansView | null>(null);
+  // While the address is checked and the checkout opens: the order sent is the one on screen.
+  const [submitting, setSubmitting] = useState(false);
+  usePageRestored(() => setSubmitting(false));
 
   const count = Number(seats);
   const validSeats = Number.isInteger(count) && count >= 1 && count <= MAX_SEATS;
 
-  useEffect(() => {
-    if (!open || prices) return;
-    let live = true;
-    // Without prices the form still works: Stripe's page shows the amount.
-    LicenseApi.plans()
-      .then((answer) => live && setPrices(answer))
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [open, prices]);
+  // Read again each time the form opens and every 5 minutes while it is, so an offer that ends drops out.
+  // Without prices the form still sells: Stripe's page shows the amount.
+  const { data: prices } = useSWR<PlansView>(open ? [SWR_NS.licensePlans] : null, fetchPlans, {
+    revalidateOnMount: true,
+    refreshInterval: 300_000,
+    shouldRetryOnError: false,
+  });
 
   const price = prices?.plans.find((p) => p.id === plan);
   const offer = prices?.launchOffer ?? null;
@@ -284,6 +298,7 @@ export function BuyFlow() {
             value={plan}
             onValueChange={(value) => setPlan(value as Plan)}
             aria-label={t('workspace.license.procurement.planLabel')}
+            disabled={submitting}
           >
             <RadioGroup.Item value="enterprise_annual">{t('workspace.license.procurement.planAnnual')}</RadioGroup.Item>
             <RadioGroup.Item value="enterprise_monthly">{t('workspace.license.procurement.planMonthly')}</RadioGroup.Item>
@@ -296,6 +311,7 @@ export function BuyFlow() {
             placeholder={t('workspace.license.procurement.seatsLabel')}
             value={seats}
             onChange={(e) => setSeats(e.target.value)}
+            disabled={submitting}
           />
           {price && validSeats && (
             <Text size="2" weight="medium" aria-live="polite">
@@ -331,10 +347,16 @@ export function BuyFlow() {
             emailLabel={t('workspace.license.procurement.billingEmailLabel')}
             start={(email) => LicenseApi.startEmailCheck(email)}
             verify={async (requestId, code) => {
-              await LicenseApi.verifyEmail(requestId, code);
-              const { url } = await LicenseApi.checkout(plan, count);
-              window.location.assign(url);
-              return 'leaving';
+              setSubmitting(true);
+              try {
+                await LicenseApi.verifyEmail(requestId, code);
+                const { url } = await LicenseApi.checkout(plan, count);
+                window.location.assign(url);
+                return 'leaving';
+              } catch (failure) {
+                setSubmitting(false);
+                throw failure;
+              }
             }}
             verifyLabel={t('workspace.license.procurement.continueToPayment')}
             onCancel={() => setOpen(false)}
@@ -469,7 +491,16 @@ export function CheckoutReturn({ onInstalled }: { onInstalled: Installed }) {
  * The purchased subscription: when it renews or ends, seat changes and the billing portal. Reading it also installs
  * a newer key the billing service has (a renewal), and `onKeyUpdated` then reloads the licence shown.
  */
-export function SubscriptionPanel({ onInstalled, onKeyUpdated }: { onInstalled: Installed; onKeyUpdated: () => void }) {
+export function SubscriptionPanel({
+  onInstalled,
+  onKeyUpdated,
+  onEnded,
+}: {
+  onInstalled: Installed;
+  onKeyUpdated: () => void;
+  /** Called once the subscription is read: true when it has ended (cancelled, revoked or none), so buying again is the way back. */
+  onEnded?: (ended: boolean) => void;
+}) {
   const { t, i18n } = useTranslation();
   const errorText = useErrorText();
   const [answer, setAnswer] = useState<SubscriptionAnswer | null>(null);
@@ -484,6 +515,7 @@ export function SubscriptionPanel({ onInstalled, onKeyUpdated }: { onInstalled: 
       .then((read) => {
         if (!live) return;
         setAnswer(read);
+        onEnded?.(read.revoked || !read.subscription || read.subscription.status === 'canceled');
         if (read.subscription) setSeats(String(read.subscription.seats));
         if (read.keyUpdated) onKeyUpdated();
       })

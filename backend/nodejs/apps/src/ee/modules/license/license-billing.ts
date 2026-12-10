@@ -669,7 +669,7 @@ const plansAnswer = z.object({
   launchOffer: z
     .object({
       percentOff: z.number().positive().max(100),
-      endsAt: z.string(),
+      endsAt: z.string().refine((value) => !Number.isNaN(Date.parse(value))),
     })
     .nullable(),
 });
