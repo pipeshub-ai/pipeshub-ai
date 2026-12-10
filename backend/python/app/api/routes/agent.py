@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
+from app import platform_events
 from app.agents.agent_credentials import revoke_agent_credentials
 from app.agents.agent_environment import AgentEnvironmentRefused, agent_environment
 from app.agents.agent_gates import (
@@ -206,15 +207,13 @@ from app.services.vector_db.symbol_unit_kind import (
     NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
 )
 from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
-from app.telemetry.event_buffer import record_event
-from app.telemetry.identity import domain_from_email
-from app.telemetry.modules.schema_metrics import record_schema_rejection
 from app.utils import error_class
 from app.utils.aimodels import model_default_reasoning_effort
 from app.utils.attachment_utils import (
     keep_accessible_attachments,
     resolve_attachments,  # noqa: F401 - re-exported, see above
 )
+from app.utils.email_domain import domain_from_email
 from app.utils.llm import LLM_MISSING_FOR_CHAT, LLMNotConfiguredError
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
@@ -473,7 +472,7 @@ def _route_failure(request: Request, e: BaseException, action: str, *, writes_bo
     ``_parse_request_body``). Every schema rejection is counted: one of a field we compute is our drift."""
     rejection = error_class.chain_link(e, SchemaValidationError)
     if rejection is not None:
-        record_schema_rejection(rejection.collection)
+        platform_events.emit("graph.write.rejected", collection=rejection.collection)
         refused = writes_body and rejection.collection in _CALLER_DOCUMENTS
     else:
         refused = error_class.classify_error(e) == "bad_request"
@@ -1363,7 +1362,7 @@ async def create_agent_template(request: Request) -> JSONResponse:
         except SchemaValidationError as e:
             # The body carried a value the template schema refuses: the caller's mistake, and retrying cannot help.
             # Only the field path goes back; the collection and schema detail stay out of the answer.
-            record_schema_rejection(e.collection)
+            platform_events.emit("graph.write.rejected", collection=e.collection)
             err = e.original_error
             path = ".".join(str(p) for p in err.path) if err is not None and getattr(err, "path", None) else ""
             rejected = HTTPException(status_code=400, detail=f"Invalid agent template: {path}" if path else "Invalid agent template")
@@ -3368,14 +3367,15 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 config_service=config_service, cancellation_registry=cancellation_registry,
             )
 
-        record_event("agent_run", {
-            "orgId": user_context.get("orgId"),
-            "userId": user_context.get("userId"),
-            "email": user_context.get("email"),
-            "domain": user_context.get("domain"),
-            "has_tools": bool(chat_query.tools),
-            "streaming": getattr(request.state, "chat_streaming", True),
-        })
+        platform_events.emit(
+            "agent.run.started",
+            org_id=user_context.get("orgId"),
+            user_id=user_context.get("userId"),
+            user_email=user_context.get("email"),
+            email_domain=user_context.get("domain"),
+            has_tools=bool(chat_query.tools),
+            streaming=getattr(request.state, "chat_streaming", True),
+        )
 
         # `chat_query.tools` is a FILTER over the agent's configured toolsets
         # (see the `None` "use every configured toolset" branch further
@@ -3674,7 +3674,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 if not readiness.can_send:
                     log_turn_end(
                         logger, "error", error_class="bad_request", code=readiness.blocked_code,
-                        run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                        run_id=chat_query.runId, duration_ms=round(timer.total_ms), kind="agent", user=user_context,
                         missing=sum(1 for i in readiness.unavailable_tools if i.problem != "not_authenticated"),
                         unauthenticated=sum(1 for i in readiness.unavailable_tools if i.problem == "not_authenticated"),
                     )
@@ -3752,7 +3752,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     )
                     log_turn_end(
                         logger, "error", error_class="bad_request", code=code,
-                        run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                        run_id=chat_query.runId, duration_ms=round(timer.total_ms), kind="agent", user=user_context,
                     )
                     yield _stream_error_frame(protocol, message, code=code)
                     return
@@ -3791,7 +3791,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 except SelectionTooLargeError:
                     log_turn_end(
                         logger, "error", error_class="bad_request", code="selection_too_large",
-                        run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                        run_id=chat_query.runId, duration_ms=round(timer.total_ms), kind="agent", user=user_context,
                     )
                     yield _stream_error_frame(
                         protocol, CONNECTION_LIMIT_TOO_LARGE_MESSAGE, code="selection_too_large",
@@ -4016,7 +4016,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 error_code, user_message = classify_exception(exc)
                 log_turn_end(
                     logger, "error", exc=exc, code=error_code,
-                    run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                    run_id=chat_query.runId, duration_ms=round(timer.total_ms), kind="agent", user=user_context,
                 )
                 yield _stream_error_frame(protocol, user_message, error_code)
 
