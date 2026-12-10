@@ -63,3 +63,9 @@ export interface SubscriptionAnswer {
 }
 
 export type Plan = 'enterprise_monthly' | 'enterprise_annual';
+
+/** Prices per seat in the currency's smallest unit, and the launch offer while it runs. */
+export interface PlansView {
+  plans: { id: Plan; unitAmount: number; currency: string }[];
+  launchOffer: { percentOff: number; endsAt: string } | null;
+}

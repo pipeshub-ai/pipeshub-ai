@@ -34,6 +34,7 @@ const api = vi.hoisted(() => ({
   subscription: vi.fn(),
   changeSeats: vi.fn(),
   portal: vi.fn(),
+  plans: vi.fn(),
 }));
 vi.mock('../api', async (importOriginal) => ({ ...(await importOriginal<typeof import('../api')>()), LicenseApi: api }));
 const revalidate = vi.hoisted(() => vi.fn());
@@ -104,6 +105,13 @@ beforeEach(() => {
   window.history.replaceState(null, '', '/workspace/license');
   api.getStatus.mockResolvedValue(view());
   api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
+  api.plans.mockResolvedValue({
+    plans: [
+      { id: 'enterprise_monthly', unitAmount: 2500, currency: 'usd' },
+      { id: 'enterprise_annual', unitAmount: 24000, currency: 'usd' },
+    ],
+    launchOffer: null,
+  });
 });
 afterEach(() => {
   cleanup();
@@ -315,7 +323,7 @@ describe('License page: buying', () => {
   const originalLocation = window.location;
   afterEach(() => Object.defineProperty(window, 'location', { value: originalLocation, configurable: true }));
 
-  it('asks for the plan and users, verifies the email, then sends the browser to the payment page', async () => {
+  it('keeps the order in view with its total while the email is confirmed, then sends the browser to payment', async () => {
     const assign = vi.fn();
     api.getStatus.mockResolvedValue(view({ status: 'active', license: license() }));
     api.startEmailCheck.mockResolvedValue({ requestId: 'req_3', expiresAt: iso(0) });
@@ -323,22 +331,76 @@ describe('License page: buying', () => {
     api.checkout.mockResolvedValue({ url: 'https://pay.example.test/v1/checkouts/chk_1/redirect', launchOffer: false });
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
-    fireEvent.click(screen.getByRole('radio', { name: 'Monthly' }));
-    for (const value of ['0', '2.5', '1001']) {
-      type('Number of users', value);
-      expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(true);
-    }
-    type('Number of users', '25');
-    click('Continue');
-    Object.defineProperty(window, 'location', { value: { ...originalLocation, assign }, configurable: true });
     type('Email for the receipt and the key', 'buyer@example.com');
+    for (const value of ['', '0', '2.5', '1001']) {
+      type('Number of users', value);
+      expect((screen.getByRole('button', { name: 'Send code' }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    type('Number of users', '10');
+    expect(await screen.findByText('$240.00 per user a year × 10 = $2,400.00 a year')).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'Monthly' }));
+    type('Number of users', '25');
+    expect(screen.getByText('$25.00 per user a month × 25 = $625.00 a month')).toBeTruthy();
+    expect(screen.queryByText(/Launch offer/)).toBeNull();
+    Object.defineProperty(window, 'location', { value: { ...originalLocation, assign }, configurable: true });
     click('Send code');
     await waitFor(() => expect(api.startEmailCheck).toHaveBeenCalledWith('buyer@example.com'));
+    // The order is still on screen beside the code.
+    expect(screen.getByLabelText('Number of users')).toBeTruthy();
+    expect(screen.getByText('$25.00 per user a month × 25 = $625.00 a month')).toBeTruthy();
     type('6-digit code', '111222');
     click('Continue to payment');
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://pay.example.test/v1/checkouts/chk_1/redirect'));
     expect(api.verifyEmail).toHaveBeenCalledWith('req_3', '111222');
     expect(api.checkout).toHaveBeenCalledWith('enterprise_monthly', 25);
+  });
+
+  it('shows the launch offer and the discounted first year while it runs', async () => {
+    api.plans.mockResolvedValue({
+      plans: [{ id: 'enterprise_annual', unitAmount: 24000, currency: 'usd' }],
+      launchOffer: { percentOff: 30, endsAt: '2027-03-31T23:59:59.000Z' },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    expect(
+      await screen.findByText(/Launch offer: 30% off the first 12 months of a first purchase, until March 31, 2027\./),
+    ).toBeTruthy();
+    type('Number of users', '10');
+    expect(await screen.findByText(/Your first year: \$1,680\.00\./)).toBeTruthy();
+  });
+
+  it('still sells without prices: Stripe shows the amount', async () => {
+    api.plans.mockRejectedValue(new Error('billing down'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    type('Number of users', '10');
+    type('Email for the receipt and the key', 'buyer@example.com');
+    await waitFor(() => expect(api.plans).toHaveBeenCalled());
+    expect(screen.queryByText(/per user a/)).toBeNull();
+    expect((screen.getByRole('button', { name: 'Send code' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('frees the payment button when Back brings the page out of the browser cache', async () => {
+    const assign = vi.fn();
+    api.startEmailCheck.mockResolvedValue({ requestId: 'req_3', expiresAt: iso(0) });
+    api.verifyEmail.mockResolvedValue(undefined);
+    api.checkout.mockResolvedValue({ url: 'https://pay.example.test/v1/checkouts/chk_1/redirect', launchOffer: false });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    type('Number of users', '10');
+    type('Email for the receipt and the key', 'buyer@example.com');
+    click('Send code');
+    await screen.findByLabelText('6-digit code');
+    Object.defineProperty(window, 'location', { value: { ...originalLocation, assign }, configurable: true });
+    type('6-digit code', '111222');
+    click('Continue to payment');
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    // The code was used: ask for a new one, with the address and the order kept.
+    const send = await screen.findByRole('button', { name: 'Send code' });
+    expect((send as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByLabelText('Email for the receipt and the key') as HTMLInputElement).value).toBe('buyer@example.com');
+    expect((screen.getByLabelText('Number of users') as HTMLInputElement).value).toBe('10');
   });
 
   it('words a refused purchase plainly', async () => {
@@ -348,7 +410,6 @@ describe('License page: buying', () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
     type('Number of users', '10');
-    click('Continue');
     type('Email for the receipt and the key', 'buyer@example.com');
     click('Send code');
     await screen.findByLabelText('6-digit code');
@@ -491,6 +552,11 @@ describe('License page: the subscription', () => {
     Object.defineProperty(window, 'location', { value: { ...originalLocation, assign }, configurable: true });
     click('Manage subscription');
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://billing.stripe.test/p/session/1'));
+    // Back from the portal brings the page out of the browser cache with the button still busy; it is freed.
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Manage subscription' }) as HTMLButtonElement).disabled).toBe(false),
+    );
   });
 
   it('says a revoked subscription keeps its key until the end and its grace', async () => {

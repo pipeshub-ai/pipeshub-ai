@@ -70,6 +70,7 @@ import {
   fetchSubscription,
   forgetCheckout,
   LICENSE_REVOKED,
+  plans,
   pollCheckout,
   refreshSubscriptionIfDue,
   refusedWith,
@@ -588,6 +589,11 @@ export function createLicenseRouter(
         'development',
       ),
     ),
+  );
+  router.get(
+    '/plans',
+    ...admin,
+    respond(() => plans()),
   );
   router.post(
     '/checkout',

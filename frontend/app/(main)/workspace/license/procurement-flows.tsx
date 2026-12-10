@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Button, Callout, Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { LicenseApi, licenseErrorReason, procurementReason } from './api';
-import type { CodeSent, InstallResult, Plan, SubscriptionAnswer } from './types';
+import type { CodeSent, InstallResult, Plan, PlansView, SubscriptionAnswer } from './types';
 import { installErrorMessage, procurementErrorMessage } from './license-text';
 
 type Installed = (result: InstallResult, toast: string) => void;
@@ -37,6 +37,28 @@ function ErrorCallout({ text }: { text: string | null }) {
   ) : null;
 }
 
+/**
+ * Runs `reset` when the browser shows this page again from its back-forward cache, as on Back from Stripe: the page
+ * comes back exactly as it was left, with a button still busy from sending the browser away.
+ */
+function usePageRestored(reset: () => void) {
+  const latest = useRef(reset);
+  useEffect(() => {
+    latest.current = reset;
+  });
+  useEffect(() => {
+    const shown = (event: PageTransitionEvent) => {
+      if (event.persisted) latest.current();
+    };
+    window.addEventListener('pageshow', shown);
+    return () => window.removeEventListener('pageshow', shown);
+  }, []);
+}
+
+// shortcut: amounts are in hundredths, true for USD (the only currency sold); zero-decimal currencies need Intl's digits.
+const formatMoney = (cents: number, currency: string, language: string) =>
+  new Intl.NumberFormat(language, { style: 'currency', currency: currency.toUpperCase() }).format(cents / 100);
+
 const formatDate = (iso: string, language: string) =>
   new Date(iso).toLocaleDateString(language, { dateStyle: 'long', timeZone: 'UTC' });
 
@@ -50,12 +72,15 @@ function EmailCode({
   verify,
   verifyLabel,
   onCancel,
+  ready = true,
 }: {
   emailLabel: string;
   start: (email: string) => Promise<CodeSent>;
   verify: (requestId: string, code: string) => Promise<'leaving' | void>;
   verifyLabel: string;
   onCancel: () => void;
+  /** False while what the code is for is not filled in yet: the buttons wait. */
+  ready?: boolean;
 }) {
   const { t } = useTranslation();
   const errorText = useErrorText();
@@ -76,6 +101,13 @@ function EmailCode({
     }
     setBusy(false);
   };
+
+  // Back from another page: the code was used, so ask for a new one, keeping the address.
+  usePageRestored(() => {
+    setBusy(false);
+    setCode('');
+    setStep('email');
+  });
 
   const sendCode = () =>
     run(async () => {
@@ -102,7 +134,11 @@ function EmailCode({
             }}
           />
           <Flex gap="2">
-            <Button onClick={() => void sendCode()} disabled={!EMAIL.test(email.trim()) || busy} loading={busy}>
+            <Button
+              onClick={() => void sendCode()}
+              disabled={!ready || !EMAIL.test(email.trim()) || busy}
+              loading={busy}
+            >
               {t('workspace.license.procurement.sendCode')}
             </Button>
             {/* Locked while a request runs, so its answer never reopens a flow that was cancelled. */}
@@ -129,7 +165,7 @@ function EmailCode({
           <Flex gap="2">
             <Button
               onClick={() => void run(() => verify(requestId, code))}
-              disabled={code.length !== 6 || busy}
+              disabled={!ready || code.length !== 6 || busy}
               loading={busy}
             >
               {verifyLabel}
@@ -210,55 +246,87 @@ export function DevelopmentFlow({ onInstalled }: { onInstalled: Installed }) {
 
 /** Plan and users, then the buyer's email and its code, then the browser goes to the payment page. */
 export function BuyFlow() {
-  const { t } = useTranslation();
-  const [step, setStep] = useState<'closed' | 'order' | 'email'>('closed');
+  const { t, i18n } = useTranslation();
+  const [open, setOpen] = useState(false);
   const [plan, setPlan] = useState<Plan>('enterprise_annual');
   const [seats, setSeats] = useState('');
+  const [prices, setPrices] = useState<PlansView | null>(null);
 
   const count = Number(seats);
   const validSeats = Number.isInteger(count) && count >= 1 && count <= MAX_SEATS;
+
+  useEffect(() => {
+    if (!open || prices) return;
+    let live = true;
+    // Without prices the form still works: Stripe's page shows the amount.
+    LicenseApi.plans()
+      .then((answer) => live && setPrices(answer))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [open, prices]);
+
+  const price = prices?.plans.find((p) => p.id === plan);
+  const offer = prices?.launchOffer ?? null;
+  const yearly = plan === 'enterprise_annual';
+  const money = (cents: number) => (price ? formatMoney(cents, price.currency, i18n.language) : '');
 
   return (
     <SettingsSection
       title={t('workspace.license.procurement.buyTitle')}
       description={t('workspace.license.procurement.buyDescription')}
     >
-      <Flex direction="column" gap="3">
-        {step === 'closed' && (
-          <Flex>
-            <Button onClick={() => setStep('order')}>{t('workspace.license.procurement.buy')}</Button>
-          </Flex>
-        )}
-        {step === 'order' && (
-          <>
-            <RadioGroup.Root
-              value={plan}
-              onValueChange={(value) => setPlan(value as Plan)}
-              aria-label={t('workspace.license.procurement.planLabel')}
-            >
-              <RadioGroup.Item value="enterprise_annual">{t('workspace.license.procurement.planAnnual')}</RadioGroup.Item>
-              <RadioGroup.Item value="enterprise_monthly">{t('workspace.license.procurement.planMonthly')}</RadioGroup.Item>
-            </RadioGroup.Root>
-            <TextField.Root
-              type="number"
-              min={1}
-              max={MAX_SEATS}
-              aria-label={t('workspace.license.procurement.seatsLabel')}
-              placeholder={t('workspace.license.procurement.seatsLabel')}
-              value={seats}
-              onChange={(e) => setSeats(e.target.value)}
-            />
-            <Flex gap="2">
-              <Button onClick={() => setStep('email')} disabled={!validSeats}>
-                {t('workspace.license.procurement.continue')}
-              </Button>
-              <Button variant="soft" color="gray" onClick={() => setStep('closed')}>
-                {t('workspace.license.procurement.cancel')}
-              </Button>
-            </Flex>
-          </>
-        )}
-        {step === 'email' && (
+      {open ? (
+        // One form: the order stays in view, and can still change, while the address is confirmed.
+        <Flex direction="column" gap="3">
+          <RadioGroup.Root
+            value={plan}
+            onValueChange={(value) => setPlan(value as Plan)}
+            aria-label={t('workspace.license.procurement.planLabel')}
+          >
+            <RadioGroup.Item value="enterprise_annual">{t('workspace.license.procurement.planAnnual')}</RadioGroup.Item>
+            <RadioGroup.Item value="enterprise_monthly">{t('workspace.license.procurement.planMonthly')}</RadioGroup.Item>
+          </RadioGroup.Root>
+          <TextField.Root
+            type="number"
+            min={1}
+            max={MAX_SEATS}
+            aria-label={t('workspace.license.procurement.seatsLabel')}
+            placeholder={t('workspace.license.procurement.seatsLabel')}
+            value={seats}
+            onChange={(e) => setSeats(e.target.value)}
+          />
+          {price && validSeats && (
+            <Text size="2" weight="medium" aria-live="polite">
+              {t(yearly ? 'workspace.license.procurement.totalYearly' : 'workspace.license.procurement.totalMonthly', {
+                price: money(price.unitAmount),
+                users: count,
+                total: money(price.unitAmount * count),
+              })}
+            </Text>
+          )}
+          {offer && (
+            <Callout.Root color="green" size="1">
+              <Callout.Text>
+                {t('workspace.license.procurement.launchOffer', {
+                  percent: offer.percentOff,
+                  date: formatDate(offer.endsAt, i18n.language),
+                })}
+                {price && validSeats && (
+                  <>
+                    {' '}
+                    {t(
+                      yearly
+                        ? 'workspace.license.procurement.launchOfferYearly'
+                        : 'workspace.license.procurement.launchOfferMonthly',
+                      { total: money(Math.round(price.unitAmount * count * (1 - offer.percentOff / 100))) },
+                    )}
+                  </>
+                )}
+              </Callout.Text>
+            </Callout.Root>
+          )}
           <EmailCode
             emailLabel={t('workspace.license.procurement.billingEmailLabel')}
             start={(email) => LicenseApi.startEmailCheck(email)}
@@ -269,10 +337,15 @@ export function BuyFlow() {
               return 'leaving';
             }}
             verifyLabel={t('workspace.license.procurement.continueToPayment')}
-            onCancel={() => setStep('order')}
+            onCancel={() => setOpen(false)}
+            ready={validSeats}
           />
-        )}
-      </Flex>
+        </Flex>
+      ) : (
+        <Flex>
+          <Button onClick={() => setOpen(true)}>{t('workspace.license.procurement.buy')}</Button>
+        </Flex>
+      )}
     </SettingsSection>
   );
 }
@@ -439,6 +512,9 @@ export function SubscriptionPanel({ onInstalled, onKeyUpdated }: { onInstalled: 
     }
     setBusy(null);
   };
+
+  // Back from Stripe's portal: the page returns with the button still busy.
+  usePageRestored(() => setBusy(null));
 
   const openPortal = async () => {
     setError(null);

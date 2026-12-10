@@ -44740,6 +44740,61 @@ paths:
           $ref: '#/components/responses/LicenseBillingRateLimited'
         '502':
           $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/plans:
+    get:
+      tags:
+        - Organizations
+      summary: Prices and the launch offer for the buy form
+      description: |
+        The billing service's list prices per user for each plan, and its launch offer while one runs, shown on the
+        licence page before buying. For display only: Stripe's page charges, and decides whether the offer applies.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: getLicensePlans
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      responses:
+        '200':
+          description: The plans and the offer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plans, launchOffer]
+                additionalProperties: false
+                properties:
+                  plans:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, unitAmount, currency]
+                      additionalProperties: false
+                      properties:
+                        id:
+                          type: string
+                          enum: [enterprise_monthly, enterprise_annual]
+                        unitAmount:
+                          type: integer
+                          description: Per user per billing period, in the currency's smallest unit (cents).
+                        currency:
+                          type: string
+                          description: Lowercase ISO 4217 code, such as usd.
+                  launchOffer:
+                    type: object
+                    nullable: true
+                    required: [percentOff, endsAt]
+                    additionalProperties: false
+                    description: Null when no offer runs.
+                    properties:
+                      percentOff: { type: number }
+                      endsAt: { type: string, format: date-time }
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
   /license/checkout:
     post:
       tags:

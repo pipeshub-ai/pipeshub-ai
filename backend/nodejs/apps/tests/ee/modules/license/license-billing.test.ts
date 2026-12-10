@@ -525,6 +525,34 @@ describe('licence: trial, development key, purchase and renewal through the bill
     });
   });
 
+  describe('plans', () => {
+    it('passes on the prices and the launch offer, and refuses an answer of the wrong shape', async () => {
+      const prices = {
+        plans: [
+          { id: 'enterprise_monthly', unitAmount: 2500, currency: 'usd' },
+          { id: 'enterprise_annual', unitAmount: 24000, currency: 'usd' },
+        ],
+        launchOffer: { percentOff: 30, endsAt: '2027-03-31T23:59:59.000Z' },
+      };
+      replies['GET /v1/plans'] = {
+        status: 200,
+        body: { ...prices, extra: 'dropped' },
+      };
+      const answer = await getRoute('plans');
+      expect(answer.status).to.equal(200);
+      expect(answer.json).to.deep.equal(prices);
+
+      replies['GET /v1/plans'] = {
+        status: 200,
+        body: {
+          plans: [{ id: 'enterprise_annual', unitAmount: '240' }],
+          launchOffer: null,
+        },
+      };
+      expect((await getRoute('plans')).status).to.equal(502);
+    });
+  });
+
   describe('checkout', () => {
     const started = (
       url = `${billingUrl}/v1/checkouts/${CHECKOUT}/redirect`,
