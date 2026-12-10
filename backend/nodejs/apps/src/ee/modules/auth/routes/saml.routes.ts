@@ -86,7 +86,7 @@ import { EncryptionService } from '../../../../libs/encryptor/encryptor';
 import { loadConfigurationManagerConfig } from '../../../../modules/configuration_manager/config/config';
 import { configPaths } from '../../../../modules/configuration_manager/paths/paths';
 import { auditedConfigStore } from '../../../../modules/configuration_manager/utils/config-audit';
-import { updateConfig } from '../../../../libs/secrets/updateConfig';
+import { replaceConfig } from '../../../../libs/secrets/updateConfig';
 import { deriveNameFromEmail } from '../../../../utils/generic-functions';
 import type { ICacheService } from '../../../../libs/services/cache/cacheService.interface';
 
@@ -791,13 +791,13 @@ export function createSamlConfigRouter(container: Container): Router {
         const { entryPoint, emailKey, enableJit, samlPlatform } = body;
         const certificate = cleanCertificate(body.certificate);
         // A stored value that cannot be read answers 503 instead of being replaced (an admin's explicit replace aside).
-        await updateConfig(adminStore, encryption(), configPaths.auth.sso, () => ({
+        await replaceConfig(adminStore, encryption(), configPaths.auth.sso, {
           certificate,
           entryPoint,
           emailKey,
           enableJit: enableJit ?? true,
           samlPlatform,
-        }));
+        });
         // Every API process reads the settings per request, so nothing is reloaded here.
         res.status(200).json({ message: 'Sso config created successfully' });
       } catch (error) {

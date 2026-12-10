@@ -48,7 +48,11 @@ export async function writeChatPanelPreference(
 ): Promise<ChatPanelPreference> {
   const now = await readChatPanelPreference(kv, orgId, userId);
   if (change.openByDefault === true && !now.openByDefault)
-    await kv.compareAndSet<string>(keyOf(orgId, userId, 'openByDefault'), null, ON);
+    await kv.compareAndSet<string>(
+      keyOf(orgId, userId, 'openByDefault'),
+      null,
+      ON,
+    );
   if (change.openByDefault === false && now.openByDefault)
     await kv.delete(keyOf(orgId, userId, 'openByDefault'));
   if (change.introSeen === true && !now.introSeen)

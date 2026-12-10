@@ -18,7 +18,6 @@ from unittest.mock import patch
 
 import pytest
 
-from app.config.key_value_store import KeyValueStore
 from tests.integration.kv.kv_contract import KvStoreContract
 from tests.support import it_backends
 
@@ -33,6 +32,8 @@ async def _cas(store: KeyValueStore, key: str, expected: object, new: object) ->
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from app.config.key_value_store import KeyValueStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 # One key for the store and the service over it, strong enough for the hardened profile tests/conftest.py sets.

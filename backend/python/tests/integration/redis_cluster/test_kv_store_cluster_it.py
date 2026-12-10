@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import TYPE_CHECKING
 
 import pytest
 
-from app.config.key_value_store import KeyValueStore
 from app.config.providers.redis.redis_store import RedisDistributedKeyValueStore
+
+if TYPE_CHECKING:
+    from app.config.key_value_store import KeyValueStore
 
 
 async def _cas(store: KeyValueStore, key: str, expected: object, new: object) -> bool:
