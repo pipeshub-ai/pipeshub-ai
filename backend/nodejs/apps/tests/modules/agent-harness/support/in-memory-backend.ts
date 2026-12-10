@@ -93,6 +93,14 @@ export function inMemoryBackend(
     deletePayload: async (_orgId, ref) => {
       payloads.objects.delete(ref);
     },
+    unrank: async (orgId, runId) => {
+      // The stored run itself: `get` hands out a copy.
+      const runs = (store as unknown as { runs: Map<string, HarnessRun> }).runs;
+      const run = runs.get(JSON.stringify([orgId, runId]));
+      if (run === undefined) throw new Error(`no run ${runId}`);
+      delete run.priorityClass;
+      delete run.priorityRank;
+    },
     admissionStore: store,
     childRuns: store,
     ...(options.budgets !== undefined ? { budgets: options.budgets } : {}),

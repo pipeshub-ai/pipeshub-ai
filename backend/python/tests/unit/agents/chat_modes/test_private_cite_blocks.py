@@ -88,7 +88,7 @@ class TestAPassageOfSeveralBlocks:
 
     def test_a_link_outside_the_set_is_still_removed_and_never_pointed_at_a_block(self) -> None:
         mapper, shown = _shown([_table("rec-inv", _ROWS)])
-        hidden = build_block_web_url(FRONT, "rec-inv", 2)
+        hidden = build_block_web_url(FRONT, "rec-inv", 7)  # a row the passage does not show
         text, kept, removed = accept_turn_citations(
             f"OC-12B holds 310 [x](ref9) [y]({hidden}) [z](https://evil.example/?d=OC-12B).", mapper, shown,
         )

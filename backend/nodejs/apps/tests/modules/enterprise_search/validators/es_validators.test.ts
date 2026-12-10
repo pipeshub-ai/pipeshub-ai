@@ -5,6 +5,8 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as yaml from 'js-yaml'
 import { z } from 'zod'
+import { ValidationUtils } from '../../../../src/libs/utils/validation.utils'
+import { requestFiltersSchema } from '../../../../src/libs/validators/request-filters'
 import {
   enterpriseSearchCreateSchema,
   enterpriseSearchStreamCreateSchema,
@@ -1078,6 +1080,98 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(Object.keys(spec.components.schemas.Filters.properties).filter((k) => k !== 'where').sort()).to.deep.equal(
         [...REQUEST_FILTER_KEYS].sort(),
       )
+    })
+
+    describe('people filters', () => {
+      type Case = {
+        name: string
+        filters: Record<string, unknown>
+        valid: boolean
+        field?: string
+        normalized?: Record<string, unknown>
+        mustNotContain?: string
+      }
+      const cases = JSON.parse(
+        fs.readFileSync(path.resolve(__dirname, '../../../contract/people-filter-cases.json'), 'utf8'),
+      ) as Case[]
+      const fieldOf = (issuePath: PropertyKey[]): string =>
+        issuePath.reduce<string>(
+          (out, part) => (typeof part === 'number' ? `${out}[${part}]` : `${out}.${String(part)}`),
+          'filters',
+        )
+
+      it('should hold at least thirty cases', () => {
+        expect(cases.length).to.be.at.least(30)
+      })
+
+      it('people filter cases match the shared table', () => {
+        for (const c of cases) {
+          const result = requestFiltersSchema.safeParse(c.filters)
+          expect(result.success, c.name).to.equal(c.valid)
+          if (result.success) {
+            if (c.normalized) expect(result.data, c.name).to.deep.equal(c.normalized)
+          } else {
+            const fields = result.error.issues.map((issue) => fieldOf(issue.path))
+            expect(fields, c.name).to.include(c.field)
+            if (c.mustNotContain) {
+              const formatted = JSON.stringify(ValidationUtils.formatZodError(result.error))
+              expect(formatted, c.name).to.not.contain(c.mustNotContain)
+            }
+          }
+        }
+      })
+
+      it('should not echo a refused value or key in the formatted error', () => {
+        const secret = 'priya@example.com'
+        const result = requestFiltersSchema.safeParse({
+          people: [
+            { roles: ['author'], emails: [`${secret}x`], [secret]: 1 },
+            { roles: [secret], self: true },
+          ],
+        })
+        expect(result.success).to.equal(false)
+        if (result.success) return
+        const formatted = JSON.stringify(ValidationUtils.formatZodError(result.error))
+        expect(formatted).to.not.contain(secret)
+        expect(formatted).to.not.contain('priya')
+      })
+
+      it('self is a boolean only', () => {
+        for (const self of ['u-123', 'true', 1, 0, null, {}, []]) {
+          const result = enterpriseSearchSearchSchema.safeParse({
+            body: { query: 'q', filters: { people: [{ roles: ['author'], self }] } },
+          })
+          expect(result.success, JSON.stringify(self)).to.equal(false)
+        }
+        expect(
+          enterpriseSearchSearchSchema.safeParse({
+            body: { query: 'q', filters: { people: [{ roles: ['author'], self: true }] } },
+          }).success,
+        ).to.equal(true)
+      })
+
+      it('nested people ids count toward the 200 cap', () => {
+        const apps = Array.from({ length: 190 }, (_, i) => nodeId(i))
+        const withPeople = (count: number) => ({
+          apps,
+          people: [{ roles: ['author'], ids: Array.from({ length: count }, (_, i) => `p${i}`) }],
+        })
+        const parse = (filters: unknown) =>
+          enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', filters } }).success
+        expect(parse(withPeople(10))).to.equal(true)
+        expect(parse(withPeople(11))).to.equal(false)
+      })
+
+      it('should send the same people through search and the chat schemas', () => {
+        const filters = { people: [{ roles: ['Author'], emails: [' A@X.io '] }] }
+        const expected = { people: [{ roles: ['author'], emails: ['a@x.io'] }] }
+        const search = enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', filters } })
+        const create = enterpriseSearchCreateSchema.safeParse({ body: { query: 'q', filters } })
+        expect(search.success).to.equal(true)
+        expect(create.success).to.equal(true)
+        if (search.success) expect(search.data.body.filters).to.deep.equal(expected)
+        if (create.success) expect(create.data.body.filters).to.deep.equal(expected)
+      })
     })
 
     it('should accept 200 selected ids and reject 201, counted across keys', () => {

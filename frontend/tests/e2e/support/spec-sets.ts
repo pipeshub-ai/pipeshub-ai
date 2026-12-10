@@ -82,6 +82,9 @@ const QA_INDEXED = [String.raw`qa/indexed-journey-.*\.spec\.ts`];
 // Browser performance specs (EV-15, PF-17): every API is served by the spec itself, so they need only the built app.
 const PERF = [String.raw`perf/.*\.spec\.ts`];
 
+// UI journeys whose every API the spec serves (page.route): they need only the built app, no stack and no model.
+const SERVED_UI = [String.raw`author-filters/.*\.spec\.ts`];
+
 // What the authenticated project leaves to others: the login page, setup, seed, first-run and responsive folders.
 const OWN_PROJECTS = [String.raw`auth/login\.spec\.ts`, 'setup/.*', 'seed/.*', 'first-run/.*', 'responsive/.*'];
 
@@ -90,6 +93,7 @@ export interface SpecSets {
   harness: RegExp[];
   harnessEngine: RegExp[];
   perf: RegExp[];
+  servedUi: RegExp[];
   qaUx: RegExp[];
   qaUxEngine: RegExp[];
   qaLatency: RegExp[];
@@ -110,6 +114,7 @@ export function specSets(e2eDir: string): SpecSets {
   const harness = HARNESS.map(under);
   const harnessEngine = HARNESS_ENGINE.map(under);
   const perf = PERF.map(under);
+  const servedUi = SERVED_UI.map(under);
   const qaUx = QA_UX.map(under);
   const qaUxEngine = QA_UX_ENGINE.map(under);
   const qaLatency = QA_LATENCY.map(under);
@@ -119,11 +124,12 @@ export function specSets(e2eDir: string): SpecSets {
     harness,
     harnessEngine,
     perf,
+    servedUi,
     qaUx,
     qaUxEngine,
     qaLatency,
     qaIndexed,
-    notAuthenticated: [...OWN_PROJECTS.map(under), ...ai, ...harness, ...harnessEngine, ...perf, ...qaUx, ...qaUxEngine, ...qaLatency, ...qaIndexed],
+    notAuthenticated: [...OWN_PROJECTS.map(under), ...ai, ...harness, ...harnessEngine, ...perf, ...servedUi, ...qaUx, ...qaUxEngine, ...qaLatency, ...qaIndexed],
     setup: under(String.raw`setup/.*\.setup\.ts`),
     seed: under(String.raw`seed/.*\.spec\.ts`),
     firstRun: under(String.raw`first-run/.*\.spec\.ts`),

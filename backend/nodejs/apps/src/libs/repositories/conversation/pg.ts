@@ -2281,9 +2281,18 @@ export class PgConversationRepository
     agentKey: string,
     deletedBy: string | null,
     tx?: Tx,
+    keep: readonly string[] = [],
   ): Promise<number> {
     if (!agentKey) return 0;
-    return this.softDeleteWhere(orgId, 'agent', agentKey, deletedBy, tx);
+    return this.softDeleteWhere(
+      orgId,
+      'agent',
+      agentKey,
+      deletedBy,
+      tx,
+      undefined,
+      keep,
+    );
   }
 
   async liveSessionIdsOfProject(
@@ -2337,15 +2346,17 @@ export class PgConversationRepository
     deletedBy: string | null,
     tx?: Tx,
     deletedAt?: number,
+    keep: readonly string[] = [],
   ): Promise<number> {
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const now = new Date();
+      const kept = keep.flatMap((id) => oidOf(id) ?? []);
       const { rowCount } = await k.query(
         by === 'agent'
           ? `/* pipeshub:conversation.soft_delete_by_agent */ UPDATE conversation.chat_sessions SET is_deleted = true,
               deleted_by = COALESCE($3, deleted_by), last_activity_at = $4, updated_at = $4, deleted_at = $5
-              WHERE org_id = $1 AND agent_key = $2 AND NOT is_deleted`
+              WHERE org_id = $1 AND agent_key = $2 AND NOT is_deleted AND id <> ALL($6::text[])`
           : by === 'project'
             ? `/* pipeshub:conversation.soft_delete_by_project */ UPDATE conversation.chat_sessions SET is_deleted = true,
               deleted_by = COALESCE($3, deleted_by), last_activity_at = $4, updated_at = $4, deleted_at = $5
@@ -2359,6 +2370,7 @@ export class PgConversationRepository
           (deletedBy && oidOf(deletedBy)) || null,
           now,
           deletedAt ?? now.getTime(),
+          ...(by === 'agent' ? [kept] : []),
         ],
       );
       return rowCount ?? 0;
@@ -3370,6 +3382,7 @@ export class PgConversationRepository
       state: ClosedShareRequestState;
       by?: readonly string[];
       notSince?: string | null;
+      quiet?: boolean;
     },
     tx?: Tx,
   ): Promise<string[]> {

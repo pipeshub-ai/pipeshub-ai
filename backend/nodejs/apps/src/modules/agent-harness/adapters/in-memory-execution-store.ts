@@ -996,7 +996,8 @@ export class InMemoryExecutionStore
       (run) =>
         (worker === undefined || missingFor(run, worker).length === 0) &&
         (order.above === undefined ||
-          (run.priorityRank ?? 0) < priorityRank(order.above)),
+          (run.priorityRank ?? priorityRank(priorityClassOf(run))) <
+            priorityRank(order.above)),
     );
     // A stable sort: within a class the due order stands, as the Mongo index's notBefore does.
     const ordered = order.floor

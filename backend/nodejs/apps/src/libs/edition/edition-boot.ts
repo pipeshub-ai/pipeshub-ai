@@ -23,6 +23,8 @@ export interface EditionCspSources {
 export interface EditionContainers {
   entityManager?: Container;
   auth?: Container;
+  /** OAuth apps, personal access tokens and service tokens. */
+  oauthProvider?: Container;
   mcpServers?: Container;
   skills?: Container;
 }

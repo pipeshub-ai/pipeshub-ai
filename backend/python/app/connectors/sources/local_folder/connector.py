@@ -36,6 +36,7 @@ from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.record_pages import iter_record_pages
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
@@ -681,21 +682,17 @@ class FolderConnector(BaseConnector):
 
         With *kinds*, also each record's (type, mime)."""
         ids: dict[str, str] = {}
-        offset = 0
-        statuses = [s.value for s in ProgressStatus]
         try:
-            while True:
-                page = await self.data_entities_processor.get_records_by_status(
-                    self.connector_id, statuses, limit=PRUNE_PAGE, offset=offset,
-                    visibility=RecordVisibility.ALL,
-                )
-                if not page:
-                    return ids
+            # No status filter: every record of the connector, trash included. A listing of all eight
+            # statuses is the same set but not a sargable predicate.
+            async for page in iter_record_pages(
+                self.data_entities_processor.get_records_by_status, self.connector_id, None, page_size=PRUNE_PAGE, visibility=RecordVisibility.ALL,
+            ):
                 for r in page:
                     ids[r.external_record_id] = r.id
                     if kinds is not None:
                         kinds[r.external_record_id] = (getattr(r.record_type, "value", r.record_type), getattr(r, "mime_type", None))
-                offset += len(page)
+            return ids
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -50,6 +50,9 @@ _reported_given_up: set[str] = set()
 
 
 STATE_DIRECTORY = "/services/indexing/pointsRepair/"
+# Daily: the virtual record guard keeps new records from losing their points, so the sweep heals an old backlog or a vector
+# store loss, and an hourly pass over every organisation buys nothing for its cost.
+DEFAULT_INTERVAL_S = 86_400.0
 
 
 def state_key(org_id: str) -> str:
@@ -59,7 +62,7 @@ def state_key(org_id: str) -> str:
 @dataclass(frozen=True)
 class RepairSettings:
     mode: str = MODE_ON
-    interval_s: float = 3600.0
+    interval_s: float = DEFAULT_INTERVAL_S
     grace_ms: int = 900_000
     max_requeues: int = 20
     page_size: int = 500
@@ -70,7 +73,7 @@ class RepairSettings:
         mode = (os.getenv("POINTS_REPAIR_MODE") or MODE_ON).strip().lower()
         return cls(
             mode=mode if mode in (MODE_OFF, MODE_DRY_RUN, MODE_ON) else MODE_ON,
-            interval_s=_env_float("POINTS_REPAIR_INTERVAL_SECONDS", 3600.0),
+            interval_s=_env_float("POINTS_REPAIR_INTERVAL_SECONDS", DEFAULT_INTERVAL_S),
             grace_ms=int(_env_float("POINTS_REPAIR_GRACE_SECONDS", 900.0) * 1000),
             max_requeues=int(_env_float("POINTS_REPAIR_MAX_REQUEUES", 20)),
             page_size=max(1, int(_env_float("POINTS_REPAIR_PAGE_SIZE", 500))),

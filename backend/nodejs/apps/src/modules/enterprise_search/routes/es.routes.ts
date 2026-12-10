@@ -34,7 +34,8 @@ import {
   webSurface,
 } from '../../agent-harness/transport/chat-turn-route';
 import { Container } from 'inversify';
-import { createSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
+import { createSessionRoles as createStoredSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
+import type { SessionRoleLookup } from '../../agent-harness/ports/session-roles';
 import { refuseNonOwnerTurns, storedAsker } from '../utils/turn-role-guard';
 import { forkConversation as forkConversationPrivately } from '../controller/session-fork.controller';
 import {
@@ -47,6 +48,7 @@ import {
   recordsByPerson,
   recordsByValue,
   recordsByEntities,
+  searchPeople,
 } from '../controller/exact_search.controller';
 import multer from 'multer';
 import { createMulter } from '../../../libs/utils/multer.utils';
@@ -159,6 +161,7 @@ import {
   enterpriseSearchEntityRecordsSchema,
   enterpriseSearchCoMentionedSchema,
   enterpriseSearchRecordsByPersonSchema,
+  enterpriseSearchPeopleSchema,
   enterpriseSearchRecordsByValueSchema,
   enterpriseSearchRecordsByEntitiesSchema,
   enterpriseSearchSearchHistorySchema,
@@ -292,6 +295,10 @@ export function createConversationalRouter(container: Container): Router {
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);
   const extensions = conversationExtensions().routes;
+  // The participants' roles the role guards below read: the build's own, when its access is more than the
+  // conversation's direct shares (a team's role, say); otherwise the stored shares'.
+  const createSessionRoles = (): SessionRoleLookup =>
+    extensions.sessionRoles(container) ?? createStoredSessionRoles();
   // SEC-CR-07: a pasted secret never reaches validation, routing or storage; SEC-C-01: nor is an anonymous body scanned.
   const authMiddleware = scanAfterAuthentication(
     container.get<AuthMiddleware>('AuthMiddleware'),
@@ -1112,6 +1119,18 @@ export function createSemanticSearchRouter(container: Container): Router {
     ),
     entityCapabilities(appConfig),
   );
+  // People to pick in a people filter. Registered above `/:searchId`, so `people` is never read as a search id.
+  router.get(
+    '/people',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- used as a method reference by every route in this file
+    authMiddleware.authenticate,
+    requireScopes(
+      OAuthScopeNames.SEMANTIC_READ,
+      OAuthScopeNames.SEMANTIC_WRITE,
+    ),
+    ValidationMiddleware.validate(enterpriseSearchPeopleSchema),
+    searchPeople(appConfig),
+  );
   entityRoute(
     '/entities/records',
     enterpriseSearchEntityRecordsSchema,
@@ -1235,6 +1254,10 @@ export function createAgentConversationalRouter(container: Container): Router {
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);
   const extensions = conversationExtensions().routes;
+  // The participants' roles the role guards below read: the build's own, when its access is more than the
+  // conversation's direct shares (a team's role, say); otherwise the stored shares'.
+  const createSessionRoles = (): SessionRoleLookup =>
+    extensions.sessionRoles(container) ?? createStoredSessionRoles();
   // SEC-CR-07: a pasted secret never reaches validation, routing or storage; SEC-C-01: nor is an anonymous body scanned.
   const authMiddleware = scanAfterAuthentication(
     container.get<AuthMiddleware>('AuthMiddleware'),
