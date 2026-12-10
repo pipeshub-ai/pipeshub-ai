@@ -282,6 +282,7 @@ class TestIndexRecordSummary:
         vs.get_embedding_model_instance = AsyncMock(return_value=False)
         vs.delete_blocks_by_ids = AsyncMock()
         vs._process_document_chunks = AsyncMock()
+        vs._verify_complete = AsyncMock(return_value=set())  # the summary point is stored (a missing one fails the record)
 
         metadata = SemanticMetadata(summary="A short document summary.")
         await vs.index_record_summary("rec-1", "vrid-1", "org-1", metadata)
@@ -299,6 +300,7 @@ class TestIndexRecordSummary:
         vs.get_embedding_model_instance = AsyncMock(return_value=False)
         vs.delete_blocks_by_ids = AsyncMock()
         vs._process_document_chunks = AsyncMock()
+        vs._verify_complete = AsyncMock(return_value=set())  # the summary point is stored (a missing one fails the record)
 
         metadata = SemanticMetadata(summary="Already embedded path.")
         await vs.index_record_summary("rec-1", "vrid-1", "org-1", metadata)
@@ -2728,7 +2730,7 @@ class TestRecordSummaryEmbeddingInit:
         vs.dense_embeddings = None
         vs._build_record_summary_document = MagicMock(return_value={"doc": 1})
         vs._bind_membership = AsyncMock(return_value=None)
-        vs._write_and_verify = AsyncMock()
+        vs._write_and_verify = AsyncMock(return_value=set())
 
         order = []
 

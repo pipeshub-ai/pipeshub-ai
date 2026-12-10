@@ -2534,7 +2534,7 @@ class VectorStore(Transformer):
                 own = _PointLog()
                 handle = _POINTED.set(own)
                 try:
-                    await self._write_and_verify([summary_doc], record_id, collection_name)
+                    missing = await self._write_and_verify([summary_doc], record_id, collection_name)
                 finally:
                     _POINTED.reset(handle)
                     reset_membership_context(tokens)
@@ -2543,6 +2543,12 @@ class VectorStore(Transformer):
                 # The membership and the stamp were read before the embedding: what changed meanwhile is applied now, as for the other points
                 await self._resync_membership_after_write(virtual_record_id, record_id)
                 await self._check_for_leaks(collection_name, org_id, virtual_record_id)
+        if missing:
+            # The old summary is already deleted and this write holds no lease, so nothing sends it again: the record fails.
+            raise IndexingError(
+                f"The summary of record {record_id} is missing from the vector store after its write",
+                details={"record_id": record_id},
+            )
         self.logger.debug("Indexed record summary for record %s", record_id)
 
     async def _collection_with_model(self, org_id: str, record: Optional["Record"]) -> str:
@@ -2594,9 +2600,10 @@ class VectorStore(Transformer):
             tokens = await self._bind_membership(virtual_record_id, org_id=org_id)
             try:
                 missing = await self._write_and_verify(documents, record_id, collection_name)
-                stale = await self._drop_superseded_units(
+                stale, residue_missing = await self._drop_superseded_units(
                     documents, groups, await stored_now(), record_id, virtual_record_id, org_id, context, collection_name,
-                ) if stored_now else set()
+                ) if stored_now else (set(), set())
+                missing |= residue_missing
             finally:
                 reset_membership_context(tokens)
             # What changed in the membership while the units were embedded is applied now, as for the other points.
@@ -2613,8 +2620,9 @@ class VectorStore(Transformer):
     async def _drop_superseded_units(
         self, documents: list[Document], groups: list, now: BlocksContainer | None, record_id: str,
         virtual_record_id: str, org_id: str, context: str, collection_name: str,
-    ) -> set[str]:
-        """Remove the units just written that the stored record ``now`` no longer holds; returns their ids.
+    ) -> tuple[set[str], set[str]]:
+        """Remove the units just written that the stored record ``now`` no longer holds; returns their ids, and the point ids of
+        the replacement residue still missing after its write (the old residue is already deleted then, so the caller must fail).
 
         A class id it no longer holds is removed (a kept id's unit stays: no reconcile re-embeds an
         unchanged class), and a residue built from older text is replaced by the current one.
@@ -2630,9 +2638,10 @@ class VectorStore(Transformer):
         if stale:
             # Nothing else would remove them: no stored metadata names these ids any more.
             await self.delete_blocks_by_ids(stale, virtual_record_id, collection_name, org_id=org_id)
+        missing: set[str] = set()
         if residue_now and code_residue_block_id(virtual_record_id) in stale:
-            await self._write_and_verify(residue_now, record_id, collection_name)
-        return stale
+            missing = await self._write_and_verify(residue_now, record_id, collection_name)
+        return stale, missing
 
     async def virtual_records_with_residue_units(self, records: list[tuple[str, str, object]]) -> set[str]:
         """Which of ``records`` ((org id, virtual record id, record)) already have a residue unit, so were indexed
