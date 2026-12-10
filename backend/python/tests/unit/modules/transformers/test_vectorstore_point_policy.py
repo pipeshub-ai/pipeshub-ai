@@ -1111,3 +1111,63 @@ def test_a_store_whose_client_was_never_built_is_classified_without_a_limit() ->
     store = object.__new__(VectorStore)
     store.embedding_provider, store.embedding_endpoint = "openAICompatible", "http://10.0.0.5:8000/v1"
     assert store._is_local_cpu_embedding() is True
+
+
+def _repo_record(name: str, path: str, connector: str = "LOCAL REPOSITORY", record_type: str = "FILE") -> NS:
+    return NS(connector_name=NS(value=connector), record_type=NS(value=record_type), record_name=name,
+              external_record_id=path, semantic_metadata=None, block_containers=None)
+
+
+async def _index_text(store: "_Store", record: NS, *, is_reconciliation: bool = False) -> None:
+    container = BlocksContainer(blocks=[Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, id="b0", data=LONG)],
+                                block_groups=[])
+    await store.vs.index_documents(container, "o", "rec", "vr", record=record, is_reconciliation=is_reconciliation)
+
+
+@pytest.mark.asyncio
+async def test_a_repo_doc_file_is_one_point_a_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    store = _Store()
+    await _index_text(store, _repo_record("README.rst", "README.rst"))
+    assert [p.payload["page_content"] for p in store.points.values()] == [LONG]
+
+
+@pytest.mark.asyncio
+async def test_other_connectors_keep_sentence_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    store = _Store()
+    await _index_text(store, _repo_record("README.rst", "README.rst", connector="DRIVE"))
+    assert len(store.points) > 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "path"), [
+    ("django.po", "django/conf/locale/de/LC_MESSAGES/django.po"),
+    ("django.mo", "django.mo"),
+    ("Helvetica.afm", "fonts/Helvetica.afm"),
+    ("formats.py.txt", "django/conf/locale/de/formats.txt"),
+])
+async def test_repo_catalogs_and_font_metrics_get_no_points(name: str, path: str) -> None:
+    store = _Store()
+    await _index_text(store, _repo_record(name, path))
+    assert store.points == {}
+
+
+@pytest.mark.asyncio
+async def test_a_reindexed_catalog_loses_the_points_an_earlier_index_wrote() -> None:
+    store = _Store()
+    old = _repo_record("django.po", "locale/django.po", connector="DRIVE")
+    await _index_text(store, old)
+    assert store.points
+    await _index_text(store, _repo_record("django.po", "locale/django.po"), is_reconciliation=True)
+    assert store.points == {}
+
+
+def test_only_repo_files_of_record_type_file_are_skipped() -> None:
+    from app.modules.code_graph.connectors import is_repo_file_without_points as skip
+
+    assert skip("GITHUB", "FILE", "x.po", "")
+    assert not skip("LOCAL REPOSITORY", "CODE_FILE", "x.po", "")
+    assert not skip("DRIVE", "FILE", "x.po", "")
+    assert not skip("LOCAL REPOSITORY", "FILE", "notes.txt", "docs/notes.txt")
+    assert skip("LOCAL REPOSITORY", "FILE", "x.txt", "locale\\de\\x.txt")
