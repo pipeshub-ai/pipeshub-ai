@@ -43,7 +43,6 @@ from app.agents.mcp.naming import (
 from app.agents.mcp.registry import get_mcp_registry
 from app.agents.mcp.runner_fields import DECLARED_EGRESS_HOSTS, runner_fields
 from app.config.configuration_service import (
-    NO_CHANGE,
     ConfigStoreUnavailable,
     ConfigurationService,
 )

@@ -19,6 +19,7 @@ from app.connectors.core.base.token_service.oauth_service import (
 )
 from app.connectors.core.constants import AuthFieldKeys
 from app.connectors.sources.web.address_guard import is_allowed_host
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.url_fetcher import (
     PRIVATE_ADDRESS_SWITCH_ENV,
     FetchError,

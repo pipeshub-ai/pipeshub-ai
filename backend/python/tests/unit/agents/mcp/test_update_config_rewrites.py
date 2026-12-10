@@ -74,7 +74,6 @@ async def _set(svc: ConfigurationService, key: str, value: object) -> None:
 @pytest.mark.asyncio
 async def test_a_collection_recorded_by_another_process_survives_a_record() -> None:
     from app.services.vector_db.collection_manifest import (
-        MANIFEST_CONFIG_KEY,
         CollectionManifestStore,
         ManagedCollection,
     )
@@ -100,7 +99,6 @@ async def test_a_collection_recorded_by_another_process_survives_a_record() -> N
 @pytest.mark.asyncio
 async def test_a_collection_forgotten_by_another_process_does_not_come_back() -> None:
     from app.services.vector_db.collection_manifest import (
-        MANIFEST_CONFIG_KEY,
         CollectionManifestStore,
         ManagedCollection,
     )

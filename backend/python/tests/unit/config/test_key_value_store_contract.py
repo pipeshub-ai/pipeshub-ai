@@ -42,7 +42,7 @@ class _FakeInnerStore:
     def __init__(self) -> None:
         self._data: dict = {}
 
-    async def get_key(self, key: str, *, raise_on_error: bool = False):
+    async def get_key(self, key: str, *, raise_on_error: bool = False) -> object:
         return self._data.get(key)
 
     async def create_key(self, key, value, overwrite=True, ttl=None) -> bool:
@@ -147,21 +147,21 @@ class _FakeTxn:
     def __init__(self, client: "_FakeEtcdClient") -> None:
         self._client = client
 
-    def version(self, key):  # noqa: ANN001, ANN201
+    def version(self, key: str) -> "_FakeCompare":
         return _FakeCompare(lambda v: (0 if self._client.data.get(key) is None else 1) == v)
 
-    def value(self, key):  # noqa: ANN001, ANN201
+    def value(self, key: str) -> "_FakeCompare":
         return _FakeCompare(lambda v: self._client.data.get(key) == v)
 
-    def put(self, key, value, lease=None):  # noqa: ANN001, ANN201
+    def put(self, key: str, value: bytes, lease: object = None) -> tuple[str, str, bytes]:
         return ("put", key, value)
 
 
 class _FakeCompare:
-    def __init__(self, test) -> None:  # noqa: ANN001
+    def __init__(self, test: Callable[[object], bool]) -> None:
         self._test = test
 
-    def __eq__(self, other) -> bool:  # noqa: ANN001
+    def __eq__(self, other: object) -> bool:
         return self._test(other)
 
     __hash__ = None
@@ -196,7 +196,7 @@ class _FakeEtcdClient:
     def transactions(self) -> _FakeTxn:
         return _FakeTxn(self)
 
-    def transaction(self, compare, success, failure):  # noqa: ANN001, ANN201
+    def transaction(self, compare: list, success: list, failure: list) -> tuple[bool, list]:
         if not all(compare):
             return False, []
         for _, key, value in success:

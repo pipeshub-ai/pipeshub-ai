@@ -391,7 +391,10 @@ class TestRewrittenRecords:
     async def test_a_legacy_shared_credential_is_read_in_place_and_never_written_over_a_newer_one(
         self,
     ) -> None:
-        from app.agents.mcp.service import SHARED_CREDENTIAL_OWNER, legacy_shared_credential
+        from app.agents.mcp.service import (
+            SHARED_CREDENTIAL_OWNER,
+            legacy_shared_credential,
+        )
 
         svc = _service()
         legacy_path = get_mcp_credentials_path("inst-1", "creator")
