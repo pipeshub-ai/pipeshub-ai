@@ -2,7 +2,8 @@
 
 ``integration-tests/harness/e2e/scripts.py`` is a module; ``backend/python/scripts`` is a namespace package. Whichever loaded first
 used to win ``sys.modules["scripts"]``, so a test importing ``scripts.<name>`` failed in any run that also collected the runner's tests
-(the Docker security lane collects all of ``tests/unit``), in one order or the other.
+(the Docker security lane collects all of ``tests/unit``), in one order or the other. Every test file that imports the runner is in the
+orders below; a new one belongs there too, and must import it through ``e2e_isolation.e2e_on_path``.
 """
 
 from __future__ import annotations
@@ -17,6 +18,9 @@ PYTHON = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
 QA6 = str(HERE / "test_qa6_runner.py")
 ST1 = str(HERE / "test_qafinal_st1_rows.py")
+MCPE2E = str(HERE / "test_mcpe2e_runner.py")
+SIGNIN = str(HERE / "test_stack_signin.py")
+PW113 = str(HERE / "assembly" / "test_qafinal_pw113_sub_agent_tools.py")
 PROBE = '''
 from importlib.util import find_spec
 
@@ -25,13 +29,21 @@ def test_the_backend_scripts_package_is_found():
 '''
 
 
-@pytest.mark.parametrize("order", [("qa6", "st1", "probe"), ("probe", "qa6", "st1"), ("st1", "probe", "qa6")])
+RUNNER_TESTS = ("qa6", "st1", "mcpe2e", "signin", "pw113")
+ORDERS = [
+    ("qa6", "st1", "probe"), ("probe", "qa6", "st1"), ("st1", "probe", "qa6"),
+    # every other file that puts the runner's directory on ``sys.path``, before and after the probe
+    *((name, "probe") for name in RUNNER_TESTS[2:]), *(("probe", name) for name in RUNNER_TESTS[2:]),
+]
+
+
+@pytest.mark.parametrize("order", ORDERS, ids="-".join)
 def test_a_scripts_import_works_whichever_order_the_runner_tests_are_collected(order, tmp_path: Path) -> None:
     probe = tmp_path / "test_probe_scripts_import.py"
     probe.write_text(PROBE)
-    files = {"qa6": QA6, "st1": ST1, "probe": str(probe)}
+    files = {"qa6": QA6, "st1": ST1, "mcpe2e": MCPE2E, "signin": SIGNIN, "pw113": PW113, "probe": str(probe)}
     run = subprocess.run(
-        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "no:xdist", "-q", "--rootdir", str(PYTHON), "--confcutdir", str(PYTHON),
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "no:xdist", "-q", "-c", str(PYTHON / "pytest.ini"), "--rootdir", str(PYTHON), "--confcutdir", str(PYTHON),
          "--timeout=300", *(files[name] for name in order)],
         cwd=PYTHON, capture_output=True, text=True, timeout=600, check=False,
     )

@@ -28,7 +28,11 @@ def e2e_scripts(e2e: Path) -> ModuleType:
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         sys.modules[_NAME] = module
-        spec.loader.exec_module(module)
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(_NAME, None)  # a half-initialised module must not be handed to the next caller
+            raise
     return sys.modules[_NAME]
 
 
