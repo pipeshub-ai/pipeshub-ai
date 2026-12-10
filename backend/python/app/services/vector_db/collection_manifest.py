@@ -80,9 +80,11 @@ class CollectionManifestStore:
         self._cached_at: float = 0.0
         self._lock = asyncio.Lock()
         self._legacy_names: set[str] = set()
-        # What the last read could not use, for the next write to drop (see _repair).
+        # The collections' own keys as the last read found them (raw), and what it could not use, for the next write
+        # to drop: a malformed entry's own value as read (None when only the whole-map value holds it); see _repair.
+        self._own_raw: dict[str, object] = {}
         self._legacy_unusable = False
-        self._malformed: dict[str, bool] = {}
+        self._malformed: dict[str, object] = {}
 
     @property
     def config_service(self):  # noqa: ANN201
@@ -131,9 +133,9 @@ class CollectionManifestStore:
                     )
                 await self._repair()
                 key = MANIFEST_ENTRY_PREFIX + entry.name
-                stored = await self._config_service.get_config(key, use_cache=False, raise_on_error=True)
-                if stored is None:
-                    # The collection's first entry here: only one process creates it, the others read it again.
+                if self._own_raw.get(entry.name) is None:
+                    # No key of its own at the read: only one process creates it, and one that loses reads again,
+                    # so the type it finds there is checked above before anything is written.
                     if await self._config_service.create_config_if_absent(key, asdict(entry)):
                         self._remember(entry.name, entry)
                         return
@@ -152,6 +154,7 @@ class CollectionManifestStore:
             entries = await self._read(fresh=True, raise_if_unreadable=True)
             if name not in entries:
                 return
+            await self._repair()
             key = MANIFEST_ENTRY_PREFIX + name
             if name in self._legacy_names:
                 await self._put(key, dict(_FORGOTTEN))  # the whole-map value still names it, and is never rewritten
@@ -171,15 +174,22 @@ class CollectionManifestStore:
 
     async def _repair(self) -> None:
         """Drop what the last read could not use, as rewriting the whole map used to: a strict reader (a delete) raises
-        on it for as long as it is there. A malformed entry of the whole-map value is hidden by a tombstone."""
-        if self._legacy_unusable:
+        on it for as long as it is there. A name the whole-map value holds gets a tombstone, so dropping its own key
+        cannot uncover the old entry. Each value is read again first and left alone when it changed since the read:
+        another process repaired or wrote it, and the next read judges it."""
+        read = self._config_service.get_config
+        if self._legacy_unusable and not isinstance(
+            await read(MANIFEST_CONFIG_KEY, use_cache=False, raise_on_error=True), dict | type(None)
+        ):
             await delete_config_or_raise(self._config_service, MANIFEST_CONFIG_KEY)
-        for name, own in self._malformed.items():
+        for name, observed in self._malformed.items():
             key = MANIFEST_ENTRY_PREFIX + name
-            if own:
-                await delete_config_or_raise(self._config_service, key)
-            else:
+            if await read(key, use_cache=False, raise_on_error=True) != observed:
+                continue
+            if name in self._legacy_names:
                 await self._put(key, dict(_FORGOTTEN))
+            else:
+                await delete_config_or_raise(self._config_service, key)
         self._legacy_unusable, self._malformed = False, {}
 
     def _remember(self, name: str, entry: ManagedCollection | None) -> None:
@@ -249,7 +259,7 @@ class CollectionManifestStore:
             raw = {}
             legacy_unusable = True
         legacy_names = set(raw)
-        malformed: dict[str, bool] = {}
+        malformed: dict[str, object] = {}
         # A collection's own key replaces what the whole-map value says of it; a tombstone removes it.
         merged = {**raw, **{name: payload for name, payload in own.items() if payload is not None}}
         entries: dict[str, ManagedCollection] = {}
@@ -273,8 +283,9 @@ class CollectionManifestStore:
                 self._logger.warning(
                     "Dropping malformed collection manifest entry for %s", name
                 )
-                malformed[name] = own.get(name) is not None
+                malformed[name] = own.get(name)
         self._legacy_names, self._legacy_unusable, self._malformed = legacy_names, legacy_unusable, malformed
+        self._own_raw = own
         self._cache = entries
         self._cached_at = time.monotonic()
         return dict(entries)

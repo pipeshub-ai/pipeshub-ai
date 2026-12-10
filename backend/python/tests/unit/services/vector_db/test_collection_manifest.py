@@ -266,6 +266,71 @@ class TestProcessesInterleaved:
         assert svc.create_config_if_absent.await_count == 3
 
 
+class TestAfterTheWholeRead:
+    """The second process's update runs once the first has read every key, before the first writes."""
+
+    @staticmethod
+    def _after_listing(kv: FakeKV, other) -> MagicMock:
+        svc = kv.as_config_service()
+        real = svc.list_keys_in_directory.side_effect
+        pending = [other]
+
+        async def list_keys(directory: str) -> list[str]:
+            keys = await real(directory)
+            if pending:
+                await pending.pop()()
+            return keys
+
+        svc.list_keys_in_directory = AsyncMock(side_effect=list_keys)
+        return svc
+
+    @pytest.mark.asyncio
+    async def test_an_entry_another_process_creates_after_the_read_is_not_written_over(self) -> None:
+        kv = FakeKV()
+        second = _store(kv)
+        svc = self._after_listing(kv, lambda: second.record(_entry("shared", ctype="entities")))
+        with pytest.raises(ManifestConflictError):
+            await CollectionManifestStore(svc, MagicMock()).record(_entry("shared", ctype="records"))
+        assert (await _store(kv).get("shared", fresh=True)).collection_type == "entities"
+
+    @pytest.mark.asyncio
+    async def test_a_malformed_entry_another_process_rewrote_after_the_read_is_kept(self) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_ENTRY_PREFIX + "bad"] = {"unexpected_field": True}
+        second = _store(kv)
+        svc = kv.as_config_service()
+        real, pending = svc.get_config.side_effect, [lambda: second.record(_entry("bad"))]
+
+        async def get_config(key, default=None, raise_on_error=False, use_cache=True):  # noqa: ANN202
+            value = await real(key, default, raise_on_error, use_cache)
+            if pending and key == MANIFEST_ENTRY_PREFIX + "bad":  # the first process has read it malformed
+                await pending.pop()()
+            return value
+
+        svc.get_config = AsyncMock(side_effect=get_config)
+        await CollectionManifestStore(svc, MagicMock()).record(_entry("c"))
+        assert kv.names() == {"bad", "c"}
+        assert (await _store(kv).get("bad", fresh=True)) == _entry("bad")
+
+
+class TestRepairOfMalformedContent:
+    @pytest.mark.asyncio
+    async def test_dropping_a_malformed_own_entry_does_not_uncover_a_malformed_whole_map_one(self) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_CONFIG_KEY] = {"x": {"unexpected_field": True}}
+        kv.data[MANIFEST_ENTRY_PREFIX + "x"] = {"also": "bad"}
+        await _store(kv).record(_entry("c"))
+        assert [e.name for e in await _store(kv).list(fresh=True, strict=True)] == ["c"]
+
+    @pytest.mark.asyncio
+    async def test_a_forget_repairs_malformed_content_too(self) -> None:
+        kv = FakeKV()
+        await _store(kv).record(_entry("a"))
+        kv.data[MANIFEST_ENTRY_PREFIX + "bad"] = {"unexpected_field": True}
+        await _store(kv).forget("a")
+        assert await _store(kv).list(fresh=True, strict=True) == []
+
+
 class TestEarlierWholeMapValue:
     """What an earlier release stored is read, and never written again."""
 
