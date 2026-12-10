@@ -112,7 +112,7 @@ const REDACT_ROW_ATTEMPTS = 3;
  * Writes a row's parts without their tool results, only over the parts it read: a regenerate that replaced them
  * meanwhile is read again, never overwritten with the old answer's. Whether it changed the row.
  */
-async function withoutToolResultsOf(
+export async function withoutToolResultsOf(
   id: mongoose.Types.ObjectId,
   org: mongoose.Types.ObjectId,
   read: unknown,
