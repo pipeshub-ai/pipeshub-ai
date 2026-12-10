@@ -310,6 +310,8 @@ export class MongoRunAdmissionStore
           lastSeq: 0,
           ledger: EMPTY_LEDGER,
           rev: 0,
+          // The session this transaction creates below; a bind replaces these with the bound session's.
+          session: { orgId: command.orgId, sessionId },
         };
         const sessionScope = {
           orgId: command.orgId,

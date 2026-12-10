@@ -64,7 +64,11 @@ export interface ConversationHistory {
 export type AccountedConversation = Pick<
   ConversationHistory,
   'lastSeq' | 'ledger'
-> & { rev?: number };
+> & {
+  rev?: number;
+  /** The session these counters are of, as the transaction's own creation or org-scoped bind of it names it. */
+  session?: { orgId: string; sessionId: string };
+};
 
 export type ImportMismatch = 'changed' | 'interleaved' | 'untracked';
 

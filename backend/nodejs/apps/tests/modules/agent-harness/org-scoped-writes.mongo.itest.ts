@@ -82,6 +82,14 @@ describe('harness stores filter by org on MongoDB, as on PostgreSQL', function (
       (error: unknown) => error,
     );
     expect(refused).to.be.instanceOf(NotFoundError);
+    // With counters the caller says it holds, as admission passes them: still refused, and nothing written.
+    const refusedAccounted = await inMongoTransaction((tx) =>
+      writer.appendUserTurn({ orgId: orgA, sessionId: sessionB }, turn, tx, { lastSeq: 0, ledger: null, rev: 0 }),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(refusedAccounted).to.be.instanceOf(NotFoundError);
     expect(await ChatSessionMessage.countDocuments({ sessionId: new Types.ObjectId(sessionB) })).to.equal(0);
     expect((await ChatSession.findById(sessionB).select('+nextSeq').lean())?.nextSeq ?? 0).to.equal(0);
     await inMongoTransaction((tx) => writer.appendUserTurn({ orgId: orgA, sessionId: sessionA }, turn, tx));
@@ -92,17 +100,29 @@ describe('harness stores filter by org on MongoDB, as on PostgreSQL', function (
     const [orgA, orgB] = [oid(), oid()];
     const sessionA = await seedSession(orgA);
     const sessionB = await seedSession(orgB);
-    const append = (sessionId: string) =>
+    const append = (sessionId: string, session?: { orgId: string; sessionId: string }) =>
       appendAccounted({ _id: sessionId, orgId: orgA }, null, [{ messageType: 'user_query', content: 'q' } as never], {}, {
         ref: { orgId: orgA, sessionId },
-        accounted: { lastSeq: 0, rev: 0 } as never,
+        accounted: { lastSeq: 0, ledger: null, rev: 0, ...(session !== undefined ? { session } : {}) },
       });
-    await append(sessionB);
+    // Counters that do not say whose session they are, or name another org's: read in org A, found nowhere.
+    expect(await append(sessionB)).to.equal(null);
+    expect(await append(sessionB, { orgId: orgB, sessionId: sessionB })).to.equal(null);
+    expect(await ChatSessionMessage.countDocuments({ sessionId: new Types.ObjectId(sessionB) })).to.equal(0);
     const b = await ChatSession.findById(sessionB).select('+nextSeq').lean();
     expect(b?.nextSeq ?? 0).to.equal(0);
     expect((b as { rev?: number } | null)?.rev ?? 0).to.equal(0);
-    await append(sessionA);
+    // Org A's own session: read when unstamped, and taken as known when its bind stamped the counters.
+    expect(await append(sessionA)).to.have.length(1);
     expect((await ChatSession.findById(sessionA).select('+nextSeq').lean())?.nextSeq).to.equal(1);
+    const reads = await commandsOn('chatSessions', () =>
+      appendAccounted({ _id: sessionA, orgId: orgA }, null, [{ messageType: 'user_query', content: 'q2' } as never], {}, {
+        ref: { orgId: orgA, sessionId: sessionA },
+        accounted: { lastSeq: 1, ledger: null, rev: 1, session: { orgId: orgA, sessionId: sessionA } },
+      }),
+    );
+    expect(reads.filter((c) => c['find'] !== undefined), 'a stamped session is not read again').to.have.length(0);
+    expect(await ChatSessionMessage.countDocuments({ sessionId: new Types.ObjectId(sessionA), orgId: new Types.ObjectId(orgA) })).to.equal(2);
   });
 
   it("audit-linking: the delete of linked appends names the org; another org's appends stay", async () => {

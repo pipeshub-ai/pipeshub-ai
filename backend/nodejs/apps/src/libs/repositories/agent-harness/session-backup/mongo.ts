@@ -135,6 +135,11 @@ const orgOf = (name: string, document: Document): string => {
   return String(value);
 };
 
+// An ObjectId prints in lowercase, and export takes the org's hex in either case.
+const sameOrg = (org: string, manifestOrg: string): boolean =>
+  org === manifestOrg ||
+  (objectIdOrNull(manifestOrg) !== null && org === manifestOrg.toLowerCase());
+
 const objectIdOrNull = (value: string): ObjectId | null =>
   ObjectId.isValid(value) && /^[0-9a-f]{24}$/i.test(value)
     ? new ObjectId(value)
@@ -239,7 +244,9 @@ export class MongoSessionBackup {
               .split('\n')
               .map((line) => EJSON.parse(line, { relaxed: false }) as Document);
       if (
-        documents.some((document) => orgOf(name, document) !== manifest.orgId)
+        documents.some(
+          (document) => !sameOrg(orgOf(name, document), manifest.orgId),
+        )
       ) {
         throw new SessionBackupRefused(
           'archive_corrupt',

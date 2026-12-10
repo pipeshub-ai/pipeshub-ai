@@ -89,7 +89,10 @@ export class HarnessConversationBackfillSource implements BackfillSource {
       byOrg.set(org, [...(byOrg.get(org) ?? []), row._id]);
     }
     // An aggregate's $match is not cast: the runs store keeps both ids as strings, the chat stores as ObjectIds.
-    const inOrgs = (key: string, asStrings = false) => ({
+    const inOrgs = (
+      key: string,
+      asStrings = false,
+    ): { $or: Array<Record<string, unknown>> } => ({
       $or: [...byOrg].map(([org, ids]) =>
         asStrings
           ? { orgId: org, [key]: { $in: ids.map(String) } }

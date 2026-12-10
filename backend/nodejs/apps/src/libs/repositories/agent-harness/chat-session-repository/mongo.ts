@@ -175,7 +175,10 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
       ownerId: String(bound.userId),
       shared: bound.isShared === true && (bound.sharedWith ?? []).length > 0,
       readByOthers: readByOthers(bound),
-      accounted: accountedOf(bound),
+      accounted: {
+        ...accountedOf(bound),
+        session: { orgId: String(bound.orgId), sessionId: String(bound._id) },
+      },
     };
   }
 }

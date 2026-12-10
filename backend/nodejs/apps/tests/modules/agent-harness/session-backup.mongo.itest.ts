@@ -210,6 +210,23 @@ describe('session backup and restore (P9, Mongo replica set)', function () {
     }
   });
 
+  it("an export that named the org's id in capitals restores: the archive's ObjectIds are the same org", async () => {
+    const upper = await mkdtemp(join(tmpdir(), 'pxh-p9-backup-upper-'));
+    const fresh = await mongoose
+      .createConnection(harnessMongoUri(), { dbName: `pxh_p9_backup_upper_${process.pid}` })
+      .asPromise();
+    try {
+      const manifest = await new MongoSessionBackup(source.db!).export(ORG.toUpperCase(), KEEP, upper);
+      expect(manifest.collections.chatSessions?.documents).to.equal(1);
+      await new MongoSessionBackup(fresh.db!).restore(upper);
+      expect(await fresh.db!.collection('chatSessions').countDocuments({ _id: new ObjectId(KEEP) })).to.equal(1);
+    } finally {
+      await fresh.dropDatabase();
+      await fresh.close();
+      await rm(upper, { recursive: true, force: true });
+    }
+  });
+
   it('a collection the backup does not write is refused before any write, as on PostgreSQL', async () => {
     const { refused, written } = await restoreWithAdded('users', { orgId: new ObjectId(ORG), email: 'x' });
     expect(refused).to.be.instanceOf(SessionBackupRefused);

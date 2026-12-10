@@ -169,6 +169,8 @@ export const accountedLedger = (
  * stamp from the session's `rev`, which the same write moves past them.
  * `known`: the session as the transaction already wrote it (its creation or
  * its bind), so it is not read again; without its `rev` the session is read.
+ * Counters not stamped for that same session (`accounted.session`) are used
+ * only once the session is found in `filter`'s org.
  * Null when no session matches `filter`.
  */
 export async function appendAccounted(
@@ -179,8 +181,22 @@ export async function appendAccounted(
   known?: { ref: ConversationRef; accounted: AccountedConversation },
 ): Promise<IChatSessionMessageDocument[] | null> {
   const tx = asMongoSession(txHandle);
+  const stamped = known?.accounted.session;
+  // The messages go in before the session's update, whose match is not checked: counters the transaction's own
+  // creation or org-scoped bind stamped for this session are taken as they are; any others, only once the session is
+  // found in `filter`'s org.
+  if (
+    known?.accounted.rev !== undefined &&
+    !(
+      stamped?.orgId === known.ref.orgId &&
+      stamped.sessionId === known.ref.sessionId
+    ) &&
+    (await ChatSession.exists(filter).session(tx)) === null
+  ) {
+    return null;
+  }
   const before =
-    known !== undefined && known.accounted.rev !== undefined
+    known?.accounted.rev !== undefined
       ? {
           _id: new Types.ObjectId(known.ref.sessionId),
           orgId: new Types.ObjectId(known.ref.orgId),
