@@ -75,6 +75,10 @@ from app.models.blocks import (
     SemanticMetadata,
 )
 from app.models.entities import Record
+from app.modules.code_graph.connectors import (
+    is_repo_doc_file,
+    is_repo_file_without_points,
+)
 from app.modules.indexing import keep_old_copy, rekey_metrics
 from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.embed_resume import (
@@ -533,12 +537,13 @@ def _server_counts(
 async def _model_window(embeddings: object) -> _Window | None:
     """The window of the local embedding model, or None for any other provider.
 
+    Resolved under every policy: a repository's docs take B whatever ``EMBED_POINT_POLICY`` says.
     shortcut: hosted providers expose neither a limit nor a tokenizer, so they
     use the ceiling (``PIPESHUB_EMBED_TOKEN_LIMIT``, default 8191) counted with
     cl100k; set that variable for a hosted model with a smaller window.
     """
     ask = getattr(embeddings, "max_input_tokens", None)
-    if _point_policy() not in _BLOCK_POLICIES or not inspect.iscoroutinefunction(ask):
+    if not inspect.iscoroutinefunction(ask):
         return None
     limit = await ask()
     if not isinstance(limit, int) or limit <= 0:
@@ -1152,6 +1157,7 @@ def _build_text_documents(
     window: _Window | None = None,
     headings: Mapping[int, str] | None = None,
     packed: Counter | None = None,
+    policy: str | None = None,
 ) -> List[Document]:
     """Sentence-split each text block into embeddable Documents.
 
@@ -1163,13 +1169,14 @@ def _build_text_documents(
     written (``_min_alnum_for_sentence_point``), and a code block (a diff, a
     fenced snippet) is cut into whole lines up to 256 tokens instead of
     sentences, each piece led by ``headings[block.index]``.
-    ``packed`` counts the blocks packed either way.
+    ``packed`` counts the blocks packed either way. ``policy`` overrides
+    ``EMBED_POINT_POLICY`` for this record.
 
     CPU-bound (regex/rule-based sentence segmentation); callers run it on
     ``_RECORD_CPU`` to keep the event loop responsive.
     """
     documents: List[Document] = []
-    policy = _point_policy()
+    policy = policy or _point_policy()
     # Links stay in the stored block for citations; only the embedded
     # text loses their targets.
     block_texts = [anchor_text_only(b.data or "") for b in text_blocks]
@@ -1659,6 +1666,7 @@ def _process_text_blocks(
     window: _Window | None = None,
     headings: Mapping[int, str] | None = None,
     packed: Counter | None = None,
+    policy: str | None = None,
 ) -> List[Document]:
     """Detect language and build embeddable Documents for a record's text blocks.
 
@@ -1666,7 +1674,7 @@ def _process_text_blocks(
     ``_RECORD_CPU`` call (see call site in ``index_documents``).
     """
     language = _detect_record_language(text_blocks)
-    return _build_text_documents(text_blocks, virtual_record_id, org_id, language, window, headings, packed)
+    return _build_text_documents(text_blocks, virtual_record_id, org_id, language, window, headings, packed, policy)
 
 
 def _storage_reconcile_enabled() -> bool:
@@ -1773,7 +1781,7 @@ def _throttle_in_chain(gateway: EmbeddingGateway, exc: BaseException) -> BaseExc
 
 
 class VectorStore(Transformer):
-    # The embedding model's input window, once known; None until then and under policy A.
+    # The embedding model's input window, once known; None until then and for a hosted model.
     model_window: _Window | None = None
     # Releases an abandoned virtual record (points, stored content, mapping row); bound by the sink orchestrator.
     release_abandoned_virtual_record: Callable[[str, str], Awaitable[Any]] | None = None
@@ -4686,6 +4694,14 @@ class VectorStore(Transformer):
                 self.logger.info("Added code documents for embedding")
 
             # ── Text blocks ──
+            repo_record = (getattr(record, "connector_name", None), getattr(record, "record_type", None))
+            if text_blocks and is_repo_file_without_points(
+                    *repo_record, getattr(record, "record_name", None), getattr(record, "external_record_id", None)):
+                if is_reconciliation or not is_fresh_vrid(virtual_record_id):
+                    # Points an earlier index wrote for them go too.
+                    await self.delete_blocks_by_ids(
+                        {b.id for b in text_blocks}, virtual_record_id, collection_name, org_id=org_id)
+                text_blocks = []
             if text_blocks:
                 try:
                     code_text = [b for b in text_blocks if _is_code_text(b)]
@@ -4701,6 +4717,8 @@ class VectorStore(Transformer):
                             lambda: _process_text_blocks(
                                 text_blocks, virtual_record_id, org_id,
                                 self.model_window, headings, packed,
+                                # A repo's docs as one point a block: their sentence points crowded its code out of search.
+                                "B" if is_repo_doc_file(*repo_record) else None,
                             ),
                             _TEXT_PROCESSING_TIMEOUT_S,
                             _RECORD_CPU,

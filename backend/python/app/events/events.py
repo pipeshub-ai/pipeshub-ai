@@ -42,6 +42,7 @@ from app.exceptions.indexing_exceptions import (
     RecordDeletedError,
 )
 from app.models.entities import Record
+from app.modules.code_graph.connectors import is_repo_file_without_points
 from app.modules.indexing import keep_old_copy, replay_set
 from app.modules.indexing.connector_off_events import (
     SAME_BYTES_SKIP_RETRY_DELAY_S,
@@ -302,6 +303,11 @@ def _is_meaningful_block_data(data: Any) -> bool:  # noqa: ANN401 - a block's da
     if isinstance(data, (list, dict)):
         return bool(data)
     return data is not None
+
+
+def _gets_no_points(record: Mapping[str, Any]) -> bool:
+    return is_repo_file_without_points(
+        record.get("connectorName"), record.get("recordType"), record.get("recordName"), record.get("externalRecordId"))
 
 
 def _is_code_file(mime_type: str | None, code_ext: str | None) -> bool:
@@ -740,7 +746,10 @@ class EventProcessor:
 
         Judged only while the identity is written. A known twin identity is compared with the record's graph type; an
         unknown or in-flight twin by its own graph type. A graph read that fails raises (the event is retried).
+        A repository file indexed to no points (a catalog, anything under ``locale/``) never shares with one that gets points.
         """
+        if _gets_no_points(doc) != _gets_no_points(twin):
+            return False
         if not parser_identity.identity_write_enabled():
             # Only a repository file read as its own lines is judged: a twin is shared when its copy is labelled as built so.
             if not await self._reads_as_source_text_now(doc, _record_key(doc)):
