@@ -52,6 +52,7 @@ import {
 } from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { emailCheck } from '../../../libs/utils/zod-formats';
+import { addChatPanelRoutes } from './chat-panel.routes';
 
 const UserIdUrlParams = z.object({
   id: z.string().regex(/^[a-fA-F0-9]{24}$/, 'Invalid UserId'),
@@ -404,6 +405,9 @@ export function createUserRouter(container: Container) {
       }
     },
   );
+
+  // The caller's own chat context-panel choices; before the `/:id` routes.
+  addChatPanelRoutes(router, container);
 
   router.get(
     '/:id/email',

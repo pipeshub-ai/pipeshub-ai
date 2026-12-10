@@ -3121,9 +3121,16 @@ function turnRouteCallbacks(
       }
       if (!slotIsOnRun(slotId, currentRunId())) return;
       const stopped = useChatStore.getState().slots[slotId]?.stopping === true;
+      // The harness admitted the turn, so the session is on it now (`durable`, as a reload reads it).
       useChatStore
         .getState()
-        .updateSlot(slotId, { durableRun, lastDurableRun: durableRun, sentRunId: durableRun.runId, routePending: false });
+        .updateSlot(slotId, {
+          durableRun,
+          lastDurableRun: durableRun,
+          sentRunId: durableRun.runId,
+          routePending: false,
+          durable: true,
+        });
       if (stopped) cancelDurableRun(durableRun);
     },
     onLegacyTurn: () => {
@@ -3318,6 +3325,7 @@ export async function followDurableRunInSlot(
     abortController,
     durableRun: resumed,
     lastDurableRun: resumed,
+    durable: true,
   });
 
   if (hasSavedDurableStream(activeRunId)) {

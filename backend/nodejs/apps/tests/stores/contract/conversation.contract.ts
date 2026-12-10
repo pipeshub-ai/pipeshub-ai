@@ -23,6 +23,8 @@ export interface ConversationFixture {
   /** False on a store that refuses access-version bumps (PostgreSQL keeps none). */
   aclVersions: boolean;
   newId(): string;
+  /** The chat's rev and the row's change stamp, read outside the repository: a quiet close must move neither. */
+  stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number; updatedAt?: number }>;
 }
 
 const CHAT: SessionScope = { kind: 'chat' };
@@ -611,6 +613,16 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findById(byJob._id))!.isDeleted).to.equal(true);
     });
 
+    it('softDeleteByAgent leaves the chats it is told to keep', async () => {
+      const org = fx.newId(), u1 = fx.newId(), admin = fx.newId();
+      const withAgent = { sessionType: 'agent' as const, agentKey: 'ag', conversationSource: 'agent_chat' as const };
+      const goes = await open(org, u1, withAgent);
+      const stays = await open(org, u1, withAgent);
+      expect(await repo.softDeleteByAgent(org, 'ag', admin, undefined, [stays._id, 'not-an-id'])).to.equal(1);
+      expect((await repo.findById(goes._id))!.isDeleted).to.equal(true);
+      expect((await repo.findById(stays._id))!.isDeleted).to.not.equal(true);
+    });
+
     it('softDeleteByProject deletes every member\'s live chats of that project, private ones included', async () => {
       const org = fx.newId(), u1 = fx.newId(), u2 = fx.newId(), p1 = fx.newId(), p2 = fx.newId();
       const shared = await open(org, u1, { projectId: p1, projectVisibility: 'project' });
@@ -1012,6 +1024,17 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed', by: [bob] }), 'already closed').to.deep.equal([]);
       expect(await repo.closeShareRequests(ref, { ver: 'another-version', state: 'dismissed' }), 'another version').to.deep.equal([]);
       expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed' })).to.deep.equal([carol]);
+    });
+
+    it('a quiet close returns the asks it closes, and a repeated close returns none', async () => {
+      const org = fx.newId(), dana = fx.newId(), bob = fx.newId();
+      const { ref, ver } = await answerOf(org, dana);
+      const v = ver ?? 'legacy';
+      await repo.addShareRequest(ref, ver, ask(bob, v), null);
+      const before = await fx.stampsOf?.(ref);
+      expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed', by: [bob], quiet: true })).to.deep.equal([bob]);
+      if (fx.stampsOf) expect(await fx.stampsOf(ref), 'a quiet close moves no stamp').to.deep.equal(before);
+      expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed', by: [bob] }), 'already closed').to.deep.equal([]);
     });
 
     it('asks made in another membership than the one given are closed as void, and no others; their sender may ask again', async () => {

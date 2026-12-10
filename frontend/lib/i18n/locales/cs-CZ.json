@@ -1005,6 +1005,7 @@
     "record": "záznam"
   },
   "chat": {
+    "waitingForUpload": "Čekáme na dokončení nahrávání…",
     "promptLibrary": {
       "title": "Knihovna promptů",
       "newTitle": "Nový prompt",
@@ -1135,6 +1136,8 @@
     "recents": "Nedávné",
     "sharedChats": "Sdílené chaty",
     "sharedBy": "Sdílí {{name}}",
+    "sharedReadOnly": "Tento chat s vámi někdo sdílí. Můžete ho číst, ale ne na něj odpovídat.",
+    "sharedReadOnlyBy": "{{name}} s vámi sdílí tento chat. Můžete ho číst, ale ne na něj odpovídat.",
     "noSharedChats": "Žádné sdílené chaty",
     "yourChats": "Vaše chaty",
     "noChatsFound": "Nebyly nalezeny žádné chaty",
@@ -6374,6 +6377,13 @@
         "title": "Ukázková data",
         "useDefault": "Použít výchozí nastavení",
         "yourChoice": "Vaše vlastní volba."
+      },
+      "chatPanel": {
+        "description": "Panel se zdroji, citacemi a výstupy každé odpovědi se otevře vedle každého chatu. V každém chatu ho můžete dál otevřít nebo zavřít.",
+        "failed": "Nastavení se nepodařilo uložit. Zkuste to znovu.",
+        "label": "Ve výchozím stavu zobrazit panel Kontext",
+        "loadFailed": "Nastavení se nepodařilo načíst.",
+        "title": "Chat"
       }
     },
     "services": {
@@ -7358,8 +7368,8 @@
     "svcAcctAckKnowledge": "Rozumím, které znalosti se použijí, že vyhledávání používá moje oprávnění jako osoby, která tohoto agenta uložila, a že uživatelé v mé organizaci mohou vidět odpovědi čerpané z obsahu, ke kterému mám v těchto zdrojích přístup.",
     "svcAcctAckToolsets": "Rozumím, že sady nástrojů používají přihlašovací údaje uložené pro tohoto agenta (ikona klíče v paletě) a že lidé, kteří agenta používají, nespouštějí sady nástrojů se svým vlastním osobním přihlášením.",
     "svcAcctAckOrg": "Rozumím, že tento agent je dostupný všem v mé organizaci.",
-    "svcAcctCheckboxHintConvert": "Pro převod zaškrtněte všechna tři políčka.",
-    "svcAcctCheckboxHintCreate": "Pro vytvoření zaškrtněte všechna tři políčka.",
+    "svcAcctCheckboxHintConvert": "Pro převod zaškrtněte všechna políčka.",
+    "svcAcctCheckboxHintCreate": "Pro vytvoření zaškrtněte všechna políčka.",
     "toolsetCredentialsTitle": "Přihlašovací údaje agenta k sadě nástrojů",
     "toolsetCredentialsBadge": "Servisní agent",
     "toolsetCredentialsDesc": "Uloženo pouze pro tohoto agenta. Spuštění používají tyto přihlašovací údaje pro všechny.",

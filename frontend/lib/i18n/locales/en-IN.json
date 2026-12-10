@@ -949,6 +949,7 @@
     "record": "record"
   },
   "chat": {
+    "waitingForUpload": "Waiting for the upload to finish…",
     "promptLibrary": {
       "title": "Prompt library",
       "newTitle": "New prompt",
@@ -1080,6 +1081,8 @@
     "recents": "Recents",
     "sharedChats": "Shared chats",
     "sharedBy": "Shared by {{name}}",
+    "sharedReadOnly": "This chat was shared with you. You can read it, but not reply.",
+    "sharedReadOnlyBy": "{{name}} shared this chat with you. You can read it, but not reply.",
     "noSharedChats": "No shared chats",
     "yourChats": "Your chats",
     "noChatsFound": "No chats found",
@@ -5843,6 +5846,13 @@
         "methodsLabel": "Enabled sign-in methods",
         "loading": "Loading…",
         "none": "No sign-in methods enabled"
+      },
+      "chatPanel": {
+        "description": "Open the panel with each answer's sources, citations and outputs beside every chat. You can still open or close it in any chat.",
+        "failed": "Couldn't save this setting. Try again.",
+        "label": "Show the Context panel by default",
+        "loadFailed": "Couldn't load this setting.",
+        "title": "Chat"
       }
     },
     "services": {
@@ -7124,8 +7134,8 @@
     "svcAcctAckKnowledge": "I understand which knowledge applies, that search uses my permissions as the person who saved this agent, and that users in my organisation may see answers drawn from content I could access in those sources.",
     "svcAcctAckToolsets": "I understand that toolsets use credentials stored for this agent (the palette key icon), and that people who use the agent do not run toolsets with their own personal sign-in.",
     "svcAcctAckOrg": "I understand that this agent is available to everyone in my organisation.",
-    "svcAcctCheckboxHintConvert": "Select all three checkboxes to convert.",
-    "svcAcctCheckboxHintCreate": "Select all three checkboxes to create.",
+    "svcAcctCheckboxHintConvert": "Select every checkbox to convert.",
+    "svcAcctCheckboxHintCreate": "Select every checkbox to create.",
     "toolsetCredentialsTitle": "Agent toolset credentials",
     "toolsetCredentialsBadge": "Service agent",
     "toolsetCredentialsDesc": "Stored for this agent only. Runs use these credentials for everyone.",

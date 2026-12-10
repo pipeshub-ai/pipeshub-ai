@@ -33,6 +33,7 @@ import type {
   UploadedFile,
 } from './types';
 import type { MessagePair } from './components/message-area/message-pairs';
+import type { RoomToolbar } from './components/message-area/message-actions';
 import type { CitationMaps } from './components/message-area/response-tabs/citations/types';
 import type { ComposerInputHandle, ComposerInputProps } from './components/composer/composer-input.types';
 import { ComposerField as TextareaComposerField } from './components/composer/composer-field';
@@ -164,6 +165,8 @@ export interface ChatExtension {
     isRetired(slot: ChatSlot): boolean;
     /** Shown beside the active slot: never evicted, and streamed at the active slot's rate. */
     isOnScreen(slot: ChatSlot, activeSlotId: string | null): boolean;
+    /** The slot of the chat this one is shown inside, if any: its finished answers open, and mark, that chat. */
+    hostOf(slot: ChatSlot): string | undefined;
   };
   send: {
     /** `true` when the send was taken over (held for later); nothing is streamed now. */
@@ -308,6 +311,7 @@ export const defaultChatExtension: ChatExtension = {
     ownerFields: () => NO_FIELDS,
     isRetired: () => false,
     isOnScreen: () => false,
+    hostOf: () => undefined,
   },
   send: {
     hold: () => false,
@@ -378,6 +382,11 @@ export interface ChatAccess {
   isOwner: boolean | null;
   canShare: boolean;
   showComposer: boolean;
+  /**
+   * In the composer's place, once the chat is known not to be the viewer's: it was shared with them, they can only
+   * read it, and New chat. Off where an extension draws its own note there.
+   */
+  readOnlyNote: boolean;
   /** Agent threads offer Share too. */
   shareAgentChats: boolean;
   /**
@@ -473,6 +482,8 @@ export interface ComposerInputExtension {
    * plain chat's own hints, or replaces them with `only`. Unset: the plain chat's hints alone.
    */
   hints?: { list: readonly string[]; only?: boolean };
+  /** This chat's turns always run on the classic chat, so the composer offers no "New agent harness" switch. */
+  classicOnly?: boolean;
 }
 
 export interface ComposerFieldProps extends ComposerInputProps {
@@ -563,7 +574,7 @@ export interface ChatResponseParts {
   citationCount: number;
   /** The question card owns the row (live or stored). */
   askCardOwnsRow: boolean;
-  renderTabContent(opts?: { padding?: string }): ReactNode;
+  renderTabContent(opts?: { flush?: boolean }): ReactNode;
   renderActions(opts?: { compact?: boolean }): ReactNode;
   filtersAndAttachments: ReactNode;
   previewDialog: ReactNode;
@@ -596,6 +607,10 @@ export interface ChatResponseExtension {
   ownSelectionBar?: boolean;
   /** Replaces the time line under the question. */
   questionMeta?: ReactNode;
+  /** Beside the question's own Copy and Edit. */
+  questionActions?: ReactNode;
+  /** Beside the answer's confidence level, after a dot; alone in its place when the answer has none. */
+  confidenceNote?: ReactNode;
   /** Above the tabs. */
   beforeTabs?: ReactNode;
   /** In the answer tab, after the answer. */
@@ -604,6 +619,8 @@ export interface ChatResponseExtension {
   afterContent?(activeTab: ResponseTab): ReactNode;
   /** After the answer's own actions, before its model details. */
   leadingActions?: ReactNode;
+  /** A group chat's answer row: Sources first, Reply and Share among the actions, the rest behind ⋯. */
+  roomToolbar?: RoomToolbar;
   /** The live question card is read-only, waiting for this person. */
   askCardReadOnlyFor?: { name: string | null };
   /** The live question card can be filled in but not sent yet; the text says why. */
@@ -716,7 +733,7 @@ export interface ChatSlots {
   useComposerInput(opts: ComposerInputOptions): ComposerInputExtension;
   /** The `@` menu's groups besides Sources; the default adds none, so `@` names sources only. */
   useMentionGroups(ctx: MentionGroupsContext): MentionGroupsResult;
-  /** A menu opened from typed text other than `@`; the default opens none. A plain field only. */
+  /** A menu opened from typed text other than `@`; the default opens none. Every composer field asks it, the rich one too. */
   useComposerTrigger(ctx: ComposerTriggerContext): ComposerTriggerMenu | null;
   ComposerField: ForwardRefExoticComponent<ComposerFieldProps & RefAttributes<ComposerInputHandle>>;
   /**
@@ -751,10 +768,12 @@ function useOwnerAccess(slotId: string | null): ChatAccess {
   });
   const harnessTakesTurns = useFeatureFlagsStore(selectAgentHarnessEnabled);
   // `null` means "not yet known" (loading): keep the composer to avoid a flash.
+  const showComposer = isOwner !== false || (collaborates && harnessTakesTurns);
   return {
     isOwner,
     canShare: isOwner === true,
-    showComposer: isOwner !== false || (collaborates && harnessTakesTurns),
+    showComposer,
+    readOnlyNote: !showComposer,
     shareAgentChats: true,
   };
 }

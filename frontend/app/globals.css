@@ -2169,6 +2169,10 @@ th code {
 .answer-lead-tight > :first-child {
   --answer-lead-gap: var(--space-4);
 }
+/* A room's row with no tabs: the gap over the first thing is the question's or the agent line's, none added. */
+.answer-lead-flush > :first-child {
+  --answer-lead-gap: 0px;
+}
 
 /* Expandable trail: the body opens to its own height and fades in; the title
    bar gains a hairline while open and a tint on hover. */
@@ -2431,6 +2435,11 @@ th code {
 /* Constant gutter so the column never touches the pane edge, whatever sits beside it. */
 .chat-column-gutter {
   padding-inline: var(--space-4);
+}
+
+/* The docked composer's column passes touches through its own box (page.tsx); what is in it takes them. */
+.chat-composer-column > * {
+  pointer-events: auto;
 }
 
 /* ========================

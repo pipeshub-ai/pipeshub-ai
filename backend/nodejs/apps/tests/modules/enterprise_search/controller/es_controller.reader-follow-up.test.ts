@@ -209,7 +209,7 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
     const [, first, second] = answersOf(await readAs(READER_B))
     for (const hidden of [first, second]) {
       expect(hidden.answerHidden).to.deep.equal({ redacted: true, reason: 'no_access' })
-      expect(hidden.content).to.equal("You can't see this answer. It used sources you can't open.")
+      expect(hidden.content).to.equal("You can't see this answer. It used content you don't have access to.")
     }
     // The owner, who had them, lost nothing here and sees them.
     const owned = answersOf(await readAs(OWNER))

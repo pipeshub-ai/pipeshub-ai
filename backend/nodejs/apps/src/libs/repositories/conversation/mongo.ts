@@ -1707,9 +1707,19 @@ export class MongoConversationRepository implements ConversationRepository {
     agentKey: string,
     deletedBy: string | null,
     tx?: Tx,
+    keep: readonly string[] = [],
   ): Promise<number> {
     if (!agentKey) return 0;
-    return this.softDeleteWhere({ orgId: oid(orgId), agentKey }, deletedBy, tx);
+    const kept = keep.filter((id) => validIds(id)).map((id) => oid(id));
+    return this.softDeleteWhere(
+      {
+        orgId: oid(orgId),
+        agentKey,
+        ...(kept.length > 0 && { _id: { $nin: kept } }),
+      },
+      deletedBy,
+      tx,
+    );
   }
 
   async liveSessionIdsOfProject(
@@ -2494,6 +2504,7 @@ export class MongoConversationRepository implements ConversationRepository {
       state: ClosedShareRequestState;
       by?: readonly string[];
       notSince?: string | null;
+      quiet?: boolean;
     },
     tx?: Tx,
   ): Promise<string[]> {
