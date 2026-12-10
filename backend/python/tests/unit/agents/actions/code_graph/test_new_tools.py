@@ -84,6 +84,32 @@ async def test_identifier_search_reads_the_name_as_typed_past_the_row_cap(monkey
     assert out["truncated"] is True
 
 
+@pytest.mark.parametrize("pattern", ["def target", "async def target", "def target(x, y):", "target()",
+                                     "self.target(", "cls.target", "target:", "src.b:target", "Target"])
+async def test_identifier_search_reads_the_name_out_of_a_grep_line(pattern: str) -> None:
+    out = await search_code_impl(**_ctx(QueryGraphProvider()), blob_store=None, pattern=pattern)
+    assert [m["qualified_name"] for m in out["matches"]] == ["function:target"]
+
+
+async def test_identifier_search_reads_a_class_line_as_its_name() -> None:
+    out = await search_code_impl(**_ctx(QueryGraphProvider()), blob_store=None, pattern="class Thing(Base):")
+    assert [m["qualified_name"] for m in out["matches"]] == ["class:Thing"]
+
+
+async def test_identifier_search_with_no_definition_falls_back_to_text_matches() -> None:
+    out = await search_code_impl(**_ctx(QueryGraphProvider()), blob_store=_blobs(),
+                                 pattern='helper("payments")', path="src/")
+    assert out["mode"] == "text"
+    assert out["matches"] == [{"file_path": "src/b.py", "line": 2, "text": 'return helper("payments")'}]
+    assert out["note"].startswith("No definition has that name; these are text matches")
+
+
+async def test_identifier_search_with_no_definition_or_text_match_keeps_its_hint() -> None:
+    out = await search_code_impl(**_ctx(QueryGraphProvider()), blob_store=_blobs(),
+                                 pattern="nowhere_at_all", path="src/")
+    assert out["mode"] == "identifier" and out["matches"] == [] and "mode='text'" in out["hint"]
+
+
 async def test_text_search_finds_lines_in_bodies_under_a_path() -> None:
     out = await search_code_impl(**_ctx(QueryGraphProvider()), blob_store=_blobs(),
                                  pattern='"payments"', mode="text", path="src/")
