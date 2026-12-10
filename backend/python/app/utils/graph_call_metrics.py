@@ -10,7 +10,8 @@ A call yields one :class:`GraphCallSample`:
 * ``server_ms``: work the database reports for itself. Neo4j: ``result_available_after + result_consumed_after`` of the result
   summary. ArangoDB: the cursor's ``extra.stats.executionTime``. ``None`` where the driver does not say (PostgreSQL).
 * ``pool_ms``: time before the server started on the statement. The async Neo4j driver does not expose its pool, so this is the
-  time ``run`` took minus the server's ``result_available_after``: connection acquisition plus one network round trip.
+  time ``run`` took minus the server's ``result_available_after``: connection acquisition plus one network round trip plus any lateness of
+  the event loop. It is not the wait for a pooled connection; that is timed where the pool is asked (``neo4j.pool_wait``).
   ``None`` where it cannot be told apart.
 * ``loop_late_ms``: how long the event loop took to run a zero-delay callback scheduled when the call started, that is how
   far behind the loop was while this call began. It is a probe, not the lateness of the resume itself.
@@ -47,8 +48,7 @@ import queue
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 from app.utils import db_query_log
 
@@ -102,9 +102,10 @@ def metrics_enabled() -> bool:
     return os.environ.get("GRAPH_CALL_METRICS", "").strip().lower() not in _OFF
 
 
-@dataclass(frozen=True, slots=True)
-class GraphCallSample:
-    """One finished graph call: statement name and numbers, nothing the statement carried."""
+class GraphCallSample(NamedTuple):
+    """One finished graph call: statement name and numbers, nothing the statement carried.
+
+    A tuple, so it is immutable and cheap to build: one is made per graph call."""
 
     backend: str
     statement: str
@@ -528,7 +529,8 @@ class GraphCall:
         self._token = _CALL.set(self)
         loop = asyncio._get_running_loop()  # None, not an error, outside a loop
         if loop is not None:
-            loop.call_soon(self._probe, loop, loop.time())
+            # An empty Context costs less than the copy of the caller's that call_soon makes by default; the probe reads none.
+            loop.call_soon(self._probe, loop, loop.time(), context=contextvars.Context())
         self.started = time.perf_counter()
 
     def _probe(self, loop: asyncio.AbstractEventLoop, scheduled: float) -> None:
@@ -554,8 +556,10 @@ class GraphCall:
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None) -> None:
         wall_ms = (time.perf_counter() - self.started) * 1000.0
-        with contextlib.suppress(ValueError):
+        try:  # noqa: SIM105 (contextlib.suppress adds three calls to every graph call)
             _CALL.reset(self._token)
+        except ValueError:  # exited in another context than it entered; nothing of this call is bound there
+            pass
         try:
             self._finish(wall_ms, exc_type)
         except Exception:  # measuring never breaks the query

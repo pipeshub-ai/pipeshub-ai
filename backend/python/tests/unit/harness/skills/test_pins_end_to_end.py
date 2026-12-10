@@ -16,7 +16,6 @@ from app.agents.run_definition import (
 from app.harness.skills.bundles import SkillBundleService
 from harness_core.sandbox.types import LeaseRef
 from harness_core.skills import (
-    SkillBundleUnavailable,
     SkillPin,
     SkillRef,
     TarSkillMaterializer,
@@ -89,12 +88,12 @@ async def test_ad4_once_materialized_the_session_holds_the_bundle(world: World) 
     assert await world.skill_md_seen_by_the_run(pin) == admitted
 
 
-async def test_ad4_a_resource_edit_before_the_first_materialization_is_refused_not_served(world: World) -> None:
-    # Resource edits keep the version and leave no snapshot (open item): the pin cannot be found, never replaced.
+async def test_ad4_a_resource_edit_before_the_first_materialization_serves_the_admitted_content(world: World) -> None:
+    # A file edit is a new version: the admitted content stays in the history, so the pin still finds it.
     pin = await world.admit()
+    admitted = (await world.source.files(ORG, SkillRef("deploy")) or {})["SKILL.md"]
     _ = await world.skills.write_resource("deploy", "scripts/run.py", "v2")
-    with pytest.raises(SkillBundleUnavailable):
-        _ = await world.bundles.resolve(world.scope, pin)
+    assert await world.skill_md_seen_by_the_run(pin) == admitted
 
 
 async def test_ad4_a_legacy_pin_still_resolves_to_the_version_it_named(world: World) -> None:

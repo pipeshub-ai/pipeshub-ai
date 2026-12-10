@@ -8,12 +8,12 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
-from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
+from app.models.entities import EntityRecord
 from app.modules.named_entities.domain.kinds import (
     ALIAS_KINDS,
     VALUE_KINDS,
-    VECTOR_KINDS,
     EntityKind,
+    gets_vector_point,
     spec_for,
 )
 from app.modules.named_entities.domain.models import (
@@ -181,6 +181,25 @@ def value_document(org_id: str, record_id: str, entity: NamedEntity, now: int) -
     return doc
 
 
+def mention_snapshot(org_id: str, resolved: list[ResolvedEntity], now: int) -> dict[str, Any]:
+    """What a settle of another record on the same content needs to write the owner's mentions by key:
+    per named-entity node, its document and the edge properties the owner's edge carries, and each value
+    row without its record binding. Plain JSON, kept additively in the entities stage's output."""
+    nodes = []
+    for item in sorted((i for i in resolved if i.entity.kind not in VALUE_KINDS), key=lambda i: i.graph_key):
+        edge = edge_payload(org_id, item.entity, now)
+        edge.pop("updatedAtTimestamp", None)
+        nodes.append({"key": item.graph_key, "display": item.entity.display_name, "node": node_document(org_id, item, now), "edge": edge})
+    values = []
+    for item in resolved:
+        if item.entity.kind in VALUE_KINDS:
+            doc = value_document(org_id, "", item.entity, now)
+            for field in ("id", "recordId", "updatedAtTimestamp", "createdAtTimestamp"):
+                doc.pop(field, None)
+            values.append(doc)
+    return {"nodes": nodes, "values": values}
+
+
 class PersistRetrySupersededError(Exception):
     """A retry's write found its retry gone or rescheduled: a newer write of the
     record committed first, so the retry's older extraction must not land."""
@@ -218,7 +237,10 @@ class NamedEntityGraphWriter:
 
     async def write(
         self, org_id: str, record_id: str, resolved: list[ResolvedEntity], *, retry_due: int | None = None,
+        connector_id: str | None = None, record_group_id: str | None = None,
     ) -> list[EntityRecord]:
+        """Write the record's named entities to the graph; return the points to
+        embed, each carrying the record's connector and group."""
         now = get_epoch_timestamp_in_ms()
         values = [value_document(org_id, record_id, item.entity, now) for item in resolved if item.entity.kind in VALUE_KINDS]
         resolved = [item for item in resolved if item.entity.kind not in VALUE_KINDS]
@@ -246,7 +268,36 @@ class NamedEntityGraphWriter:
             await self._reconcile(org_id, record_id, resolved, values, now, claim)
 
         await self._with_retry(claim_and_link)
-        return _embeddable(org_id, resolved)
+        return _embeddable(org_id, resolved, connector_id, record_group_id)
+
+    async def write_snapshot(self, org_id: str, record_id: str, snapshot: dict[str, Any]) -> None:
+        """The owner's mentions written onto another record by key: the same edges, edge properties and value rows
+        ``write`` produced for the owner, with no resolver call. The nodes already exist; any that an orphan sweep
+        took meanwhile are created again from the snapshot."""
+        now = get_epoch_timestamp_in_ms()
+        nodes = snapshot.get("nodes", [])
+        docs = []
+        for item in nodes:
+            doc = dict(item["node"])
+            doc["createdAtTimestamp"] = doc["updatedAtTimestamp"] = now
+            docs.append(doc)
+        values = []
+        for raw in snapshot.get("values", []):
+            doc = dict(raw)
+            doc["id"] = value_mention_key(record_id, doc["kind"], doc["normKey"])
+            doc["recordId"] = record_id
+            doc["createdAtTimestamp"] = doc["updatedAtTimestamp"] = now
+            values.append(doc)
+        new_tos = {f"{_NODES}/{item['key']}": item["display"] for item in nodes}
+        properties = {f"{_NODES}/{item['key']}": {**item["edge"], "updatedAtTimestamp": now} for item in nodes}
+        claim = _RetryClaim(None)
+
+        async def link() -> None:
+            if docs:
+                await self._graph.create_named_entities_if_absent(docs)
+            await self._reconcile_edges(record_id, dict(sorted(new_tos.items())), properties, values, claim)
+
+        await self._with_retry(link)
 
     async def clear_for_record(self, record_id: str, *, retry_due: int | None = None) -> None:
         now = get_epoch_timestamp_in_ms()
@@ -274,6 +325,17 @@ class NamedEntityGraphWriter:
         properties = {
             f"{_NODES}/{item.graph_key}": edge_payload(org_id, item.entity, now) for item in ordered
         }
+        await self._reconcile_edges(record_id, new_tos, properties, values, claim)
+
+    async def _reconcile_edges(
+        self,
+        record_id: str,
+        new_tos: dict[str, str],
+        properties: dict[str, dict[str, Any]],
+        values: list[dict[str, Any]],
+        claim: _RetryClaim,
+    ) -> None:
+        """One transaction: the record's mention edges (``new_tos`` with their ``properties``) and value rows."""
         record_from = f"{CollectionNames.RECORDS.value}/{record_id}"
         async with self._store.transaction() as tx:
             # First, so it holds even where a "transaction" is a series of auto-commits
@@ -294,21 +356,15 @@ class NamedEntityGraphWriter:
             await self._graph.replace_named_entity_values(record_id, values, tx.txn)
 
 
-def _embeddable(org_id: str, resolved: list[ResolvedEntity]) -> list[EntityRecord]:
-    records = []
-    for item in resolved:
-        # A merged mention links to a node that already has its vector; embedding
-        # it here would rename that node's point to the alias.
-        if item.entity.kind not in VECTOR_KINDS or item.merged_into:
-            continue
-        records.append(
-            EntityRecord(
-                entity_id=item.graph_key,
-                entity_type=EntityType.NAMED_ENTITY,
-                name=item.entity.display_name,
-                org_id=org_id,
-                kind=item.entity.kind.value,
-                type_category=EntityTypeCategory.PREDEFINED,
-            )
+def _embeddable(
+    org_id: str, resolved: list[ResolvedEntity], connector_id: str | None, record_group_id: str | None,
+) -> list[EntityRecord]:
+    # A merged mention links to a node that already has its vector; embedding
+    # it here would rename that node's point to the alias.
+    return [
+        EntityRecord.for_named_entity(
+            item.graph_key, item.entity.display_name, org_id, item.entity.kind.value, connector_id, record_group_id,
         )
-    return records
+        for item in resolved
+        if gets_vector_point(item.entity.kind, item.merged_into)
+    ]

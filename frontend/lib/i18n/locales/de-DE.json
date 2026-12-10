@@ -145,7 +145,9 @@
       "imageUntrusted": "Das Sandbox-Image dieses Agenten ist nicht mit einem Schlüssel signiert, dem dieser Server vertraut, daher wurde nichts gestartet. Wenden Sie sich an Ihren Administrator.",
       "outOfMemory": "Dieser Auftrag hatte nicht genug Arbeitsspeicher und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine.",
       "outOfMemoryLimit": "Dieser Auftrag hatte nicht genug Arbeitsspeicher (Limit {{limit}}) und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine.",
-      "engineNotSetUp": "Coding-Engines sind noch nicht eingerichtet. Ihr Admin kann die Einrichtung in den KI-Einstellungen abschließen."
+      "engineNotSetUp": "Coding-Engines sind noch nicht eingerichtet. Ihr Admin kann die Einrichtung in den KI-Einstellungen abschließen.",
+      "aiModeAgentsOff": "Agenten sind im KI-Modus dieses Workspaces ausgeschaltet. Fragen Sie stattdessen im Assistenten oder bitten Sie einen Administrator, einen Modus zu wählen, der Agenten erlaubt.",
+      "aiModePlacementRefused": "Der private KI-Modus dieses Workspaces erlaubt das ausgewählte Modell nicht, daher wurde nichts an es gesendet. Wählen Sie ein Modell, das in diesem Netzwerk läuft, oder wenden Sie sich an einen Administrator."
     },
     "toolFailure": {
       "unavailable": "{{tool}} war nicht erreichbar.",
@@ -173,8 +175,16 @@
       "deadlineExceeded": "Dieser Lauf hat zu lange gedauert und wurde gestoppt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen.",
       "budgetExhausted": "Diese Antwort wurde beendet, weil ihr Ausgabenlimit erreicht wurde. Bitten Sie Ihren Administrator, das Limit zu erhöhen, oder fragen Sie nach weniger auf einmal.",
       "budgetInsufficient": "Diese Antwort wurde beendet, weil ihr Ausgabenlimit für den nächsten Schritt nicht mehr ausreichte. Bitten Sie Ihren Administrator, das Limit zu erhöhen, oder fragen Sie nach weniger auf einmal.",
-      "approvalExpired": "Diese Aufgabe hat auf eine Freigabe gewartet, die niemand rechtzeitig erteilt hat, daher wurde die Aktion nicht ausgeführt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen."
+      "approvalExpired": "Diese Aufgabe hat auf eine Freigabe gewartet, die niemand rechtzeitig erteilt hat, daher wurde die Aktion nicht ausgeführt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen.",
+      "modelTimeout": "Das KI-Modell hat zu lange gebraucht, um mit der Antwort zu beginnen. Versuchen Sie es erneut oder stellen Sie eine kürzere Frage.",
+      "modelTimeoutCpu": "Das lokale KI-Modell hat zu lange gebraucht, um mit der Antwort zu beginnen. Versuchen Sie es erneut oder stellen Sie eine kürzere Frage. Wenn das weiterhin passiert, fragen Sie Ihren Administrator nach einer Bereitstellung mit GPU.",
+      "answerCutOff": "Das KI-Modell hat mitten in der Antwort aufgehört zu reagieren, daher ist diese Antwort unvollständig. Versuchen Sie es erneut oder stellen Sie eine kürzere Frage.",
+      "answerCutOffCpu": "Das lokale KI-Modell hat mitten in der Antwort aufgehört zu reagieren, daher ist diese Antwort unvollständig. Versuchen Sie es erneut oder stellen Sie eine kürzere Frage. Wenn das weiterhin passiert, fragen Sie Ihren Administrator nach einer Bereitstellung mit GPU.",
+      "modelBusy": "Das KI-Modell beantwortet gerade andere Fragen und konnte diese nicht rechtzeitig übernehmen. Versuchen Sie es in einer Minute erneut.",
+      "modelBusyCpu": "Das lokale KI-Modell beantwortet gerade andere Fragen und konnte diese nicht rechtzeitig übernehmen. Versuchen Sie es in einer Minute erneut. Wenn das häufig passiert, fragen Sie Ihren Administrator nach einer Bereitstellung mit GPU.",
+      "modelUnreachable": "PipesHub konnte keine Verbindung zum KI-Modell herstellen. Versuchen Sie es in einer Minute erneut; wenn das weiterhin passiert, bitten Sie Ihren Administrator zu prüfen, ob der Server des Modells läuft."
     },
+    "errorDetail": "Der Anbieter meldete: {{detail}}",
     "providerWait": "Warten auf das KI-Modell (ausgelastet oder zu viele Anfragen), neuer Versuch in {{seconds}} s…",
     "providerWaitNow": "Warten auf das KI-Modell (ausgelastet oder zu viele Anfragen), neuer Versuch…",
     "sandboxWait": "Warten auf eine freie Sandbox…",
@@ -284,6 +294,10 @@
       "smtp": {
         "title": "SMTP",
         "description": "E-Mail für Einladungen und Passwort-Resets einrichten"
+      },
+      "aiMode": {
+        "title": "KI-Modus",
+        "description": "Festlegen, wo KI-Aufrufe laufen"
       }
     },
     "systemConfig": "Systemkonfiguration",
@@ -363,6 +377,10 @@
     "tour": {
       "dismiss": "Tour schließen",
       "completedDescription": "Die Einrichtung ist abgeschlossen. Weitere Informationen finden Sie in der <docs>Dokumentation</docs>."
+    },
+    "stepAiMode": {
+      "title": "Wo sollen KI-Aufrufe laufen?",
+      "intro": "Cloud-Modelle bleiben in Gebrauch, sofern diese Bereitstellung keinen privaten Modus vorgibt und Sie nicht zu einem wechseln. Der CPU-Modus dient der Evaluierung; verwenden Sie in der Produktion einen GPU-Modus. Sie können das später unter Einstellungen → KI-Modelle ändern."
     }
   },
   "nav": {
@@ -848,6 +866,7 @@
       "fileTypeNotSupported": "Dateityp nicht unterstützt",
       "notStarted": "Nicht gestartet",
       "queued": "In der Warteschlange",
+      "waitingForParsingCapacity": "Warten auf Parsing-Kapazität. Die Indexierung wird automatisch fortgesetzt.",
       "manualIndexing": "Manuelle Indizierung",
       "empty": "Leer",
       "paused": "Pausiert",
@@ -1107,8 +1126,15 @@
     "forkOriginUnavailable": "der ursprüngliche Chat ist nicht mehr verfügbar",
     "regenerate": "Neu generieren",
     "answerHidden": {
-      "lost": "Diese Antwort verwendete Inhalte, auf die Sie nicht mehr zugreifen können.",
-      "unconfirmed": "Wir konnten Ihren Zugriff nicht bestätigen. Versuchen Sie es erneut.",
+      "lost": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff mehr haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen, oder fragen Sie erneut, um eine Antwort aus dem zu erhalten, was Sie jetzt öffnen können.",
+      "lostReader": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen.",
+      "notTheirs": {
+        "personal": "Diese Antwort ist ausgeblendet, weil sie mit dem Zugriff der fragenden Person erstellt wurde, den Sie nicht haben.",
+        "agent": "Diese Antwort ist ausgeblendet, weil sie einen Agenten verwendet hat, den Sie nicht nutzen können.",
+        "deleted": "Diese Antwort ist ausgeblendet, weil eine von ihr verwendete Quelle gelöscht wurde.",
+        "stopped": "Die fragende Person hat diese Antwort angehalten."
+      },
+      "unconfirmed": "Wir konnten Ihren Zugriff auf die Quellen dieser Antwort nicht prüfen, daher ist sie vorerst ausgeblendet. Versuchen Sie es gleich noch einmal.",
       "askAgain": "Erneut fragen"
     },
     "readAloud": "Vorlesen",
@@ -1695,6 +1721,8 @@
       "medium": "Mittel",
       "high": "Hoch",
       "max": "Maximal",
+      "off": "Aus",
+      "localHint": "Nachdenken macht Antworten bei einem selbst gehosteten Modell langsamer, vor allem auf der CPU.",
       "effortLabel": "Aufwand",
       "faster": "Schneller",
       "smarter": "Gründlicher",
@@ -2475,7 +2503,11 @@
         "deleteSuccess": "Gruppe gelöscht",
         "deleteError": "Gruppe konnte nicht gelöscht werden",
         "managePermissions": "Berechtigungen verwalten",
-        "deleteSystemTooltip": "Nur benutzerdefinierte Gruppen können gelöscht werden"
+        "deleteSystemTooltip": "Nur benutzerdefinierte Gruppen können gelöscht werden",
+        "deleteConfirmTitle": "Gruppe löschen?",
+        "deleteConfirmMessage": "„{{name}}“ wird gelöscht und ihre Mitglieder verlieren die Berechtigungen, die sie ihnen gibt. Das kann nicht rückgängig gemacht werden.",
+        "deleteConfirmButton": "Gruppe löschen",
+        "deleting": "Wird gelöscht…"
       },
       "create": {
         "title": "Gruppe erstellen",
@@ -2596,21 +2628,22 @@
       },
       "seeWhatsInEnterprise": "Was Enterprise bietet",
       "sidebarCard": {
-        "title": "Enterprise Edition",
-        "body": "Mandantenfähigkeit, SSO, SCIM-Provisionierung, Audit-Protokolle und mehr.",
-        "action": "Alle Funktionen ansehen",
-        "dismiss": "Enterprise-Edition-Karte ausblenden"
+        "title": "Business und Enterprise",
+        "body": "Berechtigungssynchronisierung, SAML-Anmeldung, Mandantenfähigkeit, Audit-Logs und mehr.",
+        "action": "Pläne ansehen",
+        "dismiss": "Pläne-Karte ausblenden",
+        "bodyPro": "Sie nutzen Business. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
       },
       "overview": {
-        "currentEdition": "Aktuelle Edition: Community Edition",
-        "title": "Enterprise Edition",
-        "subtitle": "Alles aus der Community Edition, dazu Mandantenfähigkeit, SSO, SCIM-Provisionierung, Audit-Protokolle und Kostenkontrolle.",
+        "currentEdition": "Ihr Plan: {{plan}}",
+        "title": "Pläne",
+        "subtitle": "Die Community Edition ist kostenlos. Business bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung und wird online gekauft. Die Enterprise Edition bietet alles Weitere auf dieser Seite und wird mit unserem Team eingerichtet.",
         "seePreview": "Vorschau",
         "seePreviewLabel": "Vorschau: {{name}}",
         "plans": {
           "community": {
             "name": "Community Edition",
-            "yourPlan": "Aktuelle Edition",
+            "yourPlan": "Aktueller Plan",
             "summary": "Kostenlos, Open Source, selbst gehostet",
             "lead": "In Community enthalten",
             "items": {
@@ -2619,12 +2652,20 @@
               "people": "Benutzer und Teams",
               "signIn": "Anmeldung mit Passwort, Einmalcode per E-Mail, Google und Microsoft"
             },
-            "current": "Ihre aktuelle Edition"
+            "current": "Ihr aktueller Plan"
+          },
+          "pro": {
+            "name": "Business",
+            "summary": "Für Teams, deren Suche berücksichtigen muss, wer was sehen darf. Online gekauft, monatlich oder jährlich abgerechnet.",
+            "lead": "Alles aus Community, dazu:",
+            "buy": "Business kaufen",
+            "manage": "Lizenz verwalten",
+            "current": "Ihr aktueller Plan"
           },
           "enterprise": {
             "name": "Enterprise Edition",
             "summary": "Für größere Organisationen. Preis auf Anfrage.",
-            "lead": "Alles aus Community, dazu:",
+            "lead": "Alles aus Business, dazu:",
             "seeAll": "Alle Funktionen ansehen"
           }
         },
@@ -2632,15 +2673,19 @@
           "title": "Editionen vergleichen",
           "feature": "Funktion",
           "community": "Community",
+          "pro": "Business",
           "enterprise": "Enterprise",
           "pricing": "Preis auf Anfrage",
+          "proPricing": "Online kaufen",
           "included": "Enthalten",
           "notIncluded": "Nicht enthalten",
           "communityHas": {
+            "permissionSync": "Auf den Ersteller des Connectors beschränkt, sobald Lizenzschlüssel erforderlich sind",
+            "samlSso": "Passwort, Einmalcode per E-Mail, Google und Microsoft",
             "scim": "Manuelle Benutzerverwaltung",
             "collaborativeChat": "Einen Chat zum Lesen teilen",
             "groups": "Teams",
-            "sso": "Passwort, Einmalcode per E-Mail, Google und Microsoft"
+            "oidc": "Google und Microsoft"
           }
         },
         "faq": {
@@ -2648,6 +2693,14 @@
           "free": {
             "question": "Bleibt die Community Edition kostenlos?",
             "answer": "Ja. Sie bleibt Open Source und kostenlos."
+          },
+          "proVsEnterprise": {
+            "question": "Was ist der Unterschied zwischen Business und der Enterprise Edition?",
+            "answer": "Business ist ein Lizenzschlüssel für diese Installation, den Sie online kaufen. Er aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Die Enterprise Edition ist ein eigener Build, den unser Team mit Ihnen einrichtet: alles aus Business und dazu alles Weitere auf dieser Seite."
+          },
+          "getPro": {
+            "question": "Wie erhalte ich Business?",
+            "answer": "Auf der Seite „{{license}}“: per Karte kaufen, eine kostenlose 14-tägige Testversion starten oder einen kostenlosen Entwicklungsschlüssel zum Testen holen."
           },
           "preview": {
             "question": "Kann ich mir eine Funktion vorher ansehen?",
@@ -2665,6 +2718,14 @@
           "cost": "Kosten und Indexierung"
         },
         "items": {
+          "permissionSync": {
+            "name": "Berechtigungssynchronisierung",
+            "description": "Suche, Chat und Agenten zeigen jeder Person nur, was sie in der Quell-App öffnen darf."
+          },
+          "samlSso": {
+            "name": "SAML-Single-Sign-on",
+            "description": "Anmeldung über Okta, OneLogin oder einen beliebigen SAML-2.0-Anbieter."
+          },
           "tenants": {
             "name": "Mandantenfähigkeit",
             "description": "Eigene Organisationen für jedes Team, jede Region oder jeden Kunden, in einer Installation."
@@ -2693,10 +2754,6 @@
             "name": "Kontrolle über Benutzer-Apps",
             "description": "OAuth-Apps, Aktionen und MCP-Server prüfen und entfernen, die Benutzer verbinden."
           },
-          "sso": {
-            "name": "Single Sign-on (SSO)",
-            "description": "Anmeldung über Okta, OneLogin oder einen anderen SAML-2.0- oder OpenID-Connect-(OIDC-)Anbieter."
-          },
           "auditLogs": {
             "name": "Audit-Protokolle",
             "description": "Jede Aktion nach Akteur, Zeit, IP-Adresse und Ergebnis verfolgen. Filtern, warnen und exportieren."
@@ -2712,9 +2769,14 @@
           "indexingPriority": {
             "name": "Indexierungspriorität",
             "description": "Festlegen, welche Datensätze, Sammlungen und Uploads zuerst indexiert werden."
+          },
+          "oidc": {
+            "name": "Anmeldung mit OpenID Connect (OIDC)",
+            "description": "Anmeldung über einen beliebigen OpenID-Connect-Anbieter."
           }
         }
-      }
+      },
+      "seePlans": "Pläne ansehen"
     },
     "teams": {
       "title": "Teams",
@@ -2947,6 +3009,7 @@
         "serviceAccountLoading": "Dienstkonten werden geladen…",
         "serviceAccountNone": "Es gibt noch keine Dienstkonten. Erstellen Sie eines unter Arbeitsbereich → Dienstkonten und kehren Sie dann hierher zurück.",
         "serviceAccountLoadError": "Dienstkonten konnten nicht geladen werden. Versuchen Sie es gleich noch einmal.",
+        "clientCredentialsAdminOnly": "Nur ein Administrator kann eine Anwendung erstellen, die Client-Anmeldedaten verwendet.",
         "serviceAccountRetry": "Erneut versuchen",
         "errorServiceAccountRequired": "Wählen Sie das Dienstkonto aus, in dessen Namen diese Anwendung handelt.",
         "successTitle": "Anwendung erstellt",
@@ -2954,7 +3017,9 @@
         "errorCreateTitle": "Anwendung konnte nicht erstellt werden",
         "errorNameRequired": "App-Name ist erforderlich.",
         "errorRedirectRequired": "Mindestens eine Redirect-URI ist erforderlich.",
-        "errorRedirectInvalid": "Jede Redirect-URI muss eine gültige http(s)-URL sein.",
+        "errorRedirectInvalid": "Jede Redirect-URI muss eine gültige URL sein.",
+        "errorRedirectInsecure": "Redirect-URIs müssen https verwenden, außer bei localhost oder 127.0.0.1.",
+        "errorRedirectFragment": "Redirect-URIs dürfen kein Fragment (#) enthalten.",
         "errorGrantRequired": "Wählen Sie mindestens einen Grant-Typ.",
         "errorScopeRequired": "Wählen Sie mindestens einen Berechtigungs-Scope.",
         "errorOptionalUrlInvalid": "Optionale URLs müssen, sofern angegeben, gültige http(s)-Adressen sein.",
@@ -3097,6 +3162,14 @@
       },
       "fetchingModels": "Modelle werden geladen…",
       "savedLeaveBlank": "Gespeichert — leer lassen, um den Wert zu behalten",
+      "rateLimitTitle": "Ratenlimit des Anbieters",
+      "rateLimitHelp": "Geben Sie die Limits ein, die Ihr Anbieter für diesen Schlüssel anzeigt. PipesHub taktet die Indexierung so, dass sie darunter bleibt, und rechnet Suchen darauf an, verzögert eine Suche aber nie. Beide Felder leer lassen für kein Limit.",
+      "rateLimitRpmLabel": "Anfragen pro Minute (RPM)",
+      "rateLimitTpmLabel": "Token pro Minute (TPM)",
+      "rateLimitPlaceholder": "Kein Limit",
+      "rateLimitInvalid": "Geben Sie eine ganze Zahl von 1 bis {{max}} ein oder lassen Sie das Feld leer für kein Limit.",
+      "rateLimitLowRpm": "Unter {{floor}} Anfragen pro Minute wird die Indexierung sehr langsam.",
+      "rateLimitLowTpm": "Unter {{floor}} Token pro Minute sind große Abschnitte langsam, und ein Text, der mehr als 60 Sekunden dieser Rate braucht, wird abgelehnt. Bei diesem Limit liegt der größte Abschnitt innerhalb des Limits bei etwa {{chunk}} Token. Sie können trotzdem speichern.",
       "modelPickerEmpty": "Keine Modelle entsprechen Ihrer Suche.",
       "modelPickerDefault": "Standard",
       "modelPickerFriendlyName": "Anzeigename für {{model}}",
@@ -3194,7 +3267,206 @@
       "checkingHint": "Jedes Modell erhält einen kurzen Testaufruf. Das dauert meist weniger als eine Minute.",
       "checkFailedOne": "{{model}} hat die Prüfung nicht bestanden",
       "checkFailedMany": "{{failed}} von {{total}} Modellen haben die Prüfung nicht bestanden",
-      "checkFailedHint": "Öffnen Sie das Panel, um den Grund zu sehen und es erneut zu versuchen."
+      "checkFailedHint": "Öffnen Sie das Panel, um den Grund zu sehen und es erneut zu versuchen.",
+      "aiMode": {
+        "title": "KI-Modus",
+        "loading": "KI-Modus wird geladen…",
+        "loadFailed": "Der KI-Modus konnte nicht geladen werden.",
+        "retry": "Erneut versuchen",
+        "effective": "Aktueller Modus: {{mode}}",
+        "degraded": "Der gespeicherte KI-Modus kann von dieser Version nicht gelesen werden. Wählen Sie einen Modus, der ihn ersetzt.",
+        "degradedBadge": "Eingeschränkt",
+        "clampedFrom": "Gespeichert als {{mode}}; stattdessen gilt die Einstellung der Bereitstellung.",
+        "floor": "Diese Bereitstellung erfordert mindestens {{mode}}.",
+        "custom": "Angepasst",
+        "advanced": "Erweitert",
+        "use": "Diesen Modus verwenden",
+        "propagation": "Gilt innerhalb von 30 Sekunden für neue Anfragen.",
+        "privateGuarantee": "Jeder KI-Aufruf bleibt bei Modellen, die Sie als lokal markieren.",
+        "modes": {
+          "cloud": {
+            "name": "Cloud-Modelle",
+            "description": "Jedes konfigurierte Modell verwenden, gehostet oder lokal."
+          },
+          "cpu": {
+            "name": "Privat · CPU",
+            "description": "Für Evaluierung und Machbarkeitsnachweise auf Servern ohne GPU. Antworten kommen langsamer und weniger Personen können gleichzeitig fragen; verwenden Sie in der Produktion einen GPU-Modus."
+          },
+          "gpu_small": {
+            "name": "Privat · kleine GPU",
+            "description": "Für eine kleine GPU ausgelegt. Für die Produktion empfohlen."
+          },
+          "gpu_large": {
+            "name": "Privat · große GPU",
+            "description": "Für eine oder mehrere große GPUs ausgelegt. Für die Produktion mit mehr Nutzern empfohlen."
+          },
+          "unrecognised": "Unbekannter Modus ({{mode}})"
+        },
+        "states": {
+          "hidden": "Ausgeblendet",
+          "unknown": "Noch nicht geprüft",
+          "locked": "Schreibgeschützt",
+          "blocked": "Blockiert",
+          "available": "Verfügbar",
+          "current": "Aktuell"
+        },
+        "sources": {
+          "stored": "Von einem Admin gewählt",
+          "env": "Von der Bereitstellung festgelegt",
+          "default": "Standard",
+          "lkg": "Zuletzt bekannte Einstellung"
+        },
+        "reasons": {
+          "NO_LOCAL_LLM": "Fügen Sie ein LLM hinzu, das als in diesem Netzwerk laufend markiert ist.",
+          "LLM_HEALTH_UNKNOWN": "Das lokale LLM wird beim Anwenden dieses Modus einer Integritätsprüfung unterzogen.",
+          "EMBEDDING_NOT_LOCAL": "Ändern Sie zuerst das Embedding-Modell in den Embedding-Einstellungen; dadurch wird neu indexiert.",
+          "CAPS_TOO_LOW": "Die lokalen Modellserver sind für diesen Modus zu klein.",
+          "SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
+          "PRIVATE_ENDPOINTS_BLOCKED": "Die Endpunktrichtlinie für Modelle blockiert private Netzwerkadressen.",
+          "BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung ist auf einen privaten Modus festgelegt, daher kann dieser Modus nicht gewählt werden."
+        },
+        "liveness": {
+          "live": "Sofort",
+          "live_per_record": "Pro neuem Datensatz",
+          "restart": "Neustart",
+          "reindex": "Neu indexieren"
+        },
+        "steps": {
+          "validating": "Anfrage wird geprüft…",
+          "health_check": "Lokale Modelle werden geprüft…",
+          "saving": "Wird gespeichert…",
+          "publishing": "Dienste werden über die Änderung informiert…"
+        },
+        "errors": {
+          "AI_MODE_NOT_AVAILABLE": "Private Modi sind für diese Bereitstellung nicht aktiviert.",
+          "AI_MODE_CONTRACT_MISMATCH": "Die Moduseinstellungen des Servers haben sich geändert. Laden Sie die Seite neu und versuchen Sie es erneut.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung erlaubt diesen Modus nicht.",
+          "AI_MODE_CARD_BLOCKED": "Dieser Modus kann noch nicht gewählt werden.",
+          "AI_MODE_SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
+          "AI_MODE_DIFF_CHANGED": "Die KI-Modelleinstellungen haben sich seit dieser Vorschau geändert. Prüfen Sie die aktualisierten Änderungen und bestätigen Sie erneut.",
+          "HEALTH_CHECK_FAILED": "Ein lokales Modell hat seine Integritätsprüfung nicht bestanden. Es wurde nichts geändert.",
+          "HEALTH_CHECK_FAILED_model": "{{model}} hat seine Integritätsprüfung nicht bestanden. Es wurde nichts geändert.",
+          "LOCALITY_NOT_PRIVATE": "Ein als lokal markiertes Modell verwendet eine öffentliche Adresse.",
+          "unavailable": "Der KI-Modus konnte nicht geändert werden. Bitte versuchen Sie es erneut.",
+          "AI_MODE_SAVE_FAILED": "Ob der KI-Modus gespeichert wurde, ist nicht bekannt; möglicherweise ja. Prüfen Sie den aktuellen Modus, bevor Sie es erneut versuchen.",
+          "AI_MODE_PUBLISH_FAILED": "Der KI-Modus wurde gespeichert, aber die Dienste wurden noch nicht benachrichtigt. Wenden Sie denselben Modus erneut an, um den Vorgang abzuschließen."
+        },
+        "values": {
+          "on": "An",
+          "off": "Aus",
+          "none": "Keine",
+          "default": "Standard",
+          "locality": {
+            "any": "Beliebiges Modell",
+            "local_only": "Nur lokale Modelle"
+          },
+          "agentChatMode": {
+            "agent": "Agent",
+            "quick": "Schnelle Antworten"
+          },
+          "sideCalls": {
+            "compaction": "Verdichtung",
+            "concept": "Konzepte",
+            "critics": "Prüfer",
+            "expansion": "Abfrageerweiterung",
+            "grep": "Textsuche",
+            "intent": "Absicht",
+            "planner": "Planer",
+            "rewrite": "Abfrage umformulieren",
+            "verifier": "Verifizierer"
+          },
+          "promptProfile": {
+            "standard": "Standard",
+            "compact_plus": "Kompakt plus",
+            "compact": "Kompakt"
+          },
+          "rerankerClass": {
+            "admin": "Wahl des Admins",
+            "none": "Keiner",
+            "cpu_small": "Klein (CPU)",
+            "gpu_base": "Basis (GPU)",
+            "gpu_large": "Groß (GPU)"
+          },
+          "ocrClass": {
+            "admin": "Wahl des Admins",
+            "cpu": "CPU",
+            "gpu_local": "Lokale GPU"
+          },
+          "reasoning": {
+            "admin": "Wahl des Admins",
+            "off": "Aus",
+            "low": "Niedrig",
+            "on": "An"
+          }
+        },
+        "dialog": {
+          "title": "Zu {{mode}} wechseln",
+          "loading": "Änderungen werden ermittelt…",
+          "roles": "Auf lokale Modelle verschobene Rollen",
+          "defaults": "Auf lokale Modelle verschobene Standards",
+          "blocked": "Modelle, die in diesem Modus nicht verwendet werden",
+          "policy": "Einstellungen, die sich mit dem Modus ändern",
+          "unresolved": "Rollen ohne lokales Modell (stattdessen wird das Standardmodell verwendet)",
+          "unresolvedDefaults": "Modelle ohne lokalen Ersatz (Aufrufe, die sie brauchen, werden in diesem Modus abgelehnt)",
+          "noChanges": "Sonst ändert sich nichts.",
+          "change": "{{name}}: {{from}} → {{to}}",
+          "confirm": "Anwenden",
+          "cancel": "Abbrechen",
+          "close": "Schließen",
+          "applying": "Wird angewendet…",
+          "done": "{{mode}} ist jetzt der KI-Modus.",
+          "doneUnchanged": "Bereits in diesem Modus. Es wurde nichts geändert.",
+          "interrupted": "Das Ergebnis ist noch nicht bekannt: Die Änderung kann auf dem Server noch abgeschlossen werden. Prüfen Sie es gleich noch einmal.",
+          "checking": "Verbindung verloren. Das Ergebnis ist noch nicht bekannt; es wird geprüft, ob die Änderung gespeichert wurde…",
+          "checkAgain": "Erneut prüfen",
+          "notSaved": "Ihre Änderung ist nicht wirksam: Eine andere Speicherung hat die KI-Modelleinstellungen zuerst geändert. Der aktuelle Modus ist {{mode}}. Prüfen Sie ihn und versuchen Sie es erneut.",
+          "unresolvedRow": "{{name}}: {{model}}"
+        },
+        "drawer": {
+          "title": "Erweiterte Moduseinstellungen",
+          "intro": "Diese gelten zusätzlich zu {{mode}}. Jede Änderung macht den Modus zu „Angepasst“.",
+          "review": "Änderungen prüfen",
+          "reset": "Standard verwenden",
+          "default": "Standard",
+          "empty": "Für diesen Modus lassen sich keine Einstellungen ändern.",
+          "range": "Von {{min}} bis {{max}}"
+        },
+        "unavailable": "Nicht verfügbar",
+        "settings": {
+          "webSearch": "Websuche",
+          "webSearchDefault": "Websuche standardmäßig",
+          "agentChatMode": "Agenten-Chat",
+          "rerankTopN": "Zu bewertende Ergebnisse",
+          "keepMax": "Behaltene Ergebnisse",
+          "promptProfile": "Prompt-Größe",
+          "reasoning": "Schlussfolgern",
+          "locality": "Erlaubte Modelle",
+          "builtAgents": "Erstellte Agenten",
+          "sideCalls": "Hilfsaufrufe an Modelle",
+          "rerankerClass": "Reranker",
+          "ocrClass": "Texterkennung (OCR)",
+          "indexing": {
+            "classify": "Datensätze beim Indexieren klassifizieren",
+            "imageDescription": "Bilder beim Indexieren beschreiben",
+            "knowledge": "Wissen beim Indexieren extrahieren",
+            "ner": "Namen und Entitäten beim Indexieren finden",
+            "relations": "Beziehungen beim Indexieren finden",
+            "tableLlm": "Tabellen beim Indexieren mit dem Modell lesen"
+          },
+          "retrieval": {
+            "rerankTopN": "Zu bewertende Ergebnisse",
+            "keepMax": "Behaltene Ergebnisse",
+            "sparseList": "Stichwort-Suchlisten"
+          }
+        }
+      },
+      "locality": {
+        "label": "Läuft in diesem Netzwerk (lokal)",
+        "hint": "Private KI-Modi verwenden nur als lokal markierte Modelle. Der Endpunkt muss eine Loopback-, private oder interne Adresse sein.",
+        "notPrivate": "Dieser Endpunkt hat eine öffentliche Adresse, daher kann das Modell nicht als lokal markiert werden. Verwenden Sie einen Loopback-, privaten oder internen Hostnamen.",
+        "chip": "Lokal",
+        "removed": "Der Endpunkt dieses Modells hat keine lokale Adresse, daher ist es nicht mehr als lokal markiert."
+      }
     },
     "common": {
       "loadingUsers": "Benutzer werden geladen...",
@@ -3277,7 +3549,7 @@
         "personalAccessTokens": "Persönliche Zugriffstoken",
         "apiDocumentation": "API-Dokumentation",
         "serviceAccounts": "Dienstkonten",
-        "enterprise": "Enterprise Edition",
+        "enterprise": "Pläne",
         "aiAccounts": "KI-Konten",
         "schedules": "Zeitpläne",
         "memories": "Erinnerungen",
@@ -3557,9 +3829,9 @@
         "cancel": "Weiter bearbeiten"
       },
       "edition": {
-        "title": "Edition",
-        "name": "Community Edition",
-        "description": "Open Source und selbst gehostet. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SSO, SCIM-Provisionierung, Audit-Protokolle und mehr."
+        "title": "Plan",
+        "description": "Open Source und selbst gehostet. Business bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung; die Enterprise Edition bietet Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr.",
+        "descriptionPro": "Business umfasst Berechtigungssynchronisierung und SAML-Anmeldung; die Seite „{{license}}“ zeigt, was der Schlüssel dieser Installation abdeckt. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
       }
     },
     "mcpAccess": {
@@ -3843,11 +4115,16 @@
       "panels": {
         "google": "Google-Authentifizierung konfigurieren",
         "microsoft": "Microsoft-Authentifizierung konfigurieren",
+        "samlSso": "SAML-SSO konfigurieren",
         "github": "GitHub-Authentifizierung konfigurieren"
       },
       "jit": {
         "title": "Just-In-Time-(JIT)-Bereitstellung aktivieren",
         "description": "Erstellt automatisch Benutzerkonten, wenn sich diese zum ersten Mal mit {{providerName}} anmelden"
+      },
+      "xmlUpload": {
+        "parseError": "SAML-Metadaten konnten aus dieser Datei nicht gelesen werden. Prüfen Sie, ob es sich um eine gültige IdP-Metadaten-XML handelt.",
+        "readError": "Datei konnte nicht gelesen werden."
       },
       "riskDialog": {
         "title": "Authentifizierungsänderungen bestätigen",
@@ -4571,17 +4848,20 @@
       "accessCheck": {
         "open": "Zugriff einer Person prüfen",
         "title": "Zugriff einer Person prüfen",
-        "description": "Prüfen Sie, ob eine Person einen Datensatz dieses Konnektors lesen kann und warum nicht.",
+        "description": "Prüfen Sie, ob eine Person ein Element dieses Konnektors lesen kann und warum nicht.",
         "personLabel": "Person",
-        "personPlaceholder": "Person auswählen",
+        "personPlaceholder": "Nach Name oder E-Mail suchen",
         "peopleLoading": "Personen werden geladen...",
+        "peopleNoMatches": "Niemand passt zu diesem Namen oder dieser E-Mail-Adresse.",
+        "peopleMore": "{{shown}} von {{total}} werden angezeigt. Geben Sie weiter einen Namen oder eine E-Mail-Adresse ein, um die Liste einzugrenzen.",
+        "peopleMatches": "Passende Personen",
         "peopleFailed": "Die Personenliste konnte nicht geladen werden.",
-        "recordLabel": "Datensatz",
-        "recordHint": "Suchen Sie nach dem Namen oder fügen Sie eine Datensatz-ID ein. Die Suche zeigt nur Datensätze, die Sie öffnen können.",
+        "recordLabel": "Element",
+        "recordHint": "Suchen Sie nach dem Namen oder fügen Sie eine Element-ID ein. Die Suche zeigt nur Elemente, die Sie öffnen können.",
         "recordSearching": "Suche läuft...",
-        "recordSearchFailed": "Die Suche ist fehlgeschlagen. Sie können trotzdem eine Datensatz-ID einfügen.",
-        "recordNoMatches": "Kein Datensatz, den Sie öffnen können, passt. Sie können trotzdem eine Datensatz-ID einfügen.",
-        "recordMatches": "Passende Datensätze",
+        "recordSearchFailed": "Die Suche ist fehlgeschlagen. Sie können trotzdem eine Element-ID einfügen.",
+        "recordNoMatches": "Nichts, was Sie öffnen können, passt. Sie können trotzdem eine Element-ID einfügen.",
+        "recordMatches": "Passende Elemente",
         "check": "Prüfen",
         "checking": "Wird geprüft...",
         "close": "Schließen",
@@ -4591,20 +4871,20 @@
         "pathLabel": "Position: {{path}}",
         "reference": "Referenz: {{ref}} (an den Support weitergeben, falls der Grund falsch erscheint)",
         "verdict": {
-          "granted": "{{name}} kann diesen Datensatz sehen.",
-          "denied": "{{name}} kann diesen Datensatz nicht sehen."
+          "granted": "{{name}} kann dieses Element sehen.",
+          "denied": "{{name}} kann dieses Element nicht sehen."
         },
         "reason": {
           "granted": "Wenn er in der Suche fehlt, ist er vielleicht noch nicht indexiert oder der Konnektor synchronisiert noch.",
           "not_linked": "{{name}} hat kein mit diesem Konnektor verknüpftes Konto.",
           "no_grant": "Nichts in {{container}} gibt {{name}} Zugriff.",
           "restricted_container": "{{container}} ist auf andere Personen beschränkt.",
-          "item_restricted": "Dieser Datensatz hat eine eigene Beschränkung und {{name}} gehört nicht dazu.",
-          "parent_not_readable": "{{name}} kann ein übergeordnetes Element, das dieser Datensatz braucht, nicht öffnen.",
-          "pending_rewrite": "Der Ordner dieses Datensatzes wird gerade aktualisiert.",
+          "item_restricted": "Dieses Element hat eine eigene Beschränkung und {{name}} gehört nicht dazu.",
+          "parent_not_readable": "{{name}} kann ein übergeordnetes Element, das dieses Element braucht, nicht öffnen.",
+          "pending_rewrite": "Der Ordner dieses Elements wird gerade aktualisiert.",
           "syncing": "Der Konnektor hat die Synchronisierung dieses Teils noch nicht abgeschlossen.",
           "scheme_unreadable": "Der Konnektor kann die Zugriffsregeln für diesen Bereich nicht lesen, deshalb ist er für alle ausgeblendet.",
-          "deleted_at_source": "Dieser Datensatz wurde an der Quelle gelöscht.",
+          "deleted_at_source": "Dieses Element wurde an der Quelle gelöscht.",
           "unexplained": "Wir können den Grund nicht anzeigen."
         },
         "next": {
@@ -4621,11 +4901,11 @@
         },
         "errors": {
           "failed": "Die Prüfung war nicht möglich. Versuchen Sie es erneut.",
-          "notFound": "Diese Person oder dieser Datensatz wurde in diesem Konnektor nicht gefunden.",
+          "notFound": "Diese Person oder dieses Element wurde in diesem Konnektor nicht gefunden.",
           "rateLimited": "Zu viele Prüfungen. Versuchen Sie es in einer Minute erneut."
         },
         "peopleRetry": "Erneut versuchen",
-        "askedAbout": "Zu Datensatz {{record}}"
+        "askedAbout": "Zu {{record}}"
       },
       "access": {
         "title": "Zugriff",
@@ -6003,21 +6283,30 @@
         "toggleError": "Verfügbarkeit des Skills konnte nicht aktualisiert werden",
         "conflict": "Dieser Skill wurde an anderer Stelle geändert",
         "conflictDescription": "Laden Sie die neueste Version und wenden Sie Ihre Änderungen anschließend erneut an.",
-        "conflictReload": "Neu laden"
+        "conflictReload": "Neu laden",
+        "fileRefused": "{{path}} konnte nicht hinzugefügt werden, daher wurde der Skill nicht erstellt",
+        "resourceReplaced": "{{path}} ersetzt",
+        "resourceRemoved": "{{path}} entfernt"
       },
       "builtinReadOnly": "Dieser Skill ist integriert und kann nicht bearbeitet werden.",
       "editorPanel": {
         "createTitle": "Neuer Skill",
         "reviewTitle": "Vorschlag prüfen und bearbeiten",
-        "requiredHint": "Erforderlich: {{fields}}",
-        "bodyHint": "Beschreiben Sie die Anweisungen, die der Agent bei der Verwendung dieses Skills befolgen soll. Verwenden Sie Markdown-Überschriften, Listen und Codeblöcke."
+        "bodyHint": "Beschreiben Sie die Anweisungen, die der Agent bei der Verwendung dieses Skills befolgen soll. Verwenden Sie Markdown-Überschriften, Listen und Codeblöcke.",
+        "uploading": "Wird hochgeladen: {{percent}} %",
+        "creating": "Wird erstellt…",
+        "closeWhileSaving": "Der Skill wird gespeichert. Sie können dies schließen, sobald es fertig ist.",
+        "discardTitle": "Änderungen verwerfen?",
+        "discardBody": "Ihre Änderungen an diesem Skill sind nicht gespeichert. Wenn Sie ihn jetzt schließen, gehen sie verloren.",
+        "keepEditing": "Weiter bearbeiten"
       },
       "tabs": {
         "content": "Inhalt",
         "metadata": "Metadaten",
         "resources": "Ressourcen",
         "versions": "Versionen",
-        "command": "Befehl"
+        "command": "Befehl",
+        "resourcesCount": "Ressourcen ({{count}})"
       },
       "form": {
         "name": "Name",
@@ -6039,7 +6328,10 @@
         "replacedBy": "Ersetzt durch",
         "noReplacement": "Kein Ersatz",
         "typeNameToConfirm": "Geben Sie zur Bestätigung „{{name}}“ ein",
-        "replacedBy_withName": "Ersetzt durch {{name}}"
+        "replacedBy_withName": "Ersetzt durch {{name}}",
+        "nameTooLong": "Ein Name darf höchstens {{max}} Zeichen lang sein.",
+        "nameReserved": "{{name}} ist der Name eines integrierten Skills. Wählen Sie einen anderen Namen.",
+        "nameTaken": "Es gibt bereits einen Skill namens {{name}}. Wählen Sie einen anderen Namen."
       },
       "dangerZone": {
         "title": "Kritische Aktionen",
@@ -6057,7 +6349,32 @@
         "empty": "Noch keine Ressourcen enthalten.",
         "addNew": "Ressource hinzufügen",
         "path": "Pfad",
-        "content": "Inhalt"
+        "content": "Inhalt",
+        "download": "{{path}} herunterladen",
+        "remove": "{{path}} entfernen",
+        "downloadError": "Die Datei konnte nicht heruntergeladen werden",
+        "replaceTitle": "{{path}} ersetzen?",
+        "replaceBody": "{{path}} ist bereits vorhanden. Wenn Sie diesen Text hinzufügen, wird die vorhandene Datei ersetzt.",
+        "stagedHint": "Diese Dateien werden mit dem Skill gespeichert, wenn Sie ihn erstellen.",
+        "addText": "Textdatei hinzufügen",
+        "refused": "Diese Art von Datei kann einem Skill nicht hinzugefügt werden.",
+        "pathAbsolute": "{{path}}: Ein Pfad darf nicht mit / beginnen.",
+        "pathBackslash": "{{path}}: Verwenden Sie im Pfad Schrägstriche (/).",
+        "pathTraversal": "{{path}}: Ein Pfad darf keine leeren Teile und keine Teile . oder .. enthalten.",
+        "pathReserved": "SKILL.md ist die eigene Datei des Skills. Verwenden Sie einen anderen Namen.",
+        "fileTooLarge": "{{path}} ist größer als 25 MB.",
+        "totalTooLarge": "Die Dateien eines Skills und SKILL.md dürfen zusammen höchstens 50 MB groß sein.",
+        "tooManyFiles": "Ein Skill kann höchstens {{max}} Dateien haben.",
+        "replaceStagedBody": "{{path}} ist bereits in der Liste. Wenn Sie diese Datei hinzufügen, wird sie ersetzt.",
+        "pathTooLong": "{{path}}: Ein Pfad darf höchstens 255 Zeichen lang sein.",
+        "pathHiddenChars": "{{path}}: Ein Pfad darf keine Steuer- oder unsichtbaren Zeichen enthalten.",
+        "pathTooDeep": "{{path}}: Ein Pfad darf höchstens 32 Ordner tief sein.",
+        "pathAlias": "{{path}} und {{other}} unterscheiden sich nur in Groß-/Kleinschreibung oder Unicode-Form, daher kann ein Skill nicht beide enthalten.",
+        "view": "{{path}} anzeigen",
+        "previewCut": "Die ersten 200 KB werden angezeigt. Laden Sie die Datei herunter, um alles zu sehen.",
+        "previewError": "Die Datei konnte nicht geöffnet werden",
+        "removeTitle": "{{path}} löschen?",
+        "removeBody": "Dadurch wird {{path}} aus dem Skill entfernt. Frühere Versionen im Verlauf des Skills behalten die Datei."
       },
       "versions": {
         "empty": "Noch kein Versionsverlauf.",
@@ -6065,7 +6382,11 @@
         "updatedBy": "Aktualisiert von {{who}}",
         "rollback": "Zurücksetzen",
         "rollbackTitle": "Auf Version {{version}} zurücksetzen?",
-        "rollbackBody": "Dadurch wird eine neue Version mit dem Inhalt von Version {{version}} erstellt. Der Versionsverlauf bleibt erhalten."
+        "rollbackBody": "Dadurch wird eine neue Version mit den Anweisungen und Dateien von v{{version}} erstellt. Dateien, die nach v{{version}} hinzugefügt wurden, werden aus dem Skill entfernt, bleiben aber im Versionsverlauf erhalten.",
+        "view": "Anzeigen",
+        "viewLabel": "v{{version}} anzeigen",
+        "viewTitle": "Anweisungen in v{{version}}",
+        "viewError": "Diese Version konnte nicht geladen werden"
       },
       "import": {
         "title": "Skill importieren",
@@ -6084,11 +6405,12 @@
         "source": "Quelle: {{source}}",
         "resourceCount_one": "{{count}} Ressource",
         "resourceCount_other": "{{count}} Ressourcen",
-        "skippedBinary_one": "{{count}} Binärdatei wurde übersprungen (noch nicht unterstützt)",
-        "skippedBinary_other": "{{count}} Binärdateien wurden übersprungen (noch nicht unterstützt)",
         "nameHint": "Kleinbuchstaben im Kebab-Case. Ändern Sie den Namen, wenn der ursprüngliche Name bereits von einem integrierten Skill verwendet wird (z. B. pptx).",
         "nameInvalid": "Der Name darf nur Kleinbuchstaben, Zahlen und einzelne Bindestriche enthalten.",
-        "originalName": "Ursprünglicher Name: {{name}}"
+        "originalName": "Ursprünglicher Name: {{name}}",
+        "skippedBinary_one": "{{count}} Datei wurde nicht importiert. Siehe die Warnungen.",
+        "skippedBinary_other": "{{count}} Dateien wurden nicht importiert. Siehe die Warnungen.",
+        "filesLabel": "Dateien im Paket"
       },
       "candidates": {
         "title": "Ausstehende Skill-Vorschläge",
@@ -6457,7 +6779,7 @@
     },
     "license": {
       "title": "Lizenz",
-      "subtitle": "Installieren Sie den Lizenzschlüssel für diese Installation und sehen Sie, was er abdeckt.",
+      "subtitle": "Installieren Sie den Business-Lizenzschlüssel für diese Installation und sehen Sie, was er abdeckt.",
       "loadFailed": "Der Lizenzstatus konnte nicht geladen werden. Laden Sie die Seite neu, um es erneut zu versuchen.",
       "upgradeGrace": "Diese Installation übernimmt Zugriffsrechte aus ihren Quellen, wofür ein Lizenzschlüssel nötig ist. Die Berechtigungssynchronisierung bleibt bis {{date}} aktiv. Damit sie aktiv bleibt, installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, der an diesem Datum noch gilt.",
       "permissionSyncOff": "Die Berechtigungssynchronisierung ist aus. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
@@ -6471,14 +6793,14 @@
         "none": "Kein Lizenzschlüssel"
       },
       "type": {
-        "trial": "Testversion",
-        "pro": "Pro",
-        "development": "Entwicklung"
+        "trial": "Business-Testversion",
+        "pro": "Business",
+        "development": "Business-Entwicklungsschlüssel"
       },
       "notForProduction": "Nicht für den Produktivbetrieb",
       "unlimitedSeats": "Unbegrenzt",
       "fields": {
-        "type": "Typ",
+        "type": "Plan",
         "licensee": "Lizenziert für",
         "seats": "Benutzer",
         "endDate": "Endet am",
@@ -6495,22 +6817,94 @@
       "keyPlaceholder": "Lizenzschlüsseldatei hier einfügen",
       "upload": "Datei hochladen",
       "install": "Schlüssel installieren",
-      "getTrial": "Testschlüssel anfordern",
-      "requestExtension": "Verlängerung um 14 Tage anfragen",
       "toasts": {
         "installed": "Lizenzschlüssel installiert",
         "alreadyInstalled": "Dieser Lizenzschlüssel ist bereits installiert"
       },
       "errors": {
         "badSignature": "Die Signatur dieses Schlüssels stimmt nicht. Die Datei wurde nach der Ausstellung womöglich geändert oder nicht von PipesHub ausgestellt. Fügen Sie die Datei genau so ein, wie Sie sie erhalten haben.",
+        "addressRequired": "Dieser Schlüssel nennt nicht die Webadresse, für die er gilt. Bitten Sie PipesHub um einen Schlüssel für die Adresse, die Ihre Benutzer öffnen.",
         "wrongAddress": "Dieser Schlüssel gilt für eine andere Webadresse. Ein Schlüssel funktioniert nur unter der Adresse, die Ihre Benutzer öffnen (festgelegt als FRONTEND_PUBLIC_URL). Fordern Sie einen Schlüssel für die Adresse dieser Installation an.",
+        "wrongInstall": "Dieser Schlüssel wurde für eine andere Installation ausgestellt. Ein Schlüssel funktioniert nur auf der Installation, die ihn erhalten hat.",
         "expired": "Dieser Schlüssel ist bereits abgelaufen. Fordern Sie einen neuen Schlüssel an und installieren Sie ihn.",
         "malformed": "Das ist keine Lizenzschlüsseldatei. Fügen Sie die ganze Datei ein, einschließlich der öffnenden und schließenden geschweiften Klammern.",
         "generic": "Der Lizenzschlüssel konnte nicht installiert werden. Versuchen Sie es erneut.",
         "fileRead": "Die Datei konnte nicht gelesen werden. Versuchen Sie es erneut oder fügen Sie den Schlüssel ein."
       },
       "startsOn": "Dieser Schlüssel gilt ab {{date}}.",
-      "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat."
+      "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
+      "needMoreTime": "Sie brauchen mehr Zeit? Schreiben Sie an <mail>{{email}}</mail>.",
+      "procurement": {
+        "trialTitle": "Kostenlose 14-tägige Business-Testversion",
+        "trialDescription": "Testen Sie Business, einschließlich Berechtigungssynchronisierung und SAML-Anmeldung, für bis zu 100 Benutzer. Keine Karte nötig. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen.",
+        "startTrial": "14-Tage-Test starten",
+        "emailLabel": "Geschäftliche E-Mail-Adresse",
+        "sendCode": "Code senden",
+        "codeSent": "Wir haben einen 6-stelligen Code an {{email}} gesendet. Er ist 10 Minuten lang gültig.",
+        "codeLabel": "6-stelliger Code",
+        "verify": "Bestätigen und installieren",
+        "cancel": "Abbrechen",
+        "trialInstalled": "Testschlüssel installiert",
+        "buyTitle": "Business kaufen",
+        "buyDescription": "Business aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Monatlich oder jährlich per Karte über Stripe abgerechnet. Zuerst senden wir Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Der Schlüssel wird hier installiert, wenn Sie vom Bezahlen zurückkommen, und automatisch erneuert, solange das Abonnement läuft.",
+        "buy": "Kaufen",
+        "seatsLabel": "Anzahl der Benutzer",
+        "billingEmailLabel": "E-Mail-Adresse für Beleg und Schlüssel",
+        "continueToPayment": "Weiter zur Zahlung",
+        "claiming": "Der gekaufte Schlüssel wird installiert…",
+        "pending": "Warten auf die Zahlung. Der Schlüssel kommt auch per E-Mail, und Sie können ihn dann unten einfügen.",
+        "checkAgain": "Erneut prüfen",
+        "purchaseInstalled": "Lizenzschlüssel installiert. Vielen Dank für Ihren Kauf.",
+        "cancelled": "Zahlung abgebrochen. Es wurde nichts berechnet.",
+        "planLabel": "Abrechnung",
+        "planAnnual": "Jährlich",
+        "planMonthly": "Monatlich",
+        "continue": "Weiter",
+        "devTitle": "Kostenloser Business-Entwicklungsschlüssel",
+        "devDescription": "Für Entwicklung und Tests: bis zu 10 Benutzer für ein Jahr, nicht für den Produktivbetrieb. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Holen Sie ihn mit derselben Adresse erneut, um ihn um ein weiteres Jahr zu verlängern.",
+        "getDevKey": "Kostenlosen Entwicklungsschlüssel holen",
+        "devInstalled": "Entwicklungsschlüssel installiert",
+        "processing": "Ihre Bankzahlung wird bearbeitet. Wir senden Ihnen den Schlüssel per E-Mail, sobald sie eingegangen ist; wählen Sie dann Erneut prüfen.",
+        "checkoutClosed": "Diese Zahlung ist nicht erfolgt oder ihr Link ist abgelaufen. Es wurde nichts berechnet. Starten Sie den Kauf erneut.",
+        "refunded": "Dieser Kauf wurde erstattet und hat daher keinen Schlüssel.",
+        "subscriptionTitle": "Abonnement",
+        "subscriptionDescription": "Diese Installation holt jeden Tag einen neuen Schlüssel, solange das Abonnement läuft.",
+        "subscriptionSeats": "{{seats}} Benutzer, Abrechnung {{plan}}",
+        "renewsOn": "Verlängert sich am {{date}}",
+        "cancelledEndsOn": "Gekündigt, endet am {{date}}",
+        "pastDue": "Die letzte Zahlung ist fehlgeschlagen. Aktualisieren Sie Ihre Karte unter Abonnement verwalten, um Ihre Lizenz zu behalten.",
+        "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch 14 Tage Kulanzzeit.",
+        "changeSeats": "Plätze ändern",
+        "seatsChanged": "Plätze geändert. Der neue Schlüssel ist installiert.",
+        "manageSubscription": "Abonnement verwalten",
+        "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
+        "errors": {
+          "domain_used": "Ihr Unternehmen hatte bereits eine Testversion. Kaufen Sie Business oder wenden Sie sich an PipesHub, wenn Sie mehr Zeit brauchen.",
+          "email_used": "Diese E-Mail-Adresse hatte bereits eine Testversion.",
+          "install_used": "Diese Installation hatte bereits eine Testversion.",
+          "install_licensed": "Diese Installation hat bereits einen Lizenzschlüssel und kann daher keine Testversion starten.",
+          "wrong_code": "Dieser Code ist falsch. Prüfen Sie die E-Mail und versuchen Sie es erneut.",
+          "too_many_tries": "Zu viele falsche Codes. Fordern Sie einen neuen an.",
+          "unreachable": "Der Abrechnungsdienst von PipesHub ist von diesem Server aus nicht erreichbar. Holen Sie sich stattdessen einen Schlüssel von PipesHub und fügen Sie ihn unten ein.",
+          "no_address": "Setzen Sie FRONTEND_PUBLIC_URL auf die Webadresse, die Ihre Benutzer öffnen, und starten Sie neu, bevor Sie kaufen.",
+          "no_checkout": "Von dieser Installation wurde kein Kauf gestartet. Wenn Sie bezahlt haben, kommt der Schlüssel per E-Mail; fügen Sie ihn unten ein.",
+          "disposable_email": "Schlüssel werden nicht an Wegwerf-E-Mail-Adressen gesendet. Verwenden Sie Ihre geschäftliche E-Mail-Adresse.",
+          "code_expired": "Dieser Code ist abgelaufen. Fordern Sie einen neuen an.",
+          "not_found": "Diese Code-Anfrage wurde nicht gefunden. Fordern Sie einen neuen Code an.",
+          "already_licensed": "Diese Installation oder E-Mail-Adresse hat bereits eine bezahlte Lizenz.",
+          "development_used": "Ein Entwicklungsschlüssel gehört bereits zu dieser E-Mail-Adresse auf einer anderen Installation oder zu einer anderen Adresse auf dieser.",
+          "email_not_verified": "Bestätigen Sie Ihre E-Mail-Adresse erneut. Die Bestätigung gilt eine Stunde.",
+          "seats_in_use": "Mehr Personen haben bereits einen Platz. Wählen Sie eine größere Zahl oder entfernen Sie zuerst Personen.",
+          "payment_failed": "Die Karte wurde abgelehnt, daher hat sich nichts geändert. Aktualisieren Sie sie unter Abonnement verwalten.",
+          "subscription_not_active": "Das Abonnement ist nicht aktiv. Klären Sie das zuerst unter Abonnement verwalten.",
+          "license_expired": "Der Schlüssel hier ist abgelaufen. Er wird bei der nächsten täglichen Aktualisierung ersetzt, oder öffnen Sie Abonnement verwalten.",
+          "license_revoked": "Dieses Abonnement wurde widerrufen.",
+          "rate_limited": "Zu viele Anfragen. Warten Sie eine Minute und versuchen Sie es erneut.",
+          "too_many_checkouts": "Von dieser Installation wurden zu viele Käufe gestartet. Versuchen Sie es in einer Stunde erneut.",
+          "no_subscription": "Hier ist kein gekaufter Schlüssel installiert.",
+          "generic": "Etwas ist schiefgelaufen. Versuchen Sie es erneut."
+        }
+      }
     }
   },
   "filePreview": {
@@ -6534,6 +6928,7 @@
     "viewCitations": "Quellen anzeigen",
     "preview": "Vorschau",
     "fileDetails": "Dateidetails",
+    "recordDetails": "Datensatzdetails",
     "openNamedInSource": "{{name}} in der Quelle öffnen"
   },
   "agentBuilder": {
@@ -6574,6 +6969,7 @@
     "identityLoadError": "Dienstkonten konnten nicht geladen werden.",
     "identityRetry": "Erneut versuchen",
     "identityNone": "Noch keine Dienstkonten. Erstellen Sie eines unter Arbeitsbereich → Dienstkonten.",
+    "identityAdminOnly": "Nur eine Administratorin oder ein Administrator kann die Identität ändern, mit der dieser Agent sucht. Bitten Sie jemanden darum.",
     "nameRequired": "Name ist erforderlich",
     "saveAsServiceAgentFirst": "Speichern Sie den Agenten zuerst als Service-Agent, dann konfigurieren Sie die Toolset-Anmeldedaten.",
     "hidePalette": "Palette ausblenden",
@@ -7318,6 +7714,10 @@
       "emailVerifiedDescription": "Ihre E-Mail-Adresse wurde aktualisiert. Melden Sie sich mit Ihrer neuen E-Mail an.",
       "emailVerifyFailedTitle": "E-Mail-Verifizierung fehlgeschlagen",
       "emailVerifyFailedDescription": "Der Link ist möglicherweise ungültig oder abgelaufen.",
+      "samlErrorTitle": "Fehler bei der SAML-Anmeldung",
+      "samlSignInFailedTitle": "Anmeldung fehlgeschlagen",
+      "samlSignInFailedDescription": "SAML SSO konnte nicht abgeschlossen werden. Bitte versuchen Sie es erneut.",
+      "samlAccountChangedDescription": "Sie haben sich mit einem anderen Konto angemeldet als mit der eingegebenen E-Mail-Adresse. Melden Sie sich mit dem passenden Konto an, oder gehen Sie zurück und geben Sie die E-Mail-Adresse dieses Kontos ein.",
       "orgEmailVerifiedTitle": "Organisation verifiziert",
       "orgEmailVerifiedDescription": "Ihre Organisation ist jetzt aktiv. Melden Sie sich an, um fortzufahren.",
       "orgEmailVerifyFailedTitle": "Verifizierung fehlgeschlagen",
@@ -7702,74 +8102,6 @@
       "reindexFailedError": "Fehlgeschlagene Datensätze konnten nicht neu indexiert werden",
       "manualIndexStart": "Datensätze mit manueller Indexierung werden indexiert…",
       "manualIndexError": "Manuelle Indexierung konnte nicht gestartet werden"
-    },
-    "trash": {
-      "menuLabel": "Zuletzt gelöscht",
-      "title": "Zuletzt gelöscht",
-      "back": "Zurück zur Sammlung",
-      "retentionNote": "Gelöschte Elemente bleiben mindestens {{days}} Tage hier. Danach entfernt eine geplante Bereinigung sie endgültig, und sie können nicht mehr wiederhergestellt werden.",
-      "columns": {
-        "name": "Name",
-        "type": "Typ",
-        "location": "Ort",
-        "deletedAt": "Gelöscht",
-        "deletedBy": "Gelöscht von",
-        "removedAfter": "Endgültig entfernt"
-      },
-      "typeFolder": "Ordner",
-      "typeFile": "Datei",
-      "folderWithItems_one": "Ordner mit {{count}} Element",
-      "folderWithItems_other": "Ordner mit {{count}} Elementen",
-      "fileWithAttachments_one": "Datei mit {{count}} Anhang",
-      "fileWithAttachments_other": "Datei mit {{count}} Anhängen",
-      "topLevel": "Oberste Ebene",
-      "unknownUser": "Unbekannt",
-      "untitled": "Ohne Titel",
-      "removedAfterDate": "Nach dem {{date}}",
-      "removedAfterDays": "Nach {{days}} Tagen",
-      "parentInTrash": "Der Ordner „{{folder}}“ ist ebenfalls gelöscht. Stellen Sie ihn zuerst wieder her.",
-      "restore": "Wiederherstellen",
-      "restoreSelected_one": "{{count}} Element wiederherstellen",
-      "restoreSelected_other": "{{count}} Elemente wiederherstellen",
-      "selected_one": "{{count}} ausgewählt",
-      "selected_other": "{{count}} ausgewählt",
-      "clearSelection": "Auswahl aufheben",
-      "selectAll": "Alle auf dieser Seite auswählen",
-      "selectItem": "{{name}} auswählen",
-      "restoring": "Wird wiederhergestellt…",
-      "emptyTitle": "Nichts wurde kürzlich gelöscht",
-      "empty": "Aus dieser Sammlung gelöschte Dateien und Ordner erscheinen hier, damit Sie sie wiederherstellen können.",
-      "loadFailed": "Die zuletzt gelöschten Elemente konnten nicht geladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
-      "noPermission": "Sie haben keine Berechtigung, dieses Element wiederherzustellen. Bitten Sie den Eigentümer der Sammlung um Bearbeitungszugriff.",
-      "gone": "Dieses Element ist nicht mehr im Papierkorb. Es wurde möglicherweise wiederhergestellt oder endgültig entfernt. Aktualisieren Sie die Liste.",
-      "changed": "Dieses Element wurde während der Wiederherstellung geändert. Aktualisieren Sie die Liste und versuchen Sie es erneut.",
-      "restoreFailed": "Dieses Element konnte nicht wiederhergestellt werden. Versuchen Sie es gleich noch einmal.",
-      "failureLine": "„{{name}}“: {{reason}}",
-      "moreFailures_one": "…und {{count}} weiteres",
-      "moreFailures_other": "…und {{count}} weitere",
-      "restoreFailedTitle": "„{{name}}“ konnte nicht wiederhergestellt werden",
-      "noneRestored_one": "{{count}} Element konnte nicht wiederhergestellt werden",
-      "noneRestored_other": "Keines der {{count}} Elemente konnte wiederhergestellt werden",
-      "reindexPending": "Wiederhergestellt, aber einige Dateien sind noch nicht durchsuchbar, weil sie nicht zur Indexierung eingereiht werden konnten. PipesHub reiht sie innerhalb von etwa einer Stunde selbst erneut ein. Wenn es schneller gehen soll, öffnen Sie das Menü der Datei und wählen Sie {{action}}.",
-      "searchableAfterIndexing": "Wiederhergestellte Elemente sind wieder an ihrem Platz und erscheinen wieder in der Suche, sobald die Indexierung abgeschlossen ist.",
-      "renamed": "„{{from}}“ wurde als „{{to}}“ wiederhergestellt, weil dort bereits ein anderes Element diesen Namen hat.",
-      "partiallyRestored": "{{restored}} von {{total}} Elementen wiederhergestellt",
-      "restoredOne": "„{{name}}“ wiederhergestellt",
-      "restoredMany_one": "{{count}} Element wiederhergestellt",
-      "restoredMany_other": "{{count}} Elemente wiederhergestellt",
-      "showing": "{{from}}–{{to}} von {{total}}",
-      "showingAtLeast": "{{from}}–{{to}} von {{total, number}}+",
-      "previous": "Zurück",
-      "next": "Weiter",
-      "nameAndMore_one": "{{name}} und {{count}} weiteres",
-      "nameAndMore_other": "{{name}} und {{count}} weitere",
-      "deletedTogether_one": "{{count}} Element zusammen gelöscht",
-      "deletedTogether_other": "{{count}} Elemente zusammen gelöscht",
-      "withOthers": "Zusammen mit {{names}}",
-      "withOthersAndMore_one": "Zusammen mit {{names}} und {{count}} weiteren",
-      "withOthersAndMore_other": "Zusammen mit {{names}} und {{count}} weiteren",
-      "restoredOneAndMore_one": "„{{name}}“ und {{count}} weiteres wiederhergestellt",
-      "restoredOneAndMore_other": "„{{name}}“ und {{count}} weitere wiederhergestellt"
     }
   },
   "reindexScope": {
@@ -10973,7 +11305,9 @@
     "graceKeyStartsLater": "Ihr Lizenzschlüssel gilt ab {{start}}. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Endet die Kulanzzeit früher, können bis zum Start des Schlüssels nur die Personen, die sie erstellt haben, ihre Inhalte sehen.",
     "graceKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie auf die Personen beschränkt, die sie erstellt haben, auch nach dem Start des Schlüssels. Es wird nichts gelöscht.",
     "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
-    "openLicensePage": "Lizenzeinstellungen öffnen"
+    "openLicensePage": "Lizenzeinstellungen öffnen",
+    "seatsOver": "Ihre Installation hat {{used}} aktive Benutzer; Ihre Lizenz deckt {{seats}} ab. Neue Benutzer können bis zum {{date}} hinzugefügt werden.",
+    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Neue Benutzer können erst hinzugefügt werden, wenn Sie Benutzer entfernen oder einen Schlüssel für mehr Benutzer installieren."
   },
   "apiError": {
     "cancelled": "Die Anfrage wurde abgebrochen.",
@@ -11144,6 +11478,7 @@
       "keys": {
         "title": "Tastenkürzel",
         "expand": "erweitern",
+        "toggle": "erweitern oder einklappen",
         "hide": "ausblenden",
         "fit": "an Bildschirm anpassen",
         "clear": "Auswahl aufheben",

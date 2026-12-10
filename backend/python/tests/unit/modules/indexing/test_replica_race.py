@@ -35,6 +35,7 @@ from tests.support.index_world import (
     parse,
     record_of,
 )
+from tests.support.write_batch import write_batch
 
 if TYPE_CHECKING:
     import pytest
@@ -89,7 +90,7 @@ async def test_single_flight_ids_and_sweep(db: InMemoryVectorDBService) -> None:
         ctx = context_of(record_of(container), EventTypes.NEW_RECORD.value)
         await IndexingPipeline.build_reconciliation_context(
             ctx, MagicMock(), SimpleNamespace(blob_storage=Blob(), vector_store=store))  # assigns the content ids
-        await store._embed_and_upsert_documents(documents(container), RID, COLL)
+        await write_batch(store, documents(container), RID, COLL)
     assert _point_ids(db) == wanted
 
 
@@ -103,7 +104,7 @@ async def test_without_c1_ids_the_runs_double_the_points_and_the_sweep_restores_
     last = None
     for _ in range(2):
         last = parse(DOC_V1)
-        await store._embed_and_upsert_documents(documents(last), RID, COLL)
+        await write_batch(store, documents(last), RID, COLL)
     assert len(_point_ids(db)) == 12 and not _point_ids(db) & wanted
     await store._sweep_stray_points(record_of(last), last)
     assert len(_point_ids(db)) == 6
@@ -140,7 +141,7 @@ async def test_points_written_with_old_random_ids_are_cleaned_on_the_next_run(db
     """A record indexed before ids followed content: random block ids, metadata of no scheme."""
     store, blob = _store(db), Blob()
     legacy = parse(DOC_V1)  # random ids, as stored before
-    await store._embed_and_upsert_documents(documents(legacy), RID, COLL)
+    await write_batch(store, documents(legacy), RID, COLL)
     legacy_blocks = {b.id for b in legacy.blocks}
     assert _blocks_of(db) == legacy_blocks
     blob.saved = _legacy_metadata(legacy)
@@ -158,7 +159,7 @@ async def test_legacy_metadata_that_hides_the_old_points_is_swept_too(db: InMemo
     await index(store, blob, DOC_V1, event=EventTypes.NEW_RECORD.value)
     right = _point_ids(db)
     ghost = parse(DOC_V1)  # a racing run of the old code
-    await store._embed_and_upsert_documents(documents(ghost), RID, COLL)
+    await write_batch(store, documents(ghost), RID, COLL)
     assert len(_point_ids(db)) == 12
     await index(store, blob, DOC_V1)  # nothing changed: the diff is empty, the sweep still runs
     assert _point_ids(db) == right
@@ -184,14 +185,69 @@ async def test_two_concurrent_runs_of_one_record_give_equal_point_sets(
     assert _point_ids(db) == wanted
 
 
-async def test_two_concurrent_runs_without_content_ids_double_the_points(
+async def test_two_concurrent_runs_without_content_ids_leave_exactly_one_set(
     db: InMemoryVectorDBService, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Negative control for the test above: with random ids the runs share nothing."""
+    """Negative control for the test above: with random ids the runs share no point id.
+
+    The runs of one virtual record are serialised (the lease, or its process-local stand-in without a lease manager), so the second
+    run replaces the first run's points instead of racing its sweep: exactly one set is left, its own. Before, this pinned "both
+    sets stay" (a doubled record), which was the symptom of two runs sweeping each other, not a property to keep: with a write that
+    yields, both sweeps removed the other's points and the record ended with none."""
     wanted = await _fresh_points(DOC_V1)
     monkeypatch.setattr(BlockIdentity, "assign", staticmethod(lambda *_a, **_k: False))
     await asyncio.gather(
         index(_store(db), Blob(), DOC_V1, event=EventTypes.NEW_RECORD.value),
         index(_store(db), Blob(), DOC_V1, event=EventTypes.NEW_RECORD.value),
     )
-    assert not _point_ids(db) & wanted and len(_point_ids(db)) >= len(wanted)
+    assert not _point_ids(db) & wanted and len(_point_ids(db)) == len(wanted)
+    assert len(_blocks_of(db)) == len(wanted)
+
+
+@pytest.mark.parametrize("runs", [2, 3])
+async def test_concurrent_runs_whose_stores_yield_leave_exactly_one_set(
+    db: InMemoryVectorDBService, monkeypatch: pytest.MonkeyPatch, runs: int,
+) -> None:
+    """Every store call yields a few times, so the runs interleave at every await: still exactly one complete set."""
+    monkeypatch.setattr(BlockIdentity, "assign", staticmethod(lambda *_a, **_k: False))
+    for name in ("upsert_points", "delete_points", "scroll", "existing_point_ids", "count_points"):
+        real = getattr(db, name)
+
+        async def yielding(*a, _real=real, **k):  # noqa: ANN202
+            for _ in range(3):
+                await asyncio.sleep(0)
+            return await _real(*a, **k)
+
+        monkeypatch.setattr(db, name, yielding)
+    await asyncio.gather(*[index(_store(db), Blob(), DOC_V1, event=EventTypes.NEW_RECORD.value) for _ in range(runs)])
+    assert len(_point_ids(db)) == 6 and len(_blocks_of(db)) == 6
+
+
+async def test_a_pod_whose_clock_leads_changes_nothing(
+    db: InMemoryVectorDBService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No stored time decides anything: runs that disagree about the time by five seconds still end with exactly one set."""
+    import time as time_mod
+
+    monkeypatch.setattr(BlockIdentity, "assign", staticmethod(lambda *_a, **_k: False))
+    skew = iter([0.0, 5.0] * 100)
+    real_time = time_mod.time
+    monkeypatch.setattr(time_mod, "time", lambda: real_time() + next(skew))
+    await asyncio.gather(*[index(_store(db), Blob(), DOC_V1, event=EventTypes.NEW_RECORD.value) for _ in range(2)])
+    assert len(_point_ids(db)) == 6
+
+
+async def test_runs_with_the_lease_on_are_unchanged(
+    db: InMemoryVectorDBService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a lease manager the lease serialises the runs, as it always did: one set again, and the local lock is not involved."""
+    from app.modules.pipeline.leases import RecordLeases
+    from app.modules.transformers.vectorstore import VectorStore
+    from tests.support.lease_fakes import FakeLeases
+
+    leases = RecordLeases()
+    leases.bind(FakeLeases())
+    monkeypatch.setattr(VectorStore, "vrid_leases", leases)
+    monkeypatch.setattr(BlockIdentity, "assign", staticmethod(lambda *_a, **_k: False))
+    await asyncio.gather(*[index(_store(db), Blob(), DOC_V1, event=EventTypes.NEW_RECORD.value) for _ in range(3)])
+    assert len(_point_ids(db)) == 6

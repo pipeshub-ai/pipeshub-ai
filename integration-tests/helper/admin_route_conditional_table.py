@@ -155,6 +155,8 @@ class ConditionalRoute:
     cases: tuple[Case, ...]
     params: dict[str, str] = field(default_factory=dict)
     body: Any = None
+    # A multipart upload, as `requests` takes it ({field: (filename, bytes, content type)}).
+    files: dict[str, tuple[str, bytes, str]] | None = None
     service: str = GATEWAY
     # Filled in when the handler asks who is calling but answers everyone the
     # same way. Such a route needs a member case and an admin case that match.
@@ -484,11 +486,11 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
                     body={"instanceName": "{unique_name}"}),
     _on_a_connector("get_oauth_authorization_url", "GET", "/{target}/oauth/authorize", 400,
                     "does not support OAuth"),
-    # The connector's id travels in ``state``. The handler answers 200 with an
-    # error name either way, so the name is what tells the two apart.
-    _on_a_connector("handle_oauth_callback", "GET", "/oauth/callback", 200, '"success":false',
+    # The connector's id travels in ``state``. A failed sign-in answers an error
+    # status with an error name, and the name is what tells the two apart.
+    _on_a_connector("handle_oauth_callback", "GET", "/oauth/callback", 400, '"success":false',
                     params={"code": "it-code", "state": "{target_state}"},
-                    refusal=(200, "instance_not_found")),
+                    refusal=(400, "instance_not_found")),
     _on_a_connector("reindex_connector", "POST", "/{target}/reindex", 409, "currently disabled",
                     body={}),
     _on_a_connector("stop_connector_sync", "POST", "/{target}/sync/stop", 200,
@@ -960,6 +962,15 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             ("remove_resource", "DELETE", "/resource", "org_command", 404, "Resource not found for this skill",
              None, {"path": "it-cond-absent.md"}),
         )
+    ),
+    ConditionalRoute(
+        "api/routes/skills.py::upload_resource", "PUT", f"{_SKILLS}/{{target}}/resource/file",
+        cases=(
+            Case("fresh_org_command", MEMBER, False, 403, _SHARED_ORG_COMMAND),
+            Case("fresh_org_command", ADMIN, True, 200, '"status":"success"', absent=(_SHARED_ORG_COMMAND,)),
+        ),
+        params={"path": "notes.md"},
+        files={"file": ("notes.md", b"Made by the conditional-admin tests.", "text/plain")},
     ),
     # Only an org admin shares a /command with the whole org. The creator's own command is
     # refused; the admin's is shared.

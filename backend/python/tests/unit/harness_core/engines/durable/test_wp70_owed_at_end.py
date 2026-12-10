@@ -128,3 +128,46 @@ def test_wp70_done_what_a_normal_end_still_owes() -> None:
     assert is_placeholder_text("Research in progress. Final report will follow.")
     assert is_placeholder_text("  ") and is_placeholder_text("TODO")
     assert not is_placeholder_text("Location,Headcount\nLisbon,14\n") and not is_placeholder_text("quarterly")
+
+
+async def test_wp70_done_an_expired_approval_settles_the_end_as_a_normal_end_does() -> None:
+    """APPROVAL-DEADLINE: the turn gathered its sources, left report.md a placeholder and asked for a call nobody
+    approved. When the approval expires, the run's end is settled as a normal end is: the wrap-up writes the report,
+    and the answer is that report, not the turn's "waiting"."""
+    wrap_up = ScriptedWrapUp()
+    world = EngineWorld(
+        adapter=ScriptedEngineAdapter(), handlers={"lookup": _fetch}, approvals={"create": "ask"},
+        wrap_up=lambda claim: wrap_up,
+    )
+    script = _script().replace("say done", 'tool create {"name": "a"}\nsay waiting')
+    world.admit(RUN, script, spec=engine_run_spec(engine_profile(max_steps=40)))
+    asked = await world.attempt(RUN)
+    assert asked.status == "suspended" and asked.reason is not None
+    world.journal.resolve_interaction(RUN, asked.reason, "expired")
+    assert (await world.attempt(RUN)).status == "completed"
+    assert world.types(RUN).count("turn.started") == 1
+    lifecycle, _, report = await _report(world)
+    assert lifecycle == "final" and "Research in progress" not in report
+    answer = await world.plain_answer(RUN)
+    assert "**report.md**" in answer and answer.strip() != "waiting"
+
+
+async def test_wp70_done_an_expired_approval_on_a_continue_settles_the_file_its_handoff_owes() -> None:
+    """APPROVAL-DEADLINE: a "continue" names no file; the open handoff does. The expiry's settlement reads it before
+    the handoff closes, so the end is settled for report.md, not as an answer-only task."""
+    wrap_up = ScriptedWrapUp()
+    world = EngineWorld(
+        adapter=ScriptedEngineAdapter(), handlers={"lookup": _fetch}, approvals={"create": "ask"},
+        wrap_up=lambda claim: wrap_up if claim.run_id == "run-wp70-continue" else None,
+    )
+    world.admit(RUN, _script(), spec=engine_run_spec(engine_profile(max_steps=40)))
+    assert (await world.attempt(RUN)).status == "completed"
+    assert (await _report(world))[0] == "draft"
+    cont = "run-wp70-continue"
+    world.admit(cont, 'continue\ntool create {"name": "a"}\nsay waiting', spec=engine_run_spec(engine_profile(max_steps=40)))
+    asked = await world.attempt(cont)
+    assert asked.status == "suspended" and asked.reason is not None
+    world.journal.resolve_interaction(cont, asked.reason, "expired")
+    assert (await world.attempt(cont)).status == "completed"
+    # It gathered nothing new, so the file stays a draft; the answer says so rather than "waiting".
+    assert (await world.plain_answer(cont)).startswith("**report.md isn't written yet.**")

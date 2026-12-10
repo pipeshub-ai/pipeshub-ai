@@ -19,7 +19,10 @@ import {
   startupWarnings,
   type NoticeViewer,
 } from '../../../../src/ee/modules/license/license-notice';
-import { UPGRADE_GRACE_DAYS } from '../../../../src/ee/modules/license/license-policy';
+import {
+  DEFAULT_GRACE_DAYS,
+  UPGRADE_GRACE_DAYS,
+} from '../../../../src/ee/modules/license/license-policy';
 import {
   LICENSE_FILES_KEY,
   licenseStatus,
@@ -32,6 +35,11 @@ import {
   type LicensePayload,
   type SignedLicense,
 } from '../../../../src/ee/modules/license/license.types';
+import { setIdentityPort } from '../../../../src/libs/repositories/identity';
+import {
+  setUserRepository,
+  type UserRepository,
+} from '../../../../src/libs/repositories/user';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 import { operatorKeyGuardMiddleware } from '../../../../src/libs/middlewares/operator-key-guard.middleware';
 import { xssSanitizationMiddleware } from '../../../../src/libs/middlewares/xss-sanitization.middleware';
@@ -40,6 +48,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = new Date('2026-11-20T12:00:00.000Z');
 const at = (offsetDays: number): string =>
   new Date(NOW.getTime() + offsetDays * DAY_MS).toISOString();
+/** When the ended trial ended: its own grace ran out two days ago, inside an upgrade grace begun five days ago. */
+const TRIAL_ENDED = -(DEFAULT_GRACE_DAYS + 2);
 
 class MemoryStore implements LicenseStore {
   data = new Map<string, unknown>();
@@ -160,13 +170,13 @@ describe('license notice: what every signed-in user may read', () => {
 
     it('keeps the grace running when a trial ends inside it', async () => {
       upgradedDaysAgo(5);
-      install({ startDate: at(-30), issuedAt: at(-30), endDate: at(-10) });
+      install({ startDate: at(-30), issuedAt: at(-30), endDate: at(TRIAL_ENDED) });
       connectors(connector('a'));
       const admin = await licenseNotice(store, ADMIN, NOW);
       expect(admin.upgradeGrace).to.deep.equal({
         endsAt: at(UPGRADE_GRACE_DAYS - 5),
         key: 'ended',
-        keyDate: at(-10),
+        keyDate: at(TRIAL_ENDED),
         keyIncludesSync: false,
       });
       expect(admin.permissionSync).to.equal(true);
@@ -336,13 +346,13 @@ describe('license notice: what every signed-in user may read', () => {
 
     it('a trial that ended inside the grace: the warning says the key ended', async () => {
       upgradedDaysAgo(5);
-      install({ startDate: at(-30), issuedAt: at(-30), endDate: at(-10) });
+      install({ startDate: at(-30), issuedAt: at(-30), endDate: at(TRIAL_ENDED) });
       const [warning] = startupWarnings(await licenseStatus(store, NOW), NOW);
       expect(warning?.message).to.contain('has ended');
       expect(warning?.message).not.to.contain('No license key is installed');
       expect(warning?.fields).to.deep.equal({
         graceEndsAt: at(UPGRADE_GRACE_DAYS - 5),
-        keyEndedAt: at(-10),
+        keyEndedAt: at(TRIAL_ENDED),
       });
     });
   });
@@ -428,9 +438,62 @@ describe('license notice: what every signed-in user may read', () => {
         expect(body.connectors.items[0].name).to.equal('Drive a');
       });
     });
+
+    describe('the seat limit, for the admins\' banner', () => {
+      let people: number | Error;
+      beforeEach(() => {
+        people = 12;
+        install({ seats: 10 });
+        setIdentityPort({ oldestOrgId: async () => 'org' } as never);
+        setUserRepository({
+          countLive: async () => {
+            if (people instanceof Error) throw people;
+            return people;
+          },
+        } as unknown as UserRepository);
+      });
+      afterEach(() => {
+        setIdentityPort();
+        setUserRepository();
+      });
+
+      it('an admin gets the seats, the count and when new users start being refused', async () => {
+        caller = { userId: 'admin', orgId: 'org' };
+        await serve(async (url) => {
+          const body = await (await fetch(`${url}/notice`)).json();
+          expect(body.seatLimit).to.deep.include({
+            seats: 10,
+            used: 12,
+            over: 2,
+            refusing: false,
+          });
+          expect(body.seatLimit.refuseFrom).to.be.a('string');
+        });
+      });
+
+      it('a member never gets it', async () => {
+        caller = { userId: 'member', orgId: 'org' };
+        await serve(async (url) => {
+          const body = await (await fetch(`${url}/notice`)).json();
+          expect(body.seatLimit).to.equal(null);
+        });
+      });
+
+      it('a count that fails leaves it null and the other notices standing', async () => {
+        people = new Error('count failed');
+        caller = { userId: 'admin', orgId: 'org' };
+        await serve(async (url) => {
+          const response = await fetch(`${url}/notice`);
+          expect(response.status).to.equal(200);
+          const body = await response.json();
+          expect(body.seatLimit).to.equal(null);
+          expect(body.connectors.items[0].name).to.equal('Drive a');
+        });
+      });
+    });
   });
 
-  describe('GET /api/v1/license/grace (public, for the procurement site)', () => {
+  describe('GET /api/v1/license/grace (public, no sign-in)', () => {
     let clock: sinon.SinonFakeTimers;
     /** Mounted as app.ts mounts it, behind the body sanitizer and the query guard, with no AuthMiddleware bound. */
     const graceOf = async (): Promise<{ status: number; body: unknown }> => {
@@ -467,7 +530,71 @@ describe('license notice: what every signed-in user may read', () => {
 
     it('a trial that ended inside the grace keeps it running', async () => {
       upgradedDaysAgo(5);
-      install({ startDate: at(-30), issuedAt: at(-30), endDate: at(-10) });
+      install({ startDate: at(-30), issuedAt: at(-30), endDate: at(TRIAL_ENDED) });
+      expect((await graceOf()).body).to.deep.equal({
+        graceEndsAt: at(UPGRADE_GRACE_DAYS - 5),
+      });
+    });
+
+    it('licensed: null, and no licence detail', async () => {
+      upgradedDaysAgo(UPGRADE_GRACE_DAYS - 5);
+      install({ type: 'trial' });
+      expect(await graceOf()).to.deep.equal({
+        status: 200,
+        body: { graceEndsAt: null },
+      });
+    });
+
+    it('before the grace (enforcement not started, or not needed): null', async () => {
+      expect((await graceOf()).body).to.deep.equal({ graceEndsAt: null });
+      upgradedDaysAgo(1, false);
+      expect((await graceOf()).body).to.deep.equal({ graceEndsAt: null });
+    });
+
+    it('after the grace: null', async () => {
+      upgradedDaysAgo(UPGRADE_GRACE_DAYS + 1);
+      expect((await graceOf()).body).to.deep.equal({ graceEndsAt: null });
+    });
+  });
+
+  describe('GET /api/v1/license/grace (public, no sign-in)', () => {
+    let clock: sinon.SinonFakeTimers;
+    /** Mounted as app.ts mounts it, behind the body sanitizer and the query guard, with no AuthMiddleware bound. */
+    const graceOf = async (): Promise<{ status: number; body: unknown }> => {
+      const app = express();
+      app.use(express.json());
+      app.use(xssSanitizationMiddleware);
+      app.use(operatorKeyGuardMiddleware);
+      app.use('/api/v1/license', createLicenseRouter(new Container(), store));
+      const server = app.listen(0);
+      try {
+        const { port } = server.address() as AddressInfo;
+        const response = await fetch(
+          `http://127.0.0.1:${port}/api/v1/license/grace`,
+        );
+        return { status: response.status, body: await response.json() };
+      } finally {
+        server.close();
+      }
+    };
+
+    // Only Date: the server and fetch keep real timers.
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({ now: NOW, toFake: ['Date'] });
+    });
+    afterEach(() => clock.restore());
+
+    it('in the grace with no key: its end, and nothing else, with no sign-in', async () => {
+      upgradedDaysAgo(UPGRADE_GRACE_DAYS - 5);
+      expect(await graceOf()).to.deep.equal({
+        status: 200,
+        body: { graceEndsAt: at(5) },
+      });
+    });
+
+    it('a trial that ended inside the grace keeps it running', async () => {
+      upgradedDaysAgo(5);
+      install({ startDate: at(-30), issuedAt: at(-30), endDate: at(TRIAL_ENDED) });
       expect((await graceOf()).body).to.deep.equal({
         graceEndsAt: at(UPGRADE_GRACE_DAYS - 5),
       });

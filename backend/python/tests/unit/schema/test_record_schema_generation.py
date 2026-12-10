@@ -9,14 +9,20 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from app.schema.arango.documents import (
+    AGENT_SKILLS_SCHEMA_GENERATION,
     APP_SCHEMA_GENERATION,
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
+    agent_skill_versions_schema,
+    agent_skills_schema,
     app_schema,
     record_group_schema,
     record_schema,
@@ -41,6 +47,18 @@ PINNED = {
     11: "c2f82220969ae267736beffe33e46da205b7a7b49eaf001e113c01a9a8a1e537",  # + sourceAttributes
     # Work-fields builds stamped 11 for their own rule; 12 is above it.
     12: "b6101eee3bcea3edff6dea846da04c33f9c80a5903160f66f7871b25c0d36cc0",  # recordType + RELEASE, ITERATION
+    # Stamped by builds of the stranded-record sweep change before main took 12 (work fields): databases such builds stamped must still take the merged rule.
+    # The 12 those builds stamped (02953de361203b0e10d95777f35ad0e412c04276adc6dd0aa18ff7747eb132af: + deferralPending, strandRepublish, waitingMarker) collides
+    # with main's 12 above and is recorded here only.
+    13: "f6e24a87e021c59d3c1a2ade836c6a311c97f93d6000b1a0cfb35c23a1d2315e",  # a build of this change: 10 and the sweep fields, before main's 11
+    14: "3efb6c1e25f962d46a5473d43ec9c20429105c51191db3a6caf2e77204874bdc",  # a build of this change: 11 (sourceAttributes) and the sweep fields
+    15: "988730eeda8045bf2d211ba2168a43b5abcaf503fde3a30ac27cc69bf89ea377",  # 12 (main's work fields) and what the stranded-record sweep reads (deferralPending, waitingMarker, strandRepublish)
+    # The stranded-record sweep's fields (15) and the owed-enrichment fields together: the rule that both changes need, landed second.
+    16: "91beec4fb1e71e9e314974733c5106682d9eaa2478ec905dcb7306f4173e8133",  # 15 plus classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince
+    # Builds of the OCR text layer's layered copy stamped 16 for their own rule (15 + ocrLayerDocumentId, ocrLayerRev:
+    # fc10b3075e801b428070680689a08960ef3f11802e5f6ba9b144c4328aabf778), which collides with main's 16 above and is recorded
+    # here only; 17 is above both.
+    17: "7e0187fba3fd8daa876887c06c08152851fe2dedec33d8f9d7d8c4f6880d3b87",  # 16 + ocrLayerDocumentId, ocrLayerRev (the OCR text layer's layered copy)
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -56,6 +74,8 @@ APPS_PINNED = {
     4: "aae66c4a49f862874e1563356442719835fc6c4acb8ac8b905da50ade1c81939",
     5: "ce687bad959023f9cf0cca71f20e3358a9f226b87fdf88aaa6e083e7699a54c2",  # 3 + roleCarriers, roleCarriersVersion, roleCarriersComplete, roleCarriersAfter, roleCarriersScan, roleCarriersClaim, roleCarriersClaimUntil
     6: "135532f980ebbb86e7298eca7d23c0104be023edc7702c251084bc155bce6575",  # + entityFacetsState, Phase, AfterKey, Errors, Exhausted
+    # Builds with the property sweep stamped 6 for their own rule (5 + propSweepEpoch, propSweep); 7 is above both.
+    7: "f126a589f37741f194a8c265c4a163d255d2eb2107cda444064cda2276e94c7e",  # 6 + propSweepEpoch, propSweep
 }
 
 
@@ -113,53 +133,289 @@ def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
     assert generation_of_schema(record_group_schema) == RECORD_GROUP_SCHEMA_GENERATION
 
 
+# Change agent_skills_schema or agent_skill_versions_schema -> bump AGENT_SKILLS_SCHEMA_GENERATION, then pin both hashes.
+AGENT_SKILLS_PINNED = {
+    1: "dd0419d71f58f6a8d045d5f4573c4f9c975b18d399d296452bea2ce1ef6aca6c",
+    2: "945c86593ec79c4cb170a7d4689636d8365e5664ecaf2bceaa15954f8622fe7d",  # skill files in blob storage
+}
+AGENT_SKILL_VERSIONS_PINNED = {
+    1: "ecbf10133e2fe13a820ba339a4af05566488938044dbe0a91b531d56539988b9",
+    2: "0982a115dc37bae9989e187461cceb2dd7b50cbec2f58b6a562209c02de07008",  # skill files in blob storage
+}
+
+
+@pytest.mark.parametrize(
+    ("schema", "pinned"),
+    [
+        (agent_skills_schema, AGENT_SKILLS_PINNED),
+        (agent_skill_versions_schema, AGENT_SKILL_VERSIONS_PINNED),
+    ],
+    ids=["agent_skills", "agent_skill_versions"],
+)
+def test_the_agent_skills_rule_hashes_are_pinned_to_their_generation(
+    schema: dict, pinned: dict[int, str]
+) -> None:
+    assert AGENT_SKILLS_SCHEMA_GENERATION in pinned, (
+        "a new generation needs its rule hash pinned here"
+    )
+    assert _hash(schema) == pinned[AGENT_SKILLS_SCHEMA_GENERATION], (
+        "an agent skills schema changed: raise AGENT_SKILLS_SCHEMA_GENERATION and pin the new hashes in this file"
+    )
+    assert generation_of_schema(schema) == AGENT_SKILLS_SCHEMA_GENERATION
+
+
 # The ledger is the append-only record of every pin that has shipped. The pin tables above must agree with it, so a
-# merge that swaps an old pin's hash for a new rule's hash has to edit a ledger line too, which review can see.
+# merge that swaps an old pin's hash for a new rule's hash has to edit a ledger line too, which review can see; CI
+# (check_schema_ledger_append_only.py) fails a PR that changes a line the base branch already has.
 LEDGER = Path(__file__).with_name("schema_pins.ledger")
+_LEDGER_TABLES = (
+    "records",
+    "record_groups",
+    "apps",
+    "agent_skills",
+    "agent_skill_versions",
+)
+_LEDGER_LINE = re.compile(
+    rf"({'|'.join(_LEDGER_TABLES)}) ([1-9][0-9]*) ([0-9a-f]{{64}})"
+)
+Ledger = dict[tuple[str, int], str]
 
 
-def _read_ledger(text: str) -> dict[tuple[str, int], str]:
-    entries: dict[tuple[str, int], str] = {}
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
+def _read_ledger(text: str) -> Ledger:
+    """Parse strictly: blank and whole-line # comment lines are skipped; anything else is exactly `table n sha256`."""
+    entries: Ledger = {}
+    for number, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
             continue
-        table, generation, digest = line.split()
-        key = (table, int(generation))
+        match = _LEDGER_LINE.fullmatch(raw)
+        assert match, (
+            f"ledger line {number} is not '<table> <generation> <sha256>': {raw!r}"
+        )
+        key = (match[1], int(match[2]))
         assert key not in entries, f"ledger lists {key} twice"
-        entries[key] = digest
+        entries[key] = match[3]
     return entries
 
 
-def _pin_problems(ledger: dict[tuple[str, int], str], tables: dict[str, dict[int, str]]) -> list[str]:
+def _pin_problems(ledger: Ledger, tables: dict[str, dict[int, str]]) -> list[str]:
     """Pins that disagree with the ledger: a changed hash, a removed pin, or a pin the ledger lacks."""
-    pins = {(name, gen): digest for name, pinned in tables.items() for gen, digest in pinned.items()}
-    problems = [f"{k[0]} generation {k[1]} changed hash: shipped pins are append-only, take the next number" for k in ledger if k in pins and pins[k] != ledger[k]]
-    problems += [f"{k[0]} generation {k[1]} was removed from the pins" for k in ledger if k not in pins]
-    problems += [f"{k[0]} generation {k[1]} is not in schema_pins.ledger: append it there" for k in pins if k not in ledger]
+    pins = {
+        (name, gen): digest
+        for name, pinned in tables.items()
+        for gen, digest in pinned.items()
+    }
+    problems = [
+        f"{k[0]} generation {k[1]} changed hash: shipped pins are append-only, take the next number"
+        for k in ledger
+        if k in pins and pins[k] != ledger[k]
+    ]
+    problems += [
+        f"{k[0]} generation {k[1]} was removed from the pins"
+        for k in ledger
+        if k not in pins
+    ]
+    problems += [
+        f"{k[0]} generation {k[1]} is not in schema_pins.ledger: append it there"
+        for k in pins
+        if k not in ledger
+    ]
     return problems
 
 
-_TABLES = {"records": PINNED, "record_groups": RECORD_GROUPS_PINNED, "apps": APPS_PINNED}
+_TABLES = {
+    "records": PINNED,
+    "record_groups": RECORD_GROUPS_PINNED,
+    "apps": APPS_PINNED,
+    "agent_skills": AGENT_SKILLS_PINNED,
+    "agent_skill_versions": AGENT_SKILL_VERSIONS_PINNED,
+}
+_H1, _H2, _H3 = "1" * 64, "2" * 64, "3" * 64
+_SYNTHETIC = f"# a comment\n\nrecords 1 {_H1}\nrecords 2 {_H2}\napps 1 {_H3}\n"
+_SYNTHETIC_TABLES = {"records": {1: _H1, 2: _H2}, "apps": {1: _H3}}
 
 
 def test_the_pins_only_ever_append_to_the_ledger() -> None:
     assert _pin_problems(_read_ledger(LEDGER.read_text()), _TABLES) == []
 
 
+def test_a_synthetic_ledger_agrees_with_its_pins() -> None:
+    assert _pin_problems(_read_ledger(_SYNTHETIC), _SYNTHETIC_TABLES) == []
+
+
 def test_the_ledger_catches_a_rewritten_pin() -> None:
     """The negative control: a shipped pin given a new hash, or dropped, is reported."""
-    ledger = _read_ledger(LEDGER.read_text())
-    shipped = max(PINNED)
-    rewritten = {**_TABLES, "records": {**PINNED, shipped: "0" * 64}}
-    assert _pin_problems(ledger, rewritten) == [f"records generation {shipped} changed hash: shipped pins are append-only, take the next number"]
-    dropped = {**_TABLES, "apps": {k: v for k, v in APPS_PINNED.items() if k != 4}}
-    assert _pin_problems(ledger, dropped) == ["apps generation 4 was removed from the pins"]
+    ledger = _read_ledger(_SYNTHETIC)
+    rewritten = {**_SYNTHETIC_TABLES, "records": {1: _H1, 2: "0" * 64}}
+    assert _pin_problems(ledger, rewritten) == [
+        "records generation 2 changed hash: shipped pins are append-only, take the next number"
+    ]
+    dropped = {**_SYNTHETIC_TABLES, "apps": {}}
+    assert _pin_problems(ledger, dropped) == [
+        "apps generation 1 was removed from the pins"
+    ]
 
 
 def test_the_next_generation_appends_without_touching_the_old_ones() -> None:
-    ledger = _read_ledger(LEDGER.read_text())
-    nxt = max(PINNED) + 1
-    grown = {**_TABLES, "records": {**PINNED, nxt: "1" * 64}}
-    assert _pin_problems(ledger, grown) == [f"records generation {nxt} is not in schema_pins.ledger: append it there"]
-    assert _pin_problems({**ledger, ("records", nxt): "1" * 64}, grown) == []
+    ledger = _read_ledger(_SYNTHETIC)
+    grown = {**_SYNTHETIC_TABLES, "records": {1: _H1, 2: _H2, 3: "4" * 64}}
+    assert _pin_problems(ledger, grown) == [
+        "records generation 3 is not in schema_pins.ledger: append it there"
+    ]
+    assert _pin_problems({**ledger, ("records", 3): "4" * 64}, grown) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"records 3 {_H1}  # a trailing comment",
+        f"widgets 3 {_H1}",
+        "records 3 abc",
+        f"records 3 {'G' * 64}",
+        f"records 0 {_H1}",
+        f"records x {_H1}",
+        f"records 3 {_H1} extra",
+        f"records  3 {_H1}",
+    ],
+)
+def test_a_malformed_ledger_line_is_rejected(line: str) -> None:
+    with pytest.raises(AssertionError, match="is not '<table> <generation> <sha256>'"):
+        _read_ledger(line)
+
+
+def test_a_duplicate_ledger_entry_is_rejected() -> None:
+    with pytest.raises(AssertionError, match="twice"):
+        _read_ledger(f"records 3 {_H1}\nrecords 3 {_H2}\n")
+
+
+# The two guards against a conflict resolved by "take theirs": merge=union keeps both sides' new lines, and the CI
+# script fails a changed or removed base line. Both run against a throwaway repository with a real conflict.
+_ROOT = next(
+    p for p in Path(__file__).resolve().parents if (p / ".github" / "scripts").is_dir()
+)
+_SCRIPT = _ROOT / ".github" / "scripts" / "check_schema_ledger_append_only.py"
+_REL = "backend/python/tests/unit/schema/schema_pins.ledger"
+_ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+}
+
+
+def _run(repo: Path, *cmd: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    import os
+
+    return subprocess.run(
+        list(cmd),
+        cwd=repo,
+        check=check,
+        capture_output=True,
+        text=True,
+        env={**os.environ, **_ENV, "GIT_CONFIG_GLOBAL": "/dev/null"},
+    )
+
+
+def _repo_with_ledger(tmp_path: Path) -> Path:
+    _run(tmp_path, "git", "init", "-q", "-b", "main")
+    (tmp_path / ".gitattributes").write_text(f"{_REL} merge=union\n")
+    ledger = tmp_path / _REL
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text(f"records 1 {_H1}\n")
+    _run(tmp_path, "git", "add", "-A")
+    _run(tmp_path, "git", "commit", "-q", "-m", "base")
+    return tmp_path
+
+
+def _check(repo: Path) -> subprocess.CompletedProcess[str]:
+    return _run(repo, sys.executable, "-I", str(_SCRIPT), "main", _REL, check=False)
+
+
+def test_ci_accepts_a_ledger_that_only_gained_lines(tmp_path: Path) -> None:
+    repo = _repo_with_ledger(tmp_path)
+    _run(repo, "git", "checkout", "-q", "-b", "pr")
+    (repo / _REL).write_text(f"records 1 {_H1}\nrecords 2 {_H2}\n")
+    _run(repo, "git", "commit", "-qam", "append")
+    assert _check(repo).returncode == 0
+
+
+def test_ci_accepts_an_edited_comment(tmp_path: Path) -> None:
+    repo = _repo_with_ledger(tmp_path)
+    (repo / _REL).write_text(f"# old note\nrecords 1 {_H1}\n")
+    _run(repo, "git", "commit", "-qam", "comment on the base")
+    _run(repo, "git", "checkout", "-q", "-b", "pr")
+    (repo / _REL).write_text(f"# a reworded note\nrecords 1 {_H1}\n")
+    _run(repo, "git", "commit", "-qam", "reword")
+    assert _check(repo).returncode == 0
+
+
+def test_ci_accepts_a_base_without_a_ledger(tmp_path: Path) -> None:
+    repo = _repo_with_ledger(tmp_path)
+    _run(repo, "git", "rm", "-q", _REL)
+    _run(repo, "git", "commit", "-qm", "no ledger on the base")
+    _run(repo, "git", "checkout", "-q", "-b", "pr")
+    (repo / _REL).parent.mkdir(parents=True, exist_ok=True)
+    (repo / _REL).write_text(f"records 1 {_H1}\n")
+    _run(repo, "git", "add", "-A")
+    _run(repo, "git", "commit", "-qm", "introduce it")
+    assert _check(repo).returncode == 0
+
+
+def test_ci_rejects_a_changed_base_line(tmp_path: Path) -> None:
+    repo = _repo_with_ledger(tmp_path)
+    _run(repo, "git", "checkout", "-q", "-b", "pr")
+    (repo / _REL).write_text(f"records 1 {_H2}\n")
+    _run(repo, "git", "commit", "-qam", "take theirs")
+    result = _check(repo)
+    assert result.returncode == 1
+    assert f"records 1 {_H1}" in result.stderr
+
+
+def test_a_take_theirs_conflict_is_rejected_even_when_it_applies_cleanly(
+    tmp_path: Path,
+) -> None:
+    """Two branches take generation 2; resolving as the second branch's line only drops the first's, and CI says so."""
+    repo = _repo_with_ledger(tmp_path)
+    for branch, digest in (("a", _H2), ("b", _H3)):
+        _run(repo, "git", "checkout", "-q", "-b", branch, "main")
+        (repo / _REL).write_text(f"records 1 {_H1}\nrecords 2 {digest}\n")
+        _run(repo, "git", "commit", "-qam", branch)
+    _run(repo, "git", "checkout", "-q", "main")
+    _run(repo, "git", "merge", "-q", "a")
+    _run(repo, "git", "checkout", "-q", "b")
+    # merge=union keeps both new lines, so there is no conflict to "take theirs" on and the duplicate check can fire.
+    _run(repo, "git", "rebase", "-q", "main")
+    merged = _read_text(repo / _REL)
+    assert f"records 2 {_H2}" in merged and f"records 2 {_H3}" in merged
+    with pytest.raises(AssertionError, match="twice"):
+        _read_ledger(merged)
+
+
+def test_without_union_the_same_rebase_conflicts(tmp_path: Path) -> None:
+    """The control: without merge=union the rebase stops on a conflict, where a hasty resolution takes one side."""
+    repo = _repo_with_ledger(tmp_path)
+    (repo / ".gitattributes").write_text("")
+    _run(repo, "git", "commit", "-qam", "no union")
+    for branch, digest in (("a", _H2), ("b", _H3)):
+        _run(repo, "git", "checkout", "-q", "-b", branch, "main")
+        (repo / _REL).write_text(f"records 1 {_H1}\nrecords 2 {digest}\n")
+        _run(repo, "git", "commit", "-qam", branch)
+    _run(repo, "git", "checkout", "-q", "main")
+    _run(repo, "git", "merge", "-q", "a")
+    _run(repo, "git", "checkout", "-q", "b")
+    assert _run(repo, "git", "rebase", "main", check=False).returncode != 0
+
+
+def _read_text(path: Path) -> str:
+    return path.read_text()
+
+
+def test_a_new_generation_is_the_next_number() -> None:
+    """A process applies its schema only while the live generation is lower, so a skipped number is a schema that installs which ran this
+    build never apply: a change takes the generation after the last pinned one, and whichever change merges later takes the next."""
+    assert sorted(PINNED) == list(range(min(PINNED), RECORD_SCHEMA_GENERATION + 1))
+
+
+def test_a_gap_in_the_pinned_generations_is_seen() -> None:
+    """The negative control: pins that skip a number (a change that took 17 when 16 was next) do not satisfy the rule above."""
+    gapped = {g: h for g, h in PINNED.items() if g != 14}
+    assert sorted(gapped) != list(range(min(gapped), RECORD_SCHEMA_GENERATION + 1))

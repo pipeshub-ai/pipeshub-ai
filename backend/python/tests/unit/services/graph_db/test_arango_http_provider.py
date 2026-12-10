@@ -233,6 +233,22 @@ class TestConnect:
             assert provider.http_client is None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("exists", [True, False])
+    async def test_a_process_that_serves_reads_only_never_creates_the_database(self, provider, mock_config_service, exists) -> None:
+        from app.core.db.uow import reads_only
+
+        with patch(
+            "app.services.graph_db.arango.arango_http_provider.ArangoHTTPClient"
+        ) as mock_http_cls, reads_only():
+            mock_http_client = AsyncMock()
+            mock_http_client.connect.return_value = True
+            mock_http_client.database_exists.return_value = exists
+            mock_http_cls.return_value = mock_http_client
+
+            assert await provider.connect() is exists
+            mock_http_client.create_database.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_connect_http_connect_fails(self, provider, mock_config_service):
         with patch(
             "app.services.graph_db.arango.arango_http_provider.ArangoHTTPClient"
@@ -5874,6 +5890,15 @@ class TestRemoveNodesByField:
             "records", "connectorId", field_value="c1", transaction="txn1"
         )
         assert result == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("field", ["_key", "_id", "id"])
+    async def test_a_key_field_is_refused(self, connected_provider, field) -> None:
+        with pytest.raises(ValueError, match="delete_nodes"):
+            await connected_provider.remove_nodes_by_field(
+                "virtualRecordToDocIdMapping", field, field_value="v1"
+            )
+        connected_provider.http_client.execute_aql.assert_not_awaited()
 
 
 # ===========================================================================

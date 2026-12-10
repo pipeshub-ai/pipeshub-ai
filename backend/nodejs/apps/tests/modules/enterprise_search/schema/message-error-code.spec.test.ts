@@ -21,4 +21,12 @@ describe('the stored errorCode is in the published spec', () => {
     expect(message.properties.errorCode?.description).to.match(/refused with a code/)
     expect(message.properties.errorCode?.description).to.match(/clients should not offer to try again/)
   })
+
+  it('names the codes of a model call that timed out, found the model busy or could not reach it', () => {
+    const description: string = message.properties.errorCode?.description ?? ''
+    for (const code of ['model_timeout', 'answer_cut_off', 'model_busy', 'model_unreachable']) {
+      expect(description).to.include(`\`${code}\``)
+    }
+    expect(description).to.match(/`content` is the part it had written/)
+  })
 })

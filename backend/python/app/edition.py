@@ -123,9 +123,22 @@ async def save_config_record(config_service: "ConfigurationService", key: str, v
     return bool(await config_service.set_config(key, value, keep_in_cache=False))
 
 
+def extra_embed_call_sites() -> tuple[tuple[str, str, str, str | None], ...]:
+    """Embedding call sites this build adds to ``embed_call_sites.CALL_SITES``: ``(site, kind, reason, debit_kind)``, the site
+    named ``<path under app/>::<qualified function>``, the kind ``"admit"``, ``"debit"`` or ``"exempt"``, and ``debit_kind``
+    (``"index"`` or ``"query"``) for a debit, else ``None``. Plain tuples so this module stays import-free. Here there are none."""
+    return ()
+
+
 def worker_config_service(base: object) -> object:
     """The configuration service the parsing and extraction services read settings through, built on ``base`` (their
     ``ConfigurationService``). These services answer requests for an org, so a build whose settings are kept per org
     returns a service that reads the requesting org's. Typed ``object`` so this module stays import-free. Here settings
     belong to the whole install, so it is ``base``."""
     return base
+
+
+def extra_reason_writers() -> tuple[tuple[str, str, str, int], ...]:
+    """Writers of a record's ``reason`` that this build has besides the shared ones listed in
+    ``tests/unit/test_wait_reason_writers.py``: (file under ``app/``, form, value written, how many). None here."""
+    return ()

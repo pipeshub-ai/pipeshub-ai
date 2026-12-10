@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from app.connectors.core.registry.oauth_config_registry import (  # noqa: F401
         get_oauth_config_registry,
     )
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider  # noqa: F401
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider  # noqa: F401
     from app.services.graph_db.postgres.provider import PostgresGraphProvider  # noqa: F401
     from app.services.janitor.settings import RetentionSettings
@@ -89,6 +90,7 @@ _LAZY_SERVICES = {
     "ToolsetTokenRefreshService": "app.connectors.core.base.token_service.toolset_token_refresh_service",
     "MCPTokenRefreshService": "app.connectors.core.base.token_service.mcp_token_refresh_service",
     "get_oauth_config_registry": "app.connectors.core.registry.oauth_config_registry",
+    "ArangoHTTPProvider": "app.services.graph_db.arango.arango_http_provider",
     "Neo4jProvider": "app.services.graph_db.neo4j.neo4j_provider",
     "PostgresGraphProvider": "app.services.graph_db.postgres.provider",
 }
@@ -233,6 +235,7 @@ if TYPE_CHECKING:
     from app.services.model_identity.forwarders.registry import ForwarderRegistry
     from app.services.model_identity.groups import GroupMembershipResolver
     from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
+    from app.services.skills.binary_resources import SkillBinaryResourcePolicy
     from app.web.ports import WebAccessGate
     from harness_core.edition import HarnessEdition
     from harness_core.tools.registry import ToolRegistry
@@ -305,6 +308,27 @@ async def startup_embedding_configs(config_service: "ConfigurationService") -> l
 
     ai_models = await config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False)
     return (ai_models or {}).get("embedding") or []
+
+
+async def read_effective_ai_models(
+    config_service: "ConfigurationService", org_id: str, *, max_age_seconds: float
+) -> dict | None:
+    """The AI models document that applies to ``org_id``, as the AI-mode resolver reads it: through the config
+    cache, no older than ``max_age_seconds``, and raising when the store cannot be read (an outage is never read as
+    "nothing saved"). ``None`` when nothing is saved; a stored value that is not an object raises too.
+
+    OSS: the deployment's one document. An edition may answer another document for the org; it must be the one
+    Node's ``readStoredAiModelsConfig`` answers for that org, so both sides see the same mode.
+    """
+    from app.config.constants.service import config_node_constants
+
+    document = await config_service.get_config(
+        config_node_constants.AI_MODELS.value, use_cache=True, max_age_seconds=max_age_seconds, raise_on_error=True
+    )
+    if document is None or isinstance(document, dict):
+        return document
+    # A document that is not an object holds no readable mode: a failed read, never "nothing saved" (cloud).
+    raise ValueError("the stored AI model settings are not a JSON object")
 
 
 def get_group_membership_resolver(container: Any) -> "GroupMembershipResolver":  # noqa: ANN401 - an untyped dependency-injection object
@@ -396,6 +420,17 @@ async def stop_sync_reaper(task) -> None:
 
 def sync_executor_enabled() -> bool:
     return False
+
+
+def extra_builtin_pack_roots() -> list[str]:
+    """Directories of built-in skill packs the edition adds to `builtin_packs/`. OSS: none."""
+    return []
+
+
+def skill_binary_resource_policy() -> "SkillBinaryResourcePolicy | None":
+    """Which binary files a skill may bundle (`app/services/skills/binary_resources.py`). OSS: none, so a skill's
+    files are text and an import skips binary ones."""
+    return None
 
 
 def connector_deleted_hook(app_container: Any) -> "Callable[[str, str], Awaitable[None]] | None":  # noqa: ANN401 - an untyped dependency-injection object

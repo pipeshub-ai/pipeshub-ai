@@ -10,15 +10,19 @@ import { enterpriseContactUrl } from '@/lib/constants/enterprise';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { useEnterpriseAdminGate } from '@/app/(main)/workspace/components/use-enterprise-admin-gate';
 import { ENTERPRISE_FEATURES } from './enterprise-feature-pages';
+import { isPro, planLabelKey, useCurrentPlan, type CurrentPlan } from '@/app/(main)/workspace/license/use-current-plan';
 import {
   COMMUNITY_PLAN_ITEMS,
   ENTERPRISE_OVERVIEW_GROUPS,
   ENTERPRISE_OVERVIEW_ITEMS,
+  PRO_PLAN_ITEMS,
   type EnterpriseOverviewItem,
 } from './enterprise-overview';
 
 const OVERVIEW = 'workspace.enterprise.overview';
 const COMPARE_ID = 'enterprise-compare';
+// Where Business is bought, tried and managed.
+const LICENSE_PAGE = '/workspace/license/';
 
 // Radix's Table.Root puts its props on a wrapper, so the table is named by its caption.
 const VISUALLY_HIDDEN: CSSProperties = {
@@ -102,7 +106,16 @@ function CheckItem({ icon, muted, title, detail }: { icon: string; muted?: boole
   );
 }
 
-function CommunityPlan() {
+function CurrentBadge() {
+  const { t } = useTranslation();
+  return (
+    <Badge size="1" variant="outline" color="gray" radius="full">
+      {t(`${OVERVIEW}.plans.community.yourPlan`)}
+    </Badge>
+  );
+}
+
+function CommunityPlan({ current }: { current: boolean }) {
   const { t } = useTranslation();
   const id = 'enterprise-plan-community';
   return (
@@ -111,9 +124,7 @@ function CommunityPlan() {
         <Heading as="h2" id={id} size="4" weight="bold" style={{ color: 'var(--slate-12)' }}>
           {t(`${OVERVIEW}.plans.community.name`)}
         </Heading>
-        <Badge size="1" variant="outline" color="gray" radius="full">
-          {t(`${OVERVIEW}.plans.community.yourPlan`)}
-        </Badge>
+        {current && <CurrentBadge />}
       </Flex>
       <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'calc(-1 * var(--space-2))' }}>
         {t(`${OVERVIEW}.plans.community.summary`)}
@@ -126,10 +137,62 @@ function CommunityPlan() {
           <CheckItem key={key} icon="check" muted title={t(`${OVERVIEW}.plans.community.items.${key}`)} />
         ))}
       </CheckList>
-      {/* Where the other card has its button: this plan is already yours, so there is nothing to press. */}
-      <Text size="2" weight="medium" style={{ color: 'var(--slate-11)', marginTop: 'auto' }}>
-        {t(`${OVERVIEW}.plans.community.current`)}
+      {/* Where the other cards have their button: this plan is already yours, so there is nothing to press. */}
+      {current && (
+        <Text size="2" weight="medium" style={{ color: 'var(--slate-11)', marginTop: 'auto' }}>
+          {t(`${OVERVIEW}.plans.community.current`)}
+        </Text>
+      )}
+    </PlanCard>
+  );
+}
+
+/** Business: this build with a license key, bought, tried or managed on the License page. */
+function ProPlan({ current }: { current: boolean }) {
+  const { t } = useTranslation();
+  const id = 'enterprise-plan-pro';
+  return (
+    <PlanCard id={id}>
+      <Flex align="center" justify="between" gap="2" wrap="wrap">
+        <Heading as="h2" id={id} size="4" weight="bold" style={{ color: 'var(--slate-12)' }}>
+          {t(`${OVERVIEW}.plans.pro.name`)}
+        </Heading>
+        {current && <CurrentBadge />}
+      </Flex>
+      <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'calc(-1 * var(--space-2))' }}>
+        {t(`${OVERVIEW}.plans.pro.summary`)}
       </Text>
+      <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+        {t(`${OVERVIEW}.plans.pro.lead`)}
+      </Text>
+      <CheckList>
+        {PRO_PLAN_ITEMS.map((item) => (
+          <CheckItem
+            key={item.key}
+            icon="check_circle"
+            title={t(`${OVERVIEW}.items.${item.key}.name`)}
+            detail={t(`${OVERVIEW}.items.${item.key}.description`)}
+          />
+        ))}
+      </CheckList>
+      <Flex align="center" gap="4" wrap="wrap" style={{ marginTop: 'auto', paddingTop: 'var(--space-1)' }}>
+        {current ? (
+          <>
+            <Text size="2" weight="medium" style={{ color: 'var(--slate-11)' }}>
+              {t(`${OVERVIEW}.plans.pro.current`)}
+            </Text>
+            <RadixLink asChild size="2" weight="medium">
+              <Link href={LICENSE_PAGE} className="touch-hit">
+                {t(`${OVERVIEW}.plans.pro.manage`)}
+              </Link>
+            </RadixLink>
+          </>
+        ) : (
+          <Button asChild size="2" variant="soft" className="touch-hit">
+            <Link href={LICENSE_PAGE}>{t(`${OVERVIEW}.plans.pro.buy`)}</Link>
+          </Button>
+        )}
+      </Flex>
     </PlanCard>
   );
 }
@@ -137,7 +200,7 @@ function CommunityPlan() {
 function EnterprisePlan() {
   const { t } = useTranslation();
   const id = 'enterprise-plan-enterprise';
-  const highlights = ENTERPRISE_OVERVIEW_ITEMS.filter((item) => item.highlight);
+  const highlights = ENTERPRISE_OVERVIEW_ITEMS.filter((item) => item.highlight && !item.inPro);
   return (
     <PlanCard id={id} emphasis>
       <Flex align="center" gap="2">
@@ -202,33 +265,45 @@ function CompareRow({ item, compact }: { item: EnterpriseOverviewItem; compact: 
         </Flex>
       </Table.RowHeaderCell>
       <Table.Cell data-testid="enterprise-compare-community">
-        {item.inCommunity ? (
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {t(`${OVERVIEW}.compare.communityHas.${item.key}`)}
-          </Text>
-        ) : (
-          <>
-            <Text size="2" aria-hidden="true" style={{ color: 'var(--slate-11)' }}>
-              —
-            </Text>
-            <span style={VISUALLY_HIDDEN}>{t(`${OVERVIEW}.compare.notIncluded`)}</span>
-          </>
-        )}
+        <CommunityHas item={item} />
+      </Table.Cell>
+      {/* Business has what Community has, plus its own features. */}
+      <Table.Cell data-testid="enterprise-compare-pro">
+        {item.inPro ? <Included compact={compact} /> : <CommunityHas item={item} />}
       </Table.Cell>
       <Table.Cell style={{ background: 'var(--accent-a2)' }}>
-        <Flex align="center" gap="1">
-          <Icon name="check_circle" />
-          {/* A phone keeps only the check, so the feature column has room to read. */}
-          <Text
-            size="2"
-            weight="medium"
-            style={compact ? VISUALLY_HIDDEN : { color: 'var(--accent-11)' }}
-          >
-            {t(`${OVERVIEW}.compare.included`)}
-          </Text>
-        </Flex>
+        <Included compact={compact} />
       </Table.Cell>
     </Table.Row>
+  );
+}
+
+function CommunityHas({ item }: { item: EnterpriseOverviewItem }) {
+  const { t } = useTranslation();
+  return item.inCommunity ? (
+    <Text size="2" style={{ color: 'var(--slate-11)' }}>
+      {t(`${OVERVIEW}.compare.communityHas.${item.key}`)}
+    </Text>
+  ) : (
+    <>
+      <Text size="2" aria-hidden="true" style={{ color: 'var(--slate-11)' }}>
+        —
+      </Text>
+      <span style={VISUALLY_HIDDEN}>{t(`${OVERVIEW}.compare.notIncluded`)}</span>
+    </>
+  );
+}
+
+function Included({ compact }: { compact: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <Flex align="center" gap="1">
+      <Icon name="check_circle" />
+      {/* A phone keeps only the check, so the feature column has room to read. */}
+      <Text size="2" weight="medium" style={compact ? VISUALLY_HIDDEN : { color: 'var(--accent-11)' }}>
+        {t(`${OVERVIEW}.compare.included`)}
+      </Text>
+    </Flex>
   );
 }
 
@@ -245,7 +320,7 @@ function PlanColumnHeader({
 }) {
   return (
     <Table.ColumnHeaderCell
-      style={{ width: compact ? undefined : '24%', background: emphasis ? 'var(--accent-a2)' : undefined }}
+      style={{ width: compact ? undefined : '20%', background: emphasis ? 'var(--accent-a2)' : undefined }}
     >
       <Flex direction="column" gap="1">
         <Text size="2" weight="bold" style={{ color: 'var(--slate-12)' }}>
@@ -261,7 +336,7 @@ function PlanColumnHeader({
   );
 }
 
-function CompareEditions() {
+function CompareEditions({ plan }: { plan: CurrentPlan | undefined }) {
   const { t } = useTranslation();
   const compact = useIsMobile();
   const title = t(`${OVERVIEW}.compare.title`);
@@ -278,7 +353,12 @@ function CompareEditions() {
               <Table.ColumnHeaderCell>{t(`${OVERVIEW}.compare.feature`)}</Table.ColumnHeaderCell>
               <PlanColumnHeader
                 name={t(`${OVERVIEW}.compare.community`)}
-                note={t(`${OVERVIEW}.plans.community.yourPlan`)}
+                note={t(plan === 'community' ? `${OVERVIEW}.plans.community.yourPlan` : `${OVERVIEW}.plans.community.summary`)}
+                compact={compact}
+              />
+              <PlanColumnHeader
+                name={t(`${OVERVIEW}.compare.pro`)}
+                note={t(isPro(plan) ? `${OVERVIEW}.plans.community.yourPlan` : `${OVERVIEW}.compare.proPricing`)}
                 compact={compact}
               />
               <PlanColumnHeader
@@ -292,7 +372,7 @@ function CompareEditions() {
           <Table.Body>
             {ENTERPRISE_OVERVIEW_GROUPS.flatMap((group) => [
               <Table.Row key={group.key} style={{ background: 'var(--olive-2)' }}>
-                <Table.ColumnHeaderCell colSpan={3} scope="colgroup">
+                <Table.ColumnHeaderCell colSpan={4} scope="colgroup">
                   <Text
                     size="1"
                     weight="bold"
@@ -311,7 +391,7 @@ function CompareEditions() {
   );
 }
 
-const QUESTIONS = ['free', 'preview', 'get'] as const;
+const QUESTIONS = ['free', 'proVsEnterprise', 'getPro', 'preview', 'get'] as const;
 
 function Questions() {
   const { t } = useTranslation();
@@ -349,6 +429,7 @@ function Questions() {
                   {t(`${OVERVIEW}.faq.${key}.answer`, {
                     label: t(`${OVERVIEW}.seePreview`),
                     contact: t('workspace.enterprise.contact'),
+                    license: t('workspace.license.title'),
                   })}
                 </Text>
               </Box>
@@ -361,12 +442,14 @@ function Questions() {
 }
 
 /**
- * What the Enterprise Edition adds, for admins deciding whether they need it: the Community Edition
- * beside Enterprise, then every feature compared, then the questions admins ask first.
+ * The plans, for admins deciding what they need: Community Edition, Business (this build with a license key)
+ * and the Enterprise Edition side by side, then every feature compared, then the questions admins ask first.
  */
 export function EnterpriseOverviewPage() {
   const { t } = useTranslation();
   const isAdmin = useEnterpriseAdminGate();
+  // Undefined until the license status is read: no card or badge claims a plan before then.
+  const plan = useCurrentPlan();
 
   if (!isAdmin) {
     return null;
@@ -376,9 +459,11 @@ export function EnterpriseOverviewPage() {
     <Box style={{ height: '100%', overflowY: 'auto' }}>
       <SettingsPageContainer maxWidth={1080}>
         <Flex direction="column" gap="2" mb="5" style={{ maxWidth: 640 }}>
-          <Badge size="1" variant="soft" radius="full" style={{ alignSelf: 'flex-start' }}>
-            {t(`${OVERVIEW}.currentEdition`)}
-          </Badge>
+          {plan && (
+            <Badge size="1" variant="soft" radius="full" style={{ alignSelf: 'flex-start' }}>
+              {t(`${OVERVIEW}.currentEdition`, { plan: t(planLabelKey(plan)) })}
+            </Badge>
+          )}
           <Heading as="h1" size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
             {t(`${OVERVIEW}.title`)}
           </Heading>
@@ -388,11 +473,12 @@ export function EnterpriseOverviewPage() {
         </Flex>
 
         <Flex direction="column" gap="7">
-          <Grid columns={{ initial: '1', md: '1fr 1.25fr' }} gap="4" align="stretch">
-            <CommunityPlan />
+          <Grid columns={{ initial: '1', md: '1fr 1fr 1.25fr' }} gap="4" align="stretch">
+            <CommunityPlan current={plan === 'community'} />
+            <ProPlan current={isPro(plan)} />
             <EnterprisePlan />
           </Grid>
-          <CompareEditions />
+          <CompareEditions plan={plan} />
           <Questions />
         </Flex>
       </SettingsPageContainer>

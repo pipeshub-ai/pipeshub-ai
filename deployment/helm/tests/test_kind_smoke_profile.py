@@ -17,6 +17,7 @@ SCRIPT = Path(__file__).resolve().parent / "kind_smoke.sh"
 
 STUB = """#!/usr/bin/env bash
 if [ "$(basename "$0")" = helm ] && [ "$1" = install ]; then printf '%s\\n' "$@" > "$RECORD"; exit 1; fi
+if [ "$(basename "$0")" = kind ] && [ "$1" = load ]; then printf '%s\\n' "$@" >> "$RECORD.kind"; fi
 if [ "$(basename "$0")" = docker ] && [ "$1" = image ]; then [ -n "$NO_LOCAL" ] && exit 1; printf '%s' "$LABEL"; exit 0; fi
 if [ "$(basename "$0")" = docker ] && [ "$1" = buildx ]; then [ -n "$REGISTRY" ] || exit 1; printf '%s' "$REGISTRY"; exit 0; fi
 [ "$(basename "$0")" = openssl ] && echo 00
@@ -26,6 +27,10 @@ exit 0
 
 class KindSmokeProfileTest(unittest.TestCase):
     def _helm_install_args(self, env: dict[str, str]) -> tuple[int, list[str], str]:
+        code, args, _, stderr = self._run(env)
+        return code, args, stderr
+
+    def _run(self, env: dict[str, str]) -> tuple[int, list[str], list[str], str]:
         with tempfile.TemporaryDirectory() as tmp:
             stubs = Path(tmp) / "bin"
             stubs.mkdir()
@@ -39,7 +44,8 @@ class KindSmokeProfileTest(unittest.TestCase):
                 env={"PATH": f"{stubs}:/usr/bin:/bin", "RECORD": str(record), "TMPDIR": tmp, **env},
             )
             args = record.read_text().splitlines() if record.exists() else []
-            return done.returncode, args, done.stderr
+            loaded = Path(f"{record}.kind")
+            return done.returncode, args, loaded.read_text().splitlines() if loaded.exists() else [], done.stderr
 
     def test_the_published_image_gets_the_default_profile(self) -> None:
         code, args, stderr = self._helm_install_args({})
@@ -75,6 +81,34 @@ class KindSmokeProfileTest(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(args, [])
         self.assertIn("SMOKE_HARDENED must be 0 or 1", stderr)
+
+    def test_an_image_in_the_local_store_is_loaded_into_the_cluster(self) -> None:
+        """an image built from this tree is in no registry, so the cluster cannot pull it."""
+        _, args, loaded, stderr = self._run({"APP_IMAGE": "pipeshub-ai:ci"})
+        self.assertEqual(loaded[:2], ["load", "docker-image"], stderr)
+        self.assertIn("pipeshub-ai:ci", loaded)
+        self.assertEqual(loaded[loaded.index("--name") + 1].split("-")[:3], ["pipeshub", "helm", "smoke"])
+        self.assertIn("image.pullPolicy=IfNotPresent", args, stderr)
+        self.assertIn("image.repository=pipeshub-ai", args)
+        self.assertIn("image.tag=ci", args)
+
+    def test_a_published_image_is_left_to_the_node_to_pull(self) -> None:
+        _, args, loaded, stderr = self._run({"NO_LOCAL": "1", "REGISTRY": '{"ai.pipeshub.capabilities": "none"}'})
+        self.assertEqual(loaded, [], stderr)
+        self.assertNotIn("image.pullPolicy=IfNotPresent", args)
+
+
+    def test_the_parsing_liveness_step_asks_the_route_and_waits_out_the_probe_window(self) -> None:
+        """A route that 404s keeps the old probe result until failureThreshold periods pass, so a fixed short wait can
+        report success on a broken route: the step asks the route itself and derives its wait from the probe."""
+        text = SCRIPT.read_text()
+        step = text[text.index("parsing_liveness() {"):text.index('if [[ "$VARIANT" == "neo4j-kafka" ]]; then parsing_liveness')]
+        self.assertIn("kubectl exec", step)
+        self.assertIn("/health/live", step.split("kubectl exec", 1)[1])
+        self.assertIn("failureThreshold", step)
+        self.assertIn("periodSeconds", step)
+        self.assertIn("(threshold + 1) * period", step)
+        self.assertNotRegex(step, r"sleep\s+\d+\b")
 
 
 if __name__ == "__main__":

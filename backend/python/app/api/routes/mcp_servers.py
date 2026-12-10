@@ -44,7 +44,11 @@ from app.agents.mcp import oauth_client as oauth_client_module
 from app.agents.mcp import service as mcp_service
 from app.agents.mcp import token_refresh as mcp_token_refresh
 from app.agents.mcp.client import MCPConnectionError, typed_refusal
-from app.agents.mcp.discovery import cached_tools_for_owner, discover_tools_for_owner
+from app.agents.mcp.discovery import (
+    cached_tools_for_owner,
+    credential_was_refused,
+    discover_tools_for_owner,
+)
 from app.agents.mcp.errors import (
     MCPHttpStatusError,
     MCPInsufficientScopeError,
@@ -57,6 +61,7 @@ from app.agents.mcp.failure import (
     classify_mcp_failure,
     log_discover_end,
     mcp_error_class,
+    refused_address,
 )
 from app.agents.mcp.models import (
     DiscoveredOAuthMetadata,
@@ -279,6 +284,28 @@ def _hand_over_mcp_failure(
     mark_request_failure(request, http_exc, error_class=error_class or mcp_error_class(e), reason=reason,
                          include_error_text=False)
     return http_exc
+
+
+_ADDRESS_BLOCKED = (
+    "This MCP server's address points to a private or internal network and is blocked. "
+    "Ask an admin to change the server URL."
+)
+_SIGN_IN_ADDRESS_BLOCKED = (
+    "This MCP server's sign-in address points to a private or internal network and is blocked. "
+    "Ask an admin to change the server's OAuth settings."
+)
+_POLICY_REFUSED = "This server's settings aren't allowed on this deployment. Ask an admin to check them."
+
+
+def _refused_by_policy(request: Request, e: BaseException, *, reason: str, sign_in: bool = False) -> HTTPException:
+    """The HTTPException for a URL the guard refused or a launch the local-command policy refused
+    (`MCPFailureReason.BLOCKED`): 403, not 502, because only an administrator can fix it and the
+    gateway passes a 4xx's reason on. Never the refused address."""
+    if refused_address(e):
+        detail = _SIGN_IN_ADDRESS_BLOCKED if sign_in else _ADDRESS_BLOCKED
+    else:
+        detail = _POLICY_REFUSED
+    return _hand_over_mcp_failure(request, e, status=HttpStatusCode.FORBIDDEN.value, detail=detail, reason=reason)
 
 
 def _get_mcp_registry(request: Request) -> MCPRegistry:
@@ -880,6 +907,13 @@ async def update_instance(
     return {**record, "credentialsReset": credentials_reset}
 
 
+def _legacy_shared_creator(instance: dict[str, Any]) -> Optional[str]:
+    """The creator whose path holds a shared credential saved before it had its own slot."""
+    if instance.get(mcp_service.SHARED_CREDENTIAL_SLOT_MARKER):
+        return None
+    return instance.get("createdBy") or None
+
+
 async def _settle_shared_credential(
     config_service: ConfigurationService, existing: dict[str, Any], record: dict[str, Any],
 ) -> bool:
@@ -892,14 +926,24 @@ async def _settle_shared_credential(
     shared_before = mcp_service.uses_shared_credential(existing)
     shared_after = mcp_service.uses_shared_credential(record)
     if shared_before and shared_after:
-        # This edit marks the record as using the shared slot, so a credential still at the
-        # creator's legacy path has to move first or nobody would read it again.
-        await mcp_service.adopt_legacy_shared_credential(existing, config_service)
+        if not existing.get(mcp_service.SHARED_CREDENTIAL_SLOT_MARKER):
+            # A shared credential saved before the slot existed is read at the creator's path, and
+            # only while the record is unmarked; it is never moved, so the record stays unmarked.
+            record.pop(mcp_service.SHARED_CREDENTIAL_SLOT_MARKER, None)
         return False
     if shared_before == shared_after:
         return False
     shared_path = get_mcp_credentials_path(record["_id"], mcp_service.SHARED_CREDENTIAL_OWNER)
     removed = isinstance(await config_service.get_config(shared_path, default=None, use_cache=False), dict)
+    if shared_before and _legacy_shared_creator(existing):
+        # Sharing turned off: the shared credential still at the creator's path must not stay
+        # usable as the creator's own. Removed even when a read finds nothing, to finish a retry.
+        removed = removed or await await_or_503(
+            mcp_service.legacy_shared_credential(existing, config_service, raise_on_error=True)
+        ) is not None
+        await await_or_503(legacy_records(config_service).remove(
+            "mcp", org_of(record) or "", record["_id"], existing["createdBy"],
+        ))
     await await_or_503(legacy_records(config_service).remove(
         "mcp", org_of(record) or "", record["_id"], mcp_service.SHARED_CREDENTIAL_OWNER,
     ))
@@ -1098,10 +1142,15 @@ async def _shared_aware_credential_path(
     instance: dict[str, Any], caller_id: str, config_service: ConfigurationService,
 ) -> str:
     """The credential path a disconnect clears. A shared credential still at the creator's
-    legacy path moves into the shared slot first, so deleting the slot really removes it."""
+    legacy path is removed there first; a failure raises, so the disconnect never reports
+    success while that copy can still be found."""
     owner_id = mcp_service.credential_owner_id(instance, caller_id)
-    if owner_id == mcp_service.SHARED_CREDENTIAL_OWNER:
-        await mcp_service.adopt_legacy_shared_credential(instance, config_service)
+    # Chosen from the record, not from a read: a retry after a partial removal reads nothing (the
+    # binding is revoked) while the raw copy may remain.
+    if owner_id == mcp_service.SHARED_CREDENTIAL_OWNER and _legacy_shared_creator(instance):
+        await await_or_503(legacy_records(config_service).remove(
+            "mcp", current_org_id(), instance["_id"], instance["createdBy"], user_id=caller_id
+        ))
     return get_mcp_credentials_path(instance["_id"], owner_id)
 
 
@@ -1440,6 +1489,8 @@ async def _resolve_oauth_client(
             # `DCRError`'s message embeds the registration endpoint's raw response body (see
             # `dcr.register_dynamic_client`): it goes neither to our API caller nor on the line.
             # A provider that is down is degraded; any other refusal needs an administrator.
+            if classify_mcp_failure(e) is MCPFailureReason.BLOCKED:
+                raise _refused_by_policy(request, e, reason="dcr_failed", sign_in=True) from e
             cls = mcp_error_class(e)
             raise _hand_over_mcp_failure(
                 request, e, status=HttpStatusCode.BAD_GATEWAY.value,
@@ -2067,10 +2118,13 @@ async def refresh_oauth_token(request: Request, instance_id: str) -> dict[str, A
             reason=classify_mcp_failure(e).value,
         ) from e
     except oauth_client_module.MCPOAuthError as e:
+        reason = classify_mcp_failure(e)
+        if reason is MCPFailureReason.BLOCKED:
+            raise _refused_by_policy(request, e, reason=reason.value, sign_in=True) from e
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value,
             detail="Failed to refresh the OAuth token. Please try again or reconnect this MCP server.",
-            reason=classify_mcp_failure(e).value,
+            reason=reason.value,
         ) from e
 
     return {"success": True}
@@ -2364,6 +2418,10 @@ async def _build_mcp_instance_entry(
     entry["isAuthenticated"] = bool(effective_auth is not None and (
         effective_auth == {} or effective_auth.get("isAuthenticated")
     ))
+    record = effective_auth if isinstance(effective_auth, dict) else {}
+    # Why the provider signed this credential out, so the list says "Reconnect" rather than "Connect".
+    deauth_reason = record.get("deauthReason")
+    entry["deauthReason"] = deauth_reason if isinstance(deauth_reason, str) and not entry["isAuthenticated"] else None
     entry["disabledReason"] = stdio_policy.instance_disabled_reason(instance)
     # When the sign-in was made, so a client that started another can tell it went through.
     connected_at = effective_auth.get("connectedAt") if isinstance(effective_auth, dict) else None
@@ -2377,7 +2435,15 @@ async def _build_mcp_instance_entry(
     # When the tools shown were discovered, if they came from the tool cache (epoch ms).
     entry["toolsCachedAt"] = None
 
-    if include_tools and entry["isAuthenticated"]:
+    # The provider refused to renew this sign-in, or the server refused its stored token: the cached
+    # tools would only hide that.
+    if entry["deauthReason"] or (entry["isAuthenticated"] and (
+        record.get(mcp_token_refresh.REJECTIONS_FIELD)
+        or await credential_was_refused(config_service, instance, owner_id, record)
+    )):
+        entry["toolsErrorCode"] = MCPFailureReason.AUTH_EXPIRED.value
+        entry["toolsError"] = _REAUTH_REQUIRED
+    elif include_tools and entry["isAuthenticated"]:
         await _discover_listing_tools(
             entry, instance, effective_auth or {}, owner_id, config_service, discovery or _ListingDiscovery(),
             is_admin=is_admin, namespace=namespace,
@@ -2475,6 +2541,8 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
                 detail=_SIGN_IN_WITHOUT_AUTH if _asks_for_sign_in_without_auth(instance, e) else _REAUTH_REQUIRED,
                 reason=reason.value,
             ) from e
+        if reason is MCPFailureReason.BLOCKED:
+            raise _refused_by_policy(request, e, reason=reason.value) from e
         # A typed refusal names its reason code; anything else gets fixed text, never the exception's (#3819).
         detail = _discovery_error(e) if typed_refusal(e) is not None else action_failed("load this MCP server's tools")
         raise _hand_over_mcp_failure(
@@ -2486,6 +2554,8 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
             raise _hand_over_mcp_failure(
                 request, e, status=HttpStatusCode.CONFLICT.value, detail=_REAUTH_REQUIRED, reason=reason.value,
             ) from e
+        if reason is MCPFailureReason.BLOCKED:
+            raise _refused_by_policy(request, e, reason=reason.value, sign_in=True) from e
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=action_failed("load this MCP server's tools"),
             reason=reason.value, coded=True,

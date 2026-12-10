@@ -203,6 +203,15 @@ class BudgetPolicy(BaseModel):
     active_time_s: Annotated[common.PosInt | None, Field(alias='activeTimeS')] = None
 
 
+class AiModePolicy(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    locality: Literal['any', 'local_only'] | None = None
+    built_agents: Annotated[StrictBool | None, Field(alias='builtAgents')] = None
+
+
 class ToolDisclosurePolicy(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -811,6 +820,7 @@ class PolicyLayer(BaseModel):
     ] = None
     models: ModelPolicy | None = None
     budgets: BudgetPolicy | None = None
+    ai_mode: Annotated[AiModePolicy | None, Field(alias='aiMode')] = None
     rollout: RolloutPolicy | None = None
     operator: OperatorPolicy | None = None
     memory: Annotated[

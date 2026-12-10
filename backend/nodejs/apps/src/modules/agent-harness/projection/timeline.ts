@@ -1548,7 +1548,9 @@ export class TimelineBuilder {
     this.decidedApprovals += 1;
     const decision = data['decision'];
     view.status =
-      decision === 'approved' || decision === 'denied' ? decision : 'closed';
+      decision === 'approved' || decision === 'denied' || decision === 'expired'
+        ? decision
+        : 'closed';
     if (decision === 'denied') {
       // WP-63 part A: a clone or push the person refused is a line of the run's activity too.
       const tool = [REPOSITORY_FETCH_TOOL, REPOSITORY_PUSH_TOOL].find((name) =>
