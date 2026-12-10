@@ -20,6 +20,7 @@ import {
   KnowledgeLimitChoice,
   isKnowledgeLimitValid,
   knowledgeLimitForApi,
+  sameKnowledgeLimit,
   selectionFromLimit,
   type KnowledgeLimitValue,
 } from '@/app/components/knowledge-limit';
@@ -717,6 +718,7 @@ export function ManageOAuthApplicationPanel({
       const redirectUrisClean = usesAuthorizationCode
         ? redirectUris.map((u) => u.trim()).filter(Boolean)
         : [];
+      const limitToSend = knowledgeLimitForApi(knowledgeLimit);
       const payload = {
         name: name.trim(),
         description: description.trim() || undefined,
@@ -728,7 +730,11 @@ export function ManageOAuthApplicationPanel({
         privacyPolicyUrl: optionalUrlOrEmpty(privacyPolicyUrl),
         termsOfServiceUrl: optionalUrlOrEmpty(termsOfServiceUrl),
         isConfidential: detail.isConfidential ?? true,
-        knowledgeLimit: knowledgeLimitForApi(knowledgeLimit) ?? null,
+        // Left out when unchanged: a stored limit the API would now refuse
+        // (one naming nothing) must not stop an edit to another field.
+        ...(!sameKnowledgeLimit(limitToSend, detail.knowledgeLimit) && {
+          knowledgeLimit: limitToSend ?? null,
+        }),
       };
 
       await Oauth2Api.updateOAuthClient(clientId, payload);

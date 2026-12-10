@@ -225,6 +225,21 @@ describe('OAuthAppService - knowledge limit on client_credentials apps', () => {
       })
     })
 
+    it('matches a limit stored with a list missing as stored, not as filled in', async () => {
+      const partial = { apps: limit.apps } as unknown as typeof limit
+      const app = storedApp([OAuthGrantType.AUTHORIZATION_CODE], partial) as ReturnType<typeof storedApp> & {
+        $where?: Record<string, unknown>
+      }
+
+      const error = await update(app, { knowledgeLimit: null })
+
+      expect(error).to.equal(undefined)
+      expect(app.$where).to.deep.include({
+        'knowledgeLimit.apps': limit.apps,
+        'knowledgeLimit.recordGroups': { $in: [null, []] },
+      })
+    })
+
     it('saves a rename without a guard', async () => {
       const app = storedApp([OAuthGrantType.CLIENT_CREDENTIALS]) as ReturnType<typeof storedApp> & {
         $where?: unknown

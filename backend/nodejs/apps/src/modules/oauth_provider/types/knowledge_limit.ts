@@ -75,18 +75,22 @@ export const sameKnowledgeLimit = (
   return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
 };
 
-/** A query filter that matches an app whose stored limit is `limit`, with
- * each list in the order it was stored; none matches an absent limit. */
+/** A query filter that matches an app whose stored limit is `limit` as it
+ * was read, with each list in the order it was stored; none matches an absent
+ * limit. A list the read filled in as empty may be absent from the stored
+ * document, so an empty list also matches a missing one. */
 export const storedKnowledgeLimitFilter = (
   limit: KnowledgeLimit | null | undefined,
-): Record<string, unknown> =>
-  limit
-    ? {
-        'knowledgeLimit.apps': limit.apps,
-        'knowledgeLimit.recordGroups': limit.recordGroups,
-        'knowledgeLimit.records': limit.records,
-      }
-    : { knowledgeLimit: null };
+): Record<string, unknown> => {
+  if (!limit) return { knowledgeLimit: null };
+  const filter: Record<string, unknown> = {};
+  for (const key of LIMIT_KEYS) {
+    const ids: unknown = limit[key];
+    filter[`knowledgeLimit.${key}`] =
+      Array.isArray(ids) && ids.length > 0 ? ids : { $in: [null, []] };
+  }
+  return filter;
+};
 
 /** Whether everything `inner` reaches is still inside `outer`. A limit
  * reaches what any of its lists names, so each list of `inner` must sit in

@@ -1,7 +1,7 @@
 'use client';
 
 import { asArray } from '@/lib/utils/safe';
-import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Box,
@@ -108,20 +108,27 @@ export function ServiceAccountTokensPanel({
   const [isRevoking, setIsRevoking] = useState(false);
   const [mintExtras, setMintExtras] = useState<ServiceTokenMintExtrasValue>(NO_MINT_EXTRAS);
 
+  // Each list request, and each close, takes the next number: a response to an
+  // older one (the previous account's, or one that outlived the panel) is dropped.
+  const listRequest = useRef(0);
+
   const refresh = useCallback(async () => {
     if (!account) return;
+    const request = ++listRequest.current;
     setIsLoading(true);
     try {
       const [tokenList, scopeList] = await Promise.all([
         ServiceTokensApi.list(account.id),
         ServiceTokensApi.getScopes(),
       ]);
+      if (request !== listRequest.current) return;
       setTokens(tokenList.tokens ?? []);
       setAvailableScopes(scopeList.scopes ?? []);
     } catch (err: unknown) {
+      if (request !== listRequest.current) return;
       toastApiFailure(err, t('workspace.serviceAccounts.tokens.loadErrorTitle'));
     } finally {
-      setIsLoading(false);
+      if (request === listRequest.current) setIsLoading(false);
     }
   }, [account, addToast, t]);
 
@@ -129,7 +136,9 @@ export function ServiceAccountTokensPanel({
     if (!open) {
       // Reopened for another account, the previous account's rows would show
       // under its title, and reach the row extras with its id, until the list loads.
+      listRequest.current += 1;
       setTokens([]);
+      setIsLoading(false);
       setShowMintForm(false);
       setIssuedToken(null);
       setTokenName('');

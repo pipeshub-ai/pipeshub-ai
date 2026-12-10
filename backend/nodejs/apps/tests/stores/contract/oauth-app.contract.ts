@@ -12,6 +12,7 @@ import {
   type NewOAuthApp,
   type OAuthAppRepository,
 } from '../../../src/libs/repositories/oauth-app';
+import type { KnowledgeLimit } from '../../../src/modules/oauth_provider/types/oauth.types';
 
 export interface OAuthAppFixture {
   repo: OAuthAppRepository;
@@ -218,6 +219,25 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       expect((await repo.findOwned(org, me, app._id))?.name).to.equal('First');
       await repo.updateOwned(org, me, app._id, { name: 'Saved' }, { overKnowledgeLimit: limit });
       expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
+    });
+
+    // A row written before every write filled in all three lists.
+    it('updateOwned over a knowledge limit stored with a list missing saves over the limit as read', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      await repo.updateOwned(org, me, app._id, {
+        knowledgeLimit: { apps: ['a1'] } as unknown as KnowledgeLimit,
+      });
+      const read = await repo.findOwned(org, me, app._id);
+      const removed = await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { knowledgeLimit: undefined },
+        { overKnowledgeLimit: read?.knowledgeLimit ?? null },
+      );
+      expect(removed).to.not.have.property('knowledgeLimit');
     });
 
     it('updateOwned over a client_credentials grant that changed refuses with a conflict, or skips the save with ignoreStale', async () => {

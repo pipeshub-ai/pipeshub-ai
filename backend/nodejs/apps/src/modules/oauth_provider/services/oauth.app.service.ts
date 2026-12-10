@@ -838,8 +838,9 @@ export class OAuthAppService {
     // Saved only over the limit and the grant read above. Two edits from one
     // snapshot are each judged against it, so without this the later save
     // could pass as a widening while dropping what the earlier one added, or
-    // one edit could add client_credentials while the other adds a limit. An
-    // unreadable limit cannot be matched, and it is replaced or kept whole.
+    // one edit could add client_credentials while the other adds a limit. The
+    // limit is matched as stored, not as read for judging, which fills in a
+    // missing list.
     const judged =
       data.knowledgeLimit !== undefined || data.allowedGrantTypes !== undefined;
     const updated = await repo.updateOwned(
@@ -849,7 +850,7 @@ export class OAuthAppService {
       patch,
       judged
         ? {
-            ...(!previousUnreadable && { overKnowledgeLimit: previousLimit }),
+            overKnowledgeLimit: app.knowledgeLimit ?? null,
             overClientCredentials: hadClientCredentials,
           }
         : undefined,
@@ -883,7 +884,7 @@ export class OAuthAppService {
           },
           {
             ...(data.knowledgeLimit !== undefined && {
-              overKnowledgeLimit: toKnowledgeLimit(updated.knowledgeLimit),
+              overKnowledgeLimit: updated.knowledgeLimit ?? null,
             }),
             ignoreStale: true,
           },
