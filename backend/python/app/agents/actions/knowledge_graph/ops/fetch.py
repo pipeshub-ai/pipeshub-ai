@@ -269,9 +269,10 @@ SHOWING_NOTE_CHARS = max(len(f.format(shown=99_999, total=99_999)) for f in (_SH
 REF_NOT_SHOWN_NOTE = "is not a document shown in this turn"
 # Records this turn has read whole (Private mode), so a repeat whole read is answered with a fixed line.
 WHOLE_READ_RECORDS_KEY = "private_whole_read_records"
+# The earlier read may have stopped before the end (its "record continues" line says so): never claim it was whole.
 REPEAT_WHOLE_READ_NOTE = (
-    "[This record was already read in full for this request; reading it again shows nothing new. Answer from what "
-    "was read, and say what it does not cover.]"
+    "[This record was already read for this request, as far as this turn had room; reading it again shows nothing "
+    "new. Answer from what was read, and say what it does not cover.]"
 )
 # A whole-record read in a Private mode is in reading order up to this many times the mode's whole-read size, and ranked by
 # the request beyond it: on long records whose items are spread out, in-order reads showed 0-2 items where ranked
