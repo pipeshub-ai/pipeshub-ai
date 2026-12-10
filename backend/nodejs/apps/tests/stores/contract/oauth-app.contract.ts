@@ -239,6 +239,23 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       expect(removed).to.not.have.property('knowledgeLimit');
     });
 
+    // A limit nothing validated, with a list stored as null.
+    it('updateOwned over a knowledge limit stored with a null list saves over the limit as read', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      await fx.setRawKnowledgeLimit(app._id, { apps: ['a1'], recordGroups: null });
+      const read = await repo.findOwned(org, me, app._id);
+      const removed = await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { knowledgeLimit: undefined },
+        { overKnowledgeLimit: read?.knowledgeLimit ?? null },
+      );
+      expect(removed).to.not.have.property('knowledgeLimit');
+    });
+
     it('updateOwned over scopes that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
       const org = fx.newId();
       const me = fx.newId();

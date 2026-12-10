@@ -279,6 +279,7 @@ describe('OAuthAppService - knowledge limit on client_credentials apps', () => {
         'knowledgeLimit.apps': limit.apps,
         'knowledgeLimit.recordGroups': { $in: [null, []] },
         'knowledgeLimit.records': { $in: [null, []] },
+        allowedGrantTypes: { $ne: OAuthGrantType.CLIENT_CREDENTIALS },
       })
       const { tokenIdentityUserId, ...grantFilter } = filters[2]!
       expect(String(tokenIdentityUserId)).to.equal(serviceAccountId)
@@ -340,8 +341,15 @@ describe('OAuthAppService - knowledge limit on client_credentials apps', () => {
 
       // Putting back only the limit would leave client_credentials with it.
       it('puts the grant back with the limit when revoking fails', async () => {
-        const app = storedApp([OAuthGrantType.AUTHORIZATION_CODE], malformed)
+        const app = storedApp([OAuthGrantType.AUTHORIZATION_CODE], malformed) as ReturnType<typeof storedApp> & {
+          $where?: Record<string, unknown>
+        }
         revokeAll().rejects(new Error('down'))
+        const filters: Array<Record<string, unknown> | undefined> = []
+        app.save.callsFake(async () => {
+          filters.push(app.$where)
+          return app
+        })
 
         const error = await update(app, {
           allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE, OAuthGrantType.CLIENT_CREDENTIALS],
@@ -352,6 +360,16 @@ describe('OAuthAppService - knowledge limit on client_credentials apps', () => {
         expect(app.allowedGrantTypes).to.deep.equal([OAuthGrantType.AUTHORIZATION_CODE])
         expect(app.knowledgeLimit).to.deep.equal(malformed)
         expect(app.save.callCount).to.equal(3)
+        // The grant goes first, and only over the list this save left; the
+        // limit follows only while the app is still without the grant.
+        expect(filters[0]).to.deep.include({ 'knowledgeLimit.apps': 'bad' })
+        expect(filters[1]).to.deep.equal({
+          allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE, OAuthGrantType.CLIENT_CREDENTIALS],
+        })
+        expect(filters[2]).to.deep.equal({
+          knowledgeLimit: null,
+          allowedGrantTypes: { $ne: OAuthGrantType.CLIENT_CREDENTIALS },
+        })
       })
 
       it('gains client_credentials when the same save removes it', async () => {

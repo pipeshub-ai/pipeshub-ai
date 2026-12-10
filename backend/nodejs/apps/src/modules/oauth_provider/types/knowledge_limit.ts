@@ -78,7 +78,8 @@ export const sameKnowledgeLimit = (
 /** A query filter that matches an app whose stored limit is `limit` as it
  * was read, with each list in the order it was stored; none matches an absent
  * limit. A list the read filled in as empty may be absent from the stored
- * document, so an empty list also matches a missing one. */
+ * document, so an empty list also matches a missing one. A list that is not
+ * a list of ids is matched as stored, so a save over it is not refused. */
 export const storedKnowledgeLimitFilter = (
   limit: KnowledgeLimit | null | undefined,
 ): Record<string, unknown> => {
@@ -86,8 +87,11 @@ export const storedKnowledgeLimitFilter = (
   const filter: Record<string, unknown> = {};
   for (const key of LIMIT_KEYS) {
     const ids: unknown = limit[key];
-    filter[`knowledgeLimit.${key}`] =
-      Array.isArray(ids) && ids.length > 0 ? ids : { $in: [null, []] };
+    const empty =
+      ids === undefined ||
+      ids === null ||
+      (Array.isArray(ids) && ids.length === 0);
+    filter[`knowledgeLimit.${key}`] = empty ? { $in: [null, []] } : ids;
   }
   return filter;
 };

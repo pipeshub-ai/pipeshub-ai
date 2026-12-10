@@ -908,6 +908,9 @@ export class OAuthAppService {
             },
           );
         };
+        // The old limit returns only beside the grant it was judged with: an
+        // app that gained client_credentials since keeps the limit it gained
+        // it with.
         const restoreLimit = async (): Promise<void> => {
           if (data.knowledgeLimit === undefined) return;
           await repo.updateOwned(
@@ -917,6 +920,7 @@ export class OAuthAppService {
             { knowledgeLimit: previousStoredLimit },
             {
               overKnowledgeLimit: updated.knowledgeLimit ?? null,
+              overClientCredentials: hadClientCredentials && hasClientCredentials,
               ignoreStale: true,
             },
           );

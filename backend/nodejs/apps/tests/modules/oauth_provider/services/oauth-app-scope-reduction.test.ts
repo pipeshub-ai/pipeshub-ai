@@ -349,6 +349,7 @@ describe('updating what an OAuth app can see', () => {
         'knowledgeLimit.apps': ['app-1'],
         'knowledgeLimit.recordGroups': { $in: [null, []] },
         'knowledgeLimit.records': ['folder-1'],
+        allowedGrantTypes: { $ne: 'client_credentials' },
       },
     ]);
   });
