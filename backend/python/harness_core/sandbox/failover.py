@@ -149,34 +149,40 @@ class FailoverSandboxBroker:
         return reaped
 
     async def health(self, *, required_mode: RuntimeMode | None = None) -> BrokerHealth:
-        """Healthy when any provider is ok. Providers are asked together, and the answer comes once an ok provider
-        offers ``required_mode`` (any ok one when it is ``None``) or all have answered, so a hung provider cannot use
-        up the caller's deadline; the modes are the ok providers'."""
-        tasks = {asyncio.ensure_future(provider.broker.health()): provider for provider in self._providers}
-        pending, answers = set(tasks), list[BrokerHealth]()
+        """Healthy when any provider is ok; the modes are the ok providers'. Providers are asked together. With
+        ``required_mode`` the answer comes once an ok provider offers it, so a hung provider cannot use up a readiness
+        probe's deadline; without it every provider is heard, so each one's modes are refreshed. The detail is the
+        highest-priority ok provider's (the one acquire tries first) among those that answered."""
+        tasks = {asyncio.ensure_future(provider.broker.health()): i for i, provider in enumerate(self._providers)}
+        pending, answers = set(tasks), dict[int, BrokerHealth]()
         try:
-            while pending and not any(a.ok and (required_mode is None or required_mode in a.modes) for a in answers):
+            while pending and not (
+                required_mode is not None and any(a.ok and required_mode in a.modes for a in answers.values())
+            ):
                 done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
                     try:
-                        answers.append(task.result())
+                        answers[tasks[task]] = task.result()
                     except Exception as exc:  # any failure (an outage, a body this worker cannot read) is that provider down
-                        _LOG.warning("sandbox.health_unavailable", provider=tasks[task].name, errorType=type(exc).__name__)
+                        name = self._providers[tasks[task]].name
+                        _LOG.warning("sandbox.health_unavailable", provider=name, errorType=type(exc).__name__)
         finally:
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
         if not answers:
             raise BrokerUnavailable("no sandbox provider answered")
+        ordered = [answers[i] for i in sorted(answers)]
         modes: frozenset[RuntimeMode] = frozenset()
-        for answer in answers:
+        for answer in ordered:
             if answer.ok:
                 modes |= answer.modes
         return BrokerHealth(
-            ok=any(a.ok for a in answers),
+            ok=any(a.ok for a in ordered),
             modes=modes,
-            active=sum(a.active for a in answers),
-            detail=answers[0].detail,
+            active=sum(a.active for a in ordered),
+            detail=next((a for a in ordered if a.ok), ordered[0]).detail,
         )
+
 
 __all__ = ["CREATE_BACKOFF_S", "FailoverSandboxBroker", "SandboxProvider"]
