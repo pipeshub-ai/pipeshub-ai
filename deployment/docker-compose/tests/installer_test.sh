@@ -3609,7 +3609,8 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
 # The app's memory recommendation leaves out the bundled local model server's limit when that server runs on this
 # host: it keeps its weights in memory with no swap. Without it the recommendation is what it always was.
 (
-  for f in _parse_mem_mb local_llm_resident_mb local_llm_memory_mb recommended_app_memory_mb ai_mode_uses_bundled_server; do
+  for f in _parse_mem_mb local_llm_resident_mb local_llm_memory_mb recommended_app_memory_mb ai_mode_uses_bundled_server \
+           launch_env_val; do
     eval "$(extract_fn "$f" "$INNER_INSTALLER")"
   done
   eval "$(grep -E '^(_SIBLING_MEMORY_RESERVE|_APP_MEMORY_FLOOR|_APP_MEMORY_CAP|LOCAL_LLM_RESIDENT)_MB=' "$INNER_INSTALLER")"
@@ -3638,6 +3639,11 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   check_exact "a saved LOCAL_LLM_MEMORY_LIMIT wins over an exported one" "$out" "8192"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_LIMIT=0; S_MODEL=gemma-4-26B_q4_0-it.gguf; saved; rec)"
   check_exact "no model limit: the saved model's resident size is left out" "$out" "12288"
+  printf 'LOCAL_LLM_MEMORY_LIMIT=20G\n' > "$TMP_ROOT/env-extra"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra"; rec)"
+  check_exact "a LOCAL_LLM_MEMORY_LIMIT from PIPESHUB_ENV_EXTRA is the one sized for" "$out" "8192"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra"; S_LIMIT=8G; saved; rec)"
+  check_exact "a saved LOCAL_LLM_MEMORY_LIMIT wins over PIPESHUB_ENV_EXTRA" "$out" "20480"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_URL=http://local-llm:8080/v1/; saved; rec)"
   check_exact "a saved bundled URL with a trailing slash is the local model" "$out" "16384"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; CLI_MODEL_URL=http://local-llm:8080/v1/; rec)"
@@ -3651,7 +3657,7 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   check_exact "no local model: a small host gets the floor without a new warning" "$out" ""
   # Called while the wizard runs, before the rest of the script is read: every function it needs is defined above it.
   call="$(grep -n '_derived_app_mem_mb="$(recommended_app_memory_mb)"' "$INNER_INSTALLER" | cut -d: -f1)"
-  for f in _parse_mem_mb local_llm_memory_mb local_llm_resident_mb ai_mode_floor ai_mode_uses_bundled_server; do
+  for f in _parse_mem_mb local_llm_memory_mb local_llm_resident_mb ai_mode_floor ai_mode_uses_bundled_server launch_env_val; do
     def="$(grep -n "^${f}() {" "$INNER_INSTALLER" | cut -d: -f1)"
     [[ -n "$def" && -n "$call" && "$def" -lt "$call" ]] && pass "$f is defined before the app's memory is sized" \
       || fail "$f is defined before the app's memory is sized"

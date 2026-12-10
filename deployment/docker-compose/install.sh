@@ -766,15 +766,26 @@ _APP_MEMORY_CAP_MB=32768
 # OOM-killing the container.
 _APP_SWAP_HEADROOM_MB=6144
 
+# A setting as the launch will read it, for code that runs before .env is written and sourced over the shell's
+# variables: the saved .env's value (the wizard keeps it), else the PIPESHUB_ENV_EXTRA file's (appended to a new .env,
+# and refused there for a key the installer writes), else the shell's.
+launch_env_val() {
+  local v
+  v="$(_unquote "$(_saved_env_val "$1")")"
+  if [[ -z "$v" && -n "${PIPESHUB_ENV_EXTRA:-}" && -f "$PIPESHUB_ENV_EXTRA" ]]; then
+    v="$(_unquote "$(grep -E "^$1=" "$PIPESHUB_ENV_EXTRA" | tail -1 | cut -d= -f2- || true)")"
+  fi
+  printf '%s' "${v:-${!1:-}}"
+}
+
 # The bundled local model server's memory limit in MB when it runs on this host (profile local-ai, as opt_in_profiles
 # decides), else 0. It keeps its weights in memory with no swap, so none of it is the app's. A limit of 0 (none) still
 # holds the model's resident size; a size Compose cannot read counts as the default, which apply_ai_mode then refuses.
-# Called before .env is sourced over the shell's variables, so a saved value wins over an exported one, as at launch.
 local_llm_memory_mb() {
   if [[ "$(ai_mode_floor)" != cpu ]] || ! ai_mode_uses_bundled_server; then echo 0; return 0; fi
   local limit model mb
-  limit="$(_unquote "$(_saved_env_val LOCAL_LLM_MEMORY_LIMIT)")"; limit="${limit:-${LOCAL_LLM_MEMORY_LIMIT:-12G}}"
-  model="$(_unquote "$(_saved_env_val LOCAL_LLM_MODEL_FILE)")"; model="${model:-${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}}"
+  limit="$(launch_env_val LOCAL_LLM_MEMORY_LIMIT)"; limit="${limit:-12G}"
+  model="$(launch_env_val LOCAL_LLM_MODEL_FILE)"; model="${model:-gemma-4-E4B_q4_0-it.gguf}"
   mb="$(_parse_mem_mb "$limit")" || mb="$(_parse_mem_mb 12G)"
   (( mb > 0 )) || mb="$(local_llm_resident_mb "$model")"
   echo "$mb"
