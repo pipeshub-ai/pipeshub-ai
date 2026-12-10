@@ -4077,10 +4077,10 @@
         "dismiss": "Schließen",
         "failed": "Ihre Auswahl konnte nicht gespeichert werden. Versuchen Sie es erneut.",
         "changes": {
-          "asks": "Sobald der Agent in einem Chat Daten Ihrer Organisation gelesen hat, bittet er die Person um Genehmigung, bevor er in Slack postet, eine E-Mail sendet oder ein Ticket erstellt.",
+          "asks": "Sobald der Agent in einem Chat Daten Ihrer Organisation gelesen hat, bittet er die Person um Genehmigung, bevor etwas Ihre Organisation verlässt, zum Beispiel ein Slack-Beitrag, eine E-Mail oder ein neues Ticket.",
           "steering": "Eine Nachricht, die während der Arbeit des Agenten gesendet wird, geht in die laufende Aufgabe ein, und „Stopp“ behält die bisher geschriebene Antwort.",
           "screens": "Neue Einstellungsseiten: Genehmigungen und Erinnerungen sowie für Administratoren Unbekannte Auswirkungen.",
-          "legacy": "Planen-und-Ausführen, Universal Agent Mode und Projekt-Chats funktionieren wie bisher. Dort kann der Agent nicht um Genehmigung bitten. Sobald er dort Daten Ihrer Organisation gelesen hat, postet er daher nichts, sendet keine E-Mails, erstellt keine Tickets und erklärt der Person, warum."
+          "legacy": "Planen-und-Ausführen, Universal Agent Mode und Projekt-Chats bleiben beim klassischen Chat. Dort kann der Agent nicht um Genehmigung bitten. Sobald er dort Daten Ihrer Organisation gelesen hat, sendet er daher nichts nach außerhalb Ihrer Organisation und erklärt der Person, warum."
         }
       },
       "conflict": {

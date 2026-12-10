@@ -4123,10 +4123,10 @@
         "dismiss": "Descartar",
         "failed": "No se pudo guardar su elección. Inténtelo de nuevo.",
         "changes": {
-          "asks": "Cuando el agente ha leído datos de la organización en un chat, pide aprobación a la persona antes de publicar en Slack, enviar un correo o crear una incidencia.",
+          "asks": "Cuando el agente ha leído datos de la organización en un chat, pide aprobación a la persona antes de que algo salga de su organización, como una publicación en Slack, un correo o una incidencia nueva.",
           "steering": "Un mensaje enviado mientras el agente trabaja se une a la tarea en curso, y Detener conserva la respuesta escrita hasta ese momento.",
           "screens": "Nuevas páginas de configuración: Aprobaciones y Recuerdos, y para administradores Efectos desconocidos.",
-          "legacy": "Planificar y ejecutar, el Modo agente universal y los chats de proyecto funcionan como hasta ahora. Allí no se puede pedir aprobación, así que, cuando el agente ha leído datos de la organización, no publica, no envía correos ni crea incidencias, y explica a la persona por qué."
+          "legacy": "Planificar y ejecutar, el Modo agente universal y los chats de proyecto siguen en el chat clásico. Allí no se puede pedir aprobación, así que, cuando el agente ha leído datos de la organización, no envía nada fuera de su organización y explica a la persona por qué."
         }
       },
       "conflict": {
