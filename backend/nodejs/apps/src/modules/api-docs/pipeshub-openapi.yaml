@@ -12047,13 +12047,6 @@ components:
           type: integer
           format: int64
           nullable: true
-        softDeleted:
-          type: boolean
-          description: True when the record went to the trash instead of being removed
-        batchId:
-          type: string
-          nullable: true
-          description: The delete batch; restoring any record in it restores all of it
         vectorCleanupPending:
           type: boolean
           description: The record is deleted, but removing its embeddings is still owed
@@ -23490,7 +23483,7 @@ components:
             - ENABLE_PROJECTS: Organize conversations, files and instructions into project workspaces (default: false)
             - ENABLE_CHAT_COMPARE: Let users send one question to two models and choose the better answer (default: false)
             - ENABLE_SKILLS: Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them (default: true)
-            - ENABLE_SOFT_DELETE: Move deleted records to the trash instead of removing them at once (default: false)
+            - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)
             - ENABLE_USER_CONTEXT: Include the current user's name, email, and organization in default assistant / Universal Agent system prompts (default: true)
             - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
             - KNOWLEDGE_GRAPH_TOOLS (advanced): Agents get the knowledge-graph entity tools and the guidance for them (default: true)
@@ -51420,15 +51413,9 @@ paths:
         - Associated storage file
         - Indexed content and embeddings
 
-        **Trash:** With "Move Deleted Records to the Trash" on in Labs, the record
-        goes to the trash instead: it disappears from search, chat and lists at once,
-        its embeddings are removed, and the record and its file stay until the scheduled
-        purge. The response then carries `softDeleted: true` and the `batchId`, and the
-        record can be brought back with `POST /knowledgeBase/record/{recordId}/restore`.
-        With the setting off, the delete is immediate and cannot be undone.
-        A folder sent to the trash this way goes alone: the records inside it stay live and
-        readable. `DELETE /knowledgeBase/{kbId}/folder/{folderId}` trashes a folder with its
-        contents.
+        The delete is immediate and cannot be undone; a collection has no trash.
+        A folder deleted this way is deleted with everything inside it, as
+        `DELETE /knowledgeBase/{kbId}/folder/{folderId}` deletes it.
       operationId: deleteRecord
       x-pipeshub-sdk: true
       security:
@@ -51508,27 +51495,11 @@ paths:
         - Knowledge Base
       summary: Restore a deleted record
       description: |
-        Bring a record back from the trash, together with everything deleted in the
-        same action: a folder comes back with its contents, a file with its
-        attachments, a multi-select delete with every item it removed.
-
-        Needs "Move Deleted Records to the Trash" on in Labs.
-
-        **Required permission:** the role the delete needed. A single file needs
-        OWNER, WRITER or FILEORGANIZER on its collection; a folder or several items
-        need OWNER or WRITER.
-
-        **Names:** an item whose name another item next to it now uses comes back
-        as "name (restored)" (a file keeps its extension: "report (restored).pdf").
-
-        **Search:** restored files are indexed again, so they return to search and
-        chat once indexing finishes. `reindexPending` lists any that could not be
-        queued; reindex those by hand. A file that is back but whose indexing never
-        started is queued again when it is restored again, and the indexing service
-        queues it on its own after about an hour.
-
-        A record that is not in the trash answers 200 with nothing restored.
-        The query string and any request body are ignored.
+        Deleting from a collection is permanent, so there is nothing to restore: this
+        always answers `403`, whatever the record. Kept so existing clients get a clear
+        answer; the `200` response below is no longer sent. A record from a connected app
+        returns at the next sync once its source has it again.
+      deprecated: true
       operationId: restoreRecord
       x-pipeshub-sdk: true
       security:
@@ -51543,7 +51514,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Record restored, with everything deleted along with it
+          description: Not sent any more (see the description)
           content:
             application/json:
               schema:
@@ -51566,11 +51537,10 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Not allowed. The message says why and what to do: restoring is turned off
-            in Labs (ask an admin to turn on "Move Deleted Records to the Trash"), the
-            caller lacks edit access to the collection (ask its owner), the record comes
-            from a connected app (restore it in that app; it returns at the next sync),
-            or the OAuth token is missing the kb:delete scope.
+            Always: deleting from a collection is permanent, so deleted items can't be
+            restored. A record from a connected app returns at the next sync once its
+            source has it again. Also answered when the OAuth token is missing the
+            kb:delete scope.
           content:
             application/json:
               schema:
@@ -51585,12 +51555,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: |
-            Nothing was restored. The message says what to do: the folder the record was
-            in is still in the trash (restore that folder first), another item has taken
-            this record's place (delete that item first, then restore), or the record
-            changed while it was being restored (refresh and try again).
-
-            The knowledge base is being deleted (`error.code` is `HTTP_KB_BEING_DELETED`): it can no longer be changed. Reads still work and show `status: DELETING`; retry the delete instead.
+            Not sent any more: every restore is refused with `403`.
           content:
             application/json:
               schema:
@@ -51624,13 +51589,11 @@ paths:
         - Knowledge Base
       summary: Restore several deleted records
       description: |
-        Restore up to 100 records from the trash. Each id is restored as
-        `POST /knowledgeBase/record/{recordId}/restore` restores it, with everything
-        deleted along with it; ids from one delete are restored once. Every id gets its
-        own outcome in `results`, so one refusal does not hold the others back, and the
-        answer is 200 whatever the outcomes: with the trash turned off in Labs every id is
-        refused with `code: 403` inside a 200. An id listed twice is answered once. Body
+        Deleting from a collection is permanent, so there is nothing to restore: every id
+        in `recordIds` is refused with `code: 403` in `results`, inside a `200`. Kept so
+        existing clients get a clear answer. An id listed twice is answered once. Body
         fields other than `recordIds` are ignored.
+      deprecated: true
       operationId: restoreRecords
       x-pipeshub-sdk: true
       security:
@@ -51707,43 +51670,10 @@ paths:
         - Knowledge Base
       summary: List a collection's recently deleted items
       description: |
-        One page of what was deleted from a collection and can still be restored,
-        newest first. Each item is what one delete removed, as a restore brings it back
-        whole: a folder deleted with its contents is one item, and so is a multi-select
-        delete (`rootCount` items selected, some named in `otherRootNames`). `itemCount`
-        says how many records it holds, the folder included.
-
-        A folder deleted with `DELETE /knowledgeBase/{kbId}/folder/{folderId}` takes its
-        contents along. A folder deleted with `DELETE /knowledgeBase/record/{recordId}`
-        goes to the trash alone (`itemCount` 1): the records inside it stay live.
-        Restore an item with `POST /knowledgeBase/record/{recordId}/restore`, using its `id`.
-
-        Needs "Move Deleted Records to the Trash" on in Labs.
-
-        **Who sees what:** the list holds what the caller may restore. OWNER and
-        WRITER see every item; FILEORGANIZER sees single files only; other roles are
-        refused. The workspace and user always come from the sign-in.
-
-        **Removed for good:** the scheduled cleanup may remove an item from
-        `removableAfterTimestamp` on (at least 14 days after it was deleted by
-        default; it runs every 14 days, so an item stays 14 to 28 days). It is
-        absent when the retention settings can't be read.
-
-        An item whose folder is also in the trash (`parentInTrash`) can only be
-        restored after that folder.
-
-        **Paging:** page through the list with `cursor`, passing each page's
-        `pagination.nextCursor` until it is null. A cursor starts the page right after
-        the last item of the page it came from, so items deleted or restored meanwhile
-        do not make a page repeat or skip any. A cursor belongs to this collection and to
-        the caller's access: one from another collection, one issued before the caller's
-        role changed what they may see, or one that does not parse is refused with `400`;
-        start again from the first page. `page` numbers still work for the first 10,000
-        items: a page that starts past them is refused with `400` (`error.code`
-        `HTTP_PAGE_BEYOND_LIMIT`). The total stops counting at 10,000 (`totalCapped`).
-
-        **Request:** query parameters other than `page`, `limit` and `cursor` are ignored. A
-        page past the last one, within the first 10,000 items, is answered `200` with no items.
+        Deleting from a collection is permanent, so a collection has no deleted items
+        to list: this always answers `403`. Kept so existing clients get a clear answer;
+        the `200` response below is no longer sent.
+      deprecated: true
       operationId: listTrash
       x-pipeshub-sdk: true
       security:
@@ -51774,14 +51704,14 @@ paths:
         - name: cursor
           in: query
           required: false
-          description: The `pagination.nextCursor` of the page before; the page then starts right after it, and `page` is only sent back
+          description: Checked as shown, then unused (the list always answers `403`)
           schema:
             type: string
             minLength: 1
             maxLength: 1024
       responses:
         '200':
-          description: One page of recently deleted items
+          description: Not sent any more (see the description)
           content:
             application/json:
               schema:
@@ -51792,11 +51722,6 @@ paths:
             or any of them is sent more than once (`VALIDATION_ERROR` naming `query.page`, `query.limit` or
             `query.cursor`, for example "Page must be 1 or more." or "Limit must be between 1 and 100.").
             Ask for a page from 1 up, with 1 to 100 items per page.
-
-            Also returned when the page asked for starts past the first 10,000 items (`HTTP_PAGE_BEYOND_LIMIT`):
-            follow `nextCursor` from the page before instead. And when the cursor was not issued by this
-            list for this collection and the caller's current access, or does not parse (`HTTP_BAD_REQUEST`):
-            start again from the first page.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -51811,10 +51736,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Not allowed. The message says why and what to do: the trash is turned off
-            in Labs (ask an admin to turn on "Move Deleted Records to the Trash"), the
-            caller lacks edit access to the collection (ask its owner), or the OAuth
-            token is missing the kb:delete scope.
+            Always: deleting from a collection is permanent, so a collection has no
+            deleted items to list. Also answered when the OAuth token is missing the
+            kb:delete scope.
           content:
             application/json:
               schema:
@@ -52610,11 +52534,7 @@ paths:
 
         **Cascade delete:**
 
-        All subfolders and records within are deleted for good, unless "Move Deleted Records
-        to the Trash" (Labs flag `ENABLE_SOFT_DELETE`) is on: then they all go to the trash and
-        can be brought back with `POST /knowledgeBase/record/{folderId}/restore`. The response
-        is the same in both cases. Known gap: while in the trash, the folder is still listed
-        in `folders` by `GET /knowledgeBase/{kbId}`, although its records answer `404`.
+        All subfolders and records within are deleted for good; this cannot be undone.
 
         **Request:** `kbId` and `folderId` are only checked to be non-empty; any query string
         or body is ignored.
@@ -68155,6 +68075,8 @@ paths:
             but neither an object nor null ("Auth configuration must be an object."). For an OAuth
             connector also: a non-admin sent neither an OAuth app nor its credentials, a personal app's
             credentials lack a required field, or one of its addresses is not public https.
+
+            A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`). The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https` whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
           content:
             application/json:
               schema:
@@ -71319,6 +71241,7 @@ paths:
             - The connector is active: disable it before updating
             - The connector ID is an unsafe path segment
             - For an OAUTH connector: a new client ID sent without its client secret; a replacement OAuth app that would lack a required field; or a client secret sent while the connector still lacks its own authorize and token URLs (ServiceNow). Nothing is stored.
+            - A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`). The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https` whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept
           content:
             application/json:
               schema:
@@ -71448,6 +71371,8 @@ paths:
           description: |
             Invalid auth settings, `auth` is not an object ("Auth configuration must be an object."),
             or the connector is active
+
+            A Jira Cloud connector that uses `API_TOKEN` or `BASIC_AUTH` is refused a `baseUrl` that is not an Atlassian Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`). The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https` whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
           content:
             application/json:
               schema:
@@ -73971,6 +73896,12 @@ paths:
             contain `/`, `\`, `?`, `#`, `%` or a control character, or are `.` or `..` (answered before the
             token check).
 
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -74075,6 +74006,12 @@ paths:
             toolset does not declare (`Unexpected credential fields for this toolset: ...`). The path values
             contain `/`, `\`, `?`, `#`, `%` or a control character, or are `.` or `..` (answered before the
             token check).
+
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -74602,6 +74539,12 @@ paths:
             and client secret of your own OAuth app.`), an address is not public or a URL is not http(s),
             or the toolset connects to a server by host name, which only an administrator can add.
 
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -74851,6 +74794,12 @@ paths:
             without `clientId` or `clientSecret`, or holds an address that is not public or a URL that is
             not http(s). The path id contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or
             `..` (`HTTP_BAD_REQUEST`, answered before the token check).
+
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -75119,6 +75068,12 @@ paths:
             contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..` (answered before the
             token check).
 
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -75221,6 +75176,12 @@ paths:
             reauthenticate to start a new one.`); or `auth` holds a field the toolset does not declare
             (`Unexpected credential fields for this toolset: ...`). A secret sent back as the mask `••••••••` keeps the stored value, but not when the save also changes, blanks or leaves out an address field that has a stored value (`Enter the credentials again to use this new endpoint.`). The path id contains `/`, `\`, `?`, `#`,
             `%` or a control character, or is `.` or `..` (answered before the token check).
+
+            A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
+            Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
+            The URL must use `http` or `https` and carry no user name or password. An Atlassian Cloud site
+            (`*.atlassian.net` or `*.jira.com`) takes no port other than 443, and is reached at its root over `https`
+            whatever scheme or path the URL gives. A host listed in `PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS` is accepted too, with its scheme and port kept.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -86425,6 +86386,11 @@ paths:
             could not be reached, or `contextLength` is outside 1,024 to 20,000,000.
             `error.message` names the setting to fix.
 
+            Also returned when a setting the provider requires is empty, such as an
+            OpenAI-compatible endpoint, an Azure OpenAI deployment name or a Vertex AI
+            project (`<Provider> models need a <setting>. Enter it in Workspace > AI Models,
+            then try again.`). The check is refused before any call to the provider.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -86511,6 +86477,11 @@ paths:
             mismatch, missing fields), or a health check the provider refused because
             of these settings: it rejected the API key, could not find the model, or its
             endpoint could not be reached, or `contextLength` is outside 1,024 to 20,000,000.
+
+            Also returned when a setting the provider requires is empty, such as an
+            OpenAI-compatible endpoint, an Azure OpenAI deployment name or a Vertex AI
+            project (`<Provider> models need a <setting>. Enter it in Workspace > AI Models,
+            then try again.`). The check is refused before any call to the provider.
 
             Also returned, with no `error_code`, when `provider` differs (ignoring case) from the
             saved model: a model's provider cannot be changed here.
@@ -88112,7 +88083,7 @@ paths:
         - ENABLE_USER_CONTEXT: Include user name, email, and organization in default assistant / Universal Agent system prompts (default: true)
         - ENABLE_PROJECTS: Enable Projects — project workspaces for conversations, files and instructions (default: false)
         - ENABLE_CHAT_COMPARE: Compare models in chat — one question answered by two models side by side (default: false)
-        - ENABLE_SOFT_DELETE: Move deleted records to the trash instead of removing them at once (default: false)
+        - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)
         - ENABLE_AGENT_HARNESS: Use the durable agent harness for new chats (default: true since DUR3)
         - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
         - KNOWLEDGE_GRAPH_TOOLS: Agents get the knowledge-graph entity tools and the guidance for them (default: true)

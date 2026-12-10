@@ -80,6 +80,7 @@ describe('the open chat’s seen mark', () => {
 
   it('sends one PUT …/seen per open, clears the row’s unseen mark, and none for a page with no chat', async () => {
     params.value = new URLSearchParams('conversationId=c1');
+    useChatStore.getState().updateSlot(useChatStore.getState().createSlot('c1'), { durable: true });
     const { rerender, unmount } = renderHook(() => useOpenChatSeenMark());
     rerender();
     rerender();
@@ -95,7 +96,7 @@ describe('the open chat’s seen mark', () => {
   it('marks again and re-reads the lists when the open chat’s own run ends', async () => {
     params.value = new URLSearchParams('conversationId=c1');
     const slot = useChatStore.getState().createSlot('c1');
-    useChatStore.getState().updateSlot(slot, { isStreaming: true });
+    useChatStore.getState().updateSlot(slot, { isStreaming: true, durable: true });
     renderHook(() => useOpenChatSeenMark());
     await vi.waitFor(() => expect(markSeen).toHaveBeenCalledTimes(1));
     useChatStore.getState().updateSlot(slot, { isStreaming: false });
@@ -103,9 +104,27 @@ describe('the open chat’s seen mark', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
+  it('sends nothing for a chat the harness does not run, and marks once the harness admits a turn there', async () => {
+    params.value = new URLSearchParams('conversationId=c1');
+    const slot = useChatStore.getState().createSlot('c1');
+    const { rerender } = renderHook(() => useOpenChatSeenMark());
+    rerender();
+    expect(markSeen).not.toHaveBeenCalled();
+    useChatStore.getState().updateSlot(slot, { durable: true });
+    await vi.waitFor(() => expect(markSeen).toHaveBeenCalledTimes(1));
+  });
+
+  it('sends nothing for the same id open in another agent’s scope', () => {
+    params.value = new URLSearchParams('conversationId=c1&agentId=a1');
+    useChatStore.getState().updateSlot(useChatStore.getState().createSlot('c1'), { durable: true });
+    renderHook(() => useOpenChatSeenMark());
+    expect(markSeen).not.toHaveBeenCalled();
+  });
+
   it('sends nothing while the harness is off', () => {
     useFeatureFlagsStore.setState({ agentHarness: { useHarness: false, harnessOn: false } } as never);
     params.value = new URLSearchParams('conversationId=c1');
+    useChatStore.getState().updateSlot(useChatStore.getState().createSlot('c1'), { durable: true });
     renderHook(() => useOpenChatSeenMark());
     expect(markSeen).not.toHaveBeenCalled();
   });

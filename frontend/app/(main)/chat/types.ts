@@ -1781,6 +1781,8 @@ export interface ConversationMessage {
    * asker only.
    */
   errorCode?: string;
+  /** With errorCode: the provider's own reason, shown after the code's words (a rejected key, a used-up budget). */
+  errorDetail?: string;
   /** With errorCode `mcp_tool_withdrawn`: the labels of the servers the words name (WP-84). */
   errorServers?: string[];
   /** An answer a limit cut short (BUDGETEND): the spending limit, the turn limit or the working time. */
@@ -2108,6 +2110,8 @@ export interface FailedLoad {
   at: number;
   /** The next one is under way. `isInitialized` stays as it is, so what is drawn stays drawn. */
   trying?: boolean;
+  /** The last one was the server saying it is busy (429): it is tried again, and the network is not to blame. */
+  busy?: boolean;
 }
 
 /**
@@ -2314,6 +2318,8 @@ export interface ChatSlot {
   durable?: boolean;
   /** From GET conversation detail `access.accessLevel`: `write` for someone it was shared with for editing. */
   accessLevel?: string;
+  /** From GET conversation detail `sharedBy`: who shared the chat with the viewer, by display name; `null` when not known. */
+  sharedByName?: string | null;
   /**
    * Who the conversation is shared with: from the loaded detail, or from the
    * last share/unshare answer. `null` when not known.

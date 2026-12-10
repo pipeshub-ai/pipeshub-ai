@@ -110,7 +110,6 @@ from app.connectors.services.reindex_force import (
     user_forced_intent_id,
     user_forced_reindex,
 )
-from app.connectors.services.vector_cleanup_events import build_soft_delete_events
 from app.exceptions.graph_db_exceptions import (
     GraphMemoryLimitError,
     RecordSchemaNarrowError,
@@ -2921,7 +2920,7 @@ class DataSourceEntitiesProcessor:
     def _reindexes_on_restore(record: Record, existing_record: Record) -> bool:
         """Whether a record a sync brings back from the trash is indexed again.
 
-        It is even when unchanged, since the delete took its vectors. A
+        It is even when unchanged: an item trashed before the trash kept vectors has none. A
         manual-only item that was never indexed stays so. Decided before the
         restore's write from the status the upsert would otherwise store. A
         stub is never indexed, so it is not queued even when the trashed copy
@@ -2958,7 +2957,8 @@ class DataSourceEntitiesProcessor:
         """What a save does with a stored record that is in the trash: None leaves it there, else whether the restore re-indexes it.
 
         A user's delete holds until the purge even though the source still has the item. An item the connector deleted and
-        the source has again comes back, but only on a path that publishes an index event: its vectors went with the delete.
+        the source has again comes back, but only on a path that publishes an index event: an item trashed before the trash
+        kept vectors has none.
         """
         if not publishes_event or existing_record.delete_source != DeleteSource.CONNECTOR:
             return None
@@ -3815,7 +3815,7 @@ class DataSourceEntitiesProcessor:
             # A user's delete holds until the purge even though the source still
             # has the item. An item the connector deleted and the source has
             # again comes back, but only on a path that publishes an index event:
-            # its vectors went with the delete.
+            # an item trashed before the trash kept vectors has none.
             reindex_restored = self._trash_outcome(record, existing_record, publishes_event=publishes_event)
             if reindex_restored is None:
                 self.logger.info(
@@ -5833,8 +5833,8 @@ class DataSourceEntitiesProcessor:
 
         Every record the action reaches shares one ``deleteBatchId``, so a
         restore brings back exactly that set. Nodes, edges, permissions and
-        files stay. After the transaction commits, ``softDeleteRecords`` events
-        (chunked) ask indexing to remove the vectors, and only the vectors.
+        files stay, and so do the vectors: search drops trashed records through
+        the access check, and the purge removes the vectors with the rest.
         """
         batch_id = str(uuid.uuid4())
         async with self._delete_transaction() as tx_store:
@@ -5852,23 +5852,13 @@ class DataSourceEntitiesProcessor:
         result["deleted_records"] = result.get("soft_deleted_records", [])
         result["softDeleted"] = True
         _count_deleted(result)
-        unpublished = await self._finish_soft_delete(
+        await self._finish_soft_delete(
             connector_id=connector_id,
             org_id=result.get("org_id"),
             marked=len(result["deleted_records"]),
             record_ids=[r["record_id"] for r in result["deleted_records"] if r.get("record_id")],
-            virtual_record_ids=result.get("virtual_record_ids", []),
-            batch_id=batch_id,
             delete_source=delete_source,
         )
-        if unpublished:
-            # The hard path's key, so callers read one shape whichever path ran.
-            failed = set(unpublished)
-            result["vectorCleanupPending"] = True
-            result["vectorCleanupFailedRecordIds"] = [
-                r["record_id"] for r in result["deleted_records"] if r.get("virtual_record_id") in failed
-            ]
-            result["vectorCleanupFailedVirtualRecordIds"] = unpublished
         return result
 
     async def _finish_soft_delete(
@@ -5878,68 +5868,14 @@ class DataSourceEntitiesProcessor:
         org_id: str | None,
         marked: int,
         record_ids: list[str],
-        virtual_record_ids: list[str],
-        batch_id: str,
         delete_source: DeleteSource,
-    ) -> list[str]:
-        """After the trash transaction commits: count it, refresh the search caches, publish the vector cleanup."""
-        source = DeleteSource(delete_source).value
-        record_soft_deleted(source, marked)
+    ) -> None:
+        """After the trash transaction commits: count it and refresh the search caches."""
+        record_soft_deleted(DeleteSource(delete_source).value, marked)
         if marked:
             await notify_kb_records_changed(connector_id, org_id)
             await self._access_changed([connector_id], org_id)
         await self._publish_record_titles(deletes=[(rid, connector_id) for rid in record_ids])
-        return await self._publish_soft_delete_events(
-            org_id=org_id or self.org_id,
-            connector_id=connector_id,
-            virtual_record_ids=virtual_record_ids,
-            batch_id=batch_id,
-            delete_source=source,
-        )
-
-    async def _publish_soft_delete_events(
-        self,
-        *,
-        org_id: str | None,
-        connector_id: str | None,
-        virtual_record_ids: list[str],
-        batch_id: str,
-        delete_source: str,
-    ) -> list[str]:
-        """Publish the vectors-only cleanup; return the ids whose event did not go out.
-
-        The records are already in the trash, so a failure here cannot be undone
-        by raising: their points stay until the purge's own vector pass.
-        """
-        unpublished: list[str] = []
-        for event in build_soft_delete_events(
-            org_id=org_id,
-            connector_id=connector_id,
-            virtual_record_ids=virtual_record_ids,
-            batch_id=batch_id,
-            delete_source=delete_source,
-        ):
-            ids = event["payload"]["virtualRecordIds"]
-            async def publish(event: dict = event) -> None:
-                if await self.messaging_producer.send_message("record-events", event, key=batch_id) is False:
-                    raise RuntimeError("the message broker did not accept the event")
-
-            try:
-                await retry_async(
-                    publish,
-                    logger=self.logger,
-                    description=f"publish softDeleteRecords for batch {batch_id}",
-                )
-            except Exception as e:
-                self.logger.error(
-                    "Giving up publishing softDeleteRecords for batch %s (%d virtual record(s)); "
-                    "their vectors stay until the purge: %s",
-                    batch_id,
-                    len(ids),
-                    e,
-                )
-                unpublished.extend(ids)
-        return unpublished
 
     @staticmethod
     def _reindex_event_payload(

@@ -94,7 +94,6 @@ from app.config.constants.arangodb import (
     AppStatus,
     CollectionNames,
     Connectors,
-    DeleteSource,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
@@ -189,7 +188,6 @@ from app.connectors.services.kafka_service import KafkaService
 from app.connectors.services.reindex_events import build_reindex_event
 from app.connectors.services.storage_release import read_pending_storage_release
 from app.connectors.services.vector_cleanup_events import (
-    build_soft_delete_events,
     build_stored_document_cleanup_events,
 )
 from app.connectors.services.vector_store_rebuild import (
@@ -263,10 +261,7 @@ from app.services.artifact_registry.viewer_access import (
 )
 from app.services.cache.invalidation_hooks import notify_kb_records_changed
 from app.services.featureflag.config.config import CONFIG
-from app.services.featureflag.platform_settings import (
-    is_soft_delete_enabled,
-    read_platform_feature_flag,
-)
+from app.services.featureflag.platform_settings import read_platform_feature_flag
 from app.services.graph_db.common.utils import api_record, org_id_from_app_edge
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -291,7 +286,6 @@ from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
     check_url_allowed,
 )
-from app.telemetry.modules.soft_delete_metrics import record_soft_deleted
 from app.utils.api_call import ResponseTooLargeError, make_api_call, relay_stored_file
 from app.utils.byte_range import ByteRange, resolve_range
 from app.utils.chat_helpers import (
@@ -3140,16 +3134,14 @@ async def delete_record(
                 "synced from a connector, delete the item in the source app or remove the connector.",
             )
 
-        soft_delete = await is_soft_delete_enabled(container.config_service())
-        if not soft_delete:
-            # The trash keeps the uploaded file until the purge.
-            await _schedule_upload_removal(graph_provider, kafka_service, logger, record_id, org_id)
+        # A collection delete is permanent: the trash only holds what a connector's source deleted.
+        await _schedule_upload_removal(graph_provider, kafka_service, logger, record_id, org_id)
 
         result = await graph_provider.delete_record(
             record_id=record_id,
             user_id=user_id,
             org_id=org_id,
-            soft_delete=soft_delete,
+            soft_delete=False,
         )
         if result["success"]:
             # a structural write made outside the transaction store: move the connector's structure generation (never fails the
@@ -3157,55 +3149,6 @@ async def delete_record(
             # a KB is an app whose records carry its id as their connector, so the KB the access check found is the last resort
             kb = has_access.get("knowledgeBase") or {}
             await note_structure_change(graph_provider, result.get("connectorId") or record.get("connectorId") or kb.get("id"), logger)
-
-        if result["success"] and result.get("softDeleted"):
-            # In the trash: vectors go now, the record and its files at the purge.
-            failed_ids: list[str] = []
-            for event in build_soft_delete_events(
-                org_id=result.get("orgId") or org_id,
-                connector_id=result.get("connectorId"),
-                virtual_record_ids=result.get("virtualRecordIds"),
-                batch_id=result.get("batchId") or "",
-                delete_source=DeleteSource.USER.value,
-            ):
-                async def publish(event: dict = event) -> None:
-                    if await kafka_service.publish_event("record-events", event) is False:
-                        raise RuntimeError("the message broker did not accept the event")
-
-                try:
-                    await retry_async(
-                        publish,
-                        logger=logger,
-                        description=f"publish softDeleteRecords for record {record_id}",
-                    )
-                except Exception as e:
-                    logger.error(
-                        f"❌ Giving up publishing softDeleteRecords for record {record_id}; "
-                        f"its vectors stay until the purge: {str(e)}"
-                    )
-                    failed_ids.extend(event["payload"]["virtualRecordIds"])
-            record_soft_deleted(DeleteSource.USER.value, len(result.get("softDeletedRecords") or []))
-            await _publish_title_deletes(
-                kafka_service,
-                org_id=result.get("orgId") or org_id,
-                connector_id=result.get("connectorId"),
-                record_ids=[r["record_id"] for r in result.get("softDeletedRecords") or [] if r.get("record_id")],
-                logger=logger,
-            )
-            if result.get("isKb") and result.get("connectorId"):
-                await notify_kb_records_changed(result["connectorId"], result.get("orgId"))
-            response = {
-                "success": True,
-                "message": f"Record {record_id} moved to the trash",
-                "recordId": record_id,
-                "connector": result.get("connector"),
-                "softDeleted": True,
-                "batchId": result.get("batchId"),
-            }
-            if failed_ids:
-                response["vectorCleanupPending"] = True
-                response["vectorCleanupFailedVirtualRecordIds"] = failed_ids
-            return response
 
         if result["success"]:
             # Publish deletion event. The graph deletion above has already
@@ -5893,7 +5836,11 @@ async def create_connector_instance(
         if config and isinstance(config.get(OAuthConfigKeys.AUTH), dict):
             _require_valid_auth_config(connector_type, config[OAuthConfigKeys.AUTH])
         # Before the instance exists, so a refused save leaves nothing behind.
-        _reject_auth_the_connector_refuses(connector_type, _auth_section(config) or None, None)
+        # The auth type the instance gets is the body's, not a field of its auth section.
+        create_auth = _auth_section(config)
+        _reject_auth_the_connector_refuses(
+            connector_type, {**create_auth, "authType": selected_auth_type} if create_auth else None, None,
+        )
         # Filters can arrive with the new connector too: the same Exclude Paths admission as on every save (a new connector
         # has no stored value, so every entry is judged).
         if isinstance(config, dict):
@@ -6578,7 +6525,9 @@ async def update_connector_instance_auth_config(
         auth_config_raw = _without_masked_secrets(
             _without_server_set_auth_fields(body.get(OAuthConfigKeys.AUTH, {})), secret_auth_fields
         )
-        _reject_auth_the_connector_refuses(connector_type, auth_config_raw, _auth_section(cast(object, existing_config)))
+        _reject_auth_the_connector_refuses(
+            connector_type, auth_config_raw, _auth_section(cast(object, existing_config)), instance.get("authType"),
+        )
 
         # Auto-create or update OAuth config if OAuth fields are provided and user is admin
         # This happens when admin updates connector auth with OAuth credentials directly
@@ -7093,7 +7042,10 @@ async def update_connector_instance_config(
                     new_config[section] = body[section]
 
         if auth_updated:
-            _reject_auth_the_connector_refuses(connector_type, _auth_section(cast(object, body)), _auth_section(cast(object, existing_config)))
+            _reject_auth_the_connector_refuses(
+                connector_type, _auth_section(cast(object, body)), _auth_section(cast(object, existing_config)),
+                instance.get("authType"),
+            )
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         if isinstance((body.get("filters") or {}).get("sync"), dict):
             await _validate_sync_filter_selections(
@@ -10242,15 +10194,22 @@ def _auth_section(config: object) -> dict[str, Any]:
 
 
 def _auth_save_problem(
-    connector_type: str, auth: object, stored_auth: dict[str, Any] | None
+    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None
 ) -> str | None:
-    """What the connector has against saving ``auth`` over ``stored_auth`` (None while creating)."""
+    """What the connector has against saving ``auth`` over ``stored_auth`` (None while creating).
+
+    ``auth_type`` is the instance's own, which an update cannot change: a request's ``authType`` must
+    not pick which checks the settings get.
+    """
     if not isinstance(auth, dict):
         return None
     connector_cls = ConnectorFactory.get_connector_class(connector_type.replace(" ", ""))
     if connector_cls is None:
         return None
-    return connector_cls.auth_save_problem({**(stored_auth or {}), **cast(dict[str, Any], auth)}, stored_auth)
+    merged = {**(stored_auth or {}), **cast(dict[str, Any], auth)}
+    if isinstance(auth_type, str) and auth_type.strip():
+        merged["authType"] = auth_type
+    return connector_cls.auth_save_problem(merged, stored_auth)
 
 
 async def _store_config_action_items(
@@ -10277,9 +10236,9 @@ async def _store_config_action_items(
 
 
 def _reject_auth_the_connector_refuses(
-    connector_type: str, auth: object, stored_auth: dict[str, Any] | None
+    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None
 ) -> None:
-    problem = _auth_save_problem(connector_type, auth, stored_auth)
+    problem = _auth_save_problem(connector_type, auth, stored_auth, auth_type)
     if problem:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problem)
 

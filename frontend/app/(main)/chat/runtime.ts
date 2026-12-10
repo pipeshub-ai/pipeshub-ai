@@ -54,6 +54,7 @@ import {
 } from './components/message-area/ask-user-question-card';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
 import { answerErrorText, isCutOffAnswer } from './harness-errors';
+import { withErrorDetail } from './error-detail';
 import type { ChatStreamErrorInfo } from './stream-error';
 import { toSentCommand } from './commands';
 import { isToolApprovalResumeQuery } from './tool-approval';
@@ -882,7 +883,8 @@ export function loadHistoricalMessages(
       const failedText =
         isCutOffAnswer(code) && msg.content?.trim()
           ? msg.content
-          : failureWords ?? (msg.content || 'An error occurred. Please try again.');
+          : // With the provider's reason a saved error answer kept, as the live answer showed it.
+            withErrorDetail(failureWords ?? (msg.content || 'An error occurred. Please try again.'), msg.errorDetail);
       if (isFailedCardResumeError(messages, i)) {
         // That answer produced no reply to merge; a later one comes after its own answer row. To a reader the card is
         // on none of the rows of, nothing of it is kept to answer again: the failure is what its turn came to.
@@ -1154,6 +1156,8 @@ export function loadHistoricalMessages(
           ?? (forOpenCard ? lastUnansweredAnswers : {})
         );
         const answers = { ...prevAnswers, ...parsed };
+        // Answered, with none of what was picked in the words this reader gets (withheld from them): still answered.
+        const picksWithheld = taken && Boolean(payload) && Object.keys(answers).length === 0;
         Object.assign(last, {
           // The text an earlier run saved on the row is not the reply the server is still writing.
           ...(resumesOnServer ? { content: [{ type: 'text' as const, text: '' }] } : {}),
@@ -1172,6 +1176,7 @@ export function loadHistoricalMessages(
               ...(taken && Object.keys(answers).length
                 ? { persistedAskUserQuestionAnswers: answers }
                 : {}),
+              ...(picksWithheld ? { persistedAskUserQuestionAnswerWithheld: true } : {}),
               ...(resumesOnServer ? { resumesOnServer: true } : {}),
             },
           },

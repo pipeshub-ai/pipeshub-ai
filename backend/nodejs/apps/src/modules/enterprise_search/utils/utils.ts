@@ -314,8 +314,8 @@ export const findSessionIdsMatchingContent = async (
     );
   }
   const sessions = new Set(found.sessionIds);
-  // An answer can be hidden from its own asker (a source they lost, a label the check can't rely on): it matches
-  // only when the reader check shows it to them. The newest matches are checked; past them, fewer hits, never more.
+  // An answer matches only when the reader check shows it to the searcher (it never hides one from its own asker).
+  // The newest matches are checked; past them, fewer hits, never more.
   const unseen = found.answers.filter((a) => !sessions.has(a.sessionId));
   if (unseen.length > 0) {
     const verdicts = await visibleRows(
@@ -1164,6 +1164,17 @@ const cutShortBy = (
       }
     : {};
 
+/** Python caps the provider's reason at 240 characters; this keeps a store's row bounded whatever sent it. */
+const ERROR_DETAIL_MAX_LENGTH = 500;
+
+/** A failure answer's provider reason (Python's `error_detail`), kept with its code so a reload shows it too. */
+const errorDetailOf = (data: IAIResponse): Pick<IMessage, 'errorDetail'> =>
+  isClassifiedFailureAnswer(data) &&
+  typeof data.errorDetail === 'string' &&
+  data.errorDetail.trim().length > 0
+    ? { errorDetail: data.errorDetail.trim().slice(0, ERROR_DETAIL_MAX_LENGTH) }
+    : {};
+
 export const buildAIResponseMessage = (
   aiResponse: AIServiceResponse<IAIResponse>,
   // Saved citation documents, or the repository's (the harness's writers): each answer row names them by id as given.
@@ -1193,6 +1204,7 @@ export const buildAIResponseMessage = (
     adminRefusals().isCode(errorCode)
       ? { errorCode }
       : {}),
+    ...errorDetailOf(data),
     createdAt: new Date(),
     updatedAt: new Date(),
     content: data.answer ?? '',
@@ -2829,7 +2841,9 @@ export const saveCompletedTurn = async (
       options.frame,
     )) as Record<string, unknown>;
   } catch (error: unknown) {
-    logger.error(`Error saving complete ${noun}`, {
+    // A run a removal or Stop fenced out is the designed path, not a fault (L6 P6).
+    const level = error instanceof LeaseLostError ? 'info' : 'error';
+    logger[level](`Error saving complete ${noun}`, {
       conversationId: conversation._id,
       ...(options.agent && { agentKey: conversation.agentKey }),
       error: error instanceof Error ? error.message : String(error),
