@@ -48,7 +48,7 @@ class FakeKV:
             # so a store cannot accidentally share a mutable dict with another.
             self.data[key] = copy.deepcopy(value)
 
-        async def create_config_if_absent(key, value):
+        async def create_config_if_absent(key, value) -> bool:
             if self.down:
                 raise RuntimeError("KV store unreachable")
             if key in self.data:
@@ -57,11 +57,11 @@ class FakeKV:
             self.data[key] = copy.deepcopy(value)
             return True
 
-        async def delete_config(key):
+        async def delete_config(key) -> bool:
             self.writes += 1
             return self.data.pop(key, None) is not None
 
-        async def list_keys_in_directory(directory):
+        async def list_keys_in_directory(directory) -> list[str]:
             if self.down:
                 raise RuntimeError("KV store unreachable")
             return [key for key in self.data if key.startswith(directory)]
@@ -205,7 +205,7 @@ class TestProcessesInterleaved:
     read taken before the first landed, and erased it: the guard then saw no model on a collection holding vectors."""
 
     @staticmethod
-    def _between_read_and_write(kv: FakeKV, other) -> None:  # noqa: ANN001
+    def _between_read_and_write(kv: FakeKV, other) -> MagicMock:
         """Run ``other`` (the second process's whole update) right after the first process's next manifest read."""
         svc = kv.as_config_service()
         real = svc.get_config.side_effect
@@ -221,7 +221,7 @@ class TestProcessesInterleaved:
         return svc
 
     @pytest.mark.asyncio
-    async def test_records_of_two_collections_that_interleave_both_survive(self):
+    async def test_records_of_two_collections_that_interleave_both_survive(self) -> None:
         kv = FakeKV()
         second = _store(kv)
         svc = self._between_read_and_write(kv, lambda: second.record(_entry("slack_records")))
@@ -229,7 +229,7 @@ class TestProcessesInterleaved:
         assert kv.names() == {"drive_records", "slack_records"}
 
     @pytest.mark.asyncio
-    async def test_a_forget_that_interleaves_with_a_record_of_another_collection_stays_forgotten(self):
+    async def test_a_forget_that_interleaves_with_a_record_of_another_collection_stays_forgotten(self) -> None:
         kv = FakeKV()
         await _store(kv).record(_entry("old_records"))
         second = _store(kv)
@@ -238,7 +238,7 @@ class TestProcessesInterleaved:
         assert kv.names() == {"new_records"}
 
     @pytest.mark.asyncio
-    async def test_a_relabel_that_interleaves_with_a_record_of_another_collection_is_kept(self):
+    async def test_a_relabel_that_interleaves_with_a_record_of_another_collection_is_kept(self) -> None:
         kv = FakeKV()
         await _store(kv).record(_entry("records"))
         second = _store(kv)
@@ -248,7 +248,7 @@ class TestProcessesInterleaved:
         assert (await _store(kv).get("records", fresh=True)).embedding_model == "BAAI/bge-m3"
 
     @pytest.mark.asyncio
-    async def test_two_processes_that_name_one_new_collection_for_two_types_cannot_both_win(self):
+    async def test_two_processes_that_name_one_new_collection_for_two_types_cannot_both_win(self) -> None:
         kv = FakeKV()
         second = _store(kv)
         svc = self._between_read_and_write(kv, lambda: second.record(_entry("shared", ctype="entities")))
@@ -257,7 +257,7 @@ class TestProcessesInterleaved:
         assert (await _store(kv).get("shared", fresh=True)).collection_type == "entities"
 
     @pytest.mark.asyncio
-    async def test_an_entry_that_keeps_being_created_elsewhere_fails_the_write(self):
+    async def test_an_entry_that_keeps_being_created_elsewhere_fails_the_write(self) -> None:
         kv = FakeKV()
         svc = kv.as_config_service()
         svc.create_config_if_absent = AsyncMock(return_value=False)  # another process always gets there first, then it vanishes
@@ -270,7 +270,7 @@ class TestEarlierWholeMapValue:
     """What an earlier release stored is read, and never written again."""
 
     @pytest.mark.asyncio
-    async def test_its_entries_are_listed_updated_and_forgotten_without_rewriting_it(self):
+    async def test_its_entries_are_listed_updated_and_forgotten_without_rewriting_it(self) -> None:
         kv = FakeKV()
         kv.data[MANIFEST_CONFIG_KEY] = {
             "a": {"name": "a", "collection_type": "records", "embedding_dimension": 1024, "strategy_name": "single"},

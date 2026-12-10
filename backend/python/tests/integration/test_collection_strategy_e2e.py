@@ -284,16 +284,16 @@ def _make_config_service():
         store[key] = value
         return True
 
-    async def create_config_if_absent(key, value, **_):
+    async def create_config_if_absent(key, value, **_) -> bool:
         if key in store:
             return False
         store[key] = value
         return True
 
-    async def delete_config(key, **_):
+    async def delete_config(key, **_) -> bool:
         return store.pop(key, None) is not None
 
-    async def list_keys_in_directory(directory):
+    async def list_keys_in_directory(directory) -> list[str]:
         return [key for key in store if key.startswith(directory)]
 
     svc = MagicMock()

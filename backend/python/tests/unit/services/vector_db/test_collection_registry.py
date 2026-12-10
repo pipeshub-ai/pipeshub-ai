@@ -763,7 +763,7 @@ class TestARejectedManifestWriteIsRetried:
             stored[key] = value
             return True
 
-        async def create_config_if_absent(key, value, **_):
+        async def create_config_if_absent(key, value, **_) -> bool:
             if state["reject_next_write"]:
                 state["reject_next_write"] = False
                 raise ConnectionError("the store rejected the write")  # create-if-absent raises on a store failure
