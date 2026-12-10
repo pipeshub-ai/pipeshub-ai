@@ -11,7 +11,7 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import MissingOrgContext
 from app.exceptions.graph_db_exceptions import GraphQueryError
-from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.arango.arango_http_provider import ADDED_EDGE_COLLECTIONS, ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import FolderChangedDuringDelete
 from tests.support.log_capture import failure_line
 
@@ -2920,15 +2920,18 @@ class TestGetAllEdgeCollections:
                 ]
             }
         }
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
         result = await connected_provider._get_all_edge_collections()
-        assert result == ["belongsTo", "permission", "isOfType"]
+        # then the edge collections the build adds, which are no edge definitions of the graph
+        assert result == ["belongsTo", "permission", "isOfType", *ADDED_EDGE_COLLECTIONS]
 
     async def test_success_direct_format(self, connected_provider):
         connected_provider.http_client.get_graph.return_value = {
             "edgeDefinitions": [{"collection": "belongsTo"}]
         }
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
         result = await connected_provider._get_all_edge_collections()
-        assert result == ["belongsTo"]
+        assert result == ["belongsTo", *ADDED_EDGE_COLLECTIONS]
 
     async def test_no_graph_raises(self, connected_provider):
         connected_provider.http_client.get_graph.return_value = None
@@ -2952,8 +2955,9 @@ class TestGetAllEdgeCollections:
                 ]
             }
         }
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
         result = await connected_provider._get_all_edge_collections()
-        assert result == ["belongsTo"]
+        assert result == ["belongsTo", *ADDED_EDGE_COLLECTIONS]
 
 
 # ===================================================================

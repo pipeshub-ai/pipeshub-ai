@@ -321,6 +321,9 @@ class _ArangoDriver(_Driver):
             return [self.record_role] if self.record_role else []
         return []
 
+    async def has_collection(self, name: str) -> bool:
+        return True
+
     async def get_graph(self, graph_name: str) -> dict | None:
         # GET /_api/gharial/{graph} as ArangoDB answers it (and None for 404, as the client maps it).
         if graph_name != GraphNames.KNOWLEDGE_GRAPH.value:
