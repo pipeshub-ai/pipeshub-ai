@@ -109,6 +109,8 @@ export interface LicenseStatusView {
   permissionSync: PermissionSyncAnswer | null;
   /** Installed files that do not count here: the signature, the trusted key, the install or the web address does not match. */
   ignored: number;
+  /** Whether any installed key that runs here, ended or not yet started included, is a development key: billing gives one only once. */
+  hadDevelopmentKey: boolean;
   /** Set once enforcement is on: when the upgrade grace ends (null when none is given), and whether the install needed it. */
   upgradeGrace: { endsAt: string | null; affected: boolean | null } | null;
 }
@@ -483,6 +485,7 @@ export async function licenseStatus(
       now,
     ),
     ignored: files.length - valid.length,
+    hadDevelopmentKey: valid.some((l) => l.payload.type === 'development'),
     upgradeGrace: upgrade && {
       endsAt: upgradeGraceEnd(upgrade)?.toISOString() ?? null,
       affected: upgrade.affected,

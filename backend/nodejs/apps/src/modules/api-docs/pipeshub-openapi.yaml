@@ -1072,7 +1072,7 @@ components:
     LicenseStatus:
       type: object
       additionalProperties: false
-      required: [status, license, upcoming, permissionSync, ignored, upgradeGrace, seatLimit]
+      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, upgradeGrace, seatLimit]
       properties:
         status:
           type: string
@@ -1096,6 +1096,9 @@ components:
         ignored:
           type: integer
           description: Installed files that do not count here (signature, trusted key, installation or web address).
+        hadDevelopmentKey:
+          type: boolean
+          description: Whether any installed key that runs here, ended or not yet started included, is a development key. The billing service issues one only once per address and installation.
         upgradeGrace:
           type: object
           nullable: true
@@ -44725,7 +44728,7 @@ paths:
         '403':
           $ref: '#/components/responses/LicenseNotAdmin'
         '409':
-          description: "`reasonCode` `development_used` (this address has a development key on another install, or this install one for another address) or `already_licensed` (a paid key is held)."
+          description: "`reasonCode` `development_used` (this address or this installation has already had a development key, including a repeat from the same address on this installation once its key has ended) or `already_licensed` (a paid key is held)."
           content:
             application/json:
               schema:

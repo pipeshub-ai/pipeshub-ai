@@ -69,6 +69,7 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   upcoming: null,
   permissionSync: null,
   ignored: 0,
+  hadDevelopmentKey: false,
   upgradeGrace: null,
   ...over,
 });
@@ -284,14 +285,25 @@ describe('License page: the development key', () => {
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Development key installed' }));
   });
 
-  it('is not offered once a development key is installed, in force or ended, nor with a purchased key in force', async () => {
-    for (const status of ['active', 'expired'] as const) {
-      api.getStatus.mockResolvedValue(view({ status, license: license({ type: 'development' }) }));
+  it('is not offered once a development key was installed here, nor with a purchased key in force', async () => {
+    // In force, ended, or ended behind a later purchase that has lapsed too: billing gives a development key once.
+    for (const current of [
+      view({ status: 'active', license: license({ type: 'development' }), hadDevelopmentKey: true }),
+      view({ status: 'expired', license: license({ type: 'development' }), hadDevelopmentKey: true }),
+      view({ status: 'expired', license: license({ type: 'pro' }), hadDevelopmentKey: true }),
+    ]) {
+      api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
+      api.getStatus.mockResolvedValue(current);
       renderPage();
       await screen.findAllByText('Buy Business');
       expect(screen.queryByRole('button', { name: 'Get a free development key' })).toBeNull();
       cleanup();
     }
+    // A lapsed purchase on an install that never had one still gets the offer.
+    api.getStatus.mockResolvedValue(view({ status: 'expired', license: license({ type: 'pro' }) }));
+    renderPage();
+    expect(await screen.findByRole('button', { name: 'Get a free development key' })).toBeTruthy();
+    cleanup();
     api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
     api.getStatus.mockResolvedValue(view({ status: 'active', license: license({ type: 'pro' }) }));
     renderPage();
