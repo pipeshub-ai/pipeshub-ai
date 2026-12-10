@@ -111,6 +111,10 @@ export function ServiceAccountTokensPanel({
   // Each list request, and each close, takes the next number: a response to an
   // older one (the previous account's, or one that outlived the panel) is dropped.
   const listRequest = useRef(0);
+  // Each open, close or change of account starts a new session. A mint or
+  // revoke that ends in a later one neither shows its result nor reloads the
+  // list: it would show one account's token, or its list, under another's.
+  const session = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!account) return;
@@ -133,12 +137,15 @@ export function ServiceAccountTokensPanel({
   }, [account, addToast, t]);
 
   useEffect(() => {
+    session.current += 1;
     if (!open) {
       // Reopened for another account, the previous account's rows would show
       // under its title, and reach the row extras with its id, until the list loads.
       listRequest.current += 1;
       setTokens([]);
       setIsLoading(false);
+      setIsMinting(false);
+      setIsRevoking(false);
       setShowMintForm(false);
       setIssuedToken(null);
       setTokenName('');
@@ -165,6 +172,7 @@ export function ServiceAccountTokensPanel({
 
   const handleMint = useCallback(async () => {
     if (!account || expiryDays === null) return;
+    const started = session.current;
     setIsMinting(true);
     try {
       const result = await ServiceTokensApi.create({
@@ -174,6 +182,7 @@ export function ServiceAccountTokensPanel({
         scopes: selectedScopes,
         expiryDays,
       });
+      if (started !== session.current) return;
       setIssuedToken(result.token.accessToken);
       setShowMintForm(false);
       setTokenName('');
@@ -183,13 +192,14 @@ export function ServiceAccountTokensPanel({
     } catch (err: unknown) {
       toastApiFailure(err, t('workspace.serviceAccounts.tokens.mintErrorTitle'));
     } finally {
-      setIsMinting(false);
+      if (started === session.current) setIsMinting(false);
     }
   }, [account, tokenName, selectedScopes, expiryDays, mintExtras, refresh, addToast, t]);
 
   const handleRevoke = useCallback(
     async (token: ServiceToken) => {
       if (!account) return;
+      const started = session.current;
       setIsRevoking(true);
       try {
         await ServiceTokensApi.revoke(token.id, account.id);
@@ -198,12 +208,13 @@ export function ServiceAccountTokensPanel({
           title: t('workspace.serviceAccounts.tokens.revokeSuccessTitle'),
           duration: 3000,
         });
+        if (started !== session.current) return;
         setRevokeTarget(null);
         void refresh();
       } catch (err: unknown) {
         toastApiFailure(err, t('workspace.serviceAccounts.tokens.revokeErrorTitle'));
       } finally {
-        setIsRevoking(false);
+        if (started === session.current) setIsRevoking(false);
       }
     },
     [account, addToast, t, refresh]

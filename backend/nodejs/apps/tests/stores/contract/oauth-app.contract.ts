@@ -12,7 +12,6 @@ import {
   type NewOAuthApp,
   type OAuthAppRepository,
 } from '../../../src/libs/repositories/oauth-app';
-import type { KnowledgeLimit } from '../../../src/modules/oauth_provider/types/oauth.types';
 
 export interface OAuthAppFixture {
   repo: OAuthAppRepository;
@@ -23,6 +22,8 @@ export interface OAuthAppFixture {
   setCreatedAt(id: string, at: Date): Promise<void>;
   /** Makes a row look stored by an older release (no owner format). */
   clearOwnerFormat(id: string): Promise<void>;
+  /** Stores a knowledge limit as given, past the store's own defaults. */
+  setRawKnowledgeLimit(id: string, limit: unknown): Promise<void>;
 }
 
 export function describeOAuthAppContract(fx: OAuthAppFixture): void {
@@ -226,9 +227,7 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       const org = fx.newId();
       const me = fx.newId();
       const app = await repo.create(mk(org, me));
-      await repo.updateOwned(org, me, app._id, {
-        knowledgeLimit: { apps: ['a1'] } as unknown as KnowledgeLimit,
-      });
+      await fx.setRawKnowledgeLimit(app._id, { apps: ['a1'] });
       const read = await repo.findOwned(org, me, app._id);
       const removed = await repo.updateOwned(
         org,
