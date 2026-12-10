@@ -97,9 +97,10 @@ function documentFor(
 ): Document {
   const info: StorageInfo = { url };
   return {
+    _id: new mongoose.Types.ObjectId().toString(),
     documentName: 'doc',
     isVersionedFile: false,
-    orgId: new mongoose.Types.ObjectId(),
+    orgId: new mongoose.Types.ObjectId().toString(),
     initiatorUserId: null,
     extension: '.bin',
     currentVersion: 0,
