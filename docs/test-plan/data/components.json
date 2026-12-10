@@ -2102,6 +2102,7 @@
         "backend/python/tests/unit/harness/test_wp97_approval_explain.py",
         "backend/python/tests/unit/harness/test_qa6fix_explained_skew.py",
         "backend/python/tests/unit/harness/test_turn_labels.py",
+        "backend/python/tests/unit/harness/test_artifact_receipt_labels.py",
         "backend/nodejs/apps/tests/modules/agent-harness/r38-memory-integrity.test.ts",
         "backend/python/tests/unit/harness/test_r38_memory_integrity.py",
         "backend/python/tests/unit/harness/test_wp96_provenance.py",
