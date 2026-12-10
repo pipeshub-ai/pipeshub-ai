@@ -430,3 +430,36 @@ class TestDeletesRacingTheSkip:
             release.set()
             await writer
         assert _pid("e") in db.points
+
+    async def test_a_point_awaiting_its_precision_confirmation_is_not_settled_unlocked(self) -> None:
+        """Writer A's point is visible while A, holding the lock, waits to confirm its precision; a failed confirmation
+        deletes it. Writer B finding it current then must wait on the lock and read again after the rollback."""
+        db = _DB()
+        store = _store(db)
+        confirming, release, writer_read = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def _witnessed(texts: list[str]) -> tuple:
+            return [[0.1, 0.2] for _ in texts], (FP32, False)
+
+        async def _confirm(*_: object) -> None:  # A's: the pin moved, so its point is rolled back; B's: confirmed
+            if confirming.is_set():
+                return
+            confirming.set()
+            await release.wait()
+            db.points.pop(_pid("e"), None)
+            raise RuntimeError("the pin moved")
+
+        with patch.object(store, "_embed_witnessed", side_effect=_witnessed), \
+                patch.object(store._guard(), "verify_batch", AsyncMock()), \
+                patch.object(store, "_confirm_precision_after_write", side_effect=_confirm):
+            first = asyncio.create_task(store.upsert_entities_batch([_topic("e")], merge_membership=True))
+            await confirming.wait()
+            db.on_read = [writer_read.set]
+            second = asyncio.create_task(store.upsert_entities_batch([_topic("e")], merge_membership=True))
+            await writer_read.wait()
+            await asyncio.sleep(0)
+            release.set()
+            first_outcome, second_outcome = await asyncio.gather(first, second)
+        assert first_outcome == EntityWriteOutcome(failed=1)
+        assert second_outcome == EntityWriteOutcome(written=1)
+        assert _pid("e") in db.points, "point rolled back although the second writer reported it written"

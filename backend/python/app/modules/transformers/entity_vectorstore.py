@@ -53,7 +53,7 @@ import time
 import uuid
 import weakref
 from collections import Counter, OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -418,8 +418,8 @@ class EntityVectorStore:
         self._entity_locks: "weakref.WeakValueDictionary[tuple[int, str], asyncio.Lock]" = (
             weakref.WeakValueDictionary()
         )
-        # Entity keys a delete holds or awaits the locks of, and a count bumped as each delete starts and ends; see
-        # ``_delete_locks``.
+        # Entity keys a delete holds or awaits the locks of, or a write awaits the confirmation of its precision for, and
+        # a count bumped as each starts and ends; see ``_delete_locks`` and ``_may_remove``.
         self._deleting: Counter[str] = Counter()
         self._delete_turns = 0
 
@@ -1278,7 +1278,8 @@ class EntityVectorStore:
         ``_entity_lock``), so records sharing a popular entity do not wait on
         each other's embedding call. A point the unlocked first read finds
         already current is counted unchanged there, without its lock, unless
-        a delete may remove it unseen (see ``_delete_locks``). Every other
+        a delete or the rollback of an unconfirmed write may remove it unseen
+        (see ``_delete_locks``). Every other
         point is read again under the locks and its membership merged against
         that read, so two concurrent batches cannot drop each other's update;
         a point whose content changed between the two reads is embedded there.
@@ -1400,7 +1401,7 @@ class EntityVectorStore:
             early = {}
         # A point the unlocked read finds already current is settled here, not under its lock. The record-group point is in
         # every file's batch, so with the lock the files of one repo queued on it through each other's whole write.
-        # Not while a delete may remove the point unseen: see ``_delete_locks``.
+        # Not while a delete or an unconfirmed write's rollback may remove the point unseen: see ``_delete_locks``.
         undisturbed = turn == self._delete_turns
         current = {self._key_of(e) for e in named if undisturbed
                    and not self._deleting[self._entity_key(e.org_id, e.entity_type.value, e.entity_id)]
@@ -1511,8 +1512,15 @@ class EntityVectorStore:
                     },
                 ))
             await self._raise_if_config_moved(config_hash)
-            await self.vector_db_service.upsert_points(collection_name=collection, points=points)
-            await self._confirm_precision_after_write(collection, batch_org, witnessed, [e for e, _, _ in pending], fence)
+            # Visible before its precision is confirmed: another batch must not settle it unlocked, as a failed
+            # confirmation deletes it (``_upsert_batch``'s skip waits on the lock instead and reads after the rollback).
+            rollback_keys = sorted({self._entity_key(e.org_id, e.entity_type.value, e.entity_id)
+                                    for e, _, _ in pending if witnessed.get(self._key_of(e))})
+            with self._may_remove(rollback_keys):
+                await self.vector_db_service.upsert_points(collection_name=collection, points=points)
+                await self._confirm_precision_after_write(
+                    collection, batch_org, witnessed, [e for e, _, _ in pending], fence,
+                )
             outcome.written += len(points)
             settled.update(
                 self._point_id(e.org_id, e.entity_type.value, e.entity_id) for e, _, _ in pending
@@ -1703,20 +1711,29 @@ class EntityVectorStore:
 
         Such a delete relies on an upsert that its read missed waiting on the lock and rewriting the point after it.
         ``_upsert_batch`` settles a point its unlocked read finds current without the lock, so it does that only when
-        no delete of the entity was held or awaited at the read's end and none started or ended during the read. A
+        no delete of the entity was held or awaited at the read's end and no delete of any entity started or ended
+        during the read (one turn counter for the store). The same holds for a write awaiting its precision
+        confirmation, whose rollback deletes its points (``_may_remove``). A
         delete starting later reads after the upsert began, so it sees the record that the upsert writes for.
 
         A delete *starting* during the read matters because of the connector-cleanup strip of a shared point
         (``_strip_or_delete``): it never asks the graph, so it can strip the point after the read took it even though the
         upsert's record exists. Keep the turn counter; a snapshot of ``_deleting`` at the read's start would miss it.
         """
-        self._delete_turns += 1
-        self._deleting.update(keys)
-        try:
+        with self._may_remove(keys):
             async with contextlib.AsyncExitStack() as locks:
                 for key in keys:
                     await locks.enter_async_context(self._entity_lock(key))
                 yield
+
+    @contextlib.contextmanager
+    def _may_remove(self, keys: list[str]) -> Iterator[None]:
+        """Mark the entities' points as ones that may be removed unseen until the block ends: a delete's, or a write's
+        whose precision a rollback may still remove (``_confirm_precision_after_write``). See ``_delete_locks``."""
+        self._delete_turns += 1
+        self._deleting.update(keys)
+        try:
+            yield
         finally:
             self._deleting.subtract(keys)
             for key in keys:
