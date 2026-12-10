@@ -261,41 +261,18 @@ def derive_scope(state: "ChatState") -> KnowledgeScope:
     return KnowledgeScope(app_ids=tuple(app_ids), kb_ids=tuple(kb_ids))
 
 
-async def ids_within_scope(
-    state: "ChatState",
+async def chat_attachment_ids(
+    state: "Mapping[str, object]",
     graph_provider: "IGraphDBProvider",
-    user_key: str,
     org_id: str,
     node_ids: Sequence[str],
 ) -> set[str]:
-    """Of ``node_ids``, those the turn may read: inside the selection below
-    app level, or the whole apps picked without one, and inside every bound.
-    All of them for a turn with none of these.
-
-    For the tools that reach a record by name or by id, which no vector
-    filter narrows. A file the user attached to this conversation, in this
-    turn or an earlier one, is always readable: it is part of the question,
-    not of the sources.
-    """
+    """Of ``node_ids``, the files attached to this conversation, in this turn
+    or an earlier one, that are real chat uploads of this org. They are part
+    of the question, not of the sources, so no limit of the turn holds them."""
     from app.config.constants.arangodb import CollectionNames
-    from app.modules.retrieval.selection_scope import (
-        SelectionScope,
-        resolve_request_scopes,
-    )
     from app.utils.attachment_utils import is_chat_attachment
 
-    filters = state.get("filters") or {}
-    ids = [node_id for node_id in dict.fromkeys(node_ids) if node_id]
-    picked = _turn_picked_apps(state)
-    scoped = _has_selection(filters) or picked is not None or any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS)
-    if not ids:
-        return set(ids)
-    scopes = None
-    if not scoped:
-        # No scope key in the request: a scope an edition adds (``extra_request_scopes``) may still bound the ids.
-        _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
-        if not scopes:
-            return set(ids)
     earlier = [
         attachment
         for turn in state.get("previous_conversations") or [] if isinstance(turn, dict)
@@ -305,21 +282,69 @@ async def ids_within_scope(
         attachment.get("recordId")
         for attachment in [*(state.get("attachments") or []), *earlier]
         if isinstance(attachment, dict)
-    } & set(ids)
-    if attached:
-        # The client names an attachment's recordId: only a real chat upload of
-        # this org passes the scope as an attachment.
-        rows = await graph_provider.get_nodes_by_field_in(
-            CollectionNames.RECORDS.value, "id", sorted(attached),
-            return_fields=["id", "orgId", "origin", "connectorId"], raise_on_error=True,
-        )
-        attached = {row.get("id") or row.get("_key") for row in rows or [] if is_chat_attachment(row, org_id)}
-    if scopes is None:
+    } & set(node_ids)
+    if not attached:
+        return set()
+    # The client names an attachment's recordId: only a real chat upload of
+    # this org passes the scope as an attachment.
+    rows = await graph_provider.get_nodes_by_field_in(
+        CollectionNames.RECORDS.value, "id", sorted(attached),
+        return_fields=["id", "orgId", "origin", "connectorId"], raise_on_error=True,
+    )
+    return {row.get("id") or row.get("_key") for row in rows or [] if is_chat_attachment(row, org_id)}
+
+
+async def ids_within_scope(
+    state: "ChatState",
+    graph_provider: "IGraphDBProvider",
+    user_key: str,
+    org_id: str,
+    node_ids: Sequence[str],
+    *,
+    with_people: bool = True,
+) -> set[str]:
+    """Of ``node_ids``, those the turn may read: inside the selection below
+    app level, or the whole apps picked without one, and inside every bound.
+    All of them for a turn with none of these.
+
+    For the tools that reach a record by name or by id, which no vector
+    filter narrows. A file the user attached to this conversation, in this
+    turn or an earlier one, is always readable: it is part of the question,
+    not of the sources. The turn's people hold for every content record
+    (``turn_people.ids_by_turn_people``) unless ``with_people`` is False, for
+    a caller that tells the two refusals apart.
+    """
+    from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+    from app.modules.retrieval.selection_scope import (
+        SelectionScope,
+        resolve_request_scopes,
+    )
+
+    filters = state.get("filters") or {}
+    ids = [node_id for node_id in dict.fromkeys(node_ids) if node_id]
+    picked = _turn_picked_apps(state)
+    scoped = _has_selection(filters) or picked is not None or any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS)
+    if not ids:
+        return set()
+    scopes = None
+    if not scoped:
+        # No scope key in the request: a scope an edition adds (``extra_request_scopes``) may still bound the ids.
         _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
-    if picked is not None:
-        scopes = [*scopes, SelectionScope(app_ids=picked)]
-    access = await graph_provider.check_access(user_key, org_id, node_ids=ids, scopes=scopes)
-    return set(access.node_ids_in_scope) | attached
+    if scoped or scopes:
+        attached = await chat_attachment_ids(state, graph_provider, org_id, ids)
+        if scopes is None:
+            _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
+        if picked is not None:
+            scopes = [*scopes, SelectionScope(app_ids=picked)]
+        access = await graph_provider.check_access(user_key, org_id, node_ids=ids, scopes=scopes)
+        inside = set(access.node_ids_in_scope) | attached
+    else:
+        inside = set(ids)
+    if not with_people:
+        return inside
+    # The turn's people hold here too, so every tool that checks ids against the turn holds to them.
+    held = await ids_by_turn_people(state, graph_provider, org_id, ids)
+    return inside if held is None else inside & held
 
 
 async def ids_the_user_can_read(
@@ -363,8 +388,15 @@ async def navigation_nameable_ids(
         asked = list(dict.fromkeys([*ancestor_ids, *row_ids, *related_ids]))
         allowed = await ids_within_scope(state, graph_provider, user_key, org_id, asked) if asked else set()
         return allowed, allowed, allowed
+    from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+
     readable = await ids_the_user_can_read(graph_provider, user_key, org_id, row_ids)
-    return None, readable, {node_id for node_id in related_ids if node_id}
+    related = {node_id for node_id in related_ids if node_id}
+    held = await ids_by_turn_people(state, graph_provider, org_id, [*ancestor_ids, *row_ids, *related_ids])
+    if held is None:
+        return None, readable, related
+    # A record named on the trail is a record the answer names: the turn's people hold for it as for the rows.
+    return {node_id for node_id in ancestor_ids if node_id in held}, readable & held, related & held
 
 
 async def ids_outside_scope(
@@ -375,12 +407,16 @@ async def ids_outside_scope(
     record_ids: Sequence[str],
 ) -> list[str]:
     """Of ``record_ids``, those the turn may not read: outside the selection
-    below app level, or outside a saved agent's or a project's sources. None
-    for a turn with neither, without asking the graph."""
+    below app level, outside a saved agent's or a project's sources, or not by
+    the turn's people. None for a turn with none of these, without asking the
+    graph."""
+    from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_clauses
+
     filters = state.get("filters") or {}
     scoped = (
         _has_selection(filters) or _turn_picked_apps(state) is not None
         or any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS)
+        or turn_people_clauses(state) is not None
     )
     if not scoped:
         return []
@@ -487,9 +523,19 @@ async def selection_browse_refusal(
     every bound, as for a read by id."""
     filters: dict = state.get("filters") or {}
     if not _has_selection(filters):
-        if node_id and node_id not in await ids_within_scope(state, graph_provider, user_key, org_id, [node_id]):
+        if not node_id:
+            return None
+        inside = await ids_within_scope(state, graph_provider, user_key, org_id, [node_id], with_people=False)
+        if node_id not in inside:
             return SELECTION_OUTSIDE_MESSAGE
-        return None
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            ids_by_turn_people,
+        )
+
+        # A node outside the turn's people reads as one that does not exist, never as outside a limit: the sources
+        # decide first, so an id the user cannot open gets the same answer with or without people.
+        held = await ids_by_turn_people(state, graph_provider, org_id, [node_id])
+        return NODE_NOT_FOUND_MESSAGE if held is not None and node_id not in held else None
     if not node_id:
         return SELECTION_BROWSE_HINT
     from app.modules.retrieval.selection_scope import resolve_request_scopes
@@ -559,6 +605,11 @@ async def list_selected_nodes(
     _, bounds = await resolve_request_scopes(graph_provider, user_key, org_id, bound_filters)
     lines: list[str] = []
     named_nodes = await readable_named_nodes(graph_provider, user_key, org_id, selected, bounds)
+    from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+
+    held = await ids_by_turn_people(state, graph_provider, org_id, [named.id for named in named_nodes])
+    if held is not None:
+        named_nodes = [named for named in named_nodes if named.id in held]
     from app.modules.agents.privacy.ledger import note_shown
 
     note_shown(nodes=[named.id for named in named_nodes if named.id])

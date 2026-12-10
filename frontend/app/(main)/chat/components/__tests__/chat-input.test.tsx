@@ -1221,6 +1221,66 @@ describe('ChatInput — regenerate and edit a previous message', () => {
     expect(screen.queryByText('Regenerate response')).toBeNull();
   });
 
+  it('regenerates with the Author the question was first asked with', () => {
+    const slotId = openActiveConversation();
+    renderInput();
+    act(() => {
+      useCommandStore.getState().dispatch('showRegenBar', {
+        messageId: 'msg-7',
+        text: 'Pricing?',
+        appliedFilters: {
+          apps: [],
+          kb: [],
+          people: [{ roles: ['author'], ids: ['p-arjun'], labels: ['Arjun Rao'] }],
+        },
+      });
+    });
+    fireEvent.click(sendButton());
+
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+      slotId,
+      'msg-7',
+      undefined,
+      { apps: [], kb: [], people: [{ roles: ['author'], ids: ['p-arjun'] }] },
+    );
+  });
+
+  it('an edited question keeps the Author it was first asked with', () => {
+    const slotId = openActiveConversation();
+    renderInput();
+    act(() => {
+      useCommandStore.getState().dispatch('showEditQuery', {
+        messageId: 'msg-3',
+        text: 'Original question',
+        appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['p-arjun'], labels: ['Arjun Rao'] }] },
+      });
+    });
+    type('Edited question');
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+      slotId,
+      'msg-3',
+      undefined,
+      { apps: [], kb: [], people: [{ roles: ['author'], ids: ['p-arjun'] }] },
+      { query: 'Edited question' },
+    );
+  });
+
+  it('hides the composer chips while regenerating, since the turn resends its own filters', async () => {
+    const slotId = openActiveConversation();
+    // Only a reply that holds a question card opens the bar; a plain one re-runs at once.
+    holdQuestionCard(slotId);
+    const { useComposerFiltersStore } = await import('@/chat/stores/composer-filters-store');
+    useComposerFiltersStore.getState().setPeople(slotId, [{ id: 'p-arjun', name: 'Arjun Rao' }]);
+    renderInput();
+    expect(screen.queryByTestId('composer-filters-row')).not.toBeNull();
+    act(() => {
+      useCommandStore.getState().dispatch('showRegenBar', { messageId: 'msg-7', text: 'Pricing?' });
+    });
+    expect(screen.queryByTestId('composer-filters-row')).toBeNull();
+  });
+
   it("re-runs a question card's reply with the answers picked again on the card", () => {
     const store = useChatStore.getState();
     const slotId = store.createSlot('conv-1');
@@ -1275,6 +1335,30 @@ describe('ChatInput — regenerate and edit a previous message', () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(screen.queryByText('Regenerate response')).toBeNull();
     expect(composer().value).toBe('');
+  });
+
+  it('re-runs a plain answer at once with its own Author, not the composer\'s', async () => {
+    const slotId = openActiveConversation();
+    const { useComposerFiltersStore } = await import('@/chat/stores/composer-filters-store');
+    useComposerFiltersStore.getState().setPeople(slotId, [{ id: 'p-now', name: 'Someone Else' }]);
+    renderInput();
+    act(() => {
+      useCommandStore.getState().dispatch('showRegenBar', {
+        messageId: 'msg-7',
+        text: 'Which vendors renewed?',
+        appliedFilters: {
+          apps: [],
+          kb: [],
+          people: [{ roles: ['author'], ids: ['p-asked'], labels: ['Asked Person'] }],
+        },
+      });
+    });
+
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledTimes(1);
+    const args = vi.mocked(streaming.streamRegenerateForSlot).mock.calls[0];
+    expect(args.slice(0, 3)).toEqual([slotId, 'msg-7', undefined]);
+    expect(args[3]).toMatchObject({ people: [{ roles: ['author'], ids: ['p-asked'] }] });
+    expect(JSON.stringify(args[3])).not.toContain('p-now');
   });
 
   it('does not start a second run while the answer is still being written', () => {
@@ -2494,6 +2578,20 @@ describe('ChatInput — model, voice and search view', () => {
     expect(mic.disabled).toBe(true);
   });
 
+  it('hides the composer filters in the search view, which has its own filter row', () => {
+    const newChat = vi.fn();
+    useCommandStore.getState().register('newChat', newChat);
+    renderInput();
+    expect(screen.queryByRole('button', { name: 'Filters' })).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to search view' }));
+    expect(screen.queryByRole('button', { name: 'Filters' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to chat' }));
+    expect(screen.queryByRole('button', { name: 'Filters' })).not.toBeNull();
+    useCommandStore.getState().unregister('newChat');
+  });
+
   it('switches to the search view and back to chat', () => {
     const newChat = vi.fn();
     useCommandStore.getState().register('newChat', newChat);
@@ -2608,7 +2706,7 @@ describe('ChatInput — the Collections and All records dock, once open, is the 
     expect(surface(card(dock.container))).toEqual(chatSurface);
   });
 
-  it('has the same toolbar as the chat composer, apps button included', () => {
+  it('has the chat composer\'s toolbar, apps button included, without the Filters button: Author stays in the chat\'s own composer', () => {
     const chat = renderInput();
     const chatButtons = within(card(chat.container)).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
     cleanup();
@@ -2616,7 +2714,10 @@ describe('ChatInput — the Collections and All records dock, once open, is the 
     const dock = openDock();
     const dockButtons = within(card(dock.container)).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
 
-    expect(dockButtons).toEqual(chatButtons);
+    // "Answer only from" (Author) belongs to the chat's own composer; the dock scopes with its sources.
+    const filtersButton = (label: string | null) => /^Filters\b/.test(label ?? '');
+    expect(chatButtons.filter(filtersButton)).toHaveLength(1);
+    expect(dockButtons).toEqual(chatButtons.filter((label) => !filtersButton(label)));
     expect(appsButton()).toBeTruthy();
   });
 

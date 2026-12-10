@@ -88,6 +88,9 @@ if TYPE_CHECKING:
 # `pinned_history`: a spec pinning `x.pipeshub.history` `pinned` (a run whose host chose its earlier turns): the model
 # is given exactly the run input's `previousConversations` and the run's own turn, nothing else of the session's
 # journal. Every worker of this build.
+# `turn_filters`: a run whose input carries the chat turn's `filters.people` / `filters.types` or its date bounds, which
+# every knowledge search of this worker's runs holds to. Never guarded: run without them its searches would widen.
+# Every worker of this build.
 # Each is a name of the contract's `WorkerFeature`, which Node reads too.
 PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "agent_code",
@@ -125,6 +128,7 @@ PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "session_roles",
     "trace_content",
     "trigger_context",
+    "turn_filters",
     "turn_labels",
     "vendor_signin",
     "workspace_forks",

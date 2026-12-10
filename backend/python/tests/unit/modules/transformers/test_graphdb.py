@@ -212,8 +212,8 @@ class TestSaveMetadataToDb:
 
     @pytest.mark.asyncio
     async def test_a_record_deleted_meanwhile_fails_the_write_before_any_hub_edge(self) -> None:
-        """The edges to the shared taxonomy nodes are the last writes (``test_graphdb_hub_edges_last.py``), so a record deleted meanwhile is found
-        by its lock before any of them is written: nothing is linked to a record that is gone."""
+        """The edges to the shared taxonomy nodes are written after the record lock (``test_graphdb_shared_edges_last.py``), so a record
+        deleted meanwhile is found by its lock before any of them is written: nothing is linked to a record that is gone."""
         tx_store = _make_tx_store()
         tx_store.get_record_by_key.return_value = {"_key": "rec-1", "orgId": "org-1"}
         tx_store.get_nodes_by_filters.return_value = [{"_key": "dept-key-1", "departmentName": "Engineering"}]

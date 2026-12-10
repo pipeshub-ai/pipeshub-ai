@@ -14,6 +14,7 @@ import { GOVERNED_MEMORY_FEATURE, type MemoryPin } from './memory';
 import { RUN_GATES_FEATURE } from './run-gates';
 import { ENVIRONMENT_PIN_FEATURE } from './agent-environment';
 import { OUTPUT_LOCALE_FEATURE } from './output-locale';
+import { carriesTurnFilters, TURN_FILTERS_FEATURE } from './turn-filters';
 import {
   guardedInputFeatures,
   KEYWORD_SEARCH_BUDGET_FEATURE,
@@ -339,6 +340,8 @@ export function admissionRequirements(
   // Guarded (G-52's locale, R33JGAPS-FU-1's search budget): relaxed off one, the claim sends the input without its
   // field (`workerInput`).
   features.push(...guardedInputFeatures(run.input));
+  // Never guarded: an older worker would search without the turn's people, so the run waits.
+  if (carriesTurnFilters(run.input)) features.push(TURN_FILTERS_FEATURE);
   // Also a session feature: every later run of the session folds its sessionRole.
   if (run.sessionRole !== undefined) features.push('session_roles');
   // Only this run's spec lists them: not a session feature.

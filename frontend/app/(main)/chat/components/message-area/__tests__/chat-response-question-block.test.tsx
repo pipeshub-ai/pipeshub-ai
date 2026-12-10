@@ -169,3 +169,24 @@ describe('no line under the question: the answer starts 16 px under it', () => {
     expect(line()).toBeNull();
   });
 });
+
+describe("the question's Author, Type and date chips beside the right column", () => {
+  const ASKED = {
+    apps: [],
+    kb: [],
+    people: [{ roles: ['author'], ids: ['u-priya'], labels: ['Priya Shah'] }],
+    types: ['pdf'],
+    createdAfter: '2026-01-01',
+  };
+
+  it('are hidden with the question\'s other chips while the column beside the chat holds its tabs', () => {
+    row({ appliedFilters: ASKED }, { column: true });
+    expect(screen.queryByText(/Priya Shah/)).toBeNull();
+    expect(document.body.textContent).not.toContain('Priya Shah');
+  });
+
+  it('show under the question when there is no column', () => {
+    row({ appliedFilters: ASKED }, { column: false });
+    expect(screen.getAllByText(/Priya Shah/).length).toBeGreaterThan(0);
+  });
+});

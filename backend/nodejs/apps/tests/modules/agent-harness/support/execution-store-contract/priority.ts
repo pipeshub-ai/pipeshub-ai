@@ -242,6 +242,7 @@ export function describePriorityCases(harness: () => ContractHarness): void {
       if (store === undefined) expect.fail('backend has no child store');
       const children = new ChildRunService({
         runs: h.backend.executionStore,
+        inputs: h.backend.inputs,
         children: store,
         journals: new JournalService(h.backend.payloads, testCipher()),
       });

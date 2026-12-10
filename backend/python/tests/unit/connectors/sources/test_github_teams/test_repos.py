@@ -227,6 +227,44 @@ class TestTimestampBackfill:
         [repair_patches] = _patch_calls(c, "files")
         assert repair_patches == [{"id": "node-tree-src", "isFile": False}]
 
+    async def test_reads_only_the_fields_it_uses_and_patches_as_with_whole_nodes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A 100k-file repository read whole nodes three times per backfill; the reads now name the five fields the passes
+        use (a projection returns the key as ``_key``), and the patches are the same as from whole nodes."""
+        monkeypatch.setattr("app.connectors.sources.github_teams.timestamps.get_epoch_timestamp_in_ms", lambda: 1)
+        fields = ["_key", "externalRecordId", "sourceCreatedAtTimestamp", "sourceLastModifiedTimestamp", "isDeleted"]
+        nodes = [
+            {**_code_node(1, "src/main.py"), "recordType": "CODE_FILE"},
+            {**_code_node(1, "src/lib.py"), "recordType": "CODE_FILE", "sourceCreatedAtTimestamp": 50, "sourceLastModifiedTimestamp": 60},
+            {**_code_node(1, "src/old.py"), "recordType": "CODE_FILE", "isDeleted": True},
+            {**_folder_node(1, "src"), "recordType": "FILE"},
+        ]
+        for node in nodes:
+            node.update(_key=node["id"], recordName="large", connectorId="github-conn-1", externalGroupId="1-code-repository")
+
+        async def run(project: bool) -> tuple[list[tuple], list[object]]:
+            c = make_mock_connector()
+            c.runtime.refresh_token_if_needed = AsyncMock()
+            sync = ReposSync(c)
+            dates = {"src/main.py": (100, 200)}
+
+            async def read(*, collection: str, filters: dict, return_fields: list[str] | None = None) -> list[dict]:
+                rows = [n for n in nodes if all(n.get(k) == v for k, v in filters.items())]
+                if project and return_fields is not None:
+                    return [{f: n.get(f) for f in return_fields} for n in rows]  # the stores return None for an absent field
+                return [dict(n) for n in rows]
+
+            c.data_entities_processor.get_nodes_by_filters = AsyncMock(side_effect=read)
+            sync.timestamps._fetch_commit_dates = AsyncMock(return_value=(dates, None))
+            await sync.timestamps.backfill_repo(make_repo(repo_id=1))
+            calls = c.data_entities_processor.get_nodes_by_filters.await_args_list
+            patches = [call.args for call in c.data_entities_processor.batch_update_nodes.await_args_list]
+            return patches, [call.kwargs.get("return_fields") for call in calls]
+
+        whole, _ = await run(project=False)
+        projected, asked = await run(project=True)
+        assert asked == [fields, fields, fields]
+        assert projected == whole and whole
+
 
 def _graphql_response(target: dict) -> object:
     return ok_response({"repository": {"object": target}})

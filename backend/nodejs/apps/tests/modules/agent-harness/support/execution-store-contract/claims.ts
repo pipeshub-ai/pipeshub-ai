@@ -1563,6 +1563,7 @@ export function describeClaimCases(
         'steering_references',
         'trace_content',
         'trigger_context',
+        'turn_filters',
         'turn_labels',
         'vendor_signin',
         'workspace_forks',
