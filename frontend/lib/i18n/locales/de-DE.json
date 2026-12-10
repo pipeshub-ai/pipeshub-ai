@@ -4077,10 +4077,10 @@
         "dismiss": "Schließen",
         "failed": "Ihre Auswahl konnte nicht gespeichert werden. Versuchen Sie es erneut.",
         "changes": {
-          "asks": "Bevor der Agent Unternehmensinhalte nach außen sendet (einen Slack-Beitrag, eine E-Mail, ein neues Ticket), fragt er zuerst die Person.",
+          "asks": "Sobald der Agent in einem Chat Daten Ihrer Organisation gelesen hat, bittet er die Person um Genehmigung, bevor etwas Ihre Organisation verlässt, zum Beispiel ein Slack-Beitrag, eine E-Mail oder ein neues Ticket.",
           "steering": "Eine Nachricht, die während der Arbeit des Agenten gesendet wird, geht in die laufende Aufgabe ein, und „Stopp“ behält die bisher geschriebene Antwort.",
           "screens": "Neue Einstellungsseiten: Genehmigungen und Erinnerungen sowie für Administratoren Unbekannte Auswirkungen.",
-          "legacy": "Planen-und-Ausführen, Universal Agent Mode und Projekt-Chats laufen wie bisher; dort sendet der Agent Unternehmensinhalte nach dem Lesen nicht nach außen und sagt das auch."
+          "legacy": "Planen-und-Ausführen, Universal Agent Mode und Projekt-Chats bleiben beim klassischen Chat. Dort kann der Agent nicht um Genehmigung bitten. Sobald er dort Daten Ihrer Organisation gelesen hat, sendet er daher nichts nach außerhalb Ihrer Organisation und erklärt der Person, warum."
         }
       },
       "conflict": {
@@ -7896,7 +7896,7 @@
       "titleTo": "{{action}} an {{destination}}?",
       "titleIn": "{{action}} in {{app}}?",
       "titleAction": "{{action}}?",
-      "whyPrivate": "Der Agent hat in dieser Unterhaltung zuvor private Inhalte gelesen, und dies würde etwas außerhalb Ihrer Organisation senden. Es wird nichts gesendet, bis Sie entscheiden.",
+      "whyPrivate": "Der Agent hat in dieser Unterhaltung zuvor Daten Ihrer Organisation gelesen, und dies würde etwas außerhalb Ihrer Organisation senden. Es wird nichts gesendet, bis Sie entscheiden.",
       "whyUnknown": "Der Agent hat in dieser Unterhaltung zuvor Inhalte aus einer verbundenen App oder einem Tool verwendet, deren Herkunft nicht geprüft werden kann, und dies würde etwas außerhalb Ihrer Organisation senden. Es wird nichts gesendet, bis Sie entscheiden.",
       "willSend": "Was gesendet wird",
       "nothingToSend": "Kein Inhalt, nur die Aktion selbst.",
@@ -10108,8 +10108,8 @@
     "why": {
       "flowReadUnknown_one": "Dabei werden Wörter an {{destination}} gesendet. Ein früherer Schritt hat Inhalte geholt, die wir nicht prüfen konnten, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
       "flowReadUnknown_other": "Dabei werden Wörter an {{destination}} gesendet. Ein früherer Schritt hat Inhalte geholt, die wir nicht prüfen konnten, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
-      "flowReadPrivate_one": "Dabei werden Wörter an {{destination}} gesendet. Der Agent hat in dieser Unterhaltung private Inhalte gelesen, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
-      "flowReadPrivate_other": "Dabei werden Wörter an {{destination}} gesendet. Der Agent hat in dieser Unterhaltung private Inhalte gelesen, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
+      "flowReadPrivate_one": "Dabei werden Wörter an {{destination}} gesendet. Der Agent hat in dieser Unterhaltung Daten Ihrer Organisation gelesen, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
+      "flowReadPrivate_other": "Dabei werden Wörter an {{destination}} gesendet. Der Agent hat in dieser Unterhaltung Daten Ihrer Organisation gelesen, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
       "siteUpload": "Diese Unterhaltung hat private Daten gelesen, daher warten Anfragen an {{destination}} auf Sie: Ein Link oder ein Upload kann mitnehmen, was gelesen wurde. Paketinstallationen funktionieren weiterhin."
     },
     "paused": "Pausiert, wartet auf Sie",

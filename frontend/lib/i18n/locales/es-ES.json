@@ -4123,10 +4123,10 @@
         "dismiss": "Descartar",
         "failed": "No se pudo guardar su elección. Inténtelo de nuevo.",
         "changes": {
-          "asks": "Antes de enviar contenido de la empresa fuera de la organización (una publicación en Slack, un correo, una incidencia nueva), el agente pregunta primero al usuario.",
+          "asks": "Cuando el agente ha leído datos de la organización en un chat, pide aprobación a la persona antes de que algo salga de su organización, como una publicación en Slack, un correo o una incidencia nueva.",
           "steering": "Un mensaje enviado mientras el agente trabaja se une a la tarea en curso, y Detener conserva la respuesta escrita hasta ese momento.",
           "screens": "Nuevas páginas de configuración: Aprobaciones y Recuerdos, y para administradores Efectos desconocidos.",
-          "legacy": "Planificar y ejecutar, el Modo agente universal y los chats de proyecto funcionan como antes; allí el agente no envía contenido de la empresa al exterior después de leerlo, y lo indica."
+          "legacy": "Planificar y ejecutar, el Modo agente universal y los chats de proyecto siguen en el chat clásico. Allí no se puede pedir aprobación, así que, cuando el agente ha leído datos de la organización, no envía nada fuera de su organización y explica a la persona por qué."
         }
       },
       "conflict": {
@@ -7969,7 +7969,7 @@
       "titleTo": "¿{{action}} a {{destination}}?",
       "titleIn": "¿{{action}} en {{app}}?",
       "titleAction": "¿{{action}}?",
-      "whyPrivate": "Antes en esta conversación el agente leyó contenido privado, y esto enviaría algo fuera de su organización. No se envía nada hasta que usted decida.",
+      "whyPrivate": "Antes en esta conversación el agente leyó datos de la organización, y esto enviaría algo fuera de su organización. No se envía nada hasta que usted decida.",
       "whyUnknown": "Antes en esta conversación el agente usó contenido de una aplicación o herramienta conectada cuyo origen no se puede comprobar, y esto enviaría algo fuera de su organización. No se envía nada hasta que usted decida.",
       "willSend": "Qué se enviará",
       "nothingToSend": "Sin contenido, solo la acción.",
@@ -10244,9 +10244,9 @@
       "flowReadUnknown_one": "Esto envía palabras a {{destination}}. Un paso anterior trajo contenido que no pudimos verificar, así que preguntamos antes de que nada salga de su organización.",
       "flowReadUnknown_other": "Esto envía palabras a {{destination}}. Un paso anterior trajo contenido que no pudimos verificar, así que preguntamos antes de que nada salga de su organización.",
       "flowReadUnknown_many": "Esto envía palabras a {{destination}}. Un paso anterior trajo contenido que no pudimos verificar, así que preguntamos antes de que nada salga de su organización.",
-      "flowReadPrivate_one": "Esto envía palabras a {{destination}}. Antes en esta conversación el agente leyó contenido privado, así que preguntamos antes de que nada salga de su organización.",
-      "flowReadPrivate_other": "Esto envía palabras a {{destination}}. Antes en esta conversación el agente leyó contenido privado, así que preguntamos antes de que nada salga de su organización.",
-      "flowReadPrivate_many": "Esto envía palabras a {{destination}}. Antes en esta conversación el agente leyó contenido privado, así que preguntamos antes de que nada salga de su organización.",
+      "flowReadPrivate_one": "Esto envía palabras a {{destination}}. Antes en esta conversación el agente leyó datos de la organización, así que preguntamos antes de que nada salga de su organización.",
+      "flowReadPrivate_other": "Esto envía palabras a {{destination}}. Antes en esta conversación el agente leyó datos de la organización, así que preguntamos antes de que nada salga de su organización.",
+      "flowReadPrivate_many": "Esto envía palabras a {{destination}}. Antes en esta conversación el agente leyó datos de la organización, así que preguntamos antes de que nada salga de su organización.",
       "siteUpload": "Esta conversación leyó datos privados, así que las solicitudes a {{destination}} esperan su aprobación: un enlace o una subida pueden llevar lo que leyó. Mientras tanto, las instalaciones de paquetes siguen funcionando."
     },
     "paused": "En pausa, esperándole",

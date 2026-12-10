@@ -4307,10 +4307,10 @@
         "dismiss": "Zavřít",
         "failed": "Vaši volbu se nepodařilo uložit. Zkuste to znovu.",
         "changes": {
-          "asks": "Před odesláním firemního obsahu mimo vaši organizaci (příspěvek ve Slacku, e-mail, nové issue) se agent nejprve zeptá uživatele.",
+          "asks": "Jakmile agent v chatu přečte data vaší organizace, požádá uživatele o schválení dřív, než cokoli opustí vaši organizaci, například příspěvek ve Slacku, e-mail nebo nové issue.",
           "steering": "Zpráva odeslaná během práce agenta se připojí k běžící úloze a Zastavit zachová dosud napsanou odpověď.",
           "screens": "Nové stránky nastavení: Schválení a Vzpomínky, pro správce také Neznámé účinky.",
-          "legacy": "Plan-and-execute, Universal Agent Mode a chaty projektů běží jako dříve; v nich agent po přečtení firemní obsah ven neposílá a řekne to."
+          "legacy": "Plan-and-execute, Universal Agent Mode a chaty projektů zůstávají na klasickém chatu. Nemohou žádat o schválení, takže jakmile v nich agent přečte data vaší organizace, nic mimo vaši organizaci neodešle a uživateli vysvětlí proč."
         }
       },
       "conflict": {
@@ -8161,7 +8161,7 @@
       "titleTo": "{{action}} do {{destination}}?",
       "titleIn": "{{action}} v {{app}}?",
       "titleAction": "{{action}}?",
-      "whyPrivate": "Earlier in this conversation the agent read private content, and this would send something outside your organization. Nothing is sent until you decide.",
+      "whyPrivate": "Earlier in this conversation the agent read your organization's data, and this would send something outside your organization. Nothing is sent until you decide.",
       "whyUnknown": "Earlier in this conversation the agent used content from a connected app or tool whose origin cannot be checked, and this would send something outside your organization. Nothing is sent until you decide.",
       "willSend": "Co se odešle",
       "nothingToSend": "Žádný obsah, jen samotná akce.",
@@ -10380,10 +10380,10 @@
       "flowReadUnknown_few": "These send words to {{destination}}. An earlier step brought in content we could not check, so we ask before anything leaves your organization, even the words of a web search or a page address. Reading the web does not change anything.",
       "flowReadUnknown_many": "These send words to {{destination}}. An earlier step brought in content we could not check, so we ask before anything leaves your organization, even the words of a web search or a page address. Reading the web does not change anything.",
       "flowReadUnknown_other": "These send words to {{destination}}. An earlier step brought in content we could not check, so we ask before anything leaves your organization, even the words of a web search or a page address. Reading the web does not change anything.",
-      "flowReadPrivate_one": "Tento krok odesílá slova do {{destination}}. Agent dříve v této konverzaci četl soukromý obsah, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
-      "flowReadPrivate_few": "Tyto kroky odesílají slova do {{destination}}. Agent dříve v této konverzaci četl soukromý obsah, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
-      "flowReadPrivate_many": "Tyto kroky odesílají slova do {{destination}}. Agent dříve v této konverzaci četl soukromý obsah, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
-      "flowReadPrivate_other": "Tyto kroky odesílají slova do {{destination}}. Agent dříve v této konverzaci četl soukromý obsah, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
+      "flowReadPrivate_one": "Tento krok odesílá slova do {{destination}}. Agent dříve v této konverzaci četl data vaší organizace, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
+      "flowReadPrivate_few": "Tyto kroky odesílají slova do {{destination}}. Agent dříve v této konverzaci četl data vaší organizace, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
+      "flowReadPrivate_many": "Tyto kroky odesílají slova do {{destination}}. Agent dříve v této konverzaci četl data vaší organizace, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
+      "flowReadPrivate_other": "Tyto kroky odesílají slova do {{destination}}. Agent dříve v této konverzaci četl data vaší organizace, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
       "siteUpload": "Tato konverzace četla soukromá data, proto požadavky na {{destination}} čekají na vás: odkaz nebo nahrání může přenést, co přečetla. Instalace balíčků mezitím fungují dál."
     },
     "paused": "Pozastaveno, čeká se na vás",
