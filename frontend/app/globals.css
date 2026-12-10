@@ -2529,3 +2529,11 @@ th code {
 .filter-card-hover { transition: background-color 150ms ease, border-color 150ms ease; }
 .filter-card-hover:hover { background-color: var(--gray-a3) !important; border-color: var(--gray-a7) !important; }
 
+/* "View activity" on an answer's steps header: the accent green (step 11, AA on the page in both themes), and step 12
+   on the accent tint of hover and of the open panel, where step 11 falls under AA in the light theme. */
+.rt-BaseButton.view-activity-chip {
+  color: var(--accent-11);
+}
+.rt-BaseButton.view-activity-chip:where(:hover, [aria-expanded='true']) {
+  color: var(--accent-12);
+}
