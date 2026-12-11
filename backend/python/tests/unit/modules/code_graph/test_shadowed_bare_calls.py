@@ -191,3 +191,36 @@ async def test_typescript_shares_the_guard_a_nested_function_resolves_and_a_para
     edges = {(graph.blocks.get(e["_from"].partition("/")[2], {}).get("qualifiedName"),
               graph.blocks.get(e["_to"].partition("/")[2], {}).get("qualifiedName")) for e in graph.code_edges(CALLS)}
     assert edges == {("function:run", "function:run.g"), ("function:run", "function:helper")}
+
+
+NESTED_DECORATOR = b'''
+def wrap(f):
+    return f
+
+
+def make_decorator():
+    return wrap
+
+
+class K:
+    def make_decorator():
+        return wrap
+
+    @wrap(make_decorator())
+    def m(self):
+        return 1
+
+    @wrap(lambda f: make_decorator())
+    def n(self):
+        return 1
+'''
+
+
+async def test_a_call_nested_in_a_decorator_reads_the_class_body(graph, index_file) -> None:
+    # `make_decorator()` inside `@wrap(...)` runs in the class namespace, as the decorator itself does; a lambda's
+    # body runs later, in its own scope, which skips the class body.
+    await index_file("recN", "app/n.py", NESTED_DECORATOR, "python")
+    await _build(graph)
+    edges = {(e["_from"].partition("/")[2], e["_to"].partition("/")[2]) for e in graph.code_edges(CALLS)}
+    assert _callers_of(graph, edges, "method:K.make_decorator") == {"method:K.m"}
+    assert _callers_of(graph, edges, "function:make_decorator") == {"method:K.n"}
