@@ -4383,6 +4383,7 @@
         },
         "methodLabel": "Authentication method",
         "methodPlaceholder": "Select auth type...",
+        "instanceNamePlaceholder": "जैसे: प्रोडक्शन {{name}}",
         "credentialsHeading": "{{name}} credentials",
         "credentialsSubtext": "Enter your {{name}} authentication details",
         "oauthCreateHelperAdmin": "यदि सहेजे गए OAuth ऐप मौजूद हैं, तो ऊपर से एक चुनें, या «नया OAuth ऐप बनाएँ» चुनें और नीचे क्लाइंट क्रेडेंशियल दर्ज करें। पहले अपने IdP में इस रीडायरेक्ट/कॉलबैक URL को पंजीकृत करें।",

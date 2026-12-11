@@ -16,6 +16,7 @@ import { useChatStore } from '@/chat/store';
 import { useNodePlaces } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import { ConnectorsApi } from '../../api';
 import type { AccessExplanation, AccessExplanationCode } from '../../types';
+import type { AccessCheckKeys } from './access-check-keys';
 
 const PEOPLE_SEARCH_LIMIT = 10;
 const RECORD_SEARCH_LIMIT = 10;
@@ -60,6 +61,8 @@ export interface AccessCheckDialogProps {
   connectorId: string;
   /** Portal host from the drawer, so the dialog stacks above it. */
   container?: HTMLElement | null;
+  /** Wording an edition uses for some results of this connector, in place of the dialog's own. */
+  keys?: AccessCheckKeys;
 }
 
 function userLabel(u: User): string {
@@ -183,7 +186,7 @@ function RecordMatch({ hit, where, onPick }: { hit: RecordHit; where?: string; o
 }
 
 /** Org admins only (the caller decides): whether one person can read one item of a connector, and why not. */
-export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogProps) {
+export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckDialogProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   // What the admin typed to find a person, and the person picked from the matches.
@@ -538,14 +541,14 @@ export function AccessCheckDialog({ connectorId, container }: AccessCheckDialogP
                 {t('workspace.connectors.accessCheck.askedAbout', { record: phase.record })}
               </Text>
               <Text size="2">
-                {t(`workspace.connectors.accessCheck.reason.${phase.result.code}`, {
+                {t(keys?.[phase.result.code]?.reason ?? `workspace.connectors.accessCheck.reason.${phase.result.code}`, {
                   name: phase.who || t('workspace.connectors.accessCheck.theyFallback'),
                   container: container_(phase.result),
                 })}
               </Text>
               {NEXT_STEP[phase.result.code] ? (
                 <Text size="2" color="gray">
-                  {t(`workspace.connectors.accessCheck.next.${phase.result.code}`, {
+                  {t(keys?.[phase.result.code]?.next ?? `workspace.connectors.accessCheck.next.${phase.result.code}`, {
                     name: phase.who || t('workspace.connectors.accessCheck.theyFallback'),
                   })}
                 </Text>

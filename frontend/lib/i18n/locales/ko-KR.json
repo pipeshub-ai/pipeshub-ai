@@ -4469,6 +4469,7 @@
         },
         "methodLabel": "인증 방법",
         "methodPlaceholder": "인증 유형 선택...",
+        "instanceNamePlaceholder": "예: Production {{name}}",
         "credentialsHeading": "{{name}} 자격 증명",
         "credentialsSubtext": "{{name}} 인증 정보를 입력하세요",
         "oauthCreateHelperAdmin": "저장된 OAuth 앱이 있으면 위에서 선택하거나, 새 OAuth 앱 만들기를 선택하고 아래에 클라이언트 자격 증명을 입력하세요. 먼저 이 리디렉션/콜백 URL을 IdP에 등록하세요.",

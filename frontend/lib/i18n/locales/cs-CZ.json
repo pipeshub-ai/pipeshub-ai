@@ -4635,6 +4635,7 @@
         },
         "methodLabel": "Metoda ověřování",
         "methodPlaceholder": "Vyberte typ ověřování...",
+        "instanceNamePlaceholder": "např. Produkční {{name}}",
         "credentialsHeading": "Přihlašovací údaje {{name}}",
         "credentialsSubtext": "Zadejte své ověřovací údaje pro {{name}}",
         "oauthCreateHelperAdmin": "Pokud existují uložené OAuth aplikace, vyberte jednu výše, nebo zvolte Vytvořit novou OAuth aplikaci a níže zadejte přihlašovací údaje klienta. Nejprve zaregistrujte tuto URL přesměrování/zpětného volání u svého poskytovatele identity.",

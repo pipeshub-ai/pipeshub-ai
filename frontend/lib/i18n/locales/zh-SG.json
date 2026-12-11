@@ -4469,6 +4469,7 @@
         },
         "methodLabel": "认证方式",
         "methodPlaceholder": "选择认证类型...",
+        "instanceNamePlaceholder": "例如：Production {{name}}",
         "credentialsHeading": "{{name}} 凭证",
         "credentialsSubtext": "输入您的 {{name}} 认证信息",
         "oauthCreateHelperAdmin": "如果已有保存的 OAuth 应用，请在上方选择一个；或选择“创建新 OAuth 应用”并在下方输入客户端凭证。请先在您的身份提供商中注册此重定向/回调 URL。",

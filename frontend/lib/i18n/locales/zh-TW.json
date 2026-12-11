@@ -4469,6 +4469,7 @@
         },
         "methodLabel": "驗證方式",
         "methodPlaceholder": "選取驗證類型...",
+        "instanceNamePlaceholder": "例如：Production {{name}}",
         "credentialsHeading": "{{name}} 憑證",
         "credentialsSubtext": "輸入您的 {{name}} 驗證詳細資料",
         "oauthCreateHelperAdmin": "如果已有儲存的 OAuth 應用程式，請在上方選取一個；或選擇「建立新的 OAuth 應用程式」並在下方輸入用戶端憑證。請先在您的 IdP 中註冊此重新導向/回呼 URL。",

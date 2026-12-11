@@ -4,7 +4,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from aiobotocore.config import AioConfig
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, SSLError
 
 from app.connectors.sources.web.address_guard import GuardedResolver
 from app.sources.client.cloudflare_r2.cloudflare_r2 import CloudflareR2Client
@@ -17,6 +17,13 @@ _ACTIONABLE_ERRORS = {
     "SignatureDoesNotMatch": "the secret key does not match the access key; check the Secret Key",
     "RequestTimeTooSkewed": "the clocks of PipesHub and Cloudflare differ by more than 15 minutes",
 }
+
+
+def _ssl_error_text(e: SSLError) -> str:
+    # Cloudflare ends the handshake for an account ID it does not know, so a mistyped ID shows up as this.
+    if "HANDSHAKE_FAILURE" in str(e).upper():
+        return "Cloudflare does not recognise this account ID; check the Account ID on the R2 overview page"
+    return "Could not open a secure connection to Cloudflare R2"
 
 
 def _client_error_text(e: ClientError) -> str:
@@ -81,6 +88,8 @@ class CloudflareR2DataSource:
                 error=_client_error_text(e),
                 status_code=e.response.get("ResponseMetadata", {}).get("HTTPStatusCode"),
             )
+        except SSLError as e:
+            return S3Response(success=False, error=_ssl_error_text(e))
         except Exception as e:
             return S3Response(success=False, error=f"Unexpected error: {str(e).rstrip('.')}")
         if response is None:
