@@ -184,6 +184,8 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/fake_storage.py",
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/image_harness.py",
     f"{PYTHON}/tests/unit/connectors/sources/test_connector_workflow_integration.py",
+    # The GitLab re-index migration's fakes, shared with its real-store test.
+    f"{PYTHON}/tests/unit/migrations/test_gitlab_system_notes_requeue.py",
     f"{PYTHON}/tests/unit/modules/entity_resolution/conftest.py",
     f"{PYTHON}/tests/unit/modules/indexing/test_entity_index_rebuild.py",
     f"{PYTHON}/tests/unit/modules/indexing/sweep_world.py",
