@@ -1313,6 +1313,14 @@ describe('tokens_manager/services/cm.service', () => {
         const saved = JSON.parse(mockKvStore.set.lastCall.args[1])
         expect(saved.oauthProvider.issuer).to.equal('http://localhost:3001')
       })
+
+      it('should treat an empty OAUTH_ISSUER, as compose passes by default, as unset', async () => {
+        mockKvStore.get.resolves('{}')
+        process.env.OAUTH_ISSUER = ''
+        delete process.env.FRONTEND_PUBLIC_URL
+        process.env.APP_PORT = '3900'
+        expect(await configService.getOAuthIssuer()).to.equal('http://localhost:3900')
+      })
     })
 
     describe('getOAuthIssuer', () => {
