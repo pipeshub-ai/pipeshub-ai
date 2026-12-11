@@ -994,10 +994,7 @@ class _Builder:
                 for one in (target if isinstance(target, list) else [target] if target else []):
                     if resolution == RESOLUTION_NAME or not self.index.rows[one].is_accessor:
                         continue
-                    accessor = getter = self._getter_of(one)
-                    if fact["context"] == WRITE:   # Child's `@Base.x.setter` is itself the setter
-                        accessor = one if "setter" in self.index.rows[one].modifiers \
-                            else self._setter_of(getter) if getter else None
+                    accessor = self._setter_for(one) if fact["context"] == WRITE else self._getter_of(one)
                     if accessor:
                         self._add_edge(self._source_key(block_id, fact), self._block_key(accessor), relation,
                                        confidence=confidence, line=fact.get("line"), resolution=resolution,
@@ -1249,16 +1246,36 @@ class _Builder:
                  and (self.index.rows[cid].start_line or 0) < line]
         return max(above)[1] if above else None
 
-    def _getter_of(self, accessor: str) -> str | None:
-        """What a read of *accessor* runs: itself, or for a subclass's `@Base.x.setter` / `.deleter` (no getter of
-        its own) the base's getter it copied."""
+    def _base_accessor(self, accessor: str) -> str | None:
+        """The nearest base's same-named definition: the property a subclass's `@Base.x.setter` copies."""
         row = self.index.rows[accessor]
-        if "setter" not in row.modifiers and "deleter" not in row.modifiers:
-            return accessor
         owner = row.parent_block_id or ""
         return next((found for base, _ in self._type_chain(owner) if base != owner
-                     and (found := self._resolve_self_method(base, row.name or "", prefer_body=False))
-                     and "setter" not in (mods := self.index.rows[found].modifiers) and "deleter" not in mods), None)
+                     and (found := self._resolve_self_method(base, row.name or "", prefer_body=False))), None)
+
+    def _getter_of(self, accessor: str) -> str | None:
+        """What a read of *accessor* runs: itself, or for a subclass's `@Base.x.setter` / `.deleter` (no getter of
+        its own) the getter it copied, nearest first."""
+        seen: set[str] = set()   # a base cycle
+        while accessor and accessor not in seen \
+                and ("setter" in (mods := self.index.rows[accessor].modifiers) or "deleter" in mods):
+            seen.add(accessor)
+            accessor = self._base_accessor(accessor)
+        return None if accessor in seen else accessor
+
+    def _setter_for(self, accessor: str) -> str | None:
+        """What an assignment through *accessor* runs: a setter itself; a class's own property, its `@x.setter` or
+        nothing (read-only); a subclass's `.getter` / `.deleter` copy, the setter it copied, nearest first."""
+        seen: set[str] = set()   # a base cycle
+        while accessor and accessor not in seen:
+            seen.add(accessor)
+            mods = self.index.rows[accessor].modifiers
+            if "setter" in mods:
+                return accessor
+            if "getter" not in mods and "deleter" not in mods:
+                return self._setter_of(accessor)
+            accessor = self._base_accessor(accessor)
+        return None
 
     def _setter_of(self, getter: str) -> str | None:
         """A property's setter: the getter's same-named definition marked `setter` (`@x.setter`, `Box.name#2` of
