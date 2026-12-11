@@ -634,7 +634,6 @@ async def test_groups_roles_and_links_are_skipped() -> None:
     await proc.unlink_authenticator(CONNECTOR)
     assert await proc.reap_external_app_users(CONNECTOR) == 0
     await proc.ensure_team_app_edge(CONNECTOR)
-    assert await proc.open_app_to_org_team(CONNECTOR) is False
     await proc.withdraw_team_app_edge(CONNECTOR)
     assert await proc.on_user_group_member_added("g1", "a@x.com", PermissionType.READ, CONNECTOR) is False
     assert await proc.on_user_group_member_removed("g1", "a@x.com", CONNECTOR) is False
