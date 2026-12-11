@@ -39,6 +39,7 @@ from app.connectors.sources.demo.fixture_loader import load_fixture
 from app.connectors.sources.demo.ground_truth import ExpectedGraph, expected_graph
 from app.connectors.sources.demo.rendering import render_bodies
 from app.models.entities import Org
+from app.services.graph_db.common.record_visibility import is_live_record
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.github_teams.harness import Producer, remove_owned
 from tests.integration.real_graph import (
@@ -292,6 +293,18 @@ async def test_a_resync_removes_what_an_earlier_fixture_called_by_another_id(wor
 
     stored, groups = await _stored_ids(world)
     assert "retired-record" not in stored
+    # It went to the trash: the row is still there, flagged, and the access check, which every search and listing goes through,
+    # never admits it to anyone who can read the live copy of the same fixture's records.
+    (trashed,) = await world._nodes(CollectionNames.RECORDS.value, {"connectorId": world.connector_id, "externalRecordId": "retired-record"})
+    assert trashed.get("isDeleted") is True
+    live = next(r for r in await world._nodes(CollectionNames.RECORDS.value, {"connectorId": world.connector_id, "externalRecordId": record}))
+    readers = 0
+    for user in await world._nodes(CollectionNames.USERS.value, {"orgId": world.org_id}):
+        found = await world.graph.check_access(_key(user), world.org_id, node_ids=[_key(live), _key(trashed)])
+        if _key(live) in found.node_ids:
+            readers += 1
+            assert _key(trashed) not in found.node_ids, f"{user.get('email')} may open a trashed record"
+    assert readers, "no user reads the live record, so the trash check proved nothing"
     assert record in stored and set(moved) <= stored
     assert "retired-container" not in groups
     assert container in groups
@@ -302,7 +315,7 @@ async def _stored_ids(world: DemoWorld) -> tuple[set[str], set[str]]:
     #7620: ``ENABLE_SOFT_DELETE``) is still a stored row, flagged ``isDeleted``, until the purge; it is not served or searched."""
     records = await world._nodes(CollectionNames.RECORDS.value, {"connectorId": world.connector_id})
     groups = await world._nodes(CollectionNames.RECORD_GROUPS.value, {"connectorId": world.connector_id})
-    return {r.get("externalRecordId") for r in records if not r.get("isDeleted")}, {g.get("externalGroupId") for g in groups}
+    return {r.get("externalRecordId") for r in records if is_live_record(r)}, {g.get("externalGroupId") for g in groups}
 
 
 async def _group_key(world: DemoWorld, external_group_id: str) -> str:
