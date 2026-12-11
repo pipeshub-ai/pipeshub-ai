@@ -507,7 +507,8 @@ async def is_classify_on_first_use_enabled(config_service: ConfigurationService 
 async def is_soft_delete_enabled(config_service: ConfigurationService | None = None) -> bool:
     """Whether a record delete moves the record to the trash instead of removing it.
 
-    Read live on every delete. Defaults to DISABLED: off means today's hard delete.
+    Read live on every delete. Defaults to ENABLED (``PLATFORM_FLAG_DEFAULTS``, since #7620): a deleted record goes
+    to the trash. An admin who turns it off gets the hard delete.
     """
     return await _platform_flag(config_service, CONFIG.ENABLE_SOFT_DELETE)
 
