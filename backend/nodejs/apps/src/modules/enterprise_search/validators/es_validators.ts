@@ -342,11 +342,19 @@ export const UNIVERSAL_STREAM_CHAT_MODES = [
 /**
  * The one definition of `chatMode` for the assistant's public chat routes
  * (QA6-F5): a new chat, a follow-up and a regenerate refuse the same values.
- * The stream routes require a mode; a regenerate may leave it out.
+ * A stream turn that leaves it out runs in `agent` mode, the mode the web app
+ * sends; a regenerate that leaves it out keeps the turn's own mode.
  */
 export const assistantChatModeSchema = z.enum(UNIVERSAL_STREAM_CHAT_MODES, {
-  error: 'Invalid chat mode',
+  error: `chatMode must be one of: ${UNIVERSAL_STREAM_CHAT_MODES.join(', ')}`,
 });
+
+/** The mode a stream turn runs in when the request names none. */
+export const DEFAULT_STREAM_CHAT_MODE: (typeof UNIVERSAL_STREAM_CHAT_MODES)[number] =
+  'agent';
+const streamChatModeSchema = assistantChatModeSchema.default(
+  DEFAULT_STREAM_CHAT_MODE,
+);
 
 /**
  * Which harness a chat turn asks for. `durable`: the assistant's Agent mode
@@ -416,7 +424,7 @@ export const turnGatesSchema = contract(runGatesSchema).optional();
 export const enterpriseSearchStreamCreateSchema = z.object({
   body: enterpriseSearchCreateBodyFields
     .extend({
-      chatMode: assistantChatModeSchema,
+      chatMode: streamChatModeSchema,
       compareTurn: compareTurnSchema,
       harness: assistantHarnessSchema,
       gates: turnGatesSchema,
@@ -690,7 +698,7 @@ export const addMessageStreamParamsSchema = z.object({
   params: z.object(conversationIdParam),
   body: addMessageBodyFields
     .extend({
-      chatMode: assistantChatModeSchema,
+      chatMode: streamChatModeSchema,
       compareTurn: compareTurnSchema,
       harness: assistantHarnessSchema,
       gates: turnGatesSchema,
@@ -713,17 +721,24 @@ export const AGENT_CHAT_MODES = [
 ] as const;
 
 const agentChatModeSchema = z.enum(AGENT_CHAT_MODES, {
-  error: 'Invalid chat mode',
+  error: `chatMode must be one of: ${AGENT_CHAT_MODES.join(', ')}`,
 });
 
+/** The mode an agent turn runs in when the request names none, on every agent route (the non-streaming ones always fell back to it). */
+export const DEFAULT_AGENT_CHAT_MODE: (typeof AGENT_CHAT_MODES)[number] =
+  'quick';
+const agentStreamChatModeSchema = agentChatModeSchema.default(
+  DEFAULT_AGENT_CHAT_MODE,
+);
+
 const agentAddMessageBodyFields = addMessageBodyFields.extend({
-  chatMode: agentChatModeSchema,
+  chatMode: agentStreamChatModeSchema,
   harness: assistantHarnessSchema,
   gates: turnGatesSchema,
 });
 
 const agentStreamCreateBodyFields = enterpriseSearchCreateBodyFields.extend({
-  chatMode: agentChatModeSchema,
+  chatMode: agentStreamChatModeSchema,
   harness: assistantHarnessSchema,
   gates: turnGatesSchema,
   codingEngine: newChatCodingEngineSchema,

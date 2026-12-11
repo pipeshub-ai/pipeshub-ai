@@ -910,6 +910,32 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.findOpeningMessage(silent._id, org)).to.equal(null);
     });
 
+    it('a message sent without a scope stores none, and one sent with empty lists keeps them empty', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, {}, userMsg('no scope'));
+      await repo.appendMessages(s._id, org, [{ ...userMsg('nothing selected'), appliedFilters: { apps: [], kb: [] } }]);
+      const rows = await repo.listMessages(s._id, { orgId: org, limit: 10 });
+      const absent = rows.find((r) => r.dto.content === 'no scope')!.dto;
+      const empty = rows.find((r) => r.dto.content === 'nothing selected')!.dto;
+      // Absent reads back as the agent's own knowledge; empty lists as every source switched off.
+      expect(absent.appliedFilters ?? null).to.equal(null);
+      expect(empty.appliedFilters?.apps).to.deep.equal([]);
+      expect(empty.appliedFilters?.kb).to.deep.equal([]);
+      expect(await repo.findOpeningMessage(s._id, org)).to.deep.equal({ content: 'no scope' });
+    });
+
+    it('a list a scope left out stays absent, next to the lists it sent', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, {}, { ...userMsg('one collection'), appliedFilters: { kb: [{ id: 'kb-1' }] } });
+      await repo.appendMessages(s._id, org, [{ ...userMsg('no apps'), appliedFilters: { apps: [], kb: [{ id: 'kb-2' }] } }]);
+      const rows = await repo.listMessages(s._id, { orgId: org, limit: 10 });
+      const partial = rows.find((r) => r.dto.content === 'one collection')!.dto.appliedFilters as Record<string, unknown>;
+      const explicit = rows.find((r) => r.dto.content === 'no apps')!.dto.appliedFilters as Record<string, unknown>;
+      // Absent `apps` is the agent's own apps; `[]` is none.
+      expect(partial).to.deep.equal({ kb: [{ id: 'kb-1' }] });
+      expect(explicit).to.deep.equal({ apps: [], kb: [{ id: 'kb-2' }] });
+    });
+
     it('keeps the tools an answer ran without through append, replace and read; an answer with none has no field', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
