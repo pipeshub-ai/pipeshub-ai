@@ -52,7 +52,7 @@ from tests.unit.modules.retrieval.people_world import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from contextlib import AbstractContextManager
 
 PRIYANKA, PRITAM, HIDRA, ADA, LEFT = "u-priyanka", "u-pritam", "p-hidra", "u-ada", "u-left"
@@ -64,6 +64,20 @@ NAMES = {
 }
 WORLD_COUNT = int(os.environ.get("PEOPLE_WORLD_SEEDS") or 3)
 FIRST_SEED = int(os.environ.get("PEOPLE_WORLD_SEED_BASE") or 0)
+# The nightly sweep asks for 200 worlds; one world costs 0.5 s on Neo4j and 6 s on ArangoDB (a load and a pruned load per user), so on ArangoDB 200 would
+# run 20 minutes in one test of a 45-minute shard job. The sweep stops after this many seconds, once MIN_WORLDS have run.
+WORLD_BUDGET_SECONDS = float(os.environ.get("PEOPLE_LOOKUP_WORLD_BUDGET_SECONDS") or 300)
+MIN_WORLDS = 3
+
+
+def world_seeds(first: int, count: int, *, budget: float = WORLD_BUDGET_SECONDS, minimum: int = MIN_WORLDS,
+                clock: Callable[[], float] = time.monotonic) -> Iterator[int]:
+    """The seeds ``first`` .. ``first + count - 1``, in order, ending early once ``budget`` seconds have passed and ``minimum`` have been yielded."""
+    started = clock()
+    for n in range(count):
+        if n >= minimum and clock() - started >= budget:
+            return
+        yield first + n
 AUTHOR, EDITOR = AUTHOR_FACET_ROLES, LAST_MODIFIED_FACET_ROLES
 
 
@@ -558,7 +572,7 @@ async def check_generated_worlds(store: Store) -> None:
     readable record, the caller included."""
     listed = 0
     queries = ("ann", "ann heavy", "ann orphan")
-    for seed in range(FIRST_SEED, FIRST_SEED + WORLD_COUNT):
+    for seed in world_seeds(FIRST_SEED, WORLD_COUNT):
         print(f"people lookup generated world seed={seed}")
         world = _named(generated_world(seed), seed)
         await store.load(world)
