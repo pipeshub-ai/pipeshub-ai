@@ -744,9 +744,14 @@ export class SessionInteractionService {
     role: SessionRole | null;
     participant: boolean;
   } | null> {
-    // A turn whose host pinned its history (a group chat's) is its asker's alone, as today's loop shows its card to
-    // them only: to anyone else, whatever their role or standing, it is no run.
-    if (pinsHistory(run) && run.actorId !== scope.actorId) return null;
+    // A turn whose host pinned its history (a group chat's), and any child of it, is its asker's alone, as today's loop
+    // shows its card to them only: to anyone else, whatever their role or standing, it is no run.
+    if (
+      (pinsHistory(run) || run.askerOnly === true) &&
+      run.actorId !== scope.actorId
+    ) {
+      return null;
+    }
     const access = await this.sessions.findStreamAccess(scope);
     if (access === null) {
       const sameAgent =

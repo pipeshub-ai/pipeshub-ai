@@ -8,6 +8,7 @@ import { JournalService } from '../../../src/modules/agent-harness/application/j
 import { NextRunService } from '../../../src/modules/agent-harness/application/next-run-service';
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
 import { SessionInteractionService } from '../../../src/modules/agent-harness/application/session-interactions';
+import { childRunDocument } from '../../../src/modules/agent-harness/domain/child-runs';
 import { HarnessDecisionRefusedError } from '../../../src/modules/agent-harness/domain/errors';
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import { PersonDecision } from '../../../src/modules/agent-harness/domain/interactions';
@@ -83,10 +84,11 @@ describe('approvals in a shared session, two users (SS2 AP-1, AP-2)', () => {
   };
 
   /** The real decision service over the store's roles; the resolution itself is recorded. */
-  const decide = (run: HarnessRun, actorId: string, decision: PersonDecision) =>
+  const decide = (run: HarnessRun, actorId: string, decision: PersonDecision, unstored: HarnessRun[] = []) =>
     new SessionInteractionService({
       executions: {
-        get: (orgId: string, runId: string) => store.get(orgId, runId),
+        get: async (orgId: string, runId: string) =>
+          unstored.find((known) => known.runId === runId) ?? store.get(orgId, runId),
         notApprovableAsks: async () => new Map(),
       } as never,
       interactions: {
@@ -160,6 +162,29 @@ describe('approvals in a shared session, two users (SS2 AP-1, AP-2)', () => {
     expect(resolved).to.deep.equal([]);
     expect(await decide(bobsTurn, bob, 'approved')).to.equal('ok');
     expect(resolved).to.deep.equal([{ by: `p_${bob}`, decision: 'approved' }]);
+  });
+
+  it("AP-3: a child of Bob's group chat turn, and its child, are Bob's alone too, though they pin no history", async () => {
+    await store.failRun(ORG, alicesRun.runId, 'ended', []);
+    const bobsTurn = await send(bob, alicesRun.sessionId, [{ role: 'user_query', content: 'an earlier question' }]);
+    const spawn = (parent: HarnessRun, childRunId: string): HarnessRun =>
+      childRunDocument(
+        parent,
+        { childRunId, invocationId: `call-${childRunId}`, requestHash: childRunId, input: structuredClone(parent.input ?? bobsTurn.input!) },
+        Date.now(),
+        { digest: (_orgId: string, key: string) => key },
+      );
+    const child = spawn(bobsTurn, randomUUID());
+    const grandchild = spawn(child, randomUUID());
+    // The marker is the host's: the worker's history stays the child's own (no `pinned_history`).
+    expect(child.requires?.features ?? []).to.not.include('pinned_history');
+    for (const run of [child, grandchild]) {
+      for (const who of [alice, carol, approver]) {
+        expect(await decide(run, who, 'denied', [child, grandchild]), who).to.match(/NotFound/);
+      }
+    }
+    expect(resolved).to.deep.equal([]);
+    expect(await decide(grandchild, bob, 'approved', [child, grandchild])).to.equal('ok');
   });
 
   it("AP-2: Alice's run: Bob, a collaborator, may neither approve nor deny", async () => {

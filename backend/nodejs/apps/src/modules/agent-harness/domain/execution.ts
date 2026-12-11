@@ -165,6 +165,11 @@ export interface HarnessRun {
    */
   turnRows?: Pick<TurnRowFields, 'answer' | 'basis'>;
   /**
+   * A child of a run whose host pinned its history (a group chat turn), or of such a child: like that turn, it is its
+   * actor's alone to see and decide. The host's marker, not a worker feature: the child's history stays its own.
+   */
+  askerOnly?: true;
+  /**
    * Who the run acts as, who started it and on whose authority (OWD-2),
    * from verified auth at admission; a child carries its parent's. Absent on
    * runs admitted before it was recorded.
