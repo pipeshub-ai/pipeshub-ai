@@ -109,6 +109,11 @@ import { engineKinds } from '@/chat/sandbox-commands';
 import { agentGatesOf } from '@/app/(main)/agents/agent-gates';
 import { chatPreviewProps } from './preview-props';
 import { scheduleOriginOf } from './schedule-origin';
+import { useSetupChat } from './setup-chat/use-setup-chat';
+import { SetupConversation } from './setup-chat/setup-conversation';
+import { SetupStepCard } from './setup-chat/setup-step-card';
+import { SetupPanels } from './setup-chat/setup-panels';
+import { MemberWelcome } from './member-welcome';
 
 /** Empties the agent fields the chat page fills from the agent detail. */
 function clearAgentContext(): void {
@@ -1203,6 +1208,7 @@ function ChatContent() {
   /** Profile from GET /api/v1/users/:id — auth-store `user` is often null (not persisted with tokens). */
   const profile = useUserStore((s) => s.profile);
   const isAdmin = useUserStore(selectIsAdmin);
+  const setupChat = useSetupChat(!embedded);
   const demoDataActive = useDemoDataActive();
   // Unknown reads as shown, as before the switch existed.
   const demoHidden = useDemoDataStatus()?.include === false;
@@ -1381,6 +1387,9 @@ function ChatContent() {
     activeSlotMsgCount === 0 &&
     !activeSlotIsStreaming
   );
+  // Sending a message leaves the new-chat view, so the normal chat takes over.
+  const showSetupChat =
+    setupChat.visible && showNewChatView && !agentId && !projectId && !activeSlotIsTemporaryChat && !embedded;
 
   // Show loading state when slot exists but hasn't loaded history yet
   const showLoading = hasActiveSlot && !activeSlotIsInitialized;
@@ -1593,6 +1602,14 @@ function ChatContent() {
       <chatSlots.ComposerBanners slotId={activeSlotId} hasMessages={activeSlotMsgCount > 0} />
       {/* Docked at the bottom on every view, a new chat included, so the composer
           does not move when the first message is sent. */}
+      {showSetupChat && setupChat.current && (
+        <SetupStepCard
+          step={setupChat.current}
+          mailDone={setupChat.mailDone}
+          onSkip={setupChat.skip}
+          onSaved={setupChat.refresh}
+        />
+      )}
       {showChatInput && <ChatInputWrapper />}
       {conversationAccess.readOnlyNote && (
         <SharedReadOnlyNote ownerName={sharedByName} onNewChat={() => useCommandStore.getState().dispatch('newChat')} />
@@ -1760,6 +1777,13 @@ function ChatContent() {
               <SearchResultsView />
             </Box>
           </Flex>
+        ) : showSetupChat ? (
+          <Box style={{ flex: 1, minHeight: 0, width: '100%', overflowY: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+            {/* Pinned to the foot, as a chat's newest line is. */}
+            <Box style={{ ...chatContentColumnStyle(), marginTop: 'auto', paddingBottom: 'var(--space-4)' }}>
+              <SetupConversation lines={setupChat.lines} onClose={() => void setupChat.close()} />
+            </Box>
+          </Box>
         ) : showNewChatView ? (
           <Flex
             direction="column"
@@ -1836,6 +1860,7 @@ function ChatContent() {
                       <Text size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
                         {t('chat.greeting')}
                       </Text>
+                      <MemberWelcome />
                     </Box>
                   </>
                 )}
@@ -2071,6 +2096,8 @@ function ChatContent() {
       )}
 
       {backgroundAgentsShown.value && isMobile && <BackgroundAgentsHost isMobile open={backgroundAgentsShown.open} />}
+
+      {showSetupChat && <SetupPanels mailDone={setupChat.mailDone} onSaved={setupChat.refresh} />}
 
       {/* File Preview - slide-over panel (attachments and file chips), as in All records */}
       {panelPreviewProps && (

@@ -160,7 +160,8 @@ export default function SignUpPage() {
       else void fetchAndSetCurrentUser();
       toast.dismiss(toastId);
       toast.success(t('auth.signUp.successToast'));
-      router.push('/onboarding');
+      // Setup happens when an action needs it, not in a wizard up front.
+      router.push('/');
     } catch {
       // The account exists; only the automatic sign-in failed.
       toast.dismiss(toastId);
