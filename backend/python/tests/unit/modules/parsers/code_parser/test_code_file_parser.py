@@ -576,3 +576,15 @@ def test_a_backslash_continued_cython_statement_is_masked_whole() -> None:
     assert masked.split(b"\n")[:4] == [b" " * len(line) for line in source.split(b"\n")[:4]]
     parsed = parse_code(source, "python", cython_source=True)
     assert [s.name for s in parsed.symbols if s.name] == ["f"] and parsed.parse_error_line is None
+
+
+def test_a_backslash_continued_cython_header_is_a_definition() -> None:
+    source = (b"cdef public api object \\\n        wrap(const shared_ptr[CBuf]& buf, base):\n"
+              b"    cdef Buf result = Buf.__new__(Buf)\n    return result\n\n"
+              b"cdef public class \\\n        Holder(Base):\n    def m(self):\n        pass\n")
+    masked = cython.mask(source)
+    assert len(masked) == len(source) and masked.count(b"\n") == source.count(b"\n")
+    parsed = parse_code(source, "python", cython_source=True)
+    assert [(s.kind, s.name) for s in parsed.symbols if s.name] == [
+        ("function", "wrap"), ("class", "Holder"), ("method", "m")]
+    assert parsed.parse_error_line is None
