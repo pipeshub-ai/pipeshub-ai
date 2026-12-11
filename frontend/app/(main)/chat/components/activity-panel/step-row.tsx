@@ -195,7 +195,7 @@ export function StepRow({ tool: line, run, nested = false, recovered = false }: 
   const status = toolStatus(part.status, 'running');
   const app = extractToolsetLabel(tool.name, tool.displayName);
   // A step with facts reads as the chat's row: its action, then the page (linked), query or file (WP-115).
-  const label = part.step || part.skills ? partActivityLabel(part) : toolActivityLabel(tool.name, tool.displayName);
+  const label = part.step || part.skills ? partActivityLabel(part) : toolActivityLabel(tool.name, tool.displayName, tool.status);
   const subject = part.step ? undefined : stepSubject(tool.argsSummary ? redactText(tool.argsSummary).text : undefined);
   const outcome = outcomeLine(t, tool, part, recovered);
   const duration = formatDuration(tool.durationMs, t);

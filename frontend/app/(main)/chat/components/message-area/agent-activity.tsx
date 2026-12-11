@@ -1239,11 +1239,13 @@ const TOOL_STATUS_COLOR: Record<ToolStatus, string> = {
 };
 
 
-export function toolActivityLabel(part: Pick<MessagePart, 'toolName' | 'displayName' | 'step' | 'skills'>): string {
+export function toolActivityLabel(
+  part: Pick<MessagePart, 'toolName' | 'displayName' | 'step' | 'skills'> & Partial<Pick<MessagePart, 'status'>>,
+): string {
   if (part.skills) return skillReadLabel(part.skills);
   // A step with typed facts names its action, whatever the engine called the tool (WP-112).
   if (part.step) return i18n.t(`toolNames.${part.step.action}.past`);
-  return toolActivityLabelUtil(part.toolName, part.displayName);
+  return toolActivityLabelUtil(part.toolName, part.displayName, part.status);
 }
 
 function extractSourcesFromSummary(summary: string | undefined): string | undefined {

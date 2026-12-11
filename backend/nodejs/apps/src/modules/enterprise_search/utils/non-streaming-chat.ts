@@ -161,6 +161,18 @@ const clientErrorFor = (error: unknown, failReason: string): HttpError => {
   return new InternalServerError(failReason);
 };
 
+/**
+ * Thrown once the turn's client has left and its AI call was aborted for that. Named as an abort, so the log
+ * taxonomy classes it `cancelled`; the route then answers nobody instead of passing it to the error middleware.
+ */
+export class ClientLeftError extends Error {
+  override readonly name = 'AbortError';
+
+  constructor() {
+    super('The client left before the answer was ready');
+  }
+}
+
 const errorCodeOf = (data: unknown): string => {
   const code = (data as { code?: unknown } | null)?.code;
   return typeof code === 'string' && code.trim()
@@ -250,11 +262,21 @@ export const completeTurn = async (
       timeoutMs: nonStreamingRunDeadlineMs(),
     }).execute();
   } catch (error: unknown) {
-    logger.error('AI backend call failed', {
+    // Our own signal stopped the call because the client left: nobody is waiting, and nothing failed on our side.
+    const clientLeft = options.signal?.aborted === true;
+    logger[clientLeft ? 'info' : 'error']('AI backend call failed', {
       requestId,
       conversationId: String(conversation._id),
       error: error instanceof Error ? error.message : String(error),
+      ...(clientLeft && { reason: 'client_disconnect' }),
     });
+    if (clientLeft) {
+      return fail(
+        userFacingChatError(error),
+        'internal_error',
+        new ClientLeftError(),
+      );
+    }
     if (unansweredKind(error) === 'timeout') {
       return fail(
         CHAT_ERROR_MESSAGES.timedOut,

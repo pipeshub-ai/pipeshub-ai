@@ -507,6 +507,23 @@ describe('es_controller non-streaming chat routes', () => {
         expect(r.conversation().status).to.equal('Failed')
       })
 
+      it('logs a client that left as cancelled, not as a server error, and passes no error on', async () => {
+        const error = sinon.stub(Logger.prototype, 'error')
+        const info = sinon.stub(Logger.prototype, 'info')
+        const r = start(flow, (ai) => ai.stall(exactPath(flow.aiPath)))
+        while (r.ai.calls.length === 0) await new Promise((resolve) => setImmediate(resolve))
+
+        r.res.disconnect()
+        await r.done
+
+        expect(error.called, String(error.firstCall?.args[0])).to.equal(false)
+        expect(info.calledWith('AI backend call failed')).to.equal(true)
+        expect(info.calledWith('Non-streaming chat turn failed')).to.equal(true)
+        expect(r.next.called, 'nobody is waiting for an error response').to.equal(false)
+        expect(r.conversation().status).to.equal('Failed')
+        expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.interrupted)
+      })
+
       it('makes no AI call when its client disconnected while the turn was set up', async () => {
         const r = start(flow, (ai) => ai.reply(exactPath(flow.aiPath), 200, answer('Done.')))
         r.res.disconnect()

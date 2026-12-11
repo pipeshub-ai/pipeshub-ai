@@ -118,6 +118,13 @@ describe('toolActivityLabel', () => {
     expect(toolActivityLabel('retrieval__search_internal_knowledge', 'Searched the knowledge base')).toBe('Searched the knowledge base');
   });
 
+  it('a built-in still waiting on the person’s answer says what it is about to do, never that it is done', () => {
+    expect(toolActivityLabel('pipeshub@memory/forget_memory', undefined, 'awaiting_approval')).toBe('Forgetting a memory');
+    expect(toolActivityLabel('pipeshub@memory/forget_memory', undefined, 'completed')).toBe('Forgot a memory');
+    expect(toolActivityLabel('pipeshub@memory/forget_memory')).toBe('Forgot a memory');
+    expect(toolActivityLabel('mcp_e2esaas_create_ticket', 'E2Esaas · create_ticket', 'awaiting_approval')).toBe('Create ticket');
+  });
+
   it('an MCP call names its tool; the server is the chip', () => {
     expect(toolActivityLabel('mcp_e2esaas_create_ticket', 'E2Esaas · create_ticket')).toBe('Create ticket');
     expect(extractToolsetLabel('mcp_e2esaas_create_ticket', 'E2Esaas · create_ticket')).toBe('E2Esaas');

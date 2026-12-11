@@ -403,6 +403,12 @@ describe('toolActivityLabel — derived, model-independent labels', () => {
     expect(toolActivityLabel({ type: 'tool_call', toolName: 'run_code', displayName: 'Ran code' })).toBe('Ran code');
   });
 
+  it('a built-in paused on the person’s answer says what it is about to do, and what it did only once it ran', () => {
+    const forget = { type: 'tool_call', toolName: 'pipeshub@memory/forget_memory', displayName: 'Forgot a memory' } as const;
+    expect(toolActivityLabel({ ...forget, status: 'awaiting_approval' })).toBe('Forgetting a memory');
+    expect(toolActivityLabel({ ...forget, status: 'completed' })).toBe('Forgot a memory');
+  });
+
   it('names a built-in by its action when displayName is absent (TOOLNAMES)', () => {
     expect(toolActivityLabel({ type: 'tool_call', toolName: 'web_search' })).toBe('Searched the web');
     expect(toolActivityLabel({ type: 'tool_call', toolName: 'retrieval__search_internal_knowledge' })).toBe(

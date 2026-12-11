@@ -62363,7 +62363,7 @@ paths:
                 format: binary
         '400':
           description: |
-            The `text` field is empty or only whitespace.
+            The `text` field is missing, null, empty or only whitespace ("text is required").
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -62400,8 +62400,8 @@ paths:
                 $ref: '#/components/schemas/SpeechProxyError'
         '422':
           description: |
-            The JSON body fails the speech service's validation - `text` is missing, or a
-            field has the wrong type. `detail` carries the one-line summary of what to fix.
+            The JSON body fails the speech service's validation - a field has the wrong
+            type. `detail` carries the one-line summary of what to fix.
           content:
             application/json:
               schema:
