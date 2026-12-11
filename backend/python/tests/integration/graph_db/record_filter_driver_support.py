@@ -256,7 +256,7 @@ def _path_world(path: str, n: int, legal: set[int], seed: int) -> World:
     return w
 
 
-async def check_narrow_searches_by_access_path(store: Store) -> None:
+async def check_narrow_searches_by_access_path(store: Store, sizes: tuple[int, ...] = (3, 8, 40)) -> None:
     """A search that keeps a fraction of what the reader reaches, by a grant on each record or through a space: a department
     filter, one nothing matches and a date window. A ceiling equal to the answer completes with exactly it; one below is
     incomplete. The same on every store."""
@@ -264,7 +264,7 @@ async def check_narrow_searches_by_access_path(store: Store) -> None:
 
     g = store.provider
     for path in ("direct", "space"):
-        for n in (3, 8, 40):
+        for n in sizes:
             for seed in range(2):
                 rng = random.Random(1000 * n + seed)
                 w = _path_world(path, n, set(rng.sample(range(n), rng.randint(1, max(1, n // 4)))), seed)

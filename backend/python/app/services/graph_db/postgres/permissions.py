@@ -1028,7 +1028,7 @@ class PermissionsMixin(PgBase):
                 rest = sorted(ids - have)
                 return (ids & have) | {r["id"] for i in range(0, len(rest), _CHECK_CHUNK * 5) for r in await walked_rows(tx, rest[i:i + _CHECK_CHUNK * 5], "")}
 
-            by_class, walked_apps = await _kg_admitted(tx, org, sorted(level), access, cap=access_sql.walk_bound(cap))
+            by_class, walked_apps = await _kg_admitted(tx, org, sorted(level), access, cap=cap, keep=read_by_search if cap is not None else None)
             reached, below = await access_sql.reachable_records(tx, org, access, walked_apps, cap=cap, keep=read_by_search) if walked_apps else (set(), {})
             for a, (sure, undecided) in by_class.items():
                 below[a] = sure      # admitted by its class in this snapshot: what the access check answers for it
@@ -1045,7 +1045,8 @@ class PermissionsMixin(PgBase):
             whole = [a for a in (*kbs, *wide) if a in sizes and 2 * found[a] >= sizes[a]]
             for a in whole:
                 if a in wide:
-                    below[a] = await access_sql.records_below_app(tx, org, a, granted, opens=True, cap=None if cap is None else 2 * int(access_sql.walk_bound(cap)) + 2)
+                    below[a] = await access_sql.records_below_app(tx, org, a, granted, opens=True, cap=None if cap is None else 2 * int(cap) + 2,
+                                                                     keep=read_by_search if cap is not None else None)
             walked = [i for i in sorted(reached) if i not in have]
             for i in range(0, len(walked), _CHECK_CHUNK * 5):
                 rows += await walked_rows(tx, walked[i:i + _CHECK_CHUNK * 5])
@@ -1081,11 +1082,11 @@ class PermissionsMixin(PgBase):
 # a class the viewer's grants meet with no grant of the record's own ($4) or one that needs the record's own grant ($5, $6).
 _KG_ADMITTED = f"""/* pipeshub:kg.accessible_records */ SELECT r.id FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.kind = 3 AND {kgl.LIVE} AND {kgl.DECIDED}
     AND NOT r.class_id = ANY($3::bigint[]) AND (r.class_id = ANY($4::bigint[]) OR (r.class_id = ANY($5::bigint[]) AND r.id = ANY($6::text[])))
-    LIMIT $7"""
+    AND r.id > $8 ORDER BY r.id LIMIT $7"""
 
 
 async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any], *,
-                       cap: int | None = None) -> tuple[dict[str, tuple[set[str], set[str]]], list[str]]:
+                       cap: int | None = None, keep: Callable[[set[str]], Awaitable[set[str]]] | None = None) -> tuple[dict[str, tuple[set[str], set[str]]], list[str]]:
     """For each record-level connector kg serves in this snapshot: the records its classes admit, and the few rows no class decides (the access check's). Every other
     connector, and one with more undecided rows or classes than a listing evaluates, is left to the walk (the second value)."""
     if not kg_read.enabled() or current_or_system().kind == "system":
@@ -1103,8 +1104,16 @@ async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any]
             rest.append(a)
             continue
         own = sorted(access["by_connector"].get(a) or [])
-        admitted = await tx.fetch(_KG_ADMITTED, org, sk, unvouched, sorted(sets["plain"]), sorted(sets["own"]), own,
-                                  None if cap is None else cap + 1)  # LIMIT NULL reads every row
-        access_sql.over_cap(cap, len(admitted))
-        out[a] = ({r["id"] for r in admitted}, set(undecided))
+        admitted_ids: set[str] = set()
+        after = ""
+        while True:      # a page of ids at a time (keyset on the id): with ``keep`` the search's filters decide each page and ``cap`` counts the admitted ones
+            page = await tx.fetch(_KG_ADMITTED, org, sk, unvouched, sorted(sets["plain"]), sorted(sets["own"]), own,
+                                  access_sql.WALK_NODE_BOUND if keep is not None else (None if cap is None else cap + 1), after)  # LIMIT NULL reads every row
+            ids = {r["id"] for r in page}
+            admitted_ids |= await keep(ids) if keep is not None else ids
+            access_sql.over_cap(cap, len(admitted_ids))
+            if keep is None or len(page) < access_sql.WALK_NODE_BOUND:
+                break
+            after = page[-1]["id"]
+        out[a] = (admitted_ids, set(undecided))
     return out, rest
