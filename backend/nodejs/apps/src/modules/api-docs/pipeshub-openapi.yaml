@@ -23886,6 +23886,12 @@ components:
       type: string
       enum: [llm, embedding, ocr, slm, reasoning, multiModal, imageGeneration, tts, stt, decision]
       description: Type of AI model
+    SavableModelType:
+      type: string
+      enum: [llm, embedding, imageGeneration, tts, stt, decision]
+      description: |
+        Type a model can be added or edited as: the types the AI service can health-check.
+        Stored models of the other model types can still be read, deleted and made default.
     AIModelProviderConfig:
       type: object
       additionalProperties: false
@@ -25581,7 +25587,7 @@ components:
         - configuration
       properties:
         modelType:
-          $ref: '#/components/schemas/ModelType'
+          $ref: '#/components/schemas/SavableModelType'
         provider:
           type: string
           minLength: 1
@@ -86523,7 +86529,7 @@ paths:
               required: [modelType, provider, configuration, models]
               properties:
                 modelType:
-                  type: string
+                  $ref: '#/components/schemas/SavableModelType'
                 provider:
                   type: string
                 configuration:
@@ -87059,7 +87065,7 @@ paths:
           in: path
           required: true
           schema:
-            $ref: '#/components/schemas/ModelType'
+            $ref: '#/components/schemas/SavableModelType'
         - name: modelKey
           in: path
           required: true

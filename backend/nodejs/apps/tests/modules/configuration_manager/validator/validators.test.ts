@@ -626,7 +626,7 @@ describe('configuration_manager/validator/validators', () => {
     const issuesOf = (result: { success: boolean; error?: { issues: { message: string; path: PropertyKey[] }[] } }) =>
       result.success ? [] : result.error!.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`)
 
-    for (const type of ['llm', 'ocr']) {
+    for (const type of ['llm', 'tts']) {
       it(`add: refuses a non-null rateLimit on ${type}`, () => {
         const result = addProviderRequestSchema.safeParse({
           body: { modelType: type, provider: 'openAI', configuration: { model: 'm', rateLimit: limit } },
