@@ -13,6 +13,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.services import conversation_redaction_intents as intents
 from app.exceptions.indexing_exceptions import IndexingError
 from app.modules.indexing import conversation_redaction as mod
+from tests.support.config_double import bridge_cas_class
 from tests.unit.services.messaging.test_record_delete_guard import LIVE, ORG, REC, World
 
 pytestmark = pytest.mark.unit
@@ -109,6 +110,7 @@ async def test_a_late_delete_of_an_id_live_again_still_redacts_the_earlier_life_
 # --- the intent of a connector or knowledge base delete ---------------------------------------------------------
 
 
+@bridge_cas_class
 class Kv:
     """A key-value store: what set_config, get_config, delete_config and list_keys_in_directory do."""
 
