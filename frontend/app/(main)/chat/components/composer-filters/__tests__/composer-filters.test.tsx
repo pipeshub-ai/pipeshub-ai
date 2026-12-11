@@ -489,6 +489,20 @@ describe('review round: lookups, keys and Undo', () => {
     await waitFor(() => expect(toastDismiss).toHaveBeenCalledWith('toast-1'));
   });
 
+  it('Undo is withdrawn when New chat leaves the conversation it would restore', async () => {
+    useChatStore.setState({ activeSlotId: 'slot-1' });
+    filters().setPeople('slot-1', [{ id: 'p-priya', name: 'Priya Shah' }]);
+    searchPeople.mockResolvedValue([PRIYA]);
+    wrap(<Host />);
+    await screen.findByText('Priya Shah');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    await act(async () => undefined);
+    expect(toastDismiss).not.toHaveBeenCalled();
+    // New chat: Undo would refill the old conversation, not the empty composer the user now sees.
+    act(() => useChatStore.setState({ activeSlotId: null }));
+    await waitFor(() => expect(toastDismiss).toHaveBeenCalledWith('toast-1'));
+  });
+
   it('Undo in an existing conversation is not withdrawn by anything but a pick', async () => {
     useChatStore.setState({ activeSlotId: 'slot-1' });
     filters().setPeople('slot-1', [{ id: 'p-priya', name: 'Priya Shah' }]);

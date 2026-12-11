@@ -55,8 +55,9 @@ export function useNewChatStartsEmpty(key: string): void {
   const prev = useRef(key);
   const current = useRef(key);
   useEffect(() => {
-    // The first question made a slot and took the new chat's filters: Undo would write to the key that is gone.
-    if (isNewChatKey(prev.current) && !isNewChatKey(key) && undoToastId) {
+    // Undo restores the conversation it was made in; once another one is active (the first question adopted the
+    // new chat, New chat, or another conversation) it would refill filters the user no longer sees.
+    if (prev.current !== key && undoToastId) {
       toast.dismiss(undoToastId);
       undoToastId = null;
     }
