@@ -354,24 +354,38 @@ def runtime_visibility(context: "AgentContext") -> SkillVisibility:
     return SkillVisibility.of(skill_viewers(context), shared=context.agent_skills or ())
 
 
+async def _is_callers_user_here(context: "AgentContext", key: str) -> bool:
+    """Whether `key` names the caller's own user record in the run's org: the record's org is this org and its
+    account id is the caller's. A failed read answers no."""
+    from app.config.constants.arangodb import CollectionNames
+    from app.core.org_context import org_of
+
+    if not context.org_id or not context.user_id:
+        return False
+    try:
+        user = await context.graph_provider.get_document(key, CollectionNames.USERS.value)
+    except Exception:
+        return False
+    return isinstance(user, dict) and org_of(user) == context.org_id and user.get("userId") == context.user_id
+
+
 async def run_user_key(context: "AgentContext") -> str | None:
     """The asker's graph user key, the kind of id a skill's `createdBy` holds: the one the route read
     with the user's details, else read from the user record (and kept on the context). None when there
     is no such user, the user is in another org, or the read failed. `context.user_id` is the account id,
     never a stand-in for it."""
-    key = getattr(context, "user_key", "") or ""
-    if key:
-        return key
     from app.core.org_context import org_of
 
-    # The details the route read (`AgentContext.from_state` takes the key from them the same way), when they name
-    # this org; otherwise the user record is read.
+    # A key the route read (kept on the context, or in the user's details) is used only when it names the caller's
+    # own user in this org: one account can have a user in several orgs, and the route's details may carry another.
     info = getattr(context, "user_info", None)
-    if isinstance(info, dict) and context.org_id and org_of(info) == context.org_id:
-        for field in ("_key", "userKey"):
-            if isinstance(info.get(field), str) and info[field]:
-                context.user_key = info[field]
-                return info[field]
+    read = [getattr(context, "user_key", "")]
+    if isinstance(info, dict):
+        read += [info.get("_key"), info.get("userKey")]
+    for key in dict.fromkeys(k for k in read if isinstance(k, str) and k):
+        if await _is_callers_user_here(context, key):
+            context.user_key = key
+            return key
     from app.edition_config import user_lookup_scope
     from app.utils.user_lookup import get_caller_user
 

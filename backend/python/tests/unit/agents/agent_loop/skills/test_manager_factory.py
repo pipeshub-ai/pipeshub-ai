@@ -207,6 +207,14 @@ class TestSyncBuiltinSkills:
         manager.refresh.assert_not_called()
 
 
+# Graph users by key: the caller "u" in org "o", the same account in another org, another member of "o".
+_USERS = {
+    "key-u": {"_key": "key-u", "orgId": "o", "userId": "u"},
+    "key-u-elsewhere": {"_key": "key-u-elsewhere", "orgId": "other-org", "userId": "u"},
+    "key-other": {"_key": "key-other", "orgId": "o", "userId": "someone-else"},
+}
+
+
 class TestBuildRuntimeSkillManager:
     @pytest.mark.asyncio
     async def test_returns_none_when_no_graph_provider(self) -> None:
@@ -283,7 +291,7 @@ class TestBuildRuntimeSkillManager:
         )
 
         graph = MagicMock()
-        graph.get_document = AsyncMock(return_value=None)
+        graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: _USERS.get(key))
         context = SimpleNamespace(
             graph_provider=graph, org_id="o", user_id="u", user_key="key-u", retrieval_service=MagicMock(),
             agent_skills=["team-playbook"],
@@ -300,20 +308,27 @@ class TestBuildRuntimeSkillManager:
         assert kwargs["account_id"] == "u"
 
     @pytest.mark.asyncio
-    async def test_the_key_comes_from_the_users_details_only_in_their_own_org(self) -> None:
+    async def test_a_key_from_the_request_is_used_only_when_it_is_the_callers_user_in_this_org(self) -> None:
+        """The key the route read (on the context or in the details) is checked against its user record: another
+        member's key, the caller's own user in another org, or no record at all falls back to the org-scoped
+        lookup, which here finds the caller only in another org."""
         from types import SimpleNamespace
 
         from app.agents.agent_loop.skills.manager_factory import run_user_key
 
         graph = MagicMock()
-        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "key-elsewhere", "orgId": "other-org"})
-        for info in ({"_key": "key-u"}, {"_key": "key-u", "orgId": "other-org"}):
-            context = SimpleNamespace(graph_provider=graph, org_id="o", user_id="u", user_key="", user_info=info)
-            assert await run_user_key(context) is None
-        context = SimpleNamespace(
-            graph_provider=graph, org_id="o", user_id="u", user_key="", user_info={"_key": "key-u", "orgId": "o"},
-        )
-        assert await run_user_key(context) == "key-u"
+        graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: _USERS.get(key))
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "key-u-elsewhere", "orgId": "other-org", "userId": "u"})
+        for cached, info in (
+            ("key-other", {}), ("key-u-elsewhere", {}), ("key-gone", {}),
+            ("", {"_key": "key-other", "orgId": "o"}), ("", {"userKey": "key-u-elsewhere", "orgId": "o"}),
+        ):
+            context = SimpleNamespace(graph_provider=graph, org_id="o", user_id="u", user_key=cached, user_info=info)
+            assert await run_user_key(context) is None, (cached, info)
+        for cached, info in (("key-u", {}), ("", {"_key": "key-u"}), ("key-u-elsewhere", {"userKey": "key-u"})):
+            context = SimpleNamespace(graph_provider=graph, org_id="o", user_id="u", user_key=cached, user_info=info)
+            assert await run_user_key(context) == "key-u", (cached, info)
+            assert context.user_key == "key-u"
 
     @pytest.mark.asyncio
     async def test_an_account_id_that_is_someones_key_is_not_an_alias(self) -> None:
@@ -324,7 +339,7 @@ class TestBuildRuntimeSkillManager:
         )
 
         graph = MagicMock()
-        graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: {"_key": "u", "orgId": "o"} if key == "u" else None)
+        graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: {**_USERS, "u": {"_key": "u", "orgId": "o"}}.get(key))
         context = SimpleNamespace(
             graph_provider=graph, org_id="o", user_id="u", user_key="key-u", retrieval_service=MagicMock(),
             agent_skills=None,

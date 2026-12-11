@@ -94,6 +94,40 @@ class TestTheUserDetailsOnTheRequest:
         assert _names(manager) == {BOB_SKILL, BUILTIN}
 
 
+class TestAnAccountWithAUserInTwoOrgs:
+    """The route may read the account's user in another org: that key never becomes this run's owner."""
+
+    BOB_ELSEWHERE = "3f9e2db0-0000-4000-8000-0000000000b2"
+
+    async def _graph(self) -> Any:  # noqa: ANN401
+        graph = await _graph()
+        graph._col("users")[self.BOB_ELSEWHERE] = {
+            "id": self.BOB_ELSEWHERE, "_key": self.BOB_ELSEWHERE, "userId": BOB_ACCOUNT, "orgId": OTHER_ORG,
+        }
+        return graph
+
+    @pytest.mark.parametrize("where", ["context", "details"])
+    async def test_the_other_orgs_key_is_replaced_by_this_orgs_user(self, where: str) -> None:
+        graph = await self._graph()
+        info = {"userId": BOB_ACCOUNT, "orgId": ORG}
+        if where == "details":
+            info["_key"] = self.BOB_ELSEWHERE
+        context = _context(graph, BOB_ACCOUNT, self.BOB_ELSEWHERE if where == "context" else "", user_info=info)
+        manager = await _run(context)
+
+        await manager.queue_candidate(_candidate("cand-two-orgs"))
+        assert graph._col("agentSkillCandidates")["cand-two-orgs"]["proposedBy"] == BOB_KEY
+        assert context.user_key == BOB_KEY
+        assert _names(manager) == {BOB_SKILL, BUILTIN}
+
+    async def test_another_members_key_on_the_context_is_not_taken(self) -> None:
+        graph = await self._graph()
+        manager = await _run(_context(graph, BOB_ACCOUNT, ALICE_KEY))
+
+        assert _names(manager) == {BOB_SKILL, BUILTIN}
+        await _sees_nothing_of_alices(manager)
+
+
 class TestMissingIds:
     @pytest.mark.parametrize("account", ["", None])
     @pytest.mark.parametrize("info", [{}, None, {"_key": "", "orgId": ORG}])
