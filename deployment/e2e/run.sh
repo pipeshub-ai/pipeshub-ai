@@ -96,6 +96,14 @@
 # E2E_FAULT=<service> breaks exactly that service (the "did not come up"
 # message is a test case, ST-2): node, connectors, query, model-gateway,
 # neo4j, qdrant, sandbox-broker, egress-proxy, pxh-fake-llm, ui.
+#
+# A deployment that needs more than this tree's stack adds it with two settings, read when a stack is made and kept
+# in its env file, so every later command on a stack left up uses them too:
+#   E2E_EXTRA_COMPOSE=<file>[:<file>...]  more Compose files for every compose call of the stack, after the lane's own
+#   E2E_STACK_HOOK=<script>               run once with bash when a stack is made, after its env file is written and
+#                                         before anything starts (E2E_WORK: the run's folder, E2E_ENV_FILE: the env
+#                                         file, which it may add lines to); a failure stops the run
+# A relative path is read from the repository root. Neither is set by default.
 # ==============================================================================
 set -euo pipefail
 
@@ -241,6 +249,8 @@ compose() {
   [[ "$(envv E2E_DOC_STORE)" == "postgres" ]] && files+=(-f "$PG_OVERLAY")
   [[ "$(envv E2E_AIRGAP)" == "1" ]] && files+=(-f "$AIRGAP_OVERLAY")
   [[ "$(envv E2E_FAKE_GIT)" == "1" ]] && files+=(-f "$FAKEGIT_OVERLAY")
+  local extra
+  for extra in $(envv E2E_EXTRA_COMPOSE | tr ':' ' '); do files+=(-f "$(from_root "$extra")"); done
   # A compose call before a run has its folder (a test, `clean`) has no networks.yml yet.
   [[ -n "${WORK:-}" && -f "$WORK/networks.yml" ]] && files+=(-f "$WORK/networks.yml")
   for profile in $(envv COMPOSE_PROFILES | tr ',' ' '); do profiles+=(--profile "$profile"); done
@@ -310,6 +320,20 @@ stack_trust_root() {
   PYTHONPATH="$E2E_SITE_PACKAGES" python3 "$ROOT/scripts/engines/sign_vendor_rules.py" --test-root "$WORK/test-trust" \
     >"$WORK/test-trust.key-id" || die "could not sign the ACP profiles with the stack's test root"
   say "ACP profiles signed with the stack's test root $(cat "$WORK/test-trust.key-id")"
+}
+
+# A path from E2E_EXTRA_COMPOSE or E2E_STACK_HOOK: absolute as given, else from the repository root.
+from_root() { if [[ "$1" == /* ]]; then printf '%s' "$1"; else printf '%s/%s' "$ROOT" "$1"; fi; }
+
+# E2E_STACK_HOOK (see the header): once, when the stack is made.
+stack_hook() {
+  local hook
+  hook="$(envv E2E_STACK_HOOK)"
+  [[ -n "$hook" ]] || return 0
+  hook="$(from_root "$hook")"
+  [[ -f "$hook" ]] || die "E2E_STACK_HOOK: no script at $hook"
+  E2E_WORK="$WORK" E2E_ENV_FILE="$ENV_FILE" bash "$hook" || die "E2E_STACK_HOOK: $hook failed"
+  chmod 600 "$ENV_FILE"
 }
 
 # The store and deployment factors of a stack profile (04 §4.1; scripts/e2e_covering_array.py STACKS), as the
@@ -715,10 +739,14 @@ PG_ADMIN_PASSWORD=$(rand 16)
 PG_MIGRATE_PASSWORD=$(rand 16)
 PG_NODE_PASSWORD=$(rand 16)
 PG_JOBS_PASSWORD=$(rand 16)
+# What a deployment adds to the stack (see the header); empty: nothing.
+E2E_EXTRA_COMPOSE=${E2E_EXTRA_COMPOSE:-}
+E2E_STACK_HOOK=${E2E_STACK_HOOK:-}
 EOF
   write_public_url
   chmod 600 "$ENV_FILE"
   stack_trust_root
+  stack_hook
 }
 
 # FRONTEND_PUBLIC_URL and ALLOWED_ORIGINS from the env file's E2E_PUBLIC_URL. Node serves the UI (the image's layout), so
