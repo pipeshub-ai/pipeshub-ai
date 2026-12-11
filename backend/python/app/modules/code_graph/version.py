@@ -42,7 +42,8 @@ __all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "PARSER_VERSION"]
 # or a property setter).
 # 2026.12.12: a span ends on its own last line, not the next definition's first (its indentation is the next
 # span's); a Python parse with errors re-reads Cython statements masked (.pyx/.pxd).
-# 2026.12.13: Python attribute reads and assignments on `self` or a typed receiver are CALLS facts (read/write);
+# 2026.12.13: Python attribute reads and assignments on `self` or a typed receiver are CALLS facts (read/write),
+# except a closed same-file class's own plain `self` attributes and builtin-typed receivers;
 # a Python decorator's CALLS fact has context "decorator".
 # A Python property's setter/deleter methods carry the modifier "setter"/"deleter".
 PARSER_VERSION = "2026.12.13"
