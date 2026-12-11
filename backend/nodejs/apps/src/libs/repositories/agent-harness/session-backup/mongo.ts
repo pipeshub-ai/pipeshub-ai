@@ -63,8 +63,14 @@ const sessionDocuments = (selection: Selection): Filter<Document> => {
 
 /** In order: later selectors read what earlier ones found (run ids, stream ids, citation ids). */
 const SELECTORS: ReadonlyArray<[string, (s: Selection) => Filter<Document>]> = [
-  ['agentRuns', (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } })],
-  ['sessionEvents', (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } })],
+  [
+    'agentRuns',
+    (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } }),
+  ],
+  [
+    'sessionEvents',
+    (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } }),
+  ],
   [
     'chatSessionMessages',
     (s) => ({
@@ -79,8 +85,14 @@ const SELECTORS: ReadonlyArray<[string, (s: Selection) => Filter<Document>]> = [
   ],
   ['conversations', sessionDocuments],
   ['agentconversations', sessionDocuments],
-  ['agentNextRuns', (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } })],
-  ['agentEvents', (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } })],
+  [
+    'agentNextRuns',
+    (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } }),
+  ],
+  [
+    'agentEvents',
+    (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } }),
+  ],
   [
     'agentCommandReceipts',
     (s) => ({ orgId: s.orgId, runId: { $in: s.runIds } }),
@@ -126,8 +138,14 @@ const SELECTORS: ReadonlyArray<[string, (s: Selection) => Filter<Document>]> = [
       },
     }),
   ]),
-  ['agentWorkspaceKeys', (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } })],
-  ['agentEventCounters', (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } })],
+  [
+    'agentWorkspaceKeys',
+    (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } }),
+  ],
+  [
+    'agentEventCounters',
+    (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } }),
+  ],
   [
     'sessionStreamCounters',
     (s) => ({ orgId: s.orgId, streamId: { $in: s.streamIds } }),
@@ -294,18 +312,14 @@ export class MongoSessionBackup {
         'the manifest digest does not match',
       );
     }
-    const present = await this.db
-      .collection('agentRuns')
-      .findOne({
-        orgId: manifest.orgId,
-        sessionId: { $in: spellingsOf(manifest.sessionId) },
-      });
-    const events = await this.db
-      .collection('sessionEvents')
-      .findOne({
-        orgId: manifest.orgId,
-        sessionId: { $in: spellingsOf(manifest.sessionId) },
-      });
+    const present = await this.db.collection('agentRuns').findOne({
+      orgId: manifest.orgId,
+      sessionId: { $in: spellingsOf(manifest.sessionId) },
+    });
+    const events = await this.db.collection('sessionEvents').findOne({
+      orgId: manifest.orgId,
+      sessionId: { $in: spellingsOf(manifest.sessionId) },
+    });
     if (present !== null || events !== null) {
       throw new SessionBackupRefused(
         'session_exists',
