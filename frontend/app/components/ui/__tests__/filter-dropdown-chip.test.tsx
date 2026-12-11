@@ -86,7 +86,7 @@ describe('FilterDropdown chip', () => {
 
   it('every locale has a plural form for each count it can see', () => {
     const langs = Object.keys(i18n.options.resources ?? {});
-    expect(langs.length).toBe(10);
+    expect(langs.length).toBe(11);
     for (const lang of langs) {
       for (const n of [1, 2, 3, 5, 21]) {
         const word = i18n.t('search.filters.authorsPlural', { count: n, lng: lang });
