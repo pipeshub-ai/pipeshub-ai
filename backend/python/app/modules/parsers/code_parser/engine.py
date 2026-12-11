@@ -2008,10 +2008,12 @@ def _values_of(holder: Node) -> list[Node]:
     return [v for v in values if v is not None]
 
 
-def _is_accessor(def_node: Node | None, decorators: tuple[str, ...]) -> bool:
-    """A method read like an attribute, `@property`/`cached_property` or a `get`/`set` accessor:
-    `self.text` runs it there and then, nothing is handed over (a setter shares its getter's name)."""
-    if any(d.lstrip("@").strip().rsplit(".", 1)[-1] in _ACCESSOR_DECORATORS for d in decorators):
+def _is_accessor(def_node: Node | None, decorators: tuple[str, ...], aliases: frozenset[str] = frozenset()) -> bool:
+    """A method read like an attribute, `@property`/`cached_property` (or a name the file imports one as) or a
+    `get`/`set` accessor: `self.text` runs it there and then, nothing is handed over (a setter shares its getter's
+    name)."""
+    if any((name := d.lstrip("@").strip()).rsplit(".", 1)[-1] in _ACCESSOR_DECORATORS or name in aliases
+           for d in decorators):
         return True
     return def_node is not None and def_node.type == "method_definition" \
         and any(c.type in ("get", "set") for c in def_node.children)
@@ -2114,6 +2116,7 @@ class _Walker:
         self._py_classes: dict[str, Node] | None = None
         # class start byte -> (the names its code assigns on `self`, the names of its own properties).
         self._py_class_attrs: dict[int, tuple[set[str], set[str]]] = {}
+        self._py_accessor_aliases: frozenset[str] | None = None
 
     # -- symbols --------------------------------------------------------
 
@@ -2579,7 +2582,8 @@ class _Walker:
             modifiers=self._modifiers(span, kind) if span.kind == "definition" else (),
             is_exported=span.is_exported,
             parent=parent_idx,
-            is_accessor=kind == "method" and _is_accessor(span.def_node, span.decorators),
+            is_accessor=kind == "method" and _is_accessor(span.def_node, span.decorators,
+                                                          self._accessor_aliases(span.def_node)),
             type_param_count=_type_param_count(span.def_node) if span.kind == "definition" else 0,
             owns_facts=span.owns_facts,
         ))
@@ -3121,6 +3125,8 @@ class _Walker:
         if not name or not receiver:
             return
         receiver_type = self._receiver_type(node, receiver, qualifier)
+        if not receiver_type and qualifier != receiver:  # `self.engine.power`: the chain, as a call on it is typed
+            receiver_type = _as_type(_python_chain(_field(node, "object"), self.src, self._python_name_type, 1))
         if qualifier == "self":
             if self._plain_self_attribute(_python_owner_class(node), name):
                 return
@@ -3133,6 +3139,23 @@ class _Walker:
                 byte_offset=node.start_byte, from_symbol=enclosing, to_kind="block", is_member_call=True,
                 receiver=receiver, receiver_type=receiver_type, qualified_prefix=qualifier, context=context,
             ))
+
+    def _accessor_aliases(self, node: Node | None) -> frozenset[str]:
+        """The names a Python file imports a property decorator as: `fcp` of `from functools import
+        cached_property as fcp`."""
+        if self._py_accessor_aliases is None:
+            aliases = set()
+            root = node
+            while root is not None and root.parent is not None:
+                root = root.parent
+            if root is not None and self.cfg.type_table_handler_name == "python":
+                for imported in _nodes_of_types(root, self.cfg, ("aliased_import",)):
+                    name, alias = _field(imported, "name"), _field(imported, "alias")
+                    if name is not None and alias is not None \
+                            and _text(name, self.src).rsplit(".", 1)[-1] in _PY_PROPERTY_DECORATORS:
+                        aliases.add(_text(alias, self.src))
+            self._py_accessor_aliases = frozenset(aliases)
+        return self._py_accessor_aliases
 
     def _plain_self_attribute(self, cls: Node | None, name: str) -> bool:
         """Whether `self.<name>` in *cls* is surely no property: the class assigns it, and neither it nor any base
@@ -3165,7 +3188,7 @@ class _Walker:
             for child in body.named_children if body is not None else ():
                 fn = _field(child, "definition") if child.type == "decorated_definition" else child
                 if fn is not None and fn.type == "function_definition" and _is_accessor(
-                        fn, tuple(_decorators(fn, self.src))):
+                        fn, tuple(_decorators(fn, self.src)), self._accessor_aliases(fn)):
                     accessors.add(_text(_field(fn, "name"), self.src))
             self._py_class_attrs[cls.start_byte] = (assigned, accessors)
         return self._py_class_attrs[cls.start_byte]

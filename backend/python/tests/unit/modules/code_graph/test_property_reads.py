@@ -171,3 +171,58 @@ def test_a_closed_class_own_plain_attribute_and_a_builtin_typed_receiver_give_no
     # Sub's base is elsewhere, so its own `self.count` is kept; `d: dict` is no repo type.
     facts = _access_facts(SUB)
     assert ("count", "write") in facts and ("keys", "read") not in facts
+
+
+CHAIN = b'''
+class Engine:
+    @property
+    def power(self):
+        return 1
+
+    def start(self):
+        return 2
+
+
+class Car:
+    @property
+    def engine(self) -> Engine:
+        return Engine()
+
+    def go(self):
+        self.engine.start()
+        return self.engine.power
+'''
+
+
+async def test_a_property_read_through_a_chained_receiver(graph, index_file) -> None:
+    await index_file("recC", "app/car.py", CHAIN, "python")
+    await _build(graph)
+    edges = set()
+    for edge in graph.code_edges(CALLS):
+        src, dst = (graph.blocks[edge[k].split("/", 1)[1]]["qualifiedName"] for k in ("_from", "_to"))
+        if src == "method:Car.go":
+            edges.add((src, dst))
+    assert edges == {("method:Car.go", "method:Car.engine"), ("method:Car.go", "method:Engine.start"),
+                     ("method:Car.go", "method:Engine.power")}
+
+
+ALIASED = b'''
+from functools import cached_property as fcp
+
+
+class Cfg:
+    @fcp
+    def value(self):
+        return 1
+
+    def use(self):
+        return self.value
+'''
+
+
+async def test_a_property_decorator_imported_under_an_alias(graph, index_file) -> None:
+    await index_file("recA", "app/cfg.py", ALIASED, "python")
+    await _build(graph)
+    assert {(graph.blocks[e["_from"].split("/", 1)[1]]["qualifiedName"],
+             graph.blocks[e["_to"].split("/", 1)[1]]["qualifiedName"]) for e in graph.code_edges(CALLS)} == {
+        ("method:Cfg.use", "method:Cfg.value")}
