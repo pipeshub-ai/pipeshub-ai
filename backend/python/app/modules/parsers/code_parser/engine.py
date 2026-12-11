@@ -2016,7 +2016,10 @@ def _access_contexts(node: Node) -> tuple[str, ...]:
     """What a Python attribute access runs: a write (assignment, unpacking, `for`/`with ... as` target), a read and
     a write (`+=`), a read, or nothing (`del`, a deleter, is not followed)."""
     target, holder = node, node.parent
-    while holder is not None and (holder.type in _TARGET_PATTERNS or holder.type == "parenthesized_expression"):
+    # `(self.x)`, and `[self.x]` / `(self.x, y)` in their expression form (`with cm() as [self.x]`, `del (a, b)`):
+    # a value one stays a read below, as its holder is no binding (`y = [self.x]`, `for v in [self.x]`).
+    while holder is not None and (holder.type in _TARGET_PATTERNS
+                                  or holder.type in ("parenthesized_expression", "list", "tuple")):
         target, holder = holder, holder.parent
     if holder is None or holder.type == "delete_statement" or (
             holder.type == "expression_list" and holder.parent is not None

@@ -480,3 +480,46 @@ async def test_a_repository_class_with_a_typing_name_is_a_typed_receiver(graph, 
     assert {(graph.blocks[e["_from"].split("/", 1)[1]]["qualifiedName"],
              graph.blocks[e["_to"].split("/", 1)[1]]["qualifiedName"]) for e in graph.code_edges(CALLS)} == {
         ("function:use", "method:Sequence.x")}
+
+
+WRAPPED_TARGETS = b'''
+class A:
+    @property
+    def x(self):
+        return 1
+
+    @x.setter
+    def x(self, value):
+        pass
+
+    @x.deleter
+    def x(self):
+        pass
+
+    def bind(self, cm):
+        with cm() as [self.x]:
+            pass
+
+    def drop(self):
+        del (self.x, self.x)
+
+    def loop(self):
+        for v in [self.x]:
+            pass
+
+    def index(self):
+        del self.x[0]
+
+    def build(self):
+        y = [self.x]
+        return y
+'''
+
+
+def test_a_list_or_tuple_wrapped_target_is_a_write_or_nothing() -> None:
+    # `with cm() as [self.x]` assigns, `del (self.x, ...)` reads nothing; a list or tuple holding a value reads it.
+    container = CodeFileParser().parse_to_blocks(WRAPPED_TARGETS, "a.py", "app/a.py", "python")
+    facts = {(block.name, fact["context"]) for block in container.blocks
+             for fact in (block.code_metadata.pending_edges if block.code_metadata else None) or ()
+             if fact.get("toName") == "x" and fact.get("context") in ("read", "write")}
+    assert facts == {("bind", "write"), ("loop", "read"), ("index", "read"), ("build", "read")}
