@@ -203,6 +203,29 @@ describe('FilterBar', () => {
     expect(head.compareDocumentPosition(bo) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it('does not carry a chosen member\'s Other members place into another connector scope', async () => {
+    const BO = { id: 'u-bo', name: 'Bo Chen', isCurrentUser: false, linked: false };
+    vi.spyOn(KnowledgeHubApi, 'searchAuthors').mockImplementation(async ({ connectorIds }) =>
+      connectorIds ? ME_AND_PRIYA : [...ME_AND_PRIYA, BO]);
+    nav.search = new URLSearchParams('view=all-records');
+    useKnowledgeBaseStore.setState({ allRecordsFilter: { authorIds: ['u-bo'] } });
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    const openAuthorTrigger = async () => {
+      fireEvent.click(screen.getAllByRole('button', { name: /Author/ })[0]!);
+      await act(async () => {});
+    };
+    await openAuthorTrigger();
+    await waitFor(() => expect(screen.getAllByText('Other members')).toHaveLength(1));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await act(async () => {});
+
+    // Bo has recent records in app-2: the lookup there does not list Bo, so nothing may say Bo has none.
+    act(() => useKnowledgeBaseStore.setState({ allRecordsFilter: { authorIds: ['u-bo'], connectorIds: ['app-2'] } }));
+    await openAuthorTrigger();
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Bo Chen' })).toBeTruthy());
+    expect(screen.queryByText('Other members')).toBeNull();
+  });
+
   it('shows no Other members heading when every person is linked', async () => {
     lookup();
     renderInTheme(<FilterBar pageViewMode="all-records" />);
