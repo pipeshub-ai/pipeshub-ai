@@ -355,11 +355,15 @@ jobs:
 
       # The OCR route's real-tool suite (tests/unit/modules/ocr/real_tools) runs Tesseract on generated scans; the
       # package lists are fresh from the LibreOffice step. OCRmyPDF comes from the hashed lock, with no Ghostscript.
-      # DejaVu Sans draws the Cyrillic scans of the script-routing cases.
+      # DejaVu Sans draws the Cyrillic scans of the script-routing cases. Hindi is read by Tesseract's Hindi model
+      # (tesseract-ocr-hin); its scans are drawn in Noto Sans Devanagari, Tamil and Bengali (fonts-noto-core) with
+      # Pillow's raqm layout, which loads FriBiDi (libfribidi0) at run time.
       - name: Install Tesseract
         if: ${{ matrix.shard == 'modules' }}
         timeout-minutes: 5
-        run: sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd fonts-dejavu-core
+        run: |
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd \
+            tesseract-ocr-hin fonts-dejavu-core fonts-noto-core libfribidi0
 
       # The default CPU OCR engine's models, pinned by sha256 (the script refuses a file that does not match), as the
       # image bakes them in.
@@ -496,10 +500,11 @@ jobs:
           PIPESHUB_REQUIRE_OCR_TOOLS: '1'
         run: |
           pytest -p no:cacheprovider tests/unit/modules/ocr/real_tools --timeout=600 --junitxml=junit-ocr.xml
-          python3 ../../scripts/assert_no_skips.py junit-ocr.xml --min-tests 64 \
+          python3 ../../scripts/assert_no_skips.py junit-ocr.xml --min-tests 74 \
             --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_real_tools=12' \
-            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_scripts_real=32' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_scripts_real=36' \
             --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_engines_real=12' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_hindi_real=6' \
             --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_view_real_tools=1' \
             --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_images_real=7'
 
