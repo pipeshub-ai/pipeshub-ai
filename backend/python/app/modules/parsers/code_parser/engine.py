@@ -1122,14 +1122,21 @@ def _py_function_types(func: Node, src: bytes, table: dict[str, str], cfg: Langu
 
 
 def _nested_scopes(node: Node) -> list[tuple[int, int]]:
-    """Byte spans of the lambdas, comprehensions and functions under *node*: bodies with a scope of their own."""
+    """Byte spans of the lambdas, comprehensions and functions under *node*: bodies with a scope of their own. A
+    comprehension's first iterable (`f()` of `[x for x in f()]`) runs in the enclosing scope, so is left out."""
     spans, stack = [], list(node.named_children)
     while stack:
         child = stack.pop()
-        if child.type in _VALUE_SCOPE_TYPES:
+        if child.type not in _VALUE_SCOPE_TYPES:
+            stack.extend(child.named_children)
+            continue
+        clause = next((c for c in child.named_children if c.type == "for_in_clause"), None)
+        first = _field(clause, "right") if clause is not None and child.type != "lambda" else None
+        if first is None:
             spans.append((child.start_byte, child.end_byte))
         else:
-            stack.extend(child.named_children)
+            spans += [(child.start_byte, first.start_byte), (first.end_byte, child.end_byte)]
+            stack.append(first)
     return spans
 
 
@@ -1989,16 +1996,22 @@ _UNTYPED_RECEIVERS = frozenset({"Any", "object", "dict", "list", "str", "int", "
                                 "Mapping", "MutableMapping"})
 
 
-def _untyped_receiver(receiver_type: str) -> bool:
+_TYPING_MODULES = frozenset({"typing", "typing_extensions", "collections", "collections.abc", "builtins"})
+
+
+def _untyped_receiver(receiver_type: str, repo_names: frozenset[str] = frozenset()) -> bool:
+    """A builtin or typing receiver type; a name the file binds to its own or an imported class (*repo_names*,
+    `class Sequence`) is none."""
     inner = re.sub(r"^(?:typing\.)?Optional\[(.*)\]$", r"\1", receiver_type.strip())
-    return inner.split("[", 1)[0].split("|", 1)[0].strip().removeprefix("typing.") in _UNTYPED_RECEIVERS
+    name = inner.split("[", 1)[0].split("|", 1)[0].strip()
+    return name.removeprefix("typing.") in _UNTYPED_RECEIVERS and name not in repo_names
 
 
 def _access_contexts(node: Node) -> tuple[str, ...]:
     """What a Python attribute access runs: a write (assignment, unpacking, `for`/`with ... as` target), a read and
     a write (`+=`), a read, or nothing (`del`, a deleter, is not followed)."""
     target, holder = node, node.parent
-    while holder is not None and holder.type in _TARGET_PATTERNS:
+    while holder is not None and (holder.type in _TARGET_PATTERNS or holder.type == "parenthesized_expression"):
         target, holder = holder, holder.parent
     if holder is None or holder.type == "delete_statement" or (
             holder.type == "expression_list" and holder.parent is not None
@@ -2132,6 +2145,7 @@ class _Walker:
         # class start byte -> (the names its code assigns on `self`, the names of its own properties).
         self._py_class_attrs: dict[int, tuple[set[str], set[str]]] = {}
         self._py_accessor_aliases: frozenset[str] | None = None
+        self._py_repo_type_names: frozenset[str] | None = None
 
     # -- symbols --------------------------------------------------------
 
@@ -2646,7 +2660,13 @@ class _Walker:
                               in_type=kind in cfg.method_container_kinds)
             return
 
+        before = len(self.out.pending)
         self._walk_facts(span.def_node, idx)
+        if kind == "field" and cfg.type_table_handler_name == "python":
+            # `cb = lambda: f()`, `[f() for _ in xs]`: these bodies skip the class body a field's value reads.
+            deferred = _nested_scopes(span.def_node)
+            for fact in self.out.pending[before:]:
+                fact.nested_scope = any(a <= fact.byte_offset < b for a, b in deferred)
 
     def _emit_nested(self, body: Node, enclosing: int, chain: tuple[str, ...],
                      *, in_type: bool) -> None:
@@ -3153,7 +3173,7 @@ class _Walker:
         if qualifier == "self":
             if self._plain_self_attribute(_python_owner_class(node), name):
                 return
-        elif not receiver_type or _untyped_receiver(receiver_type):
+        elif not receiver_type or _untyped_receiver(receiver_type, self._repo_type_names(node)):
             return
         contexts = _access_contexts(node)
         for context in contexts:
@@ -3162,6 +3182,26 @@ class _Walker:
                 byte_offset=node.start_byte, from_symbol=enclosing, to_kind="block", is_member_call=True,
                 receiver=receiver, receiver_type=receiver_type, qualified_prefix=qualifier, context=context,
             ))
+
+    def _repo_type_names(self, node: Node) -> frozenset[str]:
+        """The names a Python file binds to a class of its own or imports from a module other than typing's or the
+        standard collections': `class Sequence`, `from app.types import List`."""
+        if self._py_repo_type_names is None:
+            root = node
+            while root.parent is not None:
+                root = root.parent
+            names = {_text(n, self.src) for c in _nodes_of_types(root, self.cfg, ("class_definition",))
+                     if (n := _field(c, "name")) is not None}
+            for stmt in _nodes_of_types(root, self.cfg, ("import_from_statement",)):
+                module = _field(stmt, "module_name")
+                if module is None or _text(module, self.src) in _TYPING_MODULES:
+                    continue
+                for imported in stmt.children_by_field_name("name"):
+                    bound = _field(imported, "alias") if imported.type == "aliased_import" else imported
+                    if bound is not None:
+                        names.add(_text(bound, self.src).rsplit(".", 1)[-1])
+            self._py_repo_type_names = frozenset(names)
+        return self._py_repo_type_names
 
     def _accessor_aliases(self, node: Node | None) -> frozenset[str]:
         """The names a Python file imports a property decorator as: `fcp` of `from functools import

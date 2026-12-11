@@ -421,3 +421,62 @@ async def test_a_property_is_what_its_decorators_build_in_order(graph, index_fil
         ("function:use", "method:C.x"), ("function:use", "method:B.x"),
         ("function:use", "method:Child.y#2"), ("function:use", "method:Child.y"),
         ("function:use", "method:Box.z#3"), ("function:use", "method:Box.z")}
+
+
+PARENTHESIZED = b'''
+class A:
+    @property
+    def x(self):
+        return 1
+
+    @x.setter
+    def x(self, value):
+        pass
+
+    @x.deleter
+    def x(self):
+        pass
+
+    def assign(self):
+        (self.x) = 1
+
+    def bind(self, f):
+        with f as (self.x):
+            pass
+
+    def drop(self):
+        del (self.x)
+'''
+
+
+def test_a_parenthesized_target_is_still_a_write() -> None:
+    # `(self.x) = 1` and `with f as (self.x)` assign; `del (self.x)` reads nothing.
+    container = CodeFileParser().parse_to_blocks(PARENTHESIZED, "a.py", "app/a.py", "python")
+    facts = {(block.name, fact["context"]) for block in container.blocks
+             for fact in (block.code_metadata.pending_edges if block.code_metadata else None) or ()
+             if fact.get("toName") == "x" and fact.get("context") in ("read", "write")}
+    assert facts == {("assign", "write"), ("bind", "write")}
+
+
+TYPING_NAMED = b'''
+from typing import Mapping
+
+
+class Sequence:
+    @property
+    def x(self):
+        return 1
+
+
+def use(v: Sequence, m: Mapping):
+    return v.x, m.x
+'''
+
+
+async def test_a_repository_class_with_a_typing_name_is_a_typed_receiver(graph, index_file) -> None:
+    # `Sequence` here is the file's own class; `Mapping` is typing's, so `m.x` stays untyped.
+    await index_file("recT", "app/t.py", TYPING_NAMED, "python")
+    await _build(graph)
+    assert {(graph.blocks[e["_from"].split("/", 1)[1]]["qualifiedName"],
+             graph.blocks[e["_to"].split("/", 1)[1]]["qualifiedName"]) for e in graph.code_edges(CALLS)} == {
+        ("function:use", "method:Sequence.x")}

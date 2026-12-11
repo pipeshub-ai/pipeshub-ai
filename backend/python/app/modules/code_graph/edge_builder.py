@@ -1241,7 +1241,7 @@ class _Builder:
         first, top-down: the class's own definition of *name* above the use. A method body never sees it."""
         row = self.index.rows.get(block_id)
         if row is None or not row.parent_block_id or row.parent_block_id not in self.index.type_blocks \
-                or (row.kind in CALLABLE_KINDS and fact.get("context") != DECORATOR):
+                or (row.kind in CALLABLE_KINDS and fact.get("context") != DECORATOR) or fact.get("nestedScope"):
             return None
         line = fact.get("line") or 0
         indirect = fact.get("relation") == _INDIRECT

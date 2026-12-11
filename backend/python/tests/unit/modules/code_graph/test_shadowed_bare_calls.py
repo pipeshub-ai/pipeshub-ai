@@ -286,3 +286,28 @@ async def test_a_class_body_alias_of_a_property_is_its_getter(graph, index_file)
     assert {(graph.blocks[e["_from"].split("/", 1)[1]]["qualifiedName"],
              graph.blocks[e["_to"].split("/", 1)[1]]["qualifiedName"])
             for e in graph.code_edges(RecordRelations.INDIRECT_CALL.value)} == {("field:F.left", "method:F.left_expr")}
+
+
+NESTED_FIELD_SCOPES = b'''
+def f():
+    return 0
+
+
+class C:
+    def f():
+        return 1
+
+    callback = lambda: f()
+    values = [f() for _ in range(1)]
+    firsts = [x for x in f()]
+'''
+
+
+async def test_a_lambda_or_comprehension_in_a_class_field_skips_the_class_body(graph, index_file) -> None:
+    # A lambda's or comprehension's body has its own scope, which skips the class body; a comprehension's first
+    # iterable is evaluated in the class body.
+    await index_file("recC", "app/c.py", NESTED_FIELD_SCOPES, "python")
+    await _build(graph)
+    edges = {(e["_from"].partition("/")[2], e["_to"].partition("/")[2]) for e in graph.code_edges(CALLS)}
+    assert _callers_of(graph, edges, "method:C.f") == {"field:C.firsts"}
+    assert _callers_of(graph, edges, "function:f") == {"field:C.callback", "field:C.values"}

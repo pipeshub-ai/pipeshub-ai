@@ -174,6 +174,8 @@ class PendingEdgeFact:
     # header span, but it is the *class* that inherits, so heritage edges stay on
     # the container rather than sliding onto its header block.
     pinned: bool = False
+    # Python: written in a class field's lambda or comprehension body, whose scope skips the class body.
+    nested_scope: bool = False
 
     def to_dict(self) -> dict:
         out: dict = {
@@ -205,6 +207,8 @@ class PendingEdgeFact:
             out["typeArgs"] = self.type_args
         if self.restrict_to_file:
             out["restrictToFile"] = True
+        if self.nested_scope:
+            out["nestedScope"] = True
         return out
 
 
