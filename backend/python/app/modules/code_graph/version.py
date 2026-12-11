@@ -55,6 +55,7 @@ PARSER_VERSION = "2026.12.9"
 # 2026.12.9: Python bases through a bound module's re-exports (`models.Model`); a name's shadowed definitions
 # are no targets.
 # 2026.12.11: a Python bare call is never a method (a module function of a method's own name).
+# A qualified base through a module's aliased re-export (`pkg.B` for `from .x import A as B`).
 EDGE_RULES_VERSION = "2026.12.11"
 
 # What a code record embeds besides its blocks (class header units, the residue unit). It is folded into code
