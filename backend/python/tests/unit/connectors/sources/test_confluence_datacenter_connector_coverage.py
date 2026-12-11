@@ -741,6 +741,7 @@ class TestCreatePermissionFromPrincipal:
     async def test_group_not_found(self):
         c = _conn()
         c.data_entities_processor.get_user_group_by_external_id = AsyncMock(return_value=None)
+        _no_group_named(c)
 
         perm = await c._create_permission_from_principal("group", "grp-x", PermissionType.READ)
         assert perm is None
@@ -752,11 +753,11 @@ class TestCreatePermissionFromPrincipal:
         assert perm is None
 
     @pytest.mark.asyncio
-    async def test_exception_returns_none(self):
+    async def test_a_failed_lookup_raises_instead_of_reading_as_missing(self):
         c = _conn()
         c.data_entities_processor.get_user_by_source_id = AsyncMock(side_effect=Exception("DB error"))
-        perm = await c._create_permission_from_principal("user", "acc-1", PermissionType.READ)
-        assert perm is None
+        with pytest.raises(Exception, match="DB error"):
+            await c._create_permission_from_principal("user", "acc-1", PermissionType.READ)
 
 
 # ===========================================================================
@@ -947,7 +948,8 @@ class TestFetchGroupMembers:
         }))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
         emails = await c._fetch_group_members("g1", "Group 1")
-        assert emails == ["a@t.com"]
+        # A member with neither a user key nor an email can't be told apart: the stored members are kept.
+        assert emails is None
 
     @pytest.mark.asyncio
     async def test_api_failure(self):
@@ -2005,3 +2007,17 @@ class TestProcessWebpageWithUpdateEdgeCases:
         )
         assert result is not None
         assert result.record is None
+
+
+def _no_group_named(c: MagicMock) -> None:
+    """The name fallback finds no group (a successful, empty lookup)."""
+    from collections.abc import AsyncIterator
+    from contextlib import asynccontextmanager
+    tx = MagicMock()
+    tx.get_nodes_by_filters = AsyncMock(return_value=[])
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[MagicMock]:
+        yield tx
+
+    c.data_store_provider.transaction = transaction

@@ -1926,7 +1926,7 @@ class TestConfluenceDataCenterSyncOrder:
 class TestConfluenceDataCenterUserListing:
     def _conn(self, pages: list) -> MagicMock:
         conn = _connector(ConfluenceDataCenterConnector, _user_listing=None, _server_version_unreadable=False)
-        # Before 9.3: /rest/api/user/list, with no active list to read instead.
+        # Before 9.2.5: /rest/api/user/list, with no active list and no "Can use" list to filter it by.
         conn._get_server_version = AsyncMock(return_value=(9, 1, 0))
         responses = [SimpleNamespace(status=status, json=lambda body=body: body) for status, body in pages]
         self.datasource_calls = responses

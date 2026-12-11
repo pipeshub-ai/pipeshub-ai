@@ -24,8 +24,18 @@ from app.connectors.core.base.sync_point.sync_point import (
 )
 from app.connectors.sources.atlassian.core.confluence_access import (
     apply_page_access_to_dependents,
+    group_key,
+    read_page,
+    repeats,
     unresolved_principal_permission,
+    user_key,
     v1_next_start,
+)
+from app.connectors.sources.atlassian.core.confluence_access import (
+    content_id as listed_item_id,
+)
+from app.connectors.sources.atlassian.core.confluence_access import (
+    principal_id as listed_principal_id,
 )
 from app.models.entities import (
     AppUser,
@@ -58,9 +68,19 @@ USE_DATA_CENTER_APIS = True
 # Constant for pseudo-user group prefix
 PSEUDO_USER_GROUP_PREFIX = "[Pseudo-User]"
 
+# The super group: "access all spaces" and "access all pages, including pages with view restrictions"; its
+# "permissions can't be edited" (https://confluence.atlassian.com/doc/global-permissions-overview-138709.html).
+SUPER_GROUP = "confluence-administrators"
+# The groups that hold "Can use" by default (https://confluence.atlassian.com/doc/confluence-groups-139478.html).
+CAN_USE_GROUPS = ("confluence-users", SUPER_GROUP)
+
 
 class ConfluenceDataCenterPermissionsMixin:
     """The permission-reading half of ``ConfluenceDataCenterConnector``."""
+
+    # Restrictions are read this many users and groups at a time, for at most this many pages.
+    _RESTRICTION_PAGE = 200
+    _RESTRICTION_MAX_PAGES = 50
 
     async def _copies_no_source_access(self) -> bool:
         """Without a licence key a company-wide connector reads no access from Confluence. The processor then keeps every
@@ -86,6 +106,7 @@ class ConfluenceDataCenterPermissionsMixin:
             # Pagination variables for groups
             batch_size = 50
             start = 0
+            listed_groups: set = set()
             total_groups_synced = 0
             total_memberships_synced = 0
 
@@ -104,7 +125,17 @@ class ConfluenceDataCenterPermissionsMixin:
                     break
 
                 response_data = response.json()
-                groups_data = response_data.get("results", [])
+                page = read_page(response_data, group_key)
+                if page is None:
+                    # The groups after it would be left unwritten, and a full sync would unlink them.
+                    self.logger.error("Failed to fetch groups: a page of the group listing was not read in full")
+                    self._sync_read_incomplete = True
+                    break
+                groups_data = page.results
+                if repeats(groups_data, group_key, listed_groups):
+                    self.logger.error("Failed to fetch groups: the group listing repeated a page")
+                    self._sync_read_incomplete = True
+                    break
 
                 if not groups_data:
                     break
@@ -116,6 +147,8 @@ class ConfluenceDataCenterPermissionsMixin:
                         group_name = group_data.get("name")
 
                         if not group_name:
+                            # Listed but not nameable by name, the key Data Center uses: unread, not absent.
+                            self._sync_read_incomplete = True
                             continue
 
                         self.logger.debug(f"  Processing group: {group_name} ({group_id})")
@@ -138,6 +171,7 @@ class ConfluenceDataCenterPermissionsMixin:
                         # Create user group
                         user_group = self._transform_to_user_group(group_data)
                         if not user_group:
+                            self._sync_read_incomplete = True  # not written, so a full sync must not unlink it
                             continue
 
                         # Get AppUser objects for members
@@ -318,10 +352,15 @@ class ConfluenceDataCenterPermissionsMixin:
         content_ids_set: set[str] = set()
         batch_size = 100
         page_cursor: Optional[str] = None
+        followed_cursors: set[str] = set()
 
         # Convert millisecond timestamps to ISO-8601 UTC format
-        from_date = datetime.fromtimestamp(start_date_ms / 1000, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
-        to_date = datetime.fromtimestamp(end_date_ms / 1000, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        # To the millisecond: a "to" cut to the second left a change made in the window's last second (a sync that
+        # starts right after it) to the next sync, an interval late.
+        def iso_ms(ms: int) -> str:
+            return datetime.fromtimestamp(ms // 1000, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.') + f"{ms % 1000:03d}Z"
+
+        from_date, to_date = iso_ms(start_date_ms), iso_ms(end_date_ms)
 
         while True:
             datasource = await self._get_fresh_datasource()
@@ -337,11 +376,16 @@ class ConfluenceDataCenterPermissionsMixin:
                 self.logger.warning(f"Failed to fetch audit events: {response.status if response else 'No response'}")
                 return None
 
+            # Documented as {"entities": [...], "pagingInfo": {"lastPage": true, "nextPageCursor": {"cursor": ...}}}
+            # (https://confluence.atlassian.com/jiracore/audit-log-improvements-for-developers-1019401815.html).
+            # Anything else, an empty page included, says nothing about whether this is the last: unread.
             response_data = response.json()
-            audit_records = response_data.get("entities", [])
-
-            if not audit_records:
-                break
+            audit_records = response_data.get("entities") if isinstance(response_data, dict) else None
+            paging_info = response_data.get("pagingInfo") if isinstance(response_data, dict) else None
+            if not isinstance(audit_records, list) or not all(isinstance(r, dict) for r in audit_records) \
+                    or not isinstance(paging_info, dict) or not isinstance(paging_info.get("lastPage"), bool):
+                self.logger.warning("An audit log page came back in an unknown shape; this window is read again next sync")
+                return None
 
             # Process each audit record
             for record in audit_records:
@@ -349,14 +393,19 @@ class ConfluenceDataCenterPermissionsMixin:
                 if content_id:
                     content_ids_set.add(content_id)
 
-            # Check for next page using pageCursor
-            paging_info = response_data.get("pagingInfo", {})
-            if paging_info.get("lastPage", True):
+            if paging_info["lastPage"]:
                 break
 
+            # Documented as an object, "nextPageCursor": {"cursor": "string"}
+            # (https://confluence.atlassian.com/jiracore/audit-log-improvements-for-developers-1019401815.html).
             page_cursor = paging_info.get("nextPageCursor")
-            if not page_cursor:
-                break
+            if isinstance(page_cursor, dict):
+                page_cursor = page_cursor.get("cursor")
+            if not page_cursor or page_cursor in followed_cursors:
+                # A page that is not the last but names no next one, or one already read: the rest can't be read.
+                self.logger.warning("The audit log page names no new next page; this window is read again next sync")
+                return None
+            followed_cursors.add(page_cursor)
 
         return list(content_ids_set)
 
@@ -486,11 +535,15 @@ class ConfluenceDataCenterPermissionsMixin:
                     self.logger.warning(f"Failed to search content by titles: {response.status if response else 'No response'}")
                     continue
 
-                response_data = response.json()
-                content_items = response_data.get("results", [])
+                page = read_page(response.json(), listed_item_id)
+                if page is None:
+                    self.logger.warning(f"The content found by titles was not read in full (batch {i // batch_size + 1})")
+                    has_failures = True
+                    continue
+                content_items = page.results
 
                 # Extract api_base_url from response root for URL construction
-                api_base_url = (response_data.get("_links") or {}).get("base")
+                api_base_url = page.base
 
                 if not content_items:
                     self.logger.debug(f"No content found for titles batch {i // batch_size + 1}")
@@ -711,49 +764,83 @@ class ConfluenceDataCenterPermissionsMixin:
 
     async def _fetch_page_permissions(self, page_id: str) -> Optional[list[Permission]]:
         """
-        Fetch read restrictions defined on this page.
+        Read restrictions set on this page itself, as Permissions; None when they can't be read in full.
 
-        ``relevantViewRestrictions`` also lists ancestor restrictions. Those stay
-        on the ancestor; this page inherits them. A result that names another
-        content id is skipped. Edit restrictions are ignored.
+        ``GET /rest/api/content/{id}/restriction/byOperation/read`` is in the REST docs of every release from
+        9.1.0 to 11.1.0 (https://developer.atlassian.com/server/confluence/rest/v910/api-group-content-restrictions/),
+        unlike ``relevantViewRestrictions``, which 9.1.0 to 9.2.4 do not have. It lists only the page's own
+        restrictions: "the inherited permissions are not listed"
+        (https://jira.atlassian.com/browse/CONFSERVER-99749). Those on an ancestor stay on the ancestor, which
+        this page inherits. Edit restrictions don't limit viewing and are not read.
         """
         if await self._copies_no_source_access():
             return []
-        permissions = []
-
+        seen: set[tuple[str, str]] = set()
+        users: list[dict[str, Any]] = []
+        groups: list[dict[str, Any]] = []
+        start = 0
         try:
-            self.logger.debug(f"Fetching view permissions for page: {page_id}")
-
-            datasource = await self._get_fresh_datasource()
-            response = await datasource.get_page_relevant_view_restrictions_v1(
-                page_id=page_id
-            )
-
-            if not response or response.status != HttpStatusCode.SUCCESS.value:
-                self.logger.error(
-                    f"Could not read view permissions for page {page_id}: "
-                    f"{response.status if response else 'No response'}"
+            for _ in range(self._RESTRICTION_MAX_PAGES):
+                datasource = await self._get_fresh_datasource()
+                response = await datasource.get_content_restriction_by_operation_v1(
+                    page_id, "read", start=start, limit=self._RESTRICTION_PAGE
                 )
+                if not response or response.status != HttpStatusCode.SUCCESS.value:
+                    self.logger.error(
+                        f"Could not read view permissions for page {page_id}: "
+                        f"{response.status if response else 'No response'}"
+                    )
+                    return None
+                data = response.json()
+                restrictions = data.get("restrictions") if isinstance(data, dict) else None
+                if not isinstance(restrictions, dict) or data.get("operation") != "read":
+                    # A body that isn't the documented OperationRestriction is not "unrestricted".
+                    self.logger.error(f"View permissions of page {page_id} came back in an unknown shape")
+                    return None
+                new = False
+                next_starts: list[int] = []
+                for kind, out, identify in (("user", users, user_key), ("group", groups, group_key)):
+                    listing = restrictions.get(kind)
+                    entries_page = read_page(listing, identify)
+                    if entries_page is None:
+                        # A listing that is missing, cut short, or names someone without an id is unread, not empty.
+                        self.logger.error(f"View permissions of page {page_id} came back without a readable {kind} list")
+                        return None
+                    entries = entries_page.results
+                    for entry in entries:
+                        key = (kind, identify(entry))
+                        if key not in seen:
+                            seen.add(key)
+                            new = True
+                            out.append(entry)
+                    # The page size Confluence used, which a system limit may set below ours. Each list goes on while
+                    # it links onward or (PageResponseObject documents no links) comes back full; never past its rows.
+                    size = listing.get("limit") if isinstance(listing.get("limit"), int) and listing["limit"] > 0 \
+                        else self._RESTRICTION_PAGE
+                    following = v1_next_start(listing, start, len(entries), size, use_link_offset=False)
+                    if following is not None:
+                        next_starts.append(following)
+                if not next_starts:
+                    break
+                if not new:
+                    # More is said to follow, yet the page named nobody new: a server ignoring start. Saving what
+                    # it read as the whole allow-list could drop the rest; keep the stored access.
+                    self.logger.error(f"View permissions of page {page_id} repeat a page; they can't be read to the end")
+                    return None
+                start = min(next_starts)
+            else:
+                self.logger.error(f"View permissions of page {page_id} have more than {self._RESTRICTION_MAX_PAGES} pages")
                 return None
 
-            response_data = response.json()
-            view_restrictions = response_data.get("viewContentRestrictions", {})
-            restrictions = view_restrictions.get("results", [])
-
-            for restriction_data in restrictions:
-                if restriction_data.get("operation") != "read":
-                    continue
-                defined_on = (restriction_data.get("content") or {}).get("id")
-                if defined_on and str(defined_on) != str(page_id):
-                    continue
-                operation_permissions = await self._transform_page_restriction_to_permissions(
-                    restriction_data
-                )
-                permissions.extend(operation_permissions)
-
-            self.logger.debug(
-                f"Found {len(permissions)} view permissions for page {page_id}"
-            )
+            permissions: list[Permission] = []
+            if users or groups:
+                permissions = await self._transform_page_restriction_to_permissions({
+                    "operation": "read",
+                    "restrictions": {"user": {"results": users}, "group": {"results": groups}},
+                })
+                # confluence-administrators "access all pages, including pages with view restrictions".
+                permissions.extend(await self._group_permissions((SUPER_GROUP,)))
+            self.logger.debug(f"Found {len(permissions)} view permissions for page {page_id}")
             return permissions
 
         except Exception as e:
@@ -822,16 +909,36 @@ class ConfluenceDataCenterPermissionsMixin:
 
                 perm_entries = response.json()
                 if not isinstance(perm_entries, list):
+                    # A body that isn't the documented list is unread, not "no grants": the space keeps its stored grants.
                     self.logger.warning(
                         "Unexpected space permissions response shape for %s: expected list, got %s",
                         space_name,
                         type(perm_entries).__name__,
                     )
-                    return []
+                    return None
 
+                grants: list[tuple[dict[str, Any], str, Optional[str]]] = []
                 for entry in perm_entries:
-                    entry_permissions = await self._transform_v1_space_permission_entry(entry)
-                    permissions.extend(entry_permissions)
+                    subjects = self._space_permission_subjects(entry)
+                    if subjects is None:
+                        # An entry it can't read may grant someone: the space keeps its stored grants this run.
+                        self.logger.error("A space permission of %s came back in an unknown shape; its stored access is kept", space_name)
+                        return None
+                    grants.extend(subjects)
+                # "View gives you permission to access the content in this space"
+                # (https://confluence.atlassian.com/doc/space-permissions-overview-139521.html): another space
+                # permission held without View opens nothing.
+                viewers = {
+                    self._space_subject_key(subject) for subject, operation_key, target_type in grants
+                    if operation_key == "read" and target_type == "space"
+                }
+                for subject, operation_key, target_type in grants:
+                    if self._space_subject_key(subject) in viewers:
+                        permissions.extend(
+                            await self._transform_v1_space_permission_entry(subject, operation_key, target_type)
+                        )
+                # confluence-administrators "access all spaces", whatever the space's own permissions say.
+                permissions.extend(await self._group_permissions((SUPER_GROUP,)))
 
             else:
                 # Cloud v2: GET /api/v2/spaces/{id}/permissions (cursor-paginated)
@@ -839,7 +946,7 @@ class ConfluenceDataCenterPermissionsMixin:
                     self.logger.warning(
                         "Cannot fetch Cloud v2 space permissions: space_id missing for %s", space_name
                     )
-                    return []
+                    return None  # unread, not "no grants": the space keeps its stored ones
 
                 try:
                     space_id_int = int(space_id)
@@ -849,7 +956,7 @@ class ConfluenceDataCenterPermissionsMixin:
                         space_id,
                         space_name,
                     )
-                    return []
+                    return None  # unread, not "no grants": the space keeps its stored ones
 
                 batch_size = 100
                 cursor: Optional[str] = None
@@ -869,8 +976,11 @@ class ConfluenceDataCenterPermissionsMixin:
                         )
                         return None
 
-                    response_data = response.json()
-                    permissions_data = response_data.get("results", [])
+                    page = read_page(response.json(), listed_principal_id)
+                    if page is None:
+                        self.logger.warning("Cloud v2 space permissions of %s were not read in full", space_name)
+                        return None
+                    permissions_data = page.results
 
                     if not permissions_data:
                         break
@@ -880,13 +990,15 @@ class ConfluenceDataCenterPermissionsMixin:
                         if permission:
                             permissions.append(permission)
 
-                    next_url = response_data.get("_links", {}).get("next")
+                    next_url = page.next_url
                     if not next_url:
                         break
 
                     cursor = self._extract_cursor_from_next_link(next_url)
                     if not cursor:
-                        break
+                        # A next page it can't follow: the grants after it are unread, not absent.
+                        self.logger.warning("Cloud v2 space permissions of %s: the next page can't be followed", space_name)
+                        return None
 
             return permissions
 
@@ -898,6 +1010,82 @@ class ConfluenceDataCenterPermissionsMixin:
                 exc_info=True,
             )
             return None
+
+    @staticmethod
+    def _space_permission_subjects(entry: object) -> Optional[list[tuple[dict[str, Any], str, Optional[str]]]]:
+        """Each (subject, operation key, target type) one space permission entry grants; None for an entry of
+        neither shape.
+
+        Every published Data Center spec (9.1.0 to 11.1.0) documents ``SpacePermission`` as one ``subject`` and
+        ``operation: {targetType, operationKey}``
+        (https://developer.atlassian.com/server/confluence/11.1.0.swagger.v3.json). Confluence Cloud's v1 shape,
+        bundled ``subjects.user/group.results`` with ``operation.operation`` and ``anonymousAccess``, is read the
+        same way, so neither shape can grant past the View check.
+        """
+        if not isinstance(entry, dict) or not isinstance(entry.get("operation"), dict):
+            return None
+        operation = entry["operation"]
+        operation_key = operation.get("operationKey") or operation.get("operation")
+        if not isinstance(operation_key, str) or not operation_key:
+            return None
+        target_type = operation.get("targetType")
+        if isinstance(entry.get("subject"), dict):
+            subject = entry["subject"]
+            identify = {"user": user_key, "group": group_key}.get(subject.get("type"))
+            if identify is not None and not identify(subject):
+                return None  # a user or group it can't name is unread, not nobody
+            subjects = [subject]
+        elif isinstance(entry.get("subjects"), dict) or entry.get("anonymousAccess") is True:
+            bundled = entry.get("subjects") or {}
+            subjects = []
+            for kind, identify in (("user", user_key), ("group", group_key)):
+                # A listing that isn't there names nobody of that kind; one that is there must be read in full, and
+                # each subject in it must say who it is.
+                listing = read_page(bundled.get(kind, {"results": []}), identify)
+                if listing is None:
+                    return None
+                subjects += [{**r, "type": kind} for r in listing.results]
+            if entry.get("anonymousAccess") is True:
+                subjects.append({"type": "anonymous"})
+        else:
+            return None
+        return [(subject, operation_key, target_type) for subject in subjects]
+
+    @staticmethod
+    def _space_subject_key(subject: object) -> Optional[tuple[str, str]]:
+        """Who a space permission names: (type, user key or group name)."""
+        if not isinstance(subject, dict):
+            return None
+        kind = subject.get("type")
+        if kind == "user":
+            return kind, str(subject.get("userKey") or subject.get("key") or subject.get("accountId")
+                             or subject.get("username") or "")
+        if kind == "group":
+            return kind, str(subject.get("name") or subject.get("id") or "")
+        return str(kind), ""
+
+    async def _group_permissions(self, names: tuple[str, ...]) -> list[Permission]:
+        """READ for each of these groups that the user sync saved; a group it didn't save grants nothing."""
+        out = []
+        for name in names:
+            permission = await self._create_permission_from_principal("group", name, PermissionType.READ)
+            if permission:
+                out.append(permission)
+        return out
+
+    async def _logged_in_user_permissions(self) -> list[Permission]:
+        """Who an anonymous View reaches: "allowing anonymous access in a space will allow all logged in users to
+        see that space, even if your site is not Public"
+        (https://confluence.atlassian.com/doc/assign-space-permissions-139460.html). Logging in takes "Can use",
+        "the most basic permission that allows users to log in", held through confluence-users ("In most
+        sites, this is the group that provides permission to log in to Confluence") or confluence-administrators
+        (https://confluence.atlassian.com/doc/global-permissions-overview-138709.html,
+        https://confluence.atlassian.com/doc/confluence-groups-139478.html). Never the whole PipesHub org: that
+        would reach people without a Confluence login.
+        shortcut: "Can use" granted to another group or to one user is not read, so they miss anonymous spaces;
+        from 9.2.5, GET /rest/api/permissions lists every holder; read it when a site needs that.
+        """
+        return await self._group_permissions(CAN_USE_GROUPS)
 
     async def _create_permission_from_principal(
         self,
@@ -929,6 +1117,7 @@ class ConfluenceDataCenterPermissionsMixin:
                 user = await self.data_entities_processor.get_user_by_source_id(
                     source_user_id=principal_id,
                     connector_id=self.connector_id,
+                    raise_on_error=True,
                 )
                 if user:
                     return Permission(
@@ -944,6 +1133,7 @@ class ConfluenceDataCenterPermissionsMixin:
                     pseudo_group = await self.data_entities_processor.get_user_group_by_external_id(
                         connector_id=self.connector_id,
                         external_id=principal_id,
+                        raise_on_error=True,
                     )
 
                     if not pseudo_group:
@@ -970,6 +1160,7 @@ class ConfluenceDataCenterPermissionsMixin:
                 group = await self.data_entities_processor.get_user_group_by_external_id(
                     connector_id=self.connector_id,
                     external_id=principal_id,
+                    raise_on_error=True,
                 )
                 if group:
                     return Permission(
@@ -1012,8 +1203,10 @@ class ConfluenceDataCenterPermissionsMixin:
             return None
 
         except Exception as e:
+            # A failed lookup is not a missing principal: the caller keeps the stored access instead of writing an
+            # ACL without this grant.
             self.logger.error(f"Failed to create permission from principal: {e}")
-            return None
+            raise
 
     async def _create_pseudo_group(self, account_id: str) -> Optional[AppUserGroup]:
         """
@@ -1048,117 +1241,34 @@ class ConfluenceDataCenterPermissionsMixin:
             return None
 
     async def _transform_v1_space_permission_entry(
-        self, entry: dict[str, Any]
+        self, subject: dict[str, Any], operation_key: str, target_type: Optional[str]
     ) -> list[Permission]:
-        """Transform a single v1 space-permission entry into Permission objects.
+        """The Permissions one subject of a space permission gets (see ``_space_permission_subjects``).
 
-        The v1 ``GET /wiki/rest/api/space/{key}/permissions`` response is a flat
-        array of entries.  Each entry covers one operation and lists all users and
-        groups that hold that operation — so one entry can produce many Permissions.
-
-        v1 entry shape:
-          {
-            "subjects": {
-              "user":  { "results": [{ "accountId": "...", ... }] },   # Cloud
-              # DC:     { "results": [{ "userKey": "...", "username": "...", ... }] }
-              "group": { "results": [{ "id": "...", "name": "...", "type": "group" }] }
-            },
-            "operation": {
-              "operation":  "read",   # key is "operation" (v1), NOT "key" (v2)
-              "targetType": "space"
-            },
-            "anonymousAccess": false
-          }
-
-        Differences from the old v2 ``_transform_space_permission``:
-          v2 had { "principal": { "type": "user"|"group", "id": "..." },
-                   "operation": { "key": "read", "targetType": "space" } }
-          — one Permission per entry.
-          v1 has subjects.user / subjects.group lists — one entry → many Permissions.
-
-        **anonymousAccess handling:**
-          When ``anonymousAccess: true`` for a read operation, the space is public
-          and accessible without authentication. We skip creating explicit permissions
-          since the space-level public flag means records inherit public access.
+        Anonymous View reaches the logged-in users (``_logged_in_user_permissions``); a user is named by
+        ``userKey`` (Data Center) or ``accountId``; a group by ``name`` or ``id``.
         """
-        permissions: list[Permission] = []
         try:
-            operation = entry.get("operation", {})
-            # Cloud v1: operation.operation; DC: operation.operationKey
-            operation_key = operation.get("operation") or operation.get("operationKey")
-            target_type = operation.get("targetType")
-
-            if not operation_key:
-                return permissions
-
-            # Check for anonymous access (public space) — Cloud bundled format
-            is_anonymous = entry.get("anonymousAccess", False)
-            if is_anonymous and operation_key == "read":
-                self.logger.debug(
-                    "Space has anonymous read access (public), skipping explicit permissions"
-                )
-                return permissions
-
+            subject_type = subject.get("type")
+            if subject_type == "anonymous":
+                if operation_key == "read" and target_type in (None, "space"):
+                    return await self._logged_in_user_permissions()
+                return []
             permission_type = self._map_confluence_permission(operation_key, target_type)
-
-            # DC flat format: one subject per array item
-            subject = entry.get("subject")
-            if isinstance(subject, dict):
-                subject_type = subject.get("type")
-                if subject_type == "anonymous":
-                    return permissions
-                if subject_type == "user":
-                    user_id = (
-                        subject.get("userKey")
-                        or subject.get("accountId")
-                        or subject.get("key")
-                    )
-                    if user_id:
-                        perm = await self._create_permission_from_principal(
-                            "user", user_id, permission_type
-                        )
-                        if perm:
-                            permissions.append(perm)
-                elif subject_type == "group":
-                    group_id = subject.get("name") or subject.get("id")
-                    if group_id:
-                        perm = await self._create_permission_from_principal(
-                            "group", group_id, permission_type
-                        )
-                        if perm:
-                            permissions.append(perm)
-                return permissions
-
-            subjects = entry.get("subjects", {})
-
-            # Process users (Cloud bundled format)
-            for user_data in subjects.get("user", {}).get("results", []):
-                # Cloud:  accountId field
-                # DC v1:  userKey field (userKey is the stable identifier)
-                # Fallback to "key" which some DC versions also expose
-                user_id = (
-                    user_data.get("accountId")      # Cloud v1
-                    or user_data.get("userKey")     # DC v1
-                    or user_data.get("key")         # older DC fallback
-                )
-                if user_id:
-                    perm = await self._create_permission_from_principal("user", user_id, permission_type)
-                    if perm:
-                        permissions.append(perm)
-
-            # Process groups
-            for group_data in subjects.get("group", {}).get("results", []):
-                # Both Cloud and DC v1 include "id" for groups; DC may only have "name"
-                group_id = group_data.get("id") or group_data.get("name")
-                if group_id:
-                    perm = await self._create_permission_from_principal("group", group_id, permission_type)
-                    if perm:
-                        permissions.append(perm)
-
+            if subject_type == "user":
+                principal = subject.get("userKey") or subject.get("accountId") or subject.get("key")
+            elif subject_type == "group":
+                principal = subject.get("name") or subject.get("id")
+            else:
+                return []
+            if not principal:
+                return []
+            permission = await self._create_permission_from_principal(subject_type, principal, permission_type)
+            return [permission] if permission else []
         except Exception as e:
+            # Raised on: the space keeps its stored grants rather than losing this one (_fetch_space_permissions).
             self.logger.error(f"Failed to transform v1 space permission entry: {e}")
-
-        return permissions
+            raise
 
     async def _transform_v2_space_permission(self, perm_data: dict[str, Any]) -> Optional[Permission]:
         """Transform Confluence Cloud v2 space permission to Permission object.
@@ -1322,15 +1432,10 @@ class ConfluenceDataCenterPermissionsMixin:
             user_results = user_restrictions.get("results", [])
 
             for user_data in user_results:
-                # Cloud v1: accountId is the stable user identifier
-                # DC v1:    userKey is the stable identifier (accountId is absent)
-                # Fallback to generic "id" or "key" for edge cases
-                principal_id = (
-                    user_data.get("accountId")      # Cloud v1
-                    or user_data.get("userKey")     # DC v1
-                    or user_data.get("key")         # older DC fallback
-                    or user_data.get("id")          # generic fallback
-                )
+                # The same identifier the restriction read validated (userKey, key, accountId or username): one it
+                # accepted is never dropped here. One that names no synced user stays an unresolved grant, so the
+                # page stays restricted instead of falling back to its space.
+                principal_id = user_key(user_data)
                 if principal_id:
                     permission = await self._create_permission_from_principal(
                         "user",
@@ -1339,14 +1444,19 @@ class ConfluenceDataCenterPermissionsMixin:
                         create_pseudo_group_if_missing=True  # Enable pseudo-group creation for record-level permissions
                     )
                     permissions.append(permission or unresolved_principal_permission(principal_id, permission_type))
+                else:
+                    # Dropping it could leave the restriction with no grants, which reads as open.
+                    permissions.append(unresolved_principal_permission("unidentified-user", permission_type))
 
             # Process group restrictions
             group_restrictions = restrictions.get("group", {})
             group_results = group_restrictions.get("results", [])
 
             for group_data in group_results:
-                # Data Center often identifies a group by name only; the lookup falls back to name.
-                principal_id = group_data.get("id") or group_data.get("name")
+                # By id when the entry has one (a stored name may be an old one), else by name, which Data Center
+                # often gives alone; the lookup falls back to name.
+                group_id = group_data.get("id")
+                principal_id = group_id if isinstance(group_id, str) and group_id else group_key(group_data)
                 if principal_id:
                     permission = await self._create_permission_from_principal(
                         "group",
@@ -1355,6 +1465,9 @@ class ConfluenceDataCenterPermissionsMixin:
                         create_pseudo_group_if_missing=False  # Groups don't need pseudo-groups
                     )
                     permissions.append(permission or unresolved_principal_permission(principal_id, permission_type))
+                else:
+                    # Dropping it could leave the restriction with no grants, which reads as open.
+                    permissions.append(unresolved_principal_permission("unidentified-group", permission_type))
 
         except Exception as e:
             self.logger.error(f"Failed to transform page restriction: {e}")
@@ -1397,6 +1510,7 @@ class ConfluenceDataCenterPermissionsMixin:
             member_emails = []
             batch_size = 200
             start = 0
+            listed: set = set()
 
             while True:
                 datasource = await self._get_fresh_datasource()
@@ -1422,7 +1536,11 @@ class ConfluenceDataCenterPermissionsMixin:
                     )
 
                 if response and response.status == HttpStatusCode.NOT_FOUND.value:
-                    # The group no longer exists, so it has no members to keep (not even earlier pages).
+                    if start:
+                        # It existed a moment ago, when its first members came back: the rest is unread.
+                        self.logger.warning("Keeping the stored members of group %s: it was not found part way", group_name)
+                        return None
+                    # The group no longer exists, so it has no members to keep.
                     self.logger.warning("Group %s was not found while reading its members", group_name)
                     return []
 
@@ -1435,7 +1553,16 @@ class ConfluenceDataCenterPermissionsMixin:
                     return None
 
                 response_data = response.json()
-                members_data = response_data.get("results", [])
+                # A member is named by user key or, where the listing gives no key, by email.
+                page = read_page(response_data, (lambda m: user_key(m) or m.get("email")) if USE_DATA_CENTER_APIS else None)
+                if page is None:
+                    # Saving the members read so far would drop the ones on the pages it never read.
+                    self.logger.warning(f"Keeping the stored members of group {group_name}: a page of them was not read in full")
+                    return None
+                members_data = page.results
+                if repeats(members_data, lambda m: user_key(m) or m.get("email"), listed):
+                    self.logger.warning(f"Keeping the stored members of group {group_name}: a page of them repeats")
+                    return None
 
                 if not members_data:
                     break
@@ -1465,6 +1592,11 @@ class ConfluenceDataCenterPermissionsMixin:
                                     or member_data.get("userKey")
                                 )
                                 lookup_as = "key"
+                        if not user_identifier:
+                            # Named only by username, which the email lookup can't take: skipping them would drop
+                            # their access through the group.
+                            self.logger.warning("Keeping the stored members of group %s: a member has no user key", group_name)
+                            return None
                         if user_identifier:
                             email = await self._resolve_user_email(
                                 user_identifier, datasource, lookup_as=lookup_as
