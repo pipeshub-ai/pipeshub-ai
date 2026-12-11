@@ -199,6 +199,7 @@ async def test_the_app_user_links_include_guests_but_not_another_orgs_or_connect
     finally:
         org_context.pop(token)
     assert {link["id"]: link["sourceUserId"] for link in await w.p.get_app_user_links(w.org, APP)} == {"m": "src-m", "guest": "src-guest"}
+    assert {link["id"]: link["email"] for link in await w.p.get_app_user_links(w.org, APP)} == {"m": "m@x.com", "guest": "g@x.com"}
     assert {u["_key"] for u in await w.p.get_app_users(w.org, APP)} == {"m"}                                  # the members-only read is as it was
     assert await w.p.get_app_user_links(_org(), APP) == []
     token = org_context.push(None)                                                                            # the other org's rows go too

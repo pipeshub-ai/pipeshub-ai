@@ -7461,8 +7461,8 @@ class DataSourceEntitiesProcessor:
 
     async def get_app_user_links(self, connector_id: str) -> list[SimpleNamespace]:
         """The users of this org linked to the connector with a source user id, guests
-        included, as ``id`` / ``source_user_id`` items for ``withdraw_app_user_access``. A
-        failed read raises."""
+        included, as ``id`` / ``source_user_id`` / ``email`` items for ``withdraw_app_user_access``.
+        A failed read raises."""
         async with self.data_store_provider.transaction() as tx_store:
             links = await tx_store.get_app_user_links(self.org_id, connector_id)
         return [SimpleNamespace(id=link["id"], source_user_id=link["sourceUserId"], email=link.get("email")) for link in links]
@@ -9208,6 +9208,15 @@ class DataSourceEntitiesProcessor:
             for user_id in [*targets, *sorted(set(also) - set(targets))]:
                 removed += await tx_store.remove_user_access_to_connector(connector_id, user_id)
         return removed
+
+    @retry_on_deadlock()
+    async def remove_user_node_access_to_connector(self, connector_id: str, user_node_id: str) -> int:
+        """``remove_user_access_to_connector`` for one user's node (``get_all_app_users`` ids): the grants go, the
+        link stays. For an address two users share, where the email does not tell them apart."""
+        if await self.skips_permission_writes(connector_id):
+            return 0
+        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
+            return await tx_store.remove_user_access_to_connector(connector_id, user_node_id)
 
     async def get_user_granted_records(self, connector_id: str, user_node_id: str) -> list[dict[str, Any]]:
         """The connector's records the user (graph node id) holds a direct USER grant on. A failed read raises."""
