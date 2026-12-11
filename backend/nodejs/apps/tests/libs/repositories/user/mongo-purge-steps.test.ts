@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import { Types } from 'mongoose';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { MongoUserRepository } from '../../../../src/libs/repositories/user/mongo';
+import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext';
 
 const repo = new MongoUserRepository();
 const ORG = new Types.ObjectId().toHexString();
@@ -68,12 +69,18 @@ describe('MongoUserRepository: the purge steps of a removed account', () => {
 
   it('reads the oldest live account, a contact, ids, summaries and service accounts', async () => {
     const oldest = new Types.ObjectId();
-    const findOne = sinon.stub(Users, 'findOne').returns(chain({ _id: oldest }) as never);
+    const findOne = sinon.stub(Users, 'findOne');
+    findOne.onFirstCall().returns(chain({ _id: oldest }) as never);
+    findOne.onSecondCall().returns(chain({ _id: oldest, fullName: 'A', email: 'a@x.test' }) as never);
     expect(await repo.getOldestId(ORG)).to.equal(String(oldest));
     expect(findOne.firstCall.args[0]).to.deep.equal({ orgId: ORG, isDeleted: { $ne: true } });
 
-    sinon.stub(Users, 'findById').returns(chain({ _id: oldest, fullName: 'A', email: 'a@x.test' }) as never);
-    expect(await repo.getContact(String(oldest))).to.include({ fullName: 'A', email: 'a@x.test' });
+    // read as the org the request runs as
+    const contact = await runWithOrgContext(makeOrgContext({ orgId: ORG, userId: null, kind: 'user', source: 'jwt' }), () =>
+      repo.getContact(String(oldest)),
+    );
+    expect(contact).to.include({ fullName: 'A', email: 'a@x.test' });
+    expect(findOne.secondCall.args[0]).to.deep.equal({ _id: String(oldest), orgId: ORG });
 
     const find = sinon.stub(Users, 'find');
     find.onCall(0).returns(chain([{ _id: oldest }]) as never);

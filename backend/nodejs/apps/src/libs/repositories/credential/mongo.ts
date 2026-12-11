@@ -1,8 +1,11 @@
 import { UserCredentials } from '../../../modules/auth/schema/userCredentials.schema';
+import { currentOrgContext } from '../../context/orgContext';
 import { toPlain } from '../plain';
 import type { CredentialDto, CredentialRepository } from './types';
 
 const dto = (row: unknown): CredentialDto => toPlain<CredentialDto>(row);
+/** The org the work runs as, as PostgreSQL's unit of work takes it: throws when none or a system context is bound. */
+const ambientOrg = (): string => currentOrgContext().orgId as string;
 
 export class MongoCredentialRepository implements CredentialRepository {
   async find(userId: string, orgId: string): Promise<CredentialDto | null> {
@@ -225,16 +228,16 @@ export class MongoCredentialRepository implements CredentialRepository {
 
   async clearPassword(userId: string, _email: string): Promise<void> {
     await UserCredentials.updateOne(
-      { userId },
+      { userId, orgId: ambientOrg() },
       { $unset: { hashedPassword: '' } },
     );
   }
 
   async deleteForUser(userId: string, _email: string): Promise<void> {
-    await UserCredentials.deleteMany({ userId });
+    await UserCredentials.deleteMany({ userId, orgId: ambientOrg() });
   }
 
   async discardForUser(userId: string, _email: string): Promise<void> {
-    await UserCredentials.deleteOne({ userId });
+    await UserCredentials.deleteOne({ userId, orgId: ambientOrg() });
   }
 }

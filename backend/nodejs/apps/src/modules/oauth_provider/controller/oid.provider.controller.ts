@@ -65,10 +65,10 @@ export class OIDCProviderController {
     // OAuth data is attached by OAuthAuthMiddleware
     const { oauth } = req;
     const scopes = oauth!.scopes;
-    const userId = oauth!.payload.userId;
+    const { userId, orgId } = oauth!.payload;
 
-    // Get user info
-    const user = await getUserRepository().getAnyById(userId);
+    // Read as the token's org (the middleware binds it); a token naming no org answers no one.
+    const user = orgId ? await getUserRepository().getAnyById(userId) : null;
     if (!user) {
       res.setHeader(
         'WWW-Authenticate',

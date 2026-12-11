@@ -12,6 +12,7 @@ import {
   type NewOAuthApp,
   type OAuthAppRepository,
 } from '../../../src/libs/repositories/oauth-app';
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 
 export interface OAuthAppFixture {
   repo: OAuthAppRepository;
@@ -28,6 +29,9 @@ export interface OAuthAppFixture {
 
 export function describeOAuthAppContract(fx: OAuthAppFixture): void {
   const { repo } = fx;
+  /** Runs `fn` as a request of org `o` does: calls that name only an id act for the bound organisation. */
+  const asOrg = <T>(o: string, fn: () => Promise<T>): Promise<T> =>
+    runWithOrgContext(makeOrgContext({ orgId: o, userId: null, kind: 'service', source: 'jwt' }), fn);
   const HEX = /^[0-9a-f]{24}$/;
   const mk = (
     org: string,
@@ -469,8 +473,26 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       await repo.updateOwned(org, me, a._id, { tokenIdentityUserId: svc });
       await repo.updateOwned(org, me, b._id, { tokenIdentityUserId: svc });
       await repo.updateOwned(org, me, b._id, { isDeleted: true });
-      expect(await repo.listClientIdsActingAs(svc)).to.deep.equal([a.clientId]);
-      expect(await repo.listClientIdsActingAs(fx.newId())).to.deep.equal([]);
+      expect(await asOrg(org, () => repo.listClientIdsActingAs(svc))).to.deep.equal([a.clientId]);
+      expect(await asOrg(org, () => repo.listClientIdsActingAs(fx.newId()))).to.deep.equal([]);
+    });
+
+    it('addAllowedScopes and listClientIdsActingAs reach only an app of the bound organisation', async () => {
+      const [org, other] = [fx.newId(), fx.newId()];
+      const me = fx.newId();
+      const svc = fx.newId();
+      const app = await repo.create(mk(org, me));
+      await repo.updateOwned(org, me, app._id, { tokenIdentityUserId: svc });
+      await asOrg(other, async () => {
+        expect(await repo.listClientIdsActingAs(svc), 'listClientIdsActingAs').to.deep.equal([]);
+        await repo.addAllowedScopes(app._id, ['org:write']);
+      });
+      expect((await repo.findInOrg(org, app._id))?.allowedScopes).to.deep.equal(['org:read']);
+      await asOrg(org, async () => {
+        expect(await repo.listClientIdsActingAs(svc)).to.deep.equal([app.clientId]);
+        await repo.addAllowedScopes(app._id, ['org:write']);
+      });
+      expect((await repo.findInOrg(org, app._id))?.allowedScopes).to.deep.equal(['org:read', 'org:write']);
     });
 
     it('a deleted person\'s apps: the ones acting as them are deleted, the rest change hands', async () => {

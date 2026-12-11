@@ -2,7 +2,8 @@
  * Helpers for running the identity contract suites on PostgreSQL. The suites call repositories with no organisation
  * context; a unit of work runs as an organisation and a user, so each call is wrapped to run as the organisation its
  * arguments name and as the user the call needs: the account itself for its own credentials, an administrator of the
- * organisation for the administrator effects, a member for the questions that prove membership.
+ * organisation for the administrator effects, a member for the questions that prove membership. A call made while the
+ * test binds an organisation runs as that one, as a request's does.
  */
 import { randomUUID } from 'node:crypto';
 import { OrgLedger, PgStack, inOrg } from './pg-store-harness';
@@ -88,7 +89,7 @@ export class IdentityWorld {
           }
           let org: string;
           try {
-            // An org the test bound wins, as a request's does.
+            // An org the test bound wins, as a request's does: a call for another org's ids then runs as the bound one.
             org = getCurrentOrgId() ?? this.ledger.orgFor(args, s.org);
           } catch (e) {
             if (!s.maybePre) throw e;

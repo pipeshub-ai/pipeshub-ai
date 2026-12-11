@@ -5,6 +5,8 @@ import { AuthorizationCode } from '../../../modules/oauth_provider/schema/author
 import { OAuthDeviceCode } from '../../../modules/oauth_provider/schema/oauth.device_code.schema';
 import { OAuthAgentRegistration } from '../../../modules/oauth_provider/schema/oauth.agent_registration.schema';
 import { mapMongoError } from '../mongo';
+import { currentOrgContext } from '../../context/orgContext';
+import { ConflictError, InternalServerError } from '../../errors/http.errors';
 import { toPlain } from '../plain';
 import type { KnowledgeLimit } from '../../../modules/oauth_provider/types/oauth.types';
 import {
@@ -27,6 +29,8 @@ import {
 } from './types';
 
 const oid = (id: string): Types.ObjectId => new Types.ObjectId(id);
+/** The org the work runs as, as PostgreSQL's unit of work takes it: throws when none or a system context is bound. */
+const ambientOrg = (): string => currentOrgContext().orgId as string;
 const liveSince = (): {
   isRevoked: { $eq: boolean };
   expiresAt: { $gt: Date };
@@ -89,7 +93,7 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
 
   async rotateRefresh(id: string): Promise<boolean> {
     const result = await OAuthRefreshToken.updateOne(
-      { _id: oid(id), isRevoked: false },
+      { _id: oid(id), orgId: ambientOrg(), isRevoked: false },
       {
         $set: {
           isRevoked: true,
@@ -103,13 +107,16 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
 
   async flagRefreshReplayed(id: string): Promise<void> {
     await OAuthRefreshToken.updateOne(
-      { _id: oid(id) },
+      { _id: oid(id), orgId: ambientOrg() },
       { $set: { revokedReason: REFRESH_REUSE_DETECTED } },
     );
   }
 
   async touchAccessLastUsed(id: string, at: Date): Promise<void> {
-    await OAuthAccessToken.updateOne({ _id: oid(id) }, { lastUsedAt: at });
+    await OAuthAccessToken.updateOne(
+      { _id: oid(id), orgId: ambientOrg() },
+      { lastUsedAt: at },
+    );
   }
 
   async revokeAccessByHash(
@@ -182,13 +189,14 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
 
   async revokeAllForUser(userId: string): Promise<void> {
     const userObjId = oid(userId);
+    const orgId = ambientOrg();
     await Promise.all([
       OAuthAccessToken.updateMany(
-        { userId: { $eq: userObjId }, isRevoked: { $eq: false } },
+        { userId: { $eq: userObjId }, orgId, isRevoked: { $eq: false } },
         { isRevoked: true, revokedAt: new Date() },
       ),
       OAuthRefreshToken.updateMany(
-        { userId: { $eq: userObjId }, isRevoked: { $eq: false } },
+        { userId: { $eq: userObjId }, orgId, isRevoked: { $eq: false } },
         { isRevoked: true, revokedAt: new Date() },
       ),
     ]);
@@ -243,7 +251,7 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
     reason: string,
   ): Promise<number> {
     const result = await OAuthAccessToken.updateMany(
-      { actorUserId: oid(actorUserId), isRevoked: false },
+      { actorUserId: oid(actorUserId), orgId: ambientOrg(), isRevoked: false },
       {
         $set: {
           isRevoked: true,
@@ -448,7 +456,7 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
   }
 
   async deleteCode(id: string): Promise<void> {
-    await AuthorizationCode.deleteOne({ _id: oid(id) });
+    await AuthorizationCode.deleteOne({ _id: oid(id), orgId: ambientOrg() });
   }
 
   async deleteExpiredCodes(): Promise<number> {
@@ -459,7 +467,11 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
   }
 
   async deleteUnusedCodesForUser(userId: string): Promise<void> {
-    await AuthorizationCode.deleteMany({ userId: oid(userId), isUsed: false });
+    await AuthorizationCode.deleteMany({
+      userId: oid(userId),
+      orgId: ambientOrg(),
+      isUsed: false,
+    });
   }
 
   async deleteUnusedCodesForClient(clientId: string): Promise<void> {
@@ -520,19 +532,42 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
           orgId: string;
         },
   ): Promise<void> {
-    await OAuthDeviceCode.updateOne(
-      { _id: oid(id) },
+    if (decision.status !== OAuthDeviceCodeStatus.APPROVED) {
+      // A denial leaves an approved request as it is, as on PostgreSQL.
+      await OAuthDeviceCode.updateOne(
+        {
+          _id: oid(id),
+          status: {
+            $in: [OAuthDeviceCodeStatus.PENDING, OAuthDeviceCodeStatus.DENIED],
+          },
+        },
+        { $set: { status: decision.status } },
+      );
+      return;
+    }
+    // The approving person and org are the request's, as PostgreSQL checks: the arguments must say what is bound.
+    const ctx = currentOrgContext();
+    if (ctx.orgId !== decision.orgId || ctx.userId !== decision.userId)
+      throw new InternalServerError(
+        'the organisation or user of the call differs from the one the request runs as',
+      );
+    const approver = {
+      status: OAuthDeviceCodeStatus.APPROVED,
+      userId: oid(decision.userId),
+      orgId: oid(decision.orgId),
+    };
+    // Only a pending request, or one this person already approved (a repeated confirm): a decided request stays decided.
+    const approved = await OAuthDeviceCode.updateOne(
       {
-        $set:
-          decision.status === OAuthDeviceCodeStatus.APPROVED
-            ? {
-                status: decision.status,
-                userId: oid(decision.userId),
-                orgId: oid(decision.orgId),
-              }
-            : { status: decision.status },
+        _id: oid(id),
+        $or: [{ status: OAuthDeviceCodeStatus.PENDING }, approver],
       },
+      { $set: approver },
     );
+    if (approved.matchedCount !== 1)
+      throw new ConflictError(
+        'This device authorization can no longer be approved.',
+      );
   }
 
   async recordDevicePoll(id: string, at: Date): Promise<void> {

@@ -12,6 +12,7 @@ import { OAuthAccessToken } from '../../../../src/modules/oauth_provider/schema/
 import { OAuthRefreshToken } from '../../../../src/modules/oauth_provider/schema/oauth.refresh_token.schema'
 import { InvalidGrantError } from '../../../../src/libs/errors/oauth.errors'
 import { createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger'
+import { asRequestUser } from '../../../helpers/request-org-context'
 
 describe('AuthorizationCodeService', () => {
   let service: AuthorizationCodeService
@@ -249,6 +250,7 @@ describe('AuthorizationCodeService', () => {
         code: 'expired-code',
         clientId: 'client-1',
         userId: new Types.ObjectId(),
+        orgId: new Types.ObjectId(),
         expiresAt: new Date(Date.now() - 1000),
         isUsed: false,
       }
@@ -492,7 +494,8 @@ describe('AuthorizationCodeService', () => {
     it('should delete unused codes for user', async () => {
       const deleteStub = sinon.stub(AuthorizationCode, 'deleteMany').resolves({} as any)
       const userId = new Types.ObjectId().toString()
-      await service.revokeCodesForUser(userId)
+      // as the person's org, as every request that ends a person's access runs
+      await asRequestUser({ orgId: new Types.ObjectId().toString() }, () => service.revokeCodesForUser(userId))
       expect(deleteStub.calledOnce).to.be.true
       expect(mockLogger.info.args).to.deep.equal([
         ['Revoked authorization codes for user', { target_user_id: userId }],

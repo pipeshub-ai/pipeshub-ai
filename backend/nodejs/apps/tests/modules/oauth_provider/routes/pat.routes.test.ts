@@ -5,6 +5,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { createPatRouter } from '../../../../src/modules/oauth_provider/routes/pat.routes'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
+import { continueAs } from '../../../helpers/request-org-context'
 
 describe('Personal Access Token Routes', () => {
   afterEach(() => { sinon.restore() })
@@ -115,7 +116,7 @@ describe('Personal Access Token Routes', () => {
                   return next(Object.assign(new Error('No token provided'), { statusCode: 401 }))
                 }
                 req.user = principal
-                next()
+                continueAs(principal, next)
               },
             }
           }

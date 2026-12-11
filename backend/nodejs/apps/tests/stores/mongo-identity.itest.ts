@@ -29,6 +29,7 @@ import { OrgAuthConfig } from '../../src/modules/auth/schema/orgAuthConfiguratio
 import { UsedPasswordResetLink } from '../../src/modules/auth/schema/usedPasswordResetLink.schema';
 import { UserDisplayPicture } from '../../src/modules/user_management/schema/userDp.schema';
 import { describeIdentityContract } from './contract/identity.contract';
+import { MissingOrgContext } from '../../src/libs/context/orgContext';
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -103,6 +104,36 @@ describe('Identity repositories against a real MongoDB', function () {
     storeRemovedSignInMethods: async (orgId, methods) => {
       await OrgAuthConfig.updateOne({ orgId }, { $set: { removedSignInMethods: methods } });
     },
+  });
+
+  // PostgreSQL's unit of work refuses a call with no org bound; these MongoDB calls do too, rather than reading every org.
+  describe('calls that name only an account, with no org bound', () => {
+    const users = new MongoUserRepository();
+    const port = new MongoIdentityPort();
+    const id = new mongoose.Types.ObjectId().toString();
+    for (const [name, call] of [
+      ['getAccountState', () => users.getAccountState(id)],
+      ['getAnyById', () => users.getAnyById(id)],
+      ['getContact', () => users.getContact(id)],
+      ['listFieldsByIds', () => users.listFieldsByIds([id], ['_id'])],
+      ['listLiveFieldsByIds', () => users.listLiveFieldsByIds([id], ['_id'])],
+      ['deleteById', () => users.deleteById(id)],
+      ['changeEmail', () => users.changeEmail(id, 'x@example.com')],
+      ['correctEmail', () => users.correctEmail(id, 'x@example.com')],
+      ['finishServiceAccountRestore', () => users.finishServiceAccountRestore(id, 'op')],
+      ['abortServiceAccountRestore', () => users.abortServiceAccountRestore(id, 'op')],
+      ['clearPassword', () => port.clearPassword(id, 'x@example.com')],
+      ['deleteForUser', () => port.deleteForUser(id, 'x@example.com')],
+      ['discardForUser', () => port.discardForUser(id, 'x@example.com')],
+    ] as const) {
+      it(`${name} throws MissingOrgContext`, async () => {
+        let thrown: unknown;
+        await (async () => call())().catch((e: unknown) => {
+          thrown = e;
+        });
+        expect(thrown).to.be.instanceOf(MissingOrgContext);
+      });
+    }
   });
 
   it('markDeleted removes a person who holds a reserved service-account address from before that rule', async () => {

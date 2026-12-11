@@ -9,6 +9,7 @@ import type { KnowledgeLimit } from '../../../modules/oauth_provider/types/oauth
 import { ConflictError } from '../../errors/http.errors';
 import { storedKnowledgeLimitFilter } from '../../../modules/oauth_provider/types/knowledge_limit';
 import { mapMongoError } from '../mongo';
+import { currentOrgContext } from '../../context/orgContext';
 import { toPlain } from '../plain';
 import {
   APP_OWNER_FORMAT,
@@ -26,6 +27,8 @@ import {
 } from './types';
 
 const oid = (id: string): Types.ObjectId => new Types.ObjectId(id);
+/** The org the work runs as, as PostgreSQL's unit of work takes it: throws when none or a system context is bound. */
+const ambientOrg = (): string => currentOrgContext().orgId as string;
 const ID_FIELDS = new Set(['tokenIdentityUserId', 'deletedBy']);
 
 /** Not an internal client: the per-org personal-token and service-token apps, the first-party device app. */
@@ -255,7 +258,7 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
 
   async addAllowedScopes(id: string, scopes: string[]): Promise<void> {
     await OAuthApp.updateOne(
-      { _id: id },
+      { _id: id, orgId: ambientOrg() },
       { $addToSet: { allowedScopes: { $each: scopes } } },
     );
   }
@@ -325,6 +328,7 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
   async listClientIdsActingAs(userId: string): Promise<string[]> {
     const apps = await OAuthApp.find({
       tokenIdentityUserId: userId,
+      orgId: ambientOrg(),
       isDeleted: false,
     })
       .select('clientId')

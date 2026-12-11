@@ -7,6 +7,7 @@ import { UserController } from '../../src/modules/user_management/controller/use
 import { Logger } from '../../src/libs/services/logger.service';
 import { setGroupRepository } from '../../src/libs/repositories/group';
 import { setActivityRepository } from '../../src/libs/repositories/activity';
+import { asRequestUser } from '../helpers/request-org-context';
 
 type Invite = (orgId: string, emails: string[]) => Promise<unknown>;
 
@@ -63,13 +64,16 @@ export function adminInviter(rsAvailable: boolean, role: 'admin' | 'member' = 'a
   const controller = raceController(rsAvailable) as unknown as {
     processInvites(...args: unknown[]): Promise<unknown>;
   };
+  // in the inviter's org, as the auth middleware runs the route
   return (orgId, emails) =>
-    controller.processInvites(
-      emails,
-      undefined,
-      orgId,
-      'Inviter',
-      { registeredName: 'Race Org' },
-      role,
+    asRequestUser({ orgId }, () =>
+      controller.processInvites(
+        emails,
+        undefined,
+        orgId,
+        'Inviter',
+        { registeredName: 'Race Org' },
+        role,
+      ),
     );
 }

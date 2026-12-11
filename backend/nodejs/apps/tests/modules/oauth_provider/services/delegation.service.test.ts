@@ -11,6 +11,7 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import { ServiceAccountDelegation } from '../../../../src/modules/oauth_provider/schema/service-account-delegation.schema';
 import { DelegationEvent } from '../../../../src/modules/oauth_provider/schema/delegation-event.schema';
 import { createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger';
+import { asRequestUser } from '../../../helpers/request-org-context';
 
 const orgId = new mongoose.Types.ObjectId().toString();
 const adminId = new mongoose.Types.ObjectId().toString();
@@ -369,7 +370,7 @@ describe('DelegationService', () => {
       } as any);
       const { service } = makeService();
 
-      const [entry] = await service.listDelegations(orgId, accountId);
+      const [entry] = await asRequestUser({ orgId }, () => service.listDelegations(orgId, accountId));
 
       expect(entry!.inactive).to.equal(true);
       expect(entry!.inactiveReason).to.contain('administrator');
@@ -387,7 +388,7 @@ describe('DelegationService', () => {
       stubDeleted(2);
       const { service, logger } = makeService();
 
-      await service.revokeAllForServiceAccount(orgId, accountId);
+      await asRequestUser({ orgId }, () => service.revokeAllForServiceAccount(orgId, accountId));
 
       expect(logger.info.args).to.deep.equal([
         [
@@ -401,7 +402,7 @@ describe('DelegationService', () => {
       stubDeleted(0);
       const { service, logger } = makeService();
 
-      await service.revokeAllForServiceAccount(orgId, accountId);
+      await asRequestUser({ orgId }, () => service.revokeAllForServiceAccount(orgId, accountId));
 
       expect(logger.info.called).to.equal(false);
     });

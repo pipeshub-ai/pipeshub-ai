@@ -16,6 +16,7 @@ import { asQueryFilter } from '../../utils/mongo-filter';
 import { mapMongoError, sessionOf } from '../mongo';
 import { ServiceUnavailableError } from '../../errors/http.errors';
 import { Logger } from '../../services/logger.service';
+import { currentOrgContext } from '../../context/orgContext';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
 import type {
@@ -38,6 +39,9 @@ const oid = (id: string): mongoose.Types.ObjectId =>
   new mongoose.Types.ObjectId(id);
 
 const dto = (row: unknown): UserDto => toPlain<UserDto>(row);
+
+/** The org the work runs as, as PostgreSQL's unit of work takes it: throws when none or a system context is bound. */
+const ambientOrg = (): string => currentOrgContext().orgId as string;
 
 /**
  * These queries answer "who administers this organisation", and both callers
@@ -209,7 +213,11 @@ export class MongoUserRepository implements UserRepository {
   }
 
   async getAccountState(id: string): Promise<UserAccountState | null> {
-    const row = await Users.findOne({ _id: id, isDeleted: false })
+    const row = await Users.findOne({
+      _id: id,
+      orgId: ambientOrg(),
+      isDeleted: false,
+    })
       .select('-_id kind isDisabled')
       .lean()
       .exec();
@@ -339,7 +347,11 @@ export class MongoUserRepository implements UserRepository {
     ids: string[],
     fields: K[],
   ): Promise<Array<Pick<UserDto, K>>> {
-    const rows = await Users.find({ _id: { $in: ids }, isDeleted: false })
+    const rows = await Users.find({
+      _id: { $in: ids },
+      orgId: ambientOrg(),
+      isDeleted: false,
+    })
       .select(fields.join(' '))
       .lean()
       .exec();
@@ -350,7 +362,7 @@ export class MongoUserRepository implements UserRepository {
     ids: string[],
     fields: K[],
   ): Promise<Array<Pick<UserDto, K>>> {
-    const rows = await Users.find({ _id: { $in: ids } })
+    const rows = await Users.find({ _id: { $in: ids }, orgId: ambientOrg() })
       .select(fields.join(' '))
       .lean()
       .exec();
@@ -369,7 +381,7 @@ export class MongoUserRepository implements UserRepository {
   }
 
   async getAnyById(id: string): Promise<UserDto | null> {
-    const row = await Users.findById(id);
+    const row = await Users.findOne({ _id: id, orgId: ambientOrg() });
     return row ? dto(row) : null;
   }
 
@@ -381,7 +393,9 @@ export class MongoUserRepository implements UserRepository {
   async getContact(
     id: string,
   ): Promise<Pick<UserDto, '_id' | 'fullName' | 'email'> | null> {
-    const row = await Users.findById(id).select('fullName email').lean();
+    const row = await Users.findOne({ _id: id, orgId: ambientOrg() })
+      .select('fullName email')
+      .lean();
     return row
       ? toPlain<Pick<UserDto, '_id' | 'fullName' | 'email'>>(row)
       : null;
@@ -1151,7 +1165,7 @@ export class MongoUserRepository implements UserRepository {
   }
 
   async deleteById(id: string): Promise<void> {
-    await Users.deleteOne({ _id: id });
+    await Users.deleteOne({ _id: id, orgId: ambientOrg() });
   }
 
   async deleteRemoved(orgId: string, id: string): Promise<boolean> {
@@ -1231,7 +1245,11 @@ export class MongoUserRepository implements UserRepository {
     extra?: { onlyLive?: boolean },
   ): Promise<UserDto | null> {
     const row = await Users.findOneAndUpdate(
-      { _id: id, ...(extra?.onlyLive ? { isDeleted: { $ne: true } } : {}) },
+      {
+        _id: id,
+        orgId: ambientOrg(),
+        ...(extra?.onlyLive ? { isDeleted: { $ne: true } } : {}),
+      },
       { email },
       { returnDocument: 'after' },
     );
@@ -1239,7 +1257,10 @@ export class MongoUserRepository implements UserRepository {
   }
 
   async correctEmail(id: string, email: string): Promise<void> {
-    await Users.updateOne({ _id: id }, { $set: { email } });
+    await Users.updateOne(
+      { _id: id, orgId: ambientOrg() },
+      { $set: { email } },
+    );
   }
 
   async restoreServiceAccount(
@@ -1292,7 +1313,7 @@ export class MongoUserRepository implements UserRepository {
     restoreOpId: string,
   ): Promise<void> {
     await Users.updateOne(
-      { _id: id, restoreOpId },
+      { _id: id, orgId: ambientOrg(), restoreOpId },
       { $set: { isDeleted: true }, $unset: { restoreOpId: '' } },
     ).exec();
   }
@@ -1302,7 +1323,7 @@ export class MongoUserRepository implements UserRepository {
     restoreOpId: string,
   ): Promise<UserDto | null> {
     const finished = await Users.findOneAndUpdate(
-      { _id: id, restoreOpId, isDeleted: false },
+      { _id: id, orgId: ambientOrg(), restoreOpId, isDeleted: false },
       { $set: { isDisabled: false }, $unset: { restoreOpId: '' } },
       { returnDocument: 'after' },
     ).exec();

@@ -14,6 +14,7 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import { OAuthApp } from '../../../../src/modules/oauth_provider/schema/oauth.app.schema';
 import { SERVICE_TOKEN_PREFIX } from '../../../../src/modules/oauth_provider/constants/constants';
 import { createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger';
+import { asRequestUser } from '../../../helpers/request-org-context';
 
 const MCP_SCOPES = [
   'openid',
@@ -301,7 +302,7 @@ describe('ServiceTokenService', () => {
         select: () => ({ lean: () => ({ exec: async () => [] }) }),
       } as any);
 
-      await service.revokeAllForServiceAccount(orgId, accountId);
+      await asRequestUser({ orgId }, () => service.revokeAllForServiceAccount(orgId, accountId));
 
       expect(tokens.revokeEveryTokenForUser.calledOnce).to.equal(true);
       expect(tokens.revokeEveryTokenForUser.firstCall.args[0]).to.equal(
@@ -320,7 +321,7 @@ describe('ServiceTokenService', () => {
       } as any);
       tokens.revokeDelegatedTokensForActor.resolves(4);
 
-      await service.revokeAllForServiceAccount(orgId, accountId);
+      await asRequestUser({ orgId }, () => service.revokeAllForServiceAccount(orgId, accountId));
 
       expect(logger.info.args).to.deep.equal([
         [
@@ -349,7 +350,7 @@ describe('ServiceTokenService', () => {
         }),
       } as any);
 
-      await service.revokeAllForServiceAccount(orgId, accountId);
+      await asRequestUser({ orgId }, () => service.revokeAllForServiceAccount(orgId, accountId));
 
       expect(tokens.revokeAllTokensForApp.callCount).to.equal(2);
       expect(
@@ -367,7 +368,7 @@ describe('ServiceTokenService', () => {
         select: () => ({ lean: () => ({ exec: async () => [] }) }),
       } as any);
 
-      await service.revokeAllForServiceAccount(orgId, accountId);
+      await asRequestUser({ orgId }, () => service.revokeAllForServiceAccount(orgId, accountId));
 
       expect(tokens.revokeEveryTokenForUser.calledOnce).to.equal(true);
       // Keyed on the user alone: no clientId narrows it.

@@ -1385,8 +1385,9 @@ describe('OAuthTokenService', () => {
         { algorithm: 'HS256' },
       )
 
-    it('updates lastUsedAt when the stored token has never been touched', async () => {
-      const tokenDoc = { _id: new Types.ObjectId(), isRevoked: false, lastUsedAt: undefined }
+    it('updates lastUsedAt, as the token org, when the stored token has never been touched', async () => {
+      const orgId = new Types.ObjectId()
+      const tokenDoc = { _id: new Types.ObjectId(), orgId, isRevoked: false, lastUsedAt: undefined }
       sinon.stub(OAuthAccessToken, 'findOne').returns(leanResult(tokenDoc as any))
       const updateStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({} as any)
 
@@ -1394,7 +1395,18 @@ describe('OAuthTokenService', () => {
       await flushMicrotasks()
 
       expect(updateStub.calledOnce).to.be.true
-      expect(updateStub.firstCall.args[0]).to.deep.equal({ _id: tokenDoc._id })
+      expect(updateStub.firstCall.args[0]).to.deep.equal({ _id: tokenDoc._id, orgId: String(orgId) })
+    })
+
+    it('does not stamp a stored token that names no org', async () => {
+      const tokenDoc = { _id: new Types.ObjectId(), isRevoked: false, lastUsedAt: undefined }
+      sinon.stub(OAuthAccessToken, 'findOne').returns(leanResult(tokenDoc as any))
+      const updateStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({} as any)
+
+      await service.verifyAccessToken(signValidToken()).catch(() => undefined)
+      await flushMicrotasks()
+
+      expect(updateStub.called).to.be.false
     })
 
     it('skips the update when lastUsedAt is within the throttle window', async () => {
@@ -1415,6 +1427,7 @@ describe('OAuthTokenService', () => {
     it('updates lastUsedAt again once the throttle window has passed', async () => {
       const tokenDoc = {
         _id: new Types.ObjectId(),
+        orgId: new Types.ObjectId(),
         isRevoked: false,
         lastUsedAt: new Date(Date.now() - 6 * 60 * 1000), // 6 minutes ago
       }
@@ -2024,7 +2037,8 @@ describe('OAuthTokenService - branch coverage', () => {
         expect(result.accessToken).to.be.a('string')
         expect(result.refreshToken).to.be.a('string')
         const [filter, update] = rotate.firstCall.args as any[]
-        expect(filter).to.deep.equal({ _id: stored._id, isRevoked: false })
+        // as the org the stored token names: the token endpoint binds none of its own
+        expect(filter).to.deep.equal({ _id: stored._id, orgId: String(stored.orgId), isRevoked: false })
         expect(update.$set.isRevoked).to.equal(true)
         expect(update.$set.revokedReason).to.equal('rotated')
         expect(accessCreate.calledOnce).to.be.true

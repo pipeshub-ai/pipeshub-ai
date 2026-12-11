@@ -7,6 +7,7 @@ import { setProjectRepository } from '../../../../src/libs/repositories/project'
 import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
 import { setUserRepository, type UserDto } from '../../../../src/libs/repositories/user';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
+import { currentOrgContext, getCurrentOrgId } from '../../../../src/libs/context/orgContext';
 import {
   deactivateUser,
   giveBackProjects,
@@ -116,6 +117,21 @@ describe('user lifecycle service', () => {
       `apps->${A1}`,
       `projects->${A1}`,
     ]);
+  });
+
+  it('deactivateUser runs as the org it names when the caller has none bound (a background job)', async () => {
+    const calls = install([{ _id: A1, createdAt: new Date(1) }]);
+    // Like the stores, these token writes take the org from the bound context.
+    setOAuthTokenRepository({
+      revokeAllForUser: async () => void calls.push(`tokens@${String(currentOrgContext().orgId)}`),
+      revokeAgentRegistrationsForUser: async () => void calls.push(`agentRegistrations@${String(currentOrgContext().orgId)}`),
+      deleteUnusedCodesForUser: async () => void calls.push(`codes@${String(currentOrgContext().orgId)}`),
+    } as never);
+    expect(getCurrentOrgId()).to.equal(undefined);
+    const { heirUserId } = await deactivateUser(ORG, U, { actorUserId: null, reason: 'delete' });
+    expect(heirUserId).to.equal(A1);
+    expect(calls.filter((c) => c.includes('@'))).to.deep.equal([`tokens@${ORG}`, `agentRegistrations@${ORG}`, `codes@${ORG}`]);
+    expect(calls.at(-1)).to.equal(`projects->${A1}`);
   });
 
   it('deactivateUser delete with deleteData hands over only the projects someone else reaches', async () => {

@@ -11,6 +11,10 @@ import {
 import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { NotFoundError } from '../../../../src/libs/errors/http.errors';
+import {
+  makeOrgContext,
+  runWithOrgContext,
+} from '../../../../src/libs/context/orgContext';
 
 /**
  * Before issuing a session, generateAuthToken reads kind and isDisabled
@@ -34,6 +38,45 @@ describe('generateAuthToken', () => {
 
   afterEach(() => {
     sinon.restore();
+  });
+
+  // A sign-in that exchanges an address-verified session has no org bound: the account is read as its own org, never across orgs.
+  it('reads the account as its own org when none is bound, and as the bound org inside a request', async () => {
+    const find = stubAccount(null);
+    const user = {
+      orgId: validOrgId,
+      _id: validUserId,
+      email: 'test@example.com',
+    };
+    await generateAuthToken(user, jwtSecret).catch(() => undefined);
+    expect(find.firstCall.args[0]).to.include({
+      _id: validUserId,
+      orgId: validOrgId,
+    });
+    const other = '507f1f77bcf86cd799439099';
+    await runWithOrgContext(
+      makeOrgContext({
+        orgId: other,
+        userId: null,
+        kind: 'user',
+        source: 'jwt',
+      }),
+      () => generateAuthToken(user, jwtSecret).catch(() => undefined),
+    );
+    expect(find.secondCall.args[0]).to.include({
+      _id: validUserId,
+      orgId: other,
+    });
+  });
+
+  it('refuses an account that names no org, without reading it', async () => {
+    const find = stubAccount({ kind: 'human', isDisabled: false });
+    const err = await generateAuthToken(
+      { _id: validUserId, email: 'test@example.com' },
+      jwtSecret,
+    ).catch((e: unknown) => e);
+    expect(err).to.be.instanceOf(NotFoundError);
+    expect(find.called).to.equal(false);
   });
 
   it('should generate a valid JWT token when org is found', async () => {

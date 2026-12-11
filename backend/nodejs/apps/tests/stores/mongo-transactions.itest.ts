@@ -36,6 +36,10 @@ import { adminInviter, withoutSideStores } from './admin-invite-race';
 import { deleteRace, gate, parkAfter, waitUntil, type DeleteOutcome, type DeleteRace } from './admin-delete-race';
 import { createRace, type CreateOutcome, type CreateRace } from './admin-create-race';
 import { USER_PROMOTED_DURING_DELETE } from '../../src/modules/user_management/controller/users.controller';
+import { asRequestUser } from '../helpers/request-org-context';
+
+/** An admin route's work runs in the admin's org (the auth middleware binds it); a call made here runs as that request would. */
+const asAdminOf = <T>(orgId: string, fn: () => T): T => asRequestUser({ orgId }, fn);
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -232,7 +236,7 @@ describe('MongoDB code paths against a real MongoDB', function () {
     const fields = newAdminFields();
     let caught: unknown;
     try {
-      await createUserEnsuringAdminCap(orgId, fields, rsAvailable);
+      await asAdminOf(orgId, () => createUserEnsuringAdminCap(orgId, fields, rsAvailable));
     } catch (error) {
       caught = error;
     }
@@ -250,8 +254,8 @@ describe('MongoDB code paths against a real MongoDB', function () {
     const b = newAdminFields();
 
     const { ok, refused } = await raceSaves([
-      async () => { await createUserEnsuringAdminCap(orgId, a, rsAvailable); },
-      async () => { await createUserEnsuringAdminCap(orgId, b, rsAvailable); },
+      async () => { await asAdminOf(orgId, () => createUserEnsuringAdminCap(orgId, a, rsAvailable)); },
+      async () => { await asAdminOf(orgId, () => createUserEnsuringAdminCap(orgId, b, rsAvailable)); },
     ]);
 
     expect(await adminCount(orgId)).to.equal(MAX_ORG_ADMINS - 1 + ok);
@@ -268,7 +272,7 @@ describe('MongoDB code paths against a real MongoDB', function () {
     const member = await newUser(orgId, 'member');
 
     const { ok, refused } = await raceSaves([
-      async () => { await createUserEnsuringAdminCap(orgId, newAdminFields(), rsAvailable); },
+      async () => { await asAdminOf(orgId, () => createUserEnsuringAdminCap(orgId, newAdminFields(), rsAvailable)); },
       async () => { await saveUserEnsuringAdminCap(orgId, String(member._id), { role: 'admin' }, rsAvailable); },
     ]);
 
@@ -550,7 +554,7 @@ describe('MongoDB code paths against a real MongoDB', function () {
           return real.countActiveAdmins(o, tx);
         },
       });
-      const create = createUserEnsuringAdminCap(orgId, { email: `b-${randomUUID().slice(0, 8)}@example.com`, fullName: 'B', role: 'admin' }, false);
+      const create = asAdminOf(orgId, () => createUserEnsuringAdminCap(orgId, { email: `b-${randomUUID().slice(0, 8)}@example.com`, fullName: 'B', role: 'admin' }, false));
       await atRecount.opened;
       const demotion = saveUserEnsuringOrgRetainsAdmin(orgId, a, { role: 'member' }, false);
       await Promise.race([settled(demotion), refusedOnce]);
@@ -611,7 +615,7 @@ describe('MongoDB code paths against a real MongoDB', function () {
           return real.countActiveAdmins(o, tx);
         },
       });
-      const create = createUserEnsuringAdminCap(orgId, { email: `b-${randomUUID().slice(0, 8)}@example.com`, fullName: 'B', role: 'admin' }, false);
+      const create = asAdminOf(orgId, () => createUserEnsuringAdminCap(orgId, { email: `b-${randomUUID().slice(0, 8)}@example.com`, fullName: 'B', role: 'admin' }, false));
       await atRecount.opened;
       await expireLease(orgId);
       // The lease is free, so the demotion runs at once and passes because B counts.
@@ -649,7 +653,7 @@ describe('MongoDB code paths against a real MongoDB', function () {
       const demotion = saveUserEnsuringOrgRetainsAdmin(orgId, a, { role: 'member' }, false);
       await atCheck.opened;
       await expireLease(orgId);
-      const create = createUserEnsuringAdminCap(orgId, { email: `b-${randomUUID().slice(0, 8)}@example.com`, fullName: 'B', role: 'admin' }, false);
+      const create = asAdminOf(orgId, () => createUserEnsuringAdminCap(orgId, { email: `b-${randomUUID().slice(0, 8)}@example.com`, fullName: 'B', role: 'admin' }, false));
       await atRecount.opened;
       check.open();
       const [demoted] = await Promise.allSettled([demotion]);

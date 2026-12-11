@@ -11,6 +11,7 @@ import { useRateLimitCache } from '../../../../src/libs/middlewares/shared-rate-
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context'
 import { accessLog } from '../../../../src/libs/middlewares/access-log.middleware'
 import { captureLogRecords, newRequestId, recordsOf } from '../../../helpers/log-capture'
+import { continueAs } from '../../../helpers/request-org-context'
 
 function buildContainer(overrides: Record<string, any> = {}) {
   return {
@@ -136,7 +137,7 @@ describe('OAuth Provider Routes', () => {
               return next(Object.assign(new Error('No token provided'), { statusCode: 401 }))
             }
             req.user = principal
-            next()
+            continueAs(principal, next)
           },
         },
       })

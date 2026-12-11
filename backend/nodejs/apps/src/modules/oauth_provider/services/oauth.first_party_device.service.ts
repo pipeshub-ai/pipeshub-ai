@@ -1,5 +1,4 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
-import { docStore } from '../../../libs/repositories/store-select';
 import { injectable, inject } from 'inversify'
 import crypto from 'crypto'
 import { Logger } from '../../../libs/services/logger.service'
@@ -59,11 +58,9 @@ export class FirstPartyDeviceAppService {
       return null;
     }
     // Discovery and the device endpoint arrive with no session: the server itself runs this as that organisation.
-    return docStore() === 'postgres'
-      ? forEnumeratedOrg(orgId, 'oauth.first_party_device', () =>
-          this.ensure(orgId),
-        )
-      : this.ensure(orgId);
+    return forEnumeratedOrg(orgId, 'oauth.first_party_device', () =>
+      this.ensure(orgId),
+    );
   }
 
   private async ensure(orgId: string): Promise<string | null> {

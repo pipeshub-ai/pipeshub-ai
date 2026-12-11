@@ -20,6 +20,7 @@ import {
   type NewDeviceCode,
   type OAuthTokenRepository,
 } from '../../../src/libs/repositories/oauth-token';
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 
 export interface OAuthTokenFixture {
   tokens: OAuthTokenRepository;
@@ -37,6 +38,9 @@ export interface OAuthTokenFixture {
 const sha = (v: string): string => createHash('sha256').update(v).digest('hex');
 const future = (ms = 3600_000): Date => new Date(Date.now() + ms);
 const past = (): Date => new Date(Date.now() - 60_000);
+/** Runs `fn` as a request of `org` (and `userId`) does: calls that name only an id act for the bound organisation. */
+const asOrg = <T>(org: string, fn: () => Promise<T>, userId: string | null = null): Promise<T> =>
+  runWithOrgContext(makeOrgContext({ orgId: org, userId, kind: 'user', source: 'jwt' }), fn);
 /** A key that is an operator object must never match a row: the store answers not found or refuses. */
 const neverMatches = async (p: Promise<unknown>): Promise<void> => {
   try {
@@ -103,7 +107,8 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect((await tokens.findDeviceByUserCode(d.userCode))?.knowledgeLimit).to.deep.equal(limit);
       expect((await tokens.findDeviceByHash(d.deviceCodeHash, d.clientId))?.knowledgeLimit).to.deep.equal(limit);
       const row = await tokens.findDeviceByUserCode(d.userCode);
-      await tokens.decideDevice(row!._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: fx.newId(), orgId: ORG });
+      const approver = fx.newId();
+      await asOrg(ORG, () => tokens.decideDevice(row!._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: approver, orgId: ORG }), approver);
       expect((await tokens.claimApprovedDevice(row!._id))?.knowledgeLimit).to.deep.equal(limit);
       const plain = device();
       await tokens.createDevice(plain);
@@ -180,7 +185,7 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       const input = access();
       const dto = await tokens.issueAccess(input);
       const at = new Date(Date.now() - 1000);
-      await tokens.touchAccessLastUsed(dto._id, at);
+      await asOrg(ORG, () => tokens.touchAccessLastUsed(dto._id, at));
       expect((await lookup.resolveToken(input.tokenHash))?.lastUsedAt?.getTime()).to.equal(at.getTime());
     });
 
@@ -190,7 +195,7 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       const h = sha(uniq('rt'));
       const rt = await tokens.issueRefresh({ tokenHash: h, clientId: 'c', userId, orgId, scopes: ['a'], expiresAt: future() });
       expect(await lookup.resolveRefresh(h)).to.deep.equal({ _id: rt._id, orgId, userId, clientId: 'c', scopes: ['a'], expiresAt: rt.expiresAt, rotationCount: 0 });
-      expect(await tokens.rotateRefresh(rt._id)).to.equal(true);
+      expect(await asOrg(orgId, () => tokens.rotateRefresh(rt._id))).to.equal(true);
       expect(await lookup.resolveRefresh(h)).to.equal(null);
       expect(await lookup.resolveRefresh(sha('nope'))).to.equal(null);
     });
@@ -214,7 +219,7 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       const h = sha(uniq('rt'));
       const rt = await tokens.issueRefresh({ tokenHash: h, clientId: 'c', userId: fx.newId(), orgId: ORG, scopes: ['a'], expiresAt: future() });
       expect((await tokens.findRefreshByHash(h))?._id).to.equal(rt._id);
-      expect(await tokens.rotateRefresh(rt._id)).to.equal(true);
+      expect(await asOrg(ORG, () => tokens.rotateRefresh(rt._id))).to.equal(true);
       const again = await tokens.findRefreshByHash(h);
       expect(again?.isRevoked).to.equal(true);
       expect(again?.revokedAt).to.be.instanceOf(Date);
@@ -245,9 +250,9 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
     it(`rotateRefresh: exactly one of ${CONTENDERS} concurrent rotations wins, ${ROUNDS} rounds`, async () => {
       for (let i = 0; i < ROUNDS; i++) {
         const rt = await tokens.issueRefresh({ tokenHash: sha(uniq('rt')), clientId: 'c', userId: fx.newId(), orgId: ORG, scopes: ['a'], expiresAt: future() });
-        const results = await Promise.all(Array.from({ length: CONTENDERS }, () => tokens.rotateRefresh(rt._id)));
+        const results = await Promise.all(Array.from({ length: CONTENDERS }, () => asOrg(ORG, () => tokens.rotateRefresh(rt._id))));
         expect(results.filter(Boolean), `round ${i}`).to.have.length(1);
-        expect(await tokens.rotateRefresh(rt._id)).to.equal(false);
+        expect(await asOrg(ORG, () => tokens.rotateRefresh(rt._id))).to.equal(false);
       }
     });
 
@@ -255,14 +260,14 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       const h = sha(uniq('rt'));
       const rt = await tokens.issueRefresh({ tokenHash: h, clientId: 'c', userId: fx.newId(), orgId: ORG, scopes: ['a'], expiresAt: future() });
       await tokens.revokeRefreshByHash(h, 'c');
-      expect(await tokens.rotateRefresh(rt._id)).to.equal(false);
+      expect(await asOrg(ORG, () => tokens.rotateRefresh(rt._id))).to.equal(false);
     });
 
     it('flagRefreshReplayed stamps refresh_reuse_detected on that row', async () => {
       const h = sha(uniq('rt'));
       const rt = await tokens.issueRefresh({ tokenHash: h, clientId: 'c', userId: fx.newId(), orgId: ORG, scopes: ['a'], expiresAt: future() });
-      await tokens.rotateRefresh(rt._id);
-      await tokens.flagRefreshReplayed(rt._id);
+      await asOrg(ORG, () => tokens.rotateRefresh(rt._id));
+      await asOrg(ORG, () => tokens.flagRefreshReplayed(rt._id));
       expect((await tokens.findRefreshByHash(h))?.revokedReason).to.equal('refresh_reuse_detected');
     });
 
@@ -344,7 +349,7 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       for (const t of [a, b, other]) await tokens.issueAccess(t);
       const rh = sha(uniq('rt'));
       await tokens.issueRefresh({ tokenHash: rh, clientId: 'z', userId: user, orgId: a.orgId, scopes: ['a'], expiresAt: future() });
-      await tokens.revokeAllForUser(user);
+      await asOrg(ORG, () => tokens.revokeAllForUser(user));
       expect(await lookup.resolveToken(a.tokenHash)).to.equal(null);
       expect(await lookup.resolveToken(b.tokenHash)).to.equal(null);
       expect(await lookup.resolveRefresh(rh)).to.equal(null);
@@ -376,15 +381,15 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       const d2 = await tokens.issueAccess(access({ actorUserId: actor }));
       const plain = access();
       await tokens.issueAccess(plain);
-      expect(await tokens.revokeDelegatedForActor(actor, by, 'switched off')).to.equal(2);
-      expect(await tokens.revokeDelegatedForActor(actor, by, 'switched off')).to.equal(0);
+      expect(await asOrg(ORG, () => tokens.revokeDelegatedForActor(actor, by, 'switched off'))).to.equal(2);
+      expect(await asOrg(ORG, () => tokens.revokeDelegatedForActor(actor, by, 'switched off'))).to.equal(0);
       const row = await fx.rawAccess(d1._id);
       expect(row).to.include({ isRevoked: true, revokedReason: 'switched off' });
       expect(String(row?.revokedBy)).to.equal(by);
       expect((await fx.rawAccess(d2._id))?.isRevoked).to.equal(true);
       expect(await lookup.resolveToken(plain.tokenHash)).to.not.equal(null);
       const noWho = await tokens.issueAccess(access({ actorUserId: actor }));
-      await tokens.revokeDelegatedForActor(actor, undefined, 'r');
+      await asOrg(ORG, () => tokens.revokeDelegatedForActor(actor, undefined, 'r'));
       expect(await fx.rawAccess(noWho._id)).to.not.have.property('revokedBy');
     });
 
@@ -547,7 +552,7 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       const c = code();
       await tokens.createCode(c);
       const found = await tokens.findCode(c.code, c.clientId);
-      await tokens.deleteCode(found!._id);
+      await asOrg(ORG, () => tokens.deleteCode(found!._id));
       expect(await tokens.findCode(c.code, c.clientId)).to.equal(null);
     });
 
@@ -572,7 +577,7 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       const used = code({ clientId: client });
       for (const x of [a, b, c, used]) await tokens.createCode(x);
       expect(await tokens.consumeCode(used.code, used.clientId)).to.equal(true);
-      await tokens.deleteUnusedCodesForUser(user);
+      await asOrg(ORG, () => tokens.deleteUnusedCodesForUser(user));
       expect(await tokens.findCode(a.code, a.clientId)).to.equal(null);
       expect(await tokens.findCode(b.code, b.clientId)).to.equal(null);
       expect(await tokens.findCode(c.code, c.clientId)).to.not.equal(null);
@@ -746,7 +751,7 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       await tokens.createDevice(no);
       const y = await tokens.findDeviceByUserCode(yes.userCode);
       const nn = await tokens.findDeviceByUserCode(no.userCode);
-      await tokens.decideDevice(y!._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: org });
+      await asOrg(org, () => tokens.decideDevice(y!._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: org }), user);
       await tokens.decideDevice(nn!._id, { status: OAuthDeviceCodeStatus.DENIED });
       expect(await tokens.findDeviceByUserCode(yes.userCode)).to.include({ status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: org });
       const denied = await tokens.findDeviceByUserCode(no.userCode);
@@ -768,7 +773,8 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       const d = device();
       await tokens.createDevice(d);
       const row = await tokens.findDeviceByUserCode(d.userCode);
-      await tokens.decideDevice(row!._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: fx.newId(), orgId: ORG });
+      const approver = fx.newId();
+      await asOrg(ORG, () => tokens.decideDevice(row!._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: approver, orgId: ORG }), approver);
       const claims = await Promise.all(Array.from({ length: 6 }, () => tokens.claimApprovedDevice(row!._id)));
       expect(claims.filter((c) => c !== null)).to.have.length(1);
       expect(await tokens.findDeviceByUserCode(d.userCode)).to.equal(null);
@@ -783,10 +789,99 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       const dn = await tokens.findDeviceByUserCode(denied.userCode);
       const ex = await tokens.findDeviceByUserCode(expired.userCode);
       await tokens.decideDevice(dn!._id, { status: OAuthDeviceCodeStatus.DENIED });
-      await tokens.decideDevice(ex!._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: fx.newId(), orgId: ORG });
+      const approver = fx.newId();
+      await asOrg(ORG, () => tokens.decideDevice(ex!._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: approver, orgId: ORG }), approver);
       expect(await tokens.claimApprovedDevice(p!._id)).to.equal(null);
       expect(await tokens.claimApprovedDevice(dn!._id)).to.equal(null);
       expect(await tokens.claimApprovedDevice(ex!._id)).to.equal(null);
+    });
+
+    it('an approval is refused once the request is decided: approved by another person, or denied', async () => {
+      const approve = (id: string, user: string) =>
+        asOrg(ORG, async () => tokens.decideDevice(id, { status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: ORG }), user);
+      const refused = (p: Promise<unknown>): Promise<boolean> => p.then(() => false, () => true);
+      const [first, second] = [fx.newId(), fx.newId()];
+      const d = device();
+      await tokens.createDevice(d);
+      const row = (await tokens.findDeviceByUserCode(d.userCode))!;
+      await approve(row._id, first);
+      await approve(row._id, first); // the same person confirming again
+      expect(await refused(approve(row._id, second)), 'another person').to.equal(true);
+      expect(await tokens.findDeviceByUserCode(d.userCode)).to.include({ status: OAuthDeviceCodeStatus.APPROVED, userId: first });
+      const denied = device();
+      await tokens.createDevice(denied);
+      const dn = (await tokens.findDeviceByUserCode(denied.userCode))!;
+      await tokens.decideDevice(dn._id, { status: OAuthDeviceCodeStatus.DENIED });
+      expect(await refused(approve(dn._id, first)), 'after a denial').to.equal(true);
+      expect((await tokens.findDeviceByUserCode(denied.userCode))?.status).to.equal(OAuthDeviceCodeStatus.DENIED);
+    });
+
+    it('an approval naming another organisation than the bound one is refused and leaves the request pending', async () => {
+      const d = device();
+      await tokens.createDevice(d);
+      const row = await tokens.findDeviceByUserCode(d.userCode);
+      const user = fx.newId();
+      let refused: unknown;
+      await asOrg(fx.newId(), async () => tokens.decideDevice(row!._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: ORG }), user)
+        .catch((e: unknown) => { refused = e; });
+      expect(refused, 'refused').to.be.instanceOf(Error);
+      expect((await tokens.findDeviceByUserCode(d.userCode))?.status).to.equal(OAuthDeviceCodeStatus.PENDING);
+    });
+  });
+
+  describe('calls that name only an id act for the bound organisation', () => {
+    const grant = async () => {
+      const user = fx.newId();
+      const actor = fx.newId();
+      const refresh = await tokens.issueRefresh({ tokenHash: sha(uniq('rt')), clientId: 'c', userId: user, orgId: ORG, scopes: ['a'], expiresAt: future() });
+      const used = access({ userId: user });
+      const at = await tokens.issueAccess(used);
+      const delegated = access({ actorUserId: actor });
+      await tokens.issueAccess(delegated);
+      const one = { code: uniq('code'), clientId: uniq('client'), userId: user, orgId: ORG, redirectUri: 'https://a.example/cb', scopes: ['org:read'], expiresAt: future() };
+      const unused = { ...one, code: uniq('code') };
+      await tokens.createCode(one);
+      await tokens.createCode(unused);
+      const code = (await tokens.findCode(one.code, one.clientId))!;
+      return { user, actor, refresh, at, used, delegated, one, unused, code };
+    };
+    const act = async (g: Awaited<ReturnType<typeof grant>>, when: Date) => ({
+      rotated: await tokens.rotateRefresh(g.refresh._id),
+      flagged: await tokens.flagRefreshReplayed(g.refresh._id),
+      touched: await tokens.touchAccessLastUsed(g.at._id, when),
+      revokedForUser: await tokens.revokeAllForUser(g.user),
+      delegated: await tokens.revokeDelegatedForActor(g.actor, undefined, 'r'),
+      codeGone: await tokens.deleteCode(g.code._id),
+      unusedGone: await tokens.deleteUnusedCodesForUser(g.user),
+    });
+
+    it("in another organisation's request they find and change nothing", async () => {
+      const g = await grant();
+      const out = await asOrg(fx.newId(), () => act(g, new Date()));
+      expect(out.rotated, 'rotateRefresh').to.equal(false);
+      expect(out.delegated, 'revokeDelegatedForActor').to.equal(0);
+      const refresh = await fx.rawRefresh(g.refresh._id);
+      expect(refresh?.isRevoked, 'refresh revoked').to.equal(false);
+      expect(refresh, 'refresh flagged').to.not.have.property('revokedReason');
+      expect(await fx.rawAccess(g.at._id), 'access touched').to.not.have.property('lastUsedAt');
+      expect(await lookup.resolveToken(g.used.tokenHash), 'user tokens revoked').to.not.equal(null);
+      expect(await lookup.resolveToken(g.delegated.tokenHash), 'delegated revoked').to.not.equal(null);
+      expect(await tokens.findCode(g.one.code, g.one.clientId), 'code deleted').to.not.equal(null);
+      expect(await tokens.findCode(g.unused.code, g.unused.clientId), 'unused code deleted').to.not.equal(null);
+    });
+
+    it("in the owning organisation's request they act as before", async () => {
+      const g = await grant();
+      const when = new Date(Date.now() - 1000);
+      const out = await asOrg(ORG, () => act(g, when));
+      expect(out.rotated).to.equal(true);
+      expect(out.delegated).to.equal(1);
+      expect((await fx.rawRefresh(g.refresh._id))?.revokedReason).to.equal('refresh_reuse_detected');
+      expect(((await fx.rawAccess(g.at._id))?.lastUsedAt as Date).getTime()).to.equal(when.getTime());
+      expect(await lookup.resolveToken(g.used.tokenHash)).to.equal(null);
+      expect(await lookup.resolveToken(g.delegated.tokenHash)).to.equal(null);
+      expect(await tokens.findCode(g.one.code, g.one.clientId)).to.equal(null);
+      expect(await tokens.findCode(g.unused.code, g.unused.clientId)).to.equal(null);
     });
   });
 }

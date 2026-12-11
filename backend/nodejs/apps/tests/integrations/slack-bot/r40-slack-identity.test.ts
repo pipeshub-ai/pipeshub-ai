@@ -30,6 +30,7 @@ import * as scopedRequest from '../../../src/modules/enterprise_search/utils/sco
 import * as cmController from '../../../src/modules/configuration_manager/controller/cm_controller'
 import { setSlackUserLinkRepository } from '../../../src/libs/repositories/slack-user-link'
 import { InMemorySlackUserLinks } from '../../support/slack/in-memory-slack-links'
+import { currentOrgContext } from '../../../src/libs/context/orgContext'
 
 const HOME = 'T0HOME'
 const ORG_A = '64b0000000000000000000a1'
@@ -303,6 +304,27 @@ describe('R40-SLACK: the identity handlers act for the organisation their caller
       { body: { orgId: ORG_A, configId: 'cfg-b', teamId: HOME, slackUserId: 'U0ALICE' } } as never, answer().res, next,
     )
     expect(next.firstCall.args[0]).to.have.property('statusCode', 403)
+  })
+
+  it('answers the bot as its own organisation when the request binds none, as the bot\'s token names no org', async () => {
+    // Like the stores, the account state is read in the bound org; the same id is a disabled account in org B.
+    const states: Record<string, { kind: 'human'; isDisabled: boolean }> = {
+      [`${ORG_A}/${ALICE}`]: { kind: 'human', isDisabled: false },
+      [`${ORG_B}/${ALICE}`]: { kind: 'human', isDisabled: true },
+    }
+    const scoped = {
+      getLive: async (orgId: string, id: string) =>
+        id === ALICE ? { _id: ALICE, orgId, email: orgId === ORG_A ? 'alice@a.test' : 'alice@b.test' } : null,
+      getAccountState: async (id: string) => states[`${String(currentOrgContext().orgId)}/${id}`] ?? null,
+    }
+    await link('cfg-a', ORG_A, ALICE)
+    const asked = answer()
+    const next = sinon.spy()
+    await resolveSlackCaller({} as never, links, () => 'https://ph.example', scoped, orgs)(
+      { body: { orgId: ORG_A, configId: 'cfg-a', teamId: HOME, slackUserId: 'U0ALICE', issueLink: false } } as never, asked.res, next,
+    )
+    expect(next.called, String(next.firstCall?.args[0])).to.equal(false)
+    expect(asked.out.body).to.deep.equal({ linked: true, email: 'alice@a.test', fullName: null })
   })
 
   it('a person of one organisation cannot approve a link another organisation\'s bot sent', async () => {

@@ -23,6 +23,7 @@ import { describeOAuthAppContract } from './contract/oauth-app.contract';
 import { NO_APP_CREATOR, OAuthGrantType } from '../../src/libs/repositories/oauth-app';
 import { FIRST_PARTY_DEVICE_CLIENT_ID } from '../../src/modules/oauth_provider/constants/constants';
 import { describeOAuthTokenContract } from './contract/oauth-token.contract';
+import { MissingOrgContext } from '../../src/libs/context/orgContext';
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -117,6 +118,32 @@ describe('OAuth repositories against a real MongoDB', function () {
       expect(await OAuthApp.countDocuments({ clientId: FIRST_PARTY_DEVICE_CLIENT_ID })).to.equal(1);
       await OAuthApp.deleteOne({ clientId: FIRST_PARTY_DEVICE_CLIENT_ID });
     });
+  });
+
+  describe('OAuthTokenRepository and IdentityLookup on MongoDB only', () => {
+    const tokens = new MongoOAuthTokenRepository();
+
+    // PostgreSQL's unit of work refuses a call with no org bound; these MongoDB calls do too, rather than reading every org.
+    const id = newId();
+    for (const [name, call] of [
+      ['rotateRefresh', () => tokens.rotateRefresh(id)],
+      ['flagRefreshReplayed', () => tokens.flagRefreshReplayed(id)],
+      ['touchAccessLastUsed', () => tokens.touchAccessLastUsed(id, new Date())],
+      ['revokeAllForUser', () => tokens.revokeAllForUser(id)],
+      ['revokeDelegatedForActor', () => tokens.revokeDelegatedForActor(id, undefined, 'r')],
+      ['deleteCode', () => tokens.deleteCode(id)],
+      ['deleteUnusedCodesForUser', () => tokens.deleteUnusedCodesForUser(id)],
+      ['addAllowedScopes', () => apps.addAllowedScopes(id, ['a'])],
+      ['listClientIdsActingAs', () => apps.listClientIdsActingAs(id)],
+    ] as const) {
+      it(`${name} with no org bound throws MissingOrgContext`, async () => {
+        let thrown: unknown;
+        await (async () => call())().catch((e: unknown) => {
+          thrown = e;
+        });
+        expect(thrown).to.be.instanceOf(MissingOrgContext);
+      });
+    }
   });
 
   describe('OAuthTokenRepository and IdentityLookup', () => {

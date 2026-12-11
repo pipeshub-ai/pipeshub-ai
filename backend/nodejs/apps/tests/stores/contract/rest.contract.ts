@@ -676,16 +676,19 @@ export function describeLookupContract(fx: OrgFixture): void {
       expect(await users.getByIdOrEmail(org._id, { id: human._id }, ['email'])).to.include({ email: human.email });
       expect(await users.getByIdOrEmail(org._id, { email: human.email }, ['_id'])).to.include({ _id: human._id });
       expect(await users.getByIdOrEmail(fx.newId(), { email: human.email }, ['_id'])).to.equal(null);
-      const listed = await users.listFieldsByIds([human._id, svc._id, fx.newId()], ['email']);
+      // the calls that name only an account read the org the request runs as
+      const asOrg = <T>(fn: () => Promise<T>): Promise<T> =>
+        runWithOrgContext(makeOrgContext({ orgId: org._id, userId: null, kind: 'service', source: 'jwt' }), fn);
+      const listed = await asOrg(() => users.listFieldsByIds([human._id, svc._id, fx.newId()], ['email']));
       expect(listed.map((u) => u.email)).to.have.members([human.email, svc.email]);
       expect(await users.getOldestId(org._id)).to.equal(adminUserId);
       expect(await users.getOldestId(fx.newId())).to.equal(null);
       await users.markDeleted(org._id, human._id);
-      expect((await users.getAnyById(human._id))?._id).to.equal(human._id);
-      expect(await users.getAnyById(fx.newId())).to.equal(null);
+      expect((await asOrg(() => users.getAnyById(human._id)))?._id).to.equal(human._id);
+      expect(await asOrg(() => users.getAnyById(fx.newId()))).to.equal(null);
       expect(await users.getLiveByEmail(org._id, human.email)).to.equal(null);
       expect((await users.getLiveByEmail(org._id, svc.email))?._id).to.equal(svc._id);
-      expect(await users.getContact(svc._id)).to.include({ fullName: 'Svc', email: svc.email });
+      expect(await asOrg(() => users.getContact(svc._id))).to.include({ fullName: 'Svc', email: svc.email });
       const names = await users.listNamesByIds(org._id, [human._id, svc._id, adminUserId]);
       expect(names.map((u) => u._id)).to.have.members([svc._id, adminUserId]);
     });

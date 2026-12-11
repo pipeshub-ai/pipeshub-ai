@@ -63,7 +63,8 @@ import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middlewa
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context';
 import { useCommunitySignInLists } from '../../../helpers/sign-in-lists';
 import { stubGoogleIdTokenCheck } from '../../../helpers/google-id-token';
-import { withTokenOrg } from '../../../helpers/request-org-context';
+// the scoped-token middleware runs the link's route in the org the token names
+import { asRequestUser, withTokenOrg } from '../../../helpers/request-org-context';
 
 // The account-locked email is sent in the background; this lets it run.
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -2023,10 +2024,20 @@ describe('UserAccountController', () => {
     it('should update email on target with _id and update DB', async () => {
       sinon.stub(Users, 'updateOne').resolves({} as any);
 
-      const target = { _id: 'user-id', email: 'upn@test.com' };
+      const target = { _id: 'user-id', orgId: 'org-1', email: 'upn@test.com' };
       await correct({ email: 'mail@test.com', preferred_username: 'UPN@test.com' }, target);
       expect(target.email).to.equal('mail@test.com');
       expect((Users.updateOne as sinon.SinonStub).calledOnce).to.be.true;
+      // the sign-in has no org bound yet: the account is written as its own org
+      expect((Users.updateOne as sinon.SinonStub).firstCall.args[0]).to.deep.equal({ _id: 'user-id', orgId: 'org-1' });
+    });
+
+    it('leaves the stored address of an account that names no org, and keeps the sign-in one', async () => {
+      const update = sinon.stub(Users, 'updateOne').resolves({} as any);
+      const target = { _id: 'user-id', email: 'upn@test.com' };
+      await correct({ email: 'mail@test.com', preferred_username: 'UPN@test.com' }, target);
+      expect(update.called).to.be.false;
+      expect(target.email).to.equal('upn@test.com');
     });
 
     it('should handle DB update failure gracefully', async () => {
@@ -4128,7 +4139,7 @@ describe('UserAccountController', () => {
         ip: '127.0.0.1',
       }
 
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(res.status.calledWith(200)).to.be.true
       expect(res.json.firstCall.args[0].message).to.equal('Email updated successfully')
@@ -4153,7 +4164,7 @@ describe('UserAccountController', () => {
         ip: '127.0.0.1',
       }
 
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
@@ -4171,7 +4182,7 @@ describe('UserAccountController', () => {
         ip: '127.0.0.1',
       }
 
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError)
@@ -4187,7 +4198,7 @@ describe('UserAccountController', () => {
         ip: '127.0.0.1',
       }
 
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(next.calledOnce).to.be.true
     })
@@ -4198,7 +4209,7 @@ describe('UserAccountController', () => {
       sinon.stub(UserActivities, 'create').resolves({} as any)
 
       const req: any = { tokenPayload: { userId: 'u1', newEmail: 'New@Example.com', orgId: 'org1' }, ip: '127.0.0.1' }
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(mockEventService.publishEvent.calledOnce).to.be.true
       const event = mockEventService.publishEvent.firstCall.args[0]
@@ -4215,7 +4226,7 @@ describe('UserAccountController', () => {
       mockEventService.publishEvent.onSecondCall().resolves()
 
       const req: any = { tokenPayload: { userId: 'u1', newEmail: 'New@Example.com', orgId: 'org1' }, ip: '127.0.0.1' }
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0].message).to.equal('outbox write failed')
@@ -4223,7 +4234,7 @@ describe('UserAccountController', () => {
 
       // The address is now this user's own, so the uniqueness check skips them.
       expect(findOne.firstCall.args[0]).to.deep.equal({ email: 'new@example.com', _id: { $ne: 'u1' } })
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(mockEventService.publishEvent.calledTwice).to.be.true
       expect(mockEventService.publishEvent.secondCall.args[0].payload).to.include({ userId: 'u1', email: 'new@example.com' })
@@ -4240,7 +4251,7 @@ describe('UserAccountController', () => {
         ip: '10.0.0.1',
       }
 
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(createStub.calledOnce).to.be.true
       const activityArg = createStub.firstCall.args[0]
@@ -4345,7 +4356,7 @@ describe('UserAccountController', () => {
       } as any)
 
       const req: any = { tokenPayload: { userId: 'u1', newEmail: 'New@Email.com', orgId: 'org1' }, ip: '127.0.0.1' }
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(update.calledOnce).to.be.true
       expect(next.calledOnce).to.be.true
@@ -4364,7 +4375,7 @@ describe('UserAccountController', () => {
       } as any)
 
       const req: any = { tokenPayload: { userId: 'u1', newEmail: 'new@email.com', orgId: 'org1' }, ip: '127.0.0.1' }
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(next.calledOnce).to.be.true
       expect(mockEventService.publishEvent.called).to.be.false
@@ -4381,7 +4392,7 @@ describe('UserAccountController', () => {
         sinon.stub(connectorUtils, 'executeConnectorCommand').resolves(response as any)
 
         const req: any = { tokenPayload: { userId: 'u1', newEmail: 'new@email.com', orgId: 'org1' }, ip: '127.0.0.1' }
-        await controller.validateEmailChange(req, res, next)
+        await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
         expect(mockEventService.publishEvent.calledOnce).to.be.true
         expect(mockEventService.publishEvent.firstCall.args[0].payload).to.include({ userId: 'u1', email: 'new@email.com' })
@@ -4400,7 +4411,7 @@ describe('UserAccountController', () => {
       mockEventService.publishEvent.rejects(new Error('outbox write failed'))
 
       const req: any = { tokenPayload: { userId: 'u1', newEmail: 'new@email.com', orgId: 'org1' }, ip: '127.0.0.1' }
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0].message).to.equal('outbox write failed')
@@ -4415,7 +4426,7 @@ describe('UserAccountController', () => {
       sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 404 } as any)
 
       const req: any = { tokenPayload: { userId: 'u1', newEmail: 'new@email.com', orgId: 'org1' }, ip: '127.0.0.1' }
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(mockEventService.publishEvent.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
@@ -4430,25 +4441,22 @@ describe('UserAccountController', () => {
       const execute = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 500 } as any)
 
       const req: any = { tokenPayload: { userId: 'u1', newEmail: 'new@email.com', orgId: 'org1' }, ip: '127.0.0.1' }
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(activity.calledOnce).to.be.true
       expect(activity.calledBefore(execute)).to.be.true
     })
 
-    it('verify skips the graph call when the token has no orgId', async () => {
-      sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findOneAndUpdate').resolves({
-        _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
-      } as any)
-      sinon.stub(UserActivities, 'create').resolves({} as any)
+    it('refuses a link that names no org, without writing or calling the graph', async () => {
+      const update = sinon.stub(Users, 'findOneAndUpdate').resolves(null)
       const execute = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 200 } as any)
 
       const req: any = { tokenPayload: { userId: 'u1', newEmail: 'new@email.com' }, ip: '127.0.0.1' }
-      await controller.validateEmailChange(req, res, next)
+      await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+      expect(update.called).to.be.false
       expect(execute.called).to.be.false
-      expect(res.status.calledWith(200)).to.be.true
     })
   });
 });

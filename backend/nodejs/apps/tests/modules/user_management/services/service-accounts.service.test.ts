@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import mongoose from 'mongoose';
 import { ServiceAccountsService } from '../../../../src/modules/user_management/services/service-accounts.service';
 import { principalErasers } from '../support/principal-erasers';
+import { asRequestUser } from '../../../helpers/request-org-context';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema';
 import { setUserRepository } from '../../../../src/libs/repositories/user';
@@ -38,6 +39,8 @@ function makeService() {
 
 describe('ServiceAccountsService', () => {
   const orgId = new mongoose.Types.ObjectId().toString();
+  /** The service runs behind the admin routes, in the admin's org. */
+  const asAdminOf = <T>(org: string, fn: () => T): T => asRequestUser({ orgId: org }, fn);
   const id = new mongoose.Types.ObjectId().toString();
 
   afterEach(() => {
@@ -56,7 +59,7 @@ describe('ServiceAccountsService', () => {
       // "nightly" rather than rejected.
       for (const bad of ['-bad', 'bad-', 'double--hyphen', 'has space', 'ab', 'a'.repeat(49)]) {
         try {
-          await service.create(orgId, { slug: bad, fullName: 'X' });
+          await asAdminOf(orgId, () => service.create(orgId, { slug: bad, fullName: 'X' }));
           expect.fail(`expected "${bad}" to be rejected`);
         } catch (error) {
           expect((error as Error).message).to.contain('lowercase letters');
@@ -72,7 +75,7 @@ describe('ServiceAccountsService', () => {
       } as any);
 
       try {
-        await service.create(orgId, { slug: 'nightly-sync', fullName: 'X' });
+        await asAdminOf(orgId, () => service.create(orgId, { slug: 'nightly-sync', fullName: 'X' }));
         expect.fail('expected a duplicate name to be refused');
       } catch (error) {
         expect((error as Error).message).to.contain('already exists');
@@ -105,10 +108,10 @@ describe('ServiceAccountsService', () => {
       } as any);
       sinon.stub(UserGroups, 'updateOne').resolves({} as any);
 
-      const view = await service.create(orgId, {
+      const view = await asAdminOf(orgId, () => service.create(orgId, {
         slug: 'nightly-sync',
         fullName: 'Nightly sync',
-      });
+      }));
 
       expect(view.id).to.equal(id);
       expect(view.isDisabled).to.equal(false);
@@ -142,10 +145,10 @@ describe('ServiceAccountsService', () => {
       const restore = sinon.stub(Users, 'findOneAndUpdate');
 
       try {
-        await service.create(orgId, {
+        await asAdminOf(orgId, () => service.create(orgId, {
           slug: 'nightly-sync',
           fullName: 'Nightly sync',
-        });
+        }));
         expect.fail("expected another organisation's row to be refused");
       } catch (error) {
         expect((error as Error).message).to.contain('already exists');
@@ -168,10 +171,10 @@ describe('ServiceAccountsService', () => {
       const restore = sinon.stub(Users, 'findOneAndUpdate');
 
       try {
-        await service.create(orgId, {
+        await asAdminOf(orgId, () => service.create(orgId, {
           slug: 'nightly-sync',
           fullName: 'Nightly sync',
-        });
+        }));
         expect.fail('expected a human record to be refused');
       } catch (error) {
         expect((error as Error).message).to.contain('already exists');
@@ -200,10 +203,10 @@ describe('ServiceAccountsService', () => {
       sinon.stub(Users, 'updateOne').returns({ exec: sinon.stub().resolves({}) } as any);
       sinon.stub(UserGroups, 'updateOne').resolves({} as any);
 
-      await service.create(orgId, {
+      await asAdminOf(orgId, () => service.create(orgId, {
         slug: 'nightly-sync',
         fullName: 'Nightly sync',
-      });
+      }));
 
       const update = restore.firstCall.args[1] as any;
       expect(update.$unset).to.have.property('description');
@@ -232,10 +235,10 @@ describe('ServiceAccountsService', () => {
       sinon.stub(Users, 'updateOne').returns({ exec: sinon.stub().resolves({}) } as any);
       sinon.stub(UserGroups, 'updateOne').resolves({} as any);
 
-      await service.create(orgId, {
+      await asAdminOf(orgId, () => service.create(orgId, {
         slug: 'nightly-sync',
         fullName: 'Nightly sync',
-      });
+      }));
 
       // After the update, not before: the request that loses this race
       // restores nothing, and must not revoke tokens the winner's client has
@@ -272,10 +275,10 @@ describe('ServiceAccountsService', () => {
       });
 
       try {
-        await service.create(orgId, {
+        await asAdminOf(orgId, () => service.create(orgId, {
           slug: 'nightly-sync',
           fullName: 'Nightly sync',
-        });
+        }));
         expect.fail('expected the restore to fail');
       } catch (error) {
         expect((error as Error).message).to.contain('broker down');
@@ -314,10 +317,10 @@ describe('ServiceAccountsService', () => {
       const restore = sinon.stub(Users, 'findOneAndUpdate');
 
       try {
-        await bare.create(orgId, {
+        await asAdminOf(orgId, () => bare.create(orgId, {
           slug: 'nightly-sync',
           fullName: 'Nightly sync',
-        });
+        }));
         expect.fail('expected the restore to be refused');
       } catch (error) {
         expect((error as Error).message).to.contain('token revoker');
@@ -351,10 +354,10 @@ describe('ServiceAccountsService', () => {
       const groups = sinon.stub(UserGroups, 'updateOne').resolves({} as any);
 
       try {
-        await service.create(orgId, {
+        await asAdminOf(orgId, () => service.create(orgId, {
           slug: 'nightly-sync',
           fullName: 'Nightly sync',
-        });
+        }));
         expect.fail('expected the restore to stop');
       } catch (error) {
         expect((error as Error).message).to.contain('changed while it was being restored');
@@ -385,10 +388,10 @@ describe('ServiceAccountsService', () => {
         .returns({ exec: sinon.stub().resolves(null) } as any);
 
       try {
-        await service.create(orgId, {
+        await asAdminOf(orgId, () => service.create(orgId, {
           slug: 'nightly-sync',
           fullName: 'Nightly sync',
-        });
+        }));
         expect.fail('expected the second restore to be refused');
       } catch (error) {
         expect((error as Error).message).to.contain('already exists');
@@ -417,10 +420,10 @@ describe('ServiceAccountsService', () => {
       } as any);
       sinon.stub(UserGroups, 'updateOne').resolves({} as any);
 
-      await service.create(orgId, {
+      await asAdminOf(orgId, () => service.create(orgId, {
         slug: 'nightly-sync',
         fullName: 'Nightly sync',
-      });
+      }));
 
       expect(revoker.revokeAllForServiceAccount.calledOnce).to.equal(true);
       expect(
@@ -441,10 +444,10 @@ describe('ServiceAccountsService', () => {
         .rejects(Object.assign(new Error('E11000 duplicate key'), { code: 11000 }));
 
       try {
-        await service.create(orgId, {
+        await asAdminOf(orgId, () => service.create(orgId, {
           slug: 'nightly-sync',
           fullName: 'Nightly sync',
-        });
+        }));
         expect.fail('expected a duplicate key error to become a conflict');
       } catch (error) {
         expect((error as Error).message).to.contain('already exists');

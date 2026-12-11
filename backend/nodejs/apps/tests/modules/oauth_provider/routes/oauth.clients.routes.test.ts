@@ -5,6 +5,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { createOAuthClientsRouter } from '../../../../src/modules/oauth_provider/routes/oauth.clients.routes'
+import { continueAs } from '../../../helpers/request-org-context'
 
 describe('OAuth Clients Routes', () => {
   afterEach(() => { sinon.restore() })
@@ -87,7 +88,7 @@ describe('OAuth Clients Routes', () => {
                   return next(Object.assign(new Error('No token provided'), { statusCode: 401 }))
                 }
                 req.user = principal
-                next()
+                continueAs(principal, next)
               },
             }
           }

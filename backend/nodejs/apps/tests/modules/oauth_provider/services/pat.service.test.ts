@@ -13,6 +13,7 @@ import { createMockLogger, createSnakeCaseLogKeyGuard } from '../../../helpers/m
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service'
+import { asRequestUser } from '../../../helpers/request-org-context'
 
 const SECONDS_PER_DAY = 86400
 
@@ -471,7 +472,7 @@ describe('PatService', () => {
     it('returns an empty page without querying tokens when the org has no PAT app yet', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves(null)
 
-      const result = await service.listAllTokens(orgId)
+      const result = await asRequestUser({ orgId }, () => service.listAllTokens(orgId))
 
       expect(result).to.deep.equal({
         data: [],
@@ -504,7 +505,7 @@ describe('PatService', () => {
         { _id: new Types.ObjectId(ownerId), email: 'owner@example.com', fullName: 'Owner', isDeleted: false },
       ])
 
-      const result = await service.listAllTokens(orgId)
+      const result = await asRequestUser({ orgId }, () => service.listAllTokens(orgId))
 
       expect(result.data).to.have.lengthOf(1)
       expect(result.data[0]).to.include({
@@ -526,7 +527,7 @@ describe('PatService', () => {
       sinon.stub(OAuthApp, 'findOne').resolves({ clientId: patClientId } as any)
       stubUsersFind([])
 
-      await service.listAllTokens(orgId, 2, 25)
+      await asRequestUser({ orgId }, () => service.listAllTokens(orgId, 2, 25))
 
       expect(mockOAuthTokenService.listAccessTokensForClientPaginated.firstCall.args).to.deep.equal([
         patClientId,
@@ -566,7 +567,7 @@ describe('PatService', () => {
         },
       ])
 
-      const result = await service.listAllTokens(orgId)
+      const result = await asRequestUser({ orgId }, () => service.listAllTokens(orgId))
 
       expect(result.data[0]).to.include({
         ownerEmail: 'gone@example.com',
@@ -594,7 +595,7 @@ describe('PatService', () => {
       })
       stubUsersFind([])
 
-      const result = await service.listAllTokens(orgId)
+      const result = await asRequestUser({ orgId }, () => service.listAllTokens(orgId))
 
       expect(result.data[0]!.ownerDeleted).to.be.true
       expect(result.data[0]!.ownerEmail).to.be.undefined

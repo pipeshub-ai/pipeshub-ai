@@ -8,6 +8,7 @@ import { OAuthDeviceCode } from '../../../src/modules/oauth_provider/schema/oaut
 import { OAuthAgentRegistration } from '../../../src/modules/oauth_provider/schema/oauth.agent_registration.schema';
 import { MongoOAuthTokenRepository } from '../../../src/libs/repositories/oauth-token/mongo';
 import { AgentRegistrationStatus } from '../../../src/libs/repositories/oauth-token/types';
+import { asRequestUser } from '../../helpers/request-org-context';
 
 const repo = new MongoOAuthTokenRepository();
 const id = (): string => new Types.ObjectId().toHexString();
@@ -37,14 +38,16 @@ describe('MongoOAuthTokenRepository: grants and agent registrations', () => {
     });
   });
 
-  it('revokeAllForUser revokes the live access and refresh tokens of the user', async () => {
+  it('revokeAllForUser revokes the live access and refresh tokens of the user in the org the call runs as', async () => {
     const access = sinon.stub(OAuthAccessToken, 'updateMany').resolves({} as never);
     const refresh = sinon.stub(OAuthRefreshToken, 'updateMany').resolves({} as never);
     const user = id();
-    await repo.revokeAllForUser(user);
+    const orgId = id();
+    await asRequestUser({ orgId }, () => repo.revokeAllForUser(user));
     for (const stub of [access, refresh]) {
-      const filter = filterOf(stub) as { userId: { $eq: Types.ObjectId }; isRevoked: unknown };
+      const filter = filterOf(stub) as { userId: { $eq: Types.ObjectId }; orgId: unknown; isRevoked: unknown };
       expect(String(filter.userId.$eq)).to.equal(user);
+      expect(filter.orgId).to.equal(orgId);
       expect(filter.isRevoked).to.deep.equal({ $eq: false });
       expect(stub.firstCall.args[1]).to.include({ isRevoked: true });
     }

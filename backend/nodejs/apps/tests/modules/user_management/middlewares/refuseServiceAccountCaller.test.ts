@@ -3,10 +3,15 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
 import {
-  refuseServiceAccountCaller,
+  refuseServiceAccountCaller as refuse,
   SERVICE_ACCOUNT_CANNOT_MINT_MESSAGE,
 } from '../../../../src/modules/user_management/middlewares/refuseServiceAccountCaller';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
+import { asRequestUser } from '../../../helpers/request-org-context';
+
+/** As the auth middleware runs it: in the org of the signed-in caller. */
+const refuseServiceAccountCaller = (req: any, res: any, next: any) =>
+  asRequestUser(req.user, () => refuse(req, res, next));
 
 function stubCaller(doc: Record<string, unknown> | null) {
   return sinon.stub(Users, 'findOne').returns({

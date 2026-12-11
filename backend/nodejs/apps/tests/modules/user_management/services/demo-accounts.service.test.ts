@@ -10,6 +10,7 @@ import {
   setSampleAccountsSignIn,
 } from '../../../../src/modules/user_management/services/demo-accounts.service';
 import { setUserRepository } from '../../../../src/libs/repositories/user';
+import { asRequestUser } from '../../../helpers/request-org-context';
 
 describe('sample accounts', () => {
   afterEach(() => {
@@ -77,7 +78,8 @@ describe('sample accounts', () => {
       } as any);
     const creds = sinon.stub(UserCredentials, 'deleteMany').resolves({} as any);
 
-    await clearRemovedSampleAccount('bob@acme-demo.example', 'org-1');
+    // as the admin's request of org-1 runs it
+    await asRequestUser({ orgId: 'org-1' }, () => clearRemovedSampleAccount('bob@acme-demo.example', 'org-1'));
 
     // Another org's removed account with the same address is not touched.
     expect(find.firstCall.args[0]).to.deep.equal({
@@ -90,7 +92,7 @@ describe('sample accounts', () => {
       orgId: 'org-1',
       isDeleted: true,
     });
-    expect(creds.firstCall.args[0]).to.deep.equal({ userId: 'old-1' });
+    expect(creds.firstCall.args[0]).to.deep.equal({ userId: 'old-1', orgId: 'org-1' });
     expect(creds.calledAfter(remove)).to.equal(true);
   });
 

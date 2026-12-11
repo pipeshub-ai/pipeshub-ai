@@ -336,7 +336,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       });
     });
 
-    describe('device approval (PostgreSQL only: MongoDB overwrites a decided request)', () => {
+    describe('device approval (PostgreSQL)', () => {
       const raw = new PgOAuthTokenRepository();
       const tokens = scoped(raw, ledger);
       const orgId = newId();

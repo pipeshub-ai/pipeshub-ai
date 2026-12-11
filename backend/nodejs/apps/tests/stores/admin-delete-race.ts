@@ -17,6 +17,7 @@ import { setDelegationRepository } from '../../src/libs/repositories/delegation'
 import { setProjectRepository } from '../../src/libs/repositories/project';
 import { ProjectService } from '../../src/modules/projects/services/project.service';
 import { noopInviteActivity, noopInviteGroups, raceController } from './admin-invite-race';
+import { asRequestUser } from '../helpers/request-org-context';
 
 /** What the delete answered: `refused` carries the error it passed to `next`. */
 export type DeleteOutcome = { status: 'deleted' } | { status: 'refused'; error: unknown };
@@ -82,12 +83,13 @@ export function deleteRace(rsAvailable: boolean): DeleteRace {
       const release = gate();
       current = { park: parked.open, release: release.opened };
       let outcome: DeleteOutcome = { status: 'refused', error: new Error('deleteUser answered nothing') };
-      const done = controller
+      // in the actor's org, as the auth middleware runs the route
+      const done = asRequestUser({ orgId, userId: actorId }, () => controller
         .deleteUser(
           { user: { orgId, userId: actorId, _id: actorId }, params: { id: targetId }, query: {}, ip: '127.0.0.1', headers: {} } as never,
           { json: () => { outcome = { status: 'deleted' }; } } as never,
           ((error?: unknown) => { outcome = { status: 'refused', error }; }) as never,
-        )
+        ))
         .then(() => outcome);
       return { parked: parked.opened, release: release.open, done };
     },

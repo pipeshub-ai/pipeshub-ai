@@ -245,10 +245,22 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const u = await person(org);
       await credentials.savePassword(u._id, org, 'hash-value', 'ip');
       await users.markDeleted(org, u._id);
-      await credentials.clearPassword(u._id, u.email);
+      await asOrg(org, () => credentials.clearPassword(u._id, u.email));
       expect((await credentials.find(u._id, org))?.hashedPassword).to.equal(undefined);
-      await credentials.deleteForUser(u._id, u.email);
+      await asOrg(org, () => credentials.deleteForUser(u._id, u.email));
       expect(await credentials.find(u._id, org)).to.equal(null);
+    });
+
+    it('clearPassword, deleteForUser and discardForUser leave the credential of another organisation as it is', async () => {
+      const [orgA, orgB] = [await fx.newOrg(), await fx.newOrg()];
+      const b = await person(orgB);
+      await credentials.savePassword(b._id, orgB, 'hash-value', 'ip');
+      await asOrg(orgA, async () => {
+        await credentials.clearPassword(b._id, b.email);
+        await credentials.deleteForUser(b._id, b.email);
+        await credentials.discardForUser(b._id, b.email);
+      });
+      expect((await credentials.find(b._id, orgB))?.hashedPassword).to.equal('hash-value');
     });
   });
 
@@ -411,7 +423,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const a = await person(org);
       const gone = await person(org);
       await users.markDeleted(org, gone._id);
-      const rows = await users.listLiveFieldsByIds([a._id, gone._id], ['_id', 'email']);
+      const rows = await asOrg(org, () => users.listLiveFieldsByIds([a._id, gone._id], ['_id', 'email']));
       expect(rows.map((r) => r._id)).to.deep.equal([a._id]);
     });
 
@@ -1059,7 +1071,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.getLive(await fx.newOrg(), u._id)).to.equal(null);
       expect((await users.getLiveById(u._id))!.orgId).to.equal(org);
       // exact shape: a store that adds a field (MongoDB's default `_id` in a projection) shows as a shadow-read difference
-      expect(await users.getAccountState(u._id)).to.deep.equal({ kind: 'human', isDisabled: false });
+      expect(await asOrg(org, () => users.getAccountState(u._id))).to.deep.equal({ kind: 'human', isDisabled: false });
       const snap = await users.getAuthSnapshot(org, u._id);
       expect(snap).to.include({ email: u.email, role: 'admin' });
       expect(await users.getAuthSnapshot(await fx.newOrg(), u._id)).to.equal(null);
@@ -1067,7 +1079,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       await users.markDeleted(org, u._id);
       expect(await users.getLive(org, u._id)).to.equal(null);
       expect(await users.getLiveById(u._id)).to.equal(null);
-      expect(await users.getAccountState(u._id)).to.equal(null);
+      expect(await asOrg(org, () => users.getAccountState(u._id))).to.equal(null);
       expect(await users.getAuthSnapshot(org, u._id)).to.equal(null);
       expect(await users.getRoleSnapshot(org, u._id)).to.equal(null);
       expect((await users.getAny(org, u._id))!.isDeleted).to.equal(true);
@@ -1092,9 +1104,9 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const u = await person(org);
       await credentials.createWithPassword({ userId: u._id, orgId: org, hashedPassword: 'hash-value', ipAddress: 'ip' });
       await users.markDeleted(org, u._id);
-      await credentials.discardForUser(u._id, u.email);
+      await asOrg(org, () => credentials.discardForUser(u._id, u.email));
       expect(await credentials.find(u._id, org)).to.equal(null);
-      await credentials.discardForUser(u._id, u.email); // nothing left: no error
+      await asOrg(org, () => credentials.discardForUser(u._id, u.email)); // nothing left: no error
     });
 
     it('updateProfile writes fields; null for a removed or other-organisation account', async () => {
@@ -1664,7 +1676,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.deleteRemoved(org, caller._id)).to.equal(false); // live
       expect(await users.deleteRemoved(org, x._id)).to.equal(true);
       expect(await users.getAny(org, x._id)).to.equal(null);
-      await users.deleteById(caller._id);
+      await asOrg(org, () => users.deleteById(caller._id));
       expect(await users.getAny(org, caller._id)).to.equal(null);
     });
 
@@ -1691,10 +1703,10 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const org = await fx.newOrg();
       const u = await person(org);
       const next = email();
-      expect((await users.changeEmail(u._id, next))!.email).to.equal(next);
-      expect(await users.changeEmail(fx.newId(), email())).to.equal(null);
+      expect((await asOrg(org, () => users.changeEmail(u._id, next)))!.email).to.equal(next);
+      expect(await asOrg(org, () => users.changeEmail(fx.newId(), email()))).to.equal(null);
       const again = email();
-      await users.correctEmail(u._id, again);
+      await asOrg(org, () => users.correctEmail(u._id, again));
       expect((await users.getLive(org, u._id))!.email).to.equal(again);
     });
 
@@ -1702,10 +1714,44 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const org = await fx.newOrg();
       const u = await person(org);
       const next = email();
-      expect((await users.changeEmail(u._id, next, { onlyLive: true }))!.email).to.equal(next);
+      expect((await asOrg(org, () => users.changeEmail(u._id, next, { onlyLive: true })))!.email).to.equal(next);
       await users.markDeleted(org, u._id);
-      expect(await users.changeEmail(u._id, email(), { onlyLive: true })).to.equal(null);
+      expect(await asOrg(org, () => users.changeEmail(u._id, email(), { onlyLive: true }))).to.equal(null);
       expect(await users.getAny(org, u._id)).to.include({ email: next, isDeleted: true });
+    });
+
+    it('reads by account id find only an account of the bound organisation', async () => {
+      const [orgA, orgB] = [await fx.newOrg(), await fx.newOrg()];
+      const a = await person(orgA);
+      const b = await person(orgB);
+      const ids = (rows: Array<{ _id?: unknown }>): string[] => rows.map((r) => String(r._id)).sort();
+      await asOrg(orgA, async () => {
+        expect(await users.getAccountState(b._id), 'getAccountState').to.equal(null);
+        expect(await users.getAnyById(b._id), 'getAnyById').to.equal(null);
+        expect(await users.getContact(b._id), 'getContact').to.equal(null);
+        expect(ids(await users.listLiveFieldsByIds([a._id, b._id], ['_id'])), 'listLiveFieldsByIds').to.deep.equal([a._id]);
+        expect(ids(await users.listFieldsByIds([a._id, b._id], ['_id'])), 'listFieldsByIds').to.deep.equal([a._id]);
+        // the bound organisation's own account still answers
+        expect(await users.getAccountState(a._id)).to.deep.equal({ kind: 'human', isDisabled: false });
+        expect((await users.getAnyById(a._id))!._id).to.equal(a._id);
+        expect(await users.getContact(a._id)).to.include({ _id: a._id, email: a.email });
+      });
+    });
+
+    it('writes by account id change only an account of the bound organisation', async () => {
+      const [orgA, orgB] = [await fx.newOrg(), await fx.newOrg()];
+      const b = await person(orgB);
+      await asOrg(orgA, async () => {
+        expect(await users.changeEmail(b._id, email()), 'changeEmail').to.equal(null);
+        await users.correctEmail(b._id, email());
+        await users.deleteById(b._id);
+      });
+      expect((await users.getLive(orgB, b._id))!.email).to.equal(b.email);
+      const next = email();
+      await asOrg(orgB, () => users.correctEmail(b._id, next));
+      expect((await users.getLive(orgB, b._id))!.email).to.equal(next);
+      await asOrg(orgB, () => users.deleteById(b._id));
+      expect(await users.getAny(orgB, b._id)).to.equal(null);
     });
   });
 
@@ -1741,11 +1787,11 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       // while restoring, enabling is refused
       expect(await users.enableServiceAccount(org, s._id)).to.equal(false);
       // a different attempt cannot finish it
-      expect(await users.finishServiceAccountRestore(s._id, 'someone-else')).to.equal(null);
-      const fin = await users.finishServiceAccountRestore(s._id, input.restoreOpId);
+      expect(await asOrg(org, () => users.finishServiceAccountRestore(s._id, 'someone-else'))).to.equal(null);
+      const fin = await asOrg(org, () => users.finishServiceAccountRestore(s._id, input.restoreOpId));
       expect(fin).to.include({ isDisabled: false });
       expect(fin!.restoreOpId).to.equal(undefined);
-      expect(await users.finishServiceAccountRestore(s._id, input.restoreOpId)).to.equal(null);
+      expect(await asOrg(org, () => users.finishServiceAccountRestore(s._id, input.restoreOpId))).to.equal(null);
     });
 
     it('restore keeps a new description when one is given', async () => {
@@ -1762,12 +1808,26 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       await users.markDeleted(org, s._id);
       const op = uniq('op');
       await users.restoreServiceAccount(org, s._id, { fullName: 'n', restoreOpId: op, role: 'member' });
-      await users.abortServiceAccountRestore(s._id, 'other-attempt');
+      await asOrg(org, () => users.abortServiceAccountRestore(s._id, 'other-attempt'));
       expect((await users.getAny(org, s._id))!.isDeleted).to.equal(false);
-      await users.abortServiceAccountRestore(s._id, op);
+      await asOrg(org, () => users.abortServiceAccountRestore(s._id, op));
       const after = await users.getAny(org, s._id);
       expect(after!.isDeleted).to.equal(true);
       expect(after!.restoreOpId).to.equal(undefined);
+    });
+
+    it('a restore is finished or aborted only in the bound organisation', async () => {
+      const [orgA, orgB] = [await fx.newOrg(), await fx.newOrg()];
+      const s = await mkSvc(orgB);
+      await users.markDeleted(orgB, s._id);
+      const op = uniq('op');
+      await users.restoreServiceAccount(orgB, s._id, { fullName: 'n', restoreOpId: op, role: 'member' });
+      await asOrg(orgA, async () => {
+        expect(await users.finishServiceAccountRestore(s._id, op), 'finish').to.equal(null);
+        await users.abortServiceAccountRestore(s._id, op);
+      });
+      expect(await users.getAny(orgB, s._id)).to.include({ isDeleted: false, isDisabled: true, restoreOpId: op });
+      expect(await asOrg(orgB, () => users.finishServiceAccountRestore(s._id, op))).to.include({ isDisabled: false });
     });
 
     it('enable and update change a live service account', async () => {

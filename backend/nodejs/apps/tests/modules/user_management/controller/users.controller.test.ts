@@ -43,6 +43,7 @@ import { ProjectService } from '../../../../src/modules/projects/services/projec
 import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
 import { principalErasers } from '../support/principal-erasers';
 import { threadCpuMs, threadCpuMsAsync } from '../../../support/cpu-budget';
+import { asRequestUser } from '../../../helpers/request-org-context';
 
 /** Query chain stub for OAuthApp.find(...).select().lean().exec() used in handOverOAuthOfDeletedUser */
 function stubOAuthAppsForDeletedUser(appsLeResult: unknown[] = []) {
@@ -1407,7 +1408,7 @@ describe('UserController', () => {
       sinon.stub(UserGroups, 'updateOne').resolves({} as any);
 
       // We need to handle the constructor, so let's test the event publishing
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       // Either succeeds or goes to next with error
       if (next.called) {
@@ -1434,7 +1435,7 @@ describe('UserController', () => {
       });
       const save = sinon.stub(Users.prototype, 'save').rejects(duplicate);
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       // Asserted so this cannot pass by failing earlier, before save().
       expect(save.calledOnce, 'save() was never reached').to.be.true;
@@ -1456,7 +1457,7 @@ describe('UserController', () => {
       });
       const save = sinon.stub(Users.prototype, 'save').rejects(slugDuplicate);
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(save.calledOnce, 'save() was never reached').to.be.true;
       // The store reports it as a typed unique-key error naming the key.
@@ -1492,7 +1493,7 @@ describe('UserController', () => {
         addToEveryone: async () => { calls.push('group'); throw new Error('group write failed'); },
         removeFromEveryone: async () => { calls.push('membership'); },
       } as never);
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
       setGroupRepository();
     };
     const kept = () => auditLines.filter((l) => l.event === 'user.create');
@@ -1689,7 +1690,7 @@ describe('UserController', () => {
       sinon.stub(UserGroups, 'updateOne').rejects(new Error('group write failed'));
       const deleteOne = stubUndoRemoval();
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.equal('group write failed');
@@ -1705,7 +1706,7 @@ describe('UserController', () => {
       sinon.stub(UserGroups, 'updateOne').rejects(new Error('group write failed'));
       stubUndoRemoval().returns({ select: sinon.stub().returnsThis(), lean: sinon.stub().rejects(new Error('undo failed')) } as any);
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.equal('group write failed');
@@ -2542,7 +2543,7 @@ describe('UserController', () => {
     it('should call next with UnauthorizedError when user is missing', async () => {
       req.user = undefined;
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       const error = next.firstCall.args[0];
@@ -2553,7 +2554,7 @@ describe('UserController', () => {
       req.params.id = '507f1f77bcf86cd799439011';
       sinon.stub(Users, 'findOne').resolves(null);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       const error = next.firstCall.args[0];
@@ -2571,7 +2572,7 @@ describe('UserController', () => {
 
       sinon.stub(Users, 'findOne').resolves(mockUser as any);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       const error = next.firstCall.args[0];
@@ -2597,7 +2598,7 @@ describe('UserController', () => {
       const recordActivity = sinon.stub(UserActivities, 'create').resolves({} as any);
       const removal = stubRemoval({ ...mockUser, isDeleted: true, hasLoggedIn: false });
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(removal.calledOnce).to.be.true;
       const [filter, update] = removal.firstCall.args as any[];
@@ -2638,7 +2639,7 @@ describe('UserController', () => {
       // The store no longer finds a member to remove: someone promoted them since the check.
       stubRemoval(null);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       const error = next.firstCall.args[0];
       expect(error).to.be.instanceOf(BadRequestError);
@@ -2666,7 +2667,7 @@ describe('UserController', () => {
       // The other request removed the account between this one's checks and its removal.
       const removal = stubRemoval(null);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       const error = next.firstCall.args[0];
       expect(error).to.be.instanceOf(NotFoundError);
@@ -2693,7 +2694,7 @@ describe('UserController', () => {
       sinon.stub(UserActivities, 'create').rejects(new Error('mongo timeout'));
       const removal = stubRemoval(mockUser);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       const error = next.firstCall.args[0];
       expect(error).to.be.instanceOf(ServiceUnavailableError);
@@ -2741,7 +2742,7 @@ describe('UserController', () => {
           eraser,
         );
 
-        await erasing.deleteUser(req, res, next);
+        await asRequestUser(req.user, () => erasing.deleteUser(req, res, next));
 
         expect(eraser.eraseUser.calledOnceWith(req.user.orgId, '507f1f77bcf86cd799439011')).to.be.true;
         expect(mockUser.isDeleted).to.equal(!fails);
@@ -2792,7 +2793,7 @@ describe('UserController', () => {
           inbox,
         );
 
-        await erasing.deleteUser(req, res, next);
+        await asRequestUser(req.user, () => erasing.deleteUser(req, res, next));
 
         // A failing store stops the deletion there: the stores after it are reached by the retry. The connectors
         // service's store goes first.
@@ -2843,7 +2844,7 @@ describe('UserController', () => {
           modelAccounts, schedules, memories, engineSignIns, { handOverUser, assertHandOverPossible } as any, personalInstances,
         );
 
-        await deleting.deleteUser(req, res, next);
+        await asRequestUser(req.user, () => deleting.deleteUser(req, res, next));
 
         expect(assertHandOverPossible.calledOnceWith(req.user.orgId, '507f1f77bcf86cd799439011')).to.be.true;
         expect(handOverUser.called).to.equal(!refused);
@@ -2879,7 +2880,7 @@ describe('UserController', () => {
           mockConfig, mockMailService, mockAuthService, mockLogger, mockEventService, mockNotificationProducer,
           null, null, null, null, { handOverUser } as any, null,
         );
-        await deleting.deleteUser(req, res, next);
+        await asRequestUser(req.user, () => deleting.deleteUser(req, res, next));
         expect(handOverUser.called).to.equal(false);
         expect(mockUser.isDeleted).to.equal(true);
         expect(removal.calledOnce).to.equal(true);
@@ -3290,7 +3291,7 @@ describe('UserController', () => {
           eraseOrg: sinon.stub(),
         };
 
-        await deleting(personalInstances).deleteUser(req, res, next);
+        await asRequestUser(req.user, () => deleting(personalInstances).deleteUser(req, res, next));
 
         expect((next.firstCall.args[0] as Error).message).to.equal('upstream timeout');
         expect(revoke.calledOnce).to.be.true;
@@ -3309,7 +3310,7 @@ describe('UserController', () => {
       const personalInstances = { eraseUser: sinon.stub().resolves(0), eraseOrg: sinon.stub() };
       const leave = ProjectService.removeUserFromAllProjects as sinon.SinonStub;
 
-      await deleting(personalInstances).deleteUser(req, res, next);
+      await asRequestUser(req.user, () => deleting(personalInstances).deleteUser(req, res, next));
 
       expect(next.called).to.be.false;
       expect(revoke.calledOnceWith(sinon.match.any, sinon.match.any, project, userId, 'user')).to.be.true;
@@ -3337,7 +3338,7 @@ describe('UserController', () => {
 
       sinon.stub(Users, 'findOne').resolves(null);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
     });
@@ -3573,7 +3574,7 @@ describe('UserController', () => {
 
       sinon.stub(Users, 'findOne').resolves(mockUser as any);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       const error = next.firstCall.args[0];
@@ -4655,7 +4656,7 @@ describe('UserController', () => {
         role: 'admin',
       } as any);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.include('User cannot be deleted. Please demote the user from admin first.');
@@ -4669,7 +4670,7 @@ describe('UserController', () => {
         orgId: req.user.orgId,
       } as any);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.include(
@@ -5001,7 +5002,7 @@ describe('UserController', () => {
       sinon.stub(UserGroups, 'updateOne').resolves({} as any);
       sinon.stub(Users.prototype, 'save').resolves();
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(res.status.calledWith(201)).to.be.true;
       expect(mockEventService.start.calledOnce).to.be.true;
@@ -5016,7 +5017,7 @@ describe('UserController', () => {
       sinon.stub(Users.prototype, 'save').callsFake(async () => { order.push('save'); });
       mockEventService.publishEvent.callsFake(async () => { order.push('publish'); });
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(order).to.deep.equal(['save', 'group', 'publish']);
     });
@@ -5029,7 +5030,7 @@ describe('UserController', () => {
       const groupUpdate = sinon.stub(UserGroups, 'updateOne').resolves({} as any);
       const save = sinon.stub(Users.prototype, 'save').resolves();
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.include('already exists');
@@ -5044,7 +5045,7 @@ describe('UserController', () => {
       const groupUpdate = sinon.stub(UserGroups, 'updateOne').resolves({} as any);
       sinon.stub(Users.prototype, 'save').rejects(new Error('E11000 duplicate key'));
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       expect(groupUpdate.called).to.be.false;
@@ -5063,7 +5064,7 @@ describe('UserController', () => {
       const userSave = sinon.stub(Users.prototype, 'save').resolves();
       const credentialSave = sinon.stub(UserCredentials.prototype, 'save').resolves();
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.called).to.be.false;
       expect(res.status.calledWith(201)).to.be.true;
@@ -5091,7 +5092,7 @@ describe('UserController', () => {
       sinon.stub(UserCredentials.prototype, 'save').resolves();
       sinon.stub(bcrypt, 'hash').rejects(new Error('hash failed'));
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.equal('hash failed');
@@ -5115,7 +5116,7 @@ describe('UserController', () => {
       sinon.stub(UserCredentials, 'deleteOne').resolves();
       const userDelete = stubUndoRemoval();
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.equal('credential save failed');
@@ -5138,7 +5139,7 @@ describe('UserController', () => {
       sinon.stub(UserCredentials, 'deleteOne').resolves();
       stubUndoRemoval().returns({ select: sinon.stub().returnsThis(), lean: sinon.stub().rejects(new Error('db down')) } as any);
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.firstCall.args[0].message).to.equal('credential save failed');
       expect(mockLogger.error.calledOnce).to.be.true;
@@ -5158,7 +5159,7 @@ describe('UserController', () => {
       const credentialDelete = sinon.stub(UserCredentials, 'deleteOne').resolves();
       const userDelete = stubUndoRemoval();
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.firstCall.args[0].message).to.equal('group write failed');
       expect(credentialDelete.calledOnce).to.be.true;
@@ -5185,7 +5186,7 @@ describe('UserController', () => {
       const userDelete = stubUndoRemoval();
       mockEventService.publishEvent.rejects(new Error('outbox insert failed'));
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.firstCall.args[0].message).to.equal('outbox insert failed');
       expect(credentialDelete.calledOnce).to.be.true;
@@ -5210,7 +5211,7 @@ describe('UserController', () => {
       const credentialDelete = sinon.stub(UserCredentials, 'deleteOne').resolves();
       const userDelete = stubUndoRemoval();
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.firstCall.args[0].message).to.equal('group write failed');
       expect(credentialDelete.calledOnce).to.be.true;
@@ -5232,7 +5233,7 @@ describe('UserController', () => {
       stubUndoRemoval({ _id: 'saved' }, null);
       mockEventService.publishEvent.rejects(new Error('outbox insert failed'));
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.firstCall.args[0].message).to.equal('outbox insert failed');
       expect(credentialDelete.called).to.be.false;
@@ -5252,7 +5253,7 @@ describe('UserController', () => {
       sinon.stub(UserCredentials, 'deleteOne').rejects(new ServiceUnavailableError('connection reset by peer'));
       const userDelete = stubUndoRemoval();
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.firstCall.args[0].message).to.equal('group write failed');
       expect(userDelete.calledOnce).to.be.true;
@@ -5277,7 +5278,7 @@ describe('UserController', () => {
       sinon.stub(UserGroups, 'updateOne').callsFake(async () => { order.push('group'); });
       mockEventService.publishEvent.callsFake(async () => { order.push('event'); });
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.called).to.be.false;
       expect(order).to.deep.equal(['user', 'credential', 'group', 'event']);
@@ -5293,7 +5294,7 @@ describe('UserController', () => {
       const groupUpdate = sinon.stub(UserGroups, 'updateOne').resolves();
       const userSave = sinon.stub(Users.prototype, 'save').resolves();
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.include('Password must be');
@@ -5310,7 +5311,7 @@ describe('UserController', () => {
         const userSave = sinon.stub(Users.prototype, 'save').resolves();
         const credentialSave = sinon.stub(UserCredentials.prototype, 'save').resolves();
 
-        await controller.createUser(req, res, next);
+        await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
         expect(next.calledOnce, email).to.be.true;
         expect(next.firstCall.args[0].message).to.include('demo accounts');
@@ -5330,7 +5331,7 @@ describe('UserController', () => {
       sinon.stub(Users.prototype, 'save').resolves();
       const credentialSave = sinon.stub(UserCredentials.prototype, 'save').resolves();
 
-      await controller.createUser(req, res, next);
+      await asRequestUser(req.user, () => controller.createUser(req, res, next));
 
       expect(res.status.calledWith(201)).to.be.true;
       expect(credentialSave.called).to.be.false;
@@ -5453,7 +5454,7 @@ describe('UserController', () => {
       sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
       const removal = stubRemoval({ ...mockUser, isDeleted: true, hasLoggedIn: false });
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(res.json.calledOnce).to.be.true;
       const jsonArg = res.json.firstCall.args[0];
@@ -5512,7 +5513,7 @@ describe('UserController', () => {
       stubDeletedMember();
       stubOAuthAppsForDeletedUser([]);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(next.called).to.be.false;
       expect(tokenRepo.revokeAllForUser.calledOnceWith(String(deletedUserOid))).to.be.true;
@@ -5529,7 +5530,7 @@ describe('UserController', () => {
       tokenRepo.revokeAllForUser.rejects(new Error('store down'));
       const markDeleted = sinon.spy(getUserRepository(), 'markDeleted');
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       expect(markDeleted.called).to.be.false;
@@ -5545,7 +5546,7 @@ describe('UserController', () => {
         .stub(oauthTokenServiceProvider, 'resolveOAuthTokenService')
         .returns({ revokeAllTokensForApp: revokeApp } as any);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       const transfer = updateMany
         .getCalls()
@@ -5580,7 +5581,7 @@ describe('UserController', () => {
         .stub(oauthTokenServiceProvider, 'resolveOAuthTokenService')
         .returns({ revokeAllTokensForApp: revokeApp } as any);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       const listFilter = find.firstCall.args[0] as any;
       expect(listFilter.allowedGrantTypes).to.equal('client_credentials');
@@ -5613,7 +5614,7 @@ describe('UserController', () => {
         .returns({ revokeAllTokensForApp: sinon.stub().rejects(new Error('revoke failed')) } as any);
       const logged = sinon.stub(Logger.getInstance(), 'error');
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(logged.called).to.be.true;
       expect(res.json.firstCall.args[0].message).to.equal('User deleted successfully');
@@ -5624,7 +5625,7 @@ describe('UserController', () => {
       stubDeletedMember();
       stubOAuthAppsForDeletedUser([]);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       expect(res.json.called).to.be.false;
@@ -6753,7 +6754,7 @@ describe('UserController', () => {
         orgId: new mongoose.Types.ObjectId(req.user.orgId),
       } as any);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.include('Account not found');
@@ -6766,7 +6767,7 @@ describe('UserController', () => {
         orgId: null,
       } as any);
 
-      await controller.deleteUser(req, res, next);
+      await asRequestUser(req.user, () => controller.deleteUser(req, res, next));
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.include('Account not found');

@@ -9,6 +9,7 @@ import type { UserController } from '../../src/modules/user_management/controlle
 import { setGroupRepository } from '../../src/libs/repositories/group';
 import { raceController } from './admin-invite-race';
 import { gate } from './admin-delete-race';
+import { asRequestUser } from '../helpers/request-org-context';
 
 /** What the create answered: `failed` carries the error it passed to `next`. */
 export type CreateOutcome = { status: 'created' } | { status: 'failed'; error: unknown };
@@ -47,7 +48,8 @@ export function createRace(rsAvailable: boolean): CreateRace {
       const release = gate();
       current = { park: parked.open, release: release.opened };
       let outcome: CreateOutcome = { status: 'failed', error: new Error('createUser answered nothing') };
-      const done = controller
+      // in the actor's org, as the auth middleware runs the route
+      const done = asRequestUser({ orgId, userId: actorId }, () => controller
         .createUser(
           {
             user: { orgId, userId: actorId, _id: actorId },
@@ -57,7 +59,7 @@ export function createRace(rsAvailable: boolean): CreateRace {
           } as never,
           { status: () => ({ json: () => { outcome = { status: 'created' }; } }) } as never,
           ((error?: unknown) => { outcome = { status: 'failed', error }; }) as never,
-        )
+        ))
         .then(() => outcome);
       return { parked: parked.opened, fail: release.open, done };
     },
