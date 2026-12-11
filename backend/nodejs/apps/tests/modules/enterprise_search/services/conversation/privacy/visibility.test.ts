@@ -3352,4 +3352,22 @@ describe("the asker's own answer once she can no longer read what it was built o
       expect(given).to.not.have.property('_ref')
     })
   })
+
+  it('a card that names no run goes with its turn: blank beside an answer her model is given none of, kept beside one it is', async () => {
+    const runless = () => ({ _id: nextId(), sessionId: ROOM, messageType: 'tool_call', requestedBy: DANA, content: 'card: create_ticket "The board file is R"' })
+    const q1 = question('What does R say?')
+    const before = runless()
+    const lost = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+    const after = runless()
+    const q2 = question('And the public plan?')
+    const kept = runless()
+    const fine = answer('The plan is public.', {}, { direct: { records: [] } })
+    const rows = [q1, before, lost, after, q2, kept, fine]
+    const given = await modelOf(rows, losing(world(rows), [R]))
+    const byId = (row: { _id: unknown }) => given.find((m) => String(m._id) === String(row._id))
+    for (const card of [before, after]) {
+      expect(byId(card), String(card._id)).to.not.include({ content: card.content })
+    }
+    expect(byId(kept)).to.include({ content: kept.content })
+  })
 })

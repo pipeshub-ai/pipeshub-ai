@@ -7783,6 +7783,27 @@ export async function includableRows<R extends object>(
       .map((row) => runOf(row))
       .filter((run): run is string => run !== undefined),
   );
+  // A card that names no run goes with its turn's answers: in a turn where one of them goes to no model (`askerOnly`),
+  // neither does the card, wherever in the turn it sits.
+  const runlessCards = new Set<object>();
+  {
+    let cards: object[] = [];
+    let withheld = false;
+    for (const m of kept) {
+      const row = m as unknown as ReaderRow;
+      if (row.messageType === 'user_query') {
+        cards = [];
+        withheld = false;
+      } else if (row.messageType === 'tool_call' && runOf(row) === undefined) {
+        if (withheld) runlessCards.add(m);
+        else cards.push(m);
+      } else if (isLabelledType(row) && askerOnly(row)) {
+        withheld = true;
+        for (const card of cards) runlessCards.add(card);
+        cards = [];
+      }
+    }
+  }
   return kept.map((passed) => {
     // The row as stored, where the history filter emptied it only for sources a service agent's run read as itself.
     const m = unemptied.get(passed) ?? passed;
@@ -7809,6 +7830,7 @@ export async function includableRows<R extends object>(
     }
     if (type === 'tool_call') {
       if (!own || verdict?.verdict !== 'visible') return blank(m);
+      if (runlessCards.has(passed)) return blank(m);
       const run = runOf(row);
       if (
         run !== undefined &&
