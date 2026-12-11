@@ -37,8 +37,9 @@ COLS = (72.0, 200.0, 330.0, 460.0)
 ROW_TOPS = (100.0, 120.0, 140.0, 160.0, 180.0)  # four rows, ruled top and bottom
 
 
-def _ruled_table_pdf(cells: list[tuple[str, str, str]], below: str = "") -> bytes:
-    """A fully ruled 4-row, 3-column table; ``cells[i]`` is row i's text; ``below`` sits under the last rule."""
+def _ruled_table_pdf(cells: list[tuple[str, str, str]], below: str = "", above: str = "") -> bytes:
+    """A fully ruled 4-row, 3-column table; ``cells[i]`` is row i's text; ``below`` sits under the last
+    rule and ``above`` over the first one."""
     out = io.BytesIO()
     c = canvas.Canvas(out, pagesize=(PAGE_W, PAGE_H))
     c.setFont("Helvetica", 9)
@@ -53,6 +54,8 @@ def _ruled_table_pdf(cells: list[tuple[str, str, str]], below: str = "") -> byte
                 c.drawString(x + 4, PAGE_H - top - 14, text)
     if below:
         c.drawString(COLS[0] + 4, PAGE_H - ROW_TOPS[-1] - 9, below)
+    if above:
+        c.drawString(COLS[0] + 4, PAGE_H - ROW_TOPS[0] + 4, above)
     c.save()
     return out.getvalue()
 
@@ -92,12 +95,20 @@ class TestGridBuildersKeepRowSpans:
         _assert_spans_hold_their_rows(spans, ROW_TOPS[:4])
 
     def test_a_word_outside_every_cell_stretches_the_row_it_joins(self) -> None:
-        # The region reaches below the last rule; the word there joins the last row's text,
-        # so the last row's box must reach it too.
+        # The region reaches above the first rule; the caption line there is the table's and joins
+        # the header row's text, so the header row's box must reach it too.
+        page = _page(_ruled_table_pdf([("A", "B", "C"), ("1", "2", "3"), ("4", "5", "6"), ("7", "8", "9")], above="Caption"))
+        grid, spans = _reextract_grid_and_spans(page, (COLS[0], ROW_TOPS[0] - 20.0, COLS[-1], ROW_TOPS[-1]), PAGE_W, PAGE_H)
+        first = next(i for i, row in enumerate(grid) if any("Caption" in (c or "") for c in row))
+        assert spans[first][0] < ROW_TOPS[0] - 5.0
+        assert spans[-1] == pytest.approx((ROW_TOPS[3], ROW_TOPS[4]), abs=1.0)
+
+    def test_a_word_below_the_ruled_grid_is_left_out_and_does_not_stretch_the_last_row(self) -> None:
+        # A note under the last rule is not the table's text: it stays text, so no row's box reaches it.
         page = _page(_ruled_table_pdf([("A", "B", "C"), ("1", "2", "3"), ("4", "5", "6"), ("7", "8", "9")], below="continued"))
         grid, spans = _reextract_grid_and_spans(page, (COLS[0], ROW_TOPS[0], COLS[-1], ROW_TOPS[-1] + 20.0), PAGE_W, PAGE_H)
-        last = next(i for i, row in enumerate(grid) if any("continued" in (c or "") for c in row))
-        assert spans[last][1] > ROW_TOPS[-1] + 5.0
+        assert not any("continued" in (c or "") for row in grid for c in row)
+        assert spans[-1] == pytest.approx((ROW_TOPS[3], ROW_TOPS[4]), abs=1.0)
         assert spans[0] == pytest.approx((ROW_TOPS[0], ROW_TOPS[1]), abs=1.0)
 
     def test_projection_rows_span_their_words(self) -> None:
