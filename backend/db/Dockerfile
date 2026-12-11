@@ -7,7 +7,9 @@ FROM python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4d
 
 WORKDIR /app
 COPY backend/db/requirements.lock /tmp/requirements.lock
-RUN pip install --no-cache-dir --require-hashes --no-deps -r /tmp/requirements.lock && rm /tmp/requirements.lock
+# pip reaches PyPI with Groups limited to classic curves: OpenSSL 3.5 also offers ML-KEM, which makes the
+# ClientHello span two packets, and some networks drop that handshake to PyPI's CDN so pip times out.
+RUN printf 'openssl_conf=c\n[c]\nssl_conf=s\n[s]\nsystem_default=d\n[d]\nGroups=X25519:secp256r1:secp384r1\n' > /tmp/no-mlkem.cnf && export OPENSSL_CONF=/tmp/no-mlkem.cnf && pip install --no-cache-dir --require-hashes --no-deps -r /tmp/requirements.lock && rm /tmp/requirements.lock /tmp/no-mlkem.cnf
 
 COPY backend/db /app/db
 # The extra-migration-locations list is read from here by file path (see db/locations.py).
