@@ -388,11 +388,12 @@ export function TableHeaderCell({
             backgroundColor: 'transparent',
           }}
         >
-          <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400 }}>
+          {/* A label longer than the column (some translations) ends in an ellipsis; the sort icon stays */}
+          <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400, ...ONE_LINE }}>
             {label}
           </Text>
           {/* The ligature name is text; hidden, the button's name is the column label alone */}
-          <span aria-hidden="true" style={{ display: 'inline-flex' }}>
+          <span aria-hidden="true" style={{ display: 'inline-flex', flexShrink: 0 }}>
             <MaterialIcon
               name={
                 isActive
@@ -439,7 +440,6 @@ interface TableRowProps {
   showSourceColumn?: boolean;
   showCheckbox?: boolean;
   isMobile: boolean;
-  /** Below desktop the Size and Created columns (and any extra column) are dropped to keep the name readable. */
   /** Author, Size and Created are left out (small screen, or no room in the table). */
   hideDetails: boolean;
   hideExtras: boolean;
