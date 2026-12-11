@@ -256,7 +256,7 @@ describe('OWD-16 per-principal workspaces in a shared conversation', () => {
       const grandFork = childForkOf(childFork, 'g1');
       expect(grandFork).to.equal('ws:s1:p:u3:fork:g1');
       await service.forkForChild(claims(running), childFork, grandFork);
-      await service.merge(claims(running), childFork, { forkId: grandFork });
+      await service.merge(claims(running), childFork, { forkId: grandFork, mergeKey: 'merge-g1' });
       expect(await service.childMerge(running, 'g1')).to.not.equal(null);
       // An unpinned owner's tree is looked up under the session's, as before.
       expect(await service.childMerge(owner, 'g1')).to.equal(null);
