@@ -198,6 +198,8 @@ class ToolOutput:
     sources: list[Source] = field(default_factory=list)
     # Why it failed, as the person reads it (ERR-UX); ``error`` stays the detail the model reads.
     error_code: ToolErrorCode | None = None
+    # Failure text the tool wrote for the caller from its own input (never exception text): the person sees it.
+    public_reason: str | None = None
     # A ``rate_limited`` failure: how long the service asked to wait.
     retry_after_s: float | None = None
     cause: BaseException | None = None
