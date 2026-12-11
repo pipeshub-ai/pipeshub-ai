@@ -83,3 +83,10 @@ def test_a_stub_beside_a_cython_module_wins_from_any_importer() -> None:
     files = {"src/pkg/__init__.py", "src/pkg/mod.pyi", "src/pkg/mod.pyx", "src/pkg/user.py", "tools/run.py"}
     assert resolve_import_specifier("pkg.mod", "tools/run.py", "py", files) == "src/pkg/mod.pyi"
     assert resolve_import_specifier(".mod", "src/pkg/user.py", "py", files) == "src/pkg/mod.pyi"
+
+
+@pytest.mark.parametrize("cython_module", ["src/pkg/mod.pxd", "src/pkg/mod.pyx"])
+def test_a_python_package_wins_over_a_same_named_cython_module(cython_module: str) -> None:
+    files = {"src/pkg/__init__.py", cython_module, "src/pkg/mod/__init__.py", "src/pkg/user.py", "tools/run.py"}
+    assert resolve_import_specifier("pkg.mod", "tools/run.py", "py", files) == "src/pkg/mod/__init__.py"
+    assert resolve_import_specifier(".mod", "src/pkg/user.py", "py", files) == "src/pkg/mod/__init__.py"
