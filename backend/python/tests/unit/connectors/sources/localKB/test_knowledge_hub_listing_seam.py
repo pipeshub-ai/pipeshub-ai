@@ -695,11 +695,43 @@ class TestActiveListingFailuresAreClassified:
     async def test_a_provider_failure_through_the_route_is_logged_once(
         self, service: KnowledgeHubService, caplog: pytest.LogCaptureFixture,
     ) -> None:
-        service.graph_provider.get_knowledge_hub_connector_page_v3.side_effect = RuntimeError("provider down")
+        from app.utils import error_class
+        from tests.support.log_capture import failure_line
+
+        exc = RuntimeError(_HOST_IN_ERROR)
+        service.graph_provider.get_knowledge_hub_connector_page_v3.side_effect = exc
         caplog.set_level(logging.DEBUG)
         service.logger.setLevel(logging.DEBUG)
         with _with_listing(StubListing()), pytest.raises(HTTPException) as refused:
             await _call(service, request=_request({"k": "1"}),
                         parent_id="5b1c2d3e-4f50-4617-8899-aabbccddeeff", parent_type="recordGroup")
         assert refused.value.status_code == 503 and refused.value.detail == LISTING_UNAVAILABLE_DETAIL
-        assert [r.getMessage() for r in caplog.records].count("knowledge_hub.listing.failed") == 1
+        cls = error_class.classify_error(exc)
+        failure_line(caplog.records, "knowledge_hub.listing.failed", cls, error_class.level_for(cls), "secret-host",
+                     handler="get_nodes")
+        assert not [r for r in caplog.records if r.funcName == "_constant_unavailable"]   # the router adds no second line
+
+    async def test_a_permission_check_outage_is_logged_once_before_the_constant_503(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from app.api import connection_limit
+        from app.exceptions.graph_db_exceptions import (
+            PermissionVerificationUnavailableError,
+        )
+        from app.utils import error_class
+        from tests.support.log_capture import failure_line
+
+        async def _graph_down() -> set[str]:
+            raise PermissionVerificationUnavailableError() from RuntimeError(_HOST_IN_ERROR)
+
+        async def _outside(*_: object) -> set[str]:
+            return await connection_limit._resolved(_graph_down())   # the real 503, made from the outage
+
+        monkeypatch.setattr(knowledge_hub_router, "ids_outside_connection", _outside)
+        caplog.set_level(logging.DEBUG)
+        with _with_listing(StubListing()), pytest.raises(HTTPException) as refused:
+            await _call(_ok_service(), request=_request({"k": "1"}))
+        assert refused.value.status_code == 503 and refused.value.detail == LISTING_UNAVAILABLE_DETAIL
+        cls = error_class.classify_error(PermissionVerificationUnavailableError())
+        failure_line(caplog.records, "knowledge_hub.listing.failed", cls, error_class.level_for(cls), "secret-host",
+                     handler="_constant_unavailable")

@@ -693,7 +693,10 @@ def _constant_unavailable(listing: KnowledgeHubListing) -> Iterator[None]:
     except HTTPException as exc:
         if exc.status_code < HTTP_SERVER_ERROR_MIN:
             raise
-        # A 5xx here is an answer already made (the service logs its own failure first): replaced, not logged again.
+        if exc.__cause__ is not None:
+            # A 5xx made from a failure (a permission check the graph could not answer) that nobody logged.
+            error_class.log_failure(_log, "knowledge_hub.listing.failed", exc.__cause__, include_error_text=False)
+        # A 5xx without a cause is the service's refusal, logged there first: replaced, not logged again.
         raise listing.unavailable() from None
     except Exception as exc:
         # Logged here, once, because the constant answer below replaces it (`from None` keeps its text out of the answer).
