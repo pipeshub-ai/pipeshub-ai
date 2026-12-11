@@ -224,6 +224,7 @@ class World:
         self.users: dict[str, str] = {}  # email -> PipesHub userId
         self.config: dict[str, Any] = {}
         self.config_service: ConfigService | None = None
+        self.soft_delete = False  # the trash this world starts with (World.create sets it)
         self.connector: GitLabConnector | None = None
         self.sleeps: list[float] = []
         self.scope: int | None = None  # the selected project id
@@ -238,9 +239,10 @@ class World:
 
     @classmethod
     async def create(cls, backend: str, monkeypatch: Any, *, behaviour: Behaviour | None = None,  # noqa: ANN401
-                     personal: bool = False, domain: str = "acme.com") -> "World":
+                     personal: bool = False, domain: str = "acme.com", soft_delete: bool | None = None) -> "World":
         graph = await graph_provider(backend, monkeypatch)
         world = cls(backend, graph, GitLab(behaviour), personal=personal, domain=domain)
+        world.soft_delete = bool(os.environ.get("GITLAB_SIM_TRASH")) if soft_delete is None else soft_delete
         world.server.start()
         world._patch(monkeypatch)
         now = get_epoch_timestamp_in_ms()
@@ -369,7 +371,7 @@ class World:
     async def start(self) -> GitLabConnector:
         if self.config_service is None:
             self.config_service = ConfigService(self.connector_id, self.config)
-            self.trash(bool(os.environ.get("GITLAB_SIM_TRASH")))
+            self.trash(self.soft_delete)
             self.processor.config_service = self.config_service
         cls = GitLabPersonalConnector if self.personal else GitLabConnector
         connector = cls(self.logger, self.processor, self.store, self.config_service,

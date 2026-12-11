@@ -49,8 +49,6 @@ async def test_sync_run_end_counts_agree_with_the_graph(world, org, trash: bool)
     """The counts are checked against the graph and the edits made on GitLab, not the processor.
     No backoff_wait_ms: python-gitlab retries by itself, outside ResiliencePolicy. Both modes: a delete takes the record out of the
     graph with the trash off, and leaves it there, trashed, with the trash on (the default)."""
-    await world.start()
-    world.trash(trash)
     gl, p = world.gl, org["project"]
     issues = [gl.add_issue(p, f"Issue {n:02}", author=org["dev"]) for n in range(60)]
     for n in range(10):
