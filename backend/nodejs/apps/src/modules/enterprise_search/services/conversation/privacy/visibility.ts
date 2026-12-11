@@ -1439,8 +1439,10 @@ interface JudgeOptions {
   /** The share check's walk: the agents of the chat and the row, asked about beside those the labels name. */
   sharing?: readonly string[];
   /**
-   * Judged for what the reader's own model is given, never for display: an earlier answer of their own hides a later
-   * one for what it lost (`asParent`), so the later one is lost to their model as it is.
+   * Judged for what the reader's own model is given, never for display: a source deleted since, or a record whose
+   * check could not settle (the access service failed or ran out of time), counts against the asker too, as one they
+   * lost; and an earlier answer of their own hides a later one for what it lost (`asParent`), so the later one is lost
+   * to their model as it is.
    */
   forModel?: boolean;
 }
@@ -2531,6 +2533,8 @@ class Judge {
     for (const id of ids) {
       if (this.readable.readable.has(id)) continue;
       if (this.readable.asked.has(id)) denied.push(id);
+      // For the asker's own model a record not confirmed readable is lost, as the history filter leaves it.
+      else if (isAsker && this.opts.forModel === true) denied.push(id);
       else unsettled = true;
     }
     if (denied.length > 0) {
@@ -2666,6 +2670,7 @@ class Judge {
       for (const id of part.ids) {
         if (this.readable.readable.has(id)) continue;
         if (this.readable.asked.has(id)) denied.push(id);
+        else if (isAsker && this.opts.forModel === true) denied.push(id);
         else unchecked = true;
       }
       // The asker keeps an answer whose only missing sources were deleted; nobody else does.
@@ -7677,8 +7682,8 @@ export async function includableRows<R extends object>(
   const ownerId = opts.ownerId ?? idOf(session?.userId);
   const asRows = rows as unknown as Array<ReaderRow & Plain>;
   // Judged now, past any stored verdict: the sender's own model reads what they may see at the start of the turn. A
-  // source deleted since counts against their own answers as one they lost: shown to them still, given to no model,
-  // as the per-record filter (`historyForModel`) leaves it.
+  // source deleted since, or a record whose check could not settle, counts against their own answers as one they
+  // lost: shown to them still, given to no model, as the per-record filter (`historyForModel`) leaves it.
   const judged = await judgeRows(reader, session, asRows, {
     ...opts,
     member: true,

@@ -336,11 +336,12 @@ describe('the reader check: who may see an answer', () => {
         expect((dana.rows[0] as { content: string }).content).to.equal("We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.")
       })
 
-      it("her model is given her own answer while the check can't run", async () => {
+      it("her model is given none of her own answer while the check can't run, as her own view hides it then", async () => {
         const a = answer('Dana: R says.', {}, { direct: { records: [R] } })
         const w = world([a], { fail: true })
         const rows = (await includableRows(reader(DANA), session, [a], { deps: w.deps })) as Array<Record<string, unknown>>
-        expect(rows[0]).to.include({ content: 'Dana: R says.', _ref: String(a._id) })
+        expect(rows[0]).to.include({ content: '' })
+        expect(rows[0]).to.not.have.property('_ref')
       })
     })
 
@@ -3562,6 +3563,53 @@ describe('the asker\'s own answer once a source it used is deleted: shown to her
     expect(given).to.not.have.property('_ref')
     expect(given).to.include({ content: '', _withheld: true })
     expect(given.parts).to.deep.equal([])
+  })
+
+  describe('a record whose check fails (the access service errs or times out) counts as lost, never as readable', () => {
+    /** The access service fails for Dana's records: nothing settled, as on a 5xx or a timeout. */
+    const failing = (w: World): World => {
+      const before = w.deps.readable!
+      w.deps.readable = async (who, ids, ...rest) =>
+        who.userId === DANA
+          ? { readable: new Set(), asked: new Set(), deleted: new Set(), failed: true, validUntil: Date.now() + 5000 }
+          : before(who, ids, ...rest)
+      return w
+    }
+
+    it('her own answer: still shown to her, and her model is given none of it, not even when she replies to it', async () => {
+      const row = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+      const w = failing(world([row]))
+      const q = question('What did it say?')
+      expect((await verdictsFor(DANA, [row], w)).get(String(row._id))).to.include({ verdict: 'visible', basis: 'asker' })
+      for (const extra of [{}, { replyTargetId: String(row._id) }]) {
+        const [, given] = await modelOf([q, row], w, extra)
+        expect(given, JSON.stringify(extra)).to.include({ content: '' }).and.not.have.property('_ref')
+      }
+    })
+
+    it('her follow-up built on it goes to her model as one built on a lost answer does', async () => {
+      const make = () => {
+        const a = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+        const t1 = answer('As I said, revenue grew.', {}, { parents: [{ id: a._id, ver: a.labelVer, mode: 'text' }] })
+        return [a, t1]
+      }
+      for (const replyTo of [undefined, 1]) {
+        const failedRows = make()
+        const lostRows = make()
+        const extra = (rows: ReaderRow[]) => (replyTo === undefined ? {} : { replyTargetId: String(rows[replyTo]._id) })
+        const failed = await modelOf(failedRows, failing(world(failedRows)), extra(failedRows))
+        const lost = await modelOf(lostRows, losing(world(lostRows), [R]), extra(lostRows))
+        const shape = (rows: Row[]) => rows.map((m) => ({ content: m.content, sealed: m._ref !== undefined }))
+        expect(shape(failed), String(replyTo)).to.deep.equal(shape(lost))
+        expect(failed[0]).to.include({ content: '' })
+      }
+    })
+
+    it("someone else's answer it fails for still goes to her model as nothing, as before", async () => {
+      const row = answer('Carol: R says.', {}, { direct: { records: [R] } }, CAROL)
+      const [given] = await modelOf([row], failing(world([row])))
+      expect(given).to.include({ content: '' }).and.not.have.property('_ref')
+    })
   })
 
   it('a deleted record goes to her model exactly as one she lost access to, follow-ups and cards included', async () => {
