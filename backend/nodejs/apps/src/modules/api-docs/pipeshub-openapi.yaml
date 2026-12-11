@@ -101740,9 +101740,9 @@ paths:
         An empty `q` lists the caller first, marked `isCurrentUser`, then other people
         linked by that role to the records the caller can read that changed most recently
         (the newest 500 of them), newest first. `limit` counts the whole result, the
-        caller included, so `limit=1` returns the caller alone. Each other listed person
-        with an email is one the same call returns for that exact email; a person without
-        one is listed by name only. The caller is listed even when no readable record
+        caller included, so `limit=1` returns the caller alone. A listed person is named
+        by their name; an exact-email search may not find them (no email, or an address
+        that search does not accept). The caller is listed even when no readable record
         links them. The order uses only records the caller can read. When the database
         in use cannot list recent records (PostgreSQL today), an empty `q` returns the
         caller alone. Names match by prefix from 3 characters; 2 characters match a whole name only; an exact name
