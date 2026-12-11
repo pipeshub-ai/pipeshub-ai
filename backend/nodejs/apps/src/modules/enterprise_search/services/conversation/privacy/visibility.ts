@@ -155,6 +155,15 @@ export interface RowVerdict {
    */
   askerOnly?: true;
   /**
+   * The reader's own answer, shown to them only by that rule while its label, judged now, hides it for anything but
+   * what it was built on: a source they can no longer open (access revoked, a team or group left, its collection
+   * unshared, its connector gone), a personal tool, an agent, or a label that cannot be relied on. (A record deleted
+   * since hides nothing from its asker: the label lets it through.) Their model is given none of it, not even when they
+   * reply to it, nor any card of its run: a call held on such a card finds no row to carry on, so approving it runs
+   * nothing (`access_lost`). Set on a verdict judged now; never stored.
+   */
+  askerLost?: true;
+  /**
    * A question that answers a card, read by anyone but its author: the question shows, in the form its author's words
    * have, and the card's words in it do not (`withheldCardAnswer`).
    */
@@ -4617,9 +4626,11 @@ async function judgeRows(
             : {
                 verdict: 'visible',
                 basis: 'asker',
-                ...(verdict.reason === 'parent' && {
-                  askerOnly: true as const,
-                }),
+                ...(verdict.reason === 'parent'
+                  ? { askerOnly: true as const }
+                  : verdict.verdict === 'hidden' && {
+                      askerLost: true as const,
+                    }),
                 validUntil: now + UNCHECKED_TTL_MS,
               };
       }
@@ -7747,13 +7758,22 @@ export async function includableRows<R extends object>(
       )
     : { ids: new Set<string>(), runs: new Set<string>() };
   // The sender's own answer their label no longer lets them read goes to their model only when the question replies to
-  // it, as one someone else can't see does; its card goes with it.
+  // it, as one someone else can't see does, and only while what hides it is what it was built on (`askerOnly`); one
+  // hidden for a source they lost goes in no case (`askerLost`). Its card goes with it. An answer whose call waits on
+  // its card goes only while its label, judged now, lets them read it: approving a card grants no access they have
+  // since lost, nor any the check could not confirm, so the call finds no row to carry on and runs nothing.
   const askerOnly = (row: ReaderRow): boolean => {
     const id = idOf(row._id);
+    if (id === undefined) return false;
+    const verdict = verdicts.get(id);
+    if (verdict?.askerLost === true) return true;
+    if (verdict?.askerOnly === true && id !== opts.replyTargetId) return true;
+    const stored = tree.rows.get(id) ?? row;
     return (
-      id !== undefined &&
-      id !== opts.replyTargetId &&
-      verdicts.get(id)?.askerOnly === true
+      isLabelledType(row) &&
+      rowAuthorOf(row, ownerId) === reader.userId &&
+      verdict?.basis !== 'label' &&
+      waitsForApproval(stored, deps.now())
     );
   };
   const askerOnlyRuns = new Set(
