@@ -3683,6 +3683,7 @@
         "backend/python/tests/unit/harness_core/testing/test_g49_cassette.py",
         "backend/python/tests/unit/harness/testinfra/__init__.py",
         "backend/python/tests/unit/harness/testinfra/test_g49_seeded_tenant.py",
+        "backend/python/tests/unit/harness/testinfra/test_loopback_fakes.py",
         "backend/python/tests/unit/harness/test_testinfra_hang_guards.py",
         "backend/python/tests/unit/harness/test_sbxleak_exit_paths.py",
         "backend/python/tests/unit/harness/sandbox_broker/test_sbxleak_docker.py",
