@@ -175,7 +175,9 @@ function svgTextAsUrls(svg: string): string {
           : parseInt(ref.slice(1), 10);
       return code <= 0x10ffff ? String.fromCodePoint(code) : '';
     }
-    return entities.get(ref) ?? SVG_NAMED_CHARACTERS[ref.toLowerCase()] ?? whole;
+    return (
+      entities.get(ref) ?? SVG_NAMED_CHARACTERS[ref.toLowerCase()] ?? whole
+    );
   });
   // eslint-disable-next-line no-control-regex
   return expanded.replace(/[\x00-\x20\x7f]/g, '').toLowerCase();
