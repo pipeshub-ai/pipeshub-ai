@@ -23891,7 +23891,8 @@ components:
       enum: [llm, embedding, imageGeneration, tts, stt, decision]
       description: |
         Type a model can be added or edited as: the types the AI service can health-check.
-        Stored models of the other model types can still be read, deleted and made default.
+        Stored models of the other model types can still be read and deleted. Setting one as
+        default answers 400 and leaves the default unchanged, because that also runs the health check.
     AIModelProviderConfig:
       type: object
       additionalProperties: false
