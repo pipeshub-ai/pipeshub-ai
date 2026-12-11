@@ -113,8 +113,8 @@ beforeEach(() => {
   api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
   api.plans.mockResolvedValue({
     plans: [
-      { id: 'enterprise_monthly', unitAmount: 2500, currency: 'usd' },
-      { id: 'enterprise_annual', unitAmount: 24000, currency: 'usd' },
+      { id: 'business_monthly', unitAmount: 2500, currency: 'usd' },
+      { id: 'business_annual', unitAmount: 24000, currency: 'usd' },
     ],
     launchOffer: null,
   });
@@ -381,12 +381,12 @@ describe('License page: buying', () => {
     click('Continue to payment');
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://pay.example.test/v1/checkouts/chk_1/redirect'));
     expect(api.verifyEmail).toHaveBeenCalledWith('req_3', '111222');
-    expect(api.checkout).toHaveBeenCalledWith('enterprise_monthly', 25);
+    expect(api.checkout).toHaveBeenCalledWith('business_monthly', 25);
   });
 
   it('shows the launch offer and the discounted first year while it runs', async () => {
     api.plans.mockResolvedValue({
-      plans: [{ id: 'enterprise_annual', unitAmount: 24000, currency: 'usd' }],
+      plans: [{ id: 'business_annual', unitAmount: 24000, currency: 'usd' }],
       // Far off, so the fetcher's expiry check never drops it during a real run.
       launchOffer: { percentOff: 30, endsAt: '2099-03-31T23:59:59.000Z' },
     });
@@ -437,7 +437,7 @@ describe('License page: buying', () => {
     const grace = view({ status: 'grace', license: license({ type: 'pro' }) });
     const sub = (status: string): SubscriptionView => ({
       status,
-      plan: 'enterprise_annual',
+      plan: 'business_annual',
       seats: 10,
       currentPeriodEnd: iso(-1),
       cancelAtPeriodEnd: false,
@@ -501,7 +501,7 @@ describe('License page: buying', () => {
 
   it('hides an offer whose end has passed while the page was open', async () => {
     api.plans.mockResolvedValue({
-      plans: [{ id: 'enterprise_annual', unitAmount: 24000, currency: 'usd' }],
+      plans: [{ id: 'business_annual', unitAmount: 24000, currency: 'usd' }],
       launchOffer: { percentOff: 30, endsAt: iso(-1) },
     });
     renderPage();
@@ -621,7 +621,7 @@ describe('License page: the subscription', () => {
   afterEach(() => Object.defineProperty(window, 'location', { value: originalLocation, configurable: true }));
   const sub = (over: Partial<SubscriptionView> = {}): SubscriptionView => ({
     status: 'active',
-    plan: 'enterprise_annual',
+    plan: 'business_annual',
     seats: 25,
     currentPeriodEnd: '2027-11-28T10:00:00.000Z',
     cancelAtPeriodEnd: false,

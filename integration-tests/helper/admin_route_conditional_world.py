@@ -756,9 +756,9 @@ class World:
 
     # ------------------------------------------------------------------- teams
 
-    def _create_team(self, caller: str, what: str) -> str:
+    def _create_team(self, caller: str, what: str, name: str | None = None) -> str:
         body = self._json(caller, "POST", _TEAMS, f"Creating {what}", ok=(200, 201),
-                          json={"name": self._unique_name("team")})
+                          json={"name": name or self._unique_name("team")})
         data = body.get("data")
         team_id = str(data.get("id") or "") if isinstance(data, dict) else ""
         if not team_id:
@@ -773,7 +773,8 @@ class World:
 
     def _build_teams(self) -> dict[str, str]:
         # A team a member made and owns, which the other member has no role on.
-        return {"creator_team": self._create_team(CREATOR, "the member's test team")}
+        name = self._unique_name("team")
+        return {"creator_team": self._create_team(CREATOR, "the member's test team", name), "creator_team_name": name}
 
     # ------------------------------------------------------------ access limit
 

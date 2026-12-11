@@ -1,6 +1,7 @@
 import { z, ZodRawShape } from 'zod';
 import { sessionRepositorySchema } from '../../agent-harness/domain/repository';
 import { runGatesSchema } from '../../agent-harness/domain/run-gates';
+import { REDACT_RECORDS_MAX } from '../../../libs/repositories/conversation/record-redaction';
 import { contract } from '../../agent-harness/contracts/zod-contract';
 import {
   appliedFiltersSchema as sharedAppliedFiltersSchema,
@@ -341,11 +342,19 @@ export const UNIVERSAL_STREAM_CHAT_MODES = [
 /**
  * The one definition of `chatMode` for the assistant's public chat routes
  * (QA6-F5): a new chat, a follow-up and a regenerate refuse the same values.
- * The stream routes require a mode; a regenerate may leave it out.
+ * A stream turn that leaves it out runs in `agent` mode, the mode the web app
+ * sends; a regenerate that leaves it out keeps the turn's own mode.
  */
 export const assistantChatModeSchema = z.enum(UNIVERSAL_STREAM_CHAT_MODES, {
-  error: 'Invalid chat mode',
+  error: `chatMode must be one of: ${UNIVERSAL_STREAM_CHAT_MODES.join(', ')}`,
 });
+
+/** The mode a stream turn runs in when the request names none. */
+export const DEFAULT_STREAM_CHAT_MODE: (typeof UNIVERSAL_STREAM_CHAT_MODES)[number] =
+  'agent';
+const streamChatModeSchema = assistantChatModeSchema.default(
+  DEFAULT_STREAM_CHAT_MODE,
+);
 
 /**
  * Which harness a chat turn asks for. `durable`: the assistant's Agent mode
@@ -415,7 +424,7 @@ export const turnGatesSchema = contract(runGatesSchema).optional();
 export const enterpriseSearchStreamCreateSchema = z.object({
   body: enterpriseSearchCreateBodyFields
     .extend({
-      chatMode: assistantChatModeSchema,
+      chatMode: streamChatModeSchema,
       compareTurn: compareTurnSchema,
       harness: assistantHarnessSchema,
       gates: turnGatesSchema,
@@ -689,7 +698,7 @@ export const addMessageStreamParamsSchema = z.object({
   params: z.object(conversationIdParam),
   body: addMessageBodyFields
     .extend({
-      chatMode: assistantChatModeSchema,
+      chatMode: streamChatModeSchema,
       compareTurn: compareTurnSchema,
       harness: assistantHarnessSchema,
       gates: turnGatesSchema,
@@ -712,17 +721,24 @@ export const AGENT_CHAT_MODES = [
 ] as const;
 
 const agentChatModeSchema = z.enum(AGENT_CHAT_MODES, {
-  error: 'Invalid chat mode',
+  error: `chatMode must be one of: ${AGENT_CHAT_MODES.join(', ')}`,
 });
 
+/** The mode an agent turn runs in when the request names none, on every agent route (the non-streaming ones always fell back to it). */
+export const DEFAULT_AGENT_CHAT_MODE: (typeof AGENT_CHAT_MODES)[number] =
+  'quick';
+const agentStreamChatModeSchema = agentChatModeSchema.default(
+  DEFAULT_AGENT_CHAT_MODE,
+);
+
 const agentAddMessageBodyFields = addMessageBodyFields.extend({
-  chatMode: agentChatModeSchema,
+  chatMode: agentStreamChatModeSchema,
   harness: assistantHarnessSchema,
   gates: turnGatesSchema,
 });
 
 const agentStreamCreateBodyFields = enterpriseSearchCreateBodyFields.extend({
-  chatMode: agentChatModeSchema,
+  chatMode: agentStreamChatModeSchema,
   harness: assistantHarnessSchema,
   gates: turnGatesSchema,
   codingEngine: newChatCodingEngineSchema,
@@ -2009,6 +2025,46 @@ export const carriedAttachmentsSchema = z.object({
         .array(z.string().min(1).max(128))
         .min(1)
         .max(CARRIED_ATTACHMENTS_MAX),
+    })
+    .strict(),
+});
+
+/** A deleted-record redaction: the records whose text leaves the org's conversations (the org is the token's). */
+export const redactRecordsSchema = z.object({
+  body: z
+    .object({
+      recordIds: z
+        .array(z.string().min(1).max(128))
+        .min(1)
+        .max(REDACT_RECORDS_MAX),
+    })
+    .strict(),
+});
+
+/** Citations read in one page of the deleted-record sweep. */
+export const CITED_RECORDS_MAX = 5000;
+
+/** The deleted-record sweep's page: the records the org's unredacted citations name, after `after` (the org is the token's). */
+export const citedRecordsSchema = z.object({
+  body: z
+    .object({
+      // A page can end on a web citation, whose record id is its address: the cursor takes any stored id.
+      after: z.string().min(1).max(8192).nullable().optional(),
+      limit: z.number().int().min(1).max(CITED_RECORDS_MAX).optional(),
+      source: z.enum(['citations', 'journal', 'journalIndex']).optional(),
+    })
+    .strict(),
+});
+
+/** Rows read in one page of the deleted-record sweep's pass over the answers' `sourcesRead`. */
+export const READ_RECORD_ROWS_MAX = 500;
+
+/** That pass's page: after the row `after` (the org is the token's). */
+export const readRecordsSchema = z.object({
+  body: z
+    .object({
+      after: objectId('message ID').nullable().optional(),
+      limit: z.number().int().min(1).max(READ_RECORD_ROWS_MAX).optional(),
     })
     .strict(),
 });

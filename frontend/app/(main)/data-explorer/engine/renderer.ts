@@ -31,6 +31,8 @@ export interface RendererHandlers {
   onContextMenu: (id: string, x: number, y: number) => void;
   /** The node under the pointer (null when it leaves), with where the pointer is in the container. */
   onHover?: (id: string | null, x: number, y: number) => void;
+  /** The edge under the pointer (null when it leaves), with where the pointer is in the container. */
+  onHoverEdge?: (id: string | null, x: number, y: number) => void;
 }
 
 /** Sigma draws with WebGL 2 only: without it (no GPU and no software fallback) the page shows the table instead. */
@@ -98,8 +100,8 @@ vec4 layer_ring(vec4 v_ringColor) {
   } as FragmentLayer;
 }
 
-function caption(label: string): string {
-  return label.length > CAPTION_CHARS ? `${label.slice(0, CAPTION_CHARS - 1)}…` : label;
+function caption(label: string, max: number): string {
+  return label.length > max ? `${label.slice(0, max - 1)}…` : label;
 }
 
 /**
@@ -109,6 +111,7 @@ function caption(label: string): string {
  */
 export class Renderer {
   private sigma: Sigma<NodeAttrs, EdgeAttrs> | null = null;
+  private nativeEdgeLabels = true;
   private layout: FA2Layout<NodeAttrs, EdgeAttrs> | null = null;
   private stopTimer: ReturnType<typeof setTimeout> | null = null;
   private selected: string | null = null;
@@ -132,7 +135,11 @@ export class Renderer {
   /** Nodes in view after the last change. */
   private shown = 0;
 
-  constructor(private readonly graph: ExplorerGraph, private theme: Theme) {}
+  /**
+   * `captionChars` above the default lets a longer caption be drawn: one that no longer fits inside its disc is written
+   * beside it instead.
+   */
+  constructor(private readonly graph: ExplorerGraph, private theme: Theme, private readonly captionChars = CAPTION_CHARS) {}
 
   /**
    * How much smaller (>1) or larger (<1) than their set pixel size nodes, captions and lines are drawn. As in Neo4j a node is
@@ -243,8 +250,14 @@ export class Renderer {
       this.setHovered(null);
       handlers.onHover?.(null, 0, 0);
     });
-    s.on('enterEdge', ({ edge }) => this.setHoveredEdge(edge));
-    s.on('leaveEdge', () => this.setHoveredEdge(null));
+    s.on('enterEdge', ({ edge, event }) => {
+      this.setHoveredEdge(edge);
+      handlers.onHoverEdge?.(edge, event.x, event.y);
+    });
+    s.on('leaveEdge', () => {
+      this.setHoveredEdge(null);
+      handlers.onHoverEdge?.(null, 0, 0);
+    });
     // Only the left button drags a node. The drag starts on the first move, whose `button` is -1 (no button changed), so
     // read the held buttons instead; a touch has none and drags.
     s.on('nodeDragStart', (e) => {
@@ -453,7 +466,7 @@ export class Renderer {
   private edgeLabelsForZoom(): void {
     const s = this.sigma;
     if (!s) return;
-    const show = s.getCamera().ratio < EDGE_LABELS_UNTIL * this.naturalRatio();
+    const show = this.nativeEdgeLabels && s.getCamera().ratio < EDGE_LABELS_UNTIL * this.naturalRatio();
     if (s.getSetting('renderEdgeLabels') !== show) s.setSetting('renderEdgeLabels', show);
   }
 
@@ -521,6 +534,22 @@ export class Renderer {
     return () => this.frameListeners.delete(f);
   }
 
+  /**
+   * Sigma draws edge labels at one pixel size whatever the zoom, so they shrink beside the discs when zoomed in and drop
+   * out once the middle of their edge leaves the picture. A caller that draws its own (a label that grows with the zoom and
+   * stays on the visible part of its edge) turns these off.
+   */
+  useNativeEdgeLabels(on: boolean): void {
+    this.nativeEdgeLabels = on;
+    this.edgeLabelsForZoom();
+  }
+
+  /** How many times larger than at the natural scale (a disc RICH_RADIUS px) the picture is drawn now; 1 at the fitted view of a small graph. */
+  zoomScale(): number {
+    const s = this.sigma;
+    return s ? 1 / this.sizeRatio(s.getCamera().ratio) : 1;
+  }
+
   /** Where a node is drawn now, in pixels from the container's top left, with its drawn radius; null when not drawn. */
   screenPosition(id: string): { x: number; y: number; r: number } | null {
     const s = this.sigma;
@@ -569,10 +598,14 @@ export class Renderer {
     const out: Record<string, unknown> = { ...data, ringColor: darken(data.color), labelColor: t.label, labelPosition: 'right' };
     out.size = group ? RICH_RADIUS * 0.8 : Math.min(RICH_RADIUS + Math.log2(1 + this.graph.degree(id)) * 1.5, RICH_RADIUS * 1.6);
     if (!group) {
-      out.label = caption(data.label);
+      out.label = caption(data.label, this.captionChars);
       out.labelPosition = 'over';
       out.labelSize = 9;          // Manrope is wide: at 10 px a 7-character caption brushes the disc's edge
       out.labelColor = t.inside;
+      if (this.captionChars > CAPTION_CHARS && data.label.length > CAPTION_CHARS) {
+        out.labelPosition = 'right';
+        out.labelColor = t.label;
+      }
       out.labelVisibility = 'visible';
     }
     if (group) {
@@ -621,7 +654,8 @@ export class Renderer {
     const faded = this.found !== null && !match && !chosen;
     const out: Record<string, unknown> = {
       ...data,
-      color: t.edge,
+      // An edge may carry its own colour (the code graph draws each kind of link in its own); the explorer's have none.
+      color: data.color || t.edge,
       size: 1.6,
       label: (touches || chosen || hovered || this.graph.size <= 60) ? data.label : '',
       labelColor: t.edgeLabel,

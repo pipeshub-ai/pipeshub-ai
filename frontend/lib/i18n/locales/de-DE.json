@@ -728,7 +728,9 @@
     "docs": "Dokumentation",
     "enterprise": {
       "label": "In Enterprise verfügbar",
+      "labelBusiness": "In Business und Enterprise verfügbar",
       "tooltip": "In der PipesHub Enterprise Edition enthalten",
+      "tooltipBusiness": "Im Business-Plan und in der PipesHub Enterprise Edition enthalten",
       "short": "EE"
     },
     "errorBoundary": {
@@ -2220,6 +2222,7 @@
       "sources_one": "Es wurde {{count}} Quelle gelesen.",
       "sources_other": "Es wurden {{count}} Quellen gelesen.",
       "nothingGathered": "Sie wurde beendet, bevor etwas gesammelt war.",
+      "answeredAbove": "Die Antwort steht oben; die Datei wurde nicht geschrieben. Fordere die Datei erneut an, um sie zu erhalten.",
       "kept": "Was gesammelt wurde, ist in den Dateien dieser Unterhaltung gespeichert.",
       "lost": "Was gesammelt wurde, konnte nicht gespeichert werden; ein neuer Versuch beginnt von vorn.",
       "writtenByEngine": "{{name}} enthält, was die Aufgabe bis zum Abbruch geschrieben hatte; der letzte Teil kann fehlen.",
@@ -2286,7 +2289,14 @@
       "unnamedPerson": "Person ohne Namen",
       "otherPeople": "Personen",
       "peopleLimit_one": "Du kannst bis zu {{count}} Autoren wählen.",
-      "peopleLimit_other": "Du kannst bis zu {{count}} Autoren wählen."
+      "peopleLimit_other": "Du kannst bis zu {{count}} Autoren wählen.",
+      "searchPeople": "Personen suchen",
+      "groupPeople": "Personen",
+      "cleared": "Filter gelöscht",
+      "clearedDescription": "Ihre nächste Frage ist nicht mehr auf Autoren beschränkt.",
+      "removeChip": "{{name}} entfernen",
+      "selectedCount_one": "{{count}} ausgewählt",
+      "selectedCount_other": "{{count}} ausgewählt"
     },
     "quickFilters": {
       "tab": "Schnellfilter",
@@ -2715,12 +2725,13 @@
           "included": "Enthalten",
           "notIncluded": "Nicht enthalten",
           "communityHas": {
-            "permissionSync": "Auf den Ersteller des Connectors beschränkt, sobald Lizenzschlüssel erforderlich sind",
+            "permissionSync": "Nach einer Übergangsfrist von 21 Tagen, sobald Lizenzschlüssel erforderlich sind, auf den Ersteller des Connectors beschränkt",
             "samlSso": "Passwort, Einmalcode per E-Mail, Google und Microsoft",
             "scim": "Manuelle Benutzerverwaltung",
             "collaborativeChat": "Einen Chat zum Lesen teilen",
             "groups": "Teams",
-            "oidc": "Google und Microsoft"
+            "oidc": "Google und Microsoft",
+            "personalConnectors": "Nach einer Übergangsfrist von 21 Tagen, sobald Lizenzschlüssel erforderlich sind, bis zu 5 Personen pro App"
           }
         },
         "faq": {
@@ -2731,7 +2742,7 @@
           },
           "proVsEnterprise": {
             "question": "Was ist der Unterschied zwischen Business und der Enterprise Edition?",
-            "answer": "Business ist ein Lizenzschlüssel für diese Installation, den Sie online kaufen. Er aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Die Enterprise Edition ist ein eigener Build, den unser Team mit Ihnen einrichtet: alles aus Business und dazu alles Weitere auf dieser Seite."
+            "answer": "Business ist ein Lizenzschlüssel für diese Installation, den Sie online kaufen. Er aktiviert Berechtigungssynchronisierung und SAML-Anmeldung und hebt die Begrenzung persönlicher Connectors auf. Die Enterprise Edition ist ein eigener Build, den unser Team mit Ihnen einrichtet: alles aus Business und dazu alles Weitere auf dieser Seite."
           },
           "getPro": {
             "question": "Wie erhalte ich Business?",
@@ -2808,6 +2819,22 @@
           "oidc": {
             "name": "Anmeldung mit OpenID Connect (OIDC)",
             "description": "Anmeldung über einen beliebigen OpenID-Connect-Anbieter."
+          },
+          "personalConnectors": {
+            "name": "Persönliche Connectors für alle",
+            "description": "Alle können ihr eigenes Konto einer App verbinden, deren Connector auch das einbezieht, was andere mit ihnen geteilt haben, etwa ein Postfach oder ein Laufwerk."
+          },
+          "quickFilters": {
+            "name": "Schnellfilter",
+            "description": "Speichern Sie eine Auswahl an Quellen, Aktionen und MCP-Tools unter einem Namen, nutzen Sie sie in jedem Chat und teilen Sie sie mit Personen und Teams."
+          },
+          "serviceAccountScopes": {
+            "name": "Detaillierte Berechtigungen für Dienstkonten",
+            "description": "Beschränken Sie eine Anwendung, die Client Credentials nutzt, auf die Quellen, Bereiche, Ordner und Dateien, die Sie auswählen."
+          },
+          "semanticCache": {
+            "name": "Semantisches Caching",
+            "description": "Ergebnisse einer früheren, ähnlichen Suche wiederverwenden, für einheitliche Antworten und schnellere Wiederholungssuchen. Jede Wiederverwendung wird gegen das geprüft, was die Person sehen darf."
           }
         }
       },
@@ -4190,9 +4217,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML-Single-Sign-on und OpenID Connect",
-        "description": "Melden Sie Personen über Okta, OneLogin oder einen anderen SAML-2.0- oder OpenID-Connect-Identitätsanbieter an."
+      "lockedSaml": {
+        "title": "SAML-Single-Sign-on",
+        "description": "Melden Sie Personen über Okta, OneLogin oder einen anderen SAML-2.0-Identitätsanbieter an."
+      },
+      "lockedOidc": {
+        "title": "Anmeldung mit OpenID Connect",
+        "description": "Melden Sie Personen über einen beliebigen OpenID-Connect-Identitätsanbieter an."
       }
     },
     "connectors": {
@@ -6853,7 +6884,7 @@
       },
       "on": "Ein",
       "off": "Aus",
-      "notEnforced": "Diese Version verlangt noch keinen Lizenzschlüssel, daher bleiben alle Funktionen aktiv.",
+      "notEnforced": "Diese Version verlangt noch keinen Lizenzschlüssel, daher bleibt die Berechtigungssynchronisierung aktiv. Die SAML-Anmeldung braucht einen Schlüssel, der sie enthält.",
       "installTitle": "Lizenzschlüssel installieren",
       "installDescription": "Fügen Sie den Inhalt Ihrer Lizenzschlüsseldatei ein oder laden Sie die Datei hoch. Welcher Schlüssel gerade verwendet wird, zeigt der Status auf dieser Seite.",
       "keyLabel": "Lizenzschlüssel",
@@ -6920,7 +6951,7 @@
         "renewsOn": "Verlängert sich am {{date}}",
         "cancelledEndsOn": "Gekündigt, endet am {{date}}",
         "pastDue": "Die letzte Zahlung ist fehlgeschlagen. Aktualisieren Sie Ihre Karte unter Abonnement verwalten, um Ihre Lizenz zu behalten.",
-        "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch 14 Tage Kulanzzeit.",
+        "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch während seiner Kulanzzeit.",
         "changeSeats": "Plätze ändern",
         "seatsChanged": "Plätze geändert. Der neue Schlüssel ist installiert.",
         "manageSubscription": "Abonnement verwalten",
@@ -8408,6 +8439,7 @@
       "partial": "Einige Verknüpfungsgruppen konnten nicht geladen werden. Versuchen Sie es erneut."
     },
     "title": "Code-Graph",
+    "knowledgeTitle": "Wissensgraph",
     "ui": {
       "back": "Zurück",
       "forward": "Vor",
@@ -8477,8 +8509,21 @@
       "relationshipsHint": "Klicken Sie eine an, um nur diese Verknüpfungen zu zeigen.",
       "familiesLabel": "Angezeigte Verknüpfungen",
       "moreRow": "Mehr anzeigen",
+      "moreCount": "+{{n}} weitere",
+      "help": "Über diese Ansicht",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "Graph",
+      "hideDetails": "Details ausblenden",
+      "showDetails": "Details anzeigen",
+      "backHint": "Der Knoten, den Sie vor diesem geöffnet haben",
+      "forwardHint": "Der Knoten, den Sie nach diesem geöffnet haben",
+      "collapse": "Zuklappen",
+      "includeTestsShort": "Tests",
+      "nodeMenu": "Knotenmenü",
+      "rightClick": "Rechtsklick",
+      "zoomTo": "Auf Knoten zoomen",
+      "loadMore": "Mehr laden"
     },
     "capped": "Die Grafik zeigt nur einen Teil dieser Ansicht. Die Tabelle listet alles auf.",
     "crowded": "Diese Ansicht wird voll. Grenzen Sie sie mit Filtern ein.",
@@ -8566,6 +8611,58 @@
       "CONTAINS": {
         "out": "enthält",
         "in": "in"
+      },
+      "PARENT_CHILD": {
+        "out": "enthält",
+        "in": "in"
+      },
+      "userAppRelation": {
+        "out": "hat Zugriff auf",
+        "in": "genutzt von"
+      },
+      "memberOf": {
+        "out": "Mitglied von",
+        "in": "hat Mitglied"
+      },
+      "mentionsEntity": {
+        "out": "erwähnt",
+        "in": "erwähnt von"
+      },
+      "belongsToTopic": {
+        "out": "gehört zum Thema",
+        "in": "Thema von"
+      },
+      "belongsToCategory": {
+        "out": "gehört zur Kategorie",
+        "in": "Kategorie von"
+      },
+      "belongsToLanguage": {
+        "out": "gehört zur Sprache",
+        "in": "Sprache von"
+      },
+      "belongsToDepartment": {
+        "out": "gehört zur Abteilung",
+        "in": "Abteilung von"
+      },
+      "ATTACHMENT": {
+        "out": "hat Anhang",
+        "in": "angehängt an"
+      },
+      "SIBLING": {
+        "out": "Geschwister von",
+        "in": "Geschwister von"
+      },
+      "LINKED_TO": {
+        "out": "verknüpft mit",
+        "in": "verknüpft von"
+      },
+      "CREATED_BY": {
+        "out": "erstellt von",
+        "in": "Ersteller von"
+      },
+      "AUTHORED_BY": {
+        "out": "verfasst von",
+        "in": "Autor von"
       }
     },
     "code": {
@@ -8573,7 +8670,15 @@
       "loading": "Code wird geladen…",
       "failed": "Der Code konnte nicht geladen werden.",
       "open": "Im Repository öffnen",
-      "atLine": "Der Code in Zeile {{n}}"
+      "atLine": "Der Code in Zeile {{n}}",
+      "lead": "Sie müssen keinen Namen kennen. Öffnen Sie unten einen Startpunkt, und der Graph wird von dort aus gezeichnet.",
+      "noRepos": "Es ist noch kein Repository synchronisiert. Verbinden Sie ein Code-Repository, warten Sie auf die Synchronisierung und kehren Sie dann hierher zurück.",
+      "finding": "Der Startpunkt dieses Repositorys wird gesucht…",
+      "noStart": "In diesem Repository kann noch nichts geöffnet werden.",
+      "optionalSearch": "Wenn Sie bereits einen Namen kennen, können Sie danach suchen.",
+      "directions": "Beide zeigt beides. Verwendet von zeigt nur den Code, der dies verwendet. Verwendet zeigt nur den Code, den dies verwendet. Zurück und Vor gehen durch bereits geöffnete Knoten.",
+      "searchTitle": "Code suchen",
+      "startTitle": "Oder mit einem Repository beginnen"
     },
     "path": {
       "start": "Verbindung finden",
@@ -8586,6 +8691,51 @@
       "none": "Kein Pfad mit bis zu 6 Schritten verbindet diese beiden im Code, den Sie sehen können.",
       "limited": "Die Suche hat aufgehört, bevor sie jede Verbindung prüfen konnte, und im geprüften Teil keinen Pfad gefunden. Die beiden können weiter außen trotzdem verbunden sein.",
       "back": "Zurück zum Graphen"
+    },
+    "knowledge": {
+      "why": "Warum kann ich das sehen?",
+      "step": "Schritt",
+      "tab": "Wissen",
+      "codeTab": "Code",
+      "lead": "Beginnen Sie bei sich selbst oder mit einer Suche. Das Bild wächst Schritt für Schritt.",
+      "search": "Datensätze, Personen, Themen suchen",
+      "finding": "Suche läuft…",
+      "find": "Suchen",
+      "me": "Ich",
+      "apps": "Mit einer App beginnen",
+      "none": "Nichts, was Sie lesen dürfen, passt dazu.",
+      "searchFailed": "Die Suche konnte nicht abgeschlossen werden.",
+      "related": "Verwandt",
+      "relatedLoading": "Nachbarn werden gesucht…",
+      "relatedFailed": "Die Nachbarn konnten nicht geladen werden.",
+      "relatedEmpty": "Nichts weiter, was Sie lesen dürfen, ist einen Schritt entfernt.",
+      "open": "Im Graph öffnen",
+      "group": {
+        "in": "Eingehende Verknüpfungen",
+        "out": "Ausgehende Verknüpfungen"
+      },
+      "links": "Verknüpfungen",
+      "folder": "Ordner",
+      "file": "Datei",
+      "emptyNode": "Hierin befindet sich noch nichts.",
+      "connector": {
+        "KB": "Sammlung"
+      },
+      "kind": {
+        "record_group": "Gruppe",
+        "topic": "Thema",
+        "category": "Kategorie",
+        "subcategory": "Unterkategorie",
+        "department": "Abteilung",
+        "language": "Sprache",
+        "named_entity": "benannte Entität",
+        "user": "Person",
+        "person": "Person",
+        "team": "Team",
+        "group": "Gruppe",
+        "role": "Rolle"
+      },
+      "retry": "Erneut versuchen"
     }
   },
   "accessNotice": {
@@ -11425,7 +11575,9 @@
     "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "openLicensePage": "Lizenzeinstellungen öffnen",
     "seatsOver": "Ihre Installation hat {{used}} aktive Benutzer; Ihre Lizenz deckt {{seats}} ab. Neue Benutzer können bis zum {{date}} hinzugefügt werden.",
-    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Neue Benutzer können erst hinzugefügt werden, wenn Sie Benutzer entfernen oder einen Schlüssel für mehr Benutzer installieren."
+    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Neue Benutzer können erst hinzugefügt werden, wenn Sie Benutzer entfernen oder einen Schlüssel für mehr Benutzer installieren.",
+    "syncEndingKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
+    "syncEndingKeyEnds": "Ihr Lizenzschlüssel läuft am {{ended}} ab. Mit seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht."
   },
   "apiError": {
     "cancelled": "Die Anfrage wurde abgebrochen.",

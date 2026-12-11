@@ -32,6 +32,7 @@ from harness_core.repos.git_cli import GitFailure
 from tests.support.eventually import done_without_waiting, until
 from tests.support.git_sync_rig import SyncRig, blobs_of, make_rig
 from tests.support.log_capture import logged_line
+from tests.support.loop_clock import virtual_loop_time
 from tests.support.setpriv import needs_setpriv
 
 if TYPE_CHECKING:
@@ -424,6 +425,9 @@ async def test_a_read_is_served_from_git_while_a_full_sync_runs(rig: SyncRig) ->
     assert await repos.git.read_blob(1, new.file_hash) == b"int c;\n"
 
 
+READ_FETCH_LIMIT_S = git_sync.READ_FETCH_S
+
+
 async def test_after_a_read_fetch_stalls_reads_go_to_rest_at_once_while_it_backs_off(
     rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -432,6 +436,7 @@ async def test_after_a_read_fetch_stalls_reads_go_to_rest_at_once_while_it_backs
     key = git.key_of(1)
     files = blobs_of(rig.proc, 1)
     repo = rig.source.repo()
+    real_limit = git_sync.READ_FETCH_S
     monkeypatch.setattr(git_sync, "READ_FETCH_S", 0.2)
     rig.host.delay_s = 1.0  # slower than the read fetch's limits: the fetch is killed
     assert await git.fetch_blobs(repo, {files["src/a.c"].file_hash: ["src/a.c"]}) is False
@@ -445,8 +450,12 @@ async def test_after_a_read_fetch_stalls_reads_go_to_rest_at_once_while_it_backs
     assert got == [FILES["src/b.c"]] * 4
     assert rig.rest.await_count == 4
     assert _wants(rig) == before, "no git fetch while backing off"
-    # the window passes and the host answers again: a fetch that succeeds ends the back-off
+    # the window passes and the host answers again: a fetch that succeeds ends the back-off. It runs under the real limit:
+    # held to 0.2 s, a git fetch on a busy runner stalls out, and the back-off rightly stays.
+    monkeypatch.setattr(git_sync, "READ_FETCH_S", real_limit)
     rig.host.delay_s = 0.0
+    # a real git fetch can take longer than 0.2 s on a loaded runner, so it gets the normal limit again
+    monkeypatch.setattr(git_sync, "READ_FETCH_S", READ_FETCH_LIMIT_S)
     git._read_backoff[key] = (0.0, 1)
     assert await git.fetch_blobs(repo, {files["src/b.c"].file_hash: ["src/b.c"]}) is True
     assert key not in git._read_backoff
@@ -537,42 +546,62 @@ async def test_a_staging_dir_removed_by_its_fetch_is_not_made_again_by_the_heart
         git._finish(run)
 
 
-async def _batch_sizes(tmp_path: Path, *, workers: int, rounds: int, read_cost_s: float = 0.0) -> list[int]:
+# What a read fetch costs in the batching tests: about what one of a few blobs takes from a local host.
+_READ_FETCH_COST_S = 0.05
+
+
+async def _batch_sizes(
+    tmp_path: Path, *, workers: int, rounds: int, read_cost_s: float = 0.0, fetch_cost_s: float = _READ_FETCH_COST_S,
+) -> list[int]:
     """The wants of each read fetch when ``workers`` indexing workers out of step (one ahead of the others, as they are once
     their parse times differ) each read ``rounds`` missed files. ``read_cost_s``: each cache read takes that long, one at a
-    time, as reads of one repository queue on its cat-file server (about 7 ms each at 3,000 packs in QA)."""
+    time, as reads of one repository queue on its cat-file server (about 7 ms each at 3,000 packs in QA).
+
+    Which misses share a fetch is a matter of timing (``READ_LINGER_S``), so the cache reads and the read fetches here are
+    stand-ins that take loop time (``read_cost_s`` a read, ``fetch_cost_s`` a fetch), on a loop clock that moves only by the
+    waits the code makes (``tests/support/loop_clock``): the batches follow from the linger rule alone, not from how busy
+    the runner is. With real git on a loaded CI runner the misses spread past the linger ([1, 8, 5, 3, 5, 3, ...]). The real
+    fetch and read paths are the other tests' subject; the full sync before this is real."""
     many = {f"src/w{w}/f{r}.c": f"int w{w}f{r};\n".encode() for w in range(workers) for r in range(rounds)}
     rig = await make_rig(tmp_path, {1: many})
     try:
         repos = await _sync_with_content_fetch_failing(rig, files=many)
         files = blobs_of(rig.proc, 1)
-        content = repos.git.content
-        real_fetch, real_read = content.fetch_chunk, repos.git.read_blob
+        git = repos.git
+        body_of = {files[path].file_hash: body for path, body in many.items()}
+        cached: dict[str, bytes] = {}
+        sizes: list[int] = []
         first_fetch, one_reader = asyncio.Event(), asyncio.Lock()
 
-        async def noted(*args, **kwargs):  # noqa: ANN202
+        async def fetch(_key, plan, **_kwargs):  # noqa: ANN202
+            sizes.append(len(plan.shas))
             first_fetch.set()
-            return await real_fetch(*args, **kwargs)
+            await asyncio.sleep(fetch_cost_s)  # the fetch's own cost
+            cached.update((sha, body_of[sha]) for sha in plan.shas)
+            return ChunkResult(len(plan.shas), (), 0, None)
 
-        async def costly_read(*args, **kwargs):  # noqa: ANN202
+        async def read(_repo_id, sha, **_kwargs):  # noqa: ANN202
             async with one_reader:
                 if read_cost_s:
                     await asyncio.sleep(read_cost_s)  # the read's own cost, not a wait for a condition
-                return await real_read(*args, **kwargs)
+                return cached.get(sha)
 
-        content.fetch_chunk = noted  # type: ignore[method-assign]
-        repos.git.read_blob = costly_read  # type: ignore[method-assign]
-        before = _wants(rig)
+        git.content.fetch_chunk = fetch  # type: ignore[method-assign]
+        git.read_blob = read  # type: ignore[method-assign]
+        # the footprint is walked in a thread, which a clock that jumps to its next timer would outrun
+        git._footprint = AsyncMock(return_value=git._own)  # type: ignore[method-assign]
 
         async def worker(w: int) -> list[bytes]:
             if w:
                 await first_fetch.wait()  # the others start while the first worker's fetch runs
             return [await repos.fetch_code_file_content(files[f"src/w{w}/f{r}.c"]) for r in range(rounds)]
 
-        got = await asyncio.gather(*(worker(w) for w in range(workers)))
+        with pytest.MonkeyPatch.context() as clock:  # undone before the rig closes its real git servers
+            virtual_loop_time(clock)
+            got = await asyncio.gather(*(worker(w) for w in range(workers)))
+            assert await until(lambda: not git._reading)
         assert got == [[many[f"src/w{w}/f{r}.c"] for r in range(rounds)] for w in range(workers)]
         assert not rig.rest.await_count
-        sizes = [body.count(b"want ") for body in rig.uploads(listing=False)[before:]]
         assert sum(sizes) == workers * rounds
         return sizes
     finally:
@@ -586,7 +615,7 @@ async def test_misses_at_indexing_concurrency_are_fetched_in_batches_of_about_th
     """Each read fetch is one pack in content.git until the next full sync. Taken at once, the batch after a fetch held only
     the misses that came while it ran: [1, 7, 1, 7, 1, 7]."""
     sizes = await _batch_sizes(tmp_path, workers=8, rounds=3)
-    assert len(sizes) <= 4, sizes
+    assert sizes == [1, 8, 8, 7], sizes  # the first worker's own miss, then one fetch per round of the eight
 
 
 async def test_misses_that_trickle_in_over_a_slow_cache_still_form_one_batch(tmp_path: Path) -> None:
@@ -594,7 +623,8 @@ async def test_misses_that_trickle_in_over_a_slow_cache_still_form_one_batch(tmp
     arrive spread over about 50-100 ms; a fixed 25 ms pause took them two or three at a time. The batch is taken once no
     miss has joined for 25 ms (at most 150 ms)."""
     sizes = await _batch_sizes(tmp_path, workers=8, rounds=4, read_cost_s=0.007)
-    assert len(sizes) <= 6, sizes  # about one fetch per round of eight misses (plus the first worker's own)
+    # one fetch per round of eight misses (plus the first worker's own); a fixed 25 ms pause makes eight to ten
+    assert sizes == [1, 8, 8, 8, 7], sizes
 
 
 async def test_the_back_off_doubles_up_to_its_cap(rig: SyncRig) -> None:

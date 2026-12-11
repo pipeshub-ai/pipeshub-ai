@@ -10,6 +10,7 @@ import pytest
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_fields
 from tests.support.log_capture import (
+    assert_event_absent,
     assert_not_logged,
     assert_not_logged_mock,
     assert_text_free,
@@ -28,6 +29,22 @@ def caplog_debug(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
 
 
 log = logging.getLogger(LOGGER)
+
+
+class TestAssertEventAbsent:
+    def test_an_empty_capture_passes(self) -> None:
+        assert_event_absent([], "graph.provider.failed")
+
+    def test_other_lines_pass(self, caplog_debug) -> None:
+        log.warning("graph.provider.step_failed")
+        log.info("graph.provider.failed.later")
+        assert_event_absent(caplog_debug.records, "graph.provider.failed")
+
+    def test_the_event_line_fails(self, caplog_debug) -> None:
+        log.info("something else")
+        log.warning("graph.provider.failed", extra={"op": "reap"})
+        with pytest.raises(AssertionError, match="graph.provider.failed"):
+            assert_event_absent(caplog_debug.records, "graph.provider.failed")
 
 
 class TestAssertNotLogged:
