@@ -283,14 +283,14 @@ class TestParseToolsets:
         result = _parse_toolsets(raw)
         assert result["jira"]["instanceId"] == "inst-2"
 
-    def test_duplicate_toolset_does_not_overwrite_existing_instance_id(self) -> None:
-        from app.api.routes.agent import _parse_toolsets
+    def test_a_second_instance_of_one_type_is_refused(self) -> None:
+        from app.api.routes.agent import InvalidRequestError, _parse_toolsets
         raw = [
             {"name": "jira", "instanceId": "inst-1", "tools": []},
             {"name": "jira", "instanceId": "inst-2", "tools": []},
         ]
-        result = _parse_toolsets(raw)
-        assert result["jira"]["instanceId"] == "inst-1"
+        with pytest.raises(InvalidRequestError):
+            _parse_toolsets(raw)
 
 
 # =============================================================================

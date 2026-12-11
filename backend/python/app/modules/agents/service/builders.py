@@ -181,6 +181,7 @@ def _parse_toolsets(raw_toolsets: list[Any]) -> dict[str, dict[str, Any]]:
     The key of the returned dict is the toolset name (lowercase); with
     instance-scoped tool ids on (P2.2), a toolset bound to an instance is keyed
     by name and instance, so two instances of one type stay two toolsets.
+    With it off, two instances of one type are refused, as for MCP servers.
     Each value carries the parsed fields: its ``name`` and optional instanceId.
     """
     toolsets_with_tools = {}
@@ -215,6 +216,11 @@ def _parse_toolsets(raw_toolsets: list[Any]) -> dict[str, dict[str, Any]]:
                 "instanceId": instance_id,
                 "instanceName": instance_name,
             }
+        elif instance_id and toolsets_with_tools[entry_key].get("instanceId") not in (None, "", instance_id):
+            # Keyed by type, the second instance's tools would run with the first one's credentials.
+            raise InvalidRequestError(
+                f"Cannot attach two instances of the same action ('{toolset_name}') to one agent."
+            )
         elif instance_id and not toolsets_with_tools[entry_key].get("instanceId"):
             # Update instanceId if not yet set
             toolsets_with_tools[entry_key]["instanceId"] = instance_id

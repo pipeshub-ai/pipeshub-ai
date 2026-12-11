@@ -1091,7 +1091,7 @@
       "default": false,
       "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start (InvalidEnvFlag / InvalidEnvFlagError / the entrypoint exits, naming the flag)",
       "changedBy": "operator (the query service's, the durable worker's and the connectors service's environment)",
-      "gates": "instance-scoped tool identity (P2.2): on, an agent may bind two instances of one toolset type (and two MCP instances of one type), each instance loads with its own credentials, and when a type has several instances each instance's tools reach the model and the engines under names carrying the instance's tag (at most 51 characters); one instance per type keeps today's names; off, today: toolsets are keyed by type on save and load (a second instance merges into the first), two MCP instances of one type are refused, names as they are. Either way a run pinned to a type-keyed toolset resolves it against the agent's one binding of that type, and the migration (python -m app.harness.tool_identity.migrate) is available",
+      "gates": "instance-scoped tool identity (P2.2): on, an agent may bind two instances of one toolset type (and two MCP instances of one type), each instance loads with its own credentials, and when a type has several instances each instance's tools reach the model and the engines under names carrying the instance's tag (at most 51 characters); one instance per type keeps today's names; off, today: toolsets are keyed by type on save and load, and a save that binds a second instance of one toolset type, or two MCP instances of one type, is refused; names as they are. Either way a run pinned to a type-keyed toolset resolves it against the agent's one binding of that type, and the migration (python -m app.harness.tool_identity.migrate) is available",
       "readers": {
         "python": [
           "backend/python/app/harness/tool_identity/settings.py"
@@ -1946,7 +1946,7 @@
           "flag": "INSTANCE_TOOL_IDS",
           "on": true,
           "whenNot": "legacy",
-          "reason": "off: toolsets are keyed by type; a second instance of a type merges into the first, as today"
+          "reason": "off: toolsets are keyed by type; a save that binds a second instance of a type is refused"
         }
       ],
       "whenOff": "legacy"
