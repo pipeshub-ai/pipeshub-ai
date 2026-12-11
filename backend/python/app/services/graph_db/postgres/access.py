@@ -494,6 +494,25 @@ CHILDREN_PAGE = _paged(CHILDREN, "pipeshub:graph.access_children_page", (8, 9), 
 CHILDREN_OPEN_PAGE = _paged(CHILDREN_OPEN, "pipeshub:graph.access_children_open_page", (6, 7), 5)
 
 
+# Whether the child has a hierarchy parent besides this one ($4 the hierarchy types): a node with two parents is the only way a walk down reaches it twice, so the bounded walk
+# (``_down_kept``) charges the rows that arrive at one. One probe of ``edges_by_target`` per row.
+_SHARED = """, EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = $1 AND o.coll = 'nodeRelations' AND o.to_coll = e.to_coll AND o.to_id = e.to_id
+        AND o.doc->>'relationshipType' = ANY($4::text[]) AND (o.from_coll, o.from_id) <> (e.from_coll, e.from_id)) AS shared"""
+
+
+def _with_shared(sql: str, name: str) -> str:
+    """``sql`` with the ``shared`` column of the child."""
+    cid = "n.doc->>'connectorId' AS cid"
+    assert sql.count(cid) == 1
+    return sql.replace(cid, cid + _SHARED, 1).replace("pipeshub:graph.access_children", name, 1)
+
+
+CHILDREN_SHARED = _with_shared(CHILDREN, "pipeshub:graph.access_children_shared")
+CHILDREN_OPEN_SHARED = _with_shared(CHILDREN_OPEN, "pipeshub:graph.access_children_open_shared")
+CHILDREN_PAGE_SHARED = _with_shared(CHILDREN_PAGE, "pipeshub:graph.access_children_page_shared")
+CHILDREN_OPEN_PAGE_SHARED = _with_shared(CHILDREN_OPEN_PAGE, "pipeshub:graph.access_children_open_page_shared")
+
+
 async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list[str], app_id: str = "", *,
                 cap: int | None = None) -> set[Node]:
     """The nodes below ``starts`` over hierarchy edges, a level at a time (``MAX_HOPS``, as the walks up). The statement holds the whole hop rule of
@@ -540,26 +559,6 @@ async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list
     return reached
 
 
-class _ReadBefore:
-    """A bounded sketch of the nodes whose children a walk has read (two hashes into a fixed bit array, 16 MB at the production bound): ``seen`` says whether a node was
-    asked about before. It has false positives (a first read counted as a repeat, a few in a hundred at the bound) and no false negatives."""
-
-    def __init__(self, nodes: int) -> None:
-        self.bits = min(1 << 28, max(1 << 20, 64 * min(nodes, 1 << 24)))
-        self.array = bytearray(self.bits // 8 + 1)
-
-    def seen(self, node: Node) -> bool:
-        """Whether ``node`` was asked about before; remembers it."""
-        before = True
-        for key in (hash(node), hash((node[1], node[0], 1))):
-            at = key % self.bits
-            mask = 1 << (at & 7)
-            if not self.array[at >> 3] & mask:
-                before = False
-                self.array[at >> 3] |= mask
-        return before
-
-
 async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list[str], app_id: str, *, cap: int,
                      keep: Callable[[set[str]], Awaitable[set[str]]]) -> tuple[set[Node], set[str]]:
     """``_down`` for a bounded read: the nodes below ``starts`` that are not records (the groups and anything else the walk goes through) and the ids of the
@@ -567,35 +566,33 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
     ``keep`` at once, and only the admitted ones are kept and counted against ``cap``. A record the filters drop is followed (it may have children) but held only
     while its children are read, so what the walk holds is the other nodes it went through (at most ``WALK_NODE_BOUND``) and a page of ``WALK_NODE_BOUND`` child
     rows for each level of one path down, whatever ``cap`` is. A parent with more children than a page is read by keyset, so its number of children bounds nothing.
-    A node is read again when a shorter path reaches it (``seen`` holds the shallowest depth of each node the walk keeps), and a dropped record reached by two paths is read
-    twice: the rows a node's children are read again for (a repeat, told by a bounded sketch of the nodes already read) are bounded by ``WALK_WORK_FACTOR`` pages, so a
-    walk whose paths converge answers incomplete rather than read without end; the first read of each node is not charged, so a tree of any size is read whole. The caller's
-    own allowance (``cap``, as the unbounded read of a search with no kind index passes it) widens the bound on the nodes held and the repeat reads, never narrows it."""
+    A node the walk holds is read again when a shorter path reaches it (``seen`` holds the shallowest depth of each), and a record the filters drop is read again for each path
+    that reaches it. The rows that can be such a repeat are charged against ``WALK_WORK_FACTOR`` pages, so a walk whose paths converge answers incomplete rather than read without end:
+    each row of a node read again (a held node, told by ``seen``), and each row that arrives at a node with another hierarchy parent (the only way a dropped record is reached twice;
+    the ``shared`` column). Nothing is charged on a tree, whatever its size, and nothing is kept for it. The caller's own allowance (``cap``, as the unbounded read of a search with
+    no kind index passes it) widens the bound on the nodes held and the rows charged, never narrows it."""
     held = max(WALK_NODE_BOUND, cap)
     work = 0
     seen: dict[Node, int] = dict.fromkeys(starts, 0)
     others: set[Node] = set()
     kept: set[str] = set()
 
-    read_before = _ReadBefore(WALK_WORK_FACTOR * held)
-
-    def count(rows: list[Any], repeated: float) -> None:
-        """Charge the share of ``rows`` that is a repeat read against the work bound."""
+    def count(rows: list[Any], again: frozenset[Node]) -> None:
+        """Charge the rows of a read that may be a repeat: those of a parent read again, and those that arrive at a node with a second parent."""
         nonlocal work
-        work += int(len(rows) * repeated + 0.999)
+        work += sum(1 for r in rows if r["shared"] or (r["from_coll"], r["from_id"]) in again)
         over_cap(WALK_WORK_FACTOR * held, work)
 
-    async def pages(pairs: list[Node]) -> AsyncIterator[list[Any]]:
+    async def pages(pairs: list[Node], again: frozenset[Node]) -> AsyncIterator[list[Any]]:
         """The children rows of ``pairs``, at most ``WALK_NODE_BOUND`` at a time. A statement cut at a page is read again a parent at a time, each parent by keyset on its
-        children, so no statement holds more than a page and a parent of any number of children is read whole."""
+        children, so no statement holds more than a page and a parent of any number of children is read whole. ``again``: the parents that are read again."""
         async with seeks(tx):
             if mode == "open":
-                rows = await tx.fetch(CHILDREN_OPEN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, WALK_NODE_BOUND)
+                rows = await tx.fetch(CHILDREN_OPEN_SHARED, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, WALK_NODE_BOUND)
             else:
-                rows = await tx.fetch(CHILDREN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND)
-        again = {parent: read_before.seen(parent) for parent in pairs}
-        count(rows, sum(again.values()) / len(pairs))
+                rows = await tx.fetch(CHILDREN_SHARED, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND)
         if len(rows) < WALK_NODE_BOUND:
+            count(rows, again)
             yield rows
             return
         for parent in pairs:
@@ -603,26 +600,29 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
             while True:
                 async with seeks(tx):
                     if mode == "open":
-                        page = await tx.fetch(CHILDREN_OPEN_PAGE, org, [parent[0]], [parent[1]], _HIER_TYPES, WALK_NODE_BOUND, *after)
+                        page = await tx.fetch(CHILDREN_OPEN_PAGE_SHARED, org, [parent[0]], [parent[1]], _HIER_TYPES, WALK_NODE_BOUND, *after)
                     else:
-                        page = await tx.fetch(CHILDREN_PAGE, org, [parent[0]], [parent[1]], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND, *after)
-                count(page, 1.0 if again[parent] else 0.0)
+                        page = await tx.fetch(CHILDREN_PAGE_SHARED, org, [parent[0]], [parent[1]], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND, *after)
+                count(page, again)
                 if page:
                     yield page
                 if len(page) < WALK_NODE_BOUND:
                     break
                 after = (page[-1]["to_coll"], page[-1]["to_id"])
 
-    async def below(parents: list[Node], depth: int) -> None:
+    async def below(parents: list[Node], depth: int, again: frozenset[Node] = frozenset()) -> None:
         if depth > MAX_HOPS:
             return
         for k in range(0, len(parents), _CHUNK):
-            async for rows in pages(parents[k:k + _CHUNK]):
+            async for rows in pages(parents[k:k + _CHUNK], again):
                 children: dict[Node, bool] = {}      # the new nodes of this page, and whether the walk goes on below each
+                again_below: set[Node] = set()       # those the walk held before: it reads their children again
                 for r in rows:
                     child = (r["to_coll"], r["to_id"])
                     if seen.get(child, depth + 1) > depth and child not in children:
                         children[child] = not (r["model"] == "RECORD_GROUP_LEVEL" and r["cid"] == app_id)
+                        if child in seen:
+                            again_below.add(child)
                 decided = await keep({i for c, i in children if c == "records"}) if any(c == "records" for c, _ in children) else set()
                 kept.update(decided)
                 over_cap(cap, len(kept))
@@ -633,7 +633,7 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
                     elif child[1] in decided:
                         seen[child] = depth
                 over_cap(held, len(others))
-                await below([c for c, follow in children.items() if follow], depth + 1)
+                await below([c for c, follow in children.items() if follow], depth + 1, frozenset(again_below))
 
     await below(list(starts), 1)
     return others, kept

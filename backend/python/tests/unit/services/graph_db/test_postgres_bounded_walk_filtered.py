@@ -15,6 +15,10 @@ class _Tx:
     def __init__(self, graph: dict[tuple[str, str], list[tuple[str, str]]]) -> None:
         self.graph = graph
         self.rows_read = 0
+        self.parents: dict[tuple[str, str], int] = {}
+        for children in graph.values():
+            for child in children:
+                self.parents[child] = self.parents.get(child, 0) + 1
 
     async def fetchrow(self, *_: Any) -> tuple[str, ...]:  # noqa: ANN401
         return ("on",) * 5
@@ -27,7 +31,8 @@ class _Tx:
         paged = "_page" in sql
         after = (rest[-2], rest[-1]) if paged else ("", "")
         limit = rest[-3] if paged else rest[-1]
-        rows = [{"from_coll": c, "from_id": i, "to_coll": tc, "to_id": ti, "model": None, "cid": "app-1"}
+        rows = [{"from_coll": c, "from_id": i, "to_coll": tc, "to_id": ti, "model": None, "cid": "app-1",
+                 "shared": self.parents[(tc, ti)] > 1}
                 for c, i in zip(colls, ids, strict=True) for tc, ti in sorted(self.graph.get((c, i), [])) if (tc, ti) > after][:limit]
         self.rows_read += len(rows)
         return rows
@@ -70,7 +75,7 @@ async def test_a_walk_whose_paths_converge_on_dropped_records_reads_a_bounded_nu
     tx = _Tx(graph)
     with pytest.raises(access.ReachOverflow):
         await access._down_kept(tx, "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
-    assert tx.rows_read < 200, tx.rows_read      # the 18 records are read once (54 rows) and a repeat read is charged to the bound of 20 rows; every path would read 3000+
+    assert tx.rows_read < 200, tx.rows_read      # every row that arrives at a node with two parents is charged to the bound of 20 rows; every path would read 3000+
 
 
 async def test_a_walk_with_no_ceiling_of_its_own_is_not_cut_at_the_node_bound(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -79,3 +84,53 @@ async def test_a_walk_with_no_ceiling_of_its_own_is_not_cut_at_the_node_bound(mo
     graph = {_g("S"): [_g(f"G{i}") for i in range(8)], **{_g(f"G{i}"): [_r(f"R{i}")] for i in range(8)}}
     others, kept = await access._down_kept(_Tx(graph), "org-1", [_g("S")], "app", [], "app-1", cap=10**12, keep=_keep_all)  # type: ignore[arg-type]
     assert len(others) == 8 and kept == {f"R{i}" for i in range(8)}
+
+
+async def test_a_plain_tree_is_charged_nothing_whatever_its_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no work allowance at all, a tree (no node has two parents) is read whole, a wide dropped record (more than a page of children) included: no row is charged, and
+    nothing about the ids or the process (a hash, a salt) can change that."""
+    monkeypatch.setattr(access, "WALK_NODE_BOUND", 10)
+    monkeypatch.setattr(access, "WALK_WORK_FACTOR", 0)
+    graph = {_g("S"): [_g("A"), _g("B")], _g("A"): [_r(f"a{i}") for i in range(300)], _g("B"): [_r("F")], _r("F"): [_r(f"f{i}") for i in range(25)]}
+    for i in range(300):
+        graph[_r(f"a{i}")] = [_r(f"a{i}x")]
+    tx = _Tx(graph)
+    _others, kept = await access._down_kept(tx, "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
+    assert kept == set()
+    assert tx.rows_read >= 300 + 25      # all of it was read
+
+
+async def test_a_repeat_beside_fresh_siblings_is_charged_by_its_own_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dropped record R is under k groups; each group also holds 99 fresh leaves. The 20 rows of allowance are for the rows that arrive at R, however many fresh rows
+    the same statements carry: k = 5 completes, k = 40 does not."""
+    monkeypatch.setattr(access, "WALK_NODE_BOUND", 10_000)      # one page holds every statement
+    monkeypatch.setattr(access, "WALK_WORK_FACTOR", 0, raising=False)
+
+    def world(k: int) -> dict[tuple[str, str], list[tuple[str, str]]]:
+        graph: dict[tuple[str, str], list[tuple[str, str]]] = {_g("S"): [_g(f"G{j}") for j in range(k)], _r("R"): [_r(f"r{i}") for i in range(9)]}
+        for j in range(k):
+            graph[_g(f"G{j}")] = [_r("R"), *[_r(f"G{j}-leaf{i}") for i in range(99)]]
+        return graph
+
+    async def run(k: int) -> None:
+        monkeypatch.setattr(access, "WALK_WORK_FACTOR", 20 / 10_000)      # 20 rows
+        await access._down_kept(_Tx(world(k)), "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
+
+    await run(5)
+    with pytest.raises(access.ReachOverflow):
+        await run(40)
+
+
+async def test_a_held_node_with_more_than_a_page_of_children_is_charged_when_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Group H (25 children, a page of 10) is first reached at the depth limit and again by a shorter path: its second read is a repeat, and its rows are charged."""
+    monkeypatch.setattr(access, "MAX_HOPS", 3)
+    monkeypatch.setattr(access, "_CHUNK", 1)
+    monkeypatch.setattr(access, "WALK_NODE_BOUND", 10)
+    monkeypatch.setattr(access, "WALK_WORK_FACTOR", 2)      # 20 rows
+
+    def world(children: int) -> dict[tuple[str, str], list[tuple[str, str]]]:
+        return {_g("S"): [_g("A"), _g("B")], _g("A"): [_g("A2")], _g("A2"): [_g("H")], _g("B"): [_g("H")], _g("H"): [_r(f"R{i}") for i in range(children)]}
+
+    await access._down_kept(_Tx(world(5)), "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
+    with pytest.raises(access.ReachOverflow):
+        await access._down_kept(_Tx(world(25)), "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
