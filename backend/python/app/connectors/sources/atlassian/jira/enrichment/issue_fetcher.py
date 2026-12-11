@@ -122,7 +122,7 @@ async def batch_fetch_issues(
             continue
 
         if response.status != HttpStatusCode.OK.value:
-            logger.warning("Jira batch search HTTP %s: %s", response.status, response.text())
+            logger.warning("Jira batch search HTTP %s", response.status)
             continue
 
         try:

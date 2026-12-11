@@ -792,7 +792,7 @@ class JiraCloudPermissionsMixin:
                 )
 
                 if response.status != HttpStatusCode.OK.value:
-                    self.logger.error(f"Failed to fetch groups: {response.text()}")
+                    self.logger.error("Failed to fetch groups: HTTP %s", response.status)
                     fetch_failed = True
                     self._group_fetch_interrupted = response.status not in (
                         HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value,
