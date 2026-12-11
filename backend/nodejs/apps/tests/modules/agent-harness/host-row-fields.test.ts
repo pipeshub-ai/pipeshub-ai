@@ -267,7 +267,7 @@ describe('the PostgreSQL conversation writer, for a run with its host\'s fields'
     // The host's maker labels the answer from the run's own work and what it pinned ...
     expect(seen).to.deep.equal([labelOf('r1')]);
     // ... while the stored harness label, which counts no pinned history, never reads as complete.
-    expect((row['label'] as TurnLabel).complete).to.equal(false);
+    expect((row?.['label'] as TurnLabel | undefined)?.complete).to.equal(false);
     expect(row).to.not.have.property('basis');
   });
 
