@@ -6,6 +6,7 @@ inherited property, or on a typed receiver.
 import pytest
 
 from app.config.constants.arangodb import RecordRelations
+from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
 
 from .test_import_binding import _build
 
@@ -116,3 +117,57 @@ async def test_a_write_runs_the_setter_never_a_deleter_or_a_getter(graph, index_
         if src == "method:P.run":
             edges.add(dst)
     assert edges == {"method:P.a#3", "method:P.n", "method:P.n#2"}
+
+
+BASE_ELSEWHERE = b'''
+class Base:
+    @property
+    def name(self):
+        return self._name
+
+    @name.setter
+    def name(self, value):
+        self._name = value
+'''
+
+SUB = b'''
+from app.base import Base
+
+
+class Sub(Base):
+    def __init__(self):
+        self.name = "x"
+        self.count = 0
+
+    def show(self, d: dict):
+        return self.name, self.count, d.keys
+'''
+
+
+async def test_a_property_of_a_base_in_another_file_is_still_reached(graph, index_file) -> None:
+    # Sub assigns `self.name`, but its base is in another file and may (here does) make it a property.
+    await index_file("recB", "app/base.py", BASE_ELSEWHERE, "python")
+    await index_file("recS", "app/sub.py", SUB, "python")
+    await _build(graph)
+    edges = set()
+    for edge in graph.code_edges(CALLS):
+        src, dst = (graph.blocks[edge[k].split("/", 1)[1]]["qualifiedName"] for k in ("_from", "_to"))
+        edges.add((src, dst))
+    assert edges == {("method:Sub.__init__", "method:Base.name#2"), ("method:Sub.show", "method:Base.name")}
+
+
+def _access_facts(source: bytes) -> set[tuple[str, str]]:
+    container = CodeFileParser().parse_to_blocks(source, "m.py", "app/m.py", "python")
+    return {(fact["toName"], fact["context"]) for block in container.blocks
+            for fact in (block.code_metadata.pending_edges if block.code_metadata else None) or ()
+            if fact.get("context") in ("read", "write")}
+
+
+def test_a_closed_class_own_plain_attribute_and_a_builtin_typed_receiver_give_no_fact() -> None:
+    # Box's hierarchy is all in this file and has no `_name` property: `self._name` is a plain attribute.
+    facts = _access_facts(BOX)
+    assert ("_name", "read") not in facts and ("_name", "write") not in facts
+    assert ("name", "read") in facts and ("plain", "read") in facts  # a property; a class field it never assigns
+    # Sub's base is elsewhere, so its own `self.count` is kept; `d: dict` is no repo type.
+    facts = _access_facts(SUB)
+    assert ("count", "write") in facts and ("keys", "read") not in facts

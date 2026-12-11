@@ -564,6 +564,8 @@ class _Builder:
                     held.append(block_id)
                 else:
                     names[row.name] = [held, block_id]
+        # Names some property has: a Python attribute read or write of any other name runs nothing.
+        self._accessor_names = {row.name for row in index.rows.values() if row.is_accessor and row.name}
 
     def forget_per_file_lookups(self) -> None:
         """Drop the lookups worked out for one calling file at a time, rebuilt when asked again.
@@ -983,8 +985,12 @@ class _Builder:
 
             if fact.get("context") in (READ, WRITE):
                 # `obj.name` / `obj.name = v` runs a property's getter / setter; a plain attribute runs nothing, and
-                # a property found only by its name is no evidence.
+                # a property found only by its name is no evidence. Neither counts as an unresolved call.
+                if name not in self._accessor_names:
+                    continue
+                counts = self.result.unresolved, self.result.ambiguous_skipped, self.result.external_refs
                 target, confidence, resolution = self._resolve_member_call(block_id, fact, record_id)
+                self.result.unresolved, self.result.ambiguous_skipped, self.result.external_refs = counts
                 for one in (target if isinstance(target, list) else [target] if target else []):
                     if resolution == RESOLUTION_NAME or not self.index.rows[one].is_accessor:
                         continue
