@@ -312,6 +312,18 @@ class RunTest(unittest.TestCase):
         self.assertTrue(again["ok"])
         self.assertTrue(again["reused"])
 
+    def test_a_summary_for_another_selection_at_the_same_sha_is_rerun_not_reused(self) -> None:
+        at.run(self.selection(), self.out, {"sha": "abc123"}, runner=self.runner(), root=self.root)
+        self.calls.clear()
+        wider = at.Selection(python=["tests/cohesion", "tests/unit/gone.py"],
+                             scripts=["scripts/test_x.py", "scripts/test_y.py"])
+        again = at.run(wider, self.out, {"sha": "abc123"}, runner=self.runner(failures=1), root=self.root)
+        self.assertNotEqual(self.calls, [])
+        self.assertNotIn("reused", again)
+        self.assertFalse(again["ok"])
+        self.assertEqual(json.loads((self.out / "summary.json").read_text())["selection"]["scripts"],
+                         ["scripts/test_x.py", "scripts/test_y.py"])
+
     def test_force_reruns(self):
         at.run(self.selection(), self.out, {"sha": "abc123"}, runner=self.runner(), root=self.root)
         again = at.run(self.selection(), self.out, {"sha": "abc123"}, runner=self.runner(failures=1), root=self.root,

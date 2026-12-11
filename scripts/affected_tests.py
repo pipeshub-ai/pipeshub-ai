@@ -473,8 +473,10 @@ def run(sel: Selection, out: Path, meta: dict, runner: Callable[[list[str], Path
     summary_path = out / "summary.json"
     if summary_path.exists() and not force:
         cached = json.loads(summary_path.read_text())
-        cached["reused"] = True
-        return cached
+        # The sha alone doesn't fix the selection: an untracked extra component map can change it.
+        if cached.get("selection") == json.loads(json.dumps(asdict(sel))):
+            cached["reused"] = True
+            return cached
     out.mkdir(parents=True, exist_ok=True)
     results = []
     docker_image = os.environ.get(DOCKER_IMAGE_ENV)
