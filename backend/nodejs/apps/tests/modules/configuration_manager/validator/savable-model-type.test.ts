@@ -35,15 +35,20 @@ const update = (modelType: string) =>
     body: { provider: 'openAI', configuration },
   });
 
-const messages = (result: { success: boolean; error?: { issues: { message: string }[] } }): string =>
-  (result.error?.issues ?? []).map((i) => i.message).join(' | ');
+type Result = { success: boolean; error?: { issues: Array<{ message: string; code: string; values?: unknown[] }> } };
+
+const messages = (result: Result): string => (result.error?.issues ?? []).map((i) => i.message).join(' | ');
+
+// The validation middleware words this issue as "Model type must be one of: <values>".
+const offered = (result: Result): unknown[] | undefined =>
+  result.error?.issues.find((i) => i.code === 'invalid_value')?.values;
 
 describe('model types a provider can be saved as', () => {
   for (const type of UNCHECKED) {
     it(`refuses adding, batch-adding and updating a '${type}' model, naming the types that can be saved`, () => {
       for (const result of [add(type), batch(type), update(type)]) {
         expect(result.success, type).to.equal(false);
-        expect(messages(result)).to.include(`Supported types: ${CHECKED.join(', ')}`);
+        expect(offered(result as Result)).to.deep.equal(CHECKED);
       }
     });
   }
@@ -51,7 +56,7 @@ describe('model types a provider can be saved as', () => {
   for (const type of CHECKED) {
     it(`accepts adding, batch-adding and updating a '${type}' model`, () => {
       for (const result of [add(type), batch(type), update(type)]) {
-        expect(result.success, `${type}: ${messages(result)}`).to.equal(true);
+        expect(result.success, `${type}: ${messages(result as Result)}`).to.equal(true);
       }
     });
   }

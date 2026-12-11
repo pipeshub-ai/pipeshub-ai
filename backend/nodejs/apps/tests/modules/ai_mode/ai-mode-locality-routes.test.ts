@@ -71,7 +71,7 @@ describe('AI model locality on every route that writes a model', function () {
     it('refuses the mark on a provider it does not know', () =>
       refused('POST', '/ai-models/providers', { modelType: 'llm', provider: 'brandNewProvider', configuration: { model: 'm', endpoint: LOCAL }, locality: 'local' }))
     it('refuses the mark on a known provider for a model type its address does not serve', () =>
-      refused('POST', '/ai-models/providers', { modelType: 'ocr', provider: 'openAICompatible', configuration: { model: 'm', endpoint: LOCAL }, locality: 'local' }))
+      refused('POST', '/ai-models/providers', { modelType: 'llm', provider: 'fireworks', configuration: { model: 'm', endpoint: LOCAL }, locality: 'local' }))
     for (const [provider, modelType] of [['ollama', 'llm'], ['openAICompatible', 'llm'], ['lmStudio', 'llm'], ['litellmProxy', 'llm'], ['openAICompatible', 'embedding'], ['fireworks', 'embedding']]) {
       it(`keeps the mark on ${provider} ${modelType} at a private address`, async () => {
         const r = await call(s, 'POST', '/ai-models/providers', { modelType, provider, configuration: { model: `m-${provider}-${modelType}`, apiKey: 'k', endpoint: 'http://10.0.0.5:8000/v1' }, locality: 'local' })
