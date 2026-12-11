@@ -889,7 +889,9 @@ def resume_parked_call(context: "AgentContext") -> Any:  # noqa: ANN401
             await next_fn()
             return
         settled = await _settle(context, ctx.scope, answer)
-        names = await parked_turn.restore(context, history, call_id=settled.call_id)
+        # A turn the history no longer gives the model (the person lost access to something it used) never goes back:
+        # not its calls, not their arguments. Only the outcome, without them (`_Settled.unshown`), is bound.
+        names = await parked_turn.restore(context, history, call_id=settled.call_id) if settled.carried else None
         if names:
             _show_tools(ctx.scope, names)
         await _answer_after_others(context, history, settled.call_id)
