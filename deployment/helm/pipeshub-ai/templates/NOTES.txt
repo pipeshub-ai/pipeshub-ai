@@ -299,10 +299,12 @@ pods can run). Set sandbox.capacity.maxTotal to override.
 {{- $drainDelay := include "pipeshub-ai.parsingDrainSettings" . | fromJson }}
 {{- $window := int $drainDelay.window }}
 {{- $delaySet := $drainDelay.delay }}
-{{- /* One fix for every drain note, so that following it always renders the full window: the grace period it asks for
-is a rule over the values the operator ends up with, which also holds for a value the chart cannot read (valueFrom) once
-the operator writes it in. The figure for the values as rendered is added only when all of them are readable. */}}
-{{- $fix := printf "For the full window: remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv if there is one, leave\n  parsing.drain.delaySeconds empty, give any other PARSING_DRAIN_* entry of parsing.extraEnv a plain value instead of valueFrom,\n  and set parsing.terminationGracePeriodSeconds to at least %d s + 30 s + the in-flight bound (parsing.drain.inflightSeconds,\n  or else answerSeconds + 10 s, and at least 15 s)" $window }}
+{{- /* One fix for every drain note, in one change, that meets every check templates/parsing.yaml makes once the delay is
+left empty: the delay is a whole number (it is computed), the answer window is at least 5 s, the answer window + 10 s fits
+the in-flight bound, and delay + in-flight bound + 30 s fits the grace period, with the delay at the full window. The grace
+period is a rule over the values the operator ends up with, so it also holds for a value the chart cannot read (valueFrom)
+once it is written in; the figure for the values as rendered is added only when all of them are readable. */}}
+{{- $fix := printf "For the full window, in one change: remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv if there is\n  one, leave parsing.drain.delaySeconds empty, give any other PARSING_DRAIN_* entry of parsing.extraEnv a plain value instead\n  of valueFrom, keep an answer window you set at 5 s or more and an in-flight bound you set at least the answer window + 10 s\n  and at least 15 s (or leave parsing.drain.inflightSeconds empty), and set parsing.terminationGracePeriodSeconds to at least\n  %d s + 30 s + the in-flight bound (the one you set, or else the answer window + 10 s, and at least 15 s)" $window }}
 {{- if not $drainDelay.unread }}{{- $fix = printf "%s: %d s with the values set now" $fix (int $drainDelay.graceForWindow) }}{{- end }}
 {{- if and (eq $delaySet "") $drainDelay.unread (lt (int $drainDelay.default) $window) }}
 

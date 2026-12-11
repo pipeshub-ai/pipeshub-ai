@@ -1278,7 +1278,7 @@ The parsing pod's stop settings as they stand before the checks in templates/par
     timeoutSeconds) apart. The change then takes up to 10 s to reach every node. A pod that stops accepting before the
     window ends refuses requests, which the caller cannot tell from an outage.
   default: the delay when none is set: the window, shortened to what the grace period leaves after the in-flight bound
-    (the one set, the answer window set plus 10 s, or at least 15 s) and the 30 s after it, but never below the earlier
+    (the one set, at least the answer window set plus 10 s, and at least 15 s) and the 30 s after it, but never below the earlier
     default (10 s, or grace - 45 down to 0), so a release that does not set the delay still renders. When a value is
     unread the earlier default is kept: the chart computes the other two from the delay, and only the earlier one is
     known to leave room for what the pod will read.
@@ -1304,11 +1304,14 @@ The parsing pod's stop settings as they stand before the checks in templates/par
 {{- /* A probe that hangs fails only at its timeout, so failures are max(period, timeout) apart. */ -}}
 {{- $spacing := max (int ($probe.periodSeconds | default 10)) (int ($probe.timeoutSeconds | default 1)) -}}
 {{- $window := add (mul $spacing (int ($probe.failureThreshold | default 3))) 10 -}}
+{{- /* The in-flight bound the stop sequence needs: the one set, and never less than the answer window + 10 s or 15 s
+(templates/parsing.yaml refuses a bound below either). */ -}}
 {{- $inflightNeeded := 15 -}}
 {{- if regexMatch "^[0-9]+$" $drainSet.inflight -}}
-{{- $inflightNeeded = max 15 (int $drainSet.inflight) -}}
-{{- else if regexMatch "^[0-9]+$" $drainSet.answer -}}
-{{- $inflightNeeded = max 15 (add (int $drainSet.answer) 10) -}}
+{{- $inflightNeeded = max $inflightNeeded (int $drainSet.inflight) -}}
+{{- end -}}
+{{- if regexMatch "^[0-9]+$" $drainSet.answer -}}
+{{- $inflightNeeded = max $inflightNeeded (add (int $drainSet.answer) 10) -}}
 {{- end -}}
 {{- $grace := int .Values.parsing.terminationGracePeriodSeconds -}}
 {{- $room := sub (sub $grace 30) $inflightNeeded -}}
