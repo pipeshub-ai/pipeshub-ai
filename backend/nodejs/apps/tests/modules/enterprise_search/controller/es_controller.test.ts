@@ -12,13 +12,13 @@ import {
   getAllConversations as getAllConversationsUnscoped,
   getConversationById,
   deleteConversationById,
-  shareConversationById,
-  unshareConversationById,
+  shareConversationById as shareConversationByIdHandler,
+  unshareConversationById as unshareConversationByIdHandler,
   updateTitle,
-  updateFeedback,
-  archiveConversation,
+  updateFeedback as updateFeedbackHandler,
+  archiveConversation as archiveConversationHandler,
   archiveAgentConversation,
-  unarchiveConversation,
+  unarchiveConversation as unarchiveConversationHandler,
   listAllArchivesConversation as listAllArchivesConversationUnscoped,
   searchArchivedConversations as searchArchivedConversationsUnscoped,
   search,
@@ -33,10 +33,10 @@ import {
   deleteSearchHistory,
   streamChat,
   addMessage,
-  addMessageStream,
+  addMessageStream as addMessageStreamHandler,
   addMessageStreamInternal,
   streamChatInternal,
-  regenerateAnswers,
+  regenerateAnswers as regenerateAnswersHandler,
   createAgentConversation,
   getAllAgentConversations as getAllAgentConversationsUnscoped,
   getAgentConversationById,
@@ -53,8 +53,8 @@ import {
   addMessageStreamToAgentConversation,
   addMessageStreamToAgentConversationInternal,
   regenerateAgentAnswers,
-  updateAgentFeedback,
-  unarchiveAgentConversation,
+  updateAgentFeedback as updateAgentFeedbackHandler,
+  unarchiveAgentConversation as unarchiveAgentConversationHandler,
   updateAgentConversationTitle,
   uploadChatAttachments,
   resolveChatAttachmentMimeType,
@@ -64,8 +64,27 @@ import {
   cancelAgentConversationStream,
 } from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { chatListScope, withListScope } from '../helpers/list-scope'
+import { TEST_REQUEST_ORG, asRequestUser } from '../../../helpers/request-org-context'
 
 const getAllConversations = withListScope(getAllConversationsUnscoped, 'chat', chatListScope)
+// Handlers that read a conversation by its id run, as behind the auth middleware, in the org of `req.user` (the token
+// carries its ids as strings; some tests put ObjectIds there).
+const inRequestOrg =
+  <H extends (req: any, res: any, next: any) => unknown>(handler: H): H =>
+  ((req: any, res: any, next: any) =>
+    asRequestUser(
+      { orgId: String(req?.user?.orgId ?? TEST_REQUEST_ORG), userId: req?.user?.userId === undefined ? undefined : String(req.user.userId) },
+      () => handler(req, res, next),
+    )) as H
+const archiveConversation = inRequestOrg(archiveConversationHandler)
+const unarchiveConversation = inRequestOrg(unarchiveConversationHandler)
+const unarchiveAgentConversation = inRequestOrg(unarchiveAgentConversationHandler)
+const updateFeedback = inRequestOrg(updateFeedbackHandler)
+const updateAgentFeedback = inRequestOrg(updateAgentFeedbackHandler)
+const addMessageStream = (...args: Parameters<typeof addMessageStreamHandler>) => inRequestOrg(addMessageStreamHandler(...args))
+const regenerateAnswers = (...args: Parameters<typeof regenerateAnswersHandler>) => inRequestOrg(regenerateAnswersHandler(...args))
+const shareConversationById = (...args: Parameters<typeof shareConversationByIdHandler>) => inRequestOrg(shareConversationByIdHandler(...args))
+const unshareConversationById = (...args: Parameters<typeof unshareConversationByIdHandler>) => inRequestOrg(unshareConversationByIdHandler(...args))
 const listAllArchivesConversation = (appConfig: any) =>
   withListScope(listAllArchivesConversationUnscoped(appConfig), 'chat', { includeProjects: false })
 const searchArchivedConversations = (appConfig: any) =>
@@ -2330,7 +2349,7 @@ describe('Enterprise Search Controller', () => {
       // scoped to chat sessions only (never able to touch an agent session).
       expect(findOne.firstCall.args[0].sessionType).to.equal('chat')
       // ... and to a live chat (the write is conditional on what was read).
-      expect(update.firstCall.args[0]).to.deep.equal({ _id: VALID_OID, sessionType: 'chat', isDeleted: false })
+      expect(update.firstCall.args[0]).to.deep.equal({ _id: VALID_OID, sessionType: 'chat', isDeleted: false, orgId: VALID_OID2 })
 
       if (!next.called) {
         const response = res.json.firstCall.args[0]
@@ -9940,7 +9959,7 @@ describe('Enterprise Search Controller', () => {
       expect(release.called).to.equal(true)
       expect(release.alwaysCalledWithExactly(reservation)).to.equal(true)
       expect(restore.calledWith(
-        { _id: reservation.sessionId, status: 'Inprogress', activeRunId: 'run-1' },
+        { _id: reservation.sessionId, orgId: new mongoose.Types.ObjectId(VALID_OID2), status: 'Inprogress', activeRunId: 'run-1' },
         { $set: { status: 'Complete' } },
       )).to.equal(true)
     }

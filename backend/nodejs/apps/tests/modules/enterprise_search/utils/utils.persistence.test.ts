@@ -23,6 +23,7 @@ import {
   updateMessageById,
 } from '../../../../src/modules/enterprise_search/utils/utils'
 import { PassThrough } from 'stream'
+import { asRequestUser } from '../../../helpers/request-org-context'
 import { InMemoryChatStore } from '../controller/chat-test-harness'
 import { MongoTx } from '../../../../src/libs/repositories/mongo'
 import { ConflictError, InternalServerError, NotFoundError } from '../../../../src/libs/errors/http.errors'
@@ -495,6 +496,8 @@ describe('Saving chat answers (enterprise search utils)', () => {
     const addThread = (fields: Record<string, unknown> = {}): ReturnType<InMemoryChatStore['addSession']> =>
       store.addSession({ orgId: ORG, userId: USER, isDeleted: false, sessionType: 'chat', ...fields })
     const fakeClock = (): sinon.SinonFakeTimers => sinon.useFakeTimers({ now: Date.now() })
+    /** Heartbeats and releases run in the request's org, as the chat routes run them. */
+    const asOwner = <T>(fn: () => T): T => asRequestUser({ orgId: String(ORG), userId: String(USER) }, fn)
 
     beforeEach(() => {
       // The in-memory store stubs `updateOne` itself.
@@ -592,7 +595,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
       const beat = (): sinon.SinonFakeTimers =>
         sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], now: Date.now() })
 
-      it('keeps a long-running run looking alive, so another request cannot take its thread', async () => {
+      it('keeps a long-running run looking alive, so another request cannot take its thread', () => asOwner(async () => {
         const clock = beat()
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
         const reservation = await reserveMine(thread._id)
@@ -606,9 +609,9 @@ describe('Saving chat answers (enterprise search utils)', () => {
         expect(await takeover).to.be.instanceOf(ConflictError)
         expect(Date.now() - (thread.lastActivityAt as number)).to.be.lessThan(2 * 60 * 1000)
         stream.destroy()
-      })
+      }))
 
-      it('stops when the stream closes, and no longer changes the thread', async () => {
+      it('stops when the stream closes, and no longer changes the thread', () => asOwner(async () => {
         const clock = beat()
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
         const reservation = await reserveMine(thread._id)
@@ -621,9 +624,9 @@ describe('Saving chat answers (enterprise search utils)', () => {
         await clock.tickAsync(10 * 60 * 1000)
 
         expect(thread.lastActivityAt).to.equal(stamped)
-      })
+      }))
 
-      it('ignores a thread that has since been taken over by another run', async () => {
+      it('ignores a thread that has since been taken over by another run', () => asOwner(async () => {
         const clock = beat()
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
         const older = await reserveMine(thread._id)
@@ -637,9 +640,9 @@ describe('Saving chat answers (enterprise search utils)', () => {
 
         expect(thread.lastActivityAt).to.equal(stamped)
         stream.destroy()
-      })
+      }))
 
-      it('never records an update as a change to the conversation itself', async () => {
+      it('never records an update as a change to the conversation itself', () => asOwner(async () => {
         const clock = beat()
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
         const reservation = await reserveMine(thread._id)
@@ -651,20 +654,20 @@ describe('Saving chat answers (enterprise search utils)', () => {
         const update = ChatSession.updateOne as unknown as sinon.SinonStub
         expect(update.firstCall.args[2]).to.deep.equal({ timestamps: false })
         stream.destroy()
-      })
+      }))
     })
 
     describe('releaseRun', () => {
-      it('puts the thread back to what it was when the run never took it over', async () => {
+      it('puts the thread back to what it was when the run never took it over', () => asOwner(async () => {
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
         const reservation = await reserveMine(thread._id)
 
         await releaseRun(reservation)
 
         expect(thread.status).to.equal(CONVERSATION_STATUS.COMPLETE)
-      })
+      }))
 
-      it('does not overwrite the outcome a run has already saved', async () => {
+      it('does not overwrite the outcome a run has already saved', () => asOwner(async () => {
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
         const reservation = await reserveMine(thread._id)
         thread.set('status', CONVERSATION_STATUS.STOPPED)
@@ -672,9 +675,9 @@ describe('Saving chat answers (enterprise search utils)', () => {
         await releaseRun(reservation)
 
         expect(thread.status).to.equal(CONVERSATION_STATUS.STOPPED)
-      })
+      }))
 
-      it('does not touch a newer request\'s run when an older reservation is released late', async () => {
+      it('does not touch a newer request\'s run when an older reservation is released late', () => asOwner(async () => {
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
         const older = await reserveMine(thread._id)
         thread.set('status', CONVERSATION_STATUS.COMPLETE) // the older run saved its answer
@@ -685,24 +688,24 @@ describe('Saving chat answers (enterprise search utils)', () => {
         expect(thread.status, 'the newer run still owns the thread').to.equal(CONVERSATION_STATUS.INPROGRESS)
         await releaseRun(newer)
         expect(thread.status).to.equal(CONVERSATION_STATUS.COMPLETE)
-      })
+      }))
 
-      it('does nothing without a reservation', async () => {
+      it('does nothing without a reservation', () => asOwner(async () => {
         const update = ChatSession.findOneAndUpdate as unknown as sinon.SinonStub
 
         await releaseRun(null)
 
         expect(update.called).to.equal(false)
-      })
+      }))
 
-      it('never throws if the database is unreachable, so it cannot mask the original error', async () => {
+      it('never throws if the database is unreachable, so it cannot mask the original error', () => asOwner(async () => {
         const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
         const reservation = await reserveMine(thread._id)
         sinon.restore()
         sinon.stub(ChatSession, 'findOneAndUpdate').throws(new Error('connection lost'))
 
         await releaseRun(reservation)
-      })
+      }))
     })
   })
 

@@ -1,4 +1,5 @@
 import 'reflect-metadata'
+import { asRequestUser } from '../../../helpers/request-org-context'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
@@ -752,16 +753,16 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ _id: messageId })
       stubSessionWrite()
       const reloaded = { _id: conversation._id, toObject: () => ({ _id: conversation._id, initiator: 'author-1', title: 'Reloaded', nextSeq: 3 }) }
-      const findConversation = sinon.stub(ChatSession, 'findById').resolves(reloaded)
+      const findConversation = sinon.stub(ChatSession, 'findOne').resolves(reloaded as never)
       // The failed answer names who regenerated it, as its write stamps it.
       stubMessagesQuery([{ _id: messageId, messageType: 'error', content: CHAT_ERROR_MESSAGES.unavailable, seq: 2, orgId: 'o', requestedBy: 'u' }])
       const error = Object.assign(new Error('connect ECONNREFUSED 10.0.0.7:8000'), { code: 'ECONNREFUSED' })
 
-      await handleRegenerationError(
+      await asRequestUser({ userId: 'u', orgId: String(conversation.orgId) }, () => handleRegenerationError(
         asRes(res), error, asDoc(conversation), messageId, conversation._id.toString(), null, 'req-1', 'regeneration_error', AGUI_PROTOCOL, undefined, undefined, undefined, reader,
-      )
+      ))
 
-      expect(findConversation.calledOnceWithExactly(conversation._id.toString())).to.equal(true)
+      expect(findConversation.calledOnceWithExactly({ _id: conversation._id.toString(), orgId: conversation.orgId } as never)).to.equal(true)
       const out = written(res)
       expect(out.startsWith('event: RUN_ERROR\n')).to.equal(true)
       const payload = JSON.parse(at(out.split('data: '), 1)) as { message: string; conversation: { title: string; nextSeq?: number; messages: Array<{ content: string; seq?: number }> } }
@@ -781,7 +782,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: messageId, seq: 2 })
       sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ _id: messageId })
       stubSessionWrite()
-      sinon.stub(ChatSession, 'findById').resolves({ _id: conversation._id, toObject: () => ({ _id: conversation._id, title: 'T' }) })
+      sinon.stub(ChatSession, 'findOne').resolves({ _id: conversation._id, toObject: () => ({ _id: conversation._id, title: 'T' }) } as never)
       stubMessagesQuery([
         { _id: new mongoose.Types.ObjectId(), messageType: 'bot_response', content: 'SECRET-OLD-ANSWER', attachments: [{ recordId: 'rec-lost' }], seq: 1, orgId: 'o' },
         { _id: messageId, messageType: 'error', content: CHAT_ERROR_MESSAGES.unavailable, seq: 2, orgId: 'o' },
@@ -789,7 +790,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { accessible: [], accessibleUrls: [] } } as never)
       const secured = { appConfig: { aiBackend: 'http://ai', jwtSecret: 's', scopedJwtSecret: 's2' } as any, userId: 'u', orgId: 'o' }
 
-      await handleRegenerationError(asRes(res), new Error('boom'), asDoc(conversation), messageId, conversation._id.toString(), null, 'req-1', 'regeneration_error', AGUI_PROTOCOL, undefined, undefined, undefined, secured)
+      await asRequestUser({ userId: 'u', orgId: String(conversation.orgId) }, () => handleRegenerationError(asRes(res), new Error('boom'), asDoc(conversation), messageId, conversation._id.toString(), null, 'req-1', 'regeneration_error', AGUI_PROTOCOL, undefined, undefined, undefined, secured))
 
       const out = written(res)
       expect(out).to.not.include('SECRET-OLD-ANSWER')
@@ -803,11 +804,11 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: messageId, seq: 2 } as never)
       sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ _id: messageId })
       stubSessionWrite()
-      sinon.stub(ChatSession, 'findById').resolves(null)
+      sinon.stub(ChatSession, 'findOne').resolves(null)
 
-      await handleRegenerationError(
+      await asRequestUser({ userId: 'u', orgId: String(conversation.orgId) }, () => handleRegenerationError(
         asRes(res), new Error('socket hang up'), asDoc(conversation), messageId, 'conv-1', null, 'req-1', 'regeneration_error', AGUI_PROTOCOL, undefined, undefined, undefined, reader,
-      )
+      ))
 
       const payload = JSON.parse(at(written(res).split('data: '), 1)) as { message: string; conversation?: unknown }
       expect(payload.message).to.equal(CHAT_ERROR_MESSAGES.interrupted)
@@ -821,11 +822,11 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: messageId, seq: 2 } as any)
       sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ _id: messageId } as any)
       sinon.stub(ChatSession, 'updateOne').rejects(new Error('write conflict'))
-      const reload = sinon.stub(ChatSession, 'findById')
+      const reload = sinon.stub(ChatSession, 'findOne')
 
-      await handleRegenerationError(
+      await asRequestUser({ userId: 'u', orgId: String(conversation.orgId) }, () => handleRegenerationError(
         asRes(res), new Error('stack overflow in parser at line 7'), asDoc(conversation), messageId, 'conv-1', null, 'req-1', 'regeneration_error', AGUI_PROTOCOL, undefined, undefined, undefined, reader,
-      )
+      ))
 
       expect(reload.called).to.equal(false)
       const out = written(res)
