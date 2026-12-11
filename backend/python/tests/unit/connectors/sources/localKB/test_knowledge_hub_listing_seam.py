@@ -691,3 +691,15 @@ class TestActiveListingFailuresAreClassified:
         cls = error_class.classify_error(RuntimeError("x"))
         failure_line(caplog.records, "knowledge_hub.listing.failed", cls, error_class.level_for(cls), "secret-host",
                      handler="_constant_unavailable")
+
+    async def test_a_provider_failure_through_the_route_is_logged_once(
+        self, service: KnowledgeHubService, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        service.graph_provider.get_knowledge_hub_connector_page_v3.side_effect = RuntimeError("provider down")
+        caplog.set_level(logging.DEBUG)
+        service.logger.setLevel(logging.DEBUG)
+        with _with_listing(StubListing()), pytest.raises(HTTPException) as refused:
+            await _call(service, request=_request({"k": "1"}),
+                        parent_id="5b1c2d3e-4f50-4617-8899-aabbccddeeff", parent_type="recordGroup")
+        assert refused.value.status_code == 503 and refused.value.detail == LISTING_UNAVAILABLE_DETAIL
+        assert [r.getMessage() for r in caplog.records].count("knowledge_hub.listing.failed") == 1
