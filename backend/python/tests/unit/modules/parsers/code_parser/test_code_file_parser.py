@@ -557,3 +557,22 @@ def test_cython_cast_masking_is_linear_in_the_statement() -> None:
 def test_code_between_block_comments_is_not_a_trailing_comment() -> None:
     source = b"void f() {} /*a*/ int x = compute(); /*b*/\nvoid g() {}\n"
     assert "compute" in {f.to_name for f in parse_code(source, "cpp").pending}
+    # `/*/ x */` is still one comment: the `/*/` that opens it is no `*/`.
+    assert [s.text for s in parse_code(b"void f() {} /*/ x */\nvoid g() {}\n", "cpp").symbols] == [
+        "void f() {} /*/ x */\n", "void g() {}\n"]
+
+
+def test_a_cython_file_still_broken_after_masking_has_no_facts() -> None:
+    """Facts read from a tree the mask could not repair are noise (a parameter name read as a call)."""
+    parsed = parse_code(b"x = compute(1)\ny = ) (\n", "python", cython_source=True)
+    assert parsed.symbols and all(s.name is None for s in parsed.symbols)
+    assert parsed.pending == []
+
+
+def test_a_backslash_continued_cython_statement_is_masked_whole() -> None:
+    source = (b'cdef extern from "x.h" \\\n    namespace "y" nogil:\n    cdef cppclass K:\n'
+              b"        K(int handler)\n\ndef f():\n    return 1\n")
+    masked = cython.mask(source)
+    assert masked.split(b"\n")[:4] == [b" " * len(line) for line in source.split(b"\n")[:4]]
+    parsed = parse_code(source, "python", cython_source=True)
+    assert [s.name for s in parsed.symbols if s.name] == ["f"] and parsed.parse_error_line is None
