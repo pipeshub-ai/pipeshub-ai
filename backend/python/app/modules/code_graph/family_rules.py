@@ -134,7 +134,11 @@ class FamilyRules:
 
 _DEFAULT = FamilyRules()
 _RULES: dict[str, FamilyRules] = {
-    "py": FamilyRules(module_binding_is_the_module=True, definition_rebinds_import=True,
+    # Python: a bare name in a function resolves in function and module scope, never a class body, so a bare
+    # call is never a method (sympy's `def simplify(self): return simplify(self)` is the module function).
+    # shortcut: a class body's own bare call to a method defined above it (`@deco` defined in the class) is lost
+    # too; give the rule the caller if such classes show up.
+    "py": FamilyRules(bare_call_reaches_method="never", module_binding_is_the_module=True, definition_rebinds_import=True,
                       local_imports_are_the_files=True, star_import_obeys_all=True, typed_calls_reach_fields=False,
                       file_wide_receiver_types=False),
     "js": FamilyRules(lexical_module_scope=True, module_binding_is_the_module=True, module_may_be_callable=True,
