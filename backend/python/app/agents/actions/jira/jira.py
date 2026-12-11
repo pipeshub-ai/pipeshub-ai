@@ -2853,8 +2853,7 @@ class Jira:
                 logger.info(f"Returning success result - JSON length: {len(result_json)} chars")
                 return True, result_json
             else:
-                # The body is logged once, cut down, by _handle_response.
-                logger.error(f"JIRA search_issues failed - Status: {response.status}")
+                # _handle_response logs the failure once, as atlassian.http_error.
                 # Include JQL information in error response
                 error_result = self._handle_response(
                     response,

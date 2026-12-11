@@ -2,8 +2,9 @@
 
 On 10 Dec a Jira 401 answered with Atlassian's whole HTML sign-in page, and ``Jira._handle_response`` logged all of
 it at ERROR level (hundreds of lines). The logging contract never logs a response body (docs/logging.md): a short
-body can name a person and pass redaction. The log line is now the static ``atlassian.http_error`` event with the status, the media type and the
-body's length; the body goes only to the agent, in the returned ``details``.
+body can name a person and pass redaction. The log line is now the static ``atlassian.http_error`` event with the status,
+its error class, the media type and the error text's length, at the class's level (WARNING for an upstream 4xx or 5xx);
+the text goes only to the agent, in the returned ``details``.
 """
 
 from __future__ import annotations
@@ -20,7 +21,11 @@ from app.agents.actions.confluence_data_center.confluence_data_center import (
 )
 from app.agents.actions.jira.jira import Jira
 from app.agents.actions.jira_data_center.jira_data_center import JiraDataCenter
-from app.agents.actions.util.error_log import UPSTREAM_ERROR_EVENT, media_type
+from app.agents.actions.util.error_log import (
+    UPSTREAM_ERROR_EVENT,
+    log_upstream_error,
+    media_type,
+)
 from tests.support.log_capture import assert_not_logged, logged_line
 
 # An Atlassian-style HTML error page: many lines, far longer than any log line should be.
@@ -53,6 +58,33 @@ class TestMediaType:
         assert media_type(headers) is None
 
 
+@pytest.mark.parametrize(
+    ("status", "error_class", "level"),
+    [
+        (400, "bad_request", logging.WARNING),
+        (401, "auth_expired", logging.WARNING),
+        (403, "forbidden", logging.WARNING),
+        (404, "not_found", logging.WARNING),
+        (429, "rate_limited", logging.WARNING),
+        (502, "upstream_5xx", logging.WARNING),
+        (503, "unavailable", logging.WARNING),
+        (200, "internal", logging.ERROR),
+        ("401", "internal", logging.ERROR),
+        (None, "internal", logging.ERROR),
+    ],
+)
+def test_the_level_is_the_error_class_level(
+    status: object, error_class: str, level: int, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An upstream 4xx or 5xx is WARNING (docs/logging.md: ``level_for``); a status that is no error is our fault: ERROR."""
+    caplog.set_level(logging.DEBUG)
+
+    log_upstream_error(logging.getLogger("test.error_log"), "jira", status, "denied")
+
+    record = logged_line(caplog.records, level, UPSTREAM_ERROR_EVENT)
+    assert (record.error_class, record.error_text_chars) == (error_class, len("denied"))
+
+
 def _response(status: int, body: str, content_type: str) -> MagicMock:
     response = MagicMock()
     response.status = status
@@ -76,33 +108,35 @@ def test_an_html_error_page_is_not_logged(cls: type, caplog: pytest.LogCaptureFi
     ok, _payload = _toolset(cls)._handle_response(_response(401, _HTML_PAGE, "text/html"), "ignored")
 
     assert ok is False
-    record = logged_line(caplog.records, logging.ERROR, UPSTREAM_ERROR_EVENT)
+    record = logged_line(caplog.records, logging.WARNING, UPSTREAM_ERROR_EVENT)
     assert record.getMessage() == UPSTREAM_ERROR_EVENT
-    assert (record.status, record.content_type, record.body_chars) == (401, "text/html", len(_HTML_PAGE))
+    assert (record.status, record.error_class, record.content_type, record.error_text_chars) == (
+        401, "auth_expired", "text/html", len(_HTML_PAGE),
+    )
     assert_not_logged(caplog.records, "<!DOCTYPE html>", "aui-page-panel", "sign-in page")
 
 
 @pytest.mark.parametrize("cls", _ATLASSIAN_TOOLSETS)
 def test_a_short_body_that_names_a_person_is_not_logged(cls: type, caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.ERROR)
+    caplog.set_level(logging.DEBUG)
 
     ok, _payload = _toolset(cls)._handle_response(_response(403, _PERSONAL_BODY, "text/plain"), "ignored")
 
     assert ok is False
-    record = logged_line(caplog.records, logging.ERROR, UPSTREAM_ERROR_EVENT)
-    assert (record.status, record.content_type) == (403, "text/plain")
+    record = logged_line(caplog.records, logging.WARNING, UPSTREAM_ERROR_EVENT)
+    assert (record.status, record.error_class, record.content_type) == (403, "forbidden", "text/plain")
     assert_not_logged(caplog.records, "dana.reyes@acme.example", "does not have permission")
 
 
 @pytest.mark.parametrize("cls", _ATLASSIAN_TOOLSETS)
 def test_an_address_in_a_content_type_parameter_is_not_logged(cls: type, caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.ERROR)
+    caplog.set_level(logging.DEBUG)
     response = _response(401, "denied", 'text/html; name="dana.reyes@acme.example"')
 
     ok, _payload = _toolset(cls)._handle_response(response, "ignored")
 
     assert ok is False
-    assert logged_line(caplog.records, logging.ERROR, UPSTREAM_ERROR_EVENT).content_type == "text/html"
+    assert logged_line(caplog.records, logging.WARNING, UPSTREAM_ERROR_EVENT).content_type == "text/html"
     assert_not_logged(caplog.records, "dana.reyes@acme.example")
 
 
@@ -125,8 +159,9 @@ async def test_a_failed_jira_search_logs_no_page(caplog: pytest.LogCaptureFixtur
     ok, _payload = await jira.search_issues("project = PT")
 
     assert ok is False
-    logged_line(caplog.records, logging.ERROR, "JIRA search_issues failed - Status: 401")
-    assert logged_line(caplog.records, logging.ERROR, UPSTREAM_ERROR_EVENT).status == 401
+    # Logged once: the shared event, and no other WARNING-or-above line for the same failure.
+    assert logged_line(caplog.records, logging.WARNING, UPSTREAM_ERROR_EVENT).status == 401
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == [UPSTREAM_ERROR_EVENT]
     assert_not_logged(caplog.records, "<!DOCTYPE html>", "aui-page-panel", "sign-in page")
 
 
