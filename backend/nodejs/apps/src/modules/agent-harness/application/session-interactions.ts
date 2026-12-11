@@ -47,6 +47,7 @@ import {
 import type { CommitFence } from '../ports/commit-fence';
 import type { RuleGrantTarget, ToolRuleWriter } from '../ports/tool-rules';
 import type { ConversationGrantReach } from './conversation-grant-reach';
+import type { ApprovalSourceCheck } from './approval-source-check';
 import { ExecutionService } from './execution-service';
 import {
   harnessLogMeta,
@@ -132,6 +133,8 @@ const REFUSAL_MESSAGES: Partial<Record<DecisionRefusal, string>> = {
     'Only the person this task runs for can change what it sends; approve or deny it as it is',
   CONNECT_OWNER_REQUIRED:
     'Only the person this task runs for can connect this; anyone else may only decline it',
+  ACCESS_LOST:
+    "You no longer have access to something this action used, so it can't run",
 };
 
 const EDIT_HAS_SECRET_MESSAGE =
@@ -176,6 +179,11 @@ export interface SessionInteractionServiceOptions {
   /** FLOWGRANT: takes a conversation grant to the conversation's other runs; absent, it holds where it was given. */
   grants?: Pick<ConversationGrantReach<unknown>, 'reach'> &
     Partial<Pick<ConversationGrantReach<unknown>, 'answerHeld'>>;
+  /**
+   * W-04: an approval is checked against every source its run used, with the run actor's access now; a lost or
+   * unconfirmed one refuses it, so the held call never runs. Absent: approvals are not checked.
+   */
+  sources?: Pick<ApprovalSourceCheck, 'lost'>;
 }
 
 /**
@@ -193,6 +201,7 @@ export class SessionInteractionService {
   private readonly toolRules: ToolRuleWriter | undefined;
   private readonly rules: ApprovalRules;
   private readonly grants: SessionInteractionServiceOptions['grants'];
+  private readonly sources: SessionInteractionServiceOptions['sources'];
 
   constructor(options: SessionInteractionServiceOptions) {
     this.executions = options.executions;
@@ -204,6 +213,7 @@ export class SessionInteractionService {
     this.toolRules = options.toolRules;
     this.rules = options.rules ?? usualApprovalRules;
     this.grants = options.grants;
+    this.sources = options.sources;
   }
 
   /**
@@ -335,6 +345,10 @@ export class SessionInteractionService {
         'EDIT_HAS_SECRET',
         EDIT_HAS_SECRET_MESSAGE,
       );
+    }
+    // W-04: what the held call was built on is checked now, as its actor; an approval never carries a lost source on.
+    if (command.decision === 'approved') {
+      await this.sourcesStillReadable(command, subject, decider, role);
     }
     const fenceFor = (ids: readonly string[]): CommitFence | undefined =>
       this.decisionFence(command, decider, participant, rules, ids);
@@ -490,6 +504,38 @@ export class SessionInteractionService {
         }),
       );
     }
+  }
+
+  /**
+   * W-04: refuses an approval when the run actor can no longer open a source the run used, or it cannot be confirmed
+   * (`ApprovalSourceCheck`). The decider's credential checks it when they are the actor; anyone else's is never used.
+   */
+  private async sourcesStillReadable(
+    command: DecideInteractions,
+    run: HarnessRun,
+    decider: Decider,
+    role: SessionRole | null,
+  ): Promise<void> {
+    if (this.sources === undefined) return;
+    const lost = await this.sources.lost(
+      run,
+      decider.isRunActor ? command.authorization : undefined,
+    );
+    if (lost === null) return;
+    this.logger.warn(
+      'interaction.refused',
+      harnessLogMeta('interaction.refused', {
+        orgId: command.orgId,
+        sessionId: command.sessionId,
+        runId: command.runId,
+        interactionId: command.interactionIds[0] ?? null,
+        decision: command.decision,
+        reason: 'ACCESS_LOST',
+        detail: lost,
+        role,
+      }),
+    );
+    throw refusedError(refusalOf('ACCESS_LOST'));
   }
 
   /**

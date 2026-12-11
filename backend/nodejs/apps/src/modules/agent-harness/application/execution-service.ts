@@ -102,6 +102,11 @@ import {
 import { leftInputs } from '../domain/steering';
 import { SourcesRead, sourcesReadOfRun } from '../domain/sources-read';
 import {
+  CheckedSource,
+  LIVE_RECORD_ID_PREFIX,
+  sourceKey,
+} from '../projection/citation-source';
+import {
   assertControlCurrent,
   requestedInteractions,
   resolutionJournalEvents,
@@ -1643,6 +1648,39 @@ export class ExecutionService {
           : { ...transcript.completion, sourcesRead: read },
       label,
     };
+  }
+
+  /**
+   * W-04: the sources a run's model was given so far, read again when one of its held calls is approved: the records
+   * its tools and its children's read (`sourcesReadOfRun`) and the sources named on the labels of the runs its model
+   * saw in full (`historyLabels`: the latest earlier run of the session it saw, whose label joins everything before
+   * it, and the visible runs). A live item its own tools read is named only by its temporary id (`live:`), read with
+   * its actor's own sign-in: it is left out, as the conversation's own view never checks its asker's own sign-in
+   * results. `complete` says whether everything was named (false: an earlier run with no label or an incomplete one,
+   * or a read that named no record); what is named is checked either way. Rejects when the journal or the labels cannot
+   * be read, so the caller fails closed.
+   */
+  async sourcesUsed(
+    run: HarnessRun,
+  ): Promise<{ sources: CheckedSource[]; complete: boolean }> {
+    const events = await this.runEvents(run.orgId, run.runId);
+    const read = await this.sourcesReadOf(run.orgId, events, run.runId, 0);
+    const used = new Map<string, CheckedSource>();
+    const add = (source: CheckedSource): void => {
+      used.set(sourceKey(source), source);
+    };
+    let complete = read?.complete ?? true;
+    for (const recordId of read?.recordIds ?? []) {
+      if (!recordId.startsWith(LIVE_RECORD_ID_PREFIX)) {
+        add({ kind: 'indexed', recordId });
+      }
+    }
+    for (const label of await this.store.historyLabels(run)) {
+      if (label?.complete !== true) complete = false;
+      // An incomplete label still names what it knows.
+      for (const source of label?.sources ?? []) add(source);
+    }
+    return { sources: [...used.values()], complete };
   }
 
   /**
