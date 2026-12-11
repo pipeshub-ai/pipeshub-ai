@@ -8,49 +8,57 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useEnterprisePrompt } from '@/lib/hooks/use-enterprise-prompt';
 import { ENTERPRISE_OVERVIEW_ROUTE } from '@/lib/constants/enterprise';
 
+/**
+ * Which plans have a locked feature. Required on every lock, so each one says it on purpose:
+ * Business has some features too (`inPro` in `workspace/enterprise/enterprise-overview.ts`, read by `planOf`).
+ */
+export type AvailableIn = 'enterprise' | 'business';
+
 export interface EnterpriseBadgeProps {
-  /** Overrides the default tooltip copy (`common.enterprise.tooltip`). */
+  availableIn: AvailableIn;
+  /** Overrides the default tooltip copy (`common.enterprise.tooltip` or `tooltipBusiness`). */
   tooltip?: string;
 }
 
 /**
- * "Available in EE" tag for a feature that is part of the Enterprise Edition, shown where the
+ * "Available in Enterprise" (or "in Business and Enterprise") tag for a locked feature, shown where the
  * feature would be. A text label, like `BetaBadge`; never place it inside a `<button>`.
  */
-export function EnterpriseBadge({ tooltip }: EnterpriseBadgeProps) {
+export function EnterpriseBadge({ availableIn, tooltip }: EnterpriseBadgeProps) {
   const { t } = useTranslation();
   const show = useEnterprisePrompt();
 
   if (!show) return null;
 
   return (
-    <Tooltip content={tooltip ?? t('common.enterprise.tooltip')}>
+    <Tooltip content={tooltip ?? t(availableIn === 'business' ? 'common.enterprise.tooltipBusiness' : 'common.enterprise.tooltip')}>
       <Badge size="1" variant="soft" color="gray" style={{ gap: 4, flexShrink: 0 }}>
         <MaterialIcon name="workspace_premium" size={12} color="currentColor" />
-        {t('common.enterprise.label')}
+        {t(availableIn === 'business' ? 'common.enterprise.labelBusiness' : 'common.enterprise.label')}
       </Badge>
     </Tooltip>
   );
 }
 
 export interface EnterpriseFeatureNoticeProps {
+  availableIn: AvailableIn;
   /** What the feature is, e.g. "Organization approval rules". */
   title: string;
   /** One line on what it does. */
   description: string;
-  /** Next step under the description. Defaults to a link to the Enterprise Edition page; `null` shows none. */
+  /** Next step under the description. Defaults to a link to the plans page; `null` shows none. */
   action?: ReactNode;
 }
 
 /** A section-sized stand-in for an Enterprise Edition feature: what it is, and where it is available. */
-export function EnterpriseFeatureNotice({ title, description, action }: EnterpriseFeatureNoticeProps) {
+export function EnterpriseFeatureNotice({ availableIn, title, description, action }: EnterpriseFeatureNoticeProps) {
   const { t } = useTranslation();
   const show = useEnterprisePrompt();
   const nextStep =
     action === undefined ? (
       <RadixLink asChild size="1" weight="medium" style={{ alignSelf: 'flex-start' }}>
         <Link href={`${ENTERPRISE_OVERVIEW_ROUTE}/`} className="touch-hit">
-          {t('workspace.enterprise.seeWhatsInEnterprise')}
+          {t(availableIn === 'business' ? 'workspace.enterprise.seePlans' : 'workspace.enterprise.seeWhatsInEnterprise')}
         </Link>
       </RadixLink>
     ) : (
@@ -89,7 +97,7 @@ export function EnterpriseFeatureNotice({ title, description, action }: Enterpri
           <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
             {title}
           </Text>
-          <EnterpriseBadge />
+          <EnterpriseBadge availableIn={availableIn} />
         </Flex>
         <Text size="1" style={{ color: 'var(--gray-11)' }}>
           {description}

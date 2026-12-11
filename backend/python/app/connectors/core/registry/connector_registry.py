@@ -616,9 +616,9 @@ class ConnectorRegistry:
             )
             if personal_cap_reached(created_by, apps):
                 raise PersonalConnectorCapReachedError(
-                    f"Without a licence key, up to {PERSONAL_CONNECTOR_CAP} people in an organisation can "
+                    f"Without a license key, up to {PERSONAL_CONNECTOR_CAP} people in an organization can "
                     f"connect their own {connector_type} account, and that many already have. "
-                    "Ask an admin to add a licence key to lift the limit."
+                    "Ask an admin to add a license key to lift the limit."
                 )
         except (PersonalConnectorCapReachedError, PersonalConnectorCapUnavailableError, asyncio.CancelledError):
             # Cancelled too: the caller never got the release, so this one frees the lock and closes Redis.

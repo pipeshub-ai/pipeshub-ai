@@ -404,13 +404,13 @@ class World:
 
     def trash(self, on: bool = True) -> None:
         assert self.config_service is not None
-        self.config_service.platform = {"featureFlags": {"ENABLE_SOFT_DELETE": on}} if on else {}
+        # Written for both values: the flag is on by default (#7620), so a world with no entry has the trash on.
+        self.config_service.platform = {"featureFlags": {"ENABLE_SOFT_DELETE": on}}
 
     async def start(self) -> GitHubTeamsConnector:
         if self.config_service is None:
             self.config_service = ConfigService(self.connector_id, self.config)
-            if self.soft_delete:
-                self.trash(True)
+            self.trash(self.soft_delete)
             self.processor.config_service = self.config_service
         connector = GitHubTeamsConnector(self.logger, self.processor, self.store, self.config_service,
                                          self.connector_id, "team", self.creator_id)

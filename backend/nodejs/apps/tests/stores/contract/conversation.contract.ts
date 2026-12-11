@@ -2226,6 +2226,15 @@ export function describeConversationContract(fx: ConversationFixture): void {
     });
 
     describe("a deleted record's text leaves the org's conversations", () => {
+      const expect_rejects = async (work: () => Promise<unknown>): Promise<void> => {
+        let failed = false;
+        try {
+          await work();
+        } catch {
+          failed = true;
+        }
+        expect(failed, 'expected a rejection').to.equal(true);
+      };
       const toolParts = (text: string) =>
         [
           { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed', resultPreview: text, resultSummary: text, resultView: { rows: [[text]] } },
@@ -2309,6 +2318,71 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const [late] = await repo.appendMessages(w.fork._id, w.org, [botMsg('cites gone', { citations: [{ citationId: w.copy._id }], parts: toolParts('Carol earns 185k') } as Partial<NewMessage>)]);
         expect(await repo.redactRecordText(w.org, ['gone'])).to.deep.equal({ citations: 0, messages: 1 });
         expect(await partsOf(w.fork._id, w.org, late!._id)).to.deep.include.members(cleared);
+      });
+
+      it("runs the caller's hook after the rows are cleared and before the citations are marked; a failing hook leaves them unmarked", async () => {
+        const w = await world();
+        const seen: string[] = [];
+        await expect_rejects(() =>
+          repo.redactRecordText(w.org, ['gone'], {
+            beforeMarking: async () => {
+              const [row] = (await repo.listMessages(w.s1._id, { orgId: w.org })).map((r) => r.dto).filter((m) => m._id === w.citing._id);
+              seen.push(JSON.stringify(row!.parts));
+              const [cit] = await repo.getCitations([w.gone._id], w.org);
+              seen.push(cit!.content);
+              throw new Error('saved searches down');
+            },
+          }),
+        );
+        expect(seen[0]).to.not.include('resultPreview');
+        expect(seen[1]).to.equal('Carol earns 185k');
+        const [still] = await repo.getCitations([w.gone._id], w.org);
+        expect(still!.content).to.equal('Carol earns 185k');
+        expect((await repo.listCitedRecordIds(w.org, null, 100)).recordIds).to.include('gone');
+      });
+
+      it('a Compare branch that copied the thread before the rows were cleared, and wrote it before the citations were marked, is cleared too', async () => {
+        const w = await world();
+        // What the branch's copy read (`createCompareBranch`): the thread before the redaction reached it. It shares the
+        // thread's citations, and lands between the row pass and the marking.
+        const read = (await repo.listMessages(w.s1._id, { orgId: w.org })).map((r) => r.dto).filter((m) => m.messageType === 'bot_response');
+        const branch = await open(w.org, fx.newId());
+        let copies: Array<{ _id: string }> = [];
+        await repo.redactRecordText(w.org, ['gone'], {
+          beforeMarking: async () => {
+            copies = await repo.appendMessages(branch._id, w.org, read.map((m) => botMsg(m.content, {
+              citations: m.citations, parts: m.parts, ...(m.sourcesRead ? { sourcesRead: m.sourcesRead } : {}),
+            } as Partial<NewMessage>)));
+          },
+        });
+        const [citing, legacy, other] = copies;
+        expect(await partsOf(branch._id, w.org, citing!._id)).to.deep.include.members(cleared);
+        expect(await partsOf(branch._id, w.org, legacy!._id)).to.deep.include.members(cleared);
+        expect(await partsOf(branch._id, w.org, other!._id)).to.deep.equal(toolParts('Q3 grew 12%'));
+      });
+
+      it('says which records a redaction of the org was asked for, cited or not', async () => {
+        const w = await world();
+        expect(await repo.listRedactedRecordIds(w.org, ['gone', 'kept', 'never'])).to.deep.equal([]);
+        await repo.redactRecordText(w.org, ['gone', 'held-nothing']);
+        expect(await repo.listRedactedRecordIds(w.org, ['gone', 'kept', 'never', 'held-nothing', 'gone'])).to.deep.equal(['gone', 'held-nothing']);
+        expect(await repo.listRedactedRecordIds(fx.newId(), ['gone'])).to.deep.equal([]);
+        expect(await repo.listRedactedRecordIds(w.org, [])).to.deep.equal([]);
+      });
+
+      it('a record only read by an answer that finished after its redaction is found and cleared by the next one', async () => {
+        const org = fx.newId(), user = fx.newId();
+        // The org's last record is deleted while a run that read it is still going: the redaction finds no text.
+        expect(await repo.redactRecordText(org, ['last'])).to.deep.equal({ citations: 0, messages: 0 });
+        const s = await open(org, user);
+        const [late] = await repo.appendMessages(s._id, org, [
+          botMsg('read, not cited', { parts: toolParts('Carol earns 185k'), sourcesRead: { recordIds: ['last'], complete: true } } as Partial<NewMessage>),
+        ]);
+        // What the sweep of an org whose graph is empty reads: the record is read, and a redaction already removed it.
+        expect((await repo.listReadRecordIds(org, null, 100)).recordIds).to.deep.equal(['last']);
+        expect(await repo.listRedactedRecordIds(org, ['last'])).to.deep.equal(['last']);
+        expect(await repo.redactRecordText(org, ['last'])).to.deep.equal({ citations: 0, messages: 1 });
+        expect(await partsOf(s._id, org, late!._id)).to.deep.include.members(cleared);
       });
 
       it('a fork of a redacted citation copies it redacted', async () => {

@@ -112,6 +112,9 @@ READS = {
         # points repair (indexing_main.py runs it per org): its cursor, read and written (platform_0018), and whether the org's erase was asked for
         "/services/indexing/pointsRepair/*": ("app/modules/indexing/points_repair.py::repair_completed_without_points", "get_config(state_key(org_id)"),
         "/services/janitor/orgPurge/requested/*": ("app/services/principal_lifecycle/purge_results.py::org_purge_requested", "get_config(org_requested_key(org_id)"),
+        # a deleteRecord the consumer gave up on records its conversation redaction intent there (platform_0023): the write is an
+        # upsert, which row security checks against the read policy too; the reads are the intent module's own
+        "/services/janitor/conversationRecordRedaction/pending/*": ("app/connectors/services/conversation_redaction_intents.py::due_entries", "DIRECTORY"),
     },
 }
 

@@ -72,9 +72,8 @@ async def test_an_org_keeps_no_slot_once_its_builds_are_done() -> None:
 async def test_the_event_loop_keeps_running_while_edges_resolve(graph, index_file) -> None:
     await index_file("recA", "src/a.py", b"def run():\n    return 1\n", "python")
 
-    def slow_resolve(*args) -> list:
+    def slow_resolve(*args) -> None:
         time.sleep(0.3)  # stands in for CPU-bound resolution
-        return []
 
     ticks = 0
 
@@ -85,7 +84,8 @@ async def test_the_event_loop_keeps_running_while_edges_resolve(graph, index_fil
             ticks += 1
 
     task = asyncio.create_task(ticker())
-    with patch.object(edge_builder, "_resolve", slow_resolve):
+    # A full build resolves its calls a slice of files at a time.
+    with patch.object(edge_builder, "_resolve_calls", slow_resolve):
         await build_code_graph_edges(graph_provider=graph, facts_source=graph, org_id=ORG_ID,
                                      record_group_id=GROUP_ID)
     task.cancel()

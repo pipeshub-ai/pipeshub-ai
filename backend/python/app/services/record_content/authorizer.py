@@ -228,7 +228,19 @@ class TieredRecordAuthorizer:
         records = await self._graph.get_typed_records_batch(wanted)
         in_org = {rid for rid in wanted if rid in records and _same_org(actor, records[rid])}
         live = [rid for rid in wanted if rid in in_org and is_live_record(records[rid])]
-        return await self._granted(actor, live), in_org, dict(records)
+        granted = await self._granted(actor, live)
+        access = self._chat_access or get_chat_content_access()
+        if not access.graph_grants_chat_content:
+            # As `authorize`: on chat content an edge alone grants nothing; tier 3 decides each one.
+            chat = [rid for rid in live if is_chat_content(records[rid])]
+            granted -= set(chat)
+            for rid in chat:
+                if await access.can_read_chat_content(
+                    self._graph, user_id=actor.user_id, org_id=actor.org_id, record=records[rid],
+                    acl_version=getattr(actor, "acl_version", None),
+                ):
+                    granted.add(rid)
+        return granted, in_org, dict(records)
 
     async def _granted(self, actor: Actor, record_ids: list[str]) -> set[str]:
         """Tier 2 — the ids the permission model admits, all in one ``check_access``."""

@@ -46,10 +46,13 @@ export async function serveComposerWorld(
     failWith = status;
   };
   const token = fakeToken();
-  await page.addInitScript(([access]) => {
+  await page.addInitScript(([access, org]) => {
     window.localStorage.setItem('jwt_access_token', access);
     window.localStorage.setItem('jwt_refresh_token', access);
-  }, [token]);
+    // A build that keeps one session per organisation reads its tokens from here.
+    window.localStorage.setItem('pipeshub_org_tokens', JSON.stringify({ [org]: { accessToken: access, refreshToken: access } }));
+    window.sessionStorage.setItem('pipeshub_current_org_id', org);
+  }, [token, ORG_ID]);
 
   // Registered first, so every route below takes precedence.
   await page.route('**/api/**', (route) => json(route, {}));
@@ -58,6 +61,10 @@ export async function serveComposerWorld(
     json(route, { featureFlags: {}, agentHarness: { useHarness: false, harnessMajor: 2, reason: 'disabled', resumeInFlightRuns: false, harnessOn: false } }),
   );
   await page.route('**/api/v1/users/by-ids', (route) => json(route, []));
+  // The caller's permissions (a build that reads them to decide what an agent page shows).
+  await page.route('**/api/v1/userGroups/users/*/permissions', (route) => json(route, { userId: USER_ID, permissions: {} }));
+  // No licence notice: the catch-all's `{}` is not a notice, and the page's banner reads `connectors` from it.
+  await page.route('**/api/v1/license/notice', (route) => json(route, { error: { message: 'Not found' } }, 404));
   await page.route(`**/api/v1/users/${USER_ID}`, (route) =>
     json(route, { _id: USER_ID, userId: USER_ID, orgId: ORG_ID, fullName: 'Priya Shah', firstName: 'Priya', lastName: 'Shah', email: 'priya@example.com', hasLoggedIn: true, role: 'admin' }),
   );
@@ -173,10 +180,10 @@ export async function serveComposerWorld(
       }),
     });
   };
-  await page.route('**/api/v1/conversations/stream', stream);
-  await page.route('**/api/v1/conversations/*/messages/stream', stream);
-  await page.route(`**/api/v1/agents/${AGENT_ID}/conversations/stream`, stream);
-  await page.route(`**/api/v1/agents/${AGENT_ID}/conversations/*/messages/stream`, stream);
+  await page.route('**/api/v1/conversations/stream*', stream);
+  await page.route('**/api/v1/conversations/*/messages/stream*', stream);
+  await page.route(`**/api/v1/agents/${AGENT_ID}/conversations/stream*`, stream);
+  await page.route(`**/api/v1/agents/${AGENT_ID}/conversations/*/messages/stream*`, stream);
   return world;
 }
 
@@ -196,12 +203,10 @@ export async function closeFilters(page: Page): Promise<void> {
   }).toPass({ timeout: 5000 });
 }
 
-/** Opens the Author picker, types `q`, and picks `name`. */
+/** Types `q` in the Filters search field and ticks `name`. */
 export async function pickAuthor(page: Page, q: string, name: string): Promise<void> {
   const panel = page.getByTestId('composer-filters-panel');
-  await panel.getByRole('button', { name: /^Author/ }).click();
-  const search = page.getByPlaceholder(/search/i).last();
-  await search.fill(q);
-  await page.getByText(name, { exact: true }).last().click();
+  await panel.getByRole('combobox').fill(q);
+  await panel.getByRole('option', { name: new RegExp(name) }).click();
   await page.keyboard.press('Escape');
 }

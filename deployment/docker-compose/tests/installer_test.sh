@@ -396,6 +396,17 @@ check "wizard port scan skips this project's own port" "$inner" 'port_in_use "$A
 check "reconfigure seeds port from existing .env" "$inner" 'get_existing_val APP_PORT "$DEFAULT_APP_PORT"'
 check "reconfigure keeps the private-address switch" "$inner" 'get_existing_val PIPESHUB_BLOCK_PRIVATE_ADDRESSES'
 check "the private-address switch is written to .env" "$inner" 'optional_env_line PIPESHUB_BLOCK_PRIVATE_ADDRESSES'
+check "reconfigure keeps the page-fetch proxy switch" "$inner" 'get_existing_val PIPESHUB_WEB_FETCH_VIA_PROXY'
+check "the page-fetch proxy switch is written to .env" "$inner" 'optional_env_line PIPESHUB_WEB_FETCH_VIA_PROXY'
+# The installer reads .env at load time (ARANGO_MEMORY_LIMIT_WAS), so every helper that read uses must be
+# defined above that line: replay the file's function definitions in order up to it, then the line itself.
+_load_env="$(mktemp)"
+printf 'export ARANGO_MEMORY_LIMIT=6g\n' >"$_load_env"
+_load_defs="$(awk '/^ARANGO_MEMORY_LIMIT_WAS=/{exit} f{print; if (/^\}/) f=0; next} /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/{print; if (!/\}[[:space:]]*$/) f=1}' "$INNER_INSTALLER")"
+_load_line="$(grep -m1 '^ARANGO_MEMORY_LIMIT_WAS=' "$INNER_INSTALLER")"
+_load_out="$(ENV_FILE="$_load_env" bash -c "$_load_defs"$'\n'"$_load_line"$'\n''printf %s "$ARANGO_MEMORY_LIMIT_WAS"' 2>&1)"
+check "the load-time .env read works with the helpers defined above it" "[$_load_out]" "[6g]"
+rm -f "$_load_env"
 check "reconfigure keeps Qdrant's memory limit" "$inner" 'get_existing_val QDRANT_MEMORY_LIMIT'
 # install.sh supports bash 3.2 (macOS); case-conversion expansions need bash 4.
 if grep -vE '^[[:space:]]*#' "$INNER_INSTALLER" | grep -E '\$\{[A-Za-z_0-9]+(,,?|\^\^?)[^}]*\}' >/dev/null; then
@@ -588,6 +599,7 @@ out="$(redis_aof_case "$damaged" false "")"
 check "accepting repairs the log" "$out" "rc=0"
 check "the log is copied before it is cut" "$(grep -n 'entrypoint tar\|--fix' <<<"$out" | head -1)" "--entrypoint tar"
 check "the copy mounts the volume read-only" "$out" "pipeshub-ai_redis_data:/data:ro"
+check "the copy's container keeps no log of the stream" "$(grep 'entrypoint tar' <<<"$out")" "--log-driver none"
 check "--fix is answered yes" "$out" "fix-stdin=y"
 backups=("$TMP_ROOT"/redis-backups/redis-aof-pipeshub-ai-*.tar)
 check "the copy is kept in the backups folder" "$(cat "${backups[0]}" 2>/dev/null)" "backup-bytes"
@@ -897,7 +909,7 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
 # Every port in the window held by another program: stop, and save none (a saved busy port would fail every later run).
 (
   ENV_FILE="$TMP_ROOT/env_ports_full"; printf 'COMPOSE_PROFILES=postgres,postgres-metrics\n' >"$ENV_FILE"
-  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
   warn() { :; }; FLAG_PRINT_ENV_ONLY=false; COMPOSE_PROFILES=postgres,postgres-metrics; unset PG_EXPORTER_PORT PGBOUNCER_EXPORTER_PORT
   persist_env_var() { printf '%s=%s\n' "$1" "$2" >>"$ENV_FILE"; }
   port_in_use() { true; }; port_owned_by_project() { false; }
@@ -908,7 +920,7 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
 )
 (
   ENV_FILE="$TMP_ROOT/env_ports"; printf 'COMPOSE_PROFILES=postgres,postgres-metrics\n' >"$ENV_FILE"
-  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"; eval "$(extract_fn _unquote "$INNER_INSTALLER")"; eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
+  eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"; eval "$(extract_fn _unquote "$INNER_INSTALLER")"; eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
   warn() { :; }; FLAG_PRINT_ENV_ONLY=false; COMPOSE_PROFILES=postgres,postgres-metrics; unset PG_EXPORTER_PORT PGBOUNCER_EXPORTER_PORT PG_BACKUP_EXPORTER_PORT
   port_in_use() { [[ "$1" == 9187 || "$1" == 9189 ]]; }; port_owned_by_project() { [[ "$1" == 9189 ]]; }
   eval "$port_block"
@@ -1245,7 +1257,7 @@ else
 fi
 
 echo "== In-tree installer: Compose project name helpers (real functions) =="
-eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
 eval "$(extract_fn resolve_project_name "$INNER_INSTALLER")"
 eval "$(extract_fn valid_compose_project_name "$INNER_INSTALLER")"
 eval "$(extract_fn sanitize_compose_project_name "$INNER_INSTALLER")"
@@ -1659,7 +1671,7 @@ echo "== Image signatures: a distribution names its own signer, never a wider on
 
 echo "== Agent harness switch: on by default, an upgrade keeps a named choice (ADR-OPS-06 as amended 2026-11-20) =="
 (
-  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
   eval "$(extract_fn agent_harness_switch "$INNER_INSTALLER")"
   die() { printf 'x %s\n' "$*" >&2; exit 1; }
   unset PIPESHUB_AGENT_HARNESS
@@ -2016,7 +2028,7 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
 
 echo "== In-tree installer: record_qdrant_storage_version (real function, stubbed Docker) =="
 (
-  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
   eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
   eval "$(extract_fn record_qdrant_storage_version "$INNER_INSTALLER")"
   info() { :; }; success() { :; }; warn() { echo "WARN $*"; }; sleep() { :; }
@@ -2034,7 +2046,7 @@ echo "== In-tree installer: record_qdrant_storage_version (real function, stubbe
 
 echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docker) =="
 (
-  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
   eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
   eval "$(extract_fn _unquote "$INNER_INSTALLER")"
   eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
@@ -2083,9 +2095,13 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
       *"{{json .Config.Entrypoint}} {{json .Config.Cmd}}"*) echo "null ${CONTAINER_CMD:-$GUARDED}" ;;
       *"{{.Config.Image}}"*) echo "$CONTAINER_IMAGE" ;;
       *"{{range .Config.Env}}"*) [[ -z "${CONTAINER_ENV_FAILS:-}" ]] || return 1; printf '%s\n' PATH=/usr/bin ${CONTAINER_ENV:-} ;;
+      # VOLUME_KB: the volume's size, so the run copies it first; the copy is recorded in COPIES.
+      *" --entrypoint du "*) [[ -z "${VOLUME_KB:-}" ]] || printf '%s\t/qdrant/storage\n' "$VOLUME_KB" ;;
+      *" --entrypoint tar "*) echo "$*" >>"$COPIES"; echo qdrant-bytes ;;
     esac
     return 0
   }
+  COPIES="$TMP_ROOT/qdrant.copies"
   qdrant_volume_read() { echo "$(basename "$3")" >>"$READS.${RUN_TAG:-A}"; cat "$QVOL/$(basename "$3")" 2>/dev/null || true; }
   qdrant_volume_write() { [[ "$2" == x ]] || echo "write $(basename "$3") $4" >>"$ORDER"; printf '%s\n' "$4" >"$QVOL/$(basename "$3")"; }
   qdrant_volume_remove() { [[ -z "${FAIL_REMOVE:-}" ]] && rm -f "$QVOL/$(basename "$3")"; }
@@ -2153,6 +2169,15 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   out="$(KEEP_BASELINE=true; run 1.20.2 "")"
   check "once the counts match the original ones the upgrade completes" "$out" "OK Qdrant storage opened by 1.20.2"
   check_exact "and the count record is cleared" "$([[ -e "$BASELINE" ]] && echo kept || echo cleared)" "cleared"
+
+  # Docker keeps what a container writes to stdout in its log as well, unless the log is off: a tar streamed out of
+  # one is stored twice, once JSON-encoded. Qdrant's files are sparse, so a tar without -S writes their holes out too.
+  : >"$COPIES"; out="$(VOLUME_KB=3200; run 1.17.1 "")"
+  check "a volume with room for its copy is copied before the walk" "$out" "OK Qdrant volume copied to"
+  check "the copy's container keeps no log of the stream" "$(cat "$COPIES")" "--log-driver none"
+  check "and its tar keeps sparse files sparse" "$(cat "$COPIES")" " -C /qdrant/storage -S -cf - ."
+  copies=("$TMP_ROOT"/qdrant-backups/qdrant-qa-1.17.1-*.tar)
+  check_exact "the copy holds the stream" "$(cat "${copies[0]}" 2>/dev/null)" "qdrant-bytes"
 
   out="$(run "" "")"
   check_exact "a finished walk leaves no count record behind" "$([[ -e "$BASELINE" ]] && echo kept || echo cleared)" "cleared"

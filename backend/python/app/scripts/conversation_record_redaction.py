@@ -67,7 +67,8 @@ async def sweep(
             with system("conversation_record_redaction"):
                 result = await task.run_batch(ctx)  # type: ignore[arg-type]
         except Exception as exc:
-            # Nothing of the failed batch was redacted; a second run starts again from the first org.
+            # A failed batch counts nothing (intents it settled before the failure stay settled); a second run starts
+            # again from the first org.
             logger.warning("conversation_record_redaction.batch_failed", extra={"error_type": type(exc).__name__})
             totals["failed"] += 1
             return totals

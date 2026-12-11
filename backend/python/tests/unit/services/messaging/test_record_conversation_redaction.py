@@ -13,7 +13,13 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.services import conversation_redaction_intents as intents
 from app.exceptions.indexing_exceptions import IndexingError
 from app.modules.indexing import conversation_redaction as mod
-from tests.unit.services.messaging.test_record_delete_guard import LIVE, ORG, REC, World
+from tests.unit.services.messaging.test_record_delete_guard import (
+    LIVE,
+    ORG,
+    PAYLOAD,
+    REC,
+    World,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -192,6 +198,27 @@ async def test_records_a_stopped_cascade_left_stay_in_the_intent_while_the_conne
         assert kv.kv == {}
 
 
+async def test_a_held_record_a_later_cascade_removed_with_the_connector_is_redacted_before_the_intent_goes(
+    node_call: list[dict],
+) -> None:
+    """A record still held at the first read, removed (with its connector) by a retry's cascade before the connector
+    is read: it is read again and redacted, not dropped with the intent."""
+    kv, node = Kv(), Node()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["gone", "late"])
+    graph = _graph()
+    reads = iter([{"late"}, set()])
+    graph.get_existing_keys.side_effect = lambda _c, keys: next(reads) & set(keys)
+
+    async def redact(c: Any, o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        return await mod.redact_record_text(c, o, ids, node)
+
+    with patch.object(intents, "redact_record_text", new=redact):
+        await intents.settle_after_delete(kv, graph, MagicMock(), keys)
+
+    assert [c[1]["recordIds"] for c in node.calls] == [["gone"], ["late"]]
+    assert kv.kv == {}
+
+
 async def test_a_settle_that_fails_leaves_the_intent_armed_for_the_janitor_and_never_raises(node_call: list[dict]) -> None:
     kv = Kv()
     keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["gone"])
@@ -243,3 +270,39 @@ async def test_a_record_moved_to_the_trash_keeps_its_conversation_text_until_it_
     world = World([None])
     await world.delete()
     world.handler._redact_conversations.assert_awaited_once_with(ORG, [REC])
+
+
+async def test_a_delete_given_up_on_leaves_an_armed_intent_for_the_janitor_and_never_raises() -> None:
+    """Node unreachable on every attempt: the consumer gives the delete up, and the record's redaction is left to the
+    janitor, whatever the graph holds then (an org emptied by this delete is otherwise never swept again)."""
+    from app.config.constants.arangodb import EventTypes
+    from app.services.messaging.config import StreamMessage
+    from tests.support.record_handler import make_record_handler
+
+    handler = make_record_handler()
+    handler.config_service = Kv()
+    message = StreamMessage(eventType=EventTypes.DELETE_RECORD.value, payload=dict(PAYLOAD))
+
+    await handler.on_message_abandoned(message, reason="retries exhausted", attempts=3)
+
+    [(key, entry)] = handler.config_service.kv.items()
+    assert key.startswith(f"{intents.DIRECTORY}{ORG}/")
+    assert entry["recordIds"] == [REC] and entry["orgId"] == ORG and entry["armed"] is True and entry["confirmed"] is True
+
+    handler.config_service = Kv(refuse_writes=True)
+    await handler.on_message_abandoned(message, reason="retries exhausted", attempts=3)
+
+
+async def test_a_confirmed_delete_s_intent_redacts_an_id_the_graph_holds_again(node_call: list[dict]) -> None:
+    """The record was purged and its id pushed again: the earlier life's text still goes, as the inline step does."""
+    kv, node = Kv(), Node()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["again"], armed=True, confirmed=True)
+
+    async def redact(c: Any, o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        return await mod.redact_record_text(c, o, ids, node)
+
+    with patch.object(intents, "redact_record_text", new=redact):
+        await intents.settle_entry(kv, _graph("again", connector={"_key": "c1"}), keys[0], kv.kv[keys[0]])
+
+    assert [c[1]["recordIds"] for c in node.calls] == [["again"]]
+    assert kv.kv == {}

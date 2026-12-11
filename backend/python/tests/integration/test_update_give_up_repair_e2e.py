@@ -22,8 +22,8 @@ import contextlib
 import logging
 import os
 import uuid
+from typing import TYPE_CHECKING, Any
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -83,6 +83,9 @@ from tests.integration.real_graph import (
 from tests.support import it_backends
 from tests.support.vector_db import make_config_service
 from tests.unit.modules.pipeline.fakes import RecordingProducer
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 logger = logging.getLogger("qa-s7c-acl")
@@ -240,10 +243,16 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 
 
 
-def _failing(monkeypatch: pytest.MonkeyPatch) -> None:
+def _failing(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """The payload update fails from now on; the returned function makes it healthy again. It puts back that one function: a
+    ``monkeypatch.undo()`` would also undo the suite's own per-test patches (tests/conftest.py: the in-memory membership token store and the
+    unregistered refused-mark graph), and the repair's bump would dial a Redis that is not there and be refused with nowhere to leave its mark."""
+    healthy = run_module._sync_vector_membership
+
     async def failing_sync(*_a: object, **_k: object) -> None:
         raise RuntimeError("payload update rejected")
     monkeypatch.setattr(run_module, "_sync_vector_membership", failing_sync)
+    return lambda: monkeypatch.setattr(run_module, "_sync_vector_membership", healthy)
 
 
 async def _give_up(world, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -279,13 +288,13 @@ async def test_give_up_then_the_queued_sync_heals_an_app_grant(world, monkeypatc
     g = world.graph
     # The grant: the record moves to an app the viewer can read; its same-bytes update must carry it to the points.
     await g.update_node(world.rec, RECORDS, {"connectorId": world.conn2})
-    _failing(monkeypatch)
+    heal = _failing(monkeypatch)
     await _give_up(world, monkeypatch)
     doc = await g.get_document(world.rec, RECORDS)
     events = _sync_events(world)
     after_give_up = {"status": doc["indexingStatus"], "reason": doc.get("reason"), "points": await world.points(),
                      "hits_new_app": await world.container_hits(world.conn2), "stamps": await world.stamps(), "sync_events": len(events)}
-    monkeypatch.undo()  # the store is healthy again
+    heal()  # the store is healthy again
     if scope_fields:
         monkeypatch.setenv("ACL_SCOPE_FIELDS", "true")
     await _deliver_sync(world, events[0]["payload"])
@@ -317,10 +326,10 @@ async def test_a_repair_that_fails_too_is_given_up_once_and_leaves_the_reason(wo
 
 @pytest.mark.parametrize("outcome", ["completes", "fails"])
 async def test_a_real_update_between_give_up_and_repair_is_not_clobbered(world, monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
-    _failing(monkeypatch)
+    heal = _failing(monkeypatch)
     await _give_up(world, monkeypatch)
     [event] = _sync_events(world)
-    monkeypatch.undo()
+    heal()
     # A real content change lands before the queued sync runs: full path, new vrid (CSV is not reconciled).
     world.parse_mode = "write" if outcome == "completes" else "fail"
     payload = {**world.payload, "buffer": b"a,b\n9,9\n"}
@@ -342,10 +351,10 @@ async def test_a_real_update_between_give_up_and_repair_is_not_clobbered(world, 
 
 async def test_an_existing_reason_on_the_record_survives_the_repair(world, monkeypatch: pytest.MonkeyPatch) -> None:
     await world.graph.update_node(world.rec, RECORDS, {"reason": "Classification skipped: no LLM configured"})
-    _failing(monkeypatch)
+    heal = _failing(monkeypatch)
     await _give_up(world, monkeypatch)
     [event] = _sync_events(world)
-    monkeypatch.undo()
+    heal()
     await _deliver_sync(world, event["payload"])
     end = (await world.graph.get_document(world.rec, RECORDS)).get("reason")
     assert end == "Classification skipped: no LLM configured"

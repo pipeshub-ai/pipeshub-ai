@@ -330,6 +330,21 @@ export async function featureLicensed(
   return license !== null && licenseGrants(license.payload, feature);
 }
 
+/**
+ * Whether, of the keys installed at `now`, one in force at the later moment `at` turns on `feature`: an installed
+ * key, dated ahead or issued earlier and still running, takes over by itself.
+ */
+export async function featureLicensedAt(
+  store: LicenseStore,
+  feature: string,
+  now: Date,
+  at: Date,
+): Promise<boolean> {
+  const { valid } = await loadLicenses(store, now);
+  const license = evaluate(valid, at).effective;
+  return license !== null && licenseGrants(license.payload, feature);
+}
+
 /** When the upgrade grace ends, or null for an install known not to need one. */
 export function upgradeGraceEnd(upgrade: UpgradeRecord): Date | null {
   if (upgrade.affected === false) return null;
