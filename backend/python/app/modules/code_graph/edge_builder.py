@@ -3036,6 +3036,16 @@ async def build_code_graph_edges(
         reresolve |= _under_changed_ts_configs(ts_configs, files.paths, touched_record_ids, deleted_names)
     builder.result.files_touched = len(touched_record_ids or ())
     builder.result.files_reresolved = len(reresolve)
+    if facts_source is not None and touched_record_ids is not None \
+            and sum(1 for r in reresolve if r in index.blocks_by_record) > FULL_BUILD_CHUNK_FILES:
+        # An incremental build holds every re-resolved file's calls at once: a header edit in a
+        # kernel-size repo re-resolves most of it, which ran out of memory past 12 GB. Past a
+        # slice, every file is built in slices instead; a full build writes what it would.
+        log.info("Incremental build re-resolves %d files, more than a slice; building every file in slices",
+                 len(reresolve))
+        reresolve = await asyncio.to_thread(_select_reresolve_set, index, None)
+        builder.result.files_reresolved = len(reresolve)
+        touched_record_ids = None
 
     if facts_source is not None and touched_record_ids is None:
         return await _build_full_in_chunks(

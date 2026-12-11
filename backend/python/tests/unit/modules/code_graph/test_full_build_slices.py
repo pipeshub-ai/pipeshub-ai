@@ -10,11 +10,22 @@ import pytest
 
 from app.config.constants.arangodb import RecordRelations
 from app.modules.code_graph import edge_builder
+from app.modules.code_graph.deleted_files import defined_names
 from app.modules.code_graph.edge_builder import EdgeBuildResult, build_code_graph_edges
 from app.modules.parsers.code_parser import CodeFileParser
 
 from .conftest import GROUP_ID, ORG_ID
-from .test_incremental_equivalence import C_BASE, Graph, Repo, project, project_c
+from .test_incremental_equivalence import (
+    C_BASE,
+    C_EDITS,
+    Graph,
+    Repo,
+    c_rid,
+    code_edges,
+    full_c_graph,
+    project,
+    project_c,
+)
 
 _CALLS = {RecordRelations.CALLS.value, RecordRelations.INDIRECT_CALL.value}
 _WHOLE = 10_000
@@ -117,3 +128,33 @@ async def test_an_edge_two_slices_find_on_a_third_file_s_block_is_written_once(g
     assert whole_result.edges_by_type.get(RecordRelations.IMPLEMENTS.value) == 1
     assert _counts(sliced_result) == _counts(whole_result)
     assert sliced == _written(graph)
+
+
+@pytest.mark.parametrize("case", sorted(C_EDITS))
+async def test_an_incremental_build_past_a_slice_is_built_whole_in_slices(case, monkeypatch) -> None:
+    """A header edit in a kernel-size repo re-resolves most of it: held at once, its calls ran out of memory."""
+    parser = CodeFileParser()
+    graph = await full_c_graph(parser, C_BASE)
+    edited = {path: text for path, text in C_EDITS[case].items() if text is not None}
+    deleted_names: set[str] = set()
+    for path in C_EDITS[case].keys() - edited.keys():
+        deleted_names |= await defined_names(graph, ORG_ID, c_rid(path))
+        await graph.delete_blocks_for_records([c_rid(path)])
+        graph.code_files.pop(c_rid(path))
+        graph.blobs.pop(c_rid(path))
+    for path, text in edited.items():
+        await project_c(graph, parser, path, text)
+
+    resolve = edge_builder._resolve
+
+    def one_slice_at_most(builder, index, records):
+        assert len(records) <= 1, "an incremental build past a slice resolved its files' calls at once"
+        return resolve(builder, index, records)
+
+    monkeypatch.setattr(edge_builder, "_resolve", one_slice_at_most)
+    result = await _build(graph, 1, monkeypatch, touched_record_ids={c_rid(p) for p in edited},
+                          deleted_names=deleted_names)
+    assert result.files_reresolved in (1, len(graph.blobs))
+    after = {path: text for path, text in {**C_BASE, **C_EDITS[case]}.items() if text is not None}
+    monkeypatch.undo()
+    assert code_edges(graph) == code_edges(await full_c_graph(parser, after))
