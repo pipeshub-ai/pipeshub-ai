@@ -586,7 +586,9 @@
     "applyFilters": "套用篩選",
     "sort": "排序",
     "sortAscending": "升冪",
-    "sortDescending": "降冪"
+    "sortDescending": "降冪",
+    "otherMembers": "其他成員",
+    "otherMembersNote": "你在此可存取的內容中沒有他們的內容。"
   },
   "form": {
     "leaveBlankToKeep": "留白即保留現有的值。",
@@ -957,7 +959,8 @@
     "selectionActionsNoticeEnterprise": "選擇先為哪些已選項目建立索引屬於企業版。",
     "uploadExtrasNotice": "優先索引這些檔案",
     "uploadExtrasNoticeEnterprise": "選擇先為哪些上傳檔案建立索引屬於企業版。",
-    "replaceFileWrongType": "請選擇一個 .{{extension}} 檔案來取代此檔案。"
+    "replaceFileWrongType": "請選擇一個 .{{extension}} 檔案來取代此檔案。",
+    "authorFilterEmptyHint": "你可存取的內容中沒有所選作者的內容。請選擇其他作者或清除篩選條件。"
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2298,7 +2301,9 @@
       "cleared": "篩選已清除",
       "clearedDescription": "您的下一個問題不再受作者限制。",
       "removeChip": "移除 {{name}}",
-      "selectedCount_other": "已選取 {{count}} 項"
+      "selectedCount_other": "已選取 {{count}} 項",
+      "groupOtherMembers": "其他成員",
+      "otherMembersNote": "你在此可存取的內容中沒有他們的內容。"
     },
     "quickFilters": {
       "tab": "快速篩選",

@@ -251,6 +251,7 @@ export const KnowledgeHubApi = {
    * The Author filter's options: people whose name starts with `q` who authored a record the caller can read in
    * `connectorIds` (the open collection or app; every source when omitted). Asked only when the filter is opened or
    * typed into, never with the listing. An empty `q` returns the caller, then the authors of the caller's most recent readable records.
+   * Other members of the org follow, marked `linked: false`: none of their records is readable here.
    */
   async searchAuthors(
     params: { q: string; connectorIds?: string[] },
@@ -267,7 +268,7 @@ export const KnowledgeHubApi = {
     });
     return asArray(Array.isArray(data) ? (data as Array<Partial<KnowledgeHubPerson> | null>) : null).flatMap((row) => {
       if (!row || typeof row.id !== 'string' || !row.id || typeof row.name !== 'string') return [];
-      return [{ id: row.id, name: row.name, isCurrentUser: row.isCurrentUser === true }];
+      return [{ id: row.id, name: row.name, isCurrentUser: row.isCurrentUser === true, linked: row.linked !== false }];
     });
   },
 

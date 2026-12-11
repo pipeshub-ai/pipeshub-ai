@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import enUS from '@/lib/i18n/locales/en-US.json';
 
@@ -125,6 +125,39 @@ describe('People search', () => {
     expect(searchPeople.mock.calls[0][0]).toEqual({ q: '', agentKey: 'agent-1' });
     const names = screen.getAllByRole('option').map((o) => o.textContent);
     expect(names).toEqual(['AKAlex Kim (you)', 'PSPriya Shah', 'SLSam Lee']);
+  });
+
+  it('lists members with nothing you can read under Other members, after the authors, and keys through both', async () => {
+    const BO = { id: 'u-bo', name: 'Bo Chen', isCurrentUser: false, linked: false };
+    searchPeople.mockResolvedValue([ME, BO, PRIYA]);
+    wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Bo Chen');
+    const people = screen.getByRole('group', { name: 'People' });
+    const members = screen.getByRole('group', { name: 'Other members' });
+    expect(Array.from(people.querySelectorAll('[role="option"]')).map((o) => o.textContent)).toEqual([
+      'AKAlex Kim (you)', 'PSPriya Shah']);
+    expect(Array.from(members.querySelectorAll('[role="option"]')).map((o) => o.textContent)).toEqual(['BCBo Chen']);
+    expect(members.textContent).toContain('Nothing by them is in what you can access here.');
+    // Keys follow what is drawn: you, Priya, then Bo.
+    fireEvent.keyDown(search(), { key: 'ArrowDown' });
+    fireEvent.keyDown(search(), { key: 'ArrowDown' });
+    fireEvent.keyDown(search(), { key: 'Enter' });
+    expect(filters().get(NEW_CHAT_KEY).people.map((p) => p.id)).toEqual(['u-bo']);
+  });
+
+  it('a name with no author shows No authors match above the members it names', async () => {
+    searchPeople.mockResolvedValue([{ id: 'u-bo', name: 'Bo Chen', isCurrentUser: false, linked: false }]);
+    wrap(<ComposerFiltersPanel />);
+    fireEvent.change(search(), { target: { value: 'bo' } });
+    expect(await screen.findByText('No authors match')).toBeTruthy();
+    expect(within(screen.getByRole('group', { name: 'Other members' })).getByText('Bo Chen')).toBeTruthy();
+  });
+
+  it('shows no Other members group when every person is linked', async () => {
+    searchPeople.mockResolvedValue([ME, PRIYA]);
+    wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Priya Shah');
+    expect(screen.queryByRole('group', { name: 'Other members' })).toBeNull();
   });
 
   it('a list with only you still renders', async () => {

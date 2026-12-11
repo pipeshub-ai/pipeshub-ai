@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.people import _members, _people
 from app.config.constants.arangodb import CollectionNames
+from app.config.constants.service_accounts import is_a_service_account
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.entity_permissions import (
     PERSON_ENTITY_TYPE,
@@ -527,7 +528,72 @@ def _entry(group: list[dict[str, Any]], mine: set[tuple[str, str]]) -> dict[str,
     return {"id": str(pick["id"]), "name": name, "isCurrentUser": (pick["collection"], pick["id"]) in mine}
 
 
+async def add_org_members(
+    graph_provider: IGraphDBProvider,
+    org_id: str,
+    listed: list[dict[str, Any]],
+    *,
+    q: str,
+    limit: int,
+    caller_nodes: list[tuple[str, str]],
+) -> list[dict[str, Any]]:
+    """``listed`` (the caller and the people linked to a readable record), each marked ``linked``, then the org's
+    other members by name, marked ``linked`` false, until ``limit``. A member here is an active user of ``org_id``,
+    never a service account, never someone ``listed`` already names (by id or by a shared email). A typed ``q``
+    keeps the members the people filter's name rules name (exact or prefix). Nothing the caller can read in this
+    scope links an added member, so picking one matches nothing. Only members are added: a non-member is listed
+    only through a readable record.
+
+    shortcut: reads every active member of the org per lookup; move to a paged, searched member read past ~10k
+    members.
+
+    Raises:
+        PermissionVerificationUnavailableError: the member read failed. Never read as "no one".
+    """
+    cap = max(1, min(limit, MAX_LIMIT))
+    listed = [{**p, "linked": True} for p in listed]
+    if len(listed) >= cap:
+        return listed[:cap]
+    try:
+        docs = await _within_deadline(
+            graph_provider.get_users(org_id, active=True, raise_on_error=True), time.monotonic() + DEADLINE_SECONDS)
+    except PeopleLookupUndecided as exc:
+        raise PermissionVerificationUnavailableError() from exc
+    except PermissionVerificationUnavailableError:
+        raise
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc
+    mine = set(caller_nodes)
+    wanted = " ".join(q.split()).lower()
+    members = [
+        {"id": str(d.get("_key") or d.get("id") or ""), "collection": _USERS, "fullName": d.get("fullName"),
+         "firstName": d.get("firstName"), "lastName": d.get("lastName"), "email": d.get("email")}
+        for d in docs or []
+        # The read follows the org's membership edges; a document naming another org is dropped all the same. A blank
+        # orgId (left by a backfill) is the org's, as the stores read it.
+        if (d.get("orgId") or org_id) == org_id and not is_a_service_account(d)
+    ]
+    members = [m for m in members if m["id"] and (not wanted or _user_exact(m, wanted) or _user_prefix(m, wanted))]
+    taken_ids = {str(p["id"]) for p in listed}
+    taken_emails = {_email(m) for m in members if m["id"] in taken_ids} - {""}
+    by_person: dict[str, dict[str, Any]] = {}
+    for m in sorted(members, key=lambda m: ((_USERS, m["id"]) not in mine, m["id"])):
+        if m["id"] in taken_ids or (_email(m) and _email(m) in taken_emails):
+            continue
+        by_person.setdefault(_email(m) or f"{_USERS}:{m['id']}", m)
+    extra = []
+    for m in by_person.values():
+        name = (m.get("fullName") or "").strip() or " ".join(
+            p for p in ((m.get("firstName") or "").strip(), (m.get("lastName") or "").strip()) if p
+        ) or (m.get("email") or "").strip()
+        if name:
+            extra.append({"id": m["id"], "name": name, "isCurrentUser": (_USERS, m["id"]) in mine,
+                          "linked": False})
+    extra.sort(key=_key)
+    return [*listed, *extra][:cap]
+
+
 __all__ = [
     "DEADLINE_SECONDS", "MAX_LIMIT", "MIN_QUERY_CHARS", "PeopleLookupUndecided", "RECENT_RECORD_SCAN",
-    "lookup_readable_people", "lookup_recent_people", "narrowed",
+    "add_org_members", "lookup_readable_people", "lookup_recent_people", "narrowed",
 ]

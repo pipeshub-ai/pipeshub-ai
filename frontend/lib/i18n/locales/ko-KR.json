@@ -586,7 +586,9 @@
     "applyFilters": "필터 적용",
     "sort": "정렬",
     "sortAscending": "오름차순",
-    "sortDescending": "내림차순"
+    "sortDescending": "내림차순",
+    "otherMembers": "다른 멤버",
+    "otherMembersNote": "여기서 접근할 수 있는 항목 중 이 사람의 항목이 없습니다."
   },
   "form": {
     "leaveBlankToKeep": "기존 값을 유지하려면 비워 두세요.",
@@ -957,7 +959,8 @@
     "selectionActionsNoticeEnterprise": "선택한 항목 중 먼저 인덱싱할 항목을 고르는 기능은 Enterprise Edition에 포함됩니다.",
     "uploadExtrasNotice": "이 파일을 먼저 인덱싱",
     "uploadExtrasNoticeEnterprise": "업로드 중 먼저 인덱싱할 항목을 고르는 기능은 Enterprise Edition에 포함됩니다.",
-    "replaceFileWrongType": "이 파일을 교체하려면 .{{extension}} 파일을 선택하세요."
+    "replaceFileWrongType": "이 파일을 교체하려면 .{{extension}} 파일을 선택하세요.",
+    "authorFilterEmptyHint": "접근할 수 있는 항목 중 선택한 작성자의 항목이 없습니다. 다른 작성자를 선택하거나 필터를 지우세요."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2298,7 +2301,9 @@
       "cleared": "필터를 지웠습니다",
       "clearedDescription": "다음 질문은 더 이상 작성자로 제한되지 않습니다.",
       "removeChip": "{{name}} 제거",
-      "selectedCount_other": "{{count}}개 선택됨"
+      "selectedCount_other": "{{count}}개 선택됨",
+      "groupOtherMembers": "다른 멤버",
+      "otherMembersNote": "여기서 접근할 수 있는 항목 중 이 사람의 항목이 없습니다."
     },
     "quickFilters": {
       "tab": "빠른 필터",

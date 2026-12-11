@@ -1,0 +1,171 @@
+"""``GET /search/people`` also lists the caller's org members (PPL-MEMBERS): after the caller and the people linked to
+readable records, the org's other active members follow by name, marked ``linked`` false. A person who is not a member
+is still listed only through a readable record, and no other org's member, service account or removed member is listed.
+
+The lookup runs for real over the fake graph of ``people_lookup_fakes``.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+import app.edition_config  # noqa: F401  (the route modules load cleanly only after this)
+from app.api.routes import entity_tools as et
+from app.core.org_context import OrgContext, bind
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.modules.retrieval.people_lookup import add_org_members
+from tests.unit.api.routes.people_lookup_fakes import (
+    ME_KEY,
+    ORG,
+    OTHER_ORG,
+    USER,
+    World,
+    authored,
+    graph_of,
+    node,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+ADA = node(ME_KEY, "Ada Lovelace", "ada@acme.test")
+PRIYA = node("u-priya", "Priya Shah", "priya@acme.test")
+ZED = node("u-zed", "Zed Adams", "zed@acme.test")
+BOB = node("u-bob", "Bob Stone", "bob@acme.test")
+LENA = node("p-lena", "Lena Berg", "lena@outside.test")
+PRIS = node("p-pris", "Priscilla Hunt", "pris@outside.test")
+
+
+@pytest.fixture(autouse=True)
+def _signed_in() -> Iterator[None]:
+    with bind(OrgContext(ORG, USER, "user", "jwt", "req-1")):
+        yield
+
+
+async def _call(world: World, *, graph: MagicMock | None = None, user: dict | None = None,
+                **params: object) -> list[dict]:
+    graph = graph or graph_of(world)
+    state = {"filters": {}, "graph_provider": graph, "org_id": ORG, "user_id": USER}
+    with patch.object(et, "_entity_state", AsyncMock(return_value=state)):
+        request = MagicMock()
+        request.state.user = user or {"orgId": ORG, "userId": USER, "email": "ada@acme.test"}
+        request.app.container.logger.return_value = MagicMock()
+        args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, **params}
+        return [p.model_dump() for p in await et.search_people(request, graph_provider=graph, **args)]
+
+
+def _row(n: dict, *, linked: bool, me: bool = False) -> dict:
+    return {"id": n["id"], "name": n["fullName"], "isCurrentUser": me, "linked": linked}
+
+
+async def test_empty_name_lists_linked_people_then_every_other_member_by_name() -> None:
+    world = World(users=[ADA, ZED, PRIYA, BOB], people=[LENA, PRIS],
+                  links={"u-priya": authored("a1"), "p-lena": authored("a2"), "p-pris": authored("x9")},
+                  readable={"a1", "a2"}, record_ts={"a1": 2, "a2": 1})
+    assert await _call(world) == [
+        _row(ADA, linked=True, me=True), _row(PRIYA, linked=True), _row(LENA, linked=True),
+        # Members with nothing readable follow by name; Priscilla (not a member, only an unreadable record) never does.
+        _row(BOB, linked=False), _row(ZED, linked=False),
+    ]
+
+
+async def test_a_typed_name_lists_the_members_it_names_but_never_an_unreadable_outsider() -> None:
+    world = World(users=[ADA, PRIYA, BOB], people=[PRIS], links={"p-pris": authored("x9")}, readable=set())
+    assert await _call(world, q="pri") == [_row(PRIYA, linked=False)]
+    assert await _call(world, q="priya shah") == [_row(PRIYA, linked=False)]
+    assert await _call(world, q="priscilla") == []
+    assert await _call(world, q="nobody") == []
+
+
+async def test_a_linked_member_is_listed_once() -> None:
+    world = World(users=[ADA, PRIYA], links={"u-priya": authored("a1")}, readable={"a1"})
+    assert await _call(world, q="priya") == [_row(PRIYA, linked=True)]
+
+
+async def test_the_caller_without_records_is_listed_once_under_a_typed_name() -> None:
+    world = World(users=[ADA, BOB])
+    assert await _call(world, q="ada") == [_row(ADA, linked=False, me=True)]
+
+
+async def test_limit_counts_the_whole_list_linked_first() -> None:
+    world = World(users=[ADA, PRIYA, BOB, ZED], links={"u-priya": authored("a1")}, readable={"a1"})
+    assert [p["id"] for p in await _call(world, limit=3)] == [ME_KEY, "u-priya", "u-bob"]
+
+
+async def test_reads_only_the_callers_org_and_its_active_members() -> None:
+    graph = graph_of(World(users=[ADA]))
+    await _call(World(users=[ADA]), graph=graph)
+    graph.get_users.assert_awaited_once_with(ORG, active=True, raise_on_error=True)
+
+
+@pytest.mark.parametrize("doc", [
+    {"_key": "u-svc", "orgId": ORG, "fullName": "Sync Bot", "email": "bot@acme.test", "kind": "service"},
+    {"_key": "u-svc", "orgId": ORG, "fullName": "Sync Bot", "email": "bot@service.pipeshub.internal"},
+    {"_key": "u-far", "orgId": OTHER_ORG, "fullName": "Far Away", "email": "far@other.test"},
+    {"_key": "u-far2", "orgId": OTHER_ORG, "fullName": "Far Too", "email": "far2@acme.test"},
+    {"_key": "", "orgId": ORG, "fullName": "No Id"},
+    {"_key": "u-blank", "orgId": ORG, "fullName": " ", "email": ""},
+])
+async def test_never_lists_a_service_account_another_orgs_user_or_a_nameless_node(doc: dict) -> None:
+    graph = MagicMock()
+    graph.get_users = AsyncMock(return_value=[doc])
+    assert await add_org_members(graph, ORG, [], q="", limit=20, caller_nodes=[("users", ME_KEY)]) == []
+
+
+async def test_a_member_whose_org_field_is_blank_is_listed() -> None:
+    graph = MagicMock()
+    graph.get_users = AsyncMock(return_value=[{"_key": "u-old", "fullName": "Old Member", "email": "old@acme.test"},
+                                              {"_key": "u-old2", "orgId": "", "fullName": "Old Two", "email": ""}])
+    got = await add_org_members(graph, ORG, [], q="", limit=20, caller_nodes=[])
+    assert [p["id"] for p in got] == ["u-old", "u-old2"]
+
+
+async def test_members_sharing_an_email_are_one_person_and_a_listed_email_hides_them() -> None:
+    graph = MagicMock()
+    graph.get_users = AsyncMock(return_value=[
+        {"_key": "u-b1", "orgId": ORG, "fullName": "Bob Stone", "email": "BOB@acme.test"},
+        {"_key": "u-b2", "orgId": ORG, "fullName": "Bob Stone", "email": "bob@acme.test"},
+        {"_key": "u-p1", "orgId": ORG, "fullName": "Priya Shah", "email": "priya@acme.test"},
+        {"_key": "u-p2", "orgId": ORG, "fullName": "Priya S", "email": "priya@acme.test"},
+    ])
+    listed = [{"id": "u-p1", "name": "Priya Shah", "isCurrentUser": False}]
+    got = await add_org_members(graph, ORG, listed, q="", limit=20, caller_nodes=[])
+    assert got == [{**listed[0], "linked": True},
+                   {"id": "u-b1", "name": "Bob Stone", "isCurrentUser": False, "linked": False}]
+
+
+async def test_a_failed_member_read_is_503_not_an_empty_list() -> None:
+    world = World(users=[ADA, PRIYA])
+    with pytest.raises(et.HTTPException) as raised:
+        await _call(world, graph=graph_of(world, fail="get_users"))
+    assert raised.value.status_code == 503
+    graph = MagicMock()
+    graph.get_users = AsyncMock(side_effect=RuntimeError("down"))
+    with pytest.raises(PermissionVerificationUnavailableError):
+        await add_org_members(graph, ORG, [], q="", limit=20, caller_nodes=[])
+
+
+async def test_the_member_read_is_skipped_when_linked_people_fill_the_limit() -> None:
+    graph = MagicMock()
+    graph.get_users = AsyncMock(return_value=[])
+    listed = [{"id": f"u{i}", "name": f"P{i}", "isCurrentUser": False} for i in range(3)]
+    assert len(await add_org_members(graph, ORG, listed, q="", limit=3, caller_nodes=[])) == 3
+    graph.get_users.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("scopes", "members"), [
+    (["semantic:read"], False),
+    ([], False),
+    (["semantic:read", "user:read"], True),
+])
+async def test_an_oauth_token_lists_members_only_with_user_read(scopes: list[str], members: bool) -> None:
+    """A token that may search but not list users gets only the linked people, as before."""
+    world = World(users=[ADA, PRIYA, BOB], links={"u-priya": authored("a1")}, readable={"a1"})
+    graph = graph_of(world)
+    user = {"orgId": ORG, "userId": USER, "email": "ada@acme.test", "isOAuth": True, "oauthScopes": scopes}
+    got = await _call(world, graph=graph, user=user)
+    linked = [_row(ADA, linked=True, me=True), _row(PRIYA, linked=True)]
+    assert got == ([*linked, _row(BOB, linked=False)] if members else linked)
+    assert graph.get_users.await_count == (1 if members else 0)

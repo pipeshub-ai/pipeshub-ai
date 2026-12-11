@@ -3310,6 +3310,7 @@ function KnowledgeBasePageContent() {
           pageViewMode={pageViewMode}
           showSourceColumn={isAllRecordsMode}
           hasActiveFilters={hasActiveFilters}
+          hasAuthorFilter={!!(isAllRecordsMode ? allRecordsFilter.authorIds : filter.authorIds)?.length}
           hasSearchQuery={hasSearchQuery}
           onClearSearch={handleSearchClose}
           extrasRefreshKey={extrasRefreshKey}
