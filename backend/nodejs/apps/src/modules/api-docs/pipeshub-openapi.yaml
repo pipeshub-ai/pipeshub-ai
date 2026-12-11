@@ -1055,7 +1055,7 @@ components:
           description: "Stripe's subscription status: `active`, `past_due` (a renewal declined, Stripe retrying), `canceled`, …"
         plan:
           type: string
-          example: enterprise_annual
+          example: business_annual
         seats:
           type: integer
         currentPeriodEnd:
@@ -45011,7 +45011,7 @@ paths:
                       properties:
                         id:
                           type: string
-                          enum: [enterprise_monthly, enterprise_annual]
+                          enum: [business_monthly, business_annual]
                         unitAmount:
                           type: integer
                           description: Per user per billing period, in the currency's smallest unit (cents).
@@ -45065,7 +45065,7 @@ paths:
               properties:
                 plan:
                   type: string
-                  enum: [enterprise_monthly, enterprise_annual]
+                  enum: [business_monthly, business_annual]
                   description: Billed each month or each year.
                 seats:
                   type: integer
