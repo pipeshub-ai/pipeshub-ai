@@ -35,6 +35,8 @@ _OPERAND_FOLLOWS = re.compile(
 # The parameter's name: the last identifier, before an optional `not None` / `or None`.
 _PARAM_NAME = re.compile(rb"([A-Za-z_]\w*)\s*(?:(?:not|or)\s+None\s*)?$")
 _OPEN, _CLOSE = frozenset(b"([{"), frozenset(b")]}")
+# A backslash continuation outside strings and comments, with the next line's indentation.
+_CONTINUATION = re.compile(rb"\\(\r?\n)[ \t]*")
 
 
 def _skeleton(src: bytes) -> bytes:
@@ -100,6 +102,15 @@ def _blank(out: bytearray, start: int, end: int) -> None:
     out[start:end] = bytes(b if b in (0x0A, 0x0D) else 0x20 for b in out[start:end])
 
 
+def _rewrite(code: bytes, out: bytearray, start: int, end: int, word: bytes) -> None:
+    """``out[start:end]`` becomes *word* and blanks, keeping each backslash continuation in it, so a header continued
+    over lines (`cdef public api object \\` + `    f(...):`) stays one logical line."""
+    _blank(out, start, end)
+    out[start:start + len(word)] = word
+    for match in _CONTINUATION.finditer(code, start, end):
+        out[match.start()] = 0x5C
+
+
 def _closing(code: bytes, open_pos: int, end: int) -> int:
     """The bracket closing the one at *open_pos*, or -1 before *end*."""
     depth = 0
@@ -163,6 +174,8 @@ def _uncast(code: bytes, out: bytearray, start: int, end: int) -> None:
 def mask(src: bytes) -> bytes:
     """*src* with its Cython-only statements rewritten for the Python grammar, the same length and line count."""
     code = _skeleton(src)
+    # Headers are matched with continuations read as spaces; the offsets are the same.
+    flat = _CONTINUATION.sub(lambda m: b" " * len(m.group()), code)
     out = bytearray(src)
     pos, size = 0, len(src)
     while pos < size:
@@ -170,7 +183,7 @@ def mask(src: bytes) -> bytes:
         start = pos + _indent(code, pos)
         if not _STATEMENT.match(code, pos):
             _uncast(code, out, start, line_end)
-            if (header := _DEF.match(code, start)) and (close := _closing(code, header.end() - 1, line_end)) >= 0:
+            if (header := _DEF.match(flat, start)) and (close := _closing(code, header.end() - 1, line_end)) >= 0:
                 _untype_parameters(code, out, header.end() - 1, close)
             elif (loop := _FOR_FROM.match(code, start)) and len(loop.group("clause")) >= 5:
                 out[loop.start("clause"):loop.end("clause")] = b"in ()".ljust(len(loop.group("clause")))
@@ -180,18 +193,17 @@ def mask(src: bytes) -> bytes:
                 out[start:start + 8] = b"class   "
             pos = line_end + 1
             continue
-        cls = _CLASS.match(code, start)
-        func = _FUNCTION.match(code, start)
+        cls = _CLASS.match(flat, start)
+        func = _FUNCTION.match(flat, start)
         close = _closing(code, func.end() - 1, line_end) if func else -1
         colon = code.find(b":", close + 1, line_end) if close >= 0 else -1
-        if cls and code[cls.end():line_end].lstrip().startswith(b":"):  # `cdef class C: pass` too
-            keyword = code.index(b"class", start)
-            out[start:keyword + 5] = b"class".ljust(keyword + 5 - start)
+        if cls and flat[cls.end():line_end].lstrip().startswith(b":"):  # `cdef class C: pass` too
+            _rewrite(code, out, start, flat.index(b"class", start) + 5, b"class")
             if cls.group("c_names"):
                 _blank(out, cls.start("c_names"), cls.end("c_names"))
         elif func and colon >= 0:
-            out[start:func.start("name")] = b"def".ljust(func.start("name") - start)
-            _blank(out, close + 1, colon)  # `nogil`, `except *`, `noexcept`, `with gil` before the colon
+            _rewrite(code, out, start, func.start("name"), b"def")
+            _rewrite(code, out, close + 1, colon, b"")  # `nogil`, `except *`, `noexcept`, `with gil` before the colon
             _untype_parameters(code, out, func.end() - 1, close)
             _uncast(code, out, colon + 1, line_end)
         else:
