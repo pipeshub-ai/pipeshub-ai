@@ -12,8 +12,12 @@ keep each other's addresses. A value of ``true`` was written before addresses we
 from __future__ import annotations
 
 import asyncio
+import logging
 import random
 from typing import TYPE_CHECKING
+
+from app.utils.error_class import log_failure
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -46,7 +50,7 @@ async def remember_token_id(
         return False
     key = f"{TOKEN_IDS_KEY.format(connector_id=connector_id)}{gitlab_id}"
     wanted = fold_addresses(addresses)
-    error = "lost every compare-and-set"
+    error: Exception | None = None
     for attempt in range(_ATTEMPTS):
         if attempt:
             await asyncio.sleep(random.uniform(0, _PAUSE * 2 ** attempt))
@@ -58,8 +62,13 @@ async def remember_token_id(
             if await config_service.compare_and_set_config(key, stored, sorted(merged)):
                 return True
         except Exception as e:
-            error = type(e).__name__
-    logger.warning("Connector %s: could not remember a GitLab id the token signs in as: %s", connector_id, error)
+            error = e
+    if error is None:
+        log_event(logger, "gitlab.token_ids.remember_failed", level=logging.WARNING, connector_id=connector_id,
+                  outcome="contention")
+    else:
+        log_failure(logger, "gitlab.token_ids.remember_failed", error, level=logging.WARNING,
+                    include_error_text=False, connector_id=connector_id)
     return False
 
 

@@ -466,7 +466,8 @@ class FakeGitLab:
         return rows
 
     def _level_for(self, user: GLUser | None, project: GLProject) -> int:
-        return 0 if user is None else self.project_members_all(project).get(user.id, 0)
+        # A membership awaiting approval is listed but gives no access.
+        return 0 if user is None or user.id in self.awaiting else self.project_members_all(project).get(user.id, 0)
 
     # -- groups
 

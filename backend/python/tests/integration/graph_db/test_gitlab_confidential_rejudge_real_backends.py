@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.services.graph_db.arango.arango_http_provider import EDGE_COLLECTIONS
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.graph_db.gitlab_rejudge_support import (
     Rejudge,
@@ -50,20 +51,22 @@ async def _remove(graph, world: World) -> None:
             parameters={"c": world.connector_id, "ids": ids},
         )
         return
-    for collection in ("records", "tickets", "recordGroups", "groups"):
-        await graph.http_client.execute_aql(
-            f"FOR d IN {collection} FILTER d.connectorId == @c REMOVE d IN {collection}", {"c": world.connector_id},
+    # By handle: a ticket's subtype document carries no connectorId, and the write adds edges of several kinds.
+    keys = {
+        collection: await graph.http_client.execute_aql(
+            f"FOR d IN {collection} FILTER d.connectorId == @c RETURN d._key", {"c": world.connector_id},
         )
-    for collection, keys in (("users", world.user_keys()), ("apps", [world.connector_id]),
-                             ("organizations", [world.org_id])):
-        await graph.http_client.execute_aql(
-            f"FOR k IN @keys REMOVE k IN {collection} OPTIONS {{ignoreErrors: true}}", {"keys": keys},
-        )
-    handles = [f"users/{k}" for k in world.user_keys()] + [f"apps/{world.connector_id}",
-                                                           f"organizations/{world.org_id}"]
-    for edge in ("permission", "userAppRelation"):
+        for collection in ("records", "recordGroups", "groups")
+    } | {"users": world.user_keys(), "apps": [world.connector_id], "organizations": [world.org_id]}
+    keys["tickets"] = keys["records"]
+    handles = [f"{collection}/{key}" for collection, ks in keys.items() for key in ks]
+    for edge, _ in EDGE_COLLECTIONS:
         await graph.http_client.execute_aql(
             f"FOR e IN {edge} FILTER e._from IN @h OR e._to IN @h REMOVE e IN {edge}", {"h": handles},
+        )
+    for collection, ks in keys.items():
+        await graph.http_client.execute_aql(
+            f"FOR k IN @keys REMOVE k IN {collection} OPTIONS {{ignoreErrors: true}}", {"keys": ks},
         )
 
 
@@ -133,3 +136,13 @@ async def test_a_user_whose_node_names_no_org_keeps_their_grant(store) -> None:
     await check.run(["bob", "carol"])
 
     assert (check.user("bob"), "OWNER") in await check.grants()
+
+
+async def test_a_leaver_beside_a_user_whose_node_names_no_org_loses_their_grant(store) -> None:
+    world, check = await store(bob_without_org=True)
+
+    await check.run(["bob"])  # carol left the project
+
+    after = await check.grants()
+    assert (check.user("bob"), "OWNER") in after
+    assert (check.user("carol"), "OWNER") not in after

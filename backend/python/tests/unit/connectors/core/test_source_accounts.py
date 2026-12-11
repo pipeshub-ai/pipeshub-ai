@@ -1533,6 +1533,7 @@ async def test_a_creator_stub_withdrawn_as_a_stand_in_admits_the_creators_own_ac
 
     assert ("remove", "owner@x.com") not in directory.calls
     assert accounts.admits("owner@x.com", None)
+    assert directory.links[node] == "own-account"
 
 
 @pytest.mark.asyncio
@@ -1550,3 +1551,4 @@ async def test_a_withdrawn_account_listed_again_under_its_id_is_admitted(world, 
 
     assert ("remove", "bob@x.com") not in directory.calls
     assert accounts.admits("bob@x.com", None)
+    assert directory.links[node] == "3"

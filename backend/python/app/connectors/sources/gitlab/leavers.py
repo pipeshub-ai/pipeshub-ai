@@ -16,9 +16,14 @@ from typing import TYPE_CHECKING, Any
 
 from app.connectors.sources.atlassian.core.people import (
     WITHDRAW_CONFIRMATIONS,
+    WITHDRAW_HOLD_KEY,
     absent_accounts_due,
 )
-from app.services.notification.types import NotificationSeverity, NotificationType
+from app.services.notification.types import (
+    NotificationOutcome,
+    NotificationSeverity,
+    NotificationType,
+)
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -121,8 +126,10 @@ class LeaverWithdrawal:
 
     async def _narrow_scope_once(self, absent: list, stand_in_keys: set[str]) -> set[str] | None:
         """Once per connector, unlink the users linked before only group walks linked them: they never read anything
-        this connector stores, so they go without their grants and as no account, and are not leavers. Returns the
-        user keys unlinked; None when the run must not judge leavers."""
+        this connector stores, so they go as no account and are not leavers. Their grants stay: this one read cannot
+        tell them from a member it missed, and the only per-user grants on these records, confidential issues', are
+        judged by the re-check of those issues. Returns the user keys unlinked; None when the run must not judge
+        leavers."""
         c = self.c
         path = SCOPE_NARROWED_KEY.format(connector_id=c.connector_id)
         try:
@@ -154,9 +161,13 @@ class LeaverWithdrawal:
                 "who never were members could not open any of its records; anyone who just left it lost that access.",
             )
         try:
-            await c.config_service.set_config(path, True, raise_on_error=True)
+            saved = await c.config_service.set_config(path, True, raise_on_error=True)
         except Exception as e:
             log_failure(self.logger, "gitlab.users.scope_marker_write_failed", e, include_error_text=False)
+            saved = False
+        if not saved:
+            # The next run narrows again; whoever this one unlinked is no longer linked, so is not counted again.
+            c.note_sync_problem("members who left: that the user scope was narrowed could not be saved")
         return {link.id for link in outside}
 
     async def _withdraw_confirmed(self, absent: list, linked: int, stand_in_keys: set[str]) -> None:
@@ -178,24 +189,29 @@ class LeaverWithdrawal:
         now = get_epoch_timestamp_in_ms()
         prev_counts = False
         overlapping = False
+        expired = False
         if prev:
             prev_ended = int(prev.get("readEnded") or 0)
             if prev.get("project") != project or now - prev_ended > await self._max_record_age_ms():
                 log_event(self.logger, "gitlab.users.absence_record_expired", level=logging.WARNING)
-                prev = {}
+                prev, expired = {}, True
             elif prev_ended + READ_GAP_MS >= started:
                 overlapping = True
             else:
                 prev_counts = True
         try:
-            confirmed = absent_now & {str(i) for i in json.loads(prev.get("ids") or "[]")} if prev_counts else set()
+            prev_ids = {str(i) for i in json.loads(prev.get("ids") or "[]")}
         except (TypeError, ValueError):
             log_event(self.logger, "gitlab.users.absence_record_expired", level=logging.WARNING)
-            confirmed, prev_counts = set(), False
+            prev, prev_ids, prev_counts, overlapping, expired = {}, set(), False, False, True
+        confirmed = absent_now & prev_ids if prev_counts else set()
+        # A read too close to the stored one is the same read: the stored one stays, less whoever this one lists, so
+        # runs a minute apart still meet a read far enough back.
+        record = {**prev, "ids": json.dumps(sorted(prev_ids & absent_now))} if overlapping else {
+            "ids": json.dumps(sorted(absent_now)), "readStarted": started, "readEnded": ended, "project": project,
+        }
         try:
-            await point.update_sync_point(ABSENCE_KEY, {
-                "ids": json.dumps(sorted(absent_now)), "readStarted": started, "readEnded": ended, "project": project,
-            })
+            await point.update_sync_point(ABSENCE_KEY, record)
         except Exception as e:
             log_failure(self.logger, "gitlab.users.absence_record_write_failed", e, include_error_text=False)
             c.note_sync_problem("members who left: this member read could not be recorded")
@@ -205,6 +221,9 @@ class LeaverWithdrawal:
             log_event(self.logger, "gitlab.users.absence_reads_overlap")
             return
         try:
+            if expired:
+                # The hold counted the reads behind the discarded record: they count no more.
+                await point.update_sync_point(WITHDRAW_HOLD_KEY, {"accounts": "[]", "seen": 0, "since": 0})
             due, _ = await absent_accounts_due(point, absent_now, linked, now)
         except Exception as e:
             log_failure(self.logger, "gitlab.users.withdrawal_hold_failed", e, include_error_text=False)
@@ -254,17 +273,23 @@ class LeaverWithdrawal:
         try:
             told = bool((await point.read_sync_point(HOLD_TOLD_KEY) or {}).get("told"))
             if holding and not told:
-                await point.update_sync_point(HOLD_TOLD_KEY, {"told": True})
                 log_event(
                     self.logger, "gitlab.users.withdrawals_held", level=logging.WARNING,
                     accounts_missing=absent, accounts_linked=linked,
                 )
-                await self._notify(
-                    "held back removing many users",
-                    f"{absent} of {linked} linked GitLab users are missing from the project's member list. They keep "
-                    f"their access until {WITHDRAW_CONFIRMATIONS} syncs in a row agree: check that the connector's "
-                    "account can list the project's members.",
+                # Told once the broker takes it: a notice lost on the way is sent again by the next held run.
+                outcome = await self.c.notify_and_wait(
+                    type=NotificationType.CONNECTOR_WARNING,
+                    severity=NotificationSeverity.WARNING,
+                    title=self.c._notification_title("held back removing many users"),
+                    message=(
+                        f"{absent} of {linked} linked GitLab users are missing from the project's member list. They "
+                        f"keep their access until {WITHDRAW_CONFIRMATIONS} syncs in a row agree: check that the "
+                        "connector's account can list the project's members."
+                    ),
                 )
+                if outcome is NotificationOutcome.SENT:
+                    await point.update_sync_point(HOLD_TOLD_KEY, {"told": True})
             elif not holding and told:
                 await point.update_sync_point(HOLD_TOLD_KEY, {"told": False})
         except Exception as e:

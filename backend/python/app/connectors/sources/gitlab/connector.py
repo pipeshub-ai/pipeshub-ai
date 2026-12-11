@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from logging import Logger
+from logging import WARNING, Logger
 from typing import TYPE_CHECKING, Any
 
 from fastapi.responses import StreamingResponse
@@ -90,6 +90,7 @@ from app.models.entities import Record
 from app.sources.client.gitlab.gitlab import GitLabClient
 from app.sources.external.gitlab.gitlab_data_source import GitLabDataSource
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_failure
 from app.utils.oauth_config import resolve_instance_url
 
 from .attachments import AttachmentsHelper
@@ -499,8 +500,11 @@ class GitLabConnector(BaseConnector):
                 (getattr(me_res.data, "email", None), getattr(me_res.data, "public_email", None)))
 
     def current_token_ids(self) -> set[str]:
-        """The GitLab ids the token signs in as this run."""
-        return {str(i) for i in (self._token_account_id, self._gitlab_user_id) if i is not None}
+        """The GitLab id the token signs in as this run: the one this run read, else the one read at start-up. A token
+        re-authorised as another account keeps the connector running, so the start-up one may be a former one."""
+        if self._token_account_id is not None:
+            return {self._token_account_id}
+        return {str(self._gitlab_user_id)} if self._gitlab_user_id is not None else set()
 
     def token_ids_known(self) -> bool:
         """Whether this run knows every GitLab id the token signs in as now and signed in as before."""
@@ -544,7 +548,8 @@ class GitLabConnector(BaseConnector):
         try:
             remembered = await read_token_ids(self.config_service, self.connector_id)
         except Exception as e:
-            self.logger.warning("Could not read the GitLab ids this connector's token signed in as: %s", type(e).__name__)
+            log_failure(self.logger, "gitlab.token_ids.read_failed", e, level=WARNING, include_error_text=False,
+                        connector_id=self.connector_id)
             return
         self._remembered_token_addresses = remembered
         self._remembered_token_ids = set(remembered)

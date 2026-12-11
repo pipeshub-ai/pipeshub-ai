@@ -16,6 +16,7 @@ from gitlab_store_fakes import (
 )
 
 from app.connectors.core.base.data_processor.source_accounts import _account_id
+from app.connectors.sources.atlassian.core.people import WITHDRAW_HOLD_KEY
 from app.connectors.sources.gitlab.leavers import (
     ABSENCE_KEY,
     ABSENCE_RECORD_MAX_AGE_MS,
@@ -24,6 +25,7 @@ from app.connectors.sources.gitlab.leavers import (
     SCOPE_NARROWED_KEY,
     LeaverWithdrawal,
 )
+from app.services.notification.types import NotificationOutcome
 
 CONNECTOR = "gitlab-conn-1"
 PROJECT = "acme/web"
@@ -47,6 +49,7 @@ class World:
         self.token_known = True
         self.creator_token_view = False
         self.now = T0
+        self.notice_outcomes: list[NotificationOutcome] = []
 
     def link(self, email: str, source_id: str) -> None:
         self.db.links[email] = source_id
@@ -57,6 +60,12 @@ class World:
         async def notify(**kwargs) -> None:
             world.notices.append(kwargs)
 
+        async def notify_and_wait(**kwargs) -> NotificationOutcome:
+            outcome = world.notice_outcomes.pop(0) if world.notice_outcomes else NotificationOutcome.SENT
+            if outcome is NotificationOutcome.SENT:
+                world.notices.append(kwargs)
+            return outcome
+
         return SimpleNamespace(
             connector_id=CONNECTOR, created_by="creator-1", data_entities_processor=self.db,
             config_service=self.config, record_sync_point=self.points, run_state=SimpleNamespace(rejected=None),
@@ -64,7 +73,8 @@ class World:
             _creator_token_view=self.creator_token_view, current_token_ids=lambda: set(world.tokens),
             retired_token_ids=lambda: None if world.remembered is None else world.remembered - world.tokens,
             retired_token_addresses=lambda gid: set(world.addresses.get(gid, set())),
-            note_sync_problem=self.problems.append, notify=notify, _notification_title=lambda event: event,
+            note_sync_problem=self.problems.append, notify=notify, notify_and_wait=notify_and_wait,
+            _notification_title=lambda event: event,
         )
 
     async def run(self, members: set[str], *, listed: set[str] | None = None, started: int | None = None,
@@ -208,6 +218,32 @@ class TestWithdrawLeavers:
         assert set(world.db.withdrawn_ids(drop_grants=True)) == gone
         assert len(world.notices) == 1
 
+    async def test_a_hold_notice_the_broker_did_not_take_is_sent_by_the_next_held_run(self, world: World) -> None:
+        gone = {str(i) for i in range(100, 112)}
+        for sid in (*gone, "2"):
+            world.link(f"u{sid}@example.com", sid)
+        world.notice_outcomes = [NotificationOutcome.FAILED]
+
+        await world.run({"1", "2"})
+        assert world.notices == [] and not (world.points.points.get(HOLD_TOLD_KEY) or {}).get("told")
+        await world.run({"1", "2"})
+        assert len(world.notices) == 1
+        assert world.points.points[HOLD_TOLD_KEY]["told"] is True
+
+    async def test_a_hold_counts_no_read_behind_a_discarded_record(self, world: World) -> None:
+        gone = {str(i) for i in range(100, 112)}
+        for sid in (*gone, "2"):
+            world.link(f"u{sid}@example.com", sid)
+        await world.run({"1", "2"})
+        world.now += ABSENCE_RECORD_MAX_AGE_MS + MINUTE
+        await world.run({"1", "2"})
+        await world.run({"1", "2"})
+        assert world.db.withdrawals == [], "two fresh reads: the stale one does not count towards the hold"
+        assert world.points.points[WITHDRAW_HOLD_KEY]["seen"] == 2
+
+        await world.run({"1", "2"})
+        assert set(world.db.withdrawn_ids(drop_grants=True)) == gone
+
     async def test_a_changed_set_restarts_the_hold_and_a_few_end_it(self, world: World) -> None:
         first = {str(i) for i in range(100, 112)}
         for sid in (*first, "113", "2"):
@@ -261,6 +297,22 @@ class TestWithdrawLeavers:
         assert int((world.points.points.get("withdrawals_held") or {}).get("seen") or 0) <= 1, \
             "an overlapping read adds nothing to the hold"
 
+    async def test_reads_a_minute_apart_still_confirm_a_leaver(self, world: World) -> None:
+        """A one-minute schedule: each read starts less than the gap after the last one ended."""
+        world.link("bob@example.com", "3")
+        start = T0 + 60 * MINUTE
+        for run in range(3):
+            await world.run({"1"}, started=start + run * MINUTE, ended=start + run * MINUTE + 1_000)
+        assert world.db.withdrawn_ids(drop_grants=True) == ["3"], "the first and third reads are far enough apart"
+
+    async def test_a_member_a_too_close_read_lists_is_not_confirmed_by_a_later_one(self, world: World) -> None:
+        world.link("bob@example.com", "3")
+        start = T0 + 60 * MINUTE
+        await world.run({"1"}, started=start, ended=start + 1_000)
+        await world.run({"1", "3"}, started=start + MINUTE, ended=start + MINUTE + 1_000)
+        await world.run({"1"}, started=start + 2 * MINUTE, ended=start + 2 * MINUTE + 1_000)
+        assert world.db.withdrawals == []
+
     async def test_a_read_within_the_gap_counts_as_overlapping(self, world: World) -> None:
         world.link("bob@example.com", "3")
         start = T0 + 60 * MINUTE
@@ -291,9 +343,19 @@ class TestWithdrawLeavers:
         }
         world.link("bob@example.com", "3")
         await world.run({"1"})
-        world.now += ABSENCE_RECORD_MAX_AGE_MS + MINUTE
+        world.now += 3 * ABSENCE_RECORD_MAX_AGE_MS  # longer than one interval, shorter than two
         await world.run({"1"})
         assert world.db.withdrawn_ids() == ["3"]
+
+    async def test_a_slow_schedule_still_discards_a_record_older_than_two_intervals(self, world: World) -> None:
+        world.config.configs[f"/services/connectors/{CONNECTOR}/config"] = {
+            "sync": {"selectedStrategy": "SCHEDULED", "scheduledConfig": {"intervalMinutes": 14 * 24 * 60}},
+        }
+        world.link("bob@example.com", "3")
+        await world.run({"1"})
+        world.now += 4 * ABSENCE_RECORD_MAX_AGE_MS + MINUTE
+        await world.run({"1"})
+        assert world.db.withdrawals == []
 
     async def test_an_unknown_token_account_withdraws_nothing(self, world: World) -> None:
         world.link("bob@example.com", "3")
@@ -324,6 +386,26 @@ class TestWithdrawLeavers:
             await world.run({"1"})
         assert world.db.withdrawals == []
         assert world.problems
+
+    async def test_a_refused_scope_marker_save_is_reported_and_narrows_nobody_twice(self, world: World) -> None:
+        marker = SCOPE_NARROWED_KEY.format(connector_id=CONNECTOR)
+        del world.config.configs[marker]
+        saved = world.config.set_config
+
+        async def refused(path: str, value: object, **kwargs: object) -> bool:
+            return False if path == marker else await saved(path, value, **kwargs)
+
+        world.config.set_config = refused
+        world.link("u20@example.com", "20")
+        await world.run({"1"}, listed={"1", "20"})
+        assert marker not in world.config.configs
+        assert any("scope was narrowed could not be saved" in p for p in world.problems)
+
+        world.config.set_config = saved
+        await world.run({"1"}, listed={"1", "20"})
+        assert len(world.db.withdrawals) == 1, "the unlinked user is not linked, so not unlinked again"
+        assert len(world.notices) == 1
+        assert world.config.configs[marker] is True
 
     async def test_scope_narrowing_runs_once_in_chunks(self, world: World, monkeypatch: pytest.MonkeyPatch) -> None:
         import app.connectors.sources.gitlab.leavers as leavers

@@ -421,6 +421,24 @@ async def test_a_former_token_account_is_an_ordinary_member(harness, gitlab, db)
     assert db.withdrawn_ids(drop_grants=True) == [str(ALICE)]
 
 
+async def test_an_account_the_token_signed_in_as_before_a_reauthorisation_is_withdrawn_when_she_leaves(
+        harness, gitlab, db) -> None:
+    """The token is replaced without the connector being started again: the account it signed in as at start-up is a
+    former one from the first sync on the new token, not one it signs in as."""
+    build_acme(gitlab)
+    gitlab.token_for(ALICE)
+    scope_to_web(harness)
+    connector = await harness.sync()
+    gitlab.token_for(BOT)
+    await harness.sync(connector)
+
+    del gitlab.groups["acme"].members[ALICE]
+    await harness.sync(connector)
+    await harness.sync(connector)
+    assert str(ALICE) not in connector.current_token_ids()
+    assert db.withdrawn_ids(drop_grants=True) == [str(ALICE)]
+
+
 def alice_signs_in_first_with_a_private_address(gitlab) -> None:
     """The connector first ran on alice's admin token; GitLab shows her address to her own token and to admins only."""
     alice = gitlab.users[ALICE]
@@ -496,12 +514,17 @@ async def test_scope_narrowing_on_upgrade_unlinks_without_removing_access(harnes
     emails = {str(uid): f"dev{uid}@example.com" for uid in siblings} | {str(CAROL): "carol@example.com"}
     for uid, email in emails.items():
         db.links[email] = uid
+    # One read cannot tell a group-only user from a member it missed: a grant it does not rewrite stays.
+    kept = Permission(email="dev200@example.com", type=PermissionType.READ, entity_type=EntityType.USER)
+    db.record_permissions["not-rewritten-by-this-sync"] = [kept]
     grants_before = {k: list(v) for k, v in db.record_permissions.items()}
 
     await harness.sync()
 
     assert set(db.withdrawn_ids(drop_grants=False)) == {f"creator_stale_{user_key(e)}" for e in emails.values()}
     assert db.withdrawn_ids(drop_grants=True) == []
+    assert "dev200@example.com" not in db.links
+    assert db.record_permissions["not-rewritten-by-this-sync"] == [kept]
     assert [n for n in notices if "outside the project" in n["title"]] and len(notices) == 1
     assert absent_ids(harness) == set(), "they are not leavers: no absence, no hold"
     assert all(db.record_permissions.get(k) == v for k, v in grants_before.items())
@@ -566,10 +589,13 @@ async def test_a_project_that_answers_404_itself_is_named_once_not_failed_every_
 
     gitlab.fail("GET", r"^/api/v4/projects/(acme/web|acme%2Fweb|11)(/members/all)?$", 404)
     try:
-        connector = await harness.sync()
+        first = await harness.sync()
     except GitLabSyncIncompleteError:
-        connector = harness.connectors[-1]
-    assert not any(p.startswith("members who left") for p in connector.sync_problems)
+        first = harness.connectors[-1]
+    second = await harness.sync()  # the project still answers 404: this run does not fail
+
+    for connector in (first, second):
+        assert not any(p.startswith("members who left") for p in connector.sync_problems)
     assert db.withdrawn_ids() == []
 
 
@@ -677,6 +703,7 @@ async def test_a_former_token_holder_keeps_her_own_exception_through_a_failed_me
     gitlab.fail("GET", r"^/api/v4/projects/(acme/web|acme%2Fweb|11)/members/all$", 503)
     connector = await harness.sync_incomplete()
     assert any(p.startswith("members of project acme/web:") for p in connector.sync_problems)
+    assert "alice@example.com" in direct_grants(db, BOB_ISSUE), "not withheld by the failed read"
     gitlab.clear_faults()
     await harness.sync()
     await harness.sync()

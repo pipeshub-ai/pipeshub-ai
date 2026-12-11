@@ -19,7 +19,7 @@ from app.connectors.sources.gitlab.token_ids import (
     read_token_ids,
     remember_token_id,
 )
-from tests.support.log_capture import assert_not_logged
+from tests.support.log_capture import assert_not_logged, failure_line, logged_line
 
 CONNECTOR = "conn-1"
 KEY = f"{TOKEN_IDS_KEY.format(connector_id=CONNECTOR)}7"
@@ -114,7 +114,8 @@ async def test_a_write_lost_every_time_is_logged_and_does_not_raise(config: Stor
 
     assert config.swaps == token_ids._ATTEMPTS
     assert "alice@example.com" not in (await config.store.get_key(KEY) or [])
-    assert "could not remember a GitLab id" in caplog.text
+    line = logged_line(caplog.records, logging.WARNING, "gitlab.token_ids.remember_failed")
+    assert (line.connector_id, line.outcome) == (CONNECTOR, "contention")
     assert_not_logged(caplog.records, "alice", "rival0")
 
 
@@ -152,8 +153,9 @@ async def test_an_unreadable_store_is_logged_and_does_not_raise(config: StoreCon
         await remember_token_id(config, LOG, CONNECTOR, "7", ["alice@example.com"])
 
     assert config.swaps == 0
-    assert "ConnectionError" in caplog.text
-    assert_not_logged(caplog.records, "alice", "config store unavailable")
+    fields = failure_line(caplog.records, "gitlab.token_ids.remember_failed", "unavailable", logging.WARNING,
+                          "alice", "config store unavailable")
+    assert (fields["connector_id"], fields["error_type"]) == (CONNECTOR, "ConnectionError")
 
 
 async def test_a_store_that_fails_once_is_tried_again_and_the_write_lands(config: StoreConfig,

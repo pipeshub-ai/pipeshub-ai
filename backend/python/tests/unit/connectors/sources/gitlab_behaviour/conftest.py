@@ -37,6 +37,7 @@ from app.connectors.sources.gitlab.connector import (
     GitLabConnector,
     GitLabSyncIncompleteError,
 )
+from app.services.notification.types import NotificationOutcome
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -163,7 +164,12 @@ def notices(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     async def notify(self, **kwargs) -> None:
         sent.append(kwargs)
 
+    async def notify_and_wait(self, **kwargs) -> NotificationOutcome:
+        sent.append(kwargs)
+        return NotificationOutcome.SENT
+
     monkeypatch.setattr(GitLabConnector, "notify", notify)
+    monkeypatch.setattr(GitLabConnector, "notify_and_wait", notify_and_wait)
     return sent
 
 

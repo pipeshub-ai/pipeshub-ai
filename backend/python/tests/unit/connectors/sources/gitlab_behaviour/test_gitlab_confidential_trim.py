@@ -102,6 +102,25 @@ async def test_a_leaving_author_loses_the_ticket_a_dormant_assignee_keeps(harnes
     assert {"carol@example.com", f"group:{DAVE}"} <= after, after
 
 
+# ---- a ticket made add-only by a co-holder the lookup cannot reach
+async def test_a_leaver_beside_a_holder_the_lookup_cannot_reach_loses_the_ticket(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    add_people(gitlab)  # unfiltered: no member is withdrawn, so only the re-check can take carol's grant
+    gitlab.add_issue(WEB, 3, "Bob's note", "2026-09-03T10:00:00Z", confidential=True, author=BOB, assignees=[CAROL])
+    gitlab.add_issue(WEB, 90, "Later work", "2026-09-30T10:00:00Z", author=CAROL)
+    await harness.sync()
+    key = issue_key(3)
+    assert {"bob@example.com", "carol@example.com"} <= grants(db, key)
+    db.unreachable_addresses.add("bob@example.com")
+    del gitlab.projects[WEB].members[CAROL]
+
+    await runs(harness, 2)
+
+    after = grants(db, key)
+    assert "carol@example.com" not in after, after
+    assert "bob@example.com" in after, after
+
+
 # ---- a leaver who rejoins
 async def test_a_leaver_who_rejoins_gets_the_token_ticket_back_without_an_edit(harness, gitlab, db) -> None:
     key = await token_ticket(harness, gitlab, db, [BOB], scoped=False)

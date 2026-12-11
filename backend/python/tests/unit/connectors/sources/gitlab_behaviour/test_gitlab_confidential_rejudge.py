@@ -188,6 +188,21 @@ class TestRejudgeConfidentialExceptions:
         assert WEB not in connector._project_readers_unknown
         assert holding(db, "bob@example.com", keys) == keys, "bob is still a member: his exceptions come back"
 
+    async def test_an_empty_member_list_with_unread_token_ids_says_the_access_was_not_checked(
+            self, harness, gitlab, db) -> None:
+        build_acme(gitlab)
+        scope_to_web(harness)
+        keys = bobs_issues(gitlab, 2)
+        await harness.sync()
+
+        gitlab.fail("GET", rf"/projects/{WEB}/members/all", 200, body=[], times=1)
+        harness.config.fail_lists = True  # the ids the token signed in as cannot be read
+        connector = await harness.sync_incomplete()
+
+        listed_none = [p for p in connector.sync_problems if "GitLab listed none" in p]
+        assert listed_none and all("access was not checked" in p and "withheld" not in p for p in listed_none)
+        assert holding(db, "bob@example.com", keys) == keys, "nothing was withheld"
+
 
 @pytest.mark.parametrize(("edge", "principal"), [
     ({"from_collection": "users", "from_id": "u1"}, "users/u1"),                    # Neo4j

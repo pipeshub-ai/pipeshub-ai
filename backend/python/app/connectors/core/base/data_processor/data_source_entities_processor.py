@@ -3351,11 +3351,13 @@ class DataSourceEntitiesProcessor:
         """Add direct grants to a stored record and keep every grant it has. Its group, inherit edge and access rule
         are left as they are: for a caller that knows some grants are missing but cannot name every stored one, so a
         rewrite (``on_updated_record_permissions``) would drop those. Principals resolve as in every grant write.
-        Raises on failure, so the caller can try again."""
+        Raises on failure, so the caller can try again. The access cache is dropped even when the write fails after
+        a grant (see ``_drop_access_after``): the next run finds that grant stored and adds nothing."""
         if not permissions or await self.skips_permission_writes(record.connector_id):
             return
+        widened_connectors: set[str] = set()
         try:
-            async with self._sync_transaction() as tx_store:
+            async with self._drop_access_after(widened_connectors, record.org_id), self._sync_transaction() as tx_store:
                 if _owned_elsewhere(
                     await tx_store.get_record_by_key(record.id, raise_on_error=True), self.org_id, record.connector_id
                 ):
@@ -3363,8 +3365,8 @@ class DataSourceEntitiesProcessor:
                         "Not adding permissions to record %s: it is a record of another connector or org", record.id,
                     )
                     return
+                widened_connectors.add(record.connector_id)
                 await self._handle_record_permissions(record, permissions, tx_store, replace=False)
-            await self._access_changed([record.connector_id], record.org_id)
         except Exception as e:
             # The class only: a driver's error text can quote the stored values.
             self._log_failure(f"Failed to add permissions to record {record.id}: {type(e).__name__}", e)

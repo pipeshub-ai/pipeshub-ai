@@ -20,6 +20,7 @@ import pytest
 
 from app.config.configuration_service import ConfigurationService
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
+from app.connectors.sources.gitlab import token_ids
 from app.connectors.sources.gitlab.token_ids import (
     TOKEN_IDS_KEY,
     read_token_ids,
@@ -74,8 +75,8 @@ async def test_a_value_from_before_addresses_were_kept_is_merged_into(config: Co
     assert await read_token_ids(config, connector) == {"12": {"b@x.example", "c@x.example"}}
 
 
-@pytest.mark.parametrize("writers", [2, 10])
-async def test_writers_racing_for_one_id_all_land_and_keep_each_others_addresses(
+@pytest.mark.parametrize("writers", [2, token_ids._ATTEMPTS, 10])
+async def test_writers_racing_for_one_id_keep_each_others_addresses(
         config: ConfigurationService, writers: int) -> None:
     connector = f"c{uuid.uuid4().hex[:6]}"
     addresses = [f"w{i}@x.example" for i in range(writers)]
@@ -83,6 +84,10 @@ async def test_writers_racing_for_one_id_all_land_and_keep_each_others_addresses
     told = await asyncio.gather(*(remember_token_id(config, LOGGER, connector, "21", {a}) for a in addresses))
 
     stored = (await read_token_ids(config, connector)).get("21", set())
-    assert not [a for a, ok in zip(addresses, told) if ok and a not in stored], "told stored, but it is not"
-    assert all(told), f"{told.count(False)} of {writers} writers were refused"
-    assert stored == set(addresses)
+    assert stored == {a for a, ok in zip(addresses, told) if ok}, "every acknowledged address, and only those"
+    # A writer loses a round only to another that lands, so with no more writers than attempts every one lands;
+    # with more, one may lose every attempt and is refused, which its caller reports.
+    if writers <= token_ids._ATTEMPTS:
+        assert all(told), f"{told.count(False)} of {writers} writers were refused"
+    else:
+        assert any(told)

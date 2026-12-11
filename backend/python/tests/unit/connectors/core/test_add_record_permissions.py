@@ -99,6 +99,21 @@ async def test_a_failed_write_is_raised_and_logged_without_its_text(events, noti
 
     assert "ConnectionError" in caplog.text
     assert_not_logged(caplog.records, "db.internal", "bob@example.com")
+    # A grant may have committed before the failure: the cache must not keep denying it.
+    notify.assert_awaited_once_with(CONNECTOR, ORG)
+
+
+async def test_a_failure_before_any_grant_drops_nothing(events, notify) -> None:
+    tx = _tx({"orgId": ORG, "connectorId": CONNECTOR})
+    tx.get_record_by_key = AsyncMock(side_effect=ConnectionError("graph down"))
+    proc = _processor(tx, events)
+    _licensed(proc)
+
+    with patch.object(proc, "_handle_record_permissions", new=AsyncMock()) as write:
+        with pytest.raises(ConnectionError):
+            await proc.add_record_permissions(_record(), [GRANT])
+
+    write.assert_not_awaited()
     notify.assert_not_awaited()
 
 

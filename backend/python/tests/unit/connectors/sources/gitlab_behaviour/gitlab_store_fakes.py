@@ -78,6 +78,8 @@ class FakeRecordsDb:
         self.permission_adds: list[str] = []
         self.permission_removals: list[str] = []
         self.resolve_calls: list[dict[str, Any]] = []
+        # Addresses a lookup that creates nothing does not reach: a user node that names no org.
+        self.unreachable_addresses: set[str] = set()
         self.unlicensed = False
         self.fail_identity_reads = False
 
@@ -135,6 +137,8 @@ class FakeRecordsDb:
         *, account: tuple[str | None, str | None] | None = None,
     ) -> tuple[str, str] | None:
         self.resolve_calls.append({"email": email, "create_if_missing": create_if_missing, "account": account})
+        if not create_if_missing and email.lower() in self.unreachable_addresses:
+            return None
         return user_key(email), "users"
 
     async def get_typed_records_by_ids(self, record_ids: list[str], **_: object) -> dict[str, Record]:
