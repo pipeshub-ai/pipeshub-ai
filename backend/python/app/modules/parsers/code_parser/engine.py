@@ -1968,6 +1968,18 @@ _PROPERTY_ROLES = frozenset({"setter", "deleter"})
 _TARGET_PATTERNS = frozenset({"pattern_list", "tuple_pattern", "list_pattern", "as_pattern_target"})
 
 
+# Receiver types no property of the repo can be on (`x: dict`, `Optional[str]`).
+_UNTYPED_RECEIVERS = frozenset({"Any", "object", "dict", "list", "str", "int", "float", "bool", "bytes", "set",
+                                "tuple", "frozenset", "complex", "bytearray", "type", "None", "Dict", "List", "Set",
+                                "Tuple", "FrozenSet", "Type", "Callable", "Iterable", "Iterator", "Sequence",
+                                "Mapping", "MutableMapping"})
+
+
+def _untyped_receiver(receiver_type: str) -> bool:
+    inner = re.sub(r"^(?:typing\.)?Optional\[(.*)\]$", r"\1", receiver_type.strip())
+    return inner.split("[", 1)[0].split("|", 1)[0].strip().removeprefix("typing.") in _UNTYPED_RECEIVERS
+
+
 def _access_contexts(node: Node) -> tuple[str, ...]:
     """What a Python attribute access runs: a write (assignment, unpacking, `for`/`with ... as` target), a read and
     a write (`+=`), a read, or nothing (`del`, a deleter, is not followed)."""
@@ -2100,6 +2112,8 @@ class _Walker:
         self._py_chains: dict[tuple[int | None, str], str | None] = {}
         self._py_function_names: frozenset[str] = frozenset()
         self._py_classes: dict[str, Node] | None = None
+        # class start byte -> (the names its code assigns on `self`, the names of its own properties).
+        self._py_class_attrs: dict[int, tuple[set[str], set[str]]] = {}
 
     # -- symbols --------------------------------------------------------
 
@@ -3107,7 +3121,10 @@ class _Walker:
         if not name or not receiver:
             return
         receiver_type = self._receiver_type(node, receiver, qualifier)
-        if qualifier != "self" and not receiver_type:
+        if qualifier == "self":
+            if self._plain_self_attribute(_python_owner_class(node), name):
+                return
+        elif not receiver_type or _untyped_receiver(receiver_type):
             return
         contexts = _access_contexts(node)
         for context in contexts:
@@ -3116,6 +3133,42 @@ class _Walker:
                 byte_offset=node.start_byte, from_symbol=enclosing, to_kind="block", is_member_call=True,
                 receiver=receiver, receiver_type=receiver_type, qualified_prefix=qualifier, context=context,
             ))
+
+    def _plain_self_attribute(self, cls: Node | None, name: str) -> bool:
+        """Whether `self.<name>` in *cls* is surely no property: the class assigns it, and neither it nor any base
+        has a property so named, every base being `object` or a class of this file (one elsewhere may have it)."""
+        return cls is not None and name in self._python_class_attrs(cls)[0] and self._no_accessor(cls, name, set())
+
+    def _no_accessor(self, cls: Node, name: str, seen: set[int]) -> bool:
+        if cls.start_byte in seen:
+            return True
+        seen.add(cls.start_byte)
+        if name in self._python_class_attrs(cls)[1]:
+            return False
+        self._python_class_chain(cls)  # fills self._py_classes
+        bases = _field(cls, "superclasses")
+        for base in (b for b in (bases.named_children if bases is not None else ()) if b.type != "keyword_argument"):
+            text = _text(base, self.src)
+            if text != "object" and (text not in (self._py_classes or {})
+                                     or not self._no_accessor(self._py_classes[text], name, seen)):
+                return False
+        return True
+
+    def _python_class_attrs(self, cls: Node) -> tuple[set[str], set[str]]:
+        if cls.start_byte not in self._py_class_attrs:
+            assigned = {name for attr in _nodes_of_types(cls, self.cfg, ("attribute",))
+                        if (obj := _field(attr, "object")) is not None and _text(obj, self.src) == "self"
+                        and WRITE in _access_contexts(attr)
+                        and (name := _text(_field(attr, "attribute"), self.src))}
+            body = _field(cls, "body")
+            accessors = set()
+            for child in body.named_children if body is not None else ():
+                fn = _field(child, "definition") if child.type == "decorated_definition" else child
+                if fn is not None and fn.type == "function_definition" and _is_accessor(
+                        fn, tuple(_decorators(fn, self.src))):
+                    accessors.add(_text(_field(fn, "name"), self.src))
+            self._py_class_attrs[cls.start_byte] = (assigned, accessors)
+        return self._py_class_attrs[cls.start_byte]
 
     def _emit_value_refs(self, holder: Node, enclosing: int) -> None:
         """INDIRECT_CALL facts for the functions *holder* holds as values: arguments, table

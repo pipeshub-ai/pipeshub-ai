@@ -40,7 +40,8 @@ __all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "PARSER_VERSION"]
 # 2026.11.25: Python and JS/TS INDIRECT_CALL facts for functions passed as values; accessors carry isAccessor.
 # 2026.12.9: a Python name's plain qualified name is the definition it is bound to (not an @overload stub
 # or a property setter).
-# 2026.12.11: Python attribute reads and assignments on `self` or a typed receiver are CALLS facts (read/write);
+# 2026.12.11: Python attribute reads and assignments on `self` or a typed receiver are CALLS facts (read/write),
+# except a closed same-file class's own plain `self` attributes and builtin-typed receivers;
 # a Python decorator's CALLS fact has context "decorator".
 # A Python property's setter/deleter methods carry the modifier "setter"/"deleter".
 PARSER_VERSION = "2026.12.11"
