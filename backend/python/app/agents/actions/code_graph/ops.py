@@ -281,7 +281,9 @@ async def _path_scope_ready(graph_provider: IGraphDBProvider, org_id: str) -> bo
 async def _repo_groups(graph_provider: IGraphDBProvider, org_id: str, repo: str, connector_id: str) -> list[str]:
     """Every record group ``_repo_matches`` can accept for ``repo``, and maybe more: the group ``repo`` names by id, the groups whose ``repoKey`` is the
     wanted name's (a name matches only if the keys do), and their child groups (named after their parent). The caller still applies ``_repo_matches``."""
-    key = repo_key(repo.casefold().strip("/"))
+    # A group id stands for its repo (``_repo_matches``): the repo's key is the key of the name that group has, not of the id.
+    named = (await repo_names(graph_provider, org_id, {repo})).get(repo)
+    key = repo_key((named or repo).casefold().strip("/"))
     found = {repo}
     tops = await graph_provider.get_nodes_by_filters(
         collection=_RECORD_GROUPS, filters={"orgId": org_id, "repoKey": key},
