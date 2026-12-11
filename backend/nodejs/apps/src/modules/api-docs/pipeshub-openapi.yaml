@@ -44640,7 +44640,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [upgradeGrace, permissionSync, notForProduction, connectors, seatLimit]
+                required: [upgradeGrace, syncEnding, permissionSync, notForProduction, connectors, seatLimit]
                 properties:
                   seatLimit:
                     description: |
@@ -44668,6 +44668,30 @@ paths:
                       keyIncludesSync:
                         type: boolean
                         description: Whether the key dated ahead turns permission sync on; false with no such key. Without it, the key's start lifts no limit.
+                  syncEnding:
+                    type: object
+                    nullable: true
+                    description: |
+                      Set when the key in force will stop allowing permission sync soon and no key takes over: from 14
+                      days before for a trial or development key, from 7 days before for any other key (a bought key is
+                      renewed each period, so it is briefly 14 days from the stop after each renewal). Null during the
+                      upgrade grace, which has its own notice. Admins are also mailed 14 (trial and development keys
+                      only), 7, 3 and 1 days before.
+                    properties:
+                      endsAt:
+                        type: string
+                        format: date-time
+                        description: When permission sync stops, the end of the key's own grace.
+                      keyType:
+                        type: string
+                        description: The key's type, such as trial, development or pro.
+                      keyDate:
+                        type: string
+                        format: date-time
+                        description: When the key ends or ended.
+                      keyEnded:
+                        type: boolean
+                        description: Whether the key's end has passed, so only its grace keeps permission sync on.
                   permissionSync:
                     type: boolean
                   notForProduction:
@@ -44696,6 +44720,8 @@ paths:
                             state:
                               type: string
                               enum: [affected, limited, restoring]
+                              description: |
+                                `affected`: will be limited when the upgrade grace ends or the key in force runs out.
                             status:
                               type: string
                               nullable: true
