@@ -352,3 +352,72 @@ async def test_a_copied_property_keeps_the_nearest_setter_and_getter(graph, inde
     assert {(graph.blocks[e["_from"].split("/", 1)[1]]["qualifiedName"],
              graph.blocks[e["_to"].split("/", 1)[1]]["qualifiedName"]) for e in graph.code_edges(CALLS)} == {
         ("function:use_d", "method:B.x"), ("function:use_g", "method:A.x#2"), ("function:use_g", "method:G.x")}
+
+
+DONOR_AND_LOCAL = b'''
+class A:
+    @property
+    def x(self):
+        return 1
+
+
+class B:
+    @property
+    def x(self):
+        return 2
+
+
+class C(A, B):
+    @B.x.setter
+    def x(self, value):
+        pass
+
+
+class Base:
+    @property
+    def y(self):
+        return 1
+
+
+class Child(Base):
+    @Base.y.getter
+    def y(self):
+        return 2
+
+    @y.setter
+    def y(self, value):
+        pass
+
+
+class Box:
+    @property
+    def z(self):
+        return 1
+
+    @z.setter
+    def z(self, value):
+        pass
+
+    @z.getter
+    def z(self):
+        return 3
+
+
+def use(c: C, child: Child, box: Box):
+    c.x = 1
+    child.y = 1
+    box.z = 1
+    return c.x, child.y, box.z
+'''
+
+
+async def test_a_property_is_what_its_decorators_build_in_order(graph, index_file) -> None:
+    # `@B.x.setter` copies B's property, not the first base's; a later `@y.setter` / an earlier `@z.setter` in the
+    # class itself is the setter, whatever `.getter` copy comes around it.
+    await index_file("recD", "app/d.py", DONOR_AND_LOCAL, "python")
+    await _build(graph)
+    assert {(graph.blocks[e["_from"].split("/", 1)[1]]["qualifiedName"],
+             graph.blocks[e["_to"].split("/", 1)[1]]["qualifiedName"]) for e in graph.code_edges(CALLS)} == {
+        ("function:use", "method:C.x"), ("function:use", "method:B.x"),
+        ("function:use", "method:Child.y#2"), ("function:use", "method:Child.y"),
+        ("function:use", "method:Box.z#3"), ("function:use", "method:Box.z")}

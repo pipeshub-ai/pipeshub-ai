@@ -68,6 +68,9 @@ WRITE = "write"
 # The context of a Python decorator's CALLS fact: it runs where the decorated definition is written (a class body
 # for a method), not in the definition the fact hangs on.
 DECORATOR = "decorator"
+# The modifier prefix naming the class whose property a Python `@Base.x.setter` / `.getter` / `.deleter` copies
+# (`copies:Base`); a role decorator with no class (`@x.setter`) continues the class's own property.
+PROPERTY_DONOR = "copies:"
 # The modifier prefix of an explicit interface implementation (`explicit:IHandler` on C#'s
 # `Task IHandler.Handle(..)`): it implements IHandler.Handle and is no member of its own type by that name.
 EXPLICIT = "explicit:"
