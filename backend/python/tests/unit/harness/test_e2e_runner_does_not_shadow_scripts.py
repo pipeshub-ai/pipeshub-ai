@@ -21,6 +21,8 @@ ST1 = str(HERE / "test_qafinal_st1_rows.py")
 MCPE2E = str(HERE / "test_mcpe2e_runner.py")
 SIGNIN = str(HERE / "test_stack_signin.py")
 PW113 = str(HERE / "assembly" / "test_qafinal_pw113_sub_agent_tools.py")
+SMOKE_STATE = str(HERE / "test_testinfra_smoke_state.py")
+SPENDCONT = str(HERE / "test_spendcont_smoke.py")
 PROBE = '''
 from importlib.util import find_spec
 
@@ -29,11 +31,12 @@ def test_the_backend_scripts_package_is_found():
 '''
 
 
-RUNNER_TESTS = ("qa6", "st1", "mcpe2e", "signin", "pw113")
+RUNNER_TESTS = ("qa6", "st1", "mcpe2e", "signin", "pw113", "smoke_state", "spendcont")
 ORDERS = [
     ("qa6", "st1", "probe"), ("probe", "qa6", "st1"), ("st1", "probe", "qa6"),
-    # every other file that puts the runner's directory on ``sys.path``, before and after the probe
-    *((name, "probe") for name in RUNNER_TESTS[2:]), *(("probe", name) for name in RUNNER_TESTS[2:]),
+    # every other file that imports the runner, before and after the probe. ``pw113`` imports it inside its test, which runs after the probe's, so
+    # the probe-first order could never fail for it.
+    *((name, "probe") for name in RUNNER_TESTS[2:]), *(("probe", name) for name in RUNNER_TESTS[2:] if name != "pw113"),
 ]
 
 
@@ -41,7 +44,7 @@ ORDERS = [
 def test_a_scripts_import_works_whichever_order_the_runner_tests_are_collected(order, tmp_path: Path) -> None:
     probe = tmp_path / "test_probe_scripts_import.py"
     probe.write_text(PROBE)
-    files = {"qa6": QA6, "st1": ST1, "mcpe2e": MCPE2E, "signin": SIGNIN, "pw113": PW113, "probe": str(probe)}
+    files = {"qa6": QA6, "st1": ST1, "mcpe2e": MCPE2E, "signin": SIGNIN, "pw113": PW113, "smoke_state": SMOKE_STATE, "spendcont": SPENDCONT, "probe": str(probe)}
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "no:xdist", "-q", "-c", str(PYTHON / "pytest.ini"), "--rootdir", str(PYTHON), "--confcutdir", str(PYTHON),
          "--timeout=300", *(files[name] for name in order)],
