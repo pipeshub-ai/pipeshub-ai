@@ -31717,9 +31717,11 @@ components:
           type: boolean
           description: |
             False for a member of the caller's organization listed after the people linked to readable records
-            (only with `members=true`). With a name in `q`, no record the caller can read in this scope links them,
-            so a filter on them matches nothing. With an empty `q`, none of the recent records the lookup read
-            links them; an older readable record still may. The caller's own row on an empty `q` is always true.
+            (only with `members=true`). It says what the lookup checked, not what a filter on them will find:
+            with a name in `q`, no readable record in this scope links anyone the name matched; with an empty `q`,
+            none of the recent records the lookup read links them. A filter on them can still match an older
+            record, or a record linked to another person with their email. The caller's own row on an empty `q`
+            is always true.
     EntityCapabilities:
       type: object
       description: Which entity lookups the caller is served; see `GET /search/entities/capabilities`.

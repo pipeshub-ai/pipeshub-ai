@@ -79,7 +79,8 @@ const MIN_AUTHOR_QUERY = 2;
 function useAuthorOptions(connectorIds: string[] | undefined) {
   const { t } = useTranslation();
   const [people, setPeople] = useState<KnowledgeHubPerson[]>([]);
-  const [named, setNamed] = useState<Record<string, KnowledgeHubPerson>>({});
+  // Each row with the scope it was looked up in: a name holds everywhere, `linked` only in that scope.
+  const [seen, setSeen] = useState<Record<string, { row: KnowledgeHubPerson; scope: string }>>({});
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | undefined>(undefined);
   const latest = useRef<AbortController | null>(null);
@@ -104,7 +105,7 @@ function useAuthorOptions(connectorIds: string[] | undefined) {
         .then((rows) => {
           if (latest.current !== controller) return;
           setPeople(rows);
-          setNamed((known) => ({ ...known, ...Object.fromEntries(rows.map((row) => [row.id, row])) }));
+          setSeen((known) => ({ ...known, ...Object.fromEntries(rows.map((row) => [row.id, { row, scope: scopeKey }])) }));
           setMessage(rows.length === 0 ? t('filter.authorsNone') : undefined);
         })
         .catch(() => {
@@ -120,6 +121,12 @@ function useAuthorOptions(connectorIds: string[] | undefined) {
   );
 
   useEffect(() => () => latest.current?.abort(), []);
+
+  const named = useMemo(
+    () => Object.fromEntries(Object.entries(seen).map(([id, { row, scope }]) =>
+      [id, scope === scopeKey ? row : { ...row, linked: undefined }])) as Record<string, KnowledgeHubPerson>,
+    [seen, scopeKey],
+  );
 
   return { people, named, loading, message, search };
 }

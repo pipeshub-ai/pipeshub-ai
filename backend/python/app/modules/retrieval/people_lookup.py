@@ -543,7 +543,8 @@ async def add_org_members(
     active user of ``org_id``, never a service account, never someone ``listed`` already names (by id, or by an email
     one of the listed nodes holds). A typed ``q`` keeps the members the people filter's name rules name (exact or
     prefix). ``linked`` false says only that ``listed`` does not name them: with a typed ``q`` no readable record in
-    scope links them, with an empty ``q`` none of the recent records ``lookup_recent_people`` read does. Only members
+    scope links anyone the name matched, with an empty ``q`` none of the recent records ``lookup_recent_people``
+    read does. A filter on them can still match a record linked to another node with their email. Only members
     are added: a non-member is listed only through a readable record.
 
     shortcut: reads every active member of the org per lookup, under ``DEADLINE_SECONDS``; move to a paged, searched
@@ -558,7 +559,9 @@ async def add_org_members(
         return listed[:cap]
     deadline = time.monotonic() + DEADLINE_SECONDS
     try:
-        docs = await _within_deadline(graph_provider.get_users(org_id, active=True, raise_on_error=True), deadline)
+        # Not active=True: the stores read that as isActive == true, and a member written before the field existed
+        # has none. is_live_identity below drops the removed and disabled ones.
+        docs = await _within_deadline(graph_provider.get_users(org_id, active=False, raise_on_error=True), deadline)
         members = [
             {"id": str(d.get("_key") or d.get("id") or ""), "collection": _USERS, "fullName": d.get("fullName"),
              "firstName": d.get("firstName"), "lastName": d.get("lastName"), "email": d.get("email")}

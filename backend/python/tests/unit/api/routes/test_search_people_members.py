@@ -94,10 +94,10 @@ async def test_limit_counts_the_whole_list_linked_first() -> None:
     assert [p["id"] for p in await _call(world, limit=3)] == [ME_KEY, "u-priya", "u-bob"]
 
 
-async def test_reads_only_the_callers_org_and_its_active_members() -> None:
+async def test_reads_only_the_callers_org_and_judges_liveness_itself() -> None:
     graph = graph_of(World(users=[ADA]))
     await _call(World(users=[ADA]), graph=graph)
-    graph.get_users.assert_awaited_once_with(ORG, active=True, raise_on_error=True)
+    graph.get_users.assert_awaited_once_with(ORG, active=False, raise_on_error=True)
 
 
 @pytest.mark.parametrize("doc", [
@@ -237,3 +237,16 @@ async def test_a_full_page_of_person_nodes_is_a_failed_read() -> None:
     listed = [{"id": "p-out", "name": "Out Side", "isCurrentUser": False}]
     with pytest.raises(PermissionVerificationUnavailableError):
         await add_org_members(graph, ORG, listed, q="", limit=20, caller_nodes=[])
+
+
+async def test_a_member_written_before_is_active_existed_is_listed() -> None:
+    """The stores' active filter needs isActive == true; a member node without the field is still live."""
+    rows = [
+        {"_key": "u-old", "orgId": ORG, "fullName": "Old Timer", "email": "old@acme.test"},
+        {"_key": "u-gone", "orgId": ORG, "fullName": "Gone Away", "email": "gone@acme.test", "isActive": False},
+    ]
+    graph = MagicMock()
+    graph.get_users = AsyncMock(side_effect=lambda org, *, active=True, raise_on_error=False:
+                                [r for r in rows if not active or r.get("isActive") is True])
+    got = await add_org_members(graph, ORG, [], q="", limit=20, caller_nodes=[])
+    assert [p["id"] for p in got] == ["u-old"]
