@@ -33285,7 +33285,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if user_ids:
                 user_keys = []
                 for uid in user_ids:
-                    user = await self.get_user_by_user_id(uid)
+                    user = await self.get_user_by_user_id(uid, org_id=org_id)
                     if user:
                         user_keys.append(user.get("id") or user.get("_key"))
 
@@ -33723,6 +33723,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                     op="update_agent_template")
             return False
 
+    async def _linked_app_org(self, connector_id: str, transaction: str | None = None) -> str | None:
+        """The organisation of app ``connector_id`` as ``cypher_app_org`` reads it: its ``orgId``, else the one organisation
+        linked to it. None when it has neither."""
+        rows = await self.client.execute_query(
+            f"MATCH (app:App {{id: $connector_id}}) RETURN {cypher_app_org('app')} AS org LIMIT 1",
+            parameters={"connector_id": connector_id}, txn_id=transaction,
+        )
+        org = rows[0].get("org") if rows else None
+        return org if isinstance(org, str) and org else None
+
     async def get_app_creator_user(self, connector_id: str, transaction: str | None = None) -> User | None:
         """
         Get the creator user for an app by connectorId.
@@ -33734,9 +33744,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             created_by = app.get("createdBy")
             if not created_by:
                 return None
-            user_doc = await self.get_user_by_user_id(
-                user_id=created_by
-            )
+            # An app the orgId backfill has not reached stores none: its organisation is the one linked to it
+            # (``cypher_app_org``). An app of no single organisation has no creator here.
+            org_id = app.get("orgId") or await self._linked_app_org(connector_id, transaction)
+            if not org_id:
+                return None
+            user_doc = await self.get_user_by_user_id(user_id=created_by, org_id=org_id)
             if not user_doc:
                 return None
             return User.from_arango_user(user_doc)

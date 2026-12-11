@@ -660,7 +660,7 @@ class TestWhoTheLinkHangsOff:
 
         await _link(_processor(tx))
 
-        tx.get_user_by_user_id.assert_awaited_once_with("admin-user-id", raise_on_error=True)
+        tx.get_user_by_user_id.assert_awaited_once_with("admin-user-id", raise_on_error=True, org_id="org-1")
         tx.upsert_authenticated_as.assert_awaited_once_with("admin-key", "src-key", CONNECTOR, "org-1")
 
     @pytest.mark.parametrize("app", [None, MagicMock(authenticated_by=None), MagicMock(authenticated_by="")])
@@ -670,7 +670,7 @@ class TestWhoTheLinkHangsOff:
 
         await _link(_processor(tx))
 
-        tx.get_user_by_user_id.assert_awaited_once_with(CREATED_BY, raise_on_error=True)
+        tx.get_user_by_user_id.assert_awaited_once_with(CREATED_BY, raise_on_error=True, org_id="org-1")
         tx.upsert_authenticated_as.assert_awaited_once_with("creator-key", "src-key", CONNECTOR, "org-1")
 
     async def test_the_authenticators_own_email_matching_removes_the_link(self) -> None:
@@ -976,7 +976,7 @@ class TestAuthenticatorUser:
         user = await proc.get_app_authenticator_user(CONNECTOR, CREATED_BY)
 
         assert user["email"] == "admin@x.com"
-        tx.get_user_by_user_id.assert_awaited_once_with("admin-user-id", raise_on_error=True)
+        tx.get_user_by_user_id.assert_awaited_once_with("admin-user-id", raise_on_error=True, org_id="org-1")
 
     async def test_instances_without_the_field_fall_back_to_the_creator(self) -> None:
         tx = _tx_store()
@@ -984,7 +984,7 @@ class TestAuthenticatorUser:
 
         await proc.get_app_authenticator_user(CONNECTOR, CREATED_BY)
 
-        tx.get_user_by_user_id.assert_awaited_once_with(CREATED_BY, raise_on_error=True)
+        tx.get_user_by_user_id.assert_awaited_once_with(CREATED_BY, raise_on_error=True, org_id="org-1")
 
     async def test_nobody_to_read_answers_an_empty_user(self) -> None:
         tx = _tx_store()
