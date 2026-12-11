@@ -228,6 +228,30 @@ class TestPersonalConnectorLifecycle:
         c.repos.timestamps.schedule.assert_called_once()
         assert c.record_sync_point.org_id == c.data_entities_processor.org_id
 
+    async def test_run_sync_forgets_the_previous_runs_pin_targets_once_the_filters_are_reloaded(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The personal connector's twin of the team connector's: an earlier run's resolved pin targets must not answer reads once the
+        saved pins are reloaded, whatever the sync does next."""
+        c = make_mock_connector()
+        c.creator_email = "me@example.com"
+        c.created_by = "user-1"
+        order: list[str] = []
+        c.repos.timestamps.cancel = AsyncMock()
+        c.repos.timestamps.schedule = MagicMock()
+        c.projects.sync_all_repos = AsyncMock(side_effect=lambda: order.append("projects"))
+        c.projects.failures = []
+        c.ensure_creator_user_app_relation = AsyncMock(side_effect=lambda: order.append("relation"))
+        c.repos.forget_targets = MagicMock(side_effect=lambda: order.append("forget"))
+
+        async def load(*_a: object, **_k: object) -> tuple[dict, dict]:
+            order.append("load")
+            return {}, {}
+
+        monkeypatch.setattr(personal_mod, "load_connector_filters", load)
+        await GithubConnector.run_sync(c)
+        assert order[:3] == ["load", "forget", "relation"]
+
     async def test_run_sync_loads_creator_email_when_missing(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

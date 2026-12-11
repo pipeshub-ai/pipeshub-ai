@@ -1,11 +1,13 @@
-"""Path matching that equals git's, for the exclude filter of the code connectors.
+"""Path matching that equals git's, for the exclude and include filters of the code connectors.
 
-The exclude rule, checked against real git in the tests:
+Two rules, both checked against real git in the tests:
 
 * **Exclude** (gitignore semantics, ``PathMatcher``): a pattern ending in ``/`` applies to directories only; a pattern
   with a slash other than a trailing one is anchored at the repository root, one without matches a name at any depth;
   a directory that matches excludes everything below it. Every ancestor of a path is tested as a directory, without a
   trailing slash, then the path itself with its own type.
+* **Include** (root-anchored glob pathspec, ``spec_selects`` / ``spec_viable``): a path is selected when the spec
+  matches the path, or a directory above it, whole.
 
 git matches **bytes** (``?`` and a character class are one byte, a name is compared byte for byte). The matchers here
 compile to ``bytes`` patterns and match the UTF-8 form of a path, so a multi-byte name behaves as it does in git.
@@ -26,7 +28,7 @@ from typing import TYPE_CHECKING, Final
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-__all__ = ["PathMatcher", "compile_all", "refusal"]
+__all__ = ["PathMatcher", "compile_all", "compile_spec", "refusal", "spec_refusal", "spec_selects", "spec_viable", "tokens_select", "tokens_viable"]
 
 # Inside a class these mean something to one reader and not to the other: refused.
 _BAD_IN_CLASS: Final = frozenset("][\\:/!^-")
@@ -139,6 +141,13 @@ def refusal(pattern: str) -> str | None:
     except _Refused as why:
         return str(why)
     return None
+
+
+def spec_refusal(spec: str) -> str | None:
+    """Why an include spec is not admitted: the exclude grammar, and no ``:`` (git reads it as pathspec magic)."""
+    if ":" in spec:
+        return "a `:` (git reads it as pathspec magic)"
+    return refusal(spec)
 
 
 def _byte_class(token: _Token) -> bytes:
@@ -285,6 +294,46 @@ class PathMatcher:
             if any(accepted[:-1]) or (accepted[-1] and (is_dir or not dir_only)):
                 return True
         return False
+
+
+# ---- include: root-anchored glob pathspecs -------------------------------------------------------------------------
+
+def _spec_segments(spec: str) -> list[str]:
+    return spec.strip("/").split("/")
+
+
+def compile_spec(spec: str) -> _Tokens:
+    """A spec compiled once: a policy holds its repository's specs, so nothing is cached behind a fixed-size table."""
+    return _Tokens.of(_spec_segments(spec))
+
+
+def _parts(path: str) -> list[bytes]:
+    return path.strip("/").encode("utf-8", "surrogateescape").split(b"/")
+
+
+def tokens_select(tokens: _Tokens, path: str) -> bool:
+    """Whether compiled spec ``tokens`` select the path: they match it, or a directory above it, whole."""
+    return any(_accepting_prefixes(tokens, _parts(path)))
+
+
+def tokens_viable(tokens: _Tokens, folder: str) -> bool:
+    """Whether some path under ``folder`` could be selected (no false negative): used by a walk that cannot see the files."""
+    states = _closure(tokens, {0})
+    for part in _parts(folder):
+        states = _advance(tokens, states, part)
+        if not states:
+            return False
+    return True
+
+
+def spec_selects(spec: str, path: str) -> bool:
+    """``tokens_select`` for a one-off spec text (tests, tools); policies hold compiled specs instead."""
+    return tokens_select(compile_spec(spec), path)
+
+
+def spec_viable(spec: str, folder: str) -> bool:
+    """``tokens_viable`` for a one-off spec text."""
+    return tokens_viable(compile_spec(spec), folder)
 
 
 def compile_all(patterns: Sequence[str]) -> PathMatcher:
