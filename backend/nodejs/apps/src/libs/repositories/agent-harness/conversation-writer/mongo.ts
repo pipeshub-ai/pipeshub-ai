@@ -45,13 +45,14 @@ import {
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import { ANSWER_ROW_TYPES, isAnswerRow } from './answer-rows';
 import { hostRowFields } from '../../../../modules/agent-harness/application/host-answer-fields';
+import { pinsHistory } from '../../../../modules/agent-harness/domain/admission';
 
 /** `message` with the fields its run's host stores on it (`hostRowFields`); unchanged for any other run. */
 export const withHostFields = <M extends object>(
   run: HarnessRun,
   message: M,
 ): M =>
-  run.turnRows === undefined
+  run.turnRows === undefined && !pinsHistory(run)
     ? message
     : {
         ...message,

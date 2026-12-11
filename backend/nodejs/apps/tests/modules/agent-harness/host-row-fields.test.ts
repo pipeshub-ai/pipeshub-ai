@@ -163,6 +163,11 @@ describe('the fields a host stores on the rows of a turn it pinned (hostRowField
     const row = { messageType: 'tool_call', content: '' };
     expect(withHostFields(runOf(), row)).to.equal(row);
     expect(withHostFields(hosted(), row)).to.deep.equal({ ...row, ...HOST, inReplyTo: QUESTION_ID, runId: 'run-1' });
+    // A pinned run whose host gave no row fields: its failure row is stored unknown too, any other row as it is.
+    const pinned = runOf({ requires: { foldVersion: 1, features: [PINNED_HISTORY_FEATURE] } } as Partial<HarnessRun>);
+    const failure = { messageType: 'error', content: 'It failed.' };
+    expect(withHostFields(pinned, failure)).to.deep.equal({ ...failure, label: UNKNOWN });
+    expect(withHostFields(pinned, row)).to.deep.equal(row);
   });
 });
 

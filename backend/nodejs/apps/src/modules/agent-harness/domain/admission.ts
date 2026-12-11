@@ -560,8 +560,9 @@ export const pinsHistory = (run: Pick<HarnessRun, 'requires'>): boolean =>
   (run.requires?.features ?? []).includes(PINNED_HISTORY_FEATURE);
 
 /**
- * An earlier run's stored label as a later run's history joins it. A pinned run's label counts its own work only, not
- * the turns its host pinned, yet a later run's model reads its answer: it joins as unknown, never as complete.
+ * A run's stored label as anything but its host reads it: a later run's history join, a memory it wrote. A pinned
+ * run's label counts its own work only, not the turns its host pinned, yet its answer and what it remembers can carry
+ * them: it reads as unknown, never as complete.
  */
 export const earlierRunLabel = (
   run: Pick<HarnessRun, 'requires'> | { requires?: unknown },
