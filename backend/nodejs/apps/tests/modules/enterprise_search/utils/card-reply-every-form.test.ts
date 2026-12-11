@@ -15,9 +15,12 @@ import { redactMessagesFor } from '../../../../src/modules/enterprise_search/uti
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import {
   answersACard,
+  CARD_ANSWER_FIELDS,
   RECORD_CHOICE_QUESTION,
   storedCardReply,
 } from '../../../../src/libs/utils/card-options-access'
+import { MESSAGE_LABEL_FIELDS } from '../../../../src/libs/repositories/conversation/message-label-fields'
+import { buildUserQueryMessage, keptCardReply } from '../../../../src/modules/enterprise_search/utils/utils'
 
 /**
  * A reply to a question card or to a block of answer choices is its author's: whatever form it was stored in, every
@@ -132,6 +135,14 @@ const FORMS: Form[] = [
     },
   },
   {
+    name: 'a typed answer to an open card, stored as its words with no ids',
+    turn: () => {
+      const card = cardRow([{ uuid: 'q-3', question: 'Which region?', options: [{ id: 'q3-o1', label: PICKED }] }])
+      const reply = row({ messageType: 'user_query', content: PICKED, openCardReply: true })
+      return { asked: [row({ messageType: 'user_query', content: 'Plan it' }), card], reply, ids: [] }
+    },
+  },
+  {
     name: "an approval card's decision",
     turn: () => ({
       asked: [row({ messageType: 'user_query', content: 'Send it' })],
@@ -223,6 +234,53 @@ describe('a reply to a card or a block of answer choices, in every stored form',
     })
   }
 
+  it('text typed after a card that expired (`openCardReply: false`) is a request of its own: every reader reads it', async function () {
+    this.timeout(60_000)
+    stubAccess()
+    const card = cardRow([{ uuid: 'q-4', question: 'Which region?', options: [{ id: 'q4-o1', label: 'Europe' }] }])
+    const typed = 'And what about the budget?'
+    const reply = row({ messageType: 'user_query', content: typed, openCardReply: false })
+    expect(answersACard(reply)).to.equal(false)
+    for (const [where, got] of await othersViews([row({ messageType: 'user_query', content: 'Plan it' }), card, reply], reply)) {
+      expect(got.content, where).to.equal(typed)
+    }
+  })
+
+  describe('the fields a writer sets on a card answer are the ones the test reads', () => {
+    it('names each field, and a row carrying any one of them answers a card', () => {
+      expect([...CARD_ANSWER_FIELDS]).to.have.members(['answersCard', 'answers', 'openCardReply'])
+      const answering: Record<(typeof CARD_ANSWER_FIELDS)[number], unknown> = {
+        answersCard: 'card-1',
+        answers: [{ questionUuid: 'q-1', optionIds: ['o-1'] }],
+        openCardReply: true,
+      }
+      for (const field of CARD_ANSWER_FIELDS) {
+        expect(answersACard({ messageType: 'user_query', content: 'Europe', [field]: answering[field] }), field).to.equal(true)
+      }
+    })
+
+    it('the label read the share check uses reads every one of them', () => {
+      for (const field of CARD_ANSWER_FIELDS) expect(MESSAGE_LABEL_FIELDS as readonly string[], field).to.include(field)
+    })
+
+    it('a stored question gains no field for a card answer beyond the list', () => {
+      const plain = buildUserQueryMessage('Europe')
+      const answered = buildUserQueryMessage('Europe', undefined, undefined, undefined, undefined, { openCardReply: true }, [
+        { questionUuid: 'q-1', optionIds: ['o-1'] },
+      ])
+      const added = Object.keys(answered).filter((k) => !(k in plain))
+      expect(added.every((k) => (CARD_ANSWER_FIELDS as readonly string[]).includes(k)), added.join(',')).to.equal(true)
+      expect(answersACard(answered)).to.equal(true)
+    })
+
+    it('what keptCardReply decides for a reply is the query and fields from the list', () => {
+      // Fails to compile when keptCardReply returns a field the list does not name.
+      type Extra = Exclude<keyof Awaited<ReturnType<typeof keptCardReply>>, 'query' | (typeof CARD_ANSWER_FIELDS)[number]>
+      const covered: [Extra] extends [never] ? true : false = true
+      expect(covered).to.equal(true)
+    })
+  })
+
   it('a pick of records is stored in the neutral form, never with the words the client sent', () => {
     const block = blockRow([{ id: 'rp-o1', recordId: 'rec-1' }, { id: 'rp-o2', recordId: 'rec-2' }])
     const messages = [row({ messageType: 'user_query', content: 'Summarise' }), block]
@@ -259,11 +317,15 @@ describe('a reply to a card or a block of answer choices, in every stored form',
           : rand(2) === 0
             ? blockRow([{ id: pick, ...(rand(2) === 0 ? { recordId: `rec-${i}` } : {}) }, { id: `other-${i}` }])
             : row({ messageType: 'bot_response', content: 'Plain answer.', sourcesRead: null })
+      // Ids, or none and typed while the card was open (as keptCardReply stores a typed answer).
+      const typed = rand(3) === 0
       const reply = row({
         messageType: 'user_query',
         content: contents[rand(contents.length)],
         ...(rand(2) === 0 && { answersCard: before._id }),
-        answers: [{ questionUuid: rand(2) === 0 ? 'blk-1' : `q-${i}`, optionIds: [pick] }],
+        ...(typed
+          ? { openCardReply: true }
+          : { answers: [{ questionUuid: rand(2) === 0 ? 'blk-1' : `q-${i}`, optionIds: [pick] }] }),
       })
       const rows = [row({ messageType: 'user_query', content: 'Start' }), before, reply]
       stubAccess()
@@ -272,6 +334,7 @@ describe('a reply to a card or a block of answer choices, in every stored form',
         expect(got, label).to.not.have.property('answers')
         expect(JSON.stringify(got), label).to.not.include(pick)
         expect(JSON.stringify(got), label).to.not.include('optionIds')
+        expect(JSON.stringify(got), label).to.not.include(PICKED)
       }
       sinon.restore()
       resetVisibility()

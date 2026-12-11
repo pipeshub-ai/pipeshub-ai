@@ -29,6 +29,7 @@ export interface CardMessage {
   tools?: unknown[];
   parts?: unknown[];
   answers?: unknown;
+  openCardReply?: unknown;
   answerChoices?: unknown;
 }
 
@@ -44,20 +45,30 @@ export const CARD_ANSWER_TEXT =
   /^[\s\x1c-\x1f\x85]*(?:User selections:|Tool approval:[\s\x1c-\x1f\x85]*(?:allow|deny)[\s\x1c-\x1f\x85]*$)/u;
 
 /**
- * Whether a stored user message answers a card or a block of answer choices, in any form it is stored in: bound to the
- * card it answers (`answersCard`), carrying the option ids it picked (`answers`, kept only when they checked against a
- * saved card or block), or in the words the app answers a card with. The one test every view uses: the reader view,
- * the model history and the stored form all read a reply by it, so a form one of them knows is one all of them know.
+ * Every field a writer sets on a stored user message to say it answers a card or a block of answer choices: the card it
+ * was bound to (`answersCard`), the option ids that checked (`answers`), and whether text typed after an open card
+ * answered it (`openCardReply`; false says the text is a request of its own). `answersACard` reads each one, and the
+ * reader check's label read (`MESSAGE_LABEL_FIELDS`) reads them all.
+ */
+export const CARD_ANSWER_FIELDS = ['answersCard', 'answers', 'openCardReply'] as const;
+
+/**
+ * Whether a stored user message answers a card or a block of answer choices, in any form it is stored in: by one of
+ * `CARD_ANSWER_FIELDS` (bound to its card, the option ids it picked, or typed while the card was open), or in the
+ * words the app answers a card with. The one test every view uses: the reader view, the model history and the stored
+ * form all read a reply by it, so a form one of them knows is one all of them know.
  */
 export const answersACard = (row: {
   messageType?: unknown;
   answersCard?: unknown;
   answers?: unknown;
+  openCardReply?: unknown;
   content?: unknown;
 }): boolean =>
   row.messageType === 'user_query' &&
   (row.answersCard != null ||
     (Array.isArray(row.answers) && row.answers.length > 0) ||
+    row.openCardReply === true ||
     (typeof row.content === 'string' && CARD_ANSWER_TEXT.test(row.content)));
 
 /** The one question a card of records asks, as it is stored and shown (the server's pre-run questions ask it). */
@@ -644,7 +655,8 @@ export const rowsBefore = <M extends CardMessage>(
 
 /**
  * Whether a user message is a reply to a question card: any stored form `answersACard` knows, or a message sent after a
- * turn whose rows hold a card or a block (`earlier`: those rows, see `rowsBefore`; a single row is read as the turn).
+ * turn whose rows hold a card or a block (`earlier`: those rows, see `rowsBefore`; a single row is read as the turn),
+ * unless it was stored as a request of its own (`openCardReply: false`, decided from the saved card when it was sent).
  */
 export const isCardReply = (
   message: CardMessage,
@@ -653,7 +665,11 @@ export const isCardReply = (
   if (message.messageType !== 'user_query') return false;
   const rows =
     earlier === undefined ? [] : Array.isArray(earlier) ? earlier : [earlier];
-  return answersACard(message) || rows.some((row: CardMessage) => holdsCard(row));
+  return (
+    answersACard(message) ||
+    (message.openCardReply !== false &&
+      rows.some((row: CardMessage) => holdsCard(row)))
+  );
 };
 
 /** How a tapped reply or an approval's answer starts, after the whitespace Python's `str.lstrip()` removes. */

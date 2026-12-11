@@ -380,6 +380,10 @@ export interface MessageLabelRow {
   removedAt?: Date;
   /** A question that answers a card: the card it was bound to when it was sent. A store that binds none leaves it out. */
   answersCard?: string;
+  /** A card reply's option ids (`IMessage.answers`): it answers a card. */
+  answers?: unknown[];
+  /** Whether text typed after a card answered it (`IMessage.openCardReply`). */
+  openCardReply?: boolean;
   /** The agents the row is kept to the users of (`IMessage.agentUsersOnly`). A store that keeps none leaves it out. */
   agentUsersOnly?: string[];
 }
