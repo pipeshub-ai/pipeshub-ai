@@ -140,8 +140,9 @@ env_assignments() {
 # installer writes it, so later runs (--stop, --upgrade, ...) keep using them.
 # Read through env_assignments, as Compose reads the file: an `export KEY=` line counts, a line inside a quoted value does not.
 _saved_env_val() { [[ -f "$ENV_FILE" ]] && env_assignments "$ENV_FILE" | grep -E "^$1=" | tail -1 | cut -d= -f2- || true; }
-# Whether the saved .env assigns KEY, even to an empty value.
-_saved_env_has() { [[ -f "$ENV_FILE" ]] && env_assignments "$ENV_FILE" | grep -qE "^$1="; }
+# Whether the saved .env assigns KEY, even to an empty value. The stream is read to its end: under pipefail a grep -q
+# that stops at the first match would leave awk writing into a closed pipe, and a large .env would read as "absent".
+_saved_env_has() { [[ -f "$ENV_FILE" && -n "$(env_assignments "$ENV_FILE" | grep -E "^$1=" | tail -n 1)" ]]; }
 # A .env value as Compose reads it: KEY="value" and KEY='value' without the quotes (and anything after the closing
 # one, such as a comment), an unquoted value without a ` # comment` and the blanks before it.
 _unquote() {

@@ -3693,6 +3693,11 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   check_exact "a saved LOCAL_LLM_MEMORY_LIMIT wins over PIPESHUB_ENV_EXTRA" "$out" "20480"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_RAW='export LOCAL_LLM_MEMORY_LIMIT=20G'; saved; rec)"
   check_exact "a saved export LOCAL_LLM_MEMORY_LIMIT line is the one sized for" "$out" "8192"
+  # Past the pipe buffer: the key comes first and 48 KB of other assignments follow it.
+  _filler="$(for i in $(seq 1 1600); do printf 'FILLER_%04d=0123456789abcdef0123\n' "$i"; done)"
+  out="$(set -o pipefail; FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G
+    S_RAW="export LOCAL_LLM_MEMORY_LIMIT=20G"$'\n'"$_filler"; saved; rec)"
+  check_exact "a saved limit before 48 KB of other settings is still the one sized for" "$out" "8192"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_RAW="NOTE='first"$'\n'"LOCAL_LLM_MEMORY_LIMIT=20G"$'\n'"last'"; saved; rec)"
   check_exact "a LOCAL_LLM_MEMORY_LIMIT line inside a saved multi-line value is not a setting" "$out" "16384"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G; S_LIMIT=; saved; rec)"
