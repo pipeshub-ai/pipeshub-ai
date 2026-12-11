@@ -262,7 +262,7 @@ export class MongoWorkspaceWriterStore implements WorkspaceWriterStore {
             updatedAt: now,
           },
         },
-        { upsert: true, new: false, ...MAJORITY_WRITE },
+        { upsert: true, returnDocument: 'before', ...MAJORITY_WRITE },
       ).lean();
       const renewed =
         prior !== null && prior.runId === lease.runId && prior.expiresAt > now;
@@ -350,7 +350,12 @@ export class MongoWorkspaceKeyStore implements WorkspaceKeyStore {
           },
         },
       ],
-      { updatePipeline: true, upsert: true, new: false, ...MAJORITY_WRITE },
+      {
+        updatePipeline: true,
+        upsert: true,
+        returnDocument: 'before',
+        ...MAJORITY_WRITE,
+      },
     ).lean();
     return prior?.wrapped != null;
   }
