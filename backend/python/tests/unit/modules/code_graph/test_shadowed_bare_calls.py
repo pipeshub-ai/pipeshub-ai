@@ -116,6 +116,51 @@ async def test_a_bare_call_in_a_method_is_the_module_function_not_a_same_named_m
     assert not _callers_of(graph, edges, "method:Expr.simplify")
 
 
+CLASS_BODY = b'''
+def deco(f):
+    return f
+
+
+class K:
+    def deco(f):
+        return f
+
+    @deco
+    def m(self):
+        return 1
+
+    helper = deco(m)
+
+    def _g(self):
+        return 1
+
+    def _s(self, value):
+        pass
+
+    x = property(_g, _s)
+    table = {"m": m}
+
+    def later(self):
+        return deco(self)
+'''
+
+
+async def test_class_body_code_reaches_the_class_own_earlier_definitions(graph, index_file) -> None:
+    # A class body runs in the class namespace, top-down: decorators, field values and tables see its methods,
+    # while a method body (`later`) does not.
+    await index_file("recK", "app/k.py", CLASS_BODY, "python")
+    await _build(graph)
+
+    def edges(relation: str) -> set[tuple[str, str]]:
+        return {tuple(graph.blocks[e[k].split("/", 1)[1]]["qualifiedName"] for k in ("_from", "_to"))
+                for e in graph.code_edges(relation)}
+    assert edges(CALLS) == {("method:K.m", "method:K.deco"), ("field:K.helper", "method:K.deco"),
+                            ("method:K.later", "function:deco")}
+    assert edges(RecordRelations.INDIRECT_CALL.value) == {
+        ("field:K.helper", "method:K.m"), ("field:K.x", "method:K._g"), ("field:K.x", "method:K._s"),
+        ("field:K.table", "method:K.m")}
+
+
 TS = b'''
 import { helper } from "./helpers";
 
