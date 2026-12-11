@@ -94,3 +94,26 @@ async def test_a_dry_run_in_slices_writes_nothing_and_counts_every_slice(monkeyp
     assert graph.code_edges() == []
     real = await _build(graph, 1, monkeypatch)
     assert dry.edges_written == real.edges_written == len(graph.code_edges())
+
+
+# Two impls in two files put the same IMPLEMENTS edge on the type in a third: one pass writes it once.
+_RUST_IMPLS = {
+    "core/src/lib.rs": b"pub mod runner;\npub mod engine;\npub mod small;\npub mod wide;\n",
+    "core/src/runner.rs": b"pub trait Runner<T> { fn run(&self, value: T); }\n",
+    "core/src/engine.rs": b"pub struct Engine {}\n",
+    "core/src/small.rs": b"use crate::runner::Runner;\nuse crate::engine::Engine;\n"
+                         b"impl Runner<u8> for Engine { fn run(&self, value: u8) {} }\n",
+    "core/src/wide.rs": b"use crate::runner::Runner;\nuse crate::engine::Engine;\n\n\n"
+                        b"impl Runner<u16> for Engine { fn run(&self, value: u16) {} }\n",
+}
+
+
+async def test_an_edge_two_slices_find_on_a_third_file_s_block_is_written_once(graph, index_file, monkeypatch) -> None:
+    for i, (path, src) in enumerate(_RUST_IMPLS.items()):
+        await index_file(f"r{i}", path, src, "rust")
+    sliced_result = await _build(graph, 1, monkeypatch)
+    sliced = _written(graph)
+    whole_result = await _build(graph, _WHOLE, monkeypatch)
+    assert whole_result.edges_by_type.get(RecordRelations.IMPLEMENTS.value) == 1
+    assert _counts(sliced_result) == _counts(whole_result)
+    assert sliced == _written(graph)

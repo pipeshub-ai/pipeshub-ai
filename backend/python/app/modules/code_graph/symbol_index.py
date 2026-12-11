@@ -44,7 +44,10 @@ def _version(value: str) -> tuple[int, ...]:
 _NO_FACTS: tuple[dict, ...] = ()
 _NO_TABLE: Mapping[str, Any] = MappingProxyType({})
 # modifiers combinations repeat across a repo ("static", "declaration"): one tuple per combination.
+# Bounded: C++ modifiers hold type names (`returns:Conn`), so one repo after another would grow it
+# for the life of the process; emptied when full, rows keep the tuples they share.
 _MODIFIER_SETS: dict[tuple[str, ...], tuple[str, ...]] = {}
+_MODIFIER_SETS_MAX = 4096
 
 
 def _ensure_list(value: object) -> list[dict] | tuple[dict, ...]:
@@ -69,7 +72,11 @@ def _ensure_str_list(value: object) -> tuple[str, ...]:
 
 def _modifiers(value: object) -> tuple[str, ...]:
     found = _ensure_str_list(value)
-    return _MODIFIER_SETS.setdefault(found, found) if found else ()
+    if not found:
+        return ()
+    if found not in _MODIFIER_SETS and len(_MODIFIER_SETS) >= _MODIFIER_SETS_MAX:
+        _MODIFIER_SETS.clear()
+    return _MODIFIER_SETS.setdefault(found, found)
 
 
 def _ensure_dict(value: object) -> Mapping[str, Any]:

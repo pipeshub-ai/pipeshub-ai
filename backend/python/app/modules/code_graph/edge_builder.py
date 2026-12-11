@@ -491,6 +491,10 @@ class _Builder:
         self.edges: dict[tuple[str, str, str], tuple[str, str | None, int | None]] = {}
         # (from, to, INDIRECT_CALL) -> the value's position (argument, collection, ...).
         self.edge_context: dict[tuple[str, str, str], str] = {}
+        # Edges an earlier slice of a full build wrote from a block outside its own files (a Rust
+        # `impl` puts IMPLEMENTS on the type's block): a later slice finding one again skips it,
+        # as one pass would.
+        self.written_from_elsewhere: set[tuple[str, str, str]] = set()
         self.external_nodes: dict[str, dict] = {}
         # Files whose import bindings a resolution read but this build did not bind.
         self.bindings_missing: dict[str, set[str]] = {}
@@ -567,6 +571,8 @@ class _Builder:
         self._scoped_macros.clear()
         self._outside_imports.clear()
         self.index.c_visible.clear()
+        self.index.c_paired.clear()
+        self.index.__dict__.pop("_c_scope", None)
         self.index.__dict__.pop("_c_scope_sets", None)
 
     def track_unloaded(self, reresolve: set[str], types_loaded: set[str]) -> None:
@@ -606,7 +612,7 @@ class _Builder:
         if relation in _CALL_RELATIONS and self._uncallable(to_key.partition("/")[2]):
             return
         dedup = (from_key, to_key, relation)
-        if dedup in self.edges:
+        if dedup in self.edges or dedup in self.written_from_elsewhere:
             return
         if relation == _INDIRECT:  # a value may run later, or never: whatever rung found it
             confidence = CONFIDENCE_INFERRED
@@ -3203,6 +3209,10 @@ async def _build_full_in_chunks(
 
         async def flush(records: set[str]) -> None:
             nonlocal written
+            if records:
+                builder.written_from_elsewhere.update(
+                    key for key in builder.edges
+                    if index.record_by_block.get(key[0].partition("/")[2]) not in records)
             edges = await asyncio.to_thread(builder.prune_dangling)
             called_fields = builder.called_field_records(edges)
             known = (called_fields & reresolve) | \

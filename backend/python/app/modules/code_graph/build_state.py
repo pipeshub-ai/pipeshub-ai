@@ -405,10 +405,12 @@ class BuildStateStore:
         """The repo is past the size a build may load. It stays owed and is counted
         again a day later: cleared, it was never built after the limit was raised
         until a file of it changed (torvalds/linux)."""
-        return await self._settle(org_id, record_group_id, lease_token, lambda _: {
+        return await self._settle(org_id, record_group_id, lease_token, lambda now: {
             "edgeBuildStatus": BuildOutcome.TOO_LARGE.value,
             "edgeBuildPending": True,
-            "edgeBuildNextAttemptAt": started_at_ms + _TOO_LARGE_RECHECK_MS,
+            # A request made while it was counted (a deletion may have shrunk it) is served at once.
+            "edgeBuildNextAttemptAt": None if still_owed(now, started_at_ms, start.request_id)
+            else started_at_ms + _TOO_LARGE_RECHECK_MS,
             "edgeBuildLastError": reason[:500],
         })
 

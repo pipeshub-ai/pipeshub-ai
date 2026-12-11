@@ -6,6 +6,7 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.modules.code_graph import build_state
 from app.modules.code_graph.build_state import (
+    REQUEST_IN_FLIGHT_MS,
     BuildOutcome,
     BuildState,
     BuildStateStore,
@@ -263,6 +264,22 @@ class TestLifecycle:
         assert state.pending
         assert not is_due(state, 200 + 23 * 3600_000)
         assert is_due(state, 200 + 24 * 3600_000)
+
+    @pytest.mark.asyncio
+    async def test_a_request_made_while_too_large_was_counted_waits_no_day(self) -> None:
+        """A deletion may have shrunk the repo under the limit after it was counted."""
+        points = FakeSyncPoints()
+        store = _store(points)
+        await store.mark_requested(ORG, CONN, REPO, 100)
+        start = await store.begin(ORG, CONN, REPO, "l1")
+        await store.mark_requested(ORG, CONN, REPO, 300)
+        await store.settle_too_large(ORG, REPO, lease_token="l1", start=start,
+                                     started_at_ms=200, reason="400000 blocks")
+        state = await store.read_or_empty(ORG, REPO)
+        assert graph_status(state) is GraphStatus.TOO_LARGE
+        assert state.pending
+        assert state.next_attempt_at is None
+        assert is_due(state, 301 + REQUEST_IN_FLIGHT_MS)
 
     @pytest.mark.asyncio
     async def test_a_full_request_made_during_a_full_build_stays_owed(self) -> None:
