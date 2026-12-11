@@ -239,6 +239,7 @@ on:
       - 'backend/python/tests/unit/attempt_start.py'
       - 'backend/python/tests/unit/agents/adapter/conftest.py'
       - 'backend/python/tests/unit/agents/adapter/support/scripted_transport.py'
+      - 'backend/python/tests/unit/connectors/api/test_router_update_config.py'
       - 'backend/python/tests/unit/agents/actions/knowledge_graph/policy_fakes.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/bodies.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/fake_storage.py'
@@ -476,6 +477,14 @@ jobs:
             tests: tests/integration/kv
             select: etcd or postgres
             kv_postgres: true
+          # The GitHub Teams simulator suite on the PostgreSQL graph store (a migrated database, started below; no compose
+          # file). It runs under the graph suite's path filter. The Neo4j and ArangoDB legs run it inside the graph shards.
+          - suite: graph
+            backend: postgres
+            tests: tests/integration/github_teams
+            select: postgres
+            pg: true
+            pg_db: pipeshub_github_teams
           - suite: kv
             backend: redis
             compose: integration/docker-compose.integration.kv.yml
@@ -568,8 +577,8 @@ jobs:
         working-directory: backend/nodejs/apps
         run: npm ci --ignore-scripts
 
-      - name: Start and migrate PostgreSQL (the kv suite's PostgreSQL case)
-        if: env.SUITE_RUNS == 'true' && matrix.kv_postgres
+      - name: Start and migrate PostgreSQL (the kv suite's PostgreSQL case, the GitHub Teams PostgreSQL leg)
+        if: env.SUITE_RUNS == 'true' && (matrix.kv_postgres || matrix.pg)
         env:
           IMAGE: pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
         run: |
@@ -579,12 +588,12 @@ jobs:
           python -m venv "$RUNNER_TEMP/migrate-venv"
           "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
           # an assignment, not eval "$(...)": a failing helper fails the step instead of leaving the variables empty
-          vars=$(PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" PG_ADMIN_URL=postgresql://postgres@127.0.0.1:5442/postgres scripts/prepare_pg_test_db.sh pipeshub_kv)
+          vars=$(PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" PG_ADMIN_URL=postgresql://postgres@127.0.0.1:5442/postgres scripts/prepare_pg_test_db.sh "${{ matrix.pg_db || 'pipeshub_kv' }}")
           eval "$vars"
           for v in PG_CORE_URL PG_NODE_URL PG_POOLER PG_RUNTIME_SERVICE; do test -n "${!v}"; echo "$v=${!v}" >> "$GITHUB_ENV"; done
 
       - name: Start ${{ matrix.backend }}
-        if: env.SUITE_RUNS == 'true'
+        if: env.SUITE_RUNS == 'true' && matrix.compose
         working-directory: deployment/docker-compose
         run: |
           files=()
@@ -633,7 +642,7 @@ jobs:
           EOF
 
       - name: Dump service logs
-        if: failure() && env.SUITE_RUNS == 'true'
+        if: failure() && env.SUITE_RUNS == 'true' && matrix.compose
         working-directory: deployment/docker-compose
         run: |
           files=()
@@ -641,7 +650,7 @@ jobs:
           docker compose "${files[@]}" logs --no-color --timestamps
 
       - name: Tear down
-        if: always() && env.SUITE_RUNS == 'true'
+        if: always() && env.SUITE_RUNS == 'true' && matrix.compose
         working-directory: deployment/docker-compose
         run: |
           files=()
