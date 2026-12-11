@@ -242,13 +242,15 @@ describe('session backup and restore (P9, Mongo replica set)', function () {
   it("an older archive that names the org in capitals restores its ObjectId-keyed documents, and refuses a string org in other capitals", async () => {
     // As an export made before the ids were lowercased: the manifest in capitals, the string-keyed stores missing.
     const older = await mkdtemp(join(tmpdir(), 'pxh-p9-backup-older-'));
+    const base = await mkdtemp(join(tmpdir(), 'pxh-p9-backup-older-base-'));
     const fresh = await mongoose
       .createConnection(harnessMongoUri(), { dbName: `pxh_p9_backup_older_${process.pid}` })
       .asPromise();
     try {
-      const manifest = JSON.parse(await readFile(join(archive, 'manifest.json'), 'utf-8')) as SessionBackupManifest;
+      // Its own export, so the test runs alone too (`--grep`).
+      const manifest = await new MongoSessionBackup(source.db!).export(ORG, KEEP, base);
       const kept = ['chatSessions', 'chatSessionMessages'];
-      for (const name of kept) await writeFile(join(older, `${name}.ndjson`), await readFile(join(archive, `${name}.ndjson`)));
+      for (const name of kept) await writeFile(join(older, `${name}.ndjson`), await readFile(join(base, `${name}.ndjson`)));
       manifest.collections = Object.fromEntries(kept.map((name) => [name, manifest.collections[name]!]));
       manifest.digest = manifestDigest(manifest.collections, archiveFileDigest);
       manifest.orgId = ORG.toUpperCase();
@@ -265,6 +267,7 @@ describe('session backup and restore (P9, Mongo replica set)', function () {
       await fresh.dropDatabase();
       await fresh.close();
       await rm(older, { recursive: true, force: true });
+      await rm(base, { recursive: true, force: true });
     }
   });
 
