@@ -26,10 +26,10 @@ DEFAULT_METRICS_PUSH_URL = "https://metrics-collector.intellysense.com/collect-m
 # The admin's Data Collection switch before an admin has set it.
 METRICS_CONSENT_DEFAULT = True
 
-# Whether recording waits for the admin's Data Collection switch as well as the flag. Off here: telemetry records
+# Whether recording waits for the admin's Data Collection switch as well as the flag. Off here: recording happens
 # whenever the flag allows it, and the switch only decides whether the pusher sends. When on, it covers everything
 # recorded through ``METRICS_BACKEND`` and the event buffer, operational counters such as
-# ``pipeshub_org_context_violations_total`` included; the operators' ``/metrics`` (``app.plugins.telemetry.ops_exporter``)
+# ``pipeshub_org_context_violations_total`` included; the operators' ``/metrics`` (the plug-in's ``ops_exporter``)
 # keeps its own registry and is not affected.
 COLLECTION_NEEDS_CONSENT = False
 
