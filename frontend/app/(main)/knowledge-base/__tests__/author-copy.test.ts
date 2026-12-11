@@ -18,7 +18,7 @@ describe('Author copy on Knowledge', () => {
   const files = readdirSync(LOCALES).filter((f) => f.endsWith('.json'));
 
   it('every locale has every Author key, keeping {{name}}', () => {
-    expect(files).toHaveLength(10);
+    expect(files).toHaveLength(11);
     for (const file of files) {
       const doc = read(file);
       for (const key of KEYS) {

@@ -1,6 +1,6 @@
 /**
  * U2 RC-1..RC-4: every reason a row or an admission refusal can carry reads
- * as a sentence in all ten locales, and a row's availability is decided once.
+ * as a sentence in all eleven locales, and a row's availability is decided once.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -67,8 +67,8 @@ const ADMISSION_CODES = [
 ];
 
 describe('access copy', () => {
-  it('RC-1: there are ten locales', () => {
-    expect(catalogues).toHaveLength(10);
+  it('RC-1: there are eleven locales', () => {
+    expect(catalogues).toHaveLength(11);
   });
 
   it.each(catalogues)('RC-1: every reason, kind and offering has copy in %s', (_file, catalogue) => {

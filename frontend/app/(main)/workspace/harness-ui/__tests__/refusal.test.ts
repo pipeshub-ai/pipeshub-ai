@@ -1,6 +1,6 @@
 /**
  * U4 HE-1..HE-3: one refusal mapping for every U4 screen, and every code a
- * screen maps reads in all ten locales.
+ * screen maps reads in all eleven locales.
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -58,10 +58,10 @@ describe('toHarnessError', () => {
 });
 
 describe('copy', () => {
-  it('HE-3: every code of every U4 table resolves in all ten locales', () => {
+  it('HE-3: every code of every U4 table resolves in all eleven locales', () => {
     const dir = path.resolve(__dirname, '../../../../../lib/i18n/locales');
     const locales = readdirSync(dir).filter((f) => f.endsWith('.json'));
-    expect(locales).toHaveLength(10);
+    expect(locales).toHaveLength(11);
     const keys = copyKeys(
       SCHEDULE_REFUSALS,
       FIRING_REASONS,
