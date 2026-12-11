@@ -26,6 +26,7 @@ import {
   MergePlan,
   MergeStatus,
   PathConflict,
+  PINNED_HISTORY,
   planMerge,
   principalWorkspaceId,
   sessionWorkspaceId,
@@ -226,6 +227,8 @@ export interface ForkedSessionWorkspace {
 const RESTORE_LEASE_MS = 30_000;
 const MAX_REVISIONS_PAGE = 100;
 const LAST_TURN_PAGES = 10;
+/** How far up a child's parents the principal's isolation is looked for; past it, the child counts as pinned. */
+const MAX_PRINCIPAL_HOPS = 16;
 
 type Access = 'read' | 'write';
 
@@ -1246,7 +1249,7 @@ export class WorkspaceService {
         );
       }
       // OWD-16: in a shared conversation a run reaches only its own person's workspaces.
-      if (!workspaceOfPrincipal(run, workspaceId)) {
+      if (!workspaceOfPrincipal(await this.principalOf(run), workspaceId)) {
         this.refused(bound, 'other_principal', { workspaceId });
         throw new WorkspaceError(
           'WORKSPACE_FORBIDDEN',
@@ -1255,6 +1258,27 @@ export class WorkspaceService {
       }
     }
     return bound;
+  }
+
+  /**
+   * The run as a workspace principal. A child's requirements are its own, never its parent's pin, so a child takes
+   * its root run's isolation: the child of a pinned run never reaches the session's workspace its root cannot. A
+   * parent the store no longer holds counts as pinned (fail closed).
+   */
+  private async principalOf(run: HarnessRun): Promise<WorkspacePrincipal> {
+    if (run.parent === undefined || run.parent === null) return run;
+    let current: HarnessRun = run;
+    for (let hops = 0; current.parent !== undefined && current.parent !== null; hops += 1) {
+      const up: HarnessRun | null =
+        hops < MAX_PRINCIPAL_HOPS
+          ? await this.runs.get(run.orgId, current.parent.runId)
+          : null;
+      if (up === null) return { ...run, pinnedRoot: true };
+      current = up;
+    }
+    return (current.requires?.features ?? []).includes(PINNED_HISTORY)
+      ? { ...run, pinnedRoot: true }
+      : run;
   }
 
   /** A child writes only its own fork (P6.4): never its session's workspace or a sibling's fork. */

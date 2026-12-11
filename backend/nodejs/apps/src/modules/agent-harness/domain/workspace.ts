@@ -410,10 +410,15 @@ export interface WorkspacePrincipal {
   sessionRole?: TurnRole;
   /** A run's requirements: one whose host pinned its history (`PINNED_HISTORY_FEATURE`) works in its own. */
   requires?: { features?: readonly string[] } | null;
+  /**
+   * The root run of the principal's run tree pinned its history: a child (whose requirements are its own, never its
+   * parent's pin) works under the same isolation, so it never reaches the session's workspace its root cannot.
+   */
+  pinnedRoot?: boolean;
 }
 
 /** `PINNED_HISTORY_FEATURE` (`run-spec.ts`), named here so this module stays free of the spec's imports. */
-const PINNED_HISTORY = 'pinned_history';
+export const PINNED_HISTORY = 'pinned_history';
 
 /** The person's own workspace beside the session's (`ws:{sessionId}:p:{actorId}`). */
 const ownWorkspaceId = (principal: WorkspacePrincipal): string =>
@@ -427,6 +432,7 @@ const ownWorkspaceId = (principal: WorkspacePrincipal): string =>
  */
 const worksInOwn = (principal: WorkspacePrincipal): boolean =>
   principal.sessionRole === 'collaborator' ||
+  principal.pinnedRoot === true ||
   (principal.requires?.features ?? []).includes(PINNED_HISTORY);
 
 /**

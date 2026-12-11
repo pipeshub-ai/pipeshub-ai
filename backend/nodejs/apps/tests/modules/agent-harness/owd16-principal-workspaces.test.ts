@@ -199,6 +199,38 @@ describe('OWD-16 per-principal workspaces in a shared conversation', () => {
         expect(await workspaceCode(commit(running, other, 1)), other).to.equal('WORKSPACE_FORBIDDEN');
       }
     });
+
+    it("its child, whose stores rebuild its requirements without pinned_history, never reads the session's workspace", async () => {
+      await commit(owner, OWNER_WS);
+      const child = childRunDocument(
+        pinned,
+        { childRunId: 'c3', invocationId: 'inv-3', requestHash: 'sha256:z', input: { query: 'q' } as never } as never,
+        1_000,
+        { digest: (_org: string, key: string) => key },
+      );
+      // As the Mongo and PostgreSQL child stores admit it: the child's own features, not its parent's pin.
+      const running = {
+        ...child,
+        requires: { foldVersion: 1, features: ['child_runs'] },
+        status: 'running',
+        workerId: 'worker-1',
+        attemptId: 'attempt-c3',
+        fence: 1,
+      } as HarnessRun;
+      runs.set('org-1/c3', running);
+      // The pinned parent cannot read it; neither can its child.
+      expect(await workspaceCode(service.head(claims(pinned), OWNER_WS))).to.equal('WORKSPACE_FORBIDDEN');
+      expect(await workspaceCode(service.head(claims(running), OWNER_WS))).to.equal('WORKSPACE_FORBIDDEN');
+      expect(await workspaceCode(service.head(claims(running), childForkId('s1', 'c9')))).to.equal('WORKSPACE_FORBIDDEN');
+      // A parent the store no longer holds: the child is refused the session's all the same.
+      const orphan = { ...running, runId: 'c4', attemptId: 'attempt-c4', parent: { runId: 'gone', invocationId: 'i', depth: 1 } } as HarnessRun;
+      runs.set('org-1/c4', orphan);
+      expect(await workspaceCode(service.head(claims(orphan), OWNER_WS))).to.equal('WORKSPACE_FORBIDDEN');
+      // A child of the owner's unpinned run still reads the session's, as before.
+      const ownersChild = { ...running, runId: 'c5', attemptId: 'attempt-c5', parent: { runId: owner.runId, invocationId: 'i', depth: 1 } } as HarnessRun;
+      runs.set('org-1/c5', ownersChild);
+      expect((await service.head(claims(ownersChild), OWNER_WS))).to.not.equal(null);
+    });
   });
 
   it("OWD-16: the owner's ids are unchanged, and match the worker's (harness_core.workspace.forks)", () => {
