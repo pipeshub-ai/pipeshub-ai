@@ -125,11 +125,14 @@ async def purge_instance_credentials(
         try:
             state = await config_service.get_config(key, default=None, raise_on_error=True)
         except SecretUnavailable:
-            # Whose sign-in it is cannot be told, so it is left alone; it expires on its own (SIGN_IN_STATE_TTL_SECONDS).
+            # Encrypted under another SECRET_KEY: the callback cannot read it either, so no sign-in can finish with it;
+            # left alone, it expires on its own (SIGN_IN_STATE_TTL_SECONDS).
             continue
-        except Exception:
-            # A store that is down fails its delete too, so the purge still raises.
-            keys.append(key)
+        except Exception as e:
+            # Unreadable: whose sign-in it is cannot be told, so it is left alone (it expires on its own,
+            # SIGN_IN_STATE_TTL_SECONDS), and the purge raises so the change is tried again rather than saved
+            # next to a sign-in that may still be this server's.
+            failures.append(e)
             continue
         if isinstance(state, dict) and state.get("instanceId") == instance_id:
             keys.append(key)

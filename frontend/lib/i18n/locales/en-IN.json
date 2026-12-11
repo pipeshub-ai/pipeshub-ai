@@ -728,7 +728,9 @@
     "docs": "Docs",
     "enterprise": {
       "label": "Available in Enterprise",
+      "labelBusiness": "Available in Business and Enterprise",
       "tooltip": "Included in PipesHub Enterprise Edition",
+      "tooltipBusiness": "Included in Business and in PipesHub Enterprise Edition",
       "short": "EE"
     },
     "errorBoundary": {
@@ -1157,6 +1159,7 @@
     "copiedAsText": "Copied as a text",
     "citations": "Citations",
     "citationUnavailable": "Source not available to you",
+    "citationDeleted": "Source deleted",
     "artifactUnavailable": "File not available to you",
     "showMoreCitations_one": "Show {{count}} more citation",
     "showMoreCitations_other": "Show {{count}} more citations",
@@ -2220,6 +2223,7 @@
       "sources_one": "It read {{count}} source.",
       "sources_other": "It read {{count}} sources.",
       "nothingGathered": "It stopped before it gathered anything.",
+      "answeredAbove": "The answer is above; the file wasn't written. Ask for the file again to get it.",
       "kept": "What it gathered is saved in this conversation's files.",
       "lost": "What it gathered could not be saved, so trying again starts over.",
       "writtenByEngine": "{{name}} holds what the task had written when it stopped; its last part may be missing.",
@@ -2286,7 +2290,14 @@
       "unnamedPerson": "Unnamed person",
       "otherPeople": "People",
       "peopleLimit_one": "You can choose up to {{count}} authors.",
-      "peopleLimit_other": "You can choose up to {{count}} authors."
+      "peopleLimit_other": "You can choose up to {{count}} authors.",
+      "searchPeople": "Search people",
+      "groupPeople": "People",
+      "cleared": "Filters cleared",
+      "clearedDescription": "Your next question is no longer limited by author.",
+      "removeChip": "Remove {{name}}",
+      "selectedCount_one": "{{count}} selected",
+      "selectedCount_other": "{{count}} selected"
     },
     "quickFilters": {
       "tab": "Quick filters",
@@ -2715,12 +2726,13 @@
           "included": "Included",
           "notIncluded": "Not included",
           "communityHas": {
-            "permissionSync": "Limited to each connector's creator once license keys are required",
+            "permissionSync": "Limited to each connector's creator after a 21-day grace, once license keys are required",
             "samlSso": "Password, email one-time code, Google and Microsoft",
             "scim": "Manual user management",
             "collaborativeChat": "Share a chat to read",
             "groups": "Teams",
-            "oidc": "Google and Microsoft"
+            "oidc": "Google and Microsoft",
+            "personalConnectors": "Up to 5 people per app after a 21-day grace, once license keys are required"
           }
         },
         "faq": {
@@ -2731,7 +2743,7 @@
           },
           "proVsEnterprise": {
             "question": "What's the difference between Business and Enterprise Edition?",
-            "answer": "Business is a license key you buy online for this installation. It turns on permission sync and SAML sign-in. Enterprise Edition is a separate build our team sets up with you: everything in Business, plus the rest of this page."
+            "answer": "Business is a license key you buy online for this installation. It turns on permission sync and SAML sign-in, and lifts the limit on personal connectors. Enterprise Edition is a separate build our team sets up with you: everything in Business, plus the rest of this page."
           },
           "getPro": {
             "question": "How do I get Business?",
@@ -2808,6 +2820,22 @@
           "oidc": {
             "name": "OpenID Connect (OIDC) sign-in",
             "description": "Sign in through any OpenID Connect provider."
+          },
+          "personalConnectors": {
+            "name": "Personal connectors for everyone",
+            "description": "Everyone can connect their own account of an app whose connector brings in what others shared with them, such as a mailbox or a drive."
+          },
+          "quickFilters": {
+            "name": "Quick filters",
+            "description": "Save a set of sources, actions and MCP tools under a name, use it in any chat, and share it with people and teams."
+          },
+          "serviceAccountScopes": {
+            "name": "Granular permissions for service accounts",
+            "description": "Limit an application that uses client credentials to the sources, spaces, folders and files you pick."
+          },
+          "semanticCache": {
+            "name": "Semantic caching",
+            "description": "Reuse the results of an earlier, similar search for consistent answers and faster repeat searches. Every reuse is checked against what the person may see."
           }
         }
       },
@@ -4176,9 +4204,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML single sign-on and OpenID Connect",
-        "description": "Sign people in through Okta, OneLogin or any other SAML 2.0 or OpenID Connect identity provider."
+      "lockedSaml": {
+        "title": "SAML single sign-on",
+        "description": "Sign people in through Okta, OneLogin or any other SAML 2.0 identity provider."
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect sign-in",
+        "description": "Sign people in through any OpenID Connect identity provider."
       }
     },
     "connectors": {
@@ -6854,7 +6886,7 @@
       },
       "on": "On",
       "off": "Off",
-      "notEnforced": "This version doesn't require a license key yet, so every feature stays on.",
+      "notEnforced": "This version doesn't require a license key yet, so permission sync stays on. SAML sign-in needs a key that includes it.",
       "installTitle": "Install a license key",
       "installDescription": "Paste the contents of your license key file, or upload the file. The status on this page shows which key is in use.",
       "keyLabel": "License key",
@@ -6921,7 +6953,7 @@
         "renewsOn": "Renews on {{date}}",
         "cancelledEndsOn": "Cancelled, ends on {{date}}",
         "pastDue": "The last payment failed. Update your card in Manage subscription to keep your license.",
-        "revoked": "This subscription was revoked. The key here keeps working until it ends, then for a 14-day grace period.",
+        "revoked": "This subscription was revoked. The key here keeps working until it ends, then for its grace period.",
         "changeSeats": "Change seats",
         "seatsChanged": "Seats changed. The new key is installed.",
         "manageSubscription": "Manage subscription",
@@ -8410,6 +8442,7 @@
       "partial": "Some link groups couldn't load. Try again."
     },
     "title": "Code graph",
+    "knowledgeTitle": "Knowledge graph",
     "ui": {
       "back": "Back",
       "forward": "Forward",
@@ -8479,8 +8512,21 @@
       "relationshipsHint": "Click one to show only those links.",
       "familiesLabel": "Links shown",
       "moreRow": "Show more",
+      "moreCount": "+{{n}} more",
+      "help": "About this view",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "Graph",
+      "hideDetails": "Hide details",
+      "showDetails": "Show details",
+      "backHint": "The node you opened before this one",
+      "forwardHint": "The node you opened after this one",
+      "collapse": "Collapse",
+      "includeTestsShort": "Tests",
+      "nodeMenu": "node menu",
+      "rightClick": "Right click",
+      "zoomTo": "Zoom to node",
+      "loadMore": "Load more"
     },
     "capped": "The picture shows only part of this view. The table lists everything.",
     "crowded": "This view is getting crowded. Narrow it with filters.",
@@ -8568,6 +8614,58 @@
       "CONTAINS": {
         "out": "contains",
         "in": "inside"
+      },
+      "PARENT_CHILD": {
+        "out": "contains",
+        "in": "inside"
+      },
+      "userAppRelation": {
+        "out": "has access to",
+        "in": "accessed by"
+      },
+      "memberOf": {
+        "out": "member of",
+        "in": "has member"
+      },
+      "mentionsEntity": {
+        "out": "mentions",
+        "in": "mentioned by"
+      },
+      "belongsToTopic": {
+        "out": "belongs to topic",
+        "in": "topic of"
+      },
+      "belongsToCategory": {
+        "out": "belongs to category",
+        "in": "category of"
+      },
+      "belongsToLanguage": {
+        "out": "belongs to language",
+        "in": "language of"
+      },
+      "belongsToDepartment": {
+        "out": "belongs to department",
+        "in": "department of"
+      },
+      "ATTACHMENT": {
+        "out": "has attachment",
+        "in": "attached to"
+      },
+      "SIBLING": {
+        "out": "sibling of",
+        "in": "sibling of"
+      },
+      "LINKED_TO": {
+        "out": "linked to",
+        "in": "linked from"
+      },
+      "CREATED_BY": {
+        "out": "created by",
+        "in": "creator of"
+      },
+      "AUTHORED_BY": {
+        "out": "authored by",
+        "in": "author of"
       }
     },
     "code": {
@@ -8575,7 +8673,15 @@
       "loading": "Loading the code…",
       "failed": "The code couldn't be loaded.",
       "open": "Open in the repository",
-      "atLine": "The code at line {{n}}"
+      "atLine": "The code at line {{n}}",
+      "lead": "You do not need to know a name. Open a starting point below and the graph is drawn from there.",
+      "noRepos": "No repository is synced yet. Connect a code repository, wait for its sync, then return here.",
+      "finding": "Finding where this repository starts…",
+      "noStart": "Nothing in this repository can be opened yet.",
+      "optionalSearch": "If you already know a name, you can search for it.",
+      "directions": "Both shows what this uses and what uses it. Used by shows only the code that uses it. Uses shows only the code it uses. Back and forward step through nodes you have already opened.",
+      "searchTitle": "Find code",
+      "startTitle": "Or start from a repository"
     },
     "path": {
       "start": "Find how it connects",
@@ -8588,6 +8694,51 @@
       "none": "No path of up to 6 steps joins these two in the code you can see.",
       "limited": "The search stopped before it could check every link, and found no path within what it checked. The two may still be joined further out.",
       "back": "Back to the graph"
+    },
+    "knowledge": {
+      "why": "Why can I see this?",
+      "step": "Step",
+      "tab": "Knowledge",
+      "codeTab": "Code",
+      "lead": "Start from yourself or a search. The picture grows one step at a time.",
+      "search": "Search records, people, topics",
+      "finding": "Finding…",
+      "find": "Find",
+      "me": "Me",
+      "apps": "Start from an app",
+      "none": "Nothing you can read matches.",
+      "searchFailed": "Search could not be completed.",
+      "related": "Related",
+      "relatedLoading": "Looking up neighbours…",
+      "relatedFailed": "Neighbours could not be loaded.",
+      "relatedEmpty": "Nothing else you can read is one step away.",
+      "open": "Open in graph",
+      "group": {
+        "in": "Links in",
+        "out": "Links out"
+      },
+      "links": "Links",
+      "folder": "folder",
+      "file": "file",
+      "emptyNode": "Nothing inside this yet.",
+      "connector": {
+        "KB": "collection"
+      },
+      "kind": {
+        "record_group": "group",
+        "topic": "topic",
+        "category": "category",
+        "subcategory": "subcategory",
+        "department": "department",
+        "language": "language",
+        "named_entity": "named entity",
+        "user": "person",
+        "person": "person",
+        "team": "team",
+        "group": "group",
+        "role": "role"
+      },
+      "retry": "Try again"
     }
   },
   "accessNotice": {
@@ -11449,7 +11600,9 @@
     "graceKeyEnded": "Your license key ended on {{ended}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "openLicensePage": "Open license settings",
     "seatsOver": "Your install has {{used}} active users; your license covers {{seats}}. New users can be added until {{date}}.",
-    "seatsRefusing": "Your install is over its licensed users. New users can't be added until you remove users or install a key with more users."
+    "seatsRefusing": "Your install is over its licensed users. New users can't be added until you remove users or install a key with more users.",
+    "syncEndingKeyEnded": "Your license key ended on {{ended}}. Its grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
+    "syncEndingKeyEnds": "Your license key ends on {{ended}}. With its grace, company-wide connectors keep copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted."
   },
   "apiError": {
     "cancelled": "Request was cancelled.",

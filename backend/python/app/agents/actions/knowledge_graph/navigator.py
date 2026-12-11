@@ -268,6 +268,8 @@ class GraphNavigator:
         app_names: dict[str, str] | None = None,
         cursor: str | None = None,
         author_ids: list[str] | None = None,
+        *,
+        everywhere: bool = False,
     ) -> NavigationView:
         """Build a NavigationView for the given node.
 
@@ -379,8 +381,9 @@ class GraphNavigator:
             updated_at=updated_at,
             # An Author filter lists records from the whole subtree, as the listing's own Author filter does: a depth
             # bound would cut it to the levels the browse reaches (none below the Apps at the root).
-            flattened=True if author_ids else depth > 1,
-            depth=None if author_ids else depth,
+            # everywhere: a name search over everything the caller may open, at any depth.
+            flattened=True if author_ids or everywhere else depth > 1,
+            depth=None if author_ids or everywhere else depth,
             include_typed_records=True,
             node_types=node_types,
             include=["breadcrumbs"] if crumbs_wanted else None,

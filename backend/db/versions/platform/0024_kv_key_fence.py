@@ -5,8 +5,8 @@ from pathlib import Path
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "platform_0023"
-down_revision = "platform_0022"
+revision = "platform_0024"
+down_revision = "platform_0023"
 branch_labels = None
 depends_on = None
 older_code_compatible = "the matrix grants the fence, lease, recovery and metrics settings keys and refuses none it granted, so earlier code reads and writes as before"
@@ -17,8 +17,8 @@ def upgrade():
 
 
 def downgrade():
-    """Restore platform.kv_may as platform_0022 defined it, read from that revision's own file."""
-    text = (Path(__file__).with_name("0022_kv_ai_endpoint_caps.sql")).read_text(encoding="utf-8")
+    """Restore platform.kv_may as platform_0023 defined it, read from that revision's own file."""
+    text = (Path(__file__).with_name("0023_kv_redaction_intents.sql")).read_text(encoding="utf-8")
     match = re.search(r"CREATE OR REPLACE FUNCTION platform\.kv_may\(p_key text, p_write boolean\).*?\$\$;", text, re.S)
-    assert match is not None, "platform_0022 no longer defines platform.kv_may"
+    assert match is not None, "platform_0023 no longer defines platform.kv_may"
     op.get_bind().connection.cursor().execute(match.group(0))

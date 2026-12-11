@@ -36,7 +36,7 @@ export function ClientCredentialsKnowledgeLimitField({ value, onChange }: Client
   const kept = knowledgeLimitForApi(value);
   return (
     <Flex direction="column" gap="3">
-      <EnterpriseFeatureNotice
+      <EnterpriseFeatureNotice availableIn="enterprise"
         title={t('knowledgeLimit.app.clientCredentials.title')}
         description={t('knowledgeLimit.app.clientCredentials.description')}
       />

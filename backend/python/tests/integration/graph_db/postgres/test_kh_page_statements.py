@@ -118,7 +118,10 @@ async def test_a_navigate_three_levels_below_a_group_makes_a_pinned_number_of_ro
     assert seen["kg.browse_start"] == 1, seen
     assert seen["kg.read_profile"] == 0 and seen["RELEASE"] == 0, seen
     assert seen["kg.held_twice"] == 3, seen           # the start and the two levels it walks down: whose id kg holds twice
-    assert sum(seen.values()) == 86, seen
+    # 90: the page also reads its rows' authors and last modifiers (``get_records_people_summary``, #7203) in a transaction of its own: its BEGIN, a WITH and
+    # its COMMIT, and the statement itself, four more round trips than the 86 before it. (The hides read changed its name, ``kg.listing_hiders`` to ``kg.listing_hides``,
+    # and still runs once.)
+    assert sum(seen.values()) == 90, seen
 
 
 async def test_a_navigate_three_levels_below_a_connector_over_the_class_bound_marks_its_windows_once(pg_db, monkeypatch) -> None:
@@ -157,7 +160,8 @@ async def test_a_navigate_three_levels_below_a_connector_over_the_class_bound_ma
     assert sorted(r.id for r in view.rows) == want
     assert windows and all(w.count("r.hdepth = ") >= 4 for w in windows), windows      # a read per range: depths 1 to 3, and 0
     assert all(w.count("graph.edges e") == 1 and w.count("unnest('{1,2,3}'::smallint[])") == 1 for w in windows), windows
-    assert sum(seen.values()) == 94, seen
+    # 98: the people summary read of the page (#7203) as in the group walk above, four more round trips than the 94 before it.
+    assert sum(seen.values()) == 98, seen
 
 
 async def _spread(p, db, org: str, n: int, every: int) -> list[str]:

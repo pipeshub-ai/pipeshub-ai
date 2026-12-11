@@ -1112,7 +1112,7 @@ def test_pg_kv_access_sets_the_mode_and_unset_keeps_it(db):
 KV_MATRIX = [
     *[("node", k, True, True) for k in ("/services/secretKeys", "/services/smtp", "/services/auth/google", "crawl:reconcile:c1",
                                          "/services/mcp/accessPolicy/o1", "/services/connectors/c1/config", "state:lock:x:leader")],
-    # the key fence and its leases (platform_0023): every service that writes a secret reads the fence; only connectors creates it
+    # the key fence and its leases (platform_0024): every service that writes a secret reads the fence; only connectors creates it
     # (and node, which writes every key); each service writes only its own lease. The recover command's audit and quarantine records
     # are node's only, so recover runs with the Node API's login.
     *[("node", k, True, True) for k in ("/services/keyFence", "/services/keyFence/live/5f5342e2/query-h-1",
@@ -1231,6 +1231,12 @@ KV_MATRIX = [
     ("query", "/services/aiEndpointCaps", True, True), ("connectors", "/services/aiEndpointCaps", True, False),
     *[(r, "/services/aiEndpointCaps", True, False) for r in ("indexing", "kv")],
     *[(r, "/services/aiEndpointCapsx", False, False) for r in ("indexing", "kv")], ("query", "/services/aiEndpointCapsx", True, False),
+    # a record delete's conversation redaction intent (platform_0023): indexing records one for a delete it gave up on, connectors'
+    # janitor settles it; indexing reaches no other janitor key, kv none
+    *[(r, "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", True, True) for r in ("indexing", "connectors")],
+    ("query", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", True, False),
+    ("kv", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", False, False),
+    ("indexing", "/services/janitor/conversationRecordRedaction/state", False, False),
     *[("kv", k, False, False) for k in ("/services/connectors/c1/config", "/services/oauth/jira", "/services/toolset-instances",
                                         "/services/mcp/credentials/i1/u1", "/services/webSearch", "/services/smtp", "crawl:reconcile:c1",
                                         "state:lock:x:leader", "/services/connectors/c1/metadataSchemas/latest",
@@ -1584,15 +1590,38 @@ def test_platform_0022_downgrades_to_the_matrix_of_platform_0021_and_upgrades_ag
 def test_platform_0023_downgrades_to_the_matrix_of_platform_0022_and_upgrades_again(kv_db):
     cluster, name = kv_db
     url = cluster.url(name, MIGRATE)
+    intent = "/services/janitor/conversationRecordRedaction/pending/o1/c1/k2"
+    assert run_migrate(url, "downgrade", "platform_0022", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "indexing") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (intent,))
+    with _as(cluster, name, "query") as c:                                       # platform_0022's grants are kept
+        c.execute(UPSERT, ("/services/aiEndpointCaps",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "indexing") as c:
+        c.execute(UPSERT, (intent,))
+        c.rollback()
+
+
+def test_platform_0024_downgrades_to_the_matrix_of_platform_0023_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
     fence = "/services/keyFence"
     vault = "/services/agentHarness/credentials/o1/acct"
     metrics = "/services/metricsCollection"
     claim = "/services/vectorStorage/autotune/rebuildClaim"
-    assert run_migrate(url, "downgrade", "platform_0022", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    assert run_migrate(url, "downgrade", "platform_0023", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
     _set_mode(cluster, name, True)
     with _as(cluster, name, "query") as c:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             c.execute(UPSERT, (fence,))
+    with _as(cluster, name, "indexing") as c:                                   # platform_0023's redaction intents are kept
+        c.execute(UPSERT, ("/services/janitor/conversationRecordRedaction/pending/o1/c1/k2",))
+        c.rollback()
     with _as(cluster, name, "query") as c:                                      # platform_0022's endpoint capacities are kept
         c.execute(UPSERT, ("/services/aiEndpointCaps",))
         c.rollback()

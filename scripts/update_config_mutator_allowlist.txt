@@ -20,6 +20,7 @@ backend/python/app/migrations/code_block_name_folded_migration.py::run_code_bloc
 backend/python/app/migrations/code_graph_backfill.py::run_code_graph_backfill: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/connector_oauth_toolset_fields_migration.py::ConnectorOAuthToolsetFieldsRepair._mark_done: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/file_type_requeue/migration.py::_save_entry: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/gitlab_system_notes_requeue.py::_save: a one-shot migration's own flag, progress cursor and outbox entries, written only by the lease holder: the value it means to store, whatever was there
 backend/python/app/migrations/folder_mime_type_migration.py::FolderMimeTypeMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/hierarchy_backfill_migration.py::HierarchyBackfillMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/kb_apps_migration.py::KBAppsMigrationService._mark_agent_knowledge_migration_done: a one-shot migration's own done/progress marker: the same value however often it is set

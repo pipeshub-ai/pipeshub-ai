@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Text, IconButton } from '@radix-ui/themes';
+import { RelatedRecords } from '@/app/(main)/graph/components/related-records';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
@@ -79,6 +80,7 @@ export function FilePreviewInlinePanel({
   showDownload,
   onDownload,
   onChat,
+  relatedRecordId,
   latestVersion,
   onVersionChange,
   isSwitchingVersion,
@@ -295,6 +297,12 @@ export function FilePreviewInlinePanel({
           )}
         </Flex>
       </Flex>
+
+      {relatedRecordId ? (
+        <Box px="4" pt="3">
+          <RelatedRecords recordId={relatedRecordId} />
+        </Box>
+      ) : null}
 
       {/* ── Tabs ── */}
       <Box

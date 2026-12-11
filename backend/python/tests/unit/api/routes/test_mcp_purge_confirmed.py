@@ -201,9 +201,14 @@ class Picky(FlakyConfig):
     """Refuses to delete only the keys in ``refuse``; ``states_unreadable``: an oauth-state read fails
     (the real service answers the default unless ``raise_on_error``)."""
 
-    def __init__(self, refuse: frozenset[str] = frozenset(), states_unreadable: bool = False) -> None:
+    def __init__(
+        self, refuse: frozenset[str] = frozenset(), states_unreadable: bool = False,
+        unreadable: frozenset[str] = frozenset(), read_error: Exception | None = None,
+    ) -> None:
         super().__init__("healthy")
         self.refuse, self.states_unreadable = set(refuse), states_unreadable
+        # Only these keys fail to read, with ``read_error`` (a store timeout by default).
+        self.unreadable, self.read_error = set(unreadable), read_error
 
     async def delete_config(self, key: str) -> bool:
         if key in self.refuse:
@@ -211,9 +216,9 @@ class Picky(FlakyConfig):
         return await super().delete_config(key)
 
     async def get_config(self, key: str, default: Any = None, use_cache: bool = True, **kw: Any) -> Any:  # noqa: ANN401
-        if self.states_unreadable and key.startswith("/services/mcp/oauth-states/"):
+        if (self.states_unreadable and key.startswith("/services/mcp/oauth-states/")) or key in self.unreadable:
             if kw.get("raise_on_error"):
-                raise ConnectionError("store unreachable")
+                raise self.read_error or ConnectionError("store unreachable")
             return default
         return await super().get_config(key, default, use_cache, **kw)
 
@@ -293,25 +298,35 @@ async def test_a_bug_in_the_purge_is_a_500_and_the_record_stays(monkeypatch: pyt
     assert config.values[INSTANCE_PATH]["url"] == OLD_URL
 
 
-async def test_an_unreadable_sign_in_state_of_another_server_does_not_block_the_change(
+async def test_an_unreadable_sign_in_state_is_left_alone_and_the_change_is_tried_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Whose sign-in an unreadable state is cannot be told: it stays (it expires on its own) and the change waits."""
     config = Picky(states_unreadable=True)
     _seed(config, _instance())
-    config.values[OTHER_STATE] = b"not a state"
+    config.values[OTHER_STATE] = {"instanceId": "inst-2"}
     resp = _put(config, monkeypatch)
-    assert resp.status_code == 200, resp.text
-    assert config.values[INSTANCE_PATH]["url"] == NEW_URL
-    assert OTHER_STATE not in config.values  # unusable by any callback, so removed with the rest
+    assert resp.status_code == 503, resp.text
+    assert resp.headers.get("Retry-After")
+    assert config.values[INSTANCE_PATH]["url"] == OLD_URL
+    assert config.values[OTHER_STATE] == {"instanceId": "inst-2"}
 
 
-async def test_an_unreadable_sign_in_state_of_this_server_is_removed(monkeypatch: pytest.MonkeyPatch) -> None:
-    config = Picky(states_unreadable=True)
+@pytest.mark.parametrize(
+    "read_error", [TimeoutError("read timed out"), ValueError("not a state")], ids=["timeout", "undecodable"],
+)
+async def test_the_purge_keeps_a_state_it_cannot_read_removes_its_own_and_raises(
+    read_error: Exception, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_lifecycle, "_refresh_service", lambda: None)
+    config = Picky(unreadable=frozenset({OTHER_STATE}), read_error=read_error)
     _seed(config, _instance())
     config.values[STATE] = {"instanceId": INST}
-    resp = _put(config, monkeypatch)
-    assert resp.status_code == 200, resp.text
-    assert STATE not in config.values
+    config.values[OTHER_STATE] = {"instanceId": "inst-2"}
+    with pytest.raises(type(read_error)):
+        await mcp_lifecycle.purge_instance_credentials(config, _instance())
+    assert config.values[OTHER_STATE] == {"instanceId": "inst-2"}
+    assert {STATE, USER_CRED, USER_DCR, SHARED_DCR}.isdisjoint(config.values)
 
 
 async def test_sign_in_states_on_a_store_that_is_down_block_the_change(monkeypatch: pytest.MonkeyPatch) -> None:

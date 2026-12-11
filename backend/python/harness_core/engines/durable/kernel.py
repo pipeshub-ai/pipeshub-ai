@@ -316,6 +316,8 @@ EXECUTOR_ENGINE: Final = "executor_engine"
 ENGINE_INPUTS: Final = "engine_inputs"
 # WP-70: a normal turn end that still owes the requested file, as the wrap-up words it.
 UNFINISHED_END = cast("CutShort", UNFINISHED)
+# KEEP-ANSWER: a last text this long is an answer, not "done" or "waiting" (the placeholder file bound, reused).
+_ENGINE_ANSWER_MIN_BYTES: Final = PLACEHOLDER_MAX_BYTES
 ENGINE_PROFILE_MISSING = "engine_profile_missing"
 ENGINE_PROFILE_MISMATCH = "engine_profile_mismatch"
 ENGINE_FAILED = "engine_failed"
@@ -1744,9 +1746,13 @@ class _EngineAttemptRun:
         file = await self._handoff(
             runtime, ledger, UNFINISHED, answered or "", calls, deliverable, wrote_outputs=False, synthesized=True
         )
-        settled = settle(ledger, file=file if answered else None, owed=owed, kept=_kept(ledger))
-        framed = PRESENTER.frame(settled, body=answered or "")
-        return framed.text, spent, _Settled(settled, ledger, file is not None, framed)
+        # ADR-RUN-03 D6 (KEEP-ANSWER): without a wrap-up answer, the engine's own last text is the answer when it is
+        # long enough to be one, followed by the note that the file is not written; a short remark ("done") is not.
+        whole = final_text.strip() if len(final_text.strip().encode()) >= _ENGINE_ANSWER_MIN_BYTES else ""
+        body = answered or whole
+        settled = settle(ledger, file=file if answered else None, owed=owed, kept=_kept(ledger), answered=bool(body))
+        framed = PRESENTER.frame(settled, body=body)
+        return framed.text, spent, _Settled(settled, ledger, file is not None or bool(framed.prose), framed)
 
     async def _deliverable(self, runtime: AssembledEngineRun) -> Deliverable:
         """What the run owes, read once per attempt (ADR-RUN-01 D1): the deliverable admission pinned (a run admitted

@@ -457,7 +457,7 @@ class CifsConnector(BaseConnector):
             return
         if not self.created_by:
             return
-        creator = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+        creator = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
         if creator and getattr(creator, "email", None):
             await self.data_entities_processor.on_new_app_users(self.get_app_users([creator]))
 

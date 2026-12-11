@@ -83,6 +83,12 @@ class Delivered(BaseModel):
         StrictBool,
         Field(description="The run's work was saved for the run that continues it."),
     ]
+    answered: Annotated[
+        StrictBool | None,
+        Field(
+            description="The run's answer stands although the file it owes is not written (ADR-RUN-03 D6): the chat says the answer is above and offers continue. Absent when false."
+        ),
+    ] = None
 
 
 class Deliverable2(BaseModel):

@@ -324,7 +324,7 @@ function TeamMcpServersPageContent() {
             ) : null
           }
           footer={
-            <EnterpriseFeatureNotice
+            <EnterpriseFeatureNotice availableIn="enterprise"
               title={t('workspace.mcpServers.enterprise.userServersTitle')}
               description={t('workspace.mcpServers.enterprise.userServersDescription')}
             />

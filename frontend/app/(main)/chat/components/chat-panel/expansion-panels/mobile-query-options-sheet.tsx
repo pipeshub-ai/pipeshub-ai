@@ -15,8 +15,7 @@ import { AgentScopedResourcesPanel } from '@/chat/components/chat-panel/expansio
 import { UniversalAgentResourcesPanel } from '@/chat/components/chat-panel/expansion-panels/universal-agent-resources-panel';
 import { ModelSelectorPanel } from '@/chat/components/chat-panel/expansion-panels/model-selector/model-selector-panel';
 import { ComposerFiltersPanel } from '@/chat/components/composer-filters/composer-filters-popover';
-import { useComposerFilters } from '@/chat/components/composer-filters/use-composer-filters';
-import { composerFilterCount } from '@/chat/stores/composer-filters-store';
+import { useComposerFilterCount } from '@/chat/components/composer-filters/use-composer-filters';
 
 type ActivePanel = 'root' | 'models' | 'connectors' | 'agent-resources' | 'universal-agent-resources' | 'filters';
 
@@ -98,7 +97,7 @@ export function MobileQueryOptionsSheet({
     'universal-agent-resources': t('chat.agentResources.sheetTitle', {
       defaultValue: 'Connectors, collections & actions',
     }),
-    filters: t('chat.composerFilters.button'),
+    filters: t('chat.composerFilters.title'),
   };
 
   return (
@@ -116,7 +115,7 @@ export function MobileQueryOptionsSheet({
           showFilters={showFilters}
         />
       )}
-      {activePanel === 'filters' && <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} />}
+      {activePanel === 'filters' && <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} selection={selection} hideTitle />}
       {activePanel === 'models' && (
         <ModelSelectorPanel
           selectedModel={displayModel}
@@ -166,8 +165,7 @@ interface RootPanelProps {
 
 function RootPanel({ queryMode, onNavigate, isAgentChat, showFilters }: RootPanelProps) {
   const { t } = useTranslation();
-  const { filters } = useComposerFilters();
-  const setCount = composerFilterCount(filters);
+  const setCount = useComposerFilterCount();
 
   return (
     <Flex direction="column" gap="5">
@@ -184,7 +182,7 @@ function RootPanel({ queryMode, onNavigate, isAgentChat, showFilters }: RootPane
           />
           {showFilters && (
             <ManageRow
-              icon="filter_list"
+              icon="tune"
               label={t('chat.composerFilters.button')}
               subtitle={setCount > 0 ? t('chat.composerFilters.setCount', { count: setCount }) : t('chat.composerFilters.title')}
               onClick={() => onNavigate('filters')}

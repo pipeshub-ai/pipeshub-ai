@@ -1,6 +1,6 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
-import { citationRow, memberRows, messageRow, nullsOf, sessionRow } from '../../../src/libs/repositories/conversation/pg-import'
+import { citationRow, memberRows, messageRow, nullsOf, redactedRecordRow, sessionRow } from '../../../src/libs/repositories/conversation/pg-import'
 import { sha256Hex } from '../../../src/libs/repositories/import'
 
 const O = 'a'.repeat(24)
@@ -60,5 +60,12 @@ describe('conversation importers: documents become rows', () => {
     expect(citationRow(d)).to.include({ org_id: O, record_id: 'r1', record_name: 'n', chunk_index: 3, citation_type: 't' })
     expect(citationRow({ ...d, metadata: { orgId: O } })).to.equal(null)
     expect(citationRow({ ...d, metadata: undefined })).to.equal(null)
+  })
+
+  it('redacted records: keyed <org>/<record> as the store reads them; any other key is refused', () => {
+    const d = { _id: `${O}/r1`, orgId: O, recordId: 'r1', at: T }
+    expect(redactedRecordRow(d)).to.deep.equal({ org_id: O, id: `${O}/r1`, record_id: 'r1', at: T })
+    expect(redactedRecordRow({ ...d, _id: `${U}/r1` })).to.equal(null)
+    expect(redactedRecordRow({ ...d, recordId: undefined })).to.equal(null)
   })
 })

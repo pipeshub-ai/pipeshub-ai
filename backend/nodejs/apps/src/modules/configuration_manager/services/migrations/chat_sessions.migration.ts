@@ -100,10 +100,15 @@ async function followLegacyRedaction(
       sourcesRead: { $exists: false },
       'parts.0': { $exists: true },
     },
-    { _id: 1, parts: 1 },
+    { _id: 1, parts: 1, sourcesRead: 1 },
   ).lean();
+  // A row regenerated since says what its new answer read: it keeps its own tool results.
   for (const row of rows)
-    await withoutToolResultsOf(row._id, legacyDoc.orgId, row.parts);
+    await withoutToolResultsOf(
+      legacyDoc.orgId,
+      row,
+      (now) => now.sourcesRead === undefined,
+    );
 }
 
 /**

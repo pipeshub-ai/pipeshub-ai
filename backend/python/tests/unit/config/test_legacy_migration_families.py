@@ -160,6 +160,8 @@ KNOWN = {
     **{f"/migrations/{name}": None for name in (
         "pdf_page_limit_audit", "pdf_page_limit_audit_cursor", "pdf_page_limit_audit_reruns",
         "skill_resources_blob_v1",
+        # The GitLab system-notes requeue: new with the registry in place, so never written encrypted.
+        "gitlab_system_notes_requeue", "gitlab_system_notes_requeue_outbox/", "gitlab_system_notes_requeue_progress",
     )},
 }
 # String literals only (comments quote example keys in backticks).

@@ -15,9 +15,11 @@ from app.scripts.conversation_record_redaction import sweep
 from app.services.janitor.tasks.conversation_record_redaction import (
     CITED_PATH,
     READ_PATH,
+    REDACTED_PATH,
     ConversationRecordRedactionTask,
     SweepFailedError,
 )
+from tests.support.config_double import bridge_cas
 from tests.unit.services.janitor.support import NOW, FakeGraph, make_ctx
 
 if TYPE_CHECKING:
@@ -35,8 +37,8 @@ class Graph(FakeGraph):
 class Node:
     """Node's routes over a store of citations, answers and the agent journal: each org's cited record ids, the record
     ids its answers read, its journal's record index (`cited` with `source: journal`) and the records of its journal
-    streams begun before that index (indexed, then listed by the index, on the first `journalIndex` page); and the
-    redaction of some of them."""
+    streams begun before that index (indexed, then listed by the index, on the first `journalIndex` page); the records
+    a redaction was already asked for; and the redaction of some of them."""
 
     def __init__(
         self,
@@ -46,8 +48,11 @@ class Node:
         read: dict[str, list[str]] | None = None,
         journal: dict[str, list[str]] | None = None,
         older: dict[str, list[str]] | None = None,
+        redacted_before: set[str] | None = None,
     ) -> None:
         self.cited = {org: sorted(set(ids)) for org, ids in cited.items()}
+        # Records a redaction was already asked for, cited or only read (Node keeps them per org).
+        self.redacted_before = set(redacted_before or ())
         self.read = {org: list(dict.fromkeys(ids)) for org, ids in (read or {}).items()}
         self.journal = {org: sorted(set(ids)) for org, ids in (journal or {}).items()}
         self.older = {org: sorted(set(ids)) for org, ids in (older or {}).items()}
@@ -72,10 +77,13 @@ class Node:
             rest = [r for r in store.get(org, []) if after is None or r > after]
             page = rest[:limit]
             return 200, {"recordIds": page, "next": page[-1] if len(rest) > limit else None}
+        if path == REDACTED_PATH:
+            return 200, {"redacted": [r for r in json["recordIds"] if r in self.redacted_before]}
         if path == READ_PATH:
             return 200, {"recordIds": list(self.read.get(org, [])), "next": None}
         assert path == REDACT_PATH
         self.redacted.append((org, json["recordIds"]))
+        self.redacted_before.update(json["recordIds"])
         self.cited[org] = [r for r in self.cited.get(org, []) if r not in json["recordIds"]]
         self.read[org] = [r for r in self.read.get(org, []) if r not in json["recordIds"]]
         self.journal[org] = [r for r in self.journal.get(org, []) if r not in json["recordIds"]]
@@ -96,8 +104,9 @@ def _config(intents: dict[str, Any] | None = None) -> AsyncMock:
     config.get_config.side_effect = lambda key, *a, **k: held.get(key, {"scopedJwtSecret": "secret"})
     config.list_keys_in_directory.side_effect = lambda d: [k for k in held if k.startswith(d)]
     config.delete_config.side_effect = lambda key: held.pop(key, None) is not None
+    config.set_config.side_effect = lambda key, value, **_k: held.__setitem__(key, value) or True
     config.held = held
-    return config
+    return bridge_cas(config)
 
 
 def _graph(*live: str, orgs: list[str] | None = None) -> Graph:
@@ -115,11 +124,17 @@ async def _run(task: ConversationRecordRedactionTask, graph: Graph, cursor: dict
 
 
 async def _drain(task: ConversationRecordRedactionTask, graph: Graph, *, dry_run: bool = False) -> dict[str, int]:
+    return await _drain_with(task, graph, _config(), dry_run=dry_run)
+
+
+async def _drain_with(
+    task: ConversationRecordRedactionTask, graph: Graph, config: AsyncMock, *, dry_run: bool = False,
+) -> dict[str, int]:
     """Every batch of one run, as the runner chains them; the summed counts."""
     totals = {"processed": 0, "deleted": 0, "skipped": 0, "batches": 0}
     cursor: dict = {}
     while True:
-        result = await _run(task, graph, cursor, dry_run=dry_run)
+        result = await task.run_batch(make_ctx(graph, cursor=cursor, dry_run=dry_run, config=config))
         for k in ("processed", "deleted", "skipped"):
             totals[k] += getattr(result, k)
         totals["batches"] += 1
@@ -315,3 +330,141 @@ async def test_an_unarmed_intent_of_a_delete_still_running_is_left_alone() -> No
     await ConversationRecordRedactionTask(node).run_batch(make_ctx(_graph(), config=config))
 
     assert key in config.held and node.redacted == []
+
+
+async def test_an_org_emptied_by_its_last_deletes_has_only_what_a_redaction_removed_cleared_again() -> None:
+    """A run still going when an org's last records were deleted can journal their text after; the org's graph is then
+    empty. Only a record a redaction already removed is cleared again: another may be missing only because the graph is
+    being filled."""
+    node = Node({"org-a": ["r1", "r2"]}, redacted_before={"r1"})
+
+    totals = await _drain(ConversationRecordRedactionTask(node), Graph(["org-a"]))
+
+    assert node.redacted == [("org-a", ["r1"])]
+    assert totals["skipped"] == 1
+
+
+async def test_a_record_only_read_by_a_run_still_going_at_the_org_s_last_delete_is_cleared_on_the_next_sweep() -> None:
+    """The org's last record is deleted while a run that read it, and cites nothing, is still going: the redaction then
+    finds no text. The answer the run writes after it names the record only as read; the next sweep of the emptied org
+    clears it, because Node says a redaction was asked for that record."""
+    node = Node({}, read={"org-a": ["last", "never-deleted"]}, redacted_before={"last"})
+
+    totals = await _drain(ConversationRecordRedactionTask(node), Graph(["org-a"]))
+
+    assert node.redacted == [("org-a", ["last"])]
+    assert totals["deleted"] == 1 and totals["skipped"] == 1
+
+
+async def test_node_failing_to_say_what_it_redacted_fails_the_batch() -> None:
+    node = Node({"org-a": ["r1"]}, fail=REDACTED_PATH, redacted_before={"r1"})
+
+    with pytest.raises(SweepFailedError):
+        await _drain(ConversationRecordRedactionTask(node), Graph(["org-a"]))
+    assert node.redacted == []
+
+
+async def test_an_intent_is_settled_in_a_batch_in_the_middle_of_a_sweep() -> None:
+    from app.connectors.services.conversation_redaction_intents import DIRECTORY
+
+    key = f"{DIRECTORY}org-a/kb1/x"
+    config = _config({key: {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["gone-1"], "requestedAt": 1, "armed": True}})
+    node = Node({"org-a": ["live-1"]})
+    cursor = {"org": "org-a", "phase": "citations", "after": "a"}
+
+    await ConversationRecordRedactionTask(node).run_batch(make_ctx(_graph("live-1"), cursor=cursor, config=config))
+
+    assert ("org-a", ["gone-1"]) in node.redacted and key not in config.held
+
+
+async def test_intents_still_due_never_hold_the_sweep_back_and_a_later_intent_is_reached() -> None:
+    """A full page of intents whose delete is still running (connector DELETING, records still in the graph) stays
+    due: each batch must still sweep a page and move on to the intents after them."""
+    from app.connectors.services.conversation_redaction_intents import DIRECTORY
+    from app.services.janitor.tasks.conversation_record_redaction import (
+        INTENTS_PER_BATCH,
+    )
+
+    graph = _graph(*(f"held-{i}" for i in range(INTENTS_PER_BATCH)), "live-1", "live-2")
+    graph.put(CollectionNames.APPS.value, "kb1", orgId="org-a", status="DELETING")
+    intents = {
+        f"{DIRECTORY}org-a/kb1/{i:03d}": {"orgId": "org-a", "connectorId": "kb1", "recordIds": [f"held-{i}"], "requestedAt": 1, "armed": True}
+        for i in range(INTENTS_PER_BATCH)
+    }
+    later = f"{DIRECTORY}org-a/kb1/zzz"
+    intents[later] = {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["gone-1"], "requestedAt": 1, "armed": True}
+    config = _config(intents)
+    node = Node({"org-a": ["a-gone", "live-1", "live-2", "z-gone"]})
+    task = ConversationRecordRedactionTask(node, page=2)
+
+    first = await task.run_batch(make_ctx(graph, cursor={"org": "org-a", "phase": "citations", "after": None}, config=config))
+    assert first.more and first.cursor["intents"] == f"{DIRECTORY}org-a/kb1/{INTENTS_PER_BATCH - 1:03d}"
+    assert first.cursor["after"] == "live-1" and node.redacted == [("org-a", ["a-gone"])]
+
+    second = await task.run_batch(make_ctx(graph, cursor=first.cursor, config=config))
+    assert ("org-a", ["gone-1"]) in node.redacted and later not in config.held
+    assert ("org-a", ["z-gone"]) in node.redacted
+    # Every intent still due stays for its delete; the sweep's run goes on from the start of the intents.
+    assert all(k in config.held for k in intents if k != later)
+    assert "intents" not in second.cursor
+
+
+async def test_a_sweep_that_ended_is_not_run_again_while_the_intents_go_on() -> None:
+    from app.connectors.services.conversation_redaction_intents import DIRECTORY
+    from app.services.janitor.tasks.conversation_record_redaction import (
+        _PHASES,
+        INTENTS_PER_BATCH,
+    )
+
+    graph = _graph(*(f"held-{i}" for i in range(INTENTS_PER_BATCH + 1)))
+    graph.put(CollectionNames.APPS.value, "kb1", orgId="org-a", status="DELETING")
+    config = _config({
+        f"{DIRECTORY}org-a/kb1/{i:03d}": {"orgId": "org-a", "connectorId": "kb1", "recordIds": [f"held-{i}"], "requestedAt": 1, "armed": True}
+        for i in range(INTENTS_PER_BATCH + 1)
+    })
+    node = Node({})
+    task = ConversationRecordRedactionTask(node)
+
+    # The sweep's last page: it ends in this batch while a full page of intents is still due.
+    first = await task.run_batch(make_ctx(graph, cursor={"org": "org-a", "phase": _PHASES[-1], "after": None}, config=config))
+    assert first.more and first.cursor == {"swept": True, "intents": f"{DIRECTORY}org-a/kb1/{INTENTS_PER_BATCH - 1:03d}"}
+    sweeps = sum(1 for path, _o, _j in node.calls if path in (CITED_PATH, READ_PATH))
+
+    second = await task.run_batch(make_ctx(graph, cursor=first.cursor, config=config))
+    assert not second.more and second.cursor == {}
+    assert sum(1 for path, _o, _j in node.calls if path in (CITED_PATH, READ_PATH)) == sweeps
+
+
+async def test_intents_count_only_what_they_redact_and_a_dry_run_counts_them_once() -> None:
+    from app.connectors.services.conversation_redaction_intents import DIRECTORY
+
+    key = f"{DIRECTORY}org-a/kb1/x"
+    entry = {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["gone-1", "live-1"], "requestedAt": 1, "armed": True}
+    graph = _graph("live-1")
+    graph.put(CollectionNames.APPS.value, "kb1", orgId="org-a", status="DELETING")
+
+    dry = await _drain_with(ConversationRecordRedactionTask(Node({})), graph, _config({key: dict(entry)}), dry_run=True)
+    assert dry["deleted"] == 1
+
+    config = _config({key: dict(entry)})
+    live = await _drain_with(ConversationRecordRedactionTask(Node({})), graph, config)
+    assert live["deleted"] == 1
+    assert config.held[key]["recordIds"] == ["live-1"]
+
+
+async def test_a_dry_run_counts_every_due_intent_once_past_a_full_page() -> None:
+    from app.connectors.services.conversation_redaction_intents import DIRECTORY
+    from app.services.janitor.tasks.conversation_record_redaction import (
+        INTENTS_PER_BATCH,
+    )
+
+    intents = {
+        f"{DIRECTORY}org-a/kb1/{i:03d}": {"orgId": "org-a", "connectorId": "kb1", "recordIds": [f"gone-{i}"], "requestedAt": 1, "armed": True}
+        for i in range(INTENTS_PER_BATCH + 1)
+    }
+    config = _config(intents)
+
+    dry = await _drain_with(ConversationRecordRedactionTask(Node({})), _graph(), config, dry_run=True)
+
+    assert dry["deleted"] == INTENTS_PER_BATCH + 1
+    assert config.held == intents

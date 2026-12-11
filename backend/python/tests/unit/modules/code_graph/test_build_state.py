@@ -6,6 +6,7 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.modules.code_graph import build_state
 from app.modules.code_graph.build_state import (
+    REQUEST_IN_FLIGHT_MS,
     BuildOutcome,
     BuildState,
     BuildStateStore,
@@ -249,7 +250,7 @@ class TestLifecycle:
         assert point["edgeBuildNextAttemptAt"] > 1000
 
     @pytest.mark.asyncio
-    async def test_too_large_is_reported_and_not_retried(self) -> None:
+    async def test_too_large_is_reported_and_counted_again_a_day_later(self) -> None:
         points = FakeSyncPoints()
         store = _store(points)
         await store.mark_requested(ORG, CONN, REPO, 100)
@@ -258,8 +259,56 @@ class TestLifecycle:
                                      started_at_ms=200, reason="400000 blocks")
         state = await store.read_or_empty(ORG, REPO)
         assert graph_status(state) is GraphStatus.TOO_LARGE
-        assert not state.pending
         assert state.last_error == "400000 blocks"
+        # Owed, so a raised limit builds it without waiting for a change to the repo; not before a day.
+        assert state.pending
+        assert not is_due(state, 200 + 23 * 3600_000)
+        assert is_due(state, 200 + 24 * 3600_000)
+
+    @pytest.mark.asyncio
+    async def test_a_request_made_after_too_large_was_settled_waits_no_day(self) -> None:
+        """mark_requested keeps the daily deadline; the reconciler still serves the newer request, even when the
+        indexing service's clock is behind and stamps it before the count started."""
+        points = FakeSyncPoints()
+        store = _store(points)
+        await store.mark_requested(ORG, CONN, REPO, 100)
+        start = await store.begin(ORG, CONN, REPO, "l1")
+        await store.settle_too_large(ORG, REPO, lease_token="l1", start=start,
+                                     started_at_ms=5000, reason="400000 blocks")
+        await store.mark_requested(ORG, CONN, REPO, 4000)
+        state = await store.read_or_empty(ORG, REPO)
+        assert state.next_attempt_at == 5000 + 24 * 3600_000
+        assert is_due(state, 4001 + REQUEST_IN_FLIGHT_MS)
+
+    @pytest.mark.asyncio
+    async def test_the_counted_request_waits_a_day_whatever_its_clock_says(self) -> None:
+        """The indexing service's clock ahead: the request the count served stamps after the count started."""
+        points = FakeSyncPoints()
+        store = _store(points)
+        await store.mark_requested(ORG, CONN, REPO, 300)
+        start = await store.begin(ORG, CONN, REPO, "l1")
+        await store.settle_too_large(ORG, REPO, lease_token="l1", start=start,
+                                     started_at_ms=200, reason="400000 blocks")
+        state = await store.read_or_empty(ORG, REPO)
+        assert not is_due(state, 301 + REQUEST_IN_FLIGHT_MS)
+        assert not is_due(state, 200 + 23 * 3600_000)
+        assert is_due(state, 200 + 24 * 3600_000)
+
+    @pytest.mark.asyncio
+    async def test_a_request_made_while_too_large_was_counted_waits_no_day(self) -> None:
+        """A deletion may have shrunk the repo under the limit after it was counted."""
+        points = FakeSyncPoints()
+        store = _store(points)
+        await store.mark_requested(ORG, CONN, REPO, 100)
+        start = await store.begin(ORG, CONN, REPO, "l1")
+        await store.mark_requested(ORG, CONN, REPO, 300)
+        await store.settle_too_large(ORG, REPO, lease_token="l1", start=start,
+                                     started_at_ms=200, reason="400000 blocks")
+        state = await store.read_or_empty(ORG, REPO)
+        assert graph_status(state) is GraphStatus.TOO_LARGE
+        assert state.pending
+        assert state.next_attempt_at is None
+        assert is_due(state, 301 + REQUEST_IN_FLIGHT_MS)
 
     @pytest.mark.asyncio
     async def test_a_full_request_made_during_a_full_build_stays_owed(self) -> None:

@@ -125,6 +125,7 @@ const CHAT_OTHER: Record<string, Mark | null> = {
   'POST /internal/records/redact': null,
   'POST /internal/records/cited': null,
   'POST /internal/records/read': null,
+  'POST /internal/records/redacted': null,
   // Service-to-service: a CONVERSATION_ATTACHMENT_REFS scoped token, no user to authorize.
   'POST /internal/attachments/carried': null,
 }

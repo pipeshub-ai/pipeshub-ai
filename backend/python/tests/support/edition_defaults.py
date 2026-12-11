@@ -154,6 +154,23 @@ async def verify_loop_caller(user: dict[str, object]) -> None:
     ``tests/contracts/golden_support.py``). Here nothing."""
 
 
+def hand_kept_file_type_lists_extra() -> dict[str, tuple[int, str]]:
+    """Entries this build adds to ``ALLOWED`` in ``tests/unit/config/file_types/test_single_source.py``
+    (path under ``app/`` -> (count, reason)). Here none."""
+    return {}
+
+
+def record_diagnostic_exemptions_extra() -> frozenset[str]:
+    """Node source files (paths under ``backend/nodejs/apps/src``) that may name a record processing diagnostic
+    field for an unrelated purpose, which ``test_no_node_code_names_the_fields_yet`` then skips. Here none."""
+    return frozenset()
+
+
+def connector_service_keeps_an_entity_store() -> bool:
+    """Whether the connector service's container defines ``entity_vector_store``. Here it does not."""
+    return False
+
+
 def golden_contract_patches() -> tuple[tuple[str, object], ...]:
     """``(target, value)`` patches the contract recordings (``tests/contracts``) apply while they run a golden
     scenario, for a rule this build adds that the shared goldens do not record. Here none."""

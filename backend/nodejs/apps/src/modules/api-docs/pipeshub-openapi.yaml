@@ -1011,7 +1011,7 @@ components:
     LicenseView:
       type: object
       nullable: true
-      description: A licence as shown to an admin. Null where no licence fills the place.
+      description: A license as shown to an admin. Null where no license fills the place.
       additionalProperties: false
       required: [licenseId, licensee, type, seats, features, url, notForProduction, startDate, endDate, graceEndsAt]
       properties:
@@ -1026,11 +1026,11 @@ components:
         features:
           type: array
           items: { type: string }
-          description: What the licence turns on. A key with no `features` list at all gets its plan's (`permissionSync` and `sso` for every plan today); a key that has the list, a special deal, gets exactly what it names, so an empty list turns nothing on.
+          description: What the license turns on. A key with no `features` list at all gets its plan's (`permissionSync` and `sso` for every plan today); a key that has the list, a special deal, gets exactly what it names, so an empty list turns nothing on.
         url: { type: string, nullable: true }
         notForProduction:
           type: boolean
-          description: A development licence; every page says the installation is not for production use.
+          description: A development license; every page says the installation is not for production use.
         startDate: { type: string, format: date-time }
         endDate: { type: string, format: date-time }
         graceEndsAt: { type: string, format: date-time }
@@ -1055,7 +1055,7 @@ components:
           description: "Stripe's subscription status: `active`, `past_due` (a renewal declined, Stripe retrying), `canceled`, …"
         plan:
           type: string
-          example: enterprise_annual
+          example: business_annual
         seats:
           type: integer
         currentPeriodEnd:
@@ -1077,7 +1077,7 @@ components:
         status:
           type: string
           enum: [none, pending, active, expiring, grace, expired]
-        # The licence in force, or for an expired installation the one that ended last. Under OpenAPI 3.0 a
+        # The license in force, or for an expired installation the one that ended last. Under OpenAPI 3.0 a
         # sibling of $ref is ignored, so the null these two can hold is declared on LicenseView itself.
         license:
           $ref: '#/components/schemas/LicenseView'
@@ -1086,7 +1086,7 @@ components:
         permissionSync:
           type: object
           nullable: true
-          description: What the connectors are told. Null while no licence has ever started here, which they read as allowed.
+          description: What the connectors are told. Null while no license has ever started here, which they read as allowed.
           additionalProperties: false
           required: [allowed, until, status]
           properties:
@@ -1105,7 +1105,7 @@ components:
         upgradeGrace:
           type: object
           nullable: true
-          description: Set once licence enforcement is on. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
+          description: Set once license enforcement is on. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
           additionalProperties: false
           required: [endsAt, affected]
           properties:
@@ -1115,14 +1115,14 @@ components:
           type: object
           nullable: true
           description: |
-            Null when nothing limits seats: no licence in force, or unlimited seats. Seats are held by every
+            Null when nothing limits seats: no license in force, or unlimited seats. Seats are held by every
             account that is not removed, invited ones included; service accounts hold none. Once the count goes
             above the seats, admins are warned for 14 days; after that new users are refused (those already here
-            keep working) until the count is back within the licence, which clears `overSince`.
+            keep working) until the count is back within the license, which clears `overSince`.
           additionalProperties: false
           required: [seats, used, over, overSince, refuseFrom, daysLeft, refusing]
           properties:
-            seats: { type: integer, description: The seats of the licence in force. }
+            seats: { type: integer, description: The seats of the license in force. }
             used: { type: integer, description: Accounts holding a seat now. }
             over: { type: integer, description: How many `used` is above `seats`; 0 when within. }
             overSince: { type: string, format: date-time, nullable: true, description: When the count first went above the seats; null when within. }
@@ -5505,7 +5505,7 @@ components:
             - `otp`: One-time password via email (6-digit, expires in 10 minutes)
             - `google`: Google OAuth 2.0
             - `microsoft`: Microsoft OAuth 2.0
-            - `samlSso`: SAML single sign-on, offered only while the install's licence key covers
+            - `samlSso`: SAML single sign-on, offered only while the install's license key covers
               SSO. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
               be a one-step sign-in
             - `github`: accepted and stored, but no sign-in flow implements it:
@@ -5514,7 +5514,7 @@ components:
             `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a policy is
             saved. A stored policy that still names one is read without it (`azureAd` reads as
             `microsoft`), with `password` added to the first step. A stored `samlSso` is kept
-            while the licence does not cover SSO and read without it until a key covers it; a
+            while the license does not cover SSO and read without it until a key covers it; a
             step it leaves with no other method offers `password` in its place.
       required:
         - type
@@ -5564,7 +5564,7 @@ components:
             type: string
           description: |
             Sign-in methods held back now, left out of `authMethods`: `samlSso` while the
-            install's licence key does not cover SSO. A saved policy keeps them.
+            install's license key does not cover SSO. A saved policy keeps them.
       required:
         - authMethods
     UpdateAuthMethodResponse:
@@ -23726,6 +23726,7 @@ components:
             - ENABLE_ARTIFACT_READ_SHADOW (advanced): Also read those files when a record is read and compare them with the stored record; answers still come from the stored record (default: false)
             - ENABLE_ARTIFACT_READ (advanced): Read those files instead of the stored record, falling back to the stored record (default: false)
             - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
+            - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the permission-aware knowledge graph beside the code graph (default: false)
           example:
             ENABLE_BETA_CONNECTORS: false
             ENABLE_SKILLS: true
@@ -24665,7 +24666,7 @@ components:
             ENABLE_NAMED_ENTITY_EXTRACTION, ENABLE_ARTIFACT_WRITE,
             ENABLE_ARTIFACT_READ_SHADOW, ENABLE_ARTIFACT_READ, ENABLE_USER_CONTEXT, ENABLE_RECORD_PREVIEW_CACHE,
             ENABLE_KH_SCOPE_LISTING, KNOWLEDGE_GRAPH_TOOLS, KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
-            KNOWLEDGE_GRAPH_RECORD_QUERY.
+            KNOWLEDGE_GRAPH_RECORD_QUERY, ENABLE_KNOWLEDGE_GRAPH_VIEW.
             ENABLE_BETA_CONNECTORS is hidden and never listed here.
           example: "ENABLE_MCP"
         label:
@@ -32120,10 +32121,10 @@ components:
           type: string
         state:
           type: string
-          enum: [empty, syncing, indexing, ready, partial, failed, stuck]
+          enum: [empty, syncing, indexing, ready, failed, stuck]
         note:
           type: string
-          description: Present when the state is `partial`; says how many files failed to index.
+          description: Present when the state is `ready` and `indexing.failed` is not zero; says how many files failed to index. A failed file that was never indexed cannot be searched; one that was indexed before may stay searchable with its earlier copy, if that copy was kept.
         failedFiles:
           type: array
           maxItems: 50
@@ -32451,6 +32452,14 @@ components:
         The upload is past one of this route's limits (`HTTP_PAYLOAD_TOO_LARGE`): a file over the size
         limit, more files than allowed, too many form fields or parts, or the whole request over its byte
         cap. Refused while the body is read, before the handler runs (see Uploads in the introduction).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    GraphForbidden:
+      description: >-
+        The bearer token is an OAuth access token without the scope the `source` requires, or `source` is
+        `knowledge` and the Knowledge Graph is turned off in Labs (`ENABLE_KNOWLEDGE_GRAPH_VIEW`).
       content:
         application/json:
           schema:
@@ -38007,7 +38016,7 @@ paths:
             The account cannot sign in. Possible causes:
             - A disabled or service account
             - A first sign-in that would create the account (single sign-on provisioning) when the installation has had
-              more users than its licence covers for 14 days (`Your organization's licence has no free seats. Ask your
+              more users than its license covers for 14 days (`Your organization's license has no free seats. Ask your
               administrator to remove users or add seats.`); people who already have an account still sign in
           content:
             application/json:
@@ -38814,14 +38823,14 @@ paths:
         Returns an array of authentication steps, each containing:
         - `order`: The step's position, 1, 2 or 3. Steps are returned in ascending order of the
           `order` they were saved with and renumbered from 1. A method removed in 1.0 is left out
-          (`azureAd` reads as `microsoft`), and so is `samlSso` while the licence key does not
+          (`azureAd` reads as `microsoft`), and so is `samlSso` while the license key does not
           cover SSO; a step left with no method is dropped. When a method removed in 1.0 was left
           out, `password` is added to the first step. A step that `samlSso` leaves with no other
           method offers `password` in its place instead; one with another method left gets no
           `password`
         - `allowedMethods`: Array of methods allowed for that step
 
-        `unavailableMethods` names the methods held back (`samlSso` without a licence key that
+        `unavailableMethods` names the methods held back (`samlSso` without a license key that
         covers SSO), so a settings page can leave them out.
 
         **Example Response:**
@@ -38928,7 +38937,7 @@ paths:
                     description: |
                       The sign-in methods the upgrade removed from the stored policy when it ran.
                       Later releases no longer remove `samlSso`: SAML is offered again while the
-                      licence key covers SSO, and an admin can turn it back on.
+                      license key covers SSO, and an admin can turn it back on.
                   peopleWithoutPassword:
                     type: array
                     items:
@@ -39036,7 +39045,7 @@ paths:
       description: |
         Starts SAML sign-in for the sign-in session `sessionToken` names (from
         `/userAccount/initAuth`), and redirects the browser to the identity provider with an
-        AuthnRequest. Available while the install's licence key covers SSO; SAML must be allowed
+        AuthnRequest. Available while the install's license key covers SSO; SAML must be allowed
         at the step the session is on.
 
         The client, PKCE challenge and session are kept on the server under the AuthnRequest's
@@ -39079,7 +39088,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML is not in the organization's policy, or the install's licence key does not
+            SAML is not in the organization's policy, or the install's license key does not
             cover SSO
           content:
             application/json:
@@ -39149,7 +39158,7 @@ paths:
             code in the address for a desktop sign-in), or to the login page with `saml_error`
         '403':
           description: |
-            SAML single sign-on is not available: the install's licence key does not cover SSO
+            SAML single sign-on is not available: the install's license key does not cover SSO
           content:
             application/json:
               schema:
@@ -39214,7 +39223,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's licence key does not cover SSO
+            SAML single sign-on is not available: the install's license key does not cover SSO
           content:
             application/json:
               schema:
@@ -39266,7 +39275,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's licence key does not cover SSO
+            SAML single sign-on is not available: the install's license key does not cover SSO
           content:
             application/json:
               schema:
@@ -39288,13 +39297,13 @@ paths:
         - No method can appear in multiple steps
         - Each step must have at least one allowed method
         - `oauth` was removed in 1.0 and is refused; use `microsoft` in place of `azureAd`
-        - `samlSso` is accepted only while the install's licence key covers SSO (`403`
+        - `samlSso` is accepted only while the install's license key covers SSO (`403`
           otherwise), and only in a policy of one step
-        - While the licence does not cover SSO, a saved `samlSso` is kept where it was: a save
+        - While the license does not cover SSO, a saved `samlSso` is kept where it was: a save
           that leaves it out (the settings page does not show it) puts it back in the same step.
           This works only when both the saved policy and the new one have one step. Otherwise
           the save is refused with `400 HTTP_BAD_REQUEST` and nothing changes, so a saved policy
-          of more than one step that names `samlSso` can be changed only after a licence key
+          of more than one step that names `samlSso` can be changed only after a license key
           that covers SSO is entered
 
         The two rules that compare steps with each other (unique `order`, a method in only one
@@ -39309,7 +39318,7 @@ paths:
         - `otp`: One-time password via email
         - `google`: Google OAuth 2.0
         - `microsoft`: Microsoft OAuth 2.0
-        - `samlSso`: SAML single sign-on, with a licence key that covers SSO
+        - `samlSso`: SAML single sign-on, with a license key that covers SSO
 
         **Example - Single Factor (Password or Google):**
 
@@ -39398,8 +39407,8 @@ paths:
             access token, a personal access token or a service token rather than an interactive
             user session
 
-            Also returned when the policy names `samlSso` and the install's licence key does not
-            cover SSO (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: the licence key here
+            Also returned when the policy names `samlSso` and the install's license key does not
+            cover SSO (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: the license key here
             does not cover it. ...`)
           content:
             application/json:
@@ -39986,8 +39995,8 @@ paths:
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
 
-            The installation has had more users than its licence covers for 14 days, so new users are
-            refused until the count is back within it (`Your licence covers N users. Remove users or add
+            The installation has had more users than its license covers for 14 days, so new users are
+            refused until the count is back within it (`Your license covers N users. Remove users or add
             seats to invite more.`). Nothing is created.
 
             Also returned when the bearer token is an OAuth access token or a personal access token and `role` is `admin` (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted").
@@ -41069,8 +41078,8 @@ paths:
            invitation email.
         4. **Active accounts already logged in** — skipped and counted in `alreadyActive`.
 
-        New and restored accounts each take a licence seat. Once the installation has had more users
-        than its licence covers for 14 days, they are refused, whole and in the order given, beyond
+        New and restored accounts each take a license seat. Once the installation has had more users
+        than its license covers for 14 days, they are refused, whole and in the order given, beyond
         the seats left, and listed in `refused` with the reason in `refusedReason`; re-invites still go
         out. If nothing else was done, the request is refused with `403` and that reason.
 
@@ -41194,10 +41203,10 @@ paths:
                   refused:
                     type: array
                     items: { type: string }
-                    description: Addresses not added or restored because the licence has no seat left
+                    description: Addresses not added or restored because the license has no seat left
                   refusedReason:
                     type: string
-                    description: Present when `refused` is not empty, such as `Your licence covers 10 users. Remove users or add seats to invite more.`
+                    description: Present when `refused` is not empty, such as `Your license covers 10 users. Remove users or add seats to invite more.`
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
@@ -41234,8 +41243,8 @@ paths:
             A member (not an org admin) asked to invite as `admin` (`Members can only invite users as member`)
             or to assign `groupIds` (`Members cannot assign groups when inviting`).
 
-            Every new or restored address was refused because the licence has no seat left, and nothing
-            else was done (`Your licence covers N users. Remove users or add seats to invite more.`).
+            Every new or restored address was refused because the license has no seat left, and nothing
+            else was done (`Your license covers N users. Remove users or add seats to invite more.`).
 
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
@@ -41391,7 +41400,7 @@ paths:
         new/restored/pending logic as `POST /users/bulk/invite`. When the batch finishes, a
         notification is sent to the uploading admin summarizing the result
         (invited / re-invited / restored / already-members / invalid / failed-to-email, and how many were
-        not added because the licence has no seat left, with the reason).
+        not added because the license has no seat left, with the reason).
 
         Exactly one file, under the form field `file`. The declared part type must be `text/csv`,
         `application/vnd.ms-excel`, the `.xlsx` type or `application/octet-stream`; it is parsed as a
@@ -41683,6 +41692,9 @@ paths:
         `page=0` and `limit=0` pass the route's validation; the connector service then refuses
         them and Node reports that as `400` `Failed to get users`. Query parameters other than
         `page`, `limit` and `search` are ignored.
+
+        The `email` field is omitted from every user when the `HIDE_EMAIL` environment variable
+        is set to `true`, as it is from `GET /users/{id}`.
       operationId: listUsersGraph
       security:
         - bearerAuth: []
@@ -41747,7 +41759,7 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [id, _key, _id, userId, email, name, isActive]
+                      required: [id, _key, _id, userId, name, isActive]
                       properties:
                         id:
                           type: string
@@ -41765,6 +41777,7 @@ paths:
                           description: The MongoDB user id
                         email:
                           type: string
+                          description: Omitted when the `HIDE_EMAIL` environment variable is `true`
                         name:
                           type: string
                           description: Full name; empty for an invited user who has not set one
@@ -44545,10 +44558,10 @@ paths:
     get:
       tags:
         - Organizations
-      summary: Read the licence status
+      summary: Read the license status
       description: |
-        The licence key in force on this installation, one installed ahead of its start date, and what the
-        connectors are told about permission sync. Never includes a licence's signature.
+        The license key in force on this installation, one installed ahead of its start date, and what the
+        connectors are told about permission sync. Never includes a license's signature.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: getLicenseStatus
@@ -44557,7 +44570,7 @@ paths:
         - oauth2: [org:admin]
       responses:
         '200':
-          description: The licence status
+          description: The license status
           content:
             application/json:
               schema:
@@ -44577,9 +44590,9 @@ paths:
     post:
       tags:
         - Organizations
-      summary: Install or replace the licence key
+      summary: Install or replace the license key
       description: |
-        Installs a licence file. A newer file replaces the one in force; one dated ahead takes over when it starts.
+        Installs a license file. A newer file replaces the one in force; one dated ahead takes over when it starts.
         The file is checked against its signature, so it is passed through byte for byte. The connectors' answer
         on permission sync is updated at once.
 
@@ -44598,7 +44611,7 @@ paths:
               properties:
                 license:
                   type: object
-                  description: The licence file's JSON exactly as issued (`format`, `keyId`, `license`, `signature`).
+                  description: The license file's JSON exactly as issued (`format`, `keyId`, `license`, `signature`).
       responses:
         '200':
           description: Installed, or already installed
@@ -44634,7 +44647,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: A different file with the same licence ID is already installed.
+          description: A different file with the same license ID is already installed.
           content:
             application/json:
               schema:
@@ -44643,13 +44656,13 @@ paths:
     get:
       tags:
         - Organizations
-      summary: Read the licence notices
+      summary: Read the license notices
       description: |
-        What the in-app licence notices need, for any signed-in user: whether the upgrade grace runs and when it
+        What the in-app license notices need, for any signed-in user: whether the upgrade grace runs and when it
         ends, whether permission sync is allowed, whether a development key (not for production) is in force, and
         how many company-wide connectors are limited or restoring access. Admins also get each such connector's
         name and sync status; a member gets only counts, of the connectors someone else created. Never includes
-        the licence file, its signature or the licensee.
+        the license file, its signature or the licensee.
 
         **Requirements:** a signed-in user (a session, or an OAuth access token with `org:read`).
       operationId: getLicenseNotice
@@ -44658,12 +44671,12 @@ paths:
         - oauth2: [org:read]
       responses:
         '200':
-          description: The licence notices
+          description: The license notices
           content:
             application/json:
               schema:
                 type: object
-                required: [upgradeGrace, permissionSync, notForProduction, connectors, seatLimit]
+                required: [upgradeGrace, syncEnding, permissionSync, notForProduction, connectors, seatLimit]
                 properties:
                   seatLimit:
                     description: |
@@ -44691,6 +44704,30 @@ paths:
                       keyIncludesSync:
                         type: boolean
                         description: Whether the key dated ahead turns permission sync on; false with no such key. Without it, the key's start lifts no limit.
+                  syncEnding:
+                    type: object
+                    nullable: true
+                    description: |
+                      Set when the key in force will stop allowing permission sync soon and no key takes over: from 14
+                      days before for a trial or development key, from 7 days before for any other key (a bought key is
+                      renewed each period, so it is briefly 14 days from the stop after each renewal). Null during the
+                      upgrade grace, which has its own notice. Admins are also mailed 14 (trial and development keys
+                      only), 7, 3 and 1 days before.
+                    properties:
+                      endsAt:
+                        type: string
+                        format: date-time
+                        description: When permission sync stops, the end of the key's own grace.
+                      keyType:
+                        type: string
+                        description: The key's type, such as trial, development or pro.
+                      keyDate:
+                        type: string
+                        format: date-time
+                        description: When the key ends or ended.
+                      keyEnded:
+                        type: boolean
+                        description: Whether the key's end has passed, so only its grace keeps permission sync on.
                   permissionSync:
                     type: boolean
                   notForProduction:
@@ -44719,6 +44756,8 @@ paths:
                             state:
                               type: string
                               enum: [affected, limited, restoring]
+                              description: |
+                                `affected`: will be limited when the upgrade grace ends or the key in force runs out.
                             status:
                               type: string
                               nullable: true
@@ -44734,9 +44773,9 @@ paths:
         - Organizations
       summary: Read when the upgrade grace ends
       description: |
-        When this install's upgrade grace ends, while it runs with no licence key in force. `graceEndsAt` is null
+        When this install's upgrade grace ends, while it runs with no license key in force. `graceEndsAt` is null
         otherwise: a key is in force, the grace has not started (or the install does not need one), or it has ended.
-        Nothing else is returned: no licence details, no organization name, no counts.
+        Nothing else is returned: no license details, no organization name, no counts.
 
         **Note:** This endpoint requires no authentication and is publicly accessible, so a site can check it
         server to server. It is rate limited per address, like the other public routes.
@@ -44779,7 +44818,7 @@ paths:
         Asks the billing service, server to server, to email a 6-digit trial code to the address. Registers this
         install with the billing service first if it has not yet: the install ID it issues is stored and binds every
         key it issues to this install; its registration token stays in this install's configuration store and is
-        never answered. Refused without calling the billing service when any licence key was ever installed here.
+        never answered. Refused without calling the billing service when any license key was ever installed here.
         Nothing is sent to the billing service except through the `/license` trial, development key, purchase and
         subscription routes, each pressed by an admin, and the daily refresh of a purchased key.
 
@@ -45046,7 +45085,7 @@ paths:
       summary: Prices and the launch offer for the buy form
       description: |
         The billing service's list prices per user for each plan, and its launch offer while one runs, shown on the
-        licence page before buying. For display only: Stripe's page charges, and decides whether the offer applies.
+        license page before buying. For display only: Stripe's page charges, and decides whether the offer applies.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: getLicensePlans
@@ -45072,7 +45111,7 @@ paths:
                       properties:
                         id:
                           type: string
-                          enum: [enterprise_monthly, enterprise_annual]
+                          enum: [business_monthly, business_annual]
                         unitAmount:
                           type: integer
                           description: Per user per billing period, in the currency's smallest unit (cents).
@@ -45107,7 +45146,7 @@ paths:
         if it is paid later, then arrives only by email to be installed by hand), never sent to the browser; the
         browser gets only `url`, the billing service's redirect to Stripe's payment page. Stripe returns to
         `/workspace/license?checkout_id=…&result=success` (or `result=cancel`), where the page polls
-        `POST /license/checkout/poll`. Sends this install's web address (`FRONTEND_PUBLIC_URL`) and the licence page
+        `POST /license/checkout/poll`. Sends this install's web address (`FRONTEND_PUBLIC_URL`) and the license page
         on it as where to return.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
@@ -45126,7 +45165,7 @@ paths:
               properties:
                 plan:
                   type: string
-                  enum: [enterprise_monthly, enterprise_annual]
+                  enum: [business_monthly, business_annual]
                   description: Billed each month or each year.
                 seats:
                   type: integer
@@ -45287,7 +45326,7 @@ paths:
         credential, sent server to server and never answered). A newer key it brings (a renewal, a seat change or
         the 30-day refresh) is installed as `POST /license` installs one. `subscription` is null with no purchased
         key here, or when the billing service revoked the key (`revoked`): nothing new is installed then, and the
-        key held runs to its end and its grace. The periodic licence check makes the same request once a day.
+        key held runs to its end and its grace. The periodic license check makes the same request once a day.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: getLicenseSubscription
@@ -45416,7 +45455,7 @@ paths:
       summary: Open the billing portal
       description: |
         A short-lived link to Stripe's billing portal for the purchased key's subscription: card, invoices and
-        cancelling at the end of the paid period. Stripe returns to the licence page. Create it on click.
+        cancelling at the end of the paid period. Stripe returns to the license page. Create it on click.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: openLicenseBillingPortal
@@ -47212,6 +47251,9 @@ paths:
 
         A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
         `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+
+        The `email` field is omitted from every member when the `HIDE_EMAIL` environment variable
+        is set to `true`, as it is from `GET /users/{id}`.
       operationId: getUsersInGroup
       security:
         - bearerAuth: []
@@ -65238,7 +65280,6 @@ paths:
                   type: string
                   nullable: true
                   minLength: 1
-                  maxLength: 8192
                 limit:
                   type: integer
                   minimum: 1
@@ -65269,6 +65310,57 @@ paths:
                     nullable: true
         '400':
           description: The body is not valid.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/redacted:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Which records a redaction was already requested for (service-to-service)
+      description: |
+        The record ids among those asked that a redaction (`/conversations/internal/records/redact`) of the org named
+        by the scoped token was already asked for, whether the org's conversations cited the record or only read it. The
+        connectors service's deleted-record sweep asks it for an org whose graph holds no record, so it clears again
+        only the text of records a redaction was requested for. An id here says the request was recorded, not that the
+        text is gone: the request is recorded before the text is cleared. Not callable with a user's bearer token.
+      operationId: internalRedactedConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+      responses:
+        '200':
+          description: The ids among those asked that a redaction was already requested for.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - redacted
+                properties:
+                  redacted:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: The body is not a list of 1 to 200 record ids.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 
@@ -79557,7 +79649,7 @@ paths:
         - Local Repositories
       summary: Get a local repository and its indexing status
       description: |
-        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready`, `partial` (searchable, but some files failed to index; see `indexing.failed` and `failedFiles`), `failed` or `stuck` (the commit is
+        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready` (searchable; when some files failed to index, `note` says so, `indexing.failed` counts every one and `failedFiles` lists at most 50 with their reasons), `failed` or `stuck` (the commit is
         more than two minutes old and no sync is running; commit again). Polling also restarts a sync that was
         coalesced with a newer commit.
       operationId: getLocalRepo
@@ -85905,7 +85997,7 @@ paths:
       summary: Configure SAML single sign-on
       description: |
         Saves the SAML identity provider settings, replacing any saved before. Available while
-        the install's licence key covers SSO. Every API process reads the settings for each
+        the install's license key covers SSO. Every API process reads the settings for each
         sign-in, so a save takes effect at once. Fields the schema does not list are dropped.
       operationId: setSamlAuthConfig
       security:
@@ -85961,7 +86053,7 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token is not an
-            interactive session or lacks `config:write`, or the install's licence key does not
+            interactive session or lacks `config:write`, or the install's license key does not
             cover SSO
           content:
             application/json:
@@ -85982,7 +86074,7 @@ paths:
       summary: Get SAML single sign-on configuration
       description: |
         The saved SAML settings with the SP entity ID and ACS URL, or only those two when nothing
-        is saved. Available while the install's licence key covers SSO.
+        is saved. Available while the install's license key covers SSO.
       operationId: getSamlAuthConfig
       security:
         - bearerAuth: []
@@ -86015,7 +86107,7 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token lacks
-            `config:read`, or the install's licence key does not cover SSO
+            `config:read`, or the install's license key does not cover SSO
           content:
             application/json:
               schema:
@@ -86036,7 +86128,7 @@ paths:
       summary: Get SAML single sign-on configuration (Internal)
       description: |
         The same answer as `GET /configurationManager/authConfig/sso`, for the sign-in code,
-        with a scoped token. Not held back by the licence: the sign-in routes check it.
+        with a scoped token. Not held back by the license: the sign-in routes check it.
       operationId: getSamlAuthConfigInternal
       security:
         - scopedToken: []
@@ -88972,6 +89064,7 @@ paths:
         - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: Those tools also find colleagues, companies and extracted named entities (default: true)
         - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
         - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
+        - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the permission-aware knowledge graph beside the code graph (default: false)
 
         `agentHarness` is optional; when omitted the stored value is kept.
 
@@ -100034,7 +100127,7 @@ paths:
         `page.nextCursor`: an opaque offset into the same deterministic walk, so a cursor from another request
         is harmless; a malformed one is `400`. Paging ends about 5,100 rows into one walk: past that `page.truncated`
         stays true with no `page.nextCursor`. `page.incomplete` is true only when the scan budget ran out before
-        every edge was seen. The scope is the source's own: `code:read` for `code`. A failed access check or store
+        every edge was seen. The scope is the source's own: `code:read` for `code`, `kb:read` for `knowledge`. A failed access check or store
         read is `503`, never an empty graph. Large bodies are gzip-compressed when the client accepts it.
         Answers are never cached (`Cache-Control: private, no-store`).
 
@@ -100051,7 +100144,7 @@ paths:
               type: object
               required: [source, nodeIds]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 nodeIds: { type: array, minItems: 1, maxItems: 20, items: { type: string, minLength: 1, maxLength: 200 } }
                 direction: { type: string, enum: [inbound, outbound, any], default: any }
                 edgeTypes:
@@ -100082,7 +100175,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '404':
           description: No anchor is readable. The same answer for hidden and missing anchors.
           content:
@@ -100103,6 +100196,8 @@ paths:
         - Code Graph
       summary: Find the graph node for a code symbol or file
       description: |
+        With `source: knowledge` the scope is `kb:read`; with `source: code` it is `code:read`.
+
         Turns the address a code search hit or a record page has into a node id for `/graph/expand`. Give
         `recordId`, or `repo` and `filePath`. With `qualifiedName` the answer is that symbol; without it, the
         file's first definition. A hit in test code needs `includeTests: true`. Anything the caller cannot read
@@ -100120,11 +100215,12 @@ paths:
               type: object
               required: [source]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 repo: { type: string, maxLength: 300, description: 'owner/name, name, or <connector>:owner/name' }
                 recordId: { type: string, minLength: 1, maxLength: 200 }
                 filePath: { type: string, minLength: 1, maxLength: 2000 }
                 qualifiedName: { type: string, minLength: 1, maxLength: 2000 }
+                virtualRecordId: { type: string, minLength: 1, maxLength: 200, description: "`knowledge` only." }
                 includeTests: { type: boolean, default: false }
       responses:
         '200':
@@ -100148,7 +100244,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '404':
           description: Nothing readable matches. The same answer for hidden and missing.
           content:
@@ -100225,7 +100321,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '404':
           description: An end is not readable. The same answer for hidden and missing.
           content:
@@ -100240,12 +100336,178 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           $ref: '#/components/responses/CodeGraphUnavailable'
+  /code-graph/entry-points:
+    post:
+      tags:
+        - Code Graph
+      summary: List places to start reading a repository
+      description: |
+        Starting points for a repository's code graph.
+      operationId: listCodeGraphEntryPoints
+      security:
+        - bearerAuth: []
+        - oauth2: [code:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                repo: { type: string, maxLength: 300 }
+                include_tests: { type: boolean, default: false }
+                limit: { type: integer, minimum: 1, maximum: 200 }
+      responses:
+        '200':
+          $ref: '#/components/responses/CodeToolResult'
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
+        '404':
+          $ref: '#/components/responses/CodeGraphNotFound'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+  /code-graph/query:
+    post:
+      tags:
+        - Code Graph
+      summary: Query a code graph
+      description: |
+        Selects symbols from a repository with the code query language.
+      operationId: queryCodeGraph
+      security:
+        - bearerAuth: []
+        - oauth2: [code:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [select]
+              properties:
+                repo: { type: string, maxLength: 300 }
+                include_tests: { type: boolean, default: false }
+                select: { type: string, minLength: 1, maxLength: 1000 }
+                limit: { type: integer, minimum: 1, maximum: 500 }
+      responses:
+        '200':
+          $ref: '#/components/responses/CodeToolResult'
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
+        '404':
+          $ref: '#/components/responses/CodeGraphNotFound'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+  /graph/access-path:
+    post:
+      tags:
+        - Code Graph
+      summary: Explain why a knowledge node is visible
+      description: |
+        The caller's own route to a node: their membership, then the grant. Another person's grants are never listed.
+      operationId: explainGraphAccess
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, nodeId]
+              properties:
+                source: { type: string, enum: [knowledge] }
+                nodeId: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        '200':
+          description: The route, from the caller to the node
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes, edges]
+                properties:
+                  nodes: { $ref: '#/components/schemas/GraphExpandResponse/properties/nodes' }
+                  edges: { type: array, items: { type: object } }
+        '400':
+          description: The body fails validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/GraphForbidden'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+        '404':
+          description: Not readable. The same answer for hidden and missing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /graph/search:
+    post:
+      tags:
+        - Code Graph
+      summary: Find knowledge graph nodes by name
+      description: |
+        Teams and the records, folders and apps the caller can open whose name matches.
+      operationId: searchGraph
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, query]
+              properties:
+                source: { type: string, enum: [knowledge] }
+                query: { type: string, minLength: 1, maxLength: 200 }
+                limit: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: The matching nodes the caller may see
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes]
+                properties:
+                  nodes: { $ref: '#/components/schemas/GraphExpandResponse/properties/nodes' }
+        '400':
+          description: The body fails validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/GraphForbidden'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
   /graph/revalidate:
     post:
       tags:
         - Code Graph
       summary: Check which graph nodes are still visible
       description: |
+        With `source: knowledge` the scope is `kb:read`; with `source: code` it is `code:read`.
+
         Of up to 5,000 node ids a client kept from earlier responses, returns those the caller may still see,
         in the order asked. Ids are checked in batches. Missing, malformed and hidden ids are all simply absent.
         Pass `includeTests: true` when the client shows test code. Answers are never cached.
@@ -100261,7 +100523,7 @@ paths:
               type: object
               required: [source, nodeIds]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 nodeIds: { type: array, minItems: 1, maxItems: 5000, items: { type: string, minLength: 1, maxLength: 200 } }
                 includeTests: { type: boolean, default: false }
       responses:
@@ -100287,7 +100549,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '422':
           description: The connected app's knowledge limit is too large to check.
           content:

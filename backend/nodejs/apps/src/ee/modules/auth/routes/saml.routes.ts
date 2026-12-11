@@ -115,7 +115,7 @@ export const samlErrorCode = (code: string): string =>
 
 /** What every SAML route answers while the licence key does not cover SSO. */
 export const SAML_NOT_AVAILABLE =
-  'SAML single sign-on is not available: the licence key here does not cover SSO. Sign in another way, or ask an admin to enter a licence key that covers it.';
+  'SAML single sign-on is not available: the license key here does not cover SSO. Sign in another way, or ask an admin to enter a license key that covers it.';
 
 /** Refuses the request while the edition's sign-in gate holds SAML back; the saved settings stay as they are. */
 export const requireSamlAvailable = async (

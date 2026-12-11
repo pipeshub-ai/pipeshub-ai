@@ -758,6 +758,11 @@ export class ConfigService {
     return scopes.length > 0 ? scopes : DefaultMcpScopes;
   }
 
+  /** `MCP_SCOPES_VERSION`: the shipped list the operator's `MCP_SCOPES` was copied from; unset when the line predates it. */
+  public getMcpScopesVersion(): Promise<string | undefined> {
+    return Promise.resolve(process.env.MCP_SCOPES_VERSION);
+  }
+
   public async getDeploymentConfig(): Promise<Record<string, string>> {
     // A store failure or an unreadable value propagates; the fields Python owns are never replaced by nothing.
     let config: Record<string, string> = {};

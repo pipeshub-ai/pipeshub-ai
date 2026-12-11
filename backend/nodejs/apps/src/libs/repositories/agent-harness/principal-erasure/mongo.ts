@@ -229,6 +229,7 @@ const ORG_FILTERS: Readonly<
   chatSessions: objectIdOrg,
   chatSessionMessages: objectIdOrg,
   chatAnswerClosures: objectIdOrg,
+  redactedRecords: objectIdOrg,
   conversations: objectIdOrg,
   agentconversations: objectIdOrg,
   notifications: objectIdOrg,

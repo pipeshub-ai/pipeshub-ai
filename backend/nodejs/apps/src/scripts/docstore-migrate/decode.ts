@@ -4,6 +4,7 @@
  */
 import { createHash } from 'node:crypto';
 import { Doc, setPath } from './canonical';
+import { idString } from './mongo-read';
 import type { ChildMap, CollectionMapping, FieldMap } from './mapping/types';
 
 type Row = Record<string, unknown>;
@@ -89,7 +90,7 @@ export function decodeDoc(
   root: Row,
   children: Record<string, Row[]>,
 ): Doc {
-  const doc: Doc = { _id: String(root[m.idCol]).toLowerCase() };
+  const doc: Doc = { _id: idString(String(root[m.idCol])) };
   const nulls = new Set<string>(
     m.nullsCol ? ((root[m.nullsCol] as string[] | null) ?? []) : [],
   );

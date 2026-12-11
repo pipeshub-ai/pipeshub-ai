@@ -1261,6 +1261,21 @@ describe('ConfigurationManager Controller', () => {
       expect(scopeFlag.hidden).to.not.equal(true)
     })
 
+    it('should include ENABLE_KNOWLEDGE_GRAPH_VIEW in Labs, defaulting to disabled', async () => {
+      const handler = getAvailablePlatformFeatureFlags()
+      const req = createMockRequest()
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      const flags = res.json.firstCall.args[0].flags
+      const graphFlag = flags.find((f: any) => f.key === 'ENABLE_KNOWLEDGE_GRAPH_VIEW')
+      expect(graphFlag).to.exist
+      expect(graphFlag.defaultEnabled).to.equal(false)
+      expect(graphFlag.hidden).to.not.equal(true)
+    })
+
     it('should list the knowledge graph flags in Labs: tools and people and companies on', async () => {
       const handler = getAvailablePlatformFeatureFlags()
       const req = createMockRequest()
