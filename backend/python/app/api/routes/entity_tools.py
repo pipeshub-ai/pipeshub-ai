@@ -381,9 +381,9 @@ async def search_people(
     """People to pick in an Author (or, with ``role=editor``, a Last modified by) filter: those whose name starts with
     ``q`` (or whose email is ``q``) and who are linked by that role to a record the caller can read, inside the
     agent's knowledge when ``agentKey`` is given and inside ``connectorIds`` (apps or collections) when given. An empty
-    ``q`` lists the caller first, then the people linked by that role to the caller's most recent readable records
-    (up to ``RECENT_RECORD_SCAN`` readable ones), newest first: each is a person the same call returns for their exact
-    email."""
+    ``q`` lists the caller first, then the people linked by that role to the caller's most recent searchable (indexed)
+    readable records (up to ``RECENT_RECORD_SCAN`` of them), newest first by the record's source last-modified time,
+    else its update time. A listed person is named by their name; an exact-email search may not find them."""
     org_id, user_id = _user(request)
     asked = " ".join(q.split())
     if asked and len(asked) < PEOPLE_MIN_QUERY_CHARS:

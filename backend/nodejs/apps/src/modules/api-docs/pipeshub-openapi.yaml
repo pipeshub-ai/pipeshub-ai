@@ -101801,7 +101801,9 @@ paths:
             pattern: '^[A-Za-z0-9_\-:.,]*$'
       responses:
         '200':
-          description: The people, the caller first, then by name.
+          description: >-
+            The people, the caller first. With a name in `q`, the rest by name; with an empty
+            `q`, the rest by their newest searchable record the caller can read, newest first.
           content:
             application/json:
               schema:
