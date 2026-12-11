@@ -96,6 +96,11 @@ def _cursor_safe(filters: dict[str, Any]) -> None:
         raise RuntimeError("a cursor filter outside the listing's keys")
 
 
+def _for_provider(filters: dict[str, Any]) -> dict[str, Any]:
+    """A listing's filters as a provider is given them: ``ext`` stays in the cursor and reaches no provider."""
+    return {k: v for k, v in filters.items() if k != "ext"}
+
+
 def _reconcile_ext(*, url_ext: str | None, outer_ext: str | None, cursor: Any, active: bool) -> str | None:  # noqa: ANN401
     """The one ``ext`` of a request, from the request's own, a bounded cursor's and the signed cursor's.
 
@@ -701,7 +706,7 @@ class KnowledgeHubService:
                     sort_dir=order,
                     after=after,
                     direction=going,
-                    filters=active,
+                    filters=_for_provider(active),
                     include_total=counting,
                     start_id=parent_id,
                     start_type=start_type,
@@ -1189,14 +1194,14 @@ class KnowledgeHubService:
 
         except BrowseRequestError as request_error:
             if listing.active and request_error.status_code >= HTTP_SERVER_ERROR:
-                self.logger.warning("Knowledge hub listing: an extended listing is unavailable")
+                error_class.log_failure(self.logger, "knowledge_hub.listing.unavailable", request_error, include_error_text=False)
                 return self._refusal(parent_id, page, limit, str(listing.unavailable().detail), 503)
             self.logger.warning("⚠️ Browse request refused: %s", request_error.message)
             return self._refusal(parent_id, page, limit, request_error.message, request_error.status_code)
         except Exception as e:
             if listing.active:
                 # Whatever the cause, an extended listing answers one way, so the answer tells nothing of why.
-                self.logger.warning("Knowledge hub listing: an extended listing failed (%s)", error_class.innermost_type(e))
+                error_class.log_failure(self.logger, "knowledge_hub.listing.failed", e, include_error_text=False)
                 return self._refusal(parent_id, page, limit, str(listing.unavailable().detail), 503)
             busy = listing_busy(e)
             if busy is not None or is_out_of_memory(e):

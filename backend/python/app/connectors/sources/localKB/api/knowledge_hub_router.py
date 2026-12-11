@@ -651,16 +651,20 @@ async def _resolve_listing(
         if outer_ext is not None:
             raise _bad_cursor()                 # with no extension a carried ext was edited in: refused as before it was a carried key
         return listing, None, None
-    url_ext = listing.canonical(params)
-    cursor_ext = outer_ext
-    if cursor_ext is None and cursor and bounded is None:
-        cursor_ext = await service.cursor_ext(cursor, user_id, org_id)
-        if cursor_ext is not None:
-            listing = await edition_services.knowledge_hub_listing(
-                params, user_id, org_id, graph_provider, config_service, cursor_ext=cursor_ext,
-            )
-    if url_ext is not None and cursor_ext is not None and url_ext != cursor_ext:
-        raise _bad_cursor()
+    with _constant_unavailable(listing):       # active from here: a failure resolving it answers the listing's 503
+        url_ext = listing.canonical(params)
+        if bounded is not None and url_ext is not None and outer_ext is None:
+            # A bounded cursor issued without the extension: its offset counts rows of another listing.
+            raise _bad_cursor()
+        cursor_ext = outer_ext
+        if cursor_ext is None and cursor and bounded is None:
+            cursor_ext = await service.cursor_ext(cursor, user_id, org_id)
+            if cursor_ext is not None:
+                listing = await edition_services.knowledge_hub_listing(
+                    params, user_id, org_id, graph_provider, config_service, cursor_ext=cursor_ext,
+                )
+        if url_ext is not None and cursor_ext is not None and url_ext != cursor_ext:
+            raise _bad_cursor()
     return listing, url_ext, url_ext if url_ext is not None else cursor_ext
 
 

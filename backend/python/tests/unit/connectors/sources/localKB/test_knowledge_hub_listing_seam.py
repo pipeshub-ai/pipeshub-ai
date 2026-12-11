@@ -585,3 +585,90 @@ class TestModelsAcceptExtraFields:
             schema = model.model_json_schema()
             schema.pop("additionalProperties", None)
             assert "extra" not in json.dumps(schema)
+
+
+# ---------------------------------------------------------------- review fixes
+
+class _RaisingListing(StubListing):
+    def canonical(self, params: Any) -> str | None:  # noqa: ANN401
+        raise RuntimeError("config read failed at bolt://secret-host")
+
+
+class TestResolvingAnActiveListing:
+    async def test_a_failure_while_resolving_it_is_the_constant_503(self) -> None:
+        with _with_listing(_RaisingListing()), pytest.raises(HTTPException) as refused:
+            await _call(_ok_service(), request=_request({"k": "1"}))
+        assert refused.value.status_code == 503 and refused.value.detail == LISTING_UNAVAILABLE_DETAIL
+
+    async def test_a_failed_signed_cursor_lookup_is_the_constant_503(self) -> None:
+        service = _ok_service()
+        service.cursor_ext.side_effect = RuntimeError("signing key read failed")
+        with _with_listing(StubListing()), pytest.raises(HTTPException) as refused:
+            await _call(service, request=_request(), cursor="signed.cursor")
+        assert refused.value.status_code == 503 and refused.value.detail == LISTING_UNAVAILABLE_DETAIL
+        service.get_nodes.assert_not_awaited()
+
+    async def test_a_plain_bounded_cursor_resumed_with_an_ext_is_a_400(self) -> None:
+        token = encode_bounded_cursor("browse", 5, params={"q": "ab"}, bound=kh_bounded.bound_key(None))
+        service = _ok_service()
+        with _with_listing(StubListing()), pytest.raises(HTTPException) as refused:
+            await _call(service, request=_request({"k": "1"}), cursor=token)
+        assert refused.value.status_code == 400 and refused.value.detail == DIFFERENT_LISTING
+        service.get_nodes.assert_not_awaited()
+
+    async def test_a_bounded_cursor_with_the_same_ext_still_resumes(self) -> None:
+        token = encode_bounded_cursor("browse", 5, params={"q": "ab", "listing_ext": "1"}, bound=kh_bounded.bound_key(None))
+        service = _ok_service()
+        with _with_listing(StubListing()):
+            await _call(service, request=_request({"k": "1"}), cursor=token)
+        assert service.get_nodes.await_args.kwargs["outer_ext"] == "1"
+
+
+class TestExtReachesNoProvider:
+    async def test_a_browse_page_gives_the_provider_no_ext_and_keeps_it_in_the_cursor(self, service: KnowledgeHubService) -> None:
+        result = await _page(service, listing=StubListing(), ext="e1")
+        call = service.graph_provider.get_knowledge_hub_connector_page_v3.await_args.kwargs
+        assert "ext" not in call["filters"]
+        assert decode(result.pagination.nextCursor, SECRET, expected_user_id="u1", expected_org_id="o1").filters["ext"] == "e1"
+        await _page(service, listing=StubListing(), cursor=result.pagination.nextCursor)
+        assert "ext" not in service.graph_provider.get_knowledge_hub_connector_page_v3.await_args.kwargs["filters"]
+
+    async def test_global_search_gives_no_provider_ext_and_keeps_it_in_the_cursor(self) -> None:
+        from app.connectors.sources.localKB.handlers.kh_search import search_page
+
+        calls: list[dict] = []
+
+        class Provider:
+            async def get_knowledge_hub_access_v3(self, *, user_key: str, org_id: str, **_: Any) -> dict:  # noqa: ANN401
+                return {"grantee_ids": [user_key], "gated_app_ids": ["a1"], "by_connector": {"a1": ["g"]}}
+
+            async def name_knowledge_hub_parents(self, *a: Any, **k: Any) -> None:  # noqa: ANN401
+                return None
+
+            async def get_knowledge_hub_connector_page_v3(self, **kwargs: Any) -> dict:  # noqa: ANN401
+                calls.append(kwargs)
+                rows = [{"id": f"r{i}", "name": f"n{i}", "sortKey": f"n{i}", "nullRank": 0, "nodeType": "record", "parentId": "p"}
+                        for i in range(3)]
+                return {"rows": rows[: kwargs["limit"]], "hasMore": True, "total": 3, "counts": {"record": 3}}
+
+        page = await search_page(Provider(), user_key="uk", user_id="u1", org_id="o1", secret="s", limit=2,
+                                 filters={"search_query": "ab", "ext": "e1"}, sort_field="name", sort_dir="ASC")
+        assert calls and all("ext" not in c["filters"] for c in calls)
+        assert decode(page.next_cursor, "s").filters["ext"] == "e1"
+        await search_page(Provider(), user_key="uk", user_id="u1", org_id="o1", secret="s", limit=2,
+                          cursor_token=page.next_cursor, sort_field="name", sort_dir="ASC")
+        assert all("ext" not in c["filters"] for c in calls)
+
+
+class TestActiveListingFailuresAreClassified:
+    async def test_a_failure_is_logged_once_by_log_failure_without_its_text(self, service: KnowledgeHubService) -> None:
+        from app.utils import error_class
+
+        service.graph_provider.get_knowledge_hub_connector_page_v3.side_effect = RuntimeError("bolt://secret-host")
+        with patch.object(error_class, "log_failure") as logged:
+            result = await _page(service, listing=StubListing(), ext="e1")
+        assert result.errorCode == 503
+        assert logged.call_count == 1
+        args, kwargs = logged.call_args
+        assert args[1] == "knowledge_hub.listing.failed" and isinstance(args[2], RuntimeError)
+        assert kwargs["include_error_text"] is False
