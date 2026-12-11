@@ -3,6 +3,7 @@
 import contextlib
 import logging
 import re
+import time
 from collections.abc import AsyncIterator, Iterator
 from typing import Any, Dict, List, Optional, Set, Union
 
@@ -43,6 +44,7 @@ from app.connectors.sources.localKB.handlers.kh_bounded import (
     read_inside,
 )
 from app.connectors.sources.localKB.handlers.kh_listing_ext import (
+    EXT_CURSOR_MAX_AGE,
     NO_LISTING,
     KnowledgeHubListing,
 )
@@ -446,6 +448,9 @@ async def _handle_get_nodes(
             origins, connector_ids = carried.get("origins"), carried.get("connector_ids")
             author_ids = carried.get("author_ids")
             outer_ext = carried.get("listing_ext")
+            if outer_ext is not None and (bounded.issued_at <= 0 or time.time() - bounded.issued_at > EXT_CURSOR_MAX_AGE):
+                # As short-lived as the service's extended cursor: its offset counts rows of a scope read long ago.
+                raise _bad_cursor()
             indexing_status, size = carried.get("indexing_status"), carried.get("size")
             created_at, updated_at = carried.get("created_at"), carried.get("updated_at")
             sort_by, sort_order = carried.get("sort_by", sort_by), carried.get("sort_order", sort_order)
@@ -652,7 +657,8 @@ async def _resolve_listing(
         if outer_ext is not None:
             raise _bad_cursor()                 # with no extension a carried ext was edited in: refused as before it was a carried key
         return listing, None, None
-    with _constant_unavailable(listing):       # active from here: a failure resolving it answers the listing's 503
+    # A hook is installed: a failure resolving the cursor's ext answers the listing's 503 even before it is known active.
+    with _constant_unavailable(listing, hooked=True):
         url_ext = listing.canonical(params)
         if bounded is not None and url_ext is not None and outer_ext is None:
             # A bounded cursor issued without the extension: its offset counts rows of another listing.
@@ -682,10 +688,10 @@ async def _in_listing(listing: KnowledgeHubListing, ext: str | None) -> AsyncIte
 
 
 @contextlib.contextmanager
-def _constant_unavailable(listing: KnowledgeHubListing) -> Iterator[None]:
-    """While a listing is active, every failure but a deliberate 4xx answers the listing's one constant 503, so the
-    answer says nothing of the cause."""
-    if not listing.active:
+def _constant_unavailable(listing: KnowledgeHubListing, *, hooked: bool = False) -> Iterator[None]:
+    """While a listing is active (or, with ``hooked``, while a hook's cursor is resolved), every failure but a deliberate
+    4xx answers the listing's one constant 503, so the answer says nothing of the cause."""
+    if not (listing.active or hooked):
         yield
         return
     try:

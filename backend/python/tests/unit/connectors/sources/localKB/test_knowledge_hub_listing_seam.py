@@ -7,10 +7,12 @@ cursor, that it ages out and that it cannot be swapped for another.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import dataclasses
 import json
 import logging
+import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -610,6 +612,57 @@ class TestResolvingAnActiveListing:
             await _call(service, request=_request(), cursor="signed.cursor")
         assert refused.value.status_code == 503 and refused.value.detail == LISTING_UNAVAILABLE_DETAIL
         service.get_nodes.assert_not_awaited()
+
+    async def test_a_cursor_lookup_failure_before_the_listing_is_known_active_is_the_constant_503(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from app.utils import error_class
+        from tests.support.log_capture import failure_line
+
+        # The hook cannot know a signed cursor's ext before it is read: it is inactive until it is given one.
+        def hook(*_: object, cursor_ext: str | None = None) -> StubListing:
+            return StubListing(active=cursor_ext is not None)
+
+        exc = RuntimeError(_HOST_IN_ERROR)
+        service = _ok_service()
+        service.cursor_ext.side_effect = exc
+        caplog.set_level(logging.DEBUG)
+        with patch.object(edition_services, "knowledge_hub_listing", AsyncMock(side_effect=hook)), \
+                pytest.raises(HTTPException) as refused:
+            await _call(service, request=_request(), cursor="signed.cursor")
+        assert refused.value.status_code == 503 and refused.value.detail == LISTING_UNAVAILABLE_DETAIL
+        service.get_nodes.assert_not_awaited()
+        cls = error_class.classify_error(exc)
+        failure_line(caplog.records, "knowledge_hub.listing.failed", cls, error_class.level_for(cls), "secret-host",
+                     handler="_constant_unavailable")
+
+    async def test_a_malformed_ext_on_an_inactive_hook_stays_a_400(self) -> None:
+        with _with_listing(StubListing(active=False)), pytest.raises(HTTPException) as refused:
+            await _call(_ok_service(), request=_request({"k": "bad"}), cursor="signed.cursor")
+        assert refused.value.status_code == 400
+
+    @pytest.mark.parametrize("age", [EXT_CURSOR_MAX_AGE + 5, None])
+    async def test_a_bounded_cursor_with_an_ext_past_its_age_or_unstamped_is_a_400(self, age: int | None) -> None:
+        payload: dict[str, object] = {"m": "search", "n": 20, "c": None, "p": 1, "s": 20,
+                                      "f": {"listing_ext": "1"}, "b": kh_bounded.bound_key(None)}
+        if age is not None:
+            payload["t"] = int(time.time()) - age
+        token = "lim1." + base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+        service = _ok_service()
+        with _with_listing(StubListing()), pytest.raises(HTTPException) as refused:
+            await _call(service, request=_request(), cursor=token)
+        assert refused.value.status_code == 400 and refused.value.detail == DIFFERENT_LISTING
+        service.get_nodes.assert_not_awaited()
+
+    def test_a_bounded_cursor_is_stamped_only_when_it_carries_an_ext(self) -> None:
+        bound = kh_bounded.bound_key(None)
+        stamped = decode_bounded_cursor(encode_bounded_cursor("search", 1, params={"listing_ext": "1"}, bound=bound))
+        assert abs(stamped.issued_at - time.time()) < 5
+        assert decode_bounded_cursor(encode_bounded_cursor("search", 1, params={"q": "ab"}, bound=bound)).issued_at == 0
+        for bad in (True, -1, "1"):
+            raw = json.dumps({"m": "search", "n": 1, "t": bad})
+            with pytest.raises(ValueError):
+                decode_bounded_cursor("lim1." + base64.urlsafe_b64encode(raw.encode()).decode().rstrip("="))
 
     async def test_a_plain_bounded_cursor_resumed_with_an_ext_is_a_400(self) -> None:
         token = encode_bounded_cursor("browse", 5, params={"q": "ab"}, bound=kh_bounded.bound_key(None))
