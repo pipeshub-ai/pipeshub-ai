@@ -1400,6 +1400,7 @@ describe('OAuthTokenService', () => {
     it('skips the update when lastUsedAt is within the throttle window', async () => {
       const tokenDoc = {
         _id: new Types.ObjectId(),
+        orgId: new Types.ObjectId(),
         isRevoked: false,
         lastUsedAt: new Date(Date.now() - 60 * 1000), // 1 minute ago
       }

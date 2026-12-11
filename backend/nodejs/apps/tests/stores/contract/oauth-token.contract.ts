@@ -6,6 +6,7 @@
  */
 import { expect } from 'chai';
 import { createHash } from 'crypto';
+import { ConflictError } from '../../../src/libs/errors/http.errors';
 import { UniqueConstraintError } from '../../../src/libs/repositories/errors';
 import type { IdentityLookup } from '../../../src/libs/repositories/identity-lookup';
 import {
@@ -787,6 +788,36 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect(await tokens.claimApprovedDevice(p!._id)).to.equal(null);
       expect(await tokens.claimApprovedDevice(dn!._id)).to.equal(null);
       expect(await tokens.claimApprovedDevice(ex!._id)).to.equal(null);
+    });
+
+    it('an approval is refused once the request is decided: approved by another person, or denied', async () => {
+      const approve = (id: string, user: string) =>
+        tokens.decideDevice(id, { status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: ORG });
+      const refusal = (p: Promise<unknown>): Promise<unknown> => p.then(() => undefined, (e: unknown) => e);
+      const [first, second] = [fx.newId(), fx.newId()];
+      const d = device();
+      await tokens.createDevice(d);
+      const row = (await tokens.findDeviceByUserCode(d.userCode))!;
+      await approve(row._id, first);
+      await approve(row._id, first); // the same person confirming again
+      expect(await refusal(approve(row._id, second)), 'another person').to.be.instanceOf(ConflictError);
+      expect(await tokens.findDeviceByUserCode(d.userCode)).to.include({ status: OAuthDeviceCodeStatus.APPROVED, userId: first });
+      const denied = device();
+      await tokens.createDevice(denied);
+      const dn = (await tokens.findDeviceByUserCode(denied.userCode))!;
+      await tokens.decideDevice(dn._id, { status: OAuthDeviceCodeStatus.DENIED });
+      expect(await refusal(approve(dn._id, first)), 'after a denial').to.be.instanceOf(ConflictError);
+      expect((await tokens.findDeviceByUserCode(denied.userCode))?.status).to.equal(OAuthDeviceCodeStatus.DENIED);
+    });
+
+    it('a denial leaves an approved request approved', async () => {
+      const user = fx.newId();
+      const d = device();
+      await tokens.createDevice(d);
+      const row = (await tokens.findDeviceByUserCode(d.userCode))!;
+      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: ORG });
+      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED });
+      expect(await tokens.findDeviceByUserCode(d.userCode)).to.include({ status: OAuthDeviceCodeStatus.APPROVED, userId: user });
     });
   });
 }
