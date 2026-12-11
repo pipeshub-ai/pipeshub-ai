@@ -2220,6 +2220,7 @@
       "sources_one": "It read {{count}} source.",
       "sources_other": "It read {{count}} sources.",
       "nothingGathered": "It stopped before it gathered anything.",
+      "answeredAbove": "The answer is above; the file wasn't written. Ask for the file again to get it.",
       "kept": "What it gathered is saved in this conversation's files.",
       "lost": "What it gathered could not be saved, so trying again starts over.",
       "writtenByEngine": "{{name}} holds what the task had written when it stopped; its last part may be missing.",
