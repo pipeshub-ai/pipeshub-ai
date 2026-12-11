@@ -1,0 +1,640 @@
+"""Content indexed before system notes were left out is re-indexed once, for GitLab tickets and merge requests only."""
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+import os
+import random
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app import connectors_main
+from app.config.constants.arangodb import Connectors, OriginTypes, ProgressStatus
+from app.connectors.core.sync.task_manager import reindex_task_manager
+from app.connectors.services.event_service import EventService
+from app.core import envelope
+from app.migrations import gitlab_system_notes_requeue as migration
+from app.migrations.gitlab_system_notes_requeue import (
+    FLAG_KEY,
+    LEASE_KEY,
+    OUTBOX_DIRECTORY,
+    PROGRESS_KEY,
+    run_gitlab_system_notes_requeue,
+    run_gitlab_system_notes_requeue_at_startup,
+)
+from app.models.entities import RecordType, TicketRecord
+
+DONE = ProgressStatus.COMPLETED.value
+QUEUED = ProgressStatus.QUEUED.value
+ALL_INDEXED = ["m1", "m2", "p1", "t1", "t2", "t3"]
+
+
+def _rec(key: str, connector: str, record_type: str = "TICKET", status: str = DONE, **flags: bool) -> SimpleNamespace:
+    return SimpleNamespace(id=key, org_id="org-1", connector_id=connector, record_type=record_type,
+                           indexing_status=status, is_internal=flags.get("internal", False),
+                           is_placeholder=flags.get("placeholder", False), queued_at=None)
+
+
+class FakeGraph:
+    def __init__(self, apps: list[dict[str, Any]], records: list[Any]) -> None:
+        self.apps = apps
+        self.records = records
+        self.read_fails = False
+
+    async def get_documents_paginated(self, collection: str, limit: int, sort_field: str, after_key: str | None,
+                                      raise_on_error: bool) -> list[dict[str, Any]]:
+        rows = sorted(self.apps, key=lambda a: a["_key"])
+        return [a for a in rows if after_key is None or a["_key"] > after_key][:limit]
+
+    async def get_records_by_status(self, org_id: str, connector_id: str, status_filters: list[str] | None,
+                                    limit: int | None = None, after_key: str | None = None,
+                                    is_placeholder: bool | None = None, **_: object) -> list[Any]:
+        rows = sorted((r for r in self.records
+                       if r.org_id == org_id and r.connector_id == connector_id
+                       and (not status_filters or r.indexing_status in status_filters)
+                       and (is_placeholder is None or r.is_placeholder == is_placeholder)
+                       and r.id > (after_key or "")), key=lambda r: r.id)
+        return rows[:limit]
+
+    async def compare_and_set_indexing_status(self, ids: list[str], expected: str, new: str) -> list[str]:
+        won = [r.id for r in self.records if r.id in ids and r.indexing_status == expected]
+        for r in self.records:
+            if r.id in won:
+                r.indexing_status = new
+        return won
+
+    async def get_records_by_record_ids(self, ids: list[str], org_id: str, *, raise_on_error: bool = False) -> list[dict[str, Any]]:
+        if self.read_fails:
+            # As the providers: a failed read answers an empty list unless asked to raise.
+            if raise_on_error:
+                raise ConnectionError("graph down")
+            return []
+        return [{"_key": r.id, "indexingStatus": r.indexing_status, "queuedAtTimestamp": 0}
+                for r in self.records if r.id in ids and r.org_id == org_id]
+
+    def status(self, key: str) -> str:
+        return next(r.indexing_status for r in self.records if r.id == key)
+
+
+class FakeConfig:
+    def __init__(self, *, fail: set[str] | None = None) -> None:
+        self.values: dict[str, Any] = {}
+        self.fail = fail or set()
+
+    async def get_config(self, key: str, use_cache: bool = True, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401
+        if key in self.fail:
+            # As ConfigurationService: a failed read answers the default unless asked to raise.
+            if raise_on_error:
+                raise ConnectionError("config store down")
+            return None
+        return self.values.get(key)
+
+    async def set_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
+        if key in self.fail:
+            raise ConnectionError("config store down")
+        self.values[key] = value
+        return True
+
+    async def delete_config(self, key: str) -> bool:
+        return self.values.pop(key, None) is not None
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return sorted(k for k in self.values if k.startswith(directory))
+
+    def outbox(self) -> dict[str, Any]:
+        return {k: v for k, v in self.values.items() if k.startswith(OUTBOX_DIRECTORY)}
+
+
+class FakeKafka:
+    def __init__(self, *, ack_events: int | None = None, raises: bool = False) -> None:
+        self.events: list[dict[str, Any]] = []
+        self.ack_events = ack_events  # events acknowledged before the broker starts refusing
+        self.raises = raises
+
+    async def publish_event(self, topic: str, event: dict[str, Any]) -> bool:
+        if self.raises:
+            raise ConnectionError("broker down")
+        if self.ack_events is not None and len(self.events) >= self.ack_events:
+            return False
+        self.events.append({"topic": topic, **event})
+        return True
+
+    def ids(self) -> list[str]:
+        return sorted(i for e in self.events for i in e["payload"]["recordIds"])
+
+
+class FakeLock:
+    def __init__(self, *, acquire: bool = True, refreshes: int | None = None) -> None:
+        self.acquire = acquire
+        self.refreshes = refreshes
+        self.released = 0
+        self.after_acquire = None
+
+    async def try_acquire(self) -> bool:
+        if self.acquire and self.after_acquire:
+            await self.after_acquire()
+        return self.acquire
+
+    async def refresh(self) -> bool:
+        if self.refreshes is None:
+            return True
+        self.refreshes -= 1
+        return self.refreshes >= 0
+
+    async def release(self) -> None:
+        self.released += 1
+
+    async def close(self) -> None:
+        pass
+
+
+GITLAB = {"_key": "c-gl", "orgId": "org-1", "type": "GitLab", "isActive": True}
+PERSONAL = {"_key": "c-glp", "orgId": "org-1", "type": "GitLab Personal", "isActive": True}
+JIRA = {"_key": "c-jira", "orgId": "org-1", "type": "Jira", "isActive": True}
+
+
+async def _run(graph: FakeGraph, config: FakeConfig | None = None, kafka: FakeKafka | None = None,
+               lock: FakeLock | None = None) -> tuple[Any, FakeConfig, FakeKafka]:
+    config, kafka = config or FakeConfig(), kafka or FakeKafka()
+    result = await run_gitlab_system_notes_requeue(
+        config, graph, kafka, logging.getLogger("gitlab-notes-requeue-test"), lock=lock or FakeLock(), pause_seconds=0,
+    )
+    return result, config, kafka
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GITLAB_SYSTEM_NOTES_REQUEUE", raising=False)
+
+
+def _world() -> FakeGraph:
+    return FakeGraph([GITLAB, PERSONAL, JIRA], [
+        _rec("t1", "c-gl"), _rec("t2", "c-gl"), _rec("t3", "c-gl"),
+        _rec("m1", "c-gl", "PULL_REQUEST"), _rec("m2", "c-gl", "PULL_REQUEST"),
+        _rec("t-not-indexed", "c-gl", status=QUEUED),
+        _rec("f1", "c-gl", "FILE"),  # an upload: not content built from notes
+        _rec("p1", "c-glp"),  # the personal connector is GitLab too
+        _rec("j1", "c-jira"),
+    ])
+
+
+async def test_exactly_the_indexed_gitlab_tickets_and_merge_requests_are_queued_and_sent() -> None:
+    graph = _world()
+    result, _, kafka = await _run(graph)
+
+    assert kafka.ids() == ALL_INDEXED
+    assert {e["eventType"] for e in kafka.events} == {"gitlab.reindex", "gitlabpersonal.reindex"}
+    assert result.complete
+    assert result.requeued == 6
+    assert {k: graph.status(k) for k in ("t1", "m1", "p1")} == {"t1": QUEUED, "m1": QUEUED, "p1": QUEUED}
+    assert graph.status("f1") == DONE
+    assert graph.status("j1") == DONE
+
+
+FAILED = ProgressStatus.FAILED.value
+
+
+async def test_failed_tickets_and_merge_requests_are_queued_and_sent_and_other_statuses_are_not() -> None:
+    others = [s.value for s in ProgressStatus if s.value not in (DONE, FAILED)]
+    graph = FakeGraph([GITLAB, PERSONAL, JIRA], [
+        _rec("ft1", "c-gl", status=FAILED), _rec("fm1", "c-gl", "PULL_REQUEST", status=FAILED),
+        _rec("fp1", "c-glp", status=FAILED),
+        _rec("ff1", "c-gl", "FILE", status=FAILED), _rec("fj1", "c-jira", status=FAILED),
+        _rec("fph", "c-gl", status=FAILED, placeholder=True),
+        *[_rec(f"o-{s}", "c-gl", status=s) for s in others],
+    ])
+    result, _, kafka = await _run(graph)
+
+    assert kafka.ids() == ["fm1", "fp1", "ft1"]
+    assert {graph.status(k) for k in ("ft1", "fm1", "fp1")} == {QUEUED}
+    assert graph.status("ff1") == graph.status("fj1") == graph.status("fph") == FAILED
+    assert all(graph.status(f"o-{s}") == s for s in others)
+    assert result.complete and result.requeued == 3
+
+
+async def test_a_failed_record_that_changed_status_before_the_move_keeps_its_new_status() -> None:
+    graph = FakeGraph([GITLAB], [_rec("ft1", "c-gl", status=FAILED), _rec("ft2", "c-gl", status=FAILED)])
+    real = graph.compare_and_set_indexing_status
+
+    async def racing(ids: list[str], expected: str, new: str) -> list[str]:
+        for r in graph.records:
+            if r.id == "ft2":
+                r.indexing_status = ProgressStatus.IN_PROGRESS.value  # the indexer picked it up first
+        return await real(ids, expected, new)
+
+    graph.compare_and_set_indexing_status = racing  # type: ignore[method-assign]
+    _, _, kafka = await _run(graph)
+
+    assert kafka.ids() == ["ft1"]
+    assert graph.status("ft1") == QUEUED
+    assert graph.status("ft2") == ProgressStatus.IN_PROGRESS.value
+
+
+async def test_a_deleting_connector_a_placeholder_and_an_internal_record_are_left_alone() -> None:
+    graph = FakeGraph([{**GITLAB, "isActive": False, "status": "DELETING"}, PERSONAL], [
+        _rec("t1", "c-gl"), _rec("p1", "c-glp"), _rec("p2", "c-glp", placeholder=True),
+        _rec("p3", "c-glp", internal=True),
+    ])
+    _, _, kafka = await _run(graph)
+    assert kafka.ids() == ["p1"]
+
+
+async def test_the_event_the_migration_sends_makes_the_connector_reindex_the_records() -> None:
+    """The consumer takes only QUEUED records: the event alone, with the records still COMPLETED, re-indexes nothing."""
+    records = [
+        TicketRecord(id=f"t{i}", org_id="org-1", record_name=f"issue {i}", record_type=RecordType.TICKET,
+                     external_record_id=str(i), version=0, origin=OriginTypes.CONNECTOR,
+                     connector_name=Connectors.GITLAB, connector_id="c-gl", indexing_status=DONE)
+        for i in range(3)
+    ]
+    for r in records:
+        r.is_placeholder = False
+    graph = FakeGraph([GITLAB], records)
+    _, _, kafka = await _run(graph)
+    assert len(kafka.events) == 1
+
+    store = AsyncMock()
+    store.get_typed_records_batch = AsyncMock(side_effect=lambda ids, **_: {r.id: r for r in records if r.id in ids})
+    service = EventService(MagicMock(spec=logging.Logger), MagicMock(), store)
+
+    class GitLabLike:
+        REQUEUE_PARKED = False
+
+        def __init__(self) -> None:
+            self.app = MagicMock()
+            self.app.get_app_name.return_value = Connectors.GITLAB
+            self.requeue_records = AsyncMock()
+
+    connector = GitLabLike()
+    service._ensure_connector = AsyncMock(return_value=connector)  # type: ignore[method-assign]
+
+    event = kafka.events[0]
+    assert await service.process_event(event["eventType"], event["payload"]) is True
+    for task in list(reindex_task_manager.tasks_with_prefix("reindex:c-gl:")):
+        await asyncio.wait_for(task, 5)
+
+    handed = [r.id for c in connector.requeue_records.await_args_list for r in c.args[0]]
+    assert sorted(handed) == ["t0", "t1", "t2"]
+
+
+async def test_a_second_run_sends_nothing() -> None:
+    graph, config = _world(), FakeConfig()
+    await _run(graph, config)
+    assert config.values[FLAG_KEY]["done"] is True
+    assert not config.outbox() or all(e["sent"] for e in config.outbox().values())
+
+    result, _, kafka = await _run(graph, config)
+
+    assert kafka.events == []
+    assert result.requeued == 0
+
+
+async def test_a_run_that_stopped_after_the_first_event_resumes_with_the_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(migration, "PAGE_SIZE", 2)
+    graph, config = _world(), FakeConfig()
+    first, _, kafka = await _run(graph, config, FakeKafka(ack_events=1))
+    assert not first.complete
+    assert FLAG_KEY not in config.values
+    sent_before = kafka.ids()
+    assert sent_before
+
+    second, _, kafka = await _run(graph, config)
+
+    assert second.complete
+    assert sorted(sent_before + kafka.ids()) == ALL_INDEXED
+    assert not set(sent_before) & set(kafka.ids()), "what was sent before the stop is not sent again"
+    assert config.values[FLAG_KEY]["done"] is True
+
+
+@pytest.mark.parametrize("broker", [FakeKafka(ack_events=0), FakeKafka(raises=True)], ids=["refused", "raised"])
+async def test_records_moved_to_queued_before_a_failed_send_are_sent_by_the_next_start(broker: FakeKafka) -> None:
+    graph, config = _world(), FakeConfig()
+    first, _, kafka = await _run(graph, config, broker)
+    assert not first.complete
+    assert FLAG_KEY not in config.values
+    assert kafka.events == []
+    stranded = [r.id for r in graph.records if r.indexing_status == QUEUED and r.id != "t-not-indexed"]
+    assert stranded, "the records were moved before the send"
+    assert config.outbox(), "and an entry names them"
+
+    second, _, kafka = await _run(graph, config)
+
+    assert second.complete
+    assert set(stranded) <= set(kafka.ids())
+    assert config.values[FLAG_KEY]["done"] is True
+
+
+async def test_a_crash_between_the_move_and_the_send_leaves_an_entry_the_next_start_sends(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph, config = _world(), FakeConfig()
+
+    async def crash(*_: object, **__: object) -> bool:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(migration, "_publish", crash)
+    with pytest.raises(asyncio.CancelledError):
+        await _run(graph, config)
+    monkeypatch.undo()
+    assert any(r.indexing_status == QUEUED and r.id != "t-not-indexed" for r in graph.records)
+
+    _, _, kafka = await _run(graph, config)
+
+    assert kafka.ids() == ALL_INDEXED
+    assert config.values[FLAG_KEY]["done"] is True
+
+
+async def test_state_read_under_the_lease_so_a_replica_that_waited_sends_nothing() -> None:
+    graph, config = _world(), FakeConfig()
+    lock = FakeLock()
+
+    async def other_replica_finishes() -> None:
+        await _run(graph, config)
+
+    lock.after_acquire = other_replica_finishes
+    result, _, kafka = await _run(graph, config, lock=lock)
+
+    assert kafka.events == []
+    assert not result.requeued
+    assert lock.released == 1
+
+
+async def test_a_config_store_outage_marks_nothing_done_and_sends_nothing() -> None:
+    graph = _world()
+    for failing in (FLAG_KEY, PROGRESS_KEY):
+        config = FakeConfig(fail={failing})
+        result, _, kafka = await _run(graph, config)
+        assert kafka.events == [], failing
+        assert not result.complete, failing
+        assert FLAG_KEY not in config.values, failing
+    assert all(r.indexing_status == DONE for r in graph.records if r.id != "t-not-indexed")
+
+
+async def test_a_lease_lost_mid_walk_stops_without_the_flag_and_the_next_start_finishes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(migration, "PAGE_SIZE", 2)
+    graph, config = _world(), FakeConfig()
+    lock = FakeLock(refreshes=1)
+
+    first, _, kafka = await _run(graph, config, lock=lock)
+
+    assert not first.complete
+    assert FLAG_KEY not in config.values
+    assert lock.released == 1
+    sent_before = kafka.ids()
+    second, _, kafka = await _run(graph, config)
+    assert second.complete
+    assert sorted(sent_before + kafka.ids()) == ALL_INDEXED
+
+
+async def test_a_switched_off_connector_is_left_for_a_later_run_and_the_run_is_not_done() -> None:
+    graph = FakeGraph([GITLAB, {**PERSONAL, "isActive": False}], [_rec("t1", "c-gl"), _rec("p1", "c-glp")])
+    config = FakeConfig()
+
+    first, _, kafka = await _run(graph, config)
+
+    assert kafka.ids() == ["t1"]
+    assert graph.status("p1") == DONE
+    assert not first.complete
+    assert FLAG_KEY not in config.values
+
+    graph.apps[1]["isActive"] = True
+    second, _, kafka = await _run(graph, config)
+
+    assert kafka.ids() == ["p1"], "only the connector that was off, not the one already done"
+    assert second.complete
+    assert config.values[FLAG_KEY]["done"] is True
+
+
+async def test_nothing_runs_when_another_replica_holds_the_lease_or_the_switch_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = _world()
+    _, config, kafka = await _run(graph, lock=FakeLock(acquire=False))
+    assert kafka.events == [] and not config.values
+
+    monkeypatch.setenv("GITLAB_SYSTEM_NOTES_REQUEUE", "false")
+    _, config, kafka = await _run(graph)
+    assert kafka.events == [] and not config.values
+
+
+async def test_the_startup_call_takes_its_own_lease_and_closes_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[dict[str, Any]] = []
+
+    class RecordingLock(FakeLock):
+        def __init__(self, logger: object, redis_config: object, owner: str, **kwargs: Any) -> None:  # noqa: ANN401
+            super().__init__()
+            built.append({"owner": owner, **kwargs})
+            self.closed = False
+            built[-1]["lock"] = self
+
+        async def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr("app.modules.indexing.vector_membership_backfill.VectorMembershipBackfillLeaderLock", RecordingLock)
+
+    result = await run_gitlab_system_notes_requeue_at_startup(
+        FakeConfig(), _world(), FakeKafka(), logging.getLogger("t"), redis_config=object(),
+    )
+
+    assert result.complete
+    assert built[0]["key"] == LEASE_KEY
+    assert built[0]["owner"].startswith("gitlab_system_notes_requeue:")
+    assert built[0]["lock"].closed
+
+
+def test_the_connectors_service_runs_it_at_startup_after_the_file_type_requeue() -> None:
+    source = inspect.getsource(connectors_main)
+    assert "run_gitlab_system_notes_requeue_at_startup(" in source
+    assert source.index("run_file_type_requeue(") < source.index("run_gitlab_system_notes_requeue_at_startup(")
+
+
+class _Crash(BaseException):
+    """A process death: not caught by ``except Exception``."""
+
+
+def _flaky_broker(rng: random.Random, crash_at: int | None, *, flaky: bool) -> FakeKafka:
+    """A broker that dies on its ``crash_at``-th publish and, while ``flaky``, refuses one in seven."""
+    calls = {"n": 0}
+
+    class Broker(FakeKafka):
+        async def publish_event(self, topic: str, event: dict[str, Any]) -> bool:
+            calls["n"] += 1
+            if calls["n"] == crash_at:
+                raise _Crash
+            if flaky and rng.random() < 0.15:
+                return False
+            return await super().publish_event(topic, event)
+
+    return Broker()
+
+
+def _index_all(graph: FakeGraph) -> None:
+    """The indexer finishes everything that waits."""
+    for r in graph.records:
+        if r.indexing_status == QUEUED:
+            r.indexing_status = DONE
+
+
+async def _run_surviving_a_crash(graph: FakeGraph, config: FakeConfig, kafka: FakeKafka | None = None) -> tuple[Any, FakeKafka]:
+    kafka = kafka or FakeKafka()
+    try:
+        result, _, _ = await _run(graph, config, kafka)
+    except _Crash:
+        result = None
+    return result, kafka
+
+
+async def test_a_crash_between_the_entry_and_the_move_leaves_an_entry_the_next_start_drops_and_walks_again() -> None:
+    graph, config = _world(), FakeConfig()
+    real = graph.compare_and_set_indexing_status
+
+    async def die(*_: object, **__: object) -> list[str]:
+        raise _Crash
+
+    graph.compare_and_set_indexing_status = die  # type: ignore[method-assign]
+    await _run_surviving_a_crash(graph, config)
+    assert config.outbox()
+    assert all(e["sent"] is False for e in config.outbox().values()), "the entry was saved before the move"
+
+    graph.compare_and_set_indexing_status = real  # type: ignore[method-assign]
+    result, _, kafka = await _run(graph, config)
+
+    assert result.complete
+    assert kafka.ids() == ALL_INDEXED
+
+
+async def test_sent_entries_are_kept_until_indexed_then_dropped_and_not_resent_early() -> None:
+    graph, config = _world(), FakeConfig()
+    first, _, _ = await _run(graph, config)
+    assert first.complete
+    assert config.outbox()
+    _, _, kafka = await _run(graph, config)  # the records still wait, and the wait is not over
+    assert kafka.events == []
+    assert config.outbox()
+
+    _index_all(graph)
+    _, _, kafka = await _run(graph, config)
+
+    assert kafka.events == []
+    assert not config.outbox(), "an entry whose records are indexed is dropped, also once the run is done"
+
+
+async def test_a_waiting_page_is_sent_again_at_most_max_resends_times(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", "0")
+    graph, config = _world(), FakeConfig()
+    await _run(graph, config)
+    sends = 0
+    for _ in range(migration.MAX_RESENDS + 3):
+        _, _, kafka = await _run(graph, config)
+        sends += len(kafka.events)
+
+    assert not config.outbox(), "given up after the cap"
+    assert 0 < sends <= migration.MAX_RESENDS * 2  # two entries (team and personal connector)
+
+
+async def test_random_crash_and_refusal_schedules_send_every_record_and_strand_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(migration, "PAGE_SIZE", 3)
+    seed = int(os.environ.get("GITLAB_NOTES_REQUEUE_SEED") or random.randrange(1 << 30))
+    rng = random.Random(seed)
+    for world in range(30):
+        records = [_rec(f"r{i:03d}", rng.choice(["c-gl", "c-glp"]), rng.choice(["TICKET", "PULL_REQUEST", "FILE"]),
+                        rng.choice([DONE, DONE, QUEUED, "FAILED"])) for i in range(rng.randrange(1, 30))]
+        eligible = {r.id for r in records if r.indexing_status == DONE and r.record_type != "FILE"}
+        graph, config = FakeGraph([GITLAB, PERSONAL], records), FakeConfig()
+        sent: list[str] = []
+        for start in range(12):
+            crash_at = rng.randrange(0, 8) if start < 6 else None
+            result, kafka = await _run_surviving_a_crash(graph, config, _flaky_broker(rng, crash_at, flaky=start < 6))
+            sent += kafka.ids()
+            if start >= 6:
+                _index_all(graph)
+            if result and result.complete and not config.outbox():
+                break
+        context = (seed, world)
+        assert set(sent) >= eligible, (context, sorted(eligible - set(sent)))
+        assert config.values.get(FLAG_KEY, {}).get("done") is True, context
+        assert not [r.id for r in records if r.id in eligible and r.indexing_status == QUEUED], context
+
+
+async def test_a_drain_read_outage_keeps_the_entry_and_the_run_is_not_done() -> None:
+    graph, config = _world(), FakeConfig()
+    await _run(graph, config, FakeKafka(ack_events=0))
+    entries = set(config.outbox())
+    assert entries
+
+    graph.read_fails = True
+    result, _, _ = await _run(graph, config)
+
+    assert set(config.outbox()) == entries, "an unread record state is not read as nothing waiting"
+    assert not result.complete
+    assert FLAG_KEY not in config.values
+
+
+async def test_a_start_that_only_drains_the_outbox_says_so(caplog: pytest.LogCaptureFixture) -> None:
+    graph, config = _world(), FakeConfig()
+    await _run(graph, config, FakeKafka(ack_events=0))
+    entries = len(config.outbox())
+    assert entries
+    config.values[FLAG_KEY] = {"done": True}
+
+    with caplog.at_level(logging.INFO, logger="gitlab-notes-requeue-test"):
+        await _run(graph, config)
+
+    drained = [r for r in caplog.records if r.getMessage() == "migration.gitlab_system_notes_requeue.drained"]
+    assert len(drained) == 1, "a start that only empties the outbox must leave a line an operator can see"
+    assert drained[0].entries == entries
+
+
+async def test_a_lease_lost_while_draining_stops_before_the_next_entry() -> None:
+    graph, config = _world(), FakeConfig()
+    await _run(graph, config, FakeKafka(ack_events=0))
+    assert len(config.outbox()) == 2  # the team and the personal connector
+    lock = FakeLock(refreshes=0)
+
+    result, _, kafka = await _run(graph, config, lock=lock)
+
+    assert len(kafka.events) == 1, "the second entry was not sent after the lease was lost"
+    assert not result.complete
+    assert FLAG_KEY not in config.values
+    assert lock.released == 1
+
+
+class _SigningKafka(FakeKafka):
+    """Signs as the real producers do (``sign_message`` reads the ambient org) and keeps what would go on the wire."""
+
+    def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init__(**kwargs)
+        self.wire: list[dict[str, Any]] = []
+
+    async def publish_event(self, topic: str, event: dict[str, Any]) -> bool:
+        self.wire.append(envelope.sign_message(topic, dict(event)))
+        return await super().publish_event(topic, event)
+
+
+@pytest.fixture
+def _signing(monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+    monkeypatch.setenv("ENVELOPE_SIGN", "true")
+    old_keys, old_key = envelope._keys, envelope._sign_key
+    envelope.configure(None, sign_key=b"k" * 32)
+    yield
+    envelope.configure(old_keys, sign_key=old_key)
+
+
+async def test_the_walks_events_are_signed_under_their_org(_signing: None) -> None:
+    kafka = _SigningKafka()
+    await _run(_world(), kafka=kafka)
+
+    assert kafka.wire
+    unsigned = [m["eventType"] for m in kafka.wire if "ctx" not in m]
+    assert not unsigned, f"sent unsigned (an enforcing consumer rejects them as stripped): {unsigned}"
+
+
+async def test_the_drains_events_are_signed_under_their_org(_signing: None) -> None:
+    graph, config = _world(), FakeConfig()
+    await _run(graph, config, FakeKafka(ack_events=0))
+    kafka = _SigningKafka()
+    await _run(graph, config, kafka)
+
+    assert kafka.wire
+    unsigned = [m["eventType"] for m in kafka.wire if "ctx" not in m]
+    assert not unsigned, f"the drain sent unsigned: {unsigned}"
