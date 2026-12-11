@@ -128,3 +128,56 @@ async def test_a_failed_jira_search_logs_no_page(caplog: pytest.LogCaptureFixtur
     logged_line(caplog.records, logging.ERROR, "JIRA search_issues failed - Status: 401")
     assert logged_line(caplog.records, logging.ERROR, UPSTREAM_ERROR_EVENT).status == 401
     assert_not_logged(caplog.records, "<!DOCTYPE html>", "aui-page-panel", "sign-in page")
+
+
+def _ok_response(body: object, text: str) -> MagicMock:
+    response = MagicMock()
+    response.status = 200
+    response.headers = {"Content-Type": "application/json"}
+    response.text = MagicMock(return_value=text)
+    if isinstance(body, Exception):
+        response.json = MagicMock(side_effect=body)
+    else:
+        response.json = MagicMock(return_value=body)
+    return response
+
+
+async def test_a_successful_jira_search_logs_no_issue_content(caplog: pytest.LogCaptureFixture) -> None:
+    """The DEBUG dump of the first 2000 characters of the search response is gone: issues carry people and text."""
+    caplog.set_level(logging.DEBUG)
+    data = {"issues": [{"key": "PT-1", "fields": {"summary": "Payroll for dana.reyes@acme.example"}}], "total": 1}
+    jira = _toolset(Jira)
+    jira.client.search_and_reconsile_issues_using_jql_post = AsyncMock(
+        return_value=_ok_response(data, json.dumps(data)),
+    )
+    jira._read_remaining_pages = AsyncMock(side_effect=lambda _jql, page, _max: (page, None))
+    jira._fetch_and_cache_field_schema = AsyncMock(return_value={})
+    jira._normalize_issues_in_response = AsyncMock(side_effect=lambda page, _schema: page)
+    jira._get_site_url = AsyncMock(return_value=None)
+
+    ok, payload = await jira.search_issues("project = PT")
+
+    assert ok is True
+    assert "Payroll for dana.reyes@acme.example" in payload
+    logged_line(caplog.records, logging.INFO, "Jira search API response - total issues: 1")
+    assert_not_logged(caplog.records, "dana.reyes@acme.example", "Payroll", "PT-1")
+
+
+async def test_a_jira_search_page_that_is_not_json_is_not_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """A 200 whose text is not JSON (a proxy's HTML page) logs the status and error class, never the text."""
+    caplog.set_level(logging.DEBUG)
+    jira = _toolset(Jira)
+    jira.client.search_and_reconsile_issues_using_jql_post = AsyncMock(
+        return_value=_ok_response(ValueError("Expecting value: line 1 column 1 (char 0)"), _HTML_PAGE),
+    )
+
+    ok, payload = await jira.search_issues("project = PT")
+
+    assert ok is False
+    assert json.loads(payload)["error"] == "Failed to parse response: Expecting value: line 1 column 1 (char 0)"
+    logged_line(
+        caplog.records,
+        logging.ERROR,
+        "Failed to parse successful Jira search response as JSON - Status: 200, Error: ValueError",
+    )
+    assert_not_logged(caplog.records, "<!DOCTYPE html>", "aui-page-panel", "sign-in page")

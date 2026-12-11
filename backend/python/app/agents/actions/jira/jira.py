@@ -2769,11 +2769,12 @@ class Jira:
                     data = response.json()
                     logger.info(f"Jira search API response data keys: {list(data.keys()) if isinstance(data, dict) else 'Not a dict'}")
                     logger.info(f"Jira search API response - total issues: {data.get('total', 'N/A') if isinstance(data, dict) else 'N/A'}")
-                    logger.debug(f"Jira search API full response: {json.dumps(data, indent=2)[:2000]}")  # First 2000 chars
                 except Exception as e:
+                    # Status and error class only: the response text is upstream content.
                     logger.error(
-                        f"Failed to parse successful response as JSON - Status: {response.status}, "
-                        f"Error: {e}, Response text: {response.text()[:500]}"
+                        "Failed to parse successful Jira search response as JSON - Status: %s, Error: %s",
+                        response.status,
+                        type(e).__name__,
                     )
                     return False, json.dumps({
                         "error": f"Failed to parse response: {str(e)}",
