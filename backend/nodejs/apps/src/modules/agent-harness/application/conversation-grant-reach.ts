@@ -1,3 +1,4 @@
+import type { ApprovalSourceCheck } from './approval-source-check';
 import { performance } from 'perf_hooks';
 import {
   answeredAsks,
@@ -84,6 +85,11 @@ export class ConversationGrantReach<Tx> {
       work: (tx: Tx) => Promise<T>,
     ) => Promise<T>,
     private readonly logger: HarnessLogger = silentHarnessLogger,
+    /**
+     * W-04: a grant approves a run's asks only while its actor may still read every source the run used; otherwise
+     * they stay with the person, whose own approval is checked the same way. Absent: not checked.
+     */
+    private readonly sources?: Pick<ApprovalSourceCheck, 'lost'>,
   ) {}
 
   async reach(given: GrantGiven): Promise<GrantReached> {
@@ -326,6 +332,22 @@ export class ConversationGrantReach<Tx> {
       commandId: string;
     },
   ): Promise<number> {
+    if (ids.length === 0) return 0;
+    const lost = (await this.sources?.lost(run)) ?? null;
+    if (lost !== null) {
+      this.logger.warn(
+        'interaction.grant_withheld',
+        harnessLogMeta('interaction.grant_withheld', {
+          orgId: run.orgId,
+          sessionId: run.sessionId,
+          runId: run.runId,
+          reason: 'ACCESS_LOST',
+          detail: lost,
+          asks: ids.length,
+        }),
+      );
+      return 0;
+    }
     return this.resolveOpen(run, ids, {
       decision: 'approved',
       scope: 'conversation',
