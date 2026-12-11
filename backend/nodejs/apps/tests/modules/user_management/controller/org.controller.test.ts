@@ -182,6 +182,28 @@ describe('OrgController', () => {
       expect(created?.message).to.include('Please specify a correct domain name');
       expect(count.secondCall.args[0]).to.deep.equal({ isDeleted: { $ne: true } });
     });
+
+    it('a removed or erased organisation (its tombstone) is not counted, so a new one can be made', async () => {
+      // One tombstone: counted only by a count that does not leave removed organisations out.
+      const count = sinon
+        .stub(Org, 'countDocuments')
+        .callsFake(((filter?: { isDeleted?: { $ne?: unknown } }) =>
+          Promise.resolve(filter?.isDeleted?.$ne === true ? 0 : 1)) as never);
+
+      await controller.checkOrgExistence(res);
+      // The answer also says whether the sign-up page shows telemetry (upstream); only `exists` is checked here.
+      expect(res.json.firstCall.args[0].exists).to.equal(false);
+
+      // An address with no domain stops the create right after the check.
+      req.container = { get: sinon.stub() };
+      req.body = { contactEmail: 'invalid-email', adminFullName: 'Admin User', password: 'ValidPass1!' };
+      const created = await controller.createOrg(req, res).then(
+        () => null,
+        (error: Error) => error,
+      );
+      expect(created?.message).to.include('Please specify a correct domain name');
+      expect(count.secondCall.args[0]).to.deep.equal({ isDeleted: { $ne: true } });
+    });
   });
 
   describe('getOrganizationById', () => {
@@ -2007,8 +2029,40 @@ describe('OrgController - additional coverage', () => {
     it('refuses an SVG whose entities expand past the limit', () => {
       const svg =
         `<!DOCTYPE svg [<!ENTITY a "${'x'.repeat(10000)}">]>` +
-        `<svg><text>${'&a;'.repeat(300)}</text></svg>`
+        `<svg><g id="${'&a;'.repeat(300)}"/></svg>`
       expect(refusal(svg)).to.include('expands')
+    })
+
+    it('refuses an SVG longer than the checked length instead of checking only its start', () => {
+      const svg = `<svg><!--${'x'.repeat(1_000_001)}--><script>alert(1)</script></svg>`
+      expect(refusal(svg)).to.include('too large')
+    })
+
+    for (const [label, svg, scheme] of [
+      ['a CSS comment before an @import', '<svg><style>@import/**/"data:text/css,x";</style></svg>', 'data:'],
+      ['a CSS escape inside url()', '<svg><style>rect{fill:url(j\\61 vascript:x)}</style></svg>', 'javascript:'],
+      ['a CSS escape in a style attribute', '<svg><rect style="fill:url(\\64 ata:image/svg+xml,x)"/></svg>', 'data:'],
+      ['a comment holding a stray =" before the link', '<svg><!-- a=" --><a href="javascript:alert(1)"/></svg>', 'javascript:'],
+      ['a later duplicate entity declaration', '<!DOCTYPE svg [<!ENTITY js "javascript"><!ENTITY js "safe">]><svg><a href="&js;:x"/></svg>', 'javascript:'],
+    ] as const) {
+      it(`refuses a hidden scheme behind ${label}`, () => {
+        expect(refusal(svg)).to.include(scheme)
+      })
+    }
+
+    it('refuses an entity whose value expands to another character reference', () => {
+      expect(
+        refusal(
+          '<!DOCTYPE svg [<!ENTITY js "&#38;#106;avascript">]><svg><a href="&js;:alert(1)"/></svg>',
+        ),
+      ).to.include('entity')
+    })
+
+    it('accepts CSS in CDATA and text that looks like markup or a CSS url()', () => {
+      const svg =
+        '<svg><style><![CDATA[rect{fill:url(#g)} /* url(data:x) */]]></style>' +
+        '<a href="#x"><text>a="b" url(data:image/svg+xml,x)</text></a></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
     })
 
     it('accepts character references in an entity value and visible text that names a scheme', () => {

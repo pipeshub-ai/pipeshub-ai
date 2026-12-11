@@ -135,7 +135,7 @@ const SVG_ENTITY_DECLARATION =
 // Leading zeroes are legal (`&#x0000073;` is `s`), so they are read past.
 const SVG_REFERENCE =
   /&(#x0*[0-9a-f]{1,6}|#0*[0-9]{1,7}|[a-z_][\w.:-]{0,199});?/gi;
-const SVG_NAMED_REFERENCE = /&[a-z_][\w.:-]{0,199};/i;
+const SVG_REFERENCE_START = /&(?:#|[a-z_:])/i;
 const XML_PREDEFINED_ENTITIES = new Map([
   ['amp', '&'],
   ['lt', '<'],
@@ -153,7 +153,18 @@ const SVG_NAMED_CHARACTERS = new Map([
 // Each expansion is counted, so a few references to a long entity cannot
 // build a string far larger than the upload.
 const SVG_MAX_EXPANDED_CHARACTERS = 2_000_000;
+// Markup that holds no attributes; removed before tags are read so a stray
+// `="` inside it cannot shift where attribute values start.
+const SVG_INERT_MARKUP =
+  /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE[^[>]*(?:\[[\s\S]*?\])?\s*>/gi;
+const SVG_CDATA = /<!\[CDATA\[([\s\S]*?)\]\]>/g;
+const SVG_STYLE_ELEMENT = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi;
+const SVG_TAG_START = /<[a-z_]/gi;
+const SVG_TAG =
+  /<[a-z_][\w:.-]*(?:\s+[^\s=>/]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*\/?>/gi;
 const SVG_ATTRIBUTE_VALUE = /=\s*(?:"([^"]*)"|'([^']*)')/g;
+const CSS_COMMENT = /\/\*[\s\S]*?\*\//g;
+const CSS_ESCAPE = /\\(?:([0-9a-f]{1,6})[ \t\n\r\f]?|([^\n0-9a-f]))/gi;
 // A data: URL may carry only a raster picture: an SVG or HTML one is a document
 // with scripts of its own.
 const SVG_RASTER_DATA = String.raw`(?!image\/(?:png|jpe?g|gif|webp)[;,])`;
@@ -171,13 +182,21 @@ function svgCharacter(ref: string): string | undefined {
   return code <= 0x10ffff ? String.fromCodePoint(code) : '';
 }
 
+// The ASCII whitespace and control characters a browser skips inside a scheme.
+const withoutSkippedCharacters = (text: string): string =>
+  // eslint-disable-next-line no-control-regex
+  text.replace(/[\x00-\x20\x7f]/g, '').toLowerCase();
+
 /**
- * Reads SVG text the way a browser reads a URL in it: character and entity
- * references expanded, and the ASCII whitespace and control characters it
- * skips inside a scheme removed, so `java&#x73;cript:` and `java<TAB>script:`
- * both read as `javascript:`.
+ * Reads an SVG the way a browser reads the URLs in it: attribute values of
+ * real tags and the CSS of style elements and attributes, with character and
+ * entity references expanded, CSS comments and escapes resolved, and the
+ * characters skipped inside a scheme removed. So `java&#x73;cript:`,
+ * `java<TAB>script:` and CSS `j\61 vascript:` all read as `javascript:`.
  */
 class SvgUrlReader {
+  readonly attributes: string[];
+  readonly css: string[];
   private readonly entities = new Map<string, string>();
   private expanded = 0;
 
@@ -186,23 +205,55 @@ class SvgUrlReader {
       SVG_ENTITY_DECLARATION,
     )) {
       // Character references in a value are expanded when it is declared;
-      // a reference to another entity left after that would nest.
+      // any reference left after that would nest.
       const value = (double ?? single ?? '').replace(
         SVG_REFERENCE,
         (whole, ref: string) =>
           svgCharacter(ref) ?? XML_PREDEFINED_ENTITIES.get(ref) ?? whole,
       );
-      if (SVG_NAMED_REFERENCE.test(value)) {
+      if (SVG_REFERENCE_START.test(value)) {
         throw new BadRequestError(
           'SVG file contains an entity declaration built from other entities, which is not allowed for security reasons',
         );
       }
-      if (!parameter && name) this.entities.set(name, value);
+      // XML binds the first declaration of a name; later ones are ignored.
+      if (!parameter && name && !this.entities.has(name)) {
+        this.entities.set(name, value);
+      }
     }
+
+    const markup = svg.replace(SVG_INERT_MARKUP, '');
+    const styles = Array.from(markup.matchAll(SVG_STYLE_ELEMENT), ([, css]) =>
+      (css ?? '').replace(SVG_CDATA, '$1'),
+    );
+    const tagged = markup.replace(SVG_CDATA, '');
+    const tags = Array.from(tagged.matchAll(SVG_TAG), ([tag]) => tag);
+    if (tags.length !== (tagged.match(SVG_TAG_START) ?? []).length) {
+      throw new BadRequestError(
+        'SVG file contains a tag whose attributes cannot be read; quote every attribute value',
+      );
+    }
+    const attributes = tags.flatMap((tag) =>
+      Array.from(tag.matchAll(SVG_ATTRIBUTE_VALUE), ([, double, single]) =>
+        this.expand(double ?? single ?? ''),
+      ),
+    );
+    this.attributes = attributes.map(withoutSkippedCharacters);
+    // Presentation attributes such as fill="url(...)" are CSS too.
+    this.css = [...styles.map((css) => this.expand(css)), ...attributes].map(
+      (css) =>
+        withoutSkippedCharacters(
+          css
+            .replace(CSS_COMMENT, '')
+            .replace(CSS_ESCAPE, (_, hex?: string, char?: string) =>
+              hex ? (svgCharacter(`#x${hex}`) ?? '') : (char ?? ''),
+            ),
+        ),
+    );
   }
 
-  read(text: string): string {
-    const expanded = text.replace(SVG_REFERENCE, (whole, ref: string) => {
+  private expand(text: string): string {
+    return text.replace(SVG_REFERENCE, (whole, ref: string) => {
       const value =
         svgCharacter(ref) ??
         this.entities.get(ref) ??
@@ -216,8 +267,6 @@ class SvgUrlReader {
       }
       return value;
     });
-    // eslint-disable-next-line no-control-regex
-    return expanded.replace(/[\x00-\x20\x7f]/g, '').toLowerCase();
   }
 }
 
@@ -291,12 +340,15 @@ export class OrgController {
 
       const svgString = svgBuffer.toString('utf-8');
 
-      // Limit string length to prevent ReDoS - only check first portion if too long
-      const maxCheckLength = 1000000; // 1MB in characters for validation
-      const checkString =
-        svgString.length > maxCheckLength
-          ? svgString.substring(0, maxCheckLength)
-          : svgString;
+      // Checking only a prefix would store whatever follows it unchecked, so a
+      // longer file is refused; the cap keeps the bounded patterns cheap.
+      const maxCheckLength = 1000000;
+      if (svgString.length > maxCheckLength) {
+        throw new BadRequestError(
+          'SVG file is too large to check (max 1,000,000 characters)',
+        );
+      }
+      const checkString = svgString;
 
       // Use limited quantifiers [^>]{0,10000} to prevent ReDoS attacks
       // Check for dangerous patterns - throw error if found
@@ -321,33 +373,31 @@ export class OrgController {
         );
       }
 
-      // Attribute values are where a URL can sit; the whole text is read only
-      // for CSS url() and @import, so visible text that names a scheme passes.
       const reader = new SvgUrlReader(checkString);
-      const urls = Array.from(
-        checkString.matchAll(SVG_ATTRIBUTE_VALUE),
-        ([, double, single]) => reader.read(double ?? single ?? ''),
+      const cssSchemes = reader.css.map(
+        (css) => SVG_CSS_URL_SCHEME.exec(css)?.[1],
       );
-      const cssScheme = SVG_CSS_URL_SCHEME.exec(reader.read(checkString))?.[1];
       if (
-        urls.some((url) => url.includes('javascript:')) ||
-        cssScheme === 'javascript:'
+        reader.attributes.some((url) => url.includes('javascript:')) ||
+        cssSchemes.includes('javascript:')
       ) {
         throw new BadRequestError(
           'SVG file contains javascript: protocols which are not allowed for security reasons',
         );
       }
       if (
-        urls.some((url) => url.includes('data:text/html')) ||
-        cssScheme === 'data:text/html'
+        reader.attributes.some((url) => url.includes('data:text/html')) ||
+        cssSchemes.includes('data:text/html')
       ) {
         throw new BadRequestError(
           'SVG file contains data:text/html protocols which are not allowed for security reasons',
         );
       }
       if (
-        urls.some((url) => SVG_UNSAFE_DATA_IN_ATTRIBUTE.test(url)) ||
-        cssScheme !== undefined
+        reader.attributes.some((url) =>
+          SVG_UNSAFE_DATA_IN_ATTRIBUTE.test(url),
+        ) ||
+        cssSchemes.some((scheme) => scheme !== undefined)
       ) {
         throw new BadRequestError(
           'SVG file contains a data: URL other than a PNG, JPEG, GIF or WebP image, which is not allowed for security reasons',
