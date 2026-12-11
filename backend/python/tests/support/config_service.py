@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.service import config_node_constants
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
+from tests.support.edition_defaults import rig_config_nodes_extra, rig_unscoped_key
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -80,6 +81,7 @@ class FakeConfigurationService:
             config_node_constants.ENDPOINTS.value: {},
             # No AI mode chosen: the AI-mode resolver reads the AI models document and finds none, a cloud install.
             config_node_constants.AI_MODELS.value: None,
+            **rig_config_nodes_extra(),
             **(nodes or {}),
         }
         self._prefixes = dict(prefixes or {})
@@ -123,6 +125,9 @@ class FakeConfigurationService:
         self.reads.append(key)
         if key in self._nodes:
             return copy.deepcopy(self._nodes[key])
+        unscoped = rig_unscoped_key(key)
+        if unscoped is not None and unscoped in self._nodes:
+            return copy.deepcopy(self._nodes[unscoped])
         for prefix, answer in self._prefixes.items():
             if key.startswith(prefix):
                 return answer(key)

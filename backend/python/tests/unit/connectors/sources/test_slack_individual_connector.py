@@ -32,6 +32,7 @@ from app.connectors.core.registry.filters import (
 from app.connectors.sources.slack.individual.connector import _numeric_epoch_to_ms
 from app.models.blocks import ChildRecord, ChildType
 from app.models.entities import FileRecord, MessageRecord, Record, RecordGroup, RecordType
+from tests.support.edition_defaults import route_config_updates_to_set_config
 
 if TYPE_CHECKING:
     from app.connectors.sources.slack.individual.connector import (
@@ -4300,6 +4301,7 @@ class TestFailedPageDoesNotAdvanceCheckpoint:
         ds = MagicMock()
         ds.conversations_history = _pages(_slack_ok([root]))
         ds.conversations_replies = _pages(_slack_failure(error))
+        route_config_updates_to_set_config(c.config_service)
 
         with (
             patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),

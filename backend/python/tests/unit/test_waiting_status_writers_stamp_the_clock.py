@@ -11,6 +11,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from tests.support.edition_defaults import waiting_status_writers_extra
+
 APP = Path(__file__).resolve().parents[2] / "app"
 WAITING = ("QUEUED", "NOT_STARTED")
 CLOCK = "queuedAtTimestamp"
@@ -20,6 +22,7 @@ NOT_STAMPED = {
     ("connectors/sources/github_teams/git_sync.py", "_count_pending"): "a filter of a count of the waiting records, not a write",
     ("modules/transformers/sink_orchestrator.py", "sink_only_end_fields"): "a sink-only record's end state: it is never queued for indexing and the sweep does not walk it",
     ("services/chat_attachments/uploads.py", "attachment_record_doc"): "a chat attachment's record: an upload the sweep never republishes (not eligible), created in place",
+    **waiting_status_writers_extra()[0],
 }
 # The dict writers that set the clock beside the status (or through the QUEUE kind), listed so a new one is seen by whoever adds it.
 STAMPED = {
@@ -32,6 +35,7 @@ STAMPED = {
     ("services/messaging/kafka/handlers/record.py", "requeue_updates"),
     ("modules/indexing/rate_limit_deferral.py", "deferral_updates"),
     ("services/messaging/kafka/handlers/entity.py", "_requeued_fields"),
+    *waiting_status_writers_extra()[1],
 }
 
 

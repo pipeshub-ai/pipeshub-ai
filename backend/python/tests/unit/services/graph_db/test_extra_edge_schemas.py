@@ -10,6 +10,7 @@ import pytest
 
 from app import edition
 from app.config.constants.arangodb import CollectionNames
+from tests.support.edition_defaults import extra_edge_collections
 
 PY = Path(__file__).resolve().parents[4]
 
@@ -19,11 +20,12 @@ PROBE = textwrap.dedent(
     import sys
     import app.edition as edition
     from app.schema.arango.edges import basic_edge_schema
+    OWN = edition.extra_edge_schemas()
     EXTRA = {"extraEdge": basic_edge_schema}
     if sys.argv[1] == "extra":
-        edition.extra_edge_schemas = lambda: EXTRA
+        edition.extra_edge_schemas = lambda: {**OWN, **EXTRA}
     elif sys.argv[1] == "clash":
-        edition.extra_edge_schemas = lambda: {**EXTRA, sys.argv[2]: basic_edge_schema}
+        edition.extra_edge_schemas = lambda: {**OWN, **EXTRA, sys.argv[2]: basic_edge_schema}
     from app.schema import node_schema_registry as registry
     from app.services.graph_db.arango import arango_http_provider as arango
     json.dump(
@@ -51,7 +53,7 @@ def _probe(mode: str) -> dict:
 
 
 def test_the_default_adds_no_edge_collection() -> None:
-    assert edition.extra_edge_schemas() == {}
+    assert set(edition.extra_edge_schemas()) == extra_edge_collections()
     base = _probe("none")
     assert base["registry"] is False
     assert base["collections"] is False
