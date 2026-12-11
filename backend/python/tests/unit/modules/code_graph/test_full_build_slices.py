@@ -147,7 +147,7 @@ async def test_an_incremental_build_past_a_slice_is_built_whole_in_slices(case, 
 
     resolve = edge_builder._resolve
 
-    def one_slice_at_most(builder, index, records):
+    def one_slice_at_most(builder, index, records) -> list[tuple]:
         assert len(records) <= 1, "an incremental build past a slice resolved its files' calls at once"
         return resolve(builder, index, records)
 
