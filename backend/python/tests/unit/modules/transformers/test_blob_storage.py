@@ -285,19 +285,20 @@ class TestGetAuthAndConfig:
             await bs._get_auth_and_config("org-1")
 
     @pytest.mark.asyncio
-    async def test_missing_storage_type_raises(self):
+    @pytest.mark.parametrize("storage", [{}, None], ids=["no-storage-type", "no-storage-settings"])
+    async def test_missing_storage_type_defaults_to_local(self, storage):
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(
             side_effect=[
                 {"scopedJwtSecret": "secret"},
                 {"cm": {"endpoint": "http://localhost:3000"}},
-                {},  # STORAGE without storageType
+                storage,
             ]
         )
         bs = _make_blob_storage(config_service=config_service)
 
-        with pytest.raises(ValueError, match="Missing storage type"):
-            await bs._get_auth_and_config("org-1")
+        _, _, storage_type = await bs._get_auth_and_config("org-1")
+        assert storage_type == "local"
 
     @pytest.mark.asyncio
     async def test_missing_endpoint_uses_default(self):
@@ -610,7 +611,8 @@ class TestSaveRecordToStorage:
     """Tests for BlobStorage.save_record_to_storage."""
 
     @pytest.mark.asyncio
-    async def test_local_storage_success(self):
+    @pytest.mark.parametrize("storage", [{"storageType": "local"}, {}], ids=["local", "no-storage-type"])
+    async def test_local_storage_success(self, storage):
         """Successful upload to local storage returns doc id and file size."""
         bs = _make_blob_storage()
 
@@ -619,7 +621,7 @@ class TestSaveRecordToStorage:
             side_effect=[
                 {"scopedJwtSecret": "test-secret"},
                 {"cm": {"endpoint": "http://localhost:3001"}},
-                {"storageType": "local"},
+                storage,
             ]
         )
 
@@ -650,20 +652,6 @@ class TestSaveRecordToStorage:
             return_value={"otherKey": "val"}
         )
         with pytest.raises(ValueError, match="Missing scoped JWT secret"):
-            await bs.save_record_to_storage("org-1", "rec-1", "vr-1", {})
-
-    @pytest.mark.asyncio
-    async def test_missing_storage_type_raises(self):
-        """Missing storage type should raise ValueError."""
-        bs = _make_blob_storage()
-        bs.config_service.get_config = AsyncMock(
-            side_effect=[
-                {"scopedJwtSecret": "secret"},
-                {"cm": {"endpoint": "http://localhost"}},
-                {},  # No storageType
-            ]
-        )
-        with pytest.raises(ValueError, match="Missing storage type"):
             await bs.save_record_to_storage("org-1", "rec-1", "vr-1", {})
 
 

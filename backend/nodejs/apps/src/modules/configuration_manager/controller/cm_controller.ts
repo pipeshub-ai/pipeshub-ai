@@ -462,11 +462,8 @@ export const getStorageConfig =
       const userId =
         (_req as AuthenticatedUserRequest).user?.userId ?? null;
 
-      const storageType = parsedConfig.storageType;
-
-      if (!storageType) {
-        throw new BadRequestError('Storage type not found');
-      }
+      // A missing or empty saved type is local, as in StorageService.initialize.
+      const storageType = parsedConfig.storageType || storageTypes.LOCAL;
 
       const configManagerConfig = loadConfigurationManagerConfig();
 

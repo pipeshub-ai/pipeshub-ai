@@ -765,6 +765,23 @@ describe('StorageController', () => {
       expect(res.statusCode).to.equal(200)
     })
 
+    it('records a placeholder on local storage when no storage type is saved', async () => {
+      const orgId = makeOrgId()
+      sinon.stub(DocumentModel, 'create').resolves(makeDocument({ orgId: new mongoose.Types.ObjectId(orgId) }))
+      mockKvs.get.resolves('{}')
+      const vendor = sinon.spy(storageUtils, 'getStorageVendor')
+
+      const req = makeReq({
+        orgId,
+        body: { documentName: 'test-doc', extension: 'pdf', isVersionedFile: false, documentPath: 'docs' },
+      })
+      const res = makeRes()
+
+      await controller.createPlaceholderDocument(req, res, sinon.stub())
+      expect(res.statusCode).to.equal(200)
+      expect(vendor.returnValues).to.deep.equal([StorageVendor.Local])
+    })
+
     it('should throw BadRequestError when orgId missing', async () => {
       const req = makeReq({ body: { documentName: 'test' } })
       // Remove user to make orgId extraction fail
@@ -834,6 +851,20 @@ describe('StorageController', () => {
       expect(next.calledOnce).to.be.true
     })
 
+    it('uploads on local storage when no storage type is saved', async () => {
+      mockKvs.get.resolves('{}')
+      const vendor = sinon.spy(storageUtils, 'getStorageVendor')
+      const UploadDocumentService = require('../../../../src/modules/storage/controllers/storage.upload.service').UploadDocumentService
+      sinon.stub(UploadDocumentService.prototype, 'uploadDocument').resolves()
+
+      const req = makeReq({ body: { fileBuffer: { buffer: Buffer.from('x'), originalname: 'f.pdf', size: 1, mimetype: 'application/pdf' } } })
+      const next = sinon.stub()
+
+      await controller.uploadDocument(req, makeRes(), next)
+      expect(next.called).to.be.false
+      expect(vendor.returnValues).to.deep.equal([StorageVendor.Local])
+    })
+
     it('reports storage that cannot be opened as a file that was not saved', async () => {
       initAdapterStub.rejects(new StorageConfigurationError('Failed to initialize mount point', { mountPath: '/root/.local/PipesHub' }))
 
@@ -898,6 +929,18 @@ describe('StorageController', () => {
       const next = sinon.stub()
 
       await controller.downloadDocument(req, res, next)
+      expect(serveStub.calledOnce).to.be.true
+    })
+
+    it('serves a local document on local storage when no storage type is saved', async () => {
+      const doc = makeDocument({ storageVendor: StorageVendor.Local })
+      sinon.stub(storageUtils, 'getDocumentInfo').resolves({ document: doc })
+      mockKvs.get.resolves('{}')
+      const serveStub = sinon.stub(storageUtils, 'serveFileFromLocalStorage')
+      const next = sinon.stub()
+
+      await controller.downloadDocument(makeReq({ params: { documentId: doc._id.toString() }, query: {} }), makeRes(), next)
+      expect(next.called).to.be.false
       expect(serveStub.calledOnce).to.be.true
     })
 
