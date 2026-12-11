@@ -273,9 +273,9 @@ jobs:
       # The ~108 MB download once took 16-26 minutes from the runner's mirror (azure.archive.ubuntu.com, ~100 kB/s)
       # and the job hit its 30-minute limit mid-pytest. apt only fails over between the image's mirrors
       # (/etc/apt/apt-mirrors.txt) on an error, never on a slow transfer, so each download attempt is bounded and the
-      # second one goes to archive.ubuntu.com. Rewriting the mirror list keeps the package lists the image shipped:
-      # their names follow the source URI (mirror+file:...), not the mirror. Only the download is bounded; the
-      # install reads local files, so a timeout can never interrupt dpkg.
+      # second one goes to archive.ubuntu.com. Rewriting the mirror list leaves the list filenames in place (they
+      # follow the mirror+file: URI), so the retry refreshes their contents before it downloads again. Only the
+      # download is bounded; the install reads local files, so a timeout can never interrupt dpkg.
       # All network calls (list refreshes and downloads) share one deadline, NETWORK_SECONDS. A download also stops at
       # ATTEMPT_SECONDS and a refresh at REFRESH_SECONDS, so two stalled refreshes and a stalled download still leave
       # the retry part of the budget. With the install's own time the step ends, with its own error, inside
