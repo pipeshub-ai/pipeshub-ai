@@ -63,6 +63,7 @@ import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middlewa
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context';
 import { useCommunitySignInLists } from '../../../helpers/sign-in-lists';
 import { stubGoogleIdTokenCheck } from '../../../helpers/google-id-token';
+import { withTokenOrg } from '../../../helpers/request-org-context';
 
 // The account-locked email is sent in the background; this lets it run.
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -1250,7 +1251,7 @@ describe('UserAccountController', () => {
         ip: '127.0.0.1',
       };
 
-      await controller.resetPasswordViaEmailLink(req, res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(req, res, next);
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError);
@@ -1268,7 +1269,7 @@ describe('UserAccountController', () => {
         data: 'User not found',
       });
 
-      await controller.resetPasswordViaEmailLink(req, res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(req, res, next);
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError);
@@ -2818,8 +2819,8 @@ describe('UserAccountController', () => {
       const second = { res: newResponse(), next: sinon.stub() };
 
       await Promise.all([
-        controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), first.res as any, first.next),
-        controller.resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!'), second.res as any, second.next),
+        withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), first.res as any, first.next),
+        withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!'), second.res as any, second.next),
       ]);
 
       const outcomes = [first, second];
@@ -2840,7 +2841,7 @@ describe('UserAccountController', () => {
       sinon.stub(UsedPasswordResetLink, 'ensureIndexes').rejects(new Error('index options conflict'));
       const create = sinon.stub(UsedPasswordResetLink, 'create').resolves({} as any);
 
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
 
       const error = next.firstCall.args[0];
       expect(error).to.be.instanceOf(ServiceUnavailableError);
@@ -2855,7 +2856,7 @@ describe('UserAccountController', () => {
       (UsedPasswordResetLink.init as sinon.SinonStub).rejects(new Error('mongo was briefly down'));
       const rebuild = sinon.stub(UsedPasswordResetLink, 'ensureIndexes').resolves();
 
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
 
       expect(rebuild.calledOnce).to.be.true;
       expect(next.called).to.be.false;
@@ -2883,7 +2884,7 @@ describe('UserAccountController', () => {
       it('answers that the link is no longer valid (404), changing nothing', async () => {
         const used = fakeUsedResetLinks();
 
-        await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+        await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
 
         const error = next.firstCall.args[0];
         expect(error).to.be.instanceOf(NotFoundError);
@@ -2895,9 +2896,9 @@ describe('UserAccountController', () => {
 
     it('refuses a link that was already used', async () => {
       fakeUsedResetLinks();
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
       const again = sinon.stub();
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!'), newResponse() as any, again);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!'), newResponse() as any, again);
 
       expect(next.called).to.be.false;
       expect(again.firstCall.args[0].message).to.equal(RESET_LINK_ALREADY_USED);
@@ -2905,12 +2906,12 @@ describe('UserAccountController', () => {
 
     it('hands the link back when the new password is refused', async () => {
       const used = fakeUsedResetLinks();
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('weak'), res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('weak'), res, next);
       expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError);
       expect(used.size).to.equal(0);
 
       const retry = { res: newResponse(), next: sinon.stub() };
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('StrongEnough1!'), retry.res as any, retry.next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('StrongEnough1!'), retry.res as any, retry.next);
       expect(retry.next.called).to.be.false;
       expect(retry.res.status.calledWith(200)).to.be.true;
     });
@@ -2953,7 +2954,7 @@ describe('UserAccountController', () => {
         await middleware(req, {} as any, passed);
         expect(passed.firstCall.args, authorization).to.deep.equal([]);
         const outcome = { res: newResponse(), next: sinon.stub() };
-        await controller.resetPasswordViaEmailLink(req, outcome.res as any, outcome.next);
+        await withTokenOrg(controller).resetPasswordViaEmailLink(req, outcome.res as any, outcome.next);
         outcomes.push(outcome);
       }
 
@@ -2973,7 +2974,7 @@ describe('UserAccountController', () => {
         const used = fakeUsedResetLinks();
         arrange();
 
-        await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+        await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
 
         expect(next.calledOnce).to.be.true;
         expect(used.size, 'the link is usable again').to.equal(0);
@@ -2984,13 +2985,13 @@ describe('UserAccountController', () => {
       const used = fakeUsedResetLinks();
       (UserActivities.create as sinon.SinonStub).rejects(new Error('insert failed'));
 
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
       expect(next.calledOnce).to.be.true;
       expect((UserCredentials.prototype.save as sinon.SinonStub).calledOnce).to.be.true;
       expect(used.size, 'the link stays used').to.equal(1);
 
       const again = sinon.stub();
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!'), newResponse() as any, again);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!'), newResponse() as any, again);
       expect(again.firstCall.args[0].message).to.equal(RESET_LINK_ALREADY_USED);
     });
 
@@ -2998,8 +2999,8 @@ describe('UserAccountController', () => {
       fakeUsedResetLinks();
       const a = { res: newResponse(), next: sinon.stub() };
       const b = { res: newResponse(), next: sinon.stub() };
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!', 'link-a'), a.res as any, a.next);
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!', 'link-b'), b.res as any, b.next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!', 'link-a'), a.res as any, a.next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!', 'link-b'), b.res as any, b.next);
       expect(a.next.called || b.next.called).to.be.false;
     });
   });
@@ -3018,7 +3019,7 @@ describe('UserAccountController', () => {
       sinon.stub(UserCredentials.prototype, 'save').resolves({});
       sinon.stub(UserActivities, 'create').resolves({} as any);
 
-      await controller.resetPasswordViaEmailLink(req, res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(req, res, next);
 
       if (!next.called) {
         expect(res.status.calledWith(200)).to.be.true;
