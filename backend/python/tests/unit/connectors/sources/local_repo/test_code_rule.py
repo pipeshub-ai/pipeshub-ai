@@ -6,6 +6,7 @@ import pytest
 from app.connectors.sources.local_repo.code_rule import (
     NO_RULES,
     decide,
+    is_code_record,
     read_linguist,
     rules_digest,
 )
@@ -107,3 +108,8 @@ def test_an_unreadable_gitattributes_is_an_error_not_no_rules(tmp_path) -> None:
             read_linguist(tmp_path)
     finally:
         attrs.chmod(0o600)
+
+
+def test_cython_sources_become_code_records() -> None:
+    assert is_code_record("sklearn/tree/_tree.pyx", lambda: b"def f():\n    pass\n")
+    assert is_code_record("sklearn/tree/_tree.pxd", lambda: b"cdef int n\n")

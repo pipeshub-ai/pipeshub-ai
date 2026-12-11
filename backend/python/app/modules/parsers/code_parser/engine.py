@@ -27,6 +27,7 @@ from app.modules.parsers.code_parser.lang_config import (
     LANGUAGES,
     LanguageConfig,
 )
+from app.modules.parsers.code_parser.languages import cython
 from app.modules.parsers.code_parser.models import (
     DECLARATION,
     FIXTURE_MARK,
@@ -3233,6 +3234,12 @@ def parse_code(source: bytes, language: str) -> ParsedFile:
     except ImportError:
         return ParsedFile(language=cfg.name, skipped_reason="grammar_unavailable")
     tree = parser.parse(src)
+    if cfg.name == "python" and tree.root_node.has_error:
+        # Cython (.pyx/.pxd) shares the Python grammar; its own statements are masked in place, and the walker
+        # still reads names and text from the file's bytes, at the same offsets.
+        masked = cython.mask(src)
+        if masked != src:
+            tree = parser.parse(masked)
 
     walker = _Walker(src, cfg)
     parsed = walker.walk(tree.root_node)

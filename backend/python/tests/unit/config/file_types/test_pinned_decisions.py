@@ -102,7 +102,8 @@ def test_every_allowed_delta_follows_its_reviewed_rule() -> None:
 def test_the_changed_lists_change_only_by_the_new_types() -> None:
     pinned, now = _PINNED["globals"], ALLOWED_GLOBAL_DELTAS
     new = ["msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm"]
-    with_markdown = [e for x in pinned["ExtensionTypes"] for e in ((x, "markdown") if x == "md" else (x,))]
+    gained = {"md": ("md", "markdown"), "pyi": ("pyi", "pyx", "pxd")}
+    with_markdown = [e for x in pinned["ExtensionTypes"] for e in gained.get(x, (x,))]
     assert now["ExtensionTypes"] == [*with_markdown, *new]
     assert {k: v for k, v in now["MimeTypes"].items() if k not in pinned["MimeTypes"]}.keys() == {
         "MSG", "ODT", "RTF", "XLSM", "DOCM", "DOTX", "POTX", "LOG", "CFG", "PPTM",
@@ -110,7 +111,7 @@ def test_the_changed_lists_change_only_by_the_new_types() -> None:
     assert {k: now["MimeTypes"][k] for k in pinned["MimeTypes"]} == pinned["MimeTypes"]
     assert now["EXCLUDABLE_FILE_EXTENSIONS"] == [e for e in pinned["EXCLUDABLE_FILE_EXTENSIONS"] if e != "log"]
     offered = [e for x in pinned["file_extension_filter"] if x not in pinned["EXCLUDABLE_FILE_EXTENSIONS"]
-               for e in ((x, "markdown") if x == "md" else (x,))]
+               for e in gained.get(x, (x,))]
     assert now["file_extension_filter"] == [*offered, *new, *now["EXCLUDABLE_FILE_EXTENSIONS"]]
     assert now["libreoffice_probe_inputs"] == sorted([*pinned["libreoffice_probe_inputs"], "odt", "rtf"])
     assert "OOXML_EXTENSIONS" not in now and "OOXML_MIME_TYPES" not in now

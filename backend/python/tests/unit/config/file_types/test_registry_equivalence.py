@@ -32,6 +32,8 @@ _MAIN: dict[str, Any] = json.loads(PINNED_LISTS.read_text())
 
 _NEW = ("msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm")
 _GRAMMARS = ("pyi", "mts", "cts", "scala", "groovy", "gradle", "lua")
+# Cython, read with the Python grammar (extensions of the pyi type, registry version 6).
+_CYTHON = ("pyx", "pxd")
 # Source with no grammar, read as line spans (reason line-span-code): repository code with the code parser's format.
 _LINE_SPAN = ("m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp")
 _RTF = ("application/rtf", "text/rtf", "application/x-rtf")
@@ -48,7 +50,7 @@ _PPTM_MIME = "application/vnd.ms-powerpoint.presentation.macroEnabled.12"
 # What each list gains: the new types, the code grammars, the xlsm hint, the reconciled spreadsheets.
 _ADDED: dict[str, object] = {
     "gate_mimes": (*_NEW_MIMES, *_TEXT_MIMES, _PPTM_MIME),
-    "gate_extensions": (*_NEW, *_GRAMMARS, "markdown"),
+    "gate_extensions": (*_NEW, *_GRAMMARS, "markdown", *_CYTHON),
     "_MIME_TO_FORMAT": {
         "application/vnd.ms-outlook": "msg", "application/vnd.oasis.opendocument.text": "odt",
         **dict.fromkeys(_RTF, "rtf"), "application/vnd.ms-excel.sheet.macroEnabled.12": "xlsx",
@@ -58,8 +60,10 @@ _ADDED: dict[str, object] = {
     },
     "_EXT_TO_FORMAT": {
         **{k: k for k in _NEW}, "xlsm": "xlsx", "pptm": "pptx", "code_lines": "code", "markdown": "md", **dict.fromkeys(_LINE_SPAN, "txt"),
+        **dict.fromkeys(_CYTHON, "code"),
     },
-    "SUPPORTED_CODE_FILE_EXTENSIONS": (*_LINE_SPAN, "markdown"),
+    "SUPPORTED_CODE_FILE_EXTENSIONS": (*_LINE_SPAN, "markdown", *_CYTHON),
+    "CODE_FILE_EXTENSION_VALUES": _CYTHON,
     "FILE_MIME_TYPES": {".markdown": "text/markdown"},
     "docling_name_ext": {"markdown": ".md"},
     "legacy_parser_extensions": ("markdown",),
