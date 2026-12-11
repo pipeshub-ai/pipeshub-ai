@@ -210,15 +210,16 @@ describe('session backup and restore (P9, Mongo replica set)', function () {
     }
   });
 
-  it("an export given the org's id in capitals is the whole session, under the org's id as stored", async () => {
+  it("an export given the ids in capitals is the whole session: the org's id as stored, the session's as given", async () => {
     const upper = await mkdtemp(join(tmpdir(), 'pxh-p9-backup-upper-'));
     try {
-      const manifest = await new MongoSessionBackup(source.db!).export(ORG.toUpperCase(), KEEP, upper);
+      // The session was stored in lowercase, as the server makes it; the operator names it in capitals.
+      const manifest = await new MongoSessionBackup(source.db!).export(ORG.toUpperCase(), KEEP.toUpperCase(), upper);
       expect(manifest.orgId).to.equal(ORG);
-      expect(manifest.sessionId).to.equal(KEEP);
+      expect(manifest.sessionId).to.equal(KEEP.toUpperCase());
       const counts = Object.fromEntries(Object.entries(manifest.collections).map(([k, v]) => [k, v.documents]));
       // The string-keyed stores too, not only the ObjectId-keyed ones.
-      expect(counts).to.include({ agentRuns: 1, sessionEvents: 2, chatSessions: 1, chatSessionMessages: 1, citations: 1, agentHarnessDataKeys: 1 });
+      expect(counts).to.include({ agentRuns: 1, sessionEvents: 2, agentWorkspaceManifests: 2, chatSessions: 1, chatSessionMessages: 1, citations: 1, agentHarnessDataKeys: 1 });
     } finally {
       await rm(upper, { recursive: true, force: true });
     }
