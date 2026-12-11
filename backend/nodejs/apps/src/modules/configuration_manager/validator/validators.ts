@@ -620,11 +620,6 @@ const savableModelType = z.enum(
     AIModelTypeName,
     ...AIModelTypeName[],
   ],
-  {
-    error: (issue) =>
-      `Models cannot be added or edited as '${String(issue.input)}'. ` +
-      `Supported types: ${HEALTH_CHECKED_MODEL_TYPES.join(', ')}.`,
-  },
 );
 
 // Provider validation is now dynamic — the Python backend registry is the
