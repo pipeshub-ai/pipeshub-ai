@@ -923,6 +923,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     () => groupApprovals(mergeApprovals(savedApprovals(effectiveParts), liveApprovals ?? [])),
     [effectiveParts, liveApprovals],
   );
+  const heldAsks = useMemo(() => approvalGroups.flatMap((group) => group.items), [approvalGroups]);
   const rowOfAnchor = useMemo(() => {
     const rows = new Map<string, number>();
     visibleActivityParts.forEach((part, index) => {
@@ -1377,6 +1378,7 @@ export const ChatResponse = React.memo(function ChatResponse({
                   plan={messagePlan}
                   anchored={anchoredInteractions}
                   waiting={waitingAnchors}
+                  heldAsks={heldAsks}
                   unanchored={looseInteractions.length > 0 ? looseInteractions : null}
                   repliedByOther={ext.repliedByOther}
                 />

@@ -388,6 +388,37 @@ describe('AgentActivityTimeline — tool call grouping', () => {
   });
 });
 
+describe('an engine step held by an ask in the reply', () => {
+  const ASK = 'ix.read';
+  const frame = (kind: string, data: Record<string, unknown>) => ({ tool: 'code_task', taskId: 'run_1', kind, text: 'web_scrape', data });
+  const parts: MessagePart[] = [
+    {
+      type: 'engine_task',
+      runId: 'run_1',
+      taskId: 'run_1',
+      frames: [
+        frame('tool', { callId: 'c1', step: { action: 'readPage', target: 'example.com' } }),
+        frame('approval', { callId: 'c1', interactionId: ASK }),
+      ],
+    } as MessagePart,
+  ];
+  const draw = (heldAsks?: { interactionId: string; status: string }[]) =>
+    render(h(Theme, null, h(AgentActivityTimeline, { parts, isStreaming: true, heldAsks })));
+
+  it('reads as waiting on its ask, its action said as under way, while the ask is open', () => {
+    draw([{ interactionId: ASK, status: 'pending' }]);
+    expect(document.body.textContent).toContain('Reading a page');
+    expect(document.body.textContent).not.toContain('Read a page');
+    expect(screen.getAllByText(testI18n.t('chat.toolCard.needsApproval')).length).toBeGreaterThan(0);
+  });
+
+  it('runs on as the engine tells it once its ask is answered', () => {
+    draw([{ interactionId: ASK, status: 'approved' }]);
+    expect(document.body.textContent).not.toContain('Reading a page');
+    expect(screen.queryByText(testI18n.t('chat.toolCard.needsApproval'))).toBeNull();
+  });
+});
+
 describe('toolActivityLabel — derived, model-independent labels', () => {
   it('uses backend-provided displayName when present', () => {
     expect(toolActivityLabel({ type: 'tool_call', toolName: 'web_search', displayName: 'Searched the web' })).toBe(
