@@ -1177,6 +1177,7 @@
     "copiedAsText": "텍스트로 복사됨",
     "citations": "인용",
     "citationUnavailable": "이 출처에 액세스할 수 없습니다",
+    "citationDeleted": "삭제된 출처",
     "artifactUnavailable": "이 파일에 액세스할 수 없습니다",
     "showMoreCitations_one": "인용 {{count}}개 더 보기",
     "showMoreCitations_other": "인용 {{count}}개 더 보기",

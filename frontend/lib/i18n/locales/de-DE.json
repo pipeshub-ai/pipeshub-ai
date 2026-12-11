@@ -1158,6 +1158,7 @@
     "copiedAsText": "Als Text kopiert",
     "citations": "Zitate",
     "citationUnavailable": "Quelle für Sie nicht verfügbar",
+    "citationDeleted": "Quelle gelöscht",
     "artifactUnavailable": "Datei für Sie nicht verfügbar",
     "showMoreCitations_one": "{{count}} weiteres Zitat anzeigen",
     "showMoreCitations_other": "{{count}} weitere Zitate anzeigen",

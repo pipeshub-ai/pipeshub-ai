@@ -57,7 +57,7 @@ export const CITATION_PILL_FRAME: React.CSSProperties = {
 function InlineCitationBadgeImpl({ chunkIndex, occurrenceKey, citation, callbacks }: InlineCitationBadgeProps) {
   // A source the viewer of a shared conversation cannot read: only its number, nothing linked.
   if (citation?.unavailable) {
-    return <CitationUnavailableBadge chunkIndex={chunkIndex} />;
+    return <CitationUnavailableBadge chunkIndex={chunkIndex} deleted={citation.deleted === true} />;
   }
   // No citation data yet (early streaming): only the number, quiet, and nothing to open.
   if (!citation) {

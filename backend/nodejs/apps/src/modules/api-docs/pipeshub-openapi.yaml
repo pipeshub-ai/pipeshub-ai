@@ -65241,7 +65241,6 @@ paths:
                   type: string
                   nullable: true
                   minLength: 1
-                  maxLength: 8192
                 limit:
                   type: integer
                   minimum: 1
@@ -65272,6 +65271,57 @@ paths:
                     nullable: true
         '400':
           description: The body is not valid.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/redacted:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Which records a redaction was already requested for (service-to-service)
+      description: |
+        The record ids among those asked that a redaction (`/conversations/internal/records/redact`) of the org named
+        by the scoped token was already asked for, whether the org's conversations cited the record or only read it. The
+        connectors service's deleted-record sweep asks it for an org whose graph holds no record, so it clears again
+        only the text of records a redaction was requested for. An id here says the request was recorded, not that the
+        text is gone: the request is recorded before the text is cleared. Not callable with a user's bearer token.
+      operationId: internalRedactedConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+      responses:
+        '200':
+          description: The ids among those asked that a redaction was already requested for.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - redacted
+                properties:
+                  redacted:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: The body is not a list of 1 to 200 record ids.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 

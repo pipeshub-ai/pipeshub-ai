@@ -29,6 +29,9 @@ from app.config.constants.service import (
     config_node_constants,
 )
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
+from app.connectors.services.conversation_redaction_intents import (
+    record_redaction_intent,
+)
 from app.connectors.services.entity_cleanup_intents import (
     clear_pending_entity_cleanup,
     read_pending_entity_cleanup,
@@ -463,6 +466,23 @@ class RecordEventHandler(BaseEventService):
         except RuntimeError:
             self._producer_loop = None
 
+    async def _leave_redaction_intent(self, payload: dict, record_id: str) -> None:
+        """A delete given up on (Node unreachable on every attempt) leaves the record's conversation redaction to the
+        janitor: an org emptied by its last delete is otherwise never swept again. The delete is confirmed, so settling
+        redacts the record whatever the graph holds then, as the inline step does (an id pushed again is a new life; this
+        text is the earlier one's). Never raises (the caller acknowledges either way)."""
+        bound = peek_org_context()
+        org_id = payload.get("orgId") or (bound.org_id if bound is not None else None)
+        if not isinstance(org_id, str) or not org_id:
+            return
+        try:
+            await record_redaction_intent(
+                self.config_service, org_id=org_id, connector_id=str(payload.get("connectorId") or "record"),
+                record_ids=[record_id], armed=True, confirmed=True,
+            )
+        except Exception as exc:
+            log_failure(self.logger, "conversation_redaction.intent_not_recorded", exc, include_error_text=False)
+
     async def _redact_conversations(self, org_id: str, record_ids: list[str]) -> None:
         """Deleted records' text leaves the org's stored conversations (through Node). Raises, so the broker
         redelivers; Node's redaction is idempotent."""
@@ -714,6 +734,7 @@ class RecordEventHandler(BaseEventService):
         if message.eventType == EventTypes.DELETE_RECORD.value:
             # A delete indexes nothing, so it has no indexing status to settle. Its record id may by now name a
             # live record (purged, then pushed again) that is waiting for its own index event.
+            await self._leave_redaction_intent(payload, record_id)
             self.logger.log(
                 logging.DEBUG if quiet else logging.WARNING,
                 "Discarded deleteRecord for record %s after %d attempt(s); record status untouched: %s",
