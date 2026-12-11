@@ -9678,6 +9678,7 @@
       "files_one": "{{count}} Datei bearbeitet",
       "files_other": "{{count}} Dateien bearbeitet",
       "askedYou": "Hat Ihnen eine Frage gestellt",
+      "askedName": "Hat {{name}} eine Frage gestellt",
       "approvals_one": "{{count}} Freigabe",
       "approvals_other": "{{count}} Freigaben",
       "costSoFar": "bisher {{cost}}"

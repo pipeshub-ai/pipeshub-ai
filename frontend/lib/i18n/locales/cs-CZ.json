@@ -9902,6 +9902,7 @@
       "files_many": "Upraveno {{count}} souboru",
       "files_other": "Upraveno {{count}} souborů",
       "askedYou": "Položil(a) vám otázku",
+      "askedName": "Položil(a) otázku: {{name}}",
       "approvals_one": "{{count}} schválení",
       "approvals_few": "{{count}} schválení",
       "approvals_many": "{{count}} schválení",

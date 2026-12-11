@@ -9613,6 +9613,7 @@
       "files_one": "編輯了 {{count}} 個檔案",
       "files_other": "編輯了 {{count}} 個檔案",
       "askedYou": "向您提了一個問題",
+      "askedName": "向 {{name}} 提了一個問題",
       "approvals_one": "{{count}} 項批准",
       "approvals_other": "{{count}} 項批准",
       "costSoFar": "目前 {{cost}}"

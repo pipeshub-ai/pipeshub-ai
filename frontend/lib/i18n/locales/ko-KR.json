@@ -9613,6 +9613,7 @@
       "files_one": "파일 {{count}}개 편집",
       "files_other": "파일 {{count}}개 편집",
       "askedYou": "질문함",
+      "askedName": "{{name}}님에게 질문함",
       "approvals_one": "승인 {{count}}건",
       "approvals_other": "승인 {{count}}건",
       "costSoFar": "지금까지 {{cost}}"
