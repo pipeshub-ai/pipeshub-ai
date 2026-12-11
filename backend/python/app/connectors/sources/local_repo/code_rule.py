@@ -54,7 +54,7 @@ def _read(path: Path, limit: int | None) -> bytes | None:
 
 # Bump when ``decide`` or the record rules in the connector change what a file becomes: the sync then re-decides every file of an existing
 # repository once, since it keeps a file whose mtime and size match without asking the rule again.
-SELECTION_VERSION = 3
+SELECTION_VERSION = 4  # 4: a Python file is not judged minified by its line length
 
 
 def _minifiable(name: str) -> bool:
@@ -92,13 +92,13 @@ def rules_digest(linguist: LinguistExclusions) -> str:
     return hashlib.sha256(repr([(regex.pattern, attrs) for regex, attrs in linguist.rules]).encode()).hexdigest()[:16]
 
 
-def _generated(head: Callable[[], bytes | None], *, header_only: bool, unreadable: bool | None = None) -> bool:
+def _generated(head: Callable[[], bytes | None], name: str, *, header_only: bool, unreadable: bool | None = None) -> bool:
     data = head()
     if data is None:
         # An unreadable look-alike name stays out. A file the path rules admitted is not judged by a read that failed: it keeps its stored state and
         # fails visibly later, instead of being recorded as generated until it changes.
         return (not header_only) if unreadable is None else unreadable
-    return has_bundle_header(data) or (has_generator_header if header_only else is_generated_content)(data)
+    return has_bundle_header(data) or (has_generator_header(data) if header_only else is_generated_content(data, name))
 
 
 def decide(rel: str, head: Callable[[], bytes | None], linguist: LinguistExclusions = NO_RULES) -> tuple[bool, FileRole, str | None]:
@@ -122,12 +122,12 @@ def decide(rel: str, head: Callable[[], bytes | None], linguist: LinguistExclusi
         # only the unset mark brings in (gen/, third_party/) is also judged by its body, as the name rules judge a look-alike: minified is generated.
         # A file the path rules admitted is not judged by a read that failed (``unreadable=False``): it keeps its stored state.
         header_only = ok and not (in_tracked_output_dir(rel) and _minifiable(name))
-        if _generated(head, header_only=header_only, unreadable=False if ok else None):
+        if _generated(head, name, header_only=header_only, unreadable=False if ok else None):
             return False, role, "generated"
         return True, FileRole.SOURCE if role is FileRole.GENERATED else role, None
     if is_ignored_path(rel, tracked=True) or role is not FileRole.GENERATED:
         return False, role, "ignored_path"
-    if _generated(head, header_only=False):
+    if _generated(head, name, header_only=False):
         return False, role, "generated"
     return True, FileRole.SOURCE, None
 

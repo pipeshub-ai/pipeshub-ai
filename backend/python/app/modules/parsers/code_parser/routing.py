@@ -137,7 +137,7 @@ def plan_code_file(
         return _skip(SkipCause.LFS_POINTER, LFS_POINTER_SKIPPED)
     if repository_file and (
         is_generated_file_name(record_name) or is_generated_file_name(path)
-        or is_generated_content(content)
+        or is_generated_content(content, record_name or path)
     ):
         return _skip(SkipCause.GENERATED, GENERATED_FILE_SKIPPED)
 
@@ -218,7 +218,7 @@ def repository_skip(record_name: str | None, file_path: str | None, content: byt
         return skip
     if len(content) <= _LFS_POINTER_MAX_BYTES and content.startswith(_LFS_POINTER_PREFIX):
         return _skip(SkipCause.LFS_POINTER, LFS_POINTER_SKIPPED)
-    if is_generated_content(content):
+    if is_generated_content(content, record_name or file_path):
         return _skip(SkipCause.GENERATED, GENERATED_FILE_SKIPPED)
     return repository_text_skip(content)
 
