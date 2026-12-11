@@ -3337,7 +3337,7 @@ describe("the asker's own answer once she can no longer read what it was built o
         for (const r of [t, card]) w.store.set(String(r._id), r)
         for (const extra of [{}, { replyTargetId: String(t._id) }]) {
           const given = await modelOf(rows, w, extra)
-          const of = (r: { _id: unknown }) => given.find((m) => String(m._id) === String(r._id))
+          const of = (r: { _id?: unknown }) => given.find((m) => String(m._id) === String(r._id))
           expect(of(t), JSON.stringify(extra)).to.include({ content: '' }).and.not.have.property('_ref')
           expect(of(card), JSON.stringify(extra)).to.not.include({ content: card.content })
         }
@@ -3406,7 +3406,7 @@ describe("the asker's own answer once she can no longer read what it was built o
       const [given] = await modelOf([card], w, { replyTargetId: String(card._id) })
       expect(given).to.not.have.property('_ref')
       expect(given).to.include({ content: '', _withheld: true })
-      expect(given.parts).to.deep.equal([])
+      expect(given?.parts).to.deep.equal([])
     })
 
     it('when the check cannot confirm her access now, the card row goes with nothing: decided on current access only', async () => {
@@ -3562,7 +3562,7 @@ describe('the asker\'s own answer once a source it used is deleted: shown to her
     const [given] = await modelOf([card], world([card], { deleted: [R] }), { replyTargetId: String(card._id) })
     expect(given).to.not.have.property('_ref')
     expect(given).to.include({ content: '', _withheld: true })
-    expect(given.parts).to.deep.equal([])
+    expect(given?.parts).to.deep.equal([])
   })
 
   describe('a record whose check fails (the access service errs or times out) counts as lost, never as readable', () => {
@@ -3596,7 +3596,7 @@ describe('the asker\'s own answer once a source it used is deleted: shown to her
       for (const replyTo of [undefined, 1]) {
         const failedRows = make()
         const lostRows = make()
-        const extra = (rows: ReaderRow[]) => (replyTo === undefined ? {} : { replyTargetId: String(rows[replyTo]._id) })
+        const extra = (rows: ReaderRow[]) => (replyTo === undefined ? {} : { replyTargetId: String(rows[replyTo]?._id) })
         const failed = await modelOf(failedRows, failing(world(failedRows)), extra(failedRows))
         const lost = await modelOf(lostRows, losing(world(lostRows), [R]), extra(lostRows))
         const shape = (rows: Row[]) => rows.map((m) => ({ content: m.content, sealed: m._ref !== undefined }))
@@ -3628,7 +3628,7 @@ describe('the asker\'s own answer once a source it used is deleted: shown to her
     for (const replyTo of [undefined, 1, 3, 5]) {
       const deletedRows = make()
       const lostRows = make()
-      const extra = (rows: ReaderRow[]) => (replyTo === undefined ? {} : { replyTargetId: String(rows[replyTo]._id) })
+      const extra = (rows: ReaderRow[]) => (replyTo === undefined ? {} : { replyTargetId: String(rows[replyTo]?._id) })
       const deleted = await modelOf(deletedRows, world(deletedRows, { deleted: [R] }), extra(deletedRows))
       const lost = await modelOf(lostRows, losing(world(lostRows), [R]), extra(lostRows))
       expect(strip(deleted), String(replyTo)).to.deep.equal(strip(lost))
