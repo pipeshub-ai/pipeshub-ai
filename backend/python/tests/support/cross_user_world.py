@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 import app.modules.retrieval.retrieval_service as mod
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.services.vector_db.models import VectorPoint
+from tests.support.ai_mode_config import resolver_ready
 
 ORG = "5f0c1d2e3a4b5c6d7e8f9a0b"
 DIM = 8
@@ -95,7 +96,8 @@ def service(store: Any, collection: str) -> mod.RetrievalService:  # noqa: ANN40
     registry = MagicMock()
     registry.strategy_name = "single"
     registry.resolve_for_query = AsyncMock(return_value=[collection])
-    s = mod.RetrievalService(logging.getLogger("cross-user-determinism"), AsyncMock(), registry, store, graph(), MagicMock())
+    # A config the AI-mode resolver can read; nothing chose a mode, so the search is a cloud one.
+    s = mod.RetrievalService(logging.getLogger("cross-user-determinism"), resolver_ready(AsyncMock()), registry, store, graph(), MagicMock())
     s.publications = MagicMock(enabled=AsyncMock(return_value=False))
     embedder = MagicMock()
     embedder.aembed_query = AsyncMock(return_value=list(VECTOR))
