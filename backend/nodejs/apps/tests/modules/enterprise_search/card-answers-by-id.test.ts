@@ -20,6 +20,7 @@ import {
   rowsBefore,
   withReadableCardOptions,
   NO_RECORD_OPTIONS,
+  RECORD_CHOICE_QUESTION,
 } from '../../../src/libs/utils/card-options-access'
 import { redactMessagesFor } from '../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { AIServiceCommand } from '../../../src/libs/commands/ai_service/ai.service.command'
@@ -330,7 +331,8 @@ describe('card replies carry option ids', () => {
       it('is shown to the owner with its ids', async () => {
         stubAccess(['rec-secret'])
         const view = (await redactMessagesFor(appConfig, { userId: OWNER, orgId: ORG }, pickConversation() as any, () => OWNER)) as any[]
-        expect(view[2].content).to.equal(`Use another copy: ${TITLE}`)
+        // A pick from a block of records reads as its ids say, in the neutral form, as a reply to a card of records does.
+        expect(view[2].content).to.equal(`User selections:\n1. "${RECORD_CHOICE_QUESTION}" → Option 1`)
         expect(view[2].answers).to.deep.equal([{ questionUuid: 'blk-1', optionIds: ['o1'] }])
       })
 

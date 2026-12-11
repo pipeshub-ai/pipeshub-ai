@@ -58,6 +58,7 @@ import {
   readerView,
   rowAuthorOf,
   unlabelledAnswers,
+  withheldCardAnswer,
   withoutAbsent,
   withoutWaitingLine,
   type ReaderRow,
@@ -69,6 +70,7 @@ import {
   withoutAnswerChoices,
 } from '../../../libs/utils/answer-choices';
 import {
+  answersACard,
   type CardOptionAccess,
   cardOptionRecordIds,
   hiddenCardReply,
@@ -1124,10 +1126,13 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const othersChoices = messages.some(
     (m) => isOthers(m) && 'answerChoices' in (m as { answerChoices?: unknown }),
   );
+  // Another person's answer to a card is withheld below even when nothing is asked of the access service.
+  const othersReplies = messages.some((m) => isOthers(m) && answersACard(m));
   if (
     checked.length === 0 &&
     cardRecordIds.length === 0 &&
     !othersChoices &&
+    !othersReplies &&
     !opts.leadUnknown &&
     !opts.trailUnknown
   )
@@ -1411,7 +1416,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       ? withoutAnswerChoices(cards)
       : withReadableAnswerChoices(cards, cardOk);
     if (opts.cardsOnly === true) {
-      if (isOthers(m) || m.messageType !== 'user_query') return m;
+      // Another reader's answer to a card or a block, in any stored form, reads only as answered: no picks, no ids.
+      if (isOthers(m)) return answersACard(m) ? withheldCardAnswer(m) : m;
+      if (m.messageType !== 'user_query') return m;
       const reply = readableCardReply(messages, i, cardOk);
       return reply === undefined || reply.content === m.content
         ? m

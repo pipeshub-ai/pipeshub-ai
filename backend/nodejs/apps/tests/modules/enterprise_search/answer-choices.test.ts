@@ -168,7 +168,9 @@ describe('answer choices', () => {
       ])
       const wire = JSON.stringify(formatPreviousConversations(messages, NO_RECORD_OPTIONS))
       for (const leaked of ['blk-1', RECORD_CHOICES_LABEL, 'rec-a', 'rec-b', '"o1"', 'answerChoices']) expect(wire).to.not.contain(leaked)
-      expect(wire).to.contain('Use another copy')
+      // A pick from a block of records reaches the model in the neutral form, never in the words the client sent.
+      expect(wire).to.contain('User selections:')
+      expect(wire).to.not.contain('Use another copy')
     })
 
     it('a card reply keeps its answers in the history', () => {

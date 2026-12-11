@@ -34,6 +34,32 @@ export interface CardMessage {
 
 const CARD_REPLY_PREFIX = 'User selections:';
 
+/**
+ * The words the app answers a card with: a question card's picks (`User selections:`), or an approval card's decision
+ * (`Tool approval: allow` or `deny`). Python reads them after `str.lstrip()`, whose whitespace also covers \x1c-\x1f
+ * and \x85.
+ */
+export const CARD_ANSWER_TEXT =
+  // eslint-disable-next-line no-control-regex -- matching those characters is the point
+  /^[\s\x1c-\x1f\x85]*(?:User selections:|Tool approval:[\s\x1c-\x1f\x85]*(?:allow|deny)[\s\x1c-\x1f\x85]*$)/u;
+
+/**
+ * Whether a stored user message answers a card or a block of answer choices, in any form it is stored in: bound to the
+ * card it answers (`answersCard`), carrying the option ids it picked (`answers`, kept only when they checked against a
+ * saved card or block), or in the words the app answers a card with. The one test every view uses: the reader view,
+ * the model history and the stored form all read a reply by it, so a form one of them knows is one all of them know.
+ */
+export const answersACard = (row: {
+  messageType?: unknown;
+  answersCard?: unknown;
+  answers?: unknown;
+  content?: unknown;
+}): boolean =>
+  row.messageType === 'user_query' &&
+  (row.answersCard != null ||
+    (Array.isArray(row.answers) && row.answers.length > 0) ||
+    (typeof row.content === 'string' && CARD_ANSWER_TEXT.test(row.content)));
+
 /** The one question a card of records asks, as it is stored and shown (the server's pre-run questions ask it). */
 export const RECORD_CHOICE_QUESTION =
   'Several versions match. Which one should I use?';
@@ -141,6 +167,23 @@ const messageCards = (message: CardMessage): Obj[] => {
     }
   }
   return cards;
+};
+
+/** A block of answer choices as the question it asks: its id, label and options (with their records). */
+const blockQuestion = (message: CardMessage): Obj | undefined => {
+  const block = parseAnswerChoices(message.answerChoices);
+  return block === undefined
+    ? undefined
+    : { uuid: block.id, question: block.label, options: block.options };
+};
+
+/** Every question a message asked: those of its cards and the one its block of answer choices asks. */
+const askedQuestions = (message: CardMessage): unknown[] => {
+  const block = blockQuestion(message);
+  return [
+    ...messageCards(message).flatMap((card) => card.questions as unknown[]),
+    ...(block === undefined ? [] : [block]),
+  ];
 };
 
 /** Whether a message holds a card that cannot be read whole (a call's preview cut short): it may be of records. */
@@ -502,12 +545,11 @@ const replyText = (
   // Only a reply with ids reads the earlier messages, so reading every reply of a chat stays linear in its length.
   const questions = new Map<string, Obj>();
   const earlier = answers.length > 0 ? messages.slice(0, end) : [];
-  for (const card of earlier.flatMap(messageCards))
-    for (const question of card.questions as unknown[])
-      if (isObj(question) && typeof question.uuid === 'string')
-        questions.set(question.uuid, question);
+  for (const question of earlier.flatMap(askedQuestions))
+    if (isObj(question) && typeof question.uuid === 'string')
+      questions.set(question.uuid, question);
   const ofRecords =
-    rows.flatMap(messageCards).some(holdsRecordQuestion) ||
+    rows.flatMap(askedQuestions).some(isRecordQuestion) ||
     answers.some((a) => isRecordQuestion(questions.get(a.questionUuid)));
   const unread = rows.some(holdsUnreadCard);
   const unknown = answers.some((a) => !questions.has(a.questionUuid));
@@ -601,10 +643,8 @@ export const rowsBefore = <M extends CardMessage>(
 };
 
 /**
- * Whether a user message is a reply to a question card. It is by the reply's link to a card, never by its text alone:
- * it names a card or block (`answers` is set) or one of the rows of the turn it follows holds a card or a block
- * (`earlier`: those rows, see `rowsBefore`; a single row is read as the turn). The `User selections:` prefix also
- * counts, so a reply sent without ids is covered the same way.
+ * Whether a user message is a reply to a question card: any stored form `answersACard` knows, or a message sent after a
+ * turn whose rows hold a card or a block (`earlier`: those rows, see `rowsBefore`; a single row is read as the turn).
  */
 export const isCardReply = (
   message: CardMessage,
@@ -613,11 +653,7 @@ export const isCardReply = (
   if (message.messageType !== 'user_query') return false;
   const rows =
     earlier === undefined ? [] : Array.isArray(earlier) ? earlier : [earlier];
-  return (
-    (Array.isArray(message.answers) && message.answers.length > 0) ||
-    rows.some((row: CardMessage) => holdsCard(row)) ||
-    (message.content ?? '').trimStart().startsWith(CARD_REPLY_PREFIX)
-  );
+  return answersACard(message) || rows.some((row: CardMessage) => holdsCard(row));
 };
 
 /** How a tapped reply or an approval's answer starts, after the whitespace Python's `str.lstrip()` removes. */

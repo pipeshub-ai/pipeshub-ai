@@ -21,7 +21,7 @@ import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.se
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
-import { NO_RECORD_OPTIONS } from '../../../../src/libs/utils/card-options-access'
+import { NO_RECORD_OPTIONS, RECORD_CHOICE_QUESTION } from '../../../../src/libs/utils/card-options-access'
 import { MongoConversationRepository } from '../../../../src/libs/repositories/conversation/mongo'
 import { SharedArtifactService } from '../../../../src/modules/agent-harness/application/shared-artifacts'
 import { InMemoryArtifactReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-artifact-access'
@@ -833,7 +833,7 @@ describe('a shared chat shows its viewers no reply to a question card', () => {
     stubAccess([])
     stubConversation(rows())
     const view = await fetchAll(VIEWER)
-    expect(view[2].content).to.equal('')
+    expect(view[2].content).to.equal('Answered a question from the assistant.')
     expect(view[2]).to.not.have.property('answers')
     expect(JSON.stringify(view)).to.not.contain(TITLE)
     expect(JSON.stringify(view)).to.not.contain('rec-secret')
@@ -844,7 +844,8 @@ describe('a shared chat shows its viewers no reply to a question card', () => {
     stubAccess(['rec-secret'])
     stubConversation(rows())
     const view = await fetchAll(OWNER)
-    expect(view[2].content).to.equal(`Use another copy: ${TITLE}`)
+    // A pick from a block of records reads as its ids say, in the neutral form, as a reply to a card of records does.
+    expect(view[2].content).to.equal(`User selections:\n1. "${RECORD_CHOICE_QUESTION}" → Option 1`)
     expect(view[2].answers).to.deep.equal([{ questionUuid: 'blk-1', optionIds: ['o1'] }])
   })
 })
