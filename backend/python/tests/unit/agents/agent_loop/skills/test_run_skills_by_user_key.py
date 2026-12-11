@@ -1,6 +1,6 @@
-"""A run reads skills as the asker by each id their skills are stamped under: the graph user key the
-skills page writes as `createdBy` (from the user's details the route read), and the account id a run
-writes. Each is compared with its own kind.
+"""A run reads and writes skills as the asker's graph user key, the id the skills page stamps as `createdBy`.
+A skill an earlier run stamped with the account id stays the asker's through a vetted alias (an account id
+no user has as a key). With no key the run sees the builtins only and writes nothing.
 
 So a person's own skill made on the skills page reaches their own runs, and a co-worker's never does.
 """
@@ -119,7 +119,8 @@ class TestAPersonsOwnSkillInTheirOwnRun:
         assert "The codeword is in R." in str((await LoadSkillTool(manager).execute(name=OWN)).data)
 
     async def test_fix_my_skill_edits_one_a_run_created(self) -> None:
-        # A run writes as its user id: it edits the skills runs created for her (the skills page edits its own).
+        # A run writes as her graph user key; a skill an earlier run stamped with her account id is still hers
+        # through the vetted alias, so the run can edit it.
         graph = await _graph()
         await GraphSkillStore(graph, ORG, DANA_ACCOUNT).create_skill("bluebird-older", _md("bluebird-older"))
         manager = await _run_manager(_context(graph, DANA_ACCOUNT, key=DANA_KEY))
@@ -139,9 +140,9 @@ class TestAPersonsOwnSkillInTheirOwnRun:
             action="create", name="bluebird-budget", description="Use for the Bluebird budget", body="4.2 million",
         )
         assert out.success, out.error
-        # The runtime stamps its user id; a reader naming her by both ids (as the skills page does) lists it as hers.
-        assert graph._col("agentSkills")[f"{ORG}_bluebird-budget"]["createdBy"] == DANA_ACCOUNT
-        page = GraphSkillStore(graph, ORG, DANA_KEY, visibility=SkillVisibility.of([DANA_ACCOUNT, DANA_KEY]))
+        # The runtime stamps her graph user key, as the skills page does: the page lists it as hers by the key alone.
+        assert graph._col("agentSkills")[f"{ORG}_bluebird-budget"]["createdBy"] == DANA_KEY
+        page = GraphSkillStore(graph, ORG, DANA_KEY, visibility=SkillVisibility.of([DANA_KEY]))
         assert "bluebird-budget" in {m.name for m in await page.list_skills()}
         assert "bluebird-budget" not in _names(await _run_manager(_context(graph, CAROL_ACCOUNT, key=CAROL_KEY)))
 
@@ -197,6 +198,20 @@ class TestNoKeyNoSkills:
         manager = await _run_manager(_context(await _graph(), "6650f0aa00000000000000ee"))
         assert _names(manager) == {"pdf-tools"}
         assert not await _loads(manager, OWN)
+
+    async def test_a_failed_read_of_the_key_gets_the_builtins_only(self) -> None:
+        graph = await _graph()
+        graph.fail_user_reads = True
+        manager = await _run_manager(_context(graph, DANA_ACCOUNT))
+        assert _names(manager) == {"pdf-tools"}
+        assert not await _loads(manager, OWN)
+
+    async def test_a_skill_stored_under_the_account_id_stays_out_without_the_key(self) -> None:
+        """The account id is an alias of a resolved key, never a stand-in for it."""
+        graph = await _graph()
+        graph.fail_user_reads = True
+        await GraphSkillStore(graph, ORG, DANA_ACCOUNT).create_skill("dana-older", _md("dana-older"))
+        assert _names(await _run_manager(_context(graph, DANA_ACCOUNT))) == {"pdf-tools"}
 
     async def test_the_key_is_read_under_the_editions_lookup_scope(self, monkeypatch: pytest.MonkeyPatch) -> None:
         asked: list[str | None] = []

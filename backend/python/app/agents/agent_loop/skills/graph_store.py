@@ -763,6 +763,11 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         sharing = SkillSharing.of(doc)
         return sharing.scope in SkillScope.SHARED and self._rights.manages(sharing.scope, sharing.team_id)
 
+    def can_see(self, doc: dict) -> bool:
+        """The store's visibility rule for one skill document, for the readers built beside it
+        (`GraphUsageTracker`), so a skill's usage answers only for what the caller may see."""
+        return self._sees(doc)
+
     def _check_writable(self, name: str, doc: Mapping[str, Any], *, moderation: bool = False) -> None:
         """Raises for a skill the caller can see but may not change. Content, resources, versions and rollback:
         whoever the skill's own rule names. `moderation` (availability and delete) also allows a vetted admin."""
@@ -777,7 +782,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             # The role governs a shared skill, not authorship: its author's own agent cannot edit it either.
             if not self._rights.manages(sharing.scope, sharing.team_id):
                 raise SkillPermissionError(name)
-        elif doc.get("createdBy") != self._user_id:
+        elif not is_creator(doc, self._user_id, self._account_id):
             raise SkillPermissionError(name)
 
     async def _get_writable_doc(self, name: str, *, moderation: bool = False) -> dict | None:
@@ -991,6 +996,10 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         return {"content": render_skill_md(skill), "sourceSessionIds": sessions}
 
     def _write_provenance(self) -> SkillProvenance | None:
+        """The run a write is stamped with. Every write that stamps content or queues a candidate asks for it
+        first, so a store with no user (a run whose user could not be identified) refuses those writes here."""
+        if not self._user_id:
+            raise RegistryError("Skills can't be changed in this run: your account could not be identified.")
         return self._provenance() if self._provenance is not None else None
 
     async def _get_org_doc(self, name: str, *, transaction: str | None = None) -> dict | None:
