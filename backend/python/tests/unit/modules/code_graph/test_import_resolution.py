@@ -69,3 +69,10 @@ def test_a_cython_module_under_a_source_root_is_found_by_its_tail() -> None:
 def test_a_cython_declarations_file_alone_is_the_module() -> None:
     files = {"pkg/__init__.py", "pkg/_util.pxd", "pkg/a.py"}
     assert resolve_import_specifier("pkg._util", "pkg/a.py", "py", files) == "pkg/_util.pxd"
+
+
+def test_a_cython_package_initializer_is_the_package() -> None:
+    files = {"src/pkg/__init__.pyx", "src/pkg/mod.pyx", "tools/run.py"}
+    assert resolve_import_specifier("pkg", "tools/run.py", "py", files) == "src/pkg/__init__.pyx"
+    assert resolve_import_specifier("mod", "tools/run.py", "py", files) is None
+    assert resolve_import_specifier("pkg.mod", "tools/run.py", "py", files) == "src/pkg/mod.pyx"
