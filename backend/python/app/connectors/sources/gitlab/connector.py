@@ -88,7 +88,7 @@ from app.utils.oauth_config import resolve_instance_url
 from .attachments import AttachmentsHelper
 from .comments import CommentsHelper
 from .constants import GITLAB_CLOUD_URL
-from .deleted_work_items import ISSUES, MERGE_REQUESTS, DeletedWorkItems
+from .deleted_work_items import ISSUES, MERGE_REQUESTS, DeletedWorkItems, DeletionChecks
 from .filters import FiltersHelper
 from .issues import IssuesSync
 from .listing import UpdateOrderedListing
@@ -357,6 +357,7 @@ class GitLabConnector(BaseConnector):
         self.removed_projects = RemovedProjects(self)
         self.deleted_issues = DeletedWorkItems(self, ISSUES)
         self.deleted_merge_requests = DeletedWorkItems(self, MERGE_REQUESTS)
+        self.deletion_checks = DeletionChecks(self)
 
     def _create_runtime(self) -> RuntimeHelper:
         """EE override point: return EE RuntimeHelper for org-scoped token refresh."""

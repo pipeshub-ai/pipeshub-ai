@@ -275,7 +275,7 @@ class Api:
         add("GET", rf"/api/v4/projects/{P}/members/all", self.project_members_all, {"page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/issues", self.issues,
             {"updated_after", "updated_before", "created_after", "created_before", "order_by", "sort", "state",
-             "page", "per_page", "pagination", "cursor", "scope"})
+             "page", "per_page", "pagination", "cursor", "scope", "iids"})
         add("GET", rf"/api/v4/projects/{P}/issues/(?P<iid>\d+)", self.issue, set())
         add("GET", rf"/api/v4/projects/{P}/issues/(?P<iid>\d+)/notes", self.issue_notes,
             {"page", "per_page", "sort", "order_by", "activity_filter"})
@@ -283,7 +283,7 @@ class Api:
         add("GET", rf"/api/v4/projects/{P}/iterations", self.iterations, {"include_ancestors", "state", "page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests", self.mrs,
             {"updated_after", "updated_before", "created_after", "created_before", "order_by", "sort", "state",
-             "page", "per_page", "scope"})
+             "page", "per_page", "scope", "iids"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)", self.mr, set())
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/notes", self.mr_notes,
             {"page", "per_page", "sort", "order_by", "activity_filter"})
@@ -479,11 +479,19 @@ class Api:
         desc = (q.get("sort") or "desc") == "desc"
         return sorted(items, key=lambda x: (getattr(x, key), x.id), reverse=desc)
 
+    @staticmethod
+    def _iids(items: list[Any], q: dict[str, str]) -> list[Any]:
+        """``iids[]``: only the items with these iids (the request parser joins the repeats with commas)."""
+        if "iids" not in q:
+            return items
+        wanted = {int(x) for x in q["iids"].split(",") if x.strip().isdigit()}
+        return [x for x in items if x.iid in wanted]
+
     def issues(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
         p = self.readable_project(me, id)
         if q.get("state") and q["state"] != "all":
             pass
-        items = self._order(self._window(self._issue_listing(me, p), q), q)
+        items = self._order(self._window(self._iids(self._issue_listing(me, p), q), q), q)
         if q.get("state") in ("opened", "closed"):
             items = [i for i in items if i.state == q["state"]]
         if q.get("pagination") == "keyset" and self.gl.behaviour.issues_keyset:
@@ -537,7 +545,7 @@ class Api:
     def mrs(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
         p = self.code_project(me, id)
         items = [m for m in p.mrs.values() if self.gl.can_read_mr(me, m)]
-        items = self._order(self._window(items, q), q)
+        items = self._order(self._window(self._iids(items, q), q), q)
         if q.get("state") in ("opened", "closed", "merged", "locked"):
             items = [m for m in items if m.state == q["state"]]
         chunk, h = self.paginate(items, q, f"/api/v4/projects/{id}/merge_requests")
@@ -765,6 +773,17 @@ class Api:
         return gql.execute(self.gl, self.r, me, body)
 
 
+def _graphql_operation(path: str, body: bytes) -> str:
+    """The work-item reads go by project ``ids``; the repository tree walk by ``fullPath``."""
+    if path != "/api/graphql":
+        return ""
+    try:
+        variables = (json.loads(body or b"{}") or {}).get("variables") or {}
+    except ValueError:
+        return ""
+    return "work_items" if "ids" in variables else "tree"
+
+
 class Server:
     def __init__(self, gl: World) -> None:
         self.gl = gl
@@ -813,7 +832,11 @@ class Server:
         raw_path = h.path
         parts = urlsplit(raw_path)
         path = parts.path
-        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        pairs = parse_qsl(parts.query, keep_blank_values=True)
+        query = dict(pairs)
+        repeated = [v for k, v in pairs if k == "iids[]"]
+        if repeated:
+            query["iids"] = ",".join(repeated)  # an array parameter arrives as repeated iids[]; handlers read the joined list
         length = int(h.headers.get("Content-Length") or 0)
         body = h.rfile.read(length) if length else b""
         token = h.headers.get("PRIVATE-TOKEN")
@@ -835,7 +858,7 @@ class Server:
             limited = self._rate_limited(token)
         try:
             if fault is not None and fault.kind == "drop":
-                gl.calls.append(Call(method, path, query, 0, token, resource))
+                gl.calls.append(Call(method, path, query, 0, token, resource, _graphql_operation(path, body)))
                 h.close_connection = True
                 with contextlib.suppress(OSError):
                     h.connection.shutdown(socket.SHUT_RDWR)
@@ -867,7 +890,7 @@ class Server:
         except Exception as e:  # a simulator bug must show, not pass as a connector failure
             gl.gaps.append(f"simulator raised on {method} {path}: {e!r}")
             status, payload = 500, json.dumps({"message": "500 simulator error"}).encode()
-        gl.calls.append(Call(method, path, query, status, token, resource))
+        gl.calls.append(Call(method, path, query, status, token, resource, _graphql_operation(path, body)))
         if fault is not None and fault.kind == "truncate":
             payload = payload[: max(1, len(payload) // 2)]
         h.send_response(status)

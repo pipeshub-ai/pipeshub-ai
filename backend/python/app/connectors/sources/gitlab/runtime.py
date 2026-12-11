@@ -353,6 +353,7 @@ class RuntimeHelper:
         *,
         timeout: float | None = None,
         op_label: str | None = None,
+        flag_rate_limit: bool = True,
     ) -> GitLabResponse:
         """Run a GitLab data-source op; on a 401-style failure, refresh the OAuth
         token once and retry.
@@ -360,9 +361,11 @@ class RuntimeHelper:
         ``timeout`` applies independently to each attempt — a stuck first call
         that triggers a refresh-and-retry still gets the full budget on retry.
         A 429 marks the run rate-limited, so it sends no notice for what the limit cut off.
+        ``flag_rate_limit=False`` leaves that mark alone: the deleted-item check handles a 429 itself
+        and must not silence the run's notices.
         """
         response = await self._call_with_auth_retry(op, timeout=timeout, op_label=op_label)
-        if response.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value:
+        if flag_rate_limit and response.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value:
             self.c.run_state.rate_limited = True
         return response
 
@@ -402,6 +405,7 @@ class RuntimeHelper:
         /,
         *args: Any,
         _gitlab_timeout: float | None = None,
+        _flag_rate_limit: bool = True,
         **kwargs: Any,
     ) -> GitLabResponse:
         """Run a synchronous ``GitLabDataSource`` method with OAuth retry on 401.
@@ -409,7 +413,7 @@ class RuntimeHelper:
         ``_gitlab_timeout`` lets callers override the default wall-clock budget
         for a single logical call (e.g. give a large membership sweep more
         headroom than a simple ``get_user`` lookup).  Underscore prefix avoids
-        collision with python-gitlab kwargs.
+        collision with python-gitlab kwargs. ``_flag_rate_limit=False``: see ``call_with_auth_retry``.
         """
         def op() -> GitLabResponse:
             return method(*args, **kwargs)
@@ -418,6 +422,7 @@ class RuntimeHelper:
             op,
             timeout=_gitlab_timeout,
             op_label=getattr(method, "__name__", None),
+            flag_rate_limit=_flag_rate_limit,
         )
 
     async def ds_call_async(
@@ -426,6 +431,7 @@ class RuntimeHelper:
         /,
         *args: Any,
         _gitlab_timeout: float | None = None,
+        _flag_rate_limit: bool = True,
         **kwargs: Any,
     ) -> GitLabResponse:
         """Run an async ``GitLabDataSource`` method (e.g. GraphQL) with OAuth retry."""
@@ -436,6 +442,7 @@ class RuntimeHelper:
             op,
             timeout=_gitlab_timeout,
             op_label=getattr(method, "__name__", None),
+            flag_rate_limit=_flag_rate_limit,
         )
 
     async def paged_list(

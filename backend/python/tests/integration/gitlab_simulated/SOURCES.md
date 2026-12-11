@@ -20,6 +20,7 @@ How the specs are enforced:
 - Required fields the simulator does not model are filled with sentinels (`__sim_unmodelled__`, `-987654321`). If the connector reads one, the test fails. The read is caught by wrapping python-gitlab's `RESTObject.__getattr__`.
 - If the connector reads a field the payload does not contain, the test fails. The only exceptions are fields GitLab really leaves out of some payloads. They are listed in `world.py` (`ABSENT_ON_PURPOSE`), each with its reason.
 - GraphQL: the simulator answers only the connector's tree query, compared as text (whitespace aside) with `specs/connector_tree_query.graphql`, which was validated against the gitlab.com schema when it was saved. Any other query is a gap, so a changed query fails until that file is updated and checked again.
+- GraphQL `Time` values (`createdAt`, `updatedAt`) are whole seconds on gitlab.com (REST gives milliseconds); the simulator's work-item reads answer whole seconds too (read-only check against gitlab.com, 2026-12-11).
 
 "Live" below means checked read-only on 2026-10-23 against gitlab.com:
 - public `gitlab-org/gitlab`;

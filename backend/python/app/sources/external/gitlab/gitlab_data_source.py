@@ -20,7 +20,9 @@ not guarantees.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Literal, cast
 
 import httpx
 from gitlab import Gitlab
@@ -30,7 +32,6 @@ from app.sources.client.http.address_guard import guarded_async_client
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
-    from datetime import datetime
 
 
 def _status_of(exc: BaseException) -> int | None:
@@ -45,6 +46,142 @@ def _status_of(exc: BaseException) -> int | None:
         return code
     status = getattr(getattr(exc, "response", None), "status_code", None)
     return status if isinstance(status, int) else None
+
+
+WorkItemKind = Literal["issues", "merge_requests"]
+
+# The GraphQL field of each kind. The query texts below are checked against GitLab's schema and
+# kept beside the simulator (tests/integration/gitlab_simulated/specs/work_item_*.graphql); a
+# change to one needs the same change there.
+_WORK_ITEM_FIELD: dict[str, str] = {"issues": "issues", "merge_requests": "mergeRequests"}
+_WORK_ITEM_NODE = "iid createdAt updatedAt userNotesCount author { state }"
+WORK_ITEM_BATCH_SIZE = 100
+_ROWS_TIMEOUT = 30.0
+_COUNT_TIMEOUT = 15.0
+_NOT_FOUND_TEXT = "404 Project Not Found"
+
+
+def work_item_rows_query(kind: WorkItemKind) -> str:
+    """The rows of the items with the given iids (``$iids``, at most 100), in any state."""
+    field = _WORK_ITEM_FIELD[kind]
+    return (
+        "query ($ids: [ID!], $iids: [String!]) {\n"
+        "  projects(ids: $ids) {\n"
+        "    nodes {\n"
+        f"      {field}(iids: $iids, state: all, first: {WORK_ITEM_BATCH_SIZE}) {{\n"
+        f"        nodes {{ {_WORK_ITEM_NODE} }}\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+
+
+PAGE_SIZES = (WORK_ITEM_BATCH_SIZE, 10, 1)
+# The fields of a minimal page: what the item's place in the scan and its bounds need, without the two fields (the
+# note count and the author's state) that GitLab may fail to render for one poison node.
+_WORK_ITEM_MINIMAL_NODE = "iid createdAt updatedAt"
+
+
+def work_item_page_query(kind: WorkItemKind, first: int = WORK_ITEM_BATCH_SIZE, *, minimal: bool = False) -> str:
+    """One keyset page of the items in created order, inside the given created and updated bounds.
+    ``first`` is written into the text (100, 10 or 1: each is a query the simulator validated); ``minimal`` asks for
+    ``iid createdAt updatedAt`` only."""
+    if first not in PAGE_SIZES:
+        raise ValueError(f"first must be one of {PAGE_SIZES}, not {first}")
+    field = _WORK_ITEM_FIELD[kind]
+    node = _WORK_ITEM_MINIMAL_NODE if minimal else _WORK_ITEM_NODE
+    return (
+        "query ($ids: [ID!], $after: String, $createdAfter: Time, $createdBefore: Time,"
+        " $updatedAfter: Time, $updatedBefore: Time) {\n"
+        "  projects(ids: $ids) {\n"
+        "    nodes {\n"
+        f"      {field}(state: all, sort: CREATED_ASC, first: {first}, after: $after,"
+        " createdAfter: $createdAfter, createdBefore: $createdBefore,"
+        " updatedAfter: $updatedAfter, updatedBefore: $updatedBefore) {\n"
+        "        pageInfo { endCursor hasNextPage }\n"
+        f"        nodes {{ {node} }}\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+
+
+def work_item_count_query(kind: WorkItemKind) -> str:
+    """The exact number of items inside the given created bounds, in any state."""
+    field = _WORK_ITEM_FIELD[kind]
+    return (
+        "query ($ids: [ID!], $createdAfter: Time, $createdBefore: Time) {\n"
+        "  projects(ids: $ids) {\n"
+        "    nodes {\n"
+        f"      {field}(state: all, createdAfter: $createdAfter, createdBefore: $createdBefore) {{ count }}\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+
+
+@dataclass(frozen=True)
+class WorkItemRow:
+    """What one GraphQL read says about an issue or merge request. Times are epoch milliseconds, but GitLab answers
+    them in whole seconds: a row can read up to 999 ms earlier than the REST time the item is stored under, so compare
+    with that margin (a second is the unit; the stored value is the finer one).
+
+    ``full`` is false for a row of a minimal page: it has no note count or author state (``notes_count`` is 0 and
+    ``author_state`` is ``None`` there, which says nothing about the item), so a consumer of those two fields skips it."""
+
+    iid: int
+    created_ms: int
+    updated_ms: int
+    notes_count: int
+    author_state: str | None
+    full: bool = True
+
+
+@dataclass(frozen=True)
+class WorkItemPage:
+    """``rows`` of a batch or a page. ``end_cursor`` and ``has_next`` are meaningful for a page.
+    ``remaining`` is GitLab's ``RateLimit-Remaining`` for the call, when it sent one."""
+
+    rows: list[WorkItemRow]
+    end_cursor: str | None
+    has_next: bool
+    remaining: int | None
+
+
+@dataclass(frozen=True)
+class WorkItemCount:
+    count: int
+    remaining: int | None
+
+
+def _epoch_ms(value: object) -> int:
+    dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.timestamp() * 1000)
+
+
+def _time_variable(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    # Full precision: a bound cut to the second would drop the items created later in that second.
+    return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _work_item_row(node: dict) -> WorkItemRow:
+    author = node.get("author") or {}
+    return WorkItemRow(
+        iid=int(node["iid"]),
+        created_ms=_epoch_ms(node["createdAt"]),
+        updated_ms=_epoch_ms(node["updatedAt"]),
+        notes_count=int(node.get("userNotesCount") or 0),
+        author_state=author.get("state") if isinstance(author, dict) else None,
+        full="userNotesCount" in node,
+    )
 
 
 class GitLabDataSource:
@@ -393,9 +530,11 @@ class GitLabDataSource:
         page: int | None = None,
         *,
         iterator: bool | None = None,
+        iids: list[int] | None = None,
     ) -> GitLabResponse:
         """List project issues with optional filters.  ``data`` is a list of ``ProjectIssue``,
-        or with ``iterator=True`` a ``GitlabList`` whose ``total`` is GitLab's x-total."""
+        or with ``iterator=True`` a ``GitlabList`` whose ``total`` is GitLab's x-total.
+        ``iids`` returns only the issues with those project-internal ids (at most 100 per page)."""
         try:
             p = self._project(project_id)
             extra: dict[str, object] = {"iterator": iterator} if iterator is not None else {}
@@ -413,6 +552,7 @@ class GitLabDataSource:
                 sort=sort,
                 per_page=per_page,
                 page=page,
+                iids=iids,
             )
             return GitLabResponse(success=True, data=p.issues.list(get_all=get_all, **extra, **params))
         except Exception as e:
@@ -534,9 +674,11 @@ class GitLabDataSource:
         page: int | None = None,
         *,
         iterator: bool | None = None,
+        iids: list[int] | None = None,
     ) -> GitLabResponse:
         """List merge requests with optional filters.  ``data`` is a list of ``ProjectMergeRequest``,
-        or with ``iterator=True`` a ``GitlabList`` whose ``total`` is GitLab's x-total."""
+        or with ``iterator=True`` a ``GitlabList`` whose ``total`` is GitLab's x-total.
+        ``iids`` returns only the merge requests with those project-internal ids (at most 100 per page)."""
         try:
             p = self._project(project_id)
             extra: dict[str, object] = {"iterator": iterator} if iterator is not None else {}
@@ -554,6 +696,7 @@ class GitLabDataSource:
                 created_before=created_before,
                 per_page=per_page,
                 page=page,
+                iids=iids,
             )
             return GitLabResponse(success=True, data=p.mergerequests.list(get_all=get_all, **extra, **params))
         except Exception as e:
@@ -912,6 +1055,138 @@ class GitLabDataSource:
             )
         except Exception as e:
             return GitLabResponse(success=False, error=f"{type(e).__name__}: {e}", status_code=_status_of(e))
+
+    # ------------------------------------------------------------------
+    # Work items (GraphQL): the deleted-item check
+    # ------------------------------------------------------------------
+
+    async def _work_item_read(
+        self, query: str, variables: dict[str, object], field: str, timeout: float,
+    ) -> tuple[dict, int | None] | GitLabResponse:
+        """Run one read of ``projects(ids:){nodes{<field>}}``.
+
+        Returns the field's value and ``RateLimit-Remaining``, or the failure as a response. An answer that
+        names GraphQL errors, no project (``projects.nodes == []``: the project is gone or not readable) or
+        no such field is a failure, never an empty result: the caller removes nothing on a failure.
+        """
+        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+        try:
+            resp = await self.http_client.post(
+                f"{self._base_url}/api/graphql",
+                headers=headers,
+                json={"query": query, "variables": variables},
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            body = resp.json()
+        except httpx.HTTPStatusError as e:
+            retry_after = e.response.headers.get("Retry-After")
+            return GitLabResponse(
+                success=False, error=f"{type(e).__name__}: {e}", status_code=e.response.status_code,
+                retry_after=float(retry_after) if retry_after and retry_after.isdigit() else None,
+            )
+        except Exception as e:
+            return GitLabResponse(success=False, error=f"{type(e).__name__}: {e}", status_code=_status_of(e))
+        errors = body.get("errors") if isinstance(body, dict) else None
+        if errors:
+            messages = "; ".join(str(x.get("message") if isinstance(x, dict) else x) for x in errors)[:300]
+            return GitLabResponse(success=False, error=f"GraphQL errors: {messages}")
+        try:
+            nodes = body["data"]["projects"]["nodes"]
+        except (KeyError, TypeError):
+            return GitLabResponse(success=False, error="GraphQL answer without data.projects.nodes")
+        if not nodes:
+            return GitLabResponse(success=False, error=_NOT_FOUND_TEXT, status_code=404)
+        value = nodes[0].get(field) if isinstance(nodes[0], dict) else None
+        if not isinstance(value, dict):
+            return GitLabResponse(success=False, error=f"GraphQL answer without {field}")
+        remaining = resp.headers.get("RateLimit-Remaining")
+        return value, int(remaining) if remaining and remaining.isdigit() else None
+
+    @staticmethod
+    def _work_item_page_of(value: dict, remaining: int | None) -> GitLabResponse:
+        try:
+            rows = [_work_item_row(n) for n in value["nodes"]]
+            info = value.get("pageInfo") or {}
+            return GitLabResponse(success=True, data=WorkItemPage(
+                rows=rows, end_cursor=info.get("endCursor"), has_next=bool(info.get("hasNextPage")), remaining=remaining))
+        except (KeyError, TypeError, ValueError) as e:
+            return GitLabResponse(success=False, error=f"GraphQL answer not understood: {type(e).__name__}: {e}")
+
+    # Used by:
+    #   gitlab/deleted_work_items.py - the stored-iid batch (one read for up to 100 iids)
+    async def work_item_rows(self, project_id: int, kind: WorkItemKind, iids: list[int]) -> GitLabResponse:
+        """The rows of those of ``iids`` that GitLab shows, in any state. An iid GitLab does not show is absent.
+        ``data`` is a ``WorkItemPage``. A project that is gone or unreadable answers ``404`` with ``Project Not Found``."""
+        if not iids or len(iids) > WORK_ITEM_BATCH_SIZE:
+            return GitLabResponse(success=False, error=f"expected 1 to {WORK_ITEM_BATCH_SIZE} iids, got {len(iids)}")
+        got = await self._work_item_read(
+            work_item_rows_query(kind),
+            {"ids": [f"gid://gitlab/Project/{int(project_id)}"], "iids": [str(int(i)) for i in iids]},
+            _WORK_ITEM_FIELD[kind], _ROWS_TIMEOUT,
+        )
+        return got if isinstance(got, GitLabResponse) else self._work_item_page_of(*got)
+
+    # Used by:
+    #   gitlab/deleted_work_items.py - the keyset scan of visible items
+    async def work_item_page(
+        self,
+        project_id: int,
+        kind: WorkItemKind,
+        after: str | None = None,
+        *,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
+        updated_after: datetime | None = None,
+        updated_before: datetime | None = None,
+        first: int = WORK_ITEM_BATCH_SIZE,
+        minimal: bool = False,
+    ) -> GitLabResponse:
+        """One page (``first``: 100, 10 or 1) of the items in created order, from the cursor ``after`` (``None``: the
+        first page). ``minimal`` reads ``iid createdAt updatedAt`` only (rows with ``full`` false). ``data`` is a
+        ``WorkItemPage``; its ``end_cursor`` is the ``after`` of the next page while ``has_next``."""
+        query = work_item_page_query(kind, first, minimal=minimal)       # raises ValueError for an unvalidated size, before any call
+        got = await self._work_item_read(
+            query,
+            {
+                "ids": [f"gid://gitlab/Project/{int(project_id)}"],
+                "after": after or None,
+                "createdAfter": _time_variable(created_after),
+                "createdBefore": _time_variable(created_before),
+                "updatedAfter": _time_variable(updated_after),
+                "updatedBefore": _time_variable(updated_before),
+            },
+            _WORK_ITEM_FIELD[kind], _ROWS_TIMEOUT,
+        )
+        return got if isinstance(got, GitLabResponse) else self._work_item_page_of(*got)
+
+    # Used by:
+    #   gitlab/deleted_work_items.py - the count that schedules the check when REST gives no x-total
+    async def count_work_items(
+        self,
+        project_id: int,
+        kind: WorkItemKind,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
+    ) -> GitLabResponse:
+        """The exact number of items (any state) inside the created bounds. ``data`` is a ``WorkItemCount``.
+        15 s timeout: on large projects GitLab answers this slowly or with a 5xx."""
+        got = await self._work_item_read(
+            work_item_count_query(kind),
+            {
+                "ids": [f"gid://gitlab/Project/{int(project_id)}"],
+                "createdAfter": _time_variable(created_after),
+                "createdBefore": _time_variable(created_before),
+            },
+            _WORK_ITEM_FIELD[kind], _COUNT_TIMEOUT,
+        )
+        if isinstance(got, GitLabResponse):
+            return got
+        value, remaining = got
+        count = value.get("count")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            return GitLabResponse(success=False, error="GraphQL answer without a count")
+        return GitLabResponse(success=True, data=WorkItemCount(count=count, remaining=remaining))
 
     # ------------------------------------------------------------------
     # Members

@@ -48,6 +48,7 @@ from app.utils.time_conversion import datetime_to_epoch_ms, parse_timestamp, str
 from app.models.blocks import wire_block_group_parent_children
 
 from .common.utils import parse_item_id_from_url
+from .deleted_work_items import listed_iids
 from .issues import count_failed_work_item
 from .models import GitlabLiterals, RecordUpdate
 
@@ -110,16 +111,9 @@ class MergeRequestsSync:
         # ``IssuesSync.process_new_records``.
         watermarks: dict[str, int] = {}
         failed = FailedItems()
-        for i in range(0, len(all_prs), c.batch_size):
-            batch_records = await self._build_pr_records(all_prs[i : i + c.batch_size], failed)
-            if not await c.issues.process_new_records(batch_records, watermarks):
-                self.logger.warning(
-                    "Merge request batch failed for project %s at offset %s; stopping so the "
-                    "checkpoint stays behind the failure instead of skipping past it.",
-                    project_id, i,
-                )
-                c.note_sync_problem(f"merge requests of project {project_id}: a batch could not be stored")
-                return
+        if not await self.store_listed(project_id, all_prs, watermarks, failed):
+            c.note_sync_problem(f"merge requests of project {project_id}: a batch could not be stored")
+            return
         if failed.count:
             self.logger.warning(
                 "%s merge request(s) in project %s could not be fully synced; the checkpoint "
@@ -129,11 +123,32 @@ class MergeRequestsSync:
             c.note_sync_problem(f"{failed.count} merge request(s) of project {project_id} could not be synced")
         for group_id, last_sync_time in watermarks.items():
             await c.issues._update_sync_checkpoint(group_id, failed.checkpoint(last_sync_time))
-        await c.deleted_merge_requests.reconcile(
-            project_id, listed=all_prs,
-            listed_everything=since_dt is None and updated_before is None,
-            created_after=created_after, created_before=created_before,
+
+        async def ingest(items: list[Any]) -> bool:
+            return await self.store_listed(project_id, items, {}, FailedItems())
+
+        c.deletion_checks.schedule(
+            c.deleted_merge_requests, project_id, created_after=created_after, created_before=created_before,
+            modified_after=filter_after, modified_before=filter_before, ingest=ingest,
+            listed=listed_iids(all_prs),
         )
+
+    async def store_listed(
+        self, project_id: int, items: list[Any], watermarks: dict[str, int], failed: FailedItems
+    ) -> bool:
+        """Build and store merge requests read from GitLab; see ``IssuesSync.store_listed``."""
+        c = self.c
+        for i in range(0, len(items), c.batch_size):
+            batch_records = await self._build_pr_records(items[i : i + c.batch_size], failed)
+            if not await c.issues.process_new_records(batch_records, watermarks):
+                self.logger.warning(
+                    "Merge request batch failed for project %s at offset %s; stopping so the "
+                    "checkpoint stays behind the failure instead of skipping past it.",
+                    project_id, i,
+                )
+                return False
+            c.deleted_merge_requests.note_stored(project_id, batch_records)
+        return True
 
     # ------------------------------------------------------------------
     # Record building
