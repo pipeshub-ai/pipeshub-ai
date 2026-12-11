@@ -2722,7 +2722,8 @@
             "scim": "Manuelle Benutzerverwaltung",
             "collaborativeChat": "Einen Chat zum Lesen teilen",
             "groups": "Teams",
-            "oidc": "Google und Microsoft"
+            "oidc": "Google und Microsoft",
+            "personalConnectors": "Bis zu 5 Personen pro App, sobald Lizenzschlüssel erforderlich sind"
           }
         },
         "faq": {
@@ -2810,6 +2811,22 @@
           "oidc": {
             "name": "Anmeldung mit OpenID Connect (OIDC)",
             "description": "Anmeldung über einen beliebigen OpenID-Connect-Anbieter."
+          },
+          "personalConnectors": {
+            "name": "Persönliche Connectors für alle",
+            "description": "Alle können ihr eigenes Konto einer App verbinden, deren Connector auch das einbezieht, was andere mit ihnen geteilt haben, etwa ein Postfach oder ein Laufwerk."
+          },
+          "quickFilters": {
+            "name": "Schnellfilter",
+            "description": "Speichern Sie eine Auswahl an Quellen, Aktionen und MCP-Tools unter einem Namen, nutzen Sie sie in jedem Chat und teilen Sie sie mit Personen und Teams."
+          },
+          "serviceAccountScopes": {
+            "name": "Detaillierte Berechtigungen für Dienstkonten",
+            "description": "Beschränken Sie eine Anwendung, die Client Credentials nutzt, auf die Quellen, Bereiche, Ordner und Dateien, die Sie auswählen."
+          },
+          "semanticCache": {
+            "name": "Semantisches Caching",
+            "description": "Ergebnisse einer früheren, ähnlichen Suche wiederverwenden, für einheitliche Antworten und schnellere Wiederholungssuchen. Jede Wiederverwendung wird gegen das geprüft, was die Person sehen darf."
           }
         }
       },

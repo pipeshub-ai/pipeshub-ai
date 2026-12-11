@@ -2860,7 +2860,8 @@
             "scim": "Ruční správa uživatelů",
             "collaborativeChat": "Sdílení chatu ke čtení",
             "groups": "Týmy",
-            "oidc": "Google a Microsoft"
+            "oidc": "Google a Microsoft",
+            "personalConnectors": "Až 5 lidí na aplikaci, jakmile budou licenční klíče vyžadovány"
           }
         },
         "faq": {
@@ -2948,6 +2949,22 @@
           "oidc": {
             "name": "Přihlášení přes OpenID Connect (OIDC)",
             "description": "Přihlášení přes libovolného poskytovatele OpenID Connect."
+          },
+          "personalConnectors": {
+            "name": "Osobní konektory pro všechny",
+            "description": "Každý může připojit svůj vlastní účet aplikace, jejíž konektor přináší i to, co s ním sdíleli ostatní, například poštovní schránku nebo disk."
+          },
+          "quickFilters": {
+            "name": "Rychlé filtry",
+            "description": "Uložte sadu zdrojů, akcí a nástrojů MCP pod názvem, použijte ji v libovolném chatu a sdílejte ji s lidmi a týmy."
+          },
+          "serviceAccountScopes": {
+            "name": "Podrobná oprávnění pro servisní účty",
+            "description": "Omezte aplikaci, která používá client credentials, na zdroje, prostory, složky a soubory, které vyberete."
+          },
+          "semanticCache": {
+            "name": "Sémantická mezipaměť",
+            "description": "Znovu použijte výsledky dřívějšího podobného vyhledávání pro konzistentní odpovědi a rychlejší opakovaná vyhledávání. Každé opětovné použití se ověřuje proti tomu, co daná osoba smí vidět."
           }
         }
       },

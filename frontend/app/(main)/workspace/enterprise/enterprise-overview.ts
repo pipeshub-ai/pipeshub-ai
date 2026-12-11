@@ -46,16 +46,20 @@ export const ENTERPRISE_OVERVIEW_GROUPS: EnterpriseOverviewGroup[] = [
       fromFeature('tenants', 'tenants', { highlight: true }),
       fromFeature('scim', 'scim', { highlight: true, inCommunity: true }),
       { key: 'collaborativeChat', icon: 'forum', inCommunity: true },
+      { key: 'quickFilters', icon: 'filter_alt' },
     ],
   },
   {
     key: 'governance',
     items: [
       { key: 'permissionSync', icon: 'lock_person', inCommunity: true, inPro: true },
+      // Without a key, PERSONAL_CONNECTOR_CAP in permission_sync_gate.py, once keys are required.
+      { key: 'personalConnectors', icon: 'person_add', inCommunity: true, inPro: true },
       fromFeature('groups', 'groups', { highlight: true, inCommunity: true }),
       { key: 'toolApprovals', icon: 'rule' },
       { key: 'actOnBehalf', icon: 'badge' },
       { key: 'peoplesOwnApps', icon: 'apps' },
+      { key: 'serviceAccountScopes', icon: 'manage_accounts' },
     ],
   },
   {
@@ -69,7 +73,11 @@ export const ENTERPRISE_OVERVIEW_GROUPS: EnterpriseOverviewGroup[] = [
   },
   {
     key: 'cost',
-    items: [fromFeature('usage', 'usage', { highlight: true }), { key: 'indexingPriority', icon: 'low_priority' }],
+    items: [
+      fromFeature('usage', 'usage', { highlight: true }),
+      { key: 'indexingPriority', icon: 'low_priority' },
+      { key: 'semanticCache', icon: 'cached' },
+    ],
   },
 ];
 

@@ -2711,7 +2711,8 @@
             "scim": "手动管理用户",
             "collaborativeChat": "共享聊天供阅读",
             "groups": "团队",
-            "oidc": "Google 和 Microsoft"
+            "oidc": "Google 和 Microsoft",
+            "personalConnectors": "需要许可证密钥后，每个应用最多 5 人"
           }
         },
         "faq": {
@@ -2799,6 +2800,22 @@
           "oidc": {
             "name": "OpenID Connect (OIDC) 登录",
             "description": "通过任何 OpenID Connect 提供商登录。"
+          },
+          "personalConnectors": {
+            "name": "人人可用的个人连接器",
+            "description": "每个人都可以连接自己的应用账户，即使该连接器会带入他人与其共享的内容，例如邮箱或网盘。"
+          },
+          "quickFilters": {
+            "name": "快速筛选",
+            "description": "将一组来源、操作和 MCP 工具以名称保存，在任何聊天中使用，并与人员和团队共享。"
+          },
+          "serviceAccountScopes": {
+            "name": "服务账户的精细权限",
+            "description": "将使用 client credentials 的应用限制在您选择的来源、空间、文件夹和文件内。"
+          },
+          "semanticCache": {
+            "name": "语义缓存",
+            "description": "复用之前相似搜索的结果，让回答更一致、重复搜索更快。每次复用都会按此人可查看的内容进行检查。"
           }
         }
       },

@@ -2711,7 +2711,8 @@
             "scim": "수동 사용자 관리",
             "collaborativeChat": "읽기용 채팅 공유",
             "groups": "팀",
-            "oidc": "Google, Microsoft"
+            "oidc": "Google, Microsoft",
+            "personalConnectors": "라이선스 키가 필요해지면 앱당 최대 5명"
           }
         },
         "faq": {
@@ -2799,6 +2800,22 @@
           "oidc": {
             "name": "OpenID Connect(OIDC) 로그인",
             "description": "모든 OpenID Connect 공급자로 로그인합니다."
+          },
+          "personalConnectors": {
+            "name": "모두를 위한 개인 커넥터",
+            "description": "다른 사람이 공유한 항목까지 가져오는 커넥터의 앱(예: 메일함, 드라이브)에 누구나 자신의 계정을 연결할 수 있습니다."
+          },
+          "quickFilters": {
+            "name": "빠른 필터",
+            "description": "소스, 작업, MCP 도구 묶음을 이름으로 저장해 어떤 채팅에서든 사용하고, 사용자 및 팀과 공유하세요."
+          },
+          "serviceAccountScopes": {
+            "name": "서비스 계정의 세부 권한",
+            "description": "client credentials를 사용하는 애플리케이션을 선택한 소스, 공간, 폴더, 파일로 제한합니다."
+          },
+          "semanticCache": {
+            "name": "시맨틱 캐싱",
+            "description": "이전의 유사한 검색 결과를 재사용해 일관된 답변과 더 빠른 반복 검색을 제공합니다. 재사용할 때마다 해당 사용자가 볼 수 있는 항목인지 확인합니다."
           }
         }
       },

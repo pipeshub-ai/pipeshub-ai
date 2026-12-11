@@ -2744,7 +2744,8 @@
             "scim": "Manual user management",
             "collaborativeChat": "Share a chat to read",
             "groups": "Teams",
-            "oidc": "Google and Microsoft"
+            "oidc": "Google and Microsoft",
+            "personalConnectors": "Up to 5 people per app, once license keys are required"
           }
         },
         "faq": {
@@ -2832,6 +2833,22 @@
           "oidc": {
             "name": "OpenID Connect (OIDC) sign-in",
             "description": "Sign in through any OpenID Connect provider."
+          },
+          "personalConnectors": {
+            "name": "Personal connectors for everyone",
+            "description": "Everyone can connect their own account of an app whose connector brings in what others shared with them, such as a mailbox or a drive."
+          },
+          "quickFilters": {
+            "name": "Quick filters",
+            "description": "Save a set of sources, actions and MCP tools under a name, use it in any chat, and share it with people and teams."
+          },
+          "serviceAccountScopes": {
+            "name": "Granular permissions for service accounts",
+            "description": "Limit an application that uses client credentials to the sources, spaces, folders and files you pick."
+          },
+          "semanticCache": {
+            "name": "Semantic caching",
+            "description": "Reuse the results of an earlier, similar search for consistent answers and faster repeat searches. Every reuse is checked against what the person may see."
           }
         }
       },
