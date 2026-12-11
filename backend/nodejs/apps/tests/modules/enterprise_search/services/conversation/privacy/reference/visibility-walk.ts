@@ -934,7 +934,10 @@ interface JudgeOptions {
   chatsRead?: readonly string[];
   /** A share's check: every original of a copy is read, and these agents are asked about with those that answered. */
   sharing?: readonly string[];
-  /** Judged for the reader's own model: an earlier answer of their own hides a later one for what it lost (`asParent`). */
+  /**
+   * Judged for the reader's own model: a source deleted since, or a record not confirmed readable, counts against the
+   * asker too; and an earlier answer of their own hides a later one for what it lost (`asParent`).
+   */
   forModel?: boolean;
 }
 
@@ -1761,7 +1764,7 @@ class Judge {
     for (const project of listOf<string>(direct.projects)) {
       const read = this.projects.get(project);
       // The asker keeps an answer whose project was deleted, as one whose sources were; nobody else does.
-      if (read === 'deleted' && isAsker) continue;
+      if (read === 'deleted' && isAsker && this.opts.forModel !== true) continue;
       outcomes.push(
         read === true
           ? 'pass'
@@ -1781,12 +1784,13 @@ class Judge {
     for (const id of ids) {
       if (this.readable.readable.has(id)) continue;
       if (this.readable.asked.has(id)) denied.push(id);
+      else if (isAsker && this.opts.forModel === true) denied.push(id);
       else unsettled = true;
     }
     if (denied.length > 0) {
       const allDeleted = denied.every((id) => this.readable.deleted.has(id));
       // The asker keeps an answer whose only missing sources were deleted; nobody else does.
-      if (!(allDeleted && isAsker))
+      if (!(allDeleted && isAsker && this.opts.forModel !== true))
         outcomes.push(allDeleted ? 'deleted' : 'sources');
     }
     if (unsettled) outcomes.push('unchecked');
