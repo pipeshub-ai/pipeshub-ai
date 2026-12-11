@@ -338,7 +338,7 @@ class ParsingDrain(unittest.TestCase):
                 self.assertIn(f"{WINDOW} s", text)
                 # The correction names where the delay comes from: an extraEnv entry wins over parsing.drain.
                 via_extra_env = "parsing.extraEnv[0].name=PARSING_DRAIN_DELAY_SECONDS" in args
-                self.assertEqual("the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv" in text, via_extra_env)
+                self.assertEqual("remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv" in text, via_extra_env)
         # 0 stops at once: the widest gap, so it is named too.
         self.assertIn("are refused", notes(*sets("parsing.drain.delaySeconds=0")))
         for args in (
@@ -347,6 +347,49 @@ class ParsingDrain(unittest.TestCase):
         ):
             with self.subTest(args=args):
                 self.assertNotIn("are refused", notes(*args))
+
+    def test_the_routing_note_advice_renders_the_full_window_when_followed(self) -> None:
+        # Whatever the note tells the operator to change must render and give a delay of at least the window: an extraEnv
+        # entry that is removed leaves parsing.drain.delaySeconds behind it, and a grace period too short for the window
+        # makes an empty delay shrink and a set one be refused.
+        import json
+        import re
+
+        def render_values(values: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+            with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as handle:
+                json.dump(values, handle)
+            return parsing_pod("-f", handle.name), notes_from_file(handle.name)
+
+        def notes_from_file(path: str) -> str:
+            return notes("-f", path)
+
+        delay_entry = lambda v: {"name": "PARSING_DRAIN_DELAY_SECONDS", "value": v}  # noqa: E731
+        cases = (
+            {"drain": {"delaySeconds": 0}},
+            {"drain": {"delaySeconds": 10}},
+            {"drain": {"delaySeconds": 0}, "extraEnv": [delay_entry("5")]},
+            {"terminationGracePeriodSeconds": 60, "drain": {"delaySeconds": 0}},
+            {"terminationGracePeriodSeconds": 60, "drain": {"delaySeconds": 10}, "extraEnv": [delay_entry("5")]},
+            {"drain": {"delaySeconds": 10, "inflightSeconds": 80}},
+            {"drain": {"delaySeconds": 10, "answerSeconds": 70}},
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                parsing = {"enabled": True, **json.loads(json.dumps(case))}
+                (_, _), text = render_values({"parsing": parsing})
+                self.assertIn("are refused", text)
+                if "extraEnv" in parsing:
+                    self.assertIn("remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv", text)
+                    parsing["extraEnv"] = [e for e in parsing["extraEnv"] if e["name"] != "PARSING_DRAIN_DELAY_SECONDS"]
+                self.assertIn("leave parsing.drain.delaySeconds empty", text)
+                parsing["drain"]["delaySeconds"] = ""
+                grace = re.search(r"raise parsing.terminationGracePeriodSeconds to (\d+) s", text)
+                if grace:
+                    parsing["terminationGracePeriodSeconds"] = int(grace.group(1))
+                (spec, env), after = render_values({"parsing": parsing})
+                self.assertEqual(int(env["PARSING_DRAIN_DELAY_SECONDS"]), WINDOW)
+                self.assertNotIn("NOTE: parsing pods stop accepting too early", after)
+                self.assertNotIn("are refused", after)
 
     def test_values_you_set_that_do_not_fit_are_refused_not_shortened(self) -> None:
         for pairs in (
