@@ -3536,6 +3536,7 @@
         "backend/python/tests/unit/harness/test_r32uifu_knowledge_ready.py",
         "backend/python/tests/unit/harness/test_wp97_seed_release_default.py",
         "backend/python/tests/unit/harness/test_wp71_browser_lane.py",
+        "backend/python/tests/unit/harness/test_e2e_stack_extensions.py",
         "backend/python/tests/unit/harness/test_r23_stores_lanes.py",
         "backend/python/tests/unit/harness/test_r25_engine_lane.py",
         "backend/python/tests/unit/harness/test_qafinal_erase_world.py",
