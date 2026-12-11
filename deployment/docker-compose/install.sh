@@ -684,6 +684,16 @@ pg_password_ok() {
   [[ "$1" != *[!A-Za-z0-9._~-]* ]]
 }
 
+# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
+# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
+env_assignments() {
+  awk '
+    q != "" { if (index($0, q)) q = ""; next }
+    { sub(/^export[ \t]+/, "") }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+      if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) q = c }' "$1"
+}
+
 # A key written twice counts as its last line, as Compose and `. .env` read it (a final `KEY=` is empty).
 get_existing_val() {
   local key="$1" default="$2" val=""
@@ -730,15 +740,6 @@ sourceable_env_value() {
   if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; else printf "'%s'" "$v"; fi
 }
 
-# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
-# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
-env_assignments() {
-  awk '
-    q != "" { if (index($0, q)) q = ""; next }
-    { sub(/^export[ \t]+/, "") }
-    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
-      if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) q = c }' "$1"
-}
 
 # Keys the installer manages but leaves out of a rewritten .env on purpose (written only when set, or dropped):
 # the rewrite does not carry them over from the old .env. A key the new .env names, even as a "# KEY=" hint,
