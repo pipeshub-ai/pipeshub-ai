@@ -2510,7 +2510,8 @@ class Judge {
     for (const project of listOf<string>(direct.projects)) {
       const read = this.projects.get(project);
       // The asker keeps an answer whose project was deleted, as one whose sources were; nobody else does.
-      if (read === 'deleted' && isAsker) continue;
+      if (read === 'deleted' && isAsker && this.opts.forModel !== true)
+        continue;
       outcomes.push(
         read === true
           ? 'pass'
@@ -2535,7 +2536,7 @@ class Judge {
     if (denied.length > 0) {
       const allDeleted = denied.every((id) => this.readable.deleted.has(id));
       // The asker keeps an answer whose only missing sources were deleted; nobody else does.
-      if (!(allDeleted && isAsker))
+      if (!(allDeleted && isAsker && this.opts.forModel !== true))
         outcomes.push(allDeleted ? 'deleted' : 'sources');
     }
     if (unsettled) outcomes.push('unchecked');
@@ -2670,13 +2671,18 @@ class Judge {
       // The asker keeps an answer whose only missing sources were deleted; nobody else does.
       if (
         denied.length > 0 &&
-        !(isAsker && denied.every((id) => this.readable.deleted.has(id)))
+        !(
+          isAsker &&
+          this.opts.forModel !== true &&
+          denied.every((id) => this.readable.deleted.has(id))
+        )
       )
         return 'parent';
       for (const pid of part.projects) {
         const read = this.projects.get(pid);
         // And one whose project was deleted.
-        if (read === 'deleted' && isAsker) continue;
+        if (read === 'deleted' && isAsker && this.opts.forModel !== true)
+          continue;
         const outcome =
           read === true ? 'pass' : read === undefined ? 'unchecked' : 'parent';
         if (!add(outcome)) return 'parent';
@@ -7670,7 +7676,9 @@ export async function includableRows<R extends object>(
   const reader = asMember(sender, session, opts.member ?? true);
   const ownerId = opts.ownerId ?? idOf(session?.userId);
   const asRows = rows as unknown as Array<ReaderRow & Plain>;
-  // Judged now, past any stored verdict: the sender's own model reads what they may see at the start of the turn.
+  // Judged now, past any stored verdict: the sender's own model reads what they may see at the start of the turn. A
+  // source deleted since counts against their own answers as one they lost: shown to them still, given to no model,
+  // as the per-record filter (`historyForModel`) leaves it.
   const judged = await judgeRows(reader, session, asRows, {
     ...opts,
     member: true,
