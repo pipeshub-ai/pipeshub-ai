@@ -2781,7 +2781,7 @@
             "collaborativeChat": "Compartir un chat para leer",
             "groups": "Equipos",
             "oidc": "Google y Microsoft",
-            "personalConnectors": "Hasta 5 personas por aplicación, cuando se requieran claves de licencia"
+            "personalConnectors": "Hasta 5 personas por aplicación tras un periodo de gracia de 21 días, cuando las claves de licencia sean obligatorias"
           }
         },
         "faq": {
@@ -2792,7 +2792,7 @@
           },
           "proVsEnterprise": {
             "question": "¿Qué diferencia hay entre Business y Enterprise Edition?",
-            "answer": "Business es una clave de licencia para esta instalación que compras en línea. Activa la sincronización de permisos y el inicio de sesión SAML. Enterprise Edition es una compilación aparte que nuestro equipo configura contigo: todo lo de Business y, además, el resto de esta página."
+            "answer": "Business es una clave de licencia para esta instalación que compras en línea. Activa la sincronización de permisos y el inicio de sesión SAML, y elimina el límite de conectores personales. Enterprise Edition es una compilación aparte que nuestro equipo configura contigo: todo lo de Business y, además, el resto de esta página."
           },
           "getPro": {
             "question": "¿Cómo consigo Business?",

@@ -2712,7 +2712,7 @@
             "collaborativeChat": "읽기용 채팅 공유",
             "groups": "팀",
             "oidc": "Google, Microsoft",
-            "personalConnectors": "라이선스 키가 필요해지면 앱당 최대 5명"
+            "personalConnectors": "라이선스 키가 필요해지면 21일의 유예 기간 후 앱당 최대 5명"
           }
         },
         "faq": {
@@ -2723,7 +2723,7 @@
           },
           "proVsEnterprise": {
             "question": "Business와 Enterprise Edition의 차이는 무엇인가요?",
-            "answer": "Business는 온라인으로 구매하는 이 설치용 라이선스 키로, 권한 동기화와 SAML 로그인을 켭니다. Enterprise Edition은 저희 팀이 함께 설정하는 별도 빌드로, Business의 모든 기능에 이 페이지의 나머지 기능이 더해집니다."
+            "answer": "Business는 온라인으로 구매하는 이 설치용 라이선스 키로, 권한 동기화와 SAML 로그인을 켜고 개인 커넥터 제한을 없앱니다. Enterprise Edition은 저희 팀이 함께 설정하는 별도 빌드로, Business의 모든 기능에 이 페이지의 나머지 기능이 더해집니다."
           },
           "getPro": {
             "question": "Business는 어떻게 받나요?",

@@ -2861,7 +2861,7 @@
             "collaborativeChat": "Sdílení chatu ke čtení",
             "groups": "Týmy",
             "oidc": "Google a Microsoft",
-            "personalConnectors": "Až 5 lidí na aplikaci, jakmile budou licenční klíče vyžadovány"
+            "personalConnectors": "Po 21denní lhůtě od zavedení licenčních klíčů až 5 lidí na aplikaci"
           }
         },
         "faq": {
@@ -2872,7 +2872,7 @@
           },
           "proVsEnterprise": {
             "question": "Jaký je rozdíl mezi Business a edicí Enterprise?",
-            "answer": "Business je licenční klíč pro tuto instalaci, který koupíte online. Zapne synchronizaci oprávnění a přihlášení přes SAML. Edice Enterprise je samostatné sestavení, které s vámi nastaví náš tým: vše z Business a navíc vše ostatní na této stránce."
+            "answer": "Business je licenční klíč pro tuto instalaci, který koupíte online. Zapne synchronizaci oprávnění a přihlášení přes SAML a zruší omezení osobních konektorů. Edice Enterprise je samostatné sestavení, které s vámi nastaví náš tým: vše z Business a navíc vše ostatní na této stránce."
           },
           "getPro": {
             "question": "Jak získám Business?",

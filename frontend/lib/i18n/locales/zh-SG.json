@@ -2712,7 +2712,7 @@
             "collaborativeChat": "共享聊天供阅读",
             "groups": "团队",
             "oidc": "Google 和 Microsoft",
-            "personalConnectors": "需要许可证密钥后，每个应用最多 5 人"
+            "personalConnectors": "需要许可证密钥后，经过 21 天宽限期，每个应用最多 5 人"
           }
         },
         "faq": {
@@ -2723,7 +2723,7 @@
           },
           "proVsEnterprise": {
             "question": "Business 和企业版有什么区别？",
-            "answer": "Business 是您为此安装在线购买的许可证密钥，用于开启权限同步和 SAML 登录。企业版是由我们的团队与您一起部署的独立版本：包含 Business 的全部功能，以及本页的其余功能。"
+            "answer": "Business 是您为此安装在线购买的许可证密钥，用于开启权限同步和 SAML 登录，并取消个人连接器的数量限制。企业版是由我们的团队与您一起部署的独立版本：包含 Business 的全部功能，以及本页的其余功能。"
           },
           "getPro": {
             "question": "如何获得 Business？",

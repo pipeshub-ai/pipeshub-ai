@@ -2723,7 +2723,7 @@
             "collaborativeChat": "Share a chat to read",
             "groups": "Teams",
             "oidc": "Google and Microsoft",
-            "personalConnectors": "Up to 5 people per app, once license keys are required"
+            "personalConnectors": "Up to 5 people per app after a 21-day grace, once license keys are required"
           }
         },
         "faq": {
@@ -2734,7 +2734,7 @@
           },
           "proVsEnterprise": {
             "question": "What's the difference between Business and Enterprise Edition?",
-            "answer": "Business is a license key you buy online for this installation. It turns on permission sync and SAML sign-in. Enterprise Edition is a separate build our team sets up with you: everything in Business, plus the rest of this page."
+            "answer": "Business is a license key you buy online for this installation. It turns on permission sync and SAML sign-in, and lifts the limit on personal connectors. Enterprise Edition is a separate build our team sets up with you: everything in Business, plus the rest of this page."
           },
           "getPro": {
             "question": "How do I get Business?",

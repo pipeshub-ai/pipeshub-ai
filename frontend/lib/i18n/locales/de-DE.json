@@ -2723,7 +2723,7 @@
             "collaborativeChat": "Einen Chat zum Lesen teilen",
             "groups": "Teams",
             "oidc": "Google und Microsoft",
-            "personalConnectors": "Bis zu 5 Personen pro App, sobald Lizenzschlüssel erforderlich sind"
+            "personalConnectors": "Nach einer Übergangsfrist von 21 Tagen, sobald Lizenzschlüssel erforderlich sind, bis zu 5 Personen pro App"
           }
         },
         "faq": {
@@ -2734,7 +2734,7 @@
           },
           "proVsEnterprise": {
             "question": "Was ist der Unterschied zwischen Business und der Enterprise Edition?",
-            "answer": "Business ist ein Lizenzschlüssel für diese Installation, den Sie online kaufen. Er aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Die Enterprise Edition ist ein eigener Build, den unser Team mit Ihnen einrichtet: alles aus Business und dazu alles Weitere auf dieser Seite."
+            "answer": "Business ist ein Lizenzschlüssel für diese Installation, den Sie online kaufen. Er aktiviert Berechtigungssynchronisierung und SAML-Anmeldung und hebt die Begrenzung persönlicher Connectors auf. Die Enterprise Edition ist ein eigener Build, den unser Team mit Ihnen einrichtet: alles aus Business und dazu alles Weitere auf dieser Seite."
           },
           "getPro": {
             "question": "Wie erhalte ich Business?",
