@@ -42,6 +42,9 @@ const card = (extra: Record<string, unknown> = {}, expiresAt = Date.now() + 15 *
   ...extra,
 })
 
+// The card's call as the AI backend shows it once the answer settled it.
+const settled = { type: 'tool_call', toolCallId: 'call-1', status: 'completed', approved: true, approvalAnswer: 'allowed' }
+
 type Row = Record<string, unknown>
 let seq = 0
 const row = (fields: Row): Row => ({ _id: String(new Types.ObjectId()), seq: ++seq, ...fields })
@@ -117,7 +120,7 @@ describe('an approval answer is bound to its asker’s own card in this chat', (
     const cases: Array<[string, Row[]]> = [
       ['expired', [question(), reply([card({}, Date.now() - 1)])]],
       ['answered', [question(), reply([card({ approvalAnswer: 'allowed' })])]],
-      ['answered', [question(), reply([card()]), question(OWNER, 'Tool approval: allow'), reply([], OWNER, 'Filed PIPE-1.')]],
+      ['answered', [question(), reply([card()]), question(OWNER, 'Tool approval: allow'), reply([settled], OWNER, 'Filed PIPE-1.')]],
       ['closed', [question(), reply([card()]), question(OWNER, 'never mind')]],
     ]
     for (const [reason, rows] of cases) {
@@ -133,6 +136,14 @@ describe('an approval answer is bound to its asker’s own card in this chat', (
       [CHAT]: [question(), stopped, question(OWNER, 'Tool approval: allow'), row({ messageType: 'error', requestedBy: OWNER }), question(OTHER, 'unrelated')],
     })
     expect((await assertApprovalAllowed(scope(), answer()))?.cardRowId).to.equal(stopped._id)
+  })
+
+  it('an answer whose reply settled no call, as when the AI backend could not claim it, leaves the card open', async () => {
+    const asked = reply([card()])
+    stubChats({
+      [CHAT]: [question(), asked, question(OWNER, 'Tool approval: allow'), reply([], OWNER, 'Your answer couldn’t be applied. Please answer the card again.')],
+    })
+    expect((await assertApprovalAllowed(scope(), answer()))?.cardRowId).to.equal(asked._id)
   })
 
   it('refuses an answer that carries anything but the app’s text', async () => {

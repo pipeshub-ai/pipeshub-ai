@@ -118,24 +118,35 @@ interface ApprovalPart {
   parts?: unknown;
 }
 
-/** Where a card with `approvalId` sits in a reply's parts, at every depth a sub-agent can ask from. */
-function cardPart(
+/** The first tool call in a reply's parts that `match` takes, at every depth a sub-agent can ask from. */
+function findCall(
   parts: unknown,
-  approvalId: string,
+  match: (part: ApprovalPart) => boolean,
   depth = 0,
 ): ApprovalPart | undefined {
   if (!Array.isArray(parts) || depth >= MAX_PART_DEPTH) return undefined;
   for (const item of parts as unknown[]) {
     if (item === null || typeof item !== 'object') continue;
     const part = item as ApprovalPart;
-    if (part.type === 'tool_call' && part.approval?.approvalId === approvalId) {
-      return part;
-    }
-    const nested = cardPart(part.parts, approvalId, depth + 1);
+    if (part.type === 'tool_call' && match(part)) return part;
+    const nested = findCall(part.parts, match, depth + 1);
     if (nested) return nested;
   }
   return undefined;
 }
+
+/**
+ * Whether `reply` shows its answer settled the card's call: the AI backend shows a settled call on the answer's reply
+ * with how it was answered (`approvalAnswer`). A reply that settled nothing, as when the answer couldn't be claimed,
+ * leaves the card open: sent again, the AI backend still runs the call at most once.
+ */
+const settledCall = (reply: ReaderRow, toolCallId: unknown): boolean =>
+  typeof toolCallId === 'string' &&
+  findCall(
+    reply.parts,
+    (part) =>
+      part.toolCallId === toolCallId && typeof part.approvalAnswer === 'string',
+  ) !== undefined;
 
 const isWaiting = (part: ApprovalPart): boolean =>
   part.status === 'awaiting_approval' &&
@@ -151,9 +162,9 @@ interface LookBack {
   /** The newest reply holding the card, and the card in it; none when no reply within reach holds it. */
   card?: { row: ReaderRow; part: ApprovalPart };
   /**
-   * What the caller wrote after the card that closes it: a question, or an answer whose run finished. An answer whose
-   * run did not finish leaves it open (sent again, the AI backend runs the call at most once), and other people's rows
-   * never close it.
+   * What the caller wrote after the card that closes it: a question, or an answer whose run finished and settled the
+   * card's call. Any other answer leaves it open (sent again, the AI backend runs the call at most once), and other
+   * people's rows never close it.
    */
   closedBy?: 'asked' | 'answered';
 }
@@ -166,9 +177,11 @@ async function lookBack(
   const repo = getConversationRepository();
   const sessionId = scope.sessionId.toString();
   const orgId = scope.orgId.toString();
-  let closedBy: LookBack['closedBy'];
+  let asked = false;
   // The caller's next reply after the row being read: the one that took an answer of theirs.
   let nextReply: ReaderRow | undefined;
+  // Those replies to the caller's answers, newest first, until a question of theirs.
+  const answerReplies: ReaderRow[] = [];
   let maxSeq: number | undefined;
   for (let read = 0; read < LOOK_BACK_ROWS; read += PAGE_ROWS) {
     const page = await repo.listMessages(sessionId, {
@@ -181,22 +194,34 @@ async function lookBack(
       const row = dto as unknown as ReaderRow;
       if (row.removedAt != null) continue;
       if (row.messageType === 'bot_response') {
-        const part = cardPart(row.parts, approvalId);
-        if (part) return { card: { row, part }, closedBy };
+        const part = findCall(
+          row.parts,
+          (call) => call.approval?.approvalId === approvalId,
+        );
+        if (part) {
+          const answered = answerReplies.some((reply) =>
+            settledCall(reply, part.toolCallId),
+          );
+          return {
+            card: { row, part },
+            closedBy: answered ? 'answered' : asked ? 'asked' : undefined,
+          };
+        }
       }
       if (rowAuthorOf(row, scope.ownerId) !== scope.callerId) continue;
       if (row.messageType === 'bot_response' || row.messageType === 'error') {
         nextReply = row;
-      } else if (row.messageType === 'user_query' && closedBy === undefined) {
-        if (!isApprovalAnswerText(dto.content)) closedBy = 'asked';
-        else if (tookTheAnswer(nextReply)) closedBy = 'answered';
+      } else if (row.messageType === 'user_query' && !asked) {
+        if (!isApprovalAnswerText(dto.content)) asked = true;
+        else if (nextReply && tookTheAnswer(nextReply))
+          answerReplies.push(nextReply);
       }
     }
     const oldest = page[page.length - 1];
     if (oldest === undefined || page.length < PAGE_ROWS) break;
     maxSeq = oldest.dto.seq - 1;
   }
-  return { closedBy };
+  return {};
 }
 
 const isEmpty = (value: unknown): boolean =>
