@@ -51,8 +51,8 @@ export const AI_MODEL_TYPES = [
 export type AIModelType = (typeof AI_MODEL_TYPES)[number];
 
 /**
- * The types the AI service can health-check. A model is saved only after its
- * check passes, so these are the only types a model can be added or edited as.
+ * The types the AI service can health-check. Adding, batch-adding and updating
+ * a model save it only after its check passes, so those accept only these types.
  */
 export const HEALTH_CHECKED_MODEL_TYPES = [
   'llm',
