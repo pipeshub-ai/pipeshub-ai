@@ -1182,6 +1182,9 @@ _RECORD_ORG_ID_INDEX = "record_org_id_key"
 _RECORD_UNDECIDED_INDEX = "record_org_extraction_status"
 _RECORD_UNDECIDED_HINT = "USING INDEX SEEK rec:Record(orgId, extractionStatus)"
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
+# The unique id index of records (``_unique_id_constraint``): a by-id read of a page names it so the org tested beside the id cannot move the seek to (orgId, id).
+_RECORD_ID_INDEX = "record_id_unique"
+_RECORD_ID_SEEK_HINT = "USING INDEX SEEK rec:Record(id)"
 # The record-filter copies read: without it the planner seeks by orgId, which in one org is every record, once per vrid.
 _VRID_COPIES_INDEX = "record_virtual_record_id"
 _VRID_COPIES_HINT = "USING INDEX SEEK r:Record(virtualRecordId)"
@@ -28162,7 +28165,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
     async def get_records_people_summary(
         self, record_ids: Sequence[str], org_id: str, *,
-        author_edges: Sequence[str], modifier_edges: Sequence[str],
+        author_edges: Sequence[str], modifier_edges: Sequence[str], name_from_email: bool = False,
     ) -> dict[str, dict[str, dict[str, Any] | None]]:
         """See :meth:`IGraphDBProvider.get_records_people_summary`."""
         ids, edges = check_people_summary_args(record_ids, org_id, author_edges, modifier_edges)
@@ -28173,18 +28176,24 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         relation = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         user = collection_to_label(CollectionNames.USERS.value)
         person = collection_to_label(CollectionNames.PEOPLE.value)
-        rows = await self.client.execute_query(
-            f"""MATCH (rec:Record) WHERE rec.id IN $ids AND rec.orgId = $org_id
+        # Seek the unique id index: with the org tested beside the id, the planner may choose the (orgId, id) index, which a browse's plan gate refuses.
+        # The unhinted twin runs where that index is not ready.
+        def statement(hint: str) -> str:
+            return f"""MATCH (rec:Record) {hint} WHERE rec.id IN $ids AND rec.orgId = $org_id
             MATCH (rec)-[e:{relation}]->(p)
             WHERE e.edgeType IN $edges AND p.orgId = $org_id AND (p:{user} OR p:{person})
             RETURN rec.id AS recordId, e.edgeType AS edgeType, p.id AS id,
                    CASE WHEN p:{user} THEN $users ELSE $people END AS collection,
-                   p.fullName AS fullName, p.firstName AS firstName, p.lastName AS lastName,
-                   e.sourceTimestamp AS sourceTimestamp""",
-            parameters={"ids": ids, "org_id": org_id, "edges": edges,
-                        "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value},
+                   p.fullName AS fullName, p.firstName AS firstName, p.lastName AS lastName, p.email AS email,
+                   e.sourceTimestamp AS sourceTimestamp"""
+
+        rows = await self._execute_hinted(
+            statement(_RECORD_ID_SEEK_HINT), statement(""),
+            {"ids": ids, "org_id": org_id, "edges": edges, "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value},
+            None, index=_RECORD_ID_INDEX,
         )
-        return pick_people_summary((dict(r) for r in rows or []), author_edges, modifier_edges)
+        return pick_people_summary(
+            (dict(r) for r in rows or []), author_edges, modifier_edges, name_from_email=name_from_email)
 
     async def get_record_organizations(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_record_organizations`."""
@@ -29287,6 +29296,43 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             rows = await self.client.execute_query(query, parameters=parameters, **options)
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or []]
         return RecordCandidates(keys, capped=len(keys) >= cap, walk=walk, walk_capped=walk_capped)
+
+    async def get_recent_record_keys(
+        self,
+        org_id: str,
+        *,
+        connector_ids: list[str],
+        limit: int,
+        after: tuple[int, str] | None = None,
+        within: list[dict[str, list[str]]] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> list[CandidateKey]:
+        """See :meth:`IGraphDBProvider.get_recent_record_keys`."""
+        if not org_id or not connector_ids:
+            return []
+        if not self.client:
+            raise RuntimeError("Neo4j client is not connected")
+        # The records of the connectors are filtered, then sorted and cut by the keyset in one statement: a Top-N over
+        # the filtered records, so the page is exact however many the connectors hold.
+        rows = await self.client.execute_query(
+            f"""
+            WITH {{id: 'recent', connectorIds: $connector_ids}} AS ref
+            MATCH (rec:Record) WHERE {self._ENTITY_CANDIDATE_RECORD_FILTER}
+                AND {self._ENTITY_WITHIN_FILTER}
+            WITH rec, {self._entity_candidate_newest} AS sort_ts
+            WHERE $after_ts IS NULL OR sort_ts < $after_ts OR (sort_ts = $after_ts AND rec.id > $after_id)
+            RETURN rec.id AS id, sort_ts
+            ORDER BY sort_ts DESC, rec.id ASC
+            LIMIT $limit
+            """,
+            parameters={
+                "org_id": org_id, "connector_ids": list(connector_ids), "within": within_param(within),
+                "completed": ProgressStatus.COMPLETED.value, "record_types": None, "limit": max(1, limit),
+                "after_ts": after[0] if after else None, "after_id": after[1] if after else None,
+            },
+            **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
+        )
+        return [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or [] if r.get("id")]
 
     # One level of a walk: the children of the frontier it may enter, and on
     # the first level the records a root links to as their member. Only the
@@ -33277,7 +33323,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if user_ids:
                 user_keys = []
                 for uid in user_ids:
-                    user = await self.get_user_by_user_id(uid)
+                    user = await self.get_user_by_user_id(uid, org_id=org_id)
                     if user:
                         user_keys.append(user.get("id") or user.get("_key"))
 
@@ -33715,6 +33761,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                     op="update_agent_template")
             return False
 
+    async def _linked_app_org(self, connector_id: str, transaction: str | None = None) -> str | None:
+        """The organisation of app ``connector_id`` as ``cypher_app_org`` reads it: its ``orgId``, else the one organisation
+        linked to it. None when it has neither."""
+        rows = await self.client.execute_query(
+            f"MATCH (app:App {{id: $connector_id}}) RETURN {cypher_app_org('app')} AS org LIMIT 1",
+            parameters={"connector_id": connector_id}, txn_id=transaction,
+        )
+        org = rows[0].get("org") if rows else None
+        return org if isinstance(org, str) and org else None
+
     async def get_app_creator_user(self, connector_id: str, transaction: str | None = None) -> User | None:
         """
         Get the creator user for an app by connectorId.
@@ -33726,9 +33782,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             created_by = app.get("createdBy")
             if not created_by:
                 return None
-            user_doc = await self.get_user_by_user_id(
-                user_id=created_by
-            )
+            # An app the orgId backfill has not reached stores none: its organisation is the one linked to it
+            # (``cypher_app_org``). An app of no single organisation has no creator here.
+            org_id = app.get("orgId") or await self._linked_app_org(connector_id, transaction)
+            if not org_id:
+                return None
+            user_doc = await self.get_user_by_user_id(user_id=created_by, org_id=org_id)
             if not user_doc:
                 return None
             return User.from_arango_user(user_doc)

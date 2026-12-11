@@ -80,14 +80,10 @@ const dto = (doc: unknown): SemanticSearchDto =>
 export class MongoSemanticSearchRepository implements SemanticSearchRepository {
   async create(input: NewSemanticSearch, tx?: Tx): Promise<SemanticSearchDto> {
     const session = sessionOf(tx);
-    let citationIds;
-    if (input.hits) {
-      const saved = await Citation.insertMany(input.hits, {
-        ordered: true,
-        session,
-      });
-      citationIds = saved.map((citation) => citation._id);
-    }
+    const citationIds = input.hits?.map(() => new mongoose.Types.ObjectId());
+    // The search before its hits: a record redaction that finds a hit's citation runs its last `dropRecords` after it
+    // found it, so it finds this search too; one that looked before the hit was written never marks it, and the
+    // deleted-record sweep finds it. Hits written first could be marked before the search lands, its entry then kept.
     const doc = await new EnterpriseSemanticSearch({
       query: input.query,
       limit: input.limit,
@@ -96,6 +92,19 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
       citationIds,
       records: input.records,
     }).save({ session });
+    if (input.hits && citationIds) {
+      try {
+        await Citation.insertMany(
+          input.hits.map((hit, i) => ({ ...hit, _id: citationIds[i] })),
+          { ordered: true, session },
+        );
+      } catch (error) {
+        // Without a transaction nothing rolls back: a search whose hits were not written is not kept.
+        if (!session)
+          await EnterpriseSemanticSearch.deleteOne({ _id: doc._id });
+        throw error;
+      }
+    }
     return dto(doc);
   }
 

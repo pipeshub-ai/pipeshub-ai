@@ -37,6 +37,9 @@ on:
       - 'scripts/unit_shard_durations.json'
       - 'deployment/docker-compose/docker-compose.yml'
       - 'deployment/docker-compose/env.template'
+      # scopes.config.test.ts reads the shipped MCP_SCOPES list from these.
+      - 'backend/env.template'
+      - 'deployment/docker-compose/**/*.yml'
       - 'deployment/docker-compose/docker-compose.parsing.yml'
       # The memory-wrapper parity test runs the wrapper and compares the Helm chart's copy of it.
       - 'deployment/neo4j/**'

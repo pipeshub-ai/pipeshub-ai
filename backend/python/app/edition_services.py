@@ -78,6 +78,23 @@ async def row_ancestors(
     return {}
 
 
+async def knowledge_hub_listing(
+    params: "Mapping[str, str]",
+    user_id: str,
+    org_id: str,
+    graph_provider: "IGraphDBProvider",
+    config_service: Any,  # noqa: ANN401 - an untyped dependency-injection object
+    *,
+    cursor_ext: str | None = None,
+) -> "KnowledgeHubListing":
+    """The extension of this request's Knowledge Hub listing (see ``kh_listing_ext``): extra request parameters that
+    narrow it. ``cursor_ext`` is the ``ext`` a presented cursor carries. OSS: ``NO_LISTING``, which does nothing, does no
+    I/O and reads no parameter."""
+    from app.connectors.sources.localKB.handlers.kh_listing_ext import NO_LISTING
+
+    return NO_LISTING
+
+
 def sa_forces_org_sharing() -> bool:
     """Service-account agents are always shared with the whole org."""
     return True
@@ -236,6 +253,9 @@ if TYPE_CHECKING:
     from app.agents.chat_modes.prefetch import PrefetchResult
     from app.agents.registry.toolset_registry import ToolsetRegistry
     from app.config.configuration_service import ConfigurationService
+    from app.connectors.sources.localKB.handlers.kh_listing_ext import (
+        KnowledgeHubListing,
+    )
     from app.modules.pipeline.stage_spec import StageSpec
     from app.modules.retrieval.chosen_records import ChosenRecords, ChosenRecordsContext
     from app.modules.retrieval.retrieved_review import RetrievalReview, RetrievedResults

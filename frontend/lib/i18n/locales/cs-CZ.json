@@ -1214,6 +1214,7 @@
     "copiedAsText": "Zkopírováno jako text",
     "citations": "Citace",
     "citationUnavailable": "Zdroj pro vás není dostupný",
+    "citationDeleted": "Zdroj byl smazán",
     "artifactUnavailable": "Soubor pro vás není dostupný",
     "showMoreCitations_one": "Zobrazit {{count}} další citaci",
     "showMoreCitations_few": "Zobrazit {{count}} další citace",

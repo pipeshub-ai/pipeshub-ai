@@ -10,7 +10,7 @@ type Doc = Record<string, unknown>;
 
 /**
  * Copy order: sessions, messages (their rows need the session row), saved searches, citations (nothing references a citation
- * row by key; the owning organisation is the one inside its metadata).
+ * row by key; the owning organisation is the one inside its metadata), redacted records.
  */
 
 const lower = (v: unknown): string => String(v).toLowerCase();
@@ -394,11 +394,28 @@ export const citations: CollectionMapping = {
   derived: ['org_id', 'record_id', 'record_name'],
 };
 
+export const redactedRecords: CollectionMapping = {
+  collection: 'redactedRecords',
+  repository: 'conversation',
+  table: 'conversation.redacted_records',
+  idCol: 'id',
+  stringId: true,
+  orgPath: 'orgId',
+  orgCol: 'org_id',
+  fields: [
+    { col: 'org_id', path: 'orgId', type: 'oid' },
+    { col: 'record_id', path: 'recordId', type: 'text' },
+    { col: 'at', path: 'at', type: 'date' },
+  ],
+  derived: [],
+};
+
 export const CONVERSATION_MAPPINGS: CollectionMapping[] = [
   chatSessions,
   chatSessionMessages,
   searches,
   citations,
+  redactedRecords,
 ];
 
 export const CONVERSATION_IGNORED: IgnoredCollection[] = [

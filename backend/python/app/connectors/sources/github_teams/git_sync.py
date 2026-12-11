@@ -35,7 +35,7 @@ import tempfile
 import time
 import uuid
 from collections import deque
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -125,7 +125,7 @@ from app.connectors.sources.github_teams.models import (
     blob_external_id,
     path_from_external_id,
 )
-from app.core.org_context import spawn_detached
+from app.core.org_context import spawn_detached, spawn_in_request
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.utils.error_class import log_failure
 from harness_core.repos import git_cli
@@ -185,7 +185,7 @@ READ_LINGER_MAX_S: Final = 0.15
 _HOST_FAILURES: Final = frozenset({"stalled", "auth", "http_status", "tls", "not_found", "redirect", "transport"})
 # The read fetch running in this context (set by ``_read_fetch``): its git groups are its own to beat for as long as it
 # runs, not a sync run's (no run may be under way, or one may end before the read's fetch does).
-_READ_OWNERS: ContextVar[_ReadOwners | None] = ContextVar("github_git_read_owners", default=None)
+_READ_OWNERS: ContextVar[_OwnerFiles | None] = ContextVar("github_git_read_owners", default=None)
 # How long a measurement of the cache's footprint serves read fetches before the tree is walked again.
 _FOOTPRINT_FRESH_S: Final = 5.0
 
@@ -234,7 +234,7 @@ class _Run:
         self._event = registry.register(key, os.getpid(), 0)
         self._registry = registry
         self.verdict: StopReason | None = None
-        self.owners: dict[Path, owner_mod.OwnerFile] = {}
+        self.owners = _OwnerFiles()
         self.task: asyncio.Task[Any] | None = None
 
     def reason(self) -> StopReason | None:
@@ -243,10 +243,10 @@ class _Run:
     def on_spawn(self, directory: Path, pid: int) -> None:
         target = directory.parent if directory.name == "repo" else directory
         owner = lifecycle.record_group(target, pid, tick_s=WATCH_TICK_S)
-        self.owners[layout.owner_file(target)] = owner
+        self.owners.files[layout.owner_file(target)] = owner  # a plain write: a history walk spawns from a worker thread
 
     def kill_groups(self) -> None:
-        for owner in list(self.owners.values()):
+        for owner in list(self.owners.files.values()):
             owner_mod.kill_owned_group(owner)
 
     def close(self) -> None:
@@ -280,24 +280,48 @@ class _ReadStop:
         return run.reason() if run is not None else None
 
 
-class _ReadOwners:
-    """The owner files of one read fetch's git groups, beaten until each folder is about to be removed. A beat that landed
-    while its folder was being removed (owner.json unlinked, then written again) would leave the folder naming this live
-    process, which no sweep on this host removes: ``release`` waits for a beat in flight, then drops the folder."""
+class _OwnerFiles:
+    """The owner files of the git groups a sync run or one read fetch started, beaten every tick until each is released. A
+    beat still writing while its folder was removed put owner.json back after the removal had listed the folder: the folder
+    stayed, naming this live process, and no sweep on this host removed it. ``release`` returns only once no beat is
+    writing, also when its caller is cancelled (the removal follows at once)."""
 
     def __init__(self) -> None:
-        self.owners: dict[Path, owner_mod.OwnerFile] = {}
+        self.files: dict[Path, owner_mod.OwnerFile] = {}
         self._lock = asyncio.Lock()
+
+    async def beat(self) -> None:
+        """One heartbeat of each held file; one whose dir is gone is dropped (its fetch ended and removed it)."""
+        async with self._lock:
+            for path in list(self.files):
+                held = self.files.get(path)
+                if held is None:
+                    continue
+                try:
+                    written = await _uncancelled(
+                        asyncio.get_running_loop().run_in_executor(None, copy_context().run, owner_mod.beat, path, held)
+                    )
+                except FileNotFoundError:
+                    self.files.pop(path, None)
+                    continue
+                except OSError:
+                    continue
+                if path in self.files:  # released while it was written: never held again
+                    self.files[path] = written
 
     async def beat_forever(self) -> None:
         while True:
             await asyncio.sleep(WATCH_TICK_S)
-            async with self._lock:
-                await _beat_owners(self.owners)
+            await self.beat()
 
-    async def release(self, directory: Path) -> None:
+    async def release(self, path: Path) -> None:
+        """No beat touches ``path`` (an owner file) once this returns: it waits for a beat in flight."""
+        self.files.pop(path, None)
+        await _uncancelled(spawn_in_request(self._settled(), name="github-git-owner-release"))
+
+    async def _settled(self) -> None:
         async with self._lock:
-            self.owners.pop(layout.owner_file(directory), None)
+            return
 
 
 @dataclass(slots=True)
@@ -476,17 +500,18 @@ class GitSync:
         if reading is not None:
             # a read's fetch: the sweep must see its staging dir in use, here (it would remove a deleted connector's dir
             # under it, and the fetch would put the blobs back) and from another host sharing the volume (by its heartbeat)
-            reading.owners[layout.owner_file(directory)] = lifecycle.record_group(directory, pid, tick_s=WATCH_TICK_S)
+            reading.files[layout.owner_file(directory)] = lifecycle.record_group(directory, pid, tick_s=WATCH_TICK_S)
             return
         for key, run in self._runs.items():
             if layout.repo_dir(self.cache_root, key) in directory.parents:
                 run.on_spawn(directory, pid)
 
     async def _end_hook(self, directory: Path) -> None:
-        """A fetch is about to remove ``directory``: a read's fetch stops beating its owner file first."""
-        reading = _READ_OWNERS.get()
-        if reading is not None:
-            await reading.release(directory)
+        """A fetch is about to remove ``directory``: whoever beats its owner file (a read's fetch or a sync run) stops first."""
+        path = layout.owner_file(directory)
+        for holder in (_READ_OWNERS.get(), *(run.owners for run in list(self._runs.values()))):
+            if holder is not None and path in holder.files:
+                await holder.release(path)
 
     # -- what the fetches teach the cost model ------------------------------------------------------------------------
     async def _ensure_learned(self) -> None:
@@ -714,7 +739,7 @@ class GitSync:
             # the listing fetch is held to the same measured disk budget and liveness rule as a content chunk
             fsize_bytes=lambda: self._measure().disk_bytes, limits=lambda: self._listing_limits(key), observer=lambda fetch: self._hold_listing(key, fetch),
         )
-        return ListingRepo(self.cache_root, runner, git_bin=self.git_bin, home=self.cache_root / ".git-home", claim=lifecycle.claim)
+        return ListingRepo(self.cache_root, runner, git_bin=self.git_bin, home=self.cache_root / ".git-home", claim=lifecycle.claim, on_end=self._end_hook)
 
     # -- the stop channel -----------------------------------------------------------------------------------------------
     async def _app_status(self) -> str | None:
@@ -737,7 +762,7 @@ class GitSync:
         async def watch() -> None:
             while True:
                 reason = await watchdog.tick()
-                await _beat_owners(run.owners)
+                await run.owners.beat()
                 if reason is not None:
                     run.verdict = reason
                     run.kill_groups()
@@ -749,7 +774,8 @@ class GitSync:
 
     def _finish(self, run: _Run) -> None:
         run.close()
-        self._runs.pop(run.key, None)
+        if self._runs.get(run.key) is run:  # a later run of the same repository keeps its own entry
+            self._runs.pop(run.key)
 
     @staticmethod
     async def _gate(run: _Run, watchdog: lifecycle.Watchdog) -> None:
@@ -1516,7 +1542,7 @@ class GitSync:
 
     async def _read_fetch(self, key: RepoKey, members: dict[str, list[str]]) -> bool:
         shas = tuple(sorted(members))
-        reading = _ReadOwners()
+        reading = _OwnerFiles()
         token = _READ_OWNERS.set(reading)
         beating = spawn_detached(reading.beat_forever(), name="github-git-read-heartbeat")
         try:
@@ -1551,15 +1577,16 @@ class GitSync:
         self._read_backoff[key] = (time.monotonic() + wait, failures)
 
 
-async def _beat_owners(owners: dict[Path, owner_mod.OwnerFile]) -> None:
-    """One heartbeat of each owner file; one whose dir is gone is dropped (its fetch ended and removed it)."""
-    for path, held in list(owners.items()):
-        try:
-            owners[path] = await asyncio.to_thread(owner_mod.beat, path, held)
-        except FileNotFoundError:
-            owners.pop(path, None)
-        except OSError:
-            continue
+async def _uncancelled[T](work: asyncio.Future[T]) -> T:
+    """``work``'s result. A cancel of the caller still waits for ``work`` to end before it is raised: a thread's write
+    cannot be cancelled, and what follows the cancel (a folder's removal) must not run beside it."""
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        await asyncio.wait({work})
+        if not work.cancelled():
+            work.exception()  # retrieved: the cancel is what the caller sees
+        raise
 
 
 def _tree_stats(path: Path) -> tuple[int, int]:

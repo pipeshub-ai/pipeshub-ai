@@ -1591,12 +1591,16 @@ export interface ConversationRepository {
   ): Promise<number>;
   /**
    * Deleted records' text leaves the org's conversations (`record-redaction.ts`): the tool results of the rows that
-   * cite or read them, then their citations' text. Idempotent; a second call changes nothing. How many citations and
-   * rows it changed.
+   * cite or read them, then their citations' text. It first records the ids as redacted (`listRedactedRecordIds`).
+   * Idempotent; a second call changes nothing. How many citations and rows it changed.
    */
   redactRecordText(
     orgId: string,
     recordIds: readonly string[],
+    opts?: {
+      /** Runs after the rows are cleared and before the citations are marked (the caller's other stores of the text). */
+      beforeMarking?: () => Promise<void>;
+    },
   ): Promise<RecordRedactionDto>;
   /**
    * The record ids that unredacted citations of the org name, those of graph records only (`namesGraphRecord`), in
@@ -1617,6 +1621,14 @@ export interface ConversationRepository {
     after: string | null,
     limit: number,
   ): Promise<{ recordIds: string[]; next: string | null }>;
+  /**
+   * Which of `recordIds` a redaction of the org was asked for (`redactRecordText`), whether or not the org held their
+   * text then: the deleted-record sweep redacts again only these in an org whose graph holds no record any more.
+   */
+  listRedactedRecordIds(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<string[]>;
   /** For each record id some message of the org attaches, one session whose message does. */
   findAttachmentCarriers(
     orgId: string,

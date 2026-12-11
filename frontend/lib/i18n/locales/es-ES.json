@@ -1176,6 +1176,7 @@
     "copiedAsText": "Copiado como texto",
     "citations": "Citas",
     "citationUnavailable": "Fuente no disponible para ti",
+    "citationDeleted": "Fuente eliminada",
     "artifactUnavailable": "Archivo no disponible para ti",
     "showMoreCitations_one": "Mostrar {{count}} cita más",
     "showMoreCitations_many": "Mostrar {{count}} de citas más",

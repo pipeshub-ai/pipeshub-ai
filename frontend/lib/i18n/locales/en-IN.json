@@ -1159,6 +1159,7 @@
     "copiedAsText": "Copied as a text",
     "citations": "Citations",
     "citationUnavailable": "Source not available to you",
+    "citationDeleted": "Source deleted",
     "artifactUnavailable": "File not available to you",
     "showMoreCitations_one": "Show {{count}} more citation",
     "showMoreCitations_other": "Show {{count}} more citations",

@@ -41762,6 +41762,9 @@ paths:
         `page=0` and `limit=0` pass the route's validation; the connector service then refuses
         them and Node reports that as `400` `Failed to get users`. Query parameters other than
         `page`, `limit` and `search` are ignored.
+
+        The `email` field is omitted from every user when the `HIDE_EMAIL` environment variable
+        is set to `true`, as it is from `GET /users/{id}`.
       operationId: listUsersGraph
       security:
         - bearerAuth: []
@@ -41826,7 +41829,7 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [id, _key, _id, userId, email, name, isActive]
+                      required: [id, _key, _id, userId, name, isActive]
                       properties:
                         id:
                           type: string
@@ -41844,6 +41847,7 @@ paths:
                           description: The MongoDB user id
                         email:
                           type: string
+                          description: Omitted when the `HIDE_EMAIL` environment variable is `true`
                         name:
                           type: string
                           description: Full name; empty for an invited user who has not set one
@@ -47317,6 +47321,9 @@ paths:
 
         A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
         `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+
+        The `email` field is omitted from every member when the `HIDE_EMAIL` environment variable
+        is set to `true`, as it is from `GET /users/{id}`.
       operationId: getUsersInGroup
       security:
         - bearerAuth: []
@@ -65355,7 +65362,6 @@ paths:
                   type: string
                   nullable: true
                   minLength: 1
-                  maxLength: 8192
                 limit:
                   type: integer
                   minimum: 1
@@ -65386,6 +65392,57 @@ paths:
                     nullable: true
         '400':
           description: The body is not valid.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/redacted:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Which records a redaction was already requested for (service-to-service)
+      description: |
+        The record ids among those asked that a redaction (`/conversations/internal/records/redact`) of the org named
+        by the scoped token was already asked for, whether the org's conversations cited the record or only read it. The
+        connectors service's deleted-record sweep asks it for an org whose graph holds no record, so it clears again
+        only the text of records a redaction was requested for. An id here says the request was recorded, not that the
+        text is gone: the request is recorded before the text is cleared. Not callable with a user's bearer token.
+      operationId: internalRedactedConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+      responses:
+        '200':
+          description: The ids among those asked that a redaction was already requested for.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - redacted
+                properties:
+                  redacted:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: The body is not a list of 1 to 200 record ids.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 
@@ -102072,8 +102129,17 @@ paths:
         caller cannot read both give an empty list. With `connectorIds`, only records
         in those apps or collections count.
 
-        An empty `q` lists only the caller, marked `isCurrentUser`. Names match by
-        prefix from 3 characters; 2 characters match a whole name only; an exact name
+        An empty `q` lists the caller first, marked `isCurrentUser`, then other people
+        linked by that role to the searchable (indexed) records the caller can read,
+        newest first. A record's time is its last-modified time at the source, else the
+        time it was last updated here (an upload may carry a date its content states);
+        the newest 500 such records count. `limit` counts the whole result, the
+        caller included, so `limit=1` returns the caller alone. A listed person is named
+        by their name; an exact-email search may not find them (no email, or an address
+        that search does not accept). The caller is listed even when no readable record
+        links them. The order uses only records the caller can read. When the database
+        in use cannot list recent records (PostgreSQL today), an empty `q` returns the
+        caller alone. Names match by prefix from 3 characters; 2 characters match a whole name only; an exact name
         or email is preferred over a prefix. The lookup reads the people the name
         matches, never every record the caller can read, under a time limit: a name
         that cannot be checked in time answers 503, and more of the name narrows it.
@@ -102127,7 +102193,9 @@ paths:
             pattern: '^[A-Za-z0-9_\-:.,]*$'
       responses:
         '200':
-          description: The people, the caller first, then by name.
+          description: >-
+            The people, the caller first. With a name in `q`, the rest by name; with an empty
+            `q`, the rest by their newest searchable record the caller can read, newest first.
           content:
             application/json:
               schema:

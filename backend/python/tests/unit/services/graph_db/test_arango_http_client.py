@@ -949,6 +949,30 @@ class TestCollectionOperations:
             assert await client.collection_exists("col") is False
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("status", "exists"), [(200, True), (404, False)])
+    async def test_collection_exists_raising_answers_found_and_missing(self, client, status, exists) -> None:
+        mock_session = MagicMock()
+        mock_session.get.return_value = MockResponse(status)
+
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+            assert await client.has_collection("col", raise_on_error=True) is exists
+
+    @pytest.mark.asyncio
+    async def test_collection_exists_raising_raises_on_another_status_and_a_transport_error(self, client) -> None:
+        """A failed check is no missing collection: a caller that leaves a missing one out must not leave out one it
+        could not check."""
+        mock_session = MagicMock()
+        mock_session.get.return_value = MockResponse(503)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+            with pytest.raises(RuntimeError, match="HTTP 503"):
+                await client.collection_exists("col", raise_on_error=True)
+            assert await client.collection_exists("col") is False   # without it, as before
+        mock_session.get.side_effect = ConnectionError("reset")
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+            with pytest.raises(ConnectionError):
+                await client.collection_exists("col", raise_on_error=True)
+
+    @pytest.mark.asyncio
     async def test_create_collection_success(self, client):
         mock_resp = MockResponse(200)
         mock_session = MagicMock()

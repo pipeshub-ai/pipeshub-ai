@@ -102,6 +102,7 @@ import {
   redactRecordsInternal,
   citedRecordsInternal,
   readRecordsInternal,
+  redactedRecordsInternal,
   updateAgent,
   agentVersions,
   listAgents,
@@ -482,6 +483,14 @@ export function createConversationalRouter(container: Container): Router {
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
     ValidationMiddleware.validate(citedRecordsSchema),
     citedRecordsInternal(journalRecords(container)),
+  );
+
+  // The same sweep, in an org whose graph holds no record: which records a redaction was already requested for.
+  router.post(
+    '/internal/records/redacted',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(redactRecordsSchema),
+    redactedRecordsInternal,
   );
 
   // The same sweep's pass over the records answers read without citing them.

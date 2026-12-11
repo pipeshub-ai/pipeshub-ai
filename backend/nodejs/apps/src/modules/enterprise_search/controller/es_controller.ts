@@ -227,6 +227,7 @@ import {
 import {
   copyArtifactsForFork,
   copySessionUpToMessage,
+  redactMarkedCitationRows,
   ForkChatSessionResult,
   ForkSessionFields,
   resolveForkOrigin,
@@ -4110,6 +4111,14 @@ const runFork = async (
         rowFilter,
       ),
     );
+    // After the commit: a redaction that cleared the source after the copy read it. A fork whose repair failed is
+    // removed (its artifacts with it, below), never kept with what the copy read.
+    try {
+      await redactMarkedCitationRows(String(result.conversation._id), orgId);
+    } catch (error) {
+      await convRepo().discardSession(String(result.conversation._id), orgId);
+      throw error;
+    }
     const fork = {
       orgId,
       userId,
@@ -6591,15 +6600,17 @@ export const redactRecordsInternal =
       const { recordIds } = req.body as { recordIds: string[] };
       // The journal and the saved searches first: the citations are redacted last, as an unredacted one is how the
       // sweep finds what a failed call left (the journal's own index rows go last within its step too). The saved
-      // searches again after: a search saved while this ran may have its hits among the citations just marked, which
-      // the sweep no longer lists.
+      // searches again just before the citations are marked: a search saved while the rows were cleared has its hits
+      // among the citations about to be marked, which the sweep then no longer lists.
       const journalChanged = journal
         ? await journal.redact(orgId, recordIds)
         : { events: 0 };
-      const before = await searches().dropRecords(orgId, recordIds);
-      const changed = await convRepo().redactRecordText(orgId, recordIds);
-      const searchesChanged =
-        before + (await searches().dropRecords(orgId, recordIds));
+      let searchesChanged = await searches().dropRecords(orgId, recordIds);
+      const changed = await convRepo().redactRecordText(orgId, recordIds, {
+        beforeMarking: async () => {
+          searchesChanged += await searches().dropRecords(orgId, recordIds);
+        },
+      });
       res.status(HTTP_STATUS.OK).json({
         ...changed,
         searches: searchesChanged,
@@ -6609,6 +6620,27 @@ export const redactRecordsInternal =
       next(error);
     }
   };
+
+/**
+ * The deleted-record sweep, in an org whose graph holds no record: which of these records a redaction was already asked
+ * for (cited or only read), so their text is cleared again and no other record's is.
+ */
+export const redactedRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { recordIds } = req.body as { recordIds: string[] };
+    res.status(HTTP_STATUS.OK).json({
+      redacted: await convRepo().listRedactedRecordIds(orgId, recordIds),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
 
 /** The deleted-record sweep: a page of the records the token's org's answers say their tools read. */
 export const readRecordsInternal = async (

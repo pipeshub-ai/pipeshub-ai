@@ -259,6 +259,64 @@ async def test_every_cell_read_to_generate_headers_is_followed_by_a_turn(monkeyp
     assert pacer.callers["get_table"] >= read, (pacer.callers["get_table"], read)
 
 
+# The pause sites of ``excel_parser.py`` (every ``await ... .pause()``). A site that is removed lowers this number; one that is added raises it, and must be
+# reached by a workbook of ``test_every_pause_site_of_the_parser_is_reached`` below.
+PAUSE_SITES = 20
+
+
+def _pause_sites() -> list[int]:
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(excel_parser))
+    return sorted(
+        n.lineno for n in ast.walk(tree)
+        if isinstance(n, ast.Await) and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Attribute) and n.value.func.attr == "pause"
+    )
+
+
+class SitePacer(CooperativeYield):
+    """Pauses at every ``due()`` and records the lines of ``excel_parser.py`` that paused."""
+
+    def __init__(self) -> None:
+        super().__init__(budget_seconds=0.0, check_every=1)
+        self.lines: set[int] = set()
+
+    async def pause(self) -> None:
+        frame = sys._getframe(1)
+        if frame.f_code.co_filename == excel_parser.__file__:
+            self.lines.add(frame.f_lineno)
+        await super().pause()
+
+
+SPARSE_GRIDS = {
+    # the table's second column is empty at its first row, the next row starts with an empty cell, and a column to the left holds data below the first row:
+    # the three boundary scans of ``get_table`` step over empty cells, which is where a long mostly-empty column or row stalls
+    "empty cells at the edges": [[None, "h1", None], ["x", None, "v"], [None, "y", "z"]],
+}
+
+
+async def test_every_pause_site_of_the_parser_is_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Removing any one of the parser's pause sites fails here: the count of sites is pinned, and each site must pause in one of these parses (budget
+    of zero, so every ``due()`` pauses). The row loops need a tall table, the simple row text a wide one without the model's row text, the header
+    sample a table without headers, and the boundary scans a table with empty cells at its edges."""
+    sites = _pause_sites()
+    assert len(sites) == PAUSE_SITES, f"{len(sites)} pause sites in excel_parser.py, not {PAUSE_SITES}: cover the new one in this test and update the number"
+    reached: set[int] = set()
+    parses: list[tuple[list[list[Any]], dict[str, Any], bool]] = [
+        (tall_grid(300), {}, True),
+        (wide_grid(3_000, 2), {}, False),
+        (tall_grid(60, 4), {"has_headers": False}, True),
+        *((grid, {}, True) for grid in SPARSE_GRIDS.values()),
+    ]
+    for grid, options, llm_rows in parses:
+        patch_model_calls(monkeypatch, llm_rows=llm_rows, cheap=True)
+        pacer = SitePacer()
+        await _blocks(make_parser(grid, pacer=pacer, **options))
+        reached |= pacer.lines
+    assert not set(sites) - reached, f"pause sites no parse reaches (lines of excel_parser.py): {sorted(set(sites) - reached)}"
+
+
 async def test_the_turn_counter_sees_a_pause_that_does_not_hand_the_loop_back(monkeypatch: pytest.MonkeyPatch) -> None:
     """The control for the test above: the same parse, with pauses that never await, pauses as often and takes no turn."""
     patch_model_calls(monkeypatch)

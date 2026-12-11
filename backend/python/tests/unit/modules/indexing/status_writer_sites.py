@@ -82,6 +82,7 @@ SITES: dict[tuple[str, str, str], str] = {
     ("migrations/file_type_requeue/migration.py", "_walk_connector", "transition_unsupported"): STATUS_VAR,
     ("modules/indexing/points_repair.py", "_requeue", "compare_and_set_indexing_status"): CAS,
     ("migrations/file_type_requeue/migration.py", "_move_and_send", "transition_unsupported"): STATUS_VAR,
+    ("migrations/gitlab_system_notes_requeue.py", "_move_and_send", "compare_and_set_indexing_status"): CAS,
     ("modules/pipeline/duplicates.py", "release_queued_copies", "update_queued_duplicates_status"): STATUS_VAR,
     ("modules/pipeline/owed_repair.py", "_mark", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/pipeline/followers.py", "FollowerEnrichment.reowe_finalised_copies", "update_node_fields_if_match"): NO_RUN_FIELDS,

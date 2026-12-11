@@ -1646,7 +1646,7 @@ export const enterpriseSearchRecordsByPersonSchema = z.object({
   }),
 });
 
-/** `GET /search/people`: an empty `q` lists only the caller; otherwise 2 or more characters. */
+/** `GET /search/people`: an empty `q` lists the caller, then the people linked by `role` (author by default, last editor for `editor`) to the caller's most recent readable records; otherwise 2 or more characters. */
 export const enterpriseSearchPeopleSchema = z.object({
   query: z.object({
     q: z
@@ -2071,8 +2071,9 @@ export const CITED_RECORDS_MAX = 5000;
 export const citedRecordsSchema = z.object({
   body: z
     .object({
-      // A page can end on a web citation, whose record id is its address: the cursor takes any stored id.
-      after: z.string().min(1).max(8192).nullable().optional(),
+      // A page can end on a web citation, whose record id is its address of any length: the cursor takes any stored id
+      // (the JSON body limit bounds it), or a page ending on a longer one would stop the sweep for the org.
+      after: z.string().min(1).nullable().optional(),
       limit: z.number().int().min(1).max(CITED_RECORDS_MAX).optional(),
       source: z.enum(['citations', 'journal', 'journalIndex']).optional(),
     })

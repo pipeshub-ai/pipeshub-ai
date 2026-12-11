@@ -627,7 +627,10 @@ if TYPE_CHECKING:
     from app.modules.retrieval.record_query.pushdown import Pushdown
     from app.services.graph_db.common.full_sync_unlink import FullSyncRemovalPlan
     from app.services.graph_db.common.record_filter_spec import RecordFilterSpec
-    from app.services.graph_db.common.record_query_rows import RecordCandidates
+    from app.services.graph_db.common.record_query_rows import (
+        CandidateKey,
+        RecordCandidates,
+    )
     from app.services.graph_db.common.utils import (
         EntityCandidateRows,
         PermittedEntityRows,
@@ -10376,14 +10379,15 @@ class IGraphDBProvider(ABC):
     @abstractmethod
     async def get_records_people_summary(
         self, record_ids: Sequence[str], org_id: str, *,
-        author_edges: Sequence[str], modifier_edges: Sequence[str],
+        author_edges: Sequence[str], modifier_edges: Sequence[str], name_from_email: bool = False,
     ) -> dict[str, dict[str, dict[str, Any] | None]]:
         """The Author and Last modified by of each record of ``org_id`` in ``record_ids``, in one query:
         ``{record_id: {"author": {"id", "collection", "name"} | None, "lastModifiedBy": {...} | None}}``.
 
         A role's person is a ``users`` or ``person`` node of ``org_id`` the record points at by an ``entityRelations``
         edge whose ``edgeType`` is in ``author_edges`` (``modifier_edges`` for Last modified by). The pick and the
-        name are ``common.record_people_summary.pick_people_summary``'s: nameless nodes are left out, the earliest
+        name are ``common.record_people_summary.pick_people_summary``'s: nameless nodes are left out (with
+        ``name_from_email``, a ``users`` node with an email is kept and named by it), the earliest
         edge ``sourceTimestamp`` wins, then the node id. A record with no named person is absent. The caller decides
         which records the reader may see; this read checks no access.
 
@@ -10689,6 +10693,35 @@ class IGraphDBProvider(ABC):
         Returns:
             ``RecordCandidates(keys, capped, walk, walk_capped)``, ``keys``
             a list of ``CandidateKey(id, sort_ts)``.
+
+        Raises:
+            Exception: on any query failure, including the timeout.
+        """
+        pass
+
+    @abstractmethod
+    async def get_recent_record_keys(
+        self,
+        org_id: str,
+        *,
+        connector_ids: list[str],
+        limit: int,
+        after: tuple[int, str] | None = None,
+        within: list[dict[str, list[str]]] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> "list[CandidateKey]":
+        """One page of the candidate records of ``org_id`` in ``connector_ids`` (the filter of
+        :meth:`get_record_query_candidates`: live, indexed, inside ``within``), newest first. Not an access decision:
+        the caller decides every one with ``check_access``.
+
+        The order is the entity candidate order: ``sourceLastModifiedTimestamp``, else ``updatedAtTimestamp``, else 0
+        (an upload's time counts as 0 where the deployment says so), descending, then record id ascending. The sort
+        runs before the limit, so a page is the next ``limit`` records of the whole set and never a part of a scan cut
+        short. ``after`` is the ``(sort_ts, id)`` of the last record of the page before: the page holds the records
+        that sort after it, so every record lands on exactly one page, undated ones by their fallback time.
+
+        Returns:
+            At most ``limit`` ``CandidateKey(id, sort_ts)``; fewer means no record sorts after the last one.
 
         Raises:
             Exception: on any query failure, including the timeout.

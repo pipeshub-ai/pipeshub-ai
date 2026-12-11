@@ -407,6 +407,11 @@ chatSessionMessageSchema.index(
   { orgId: 1, 'sourcesRead.recordIds': 1 },
   { partialFilterExpression: { 'sourcesRead.recordIds': { $exists: true } } },
 );
+// The deleted-record sweep walks those answers in id order (`listReadRecordIds`).
+chatSessionMessageSchema.index(
+  { orgId: 1, _id: 1 },
+  { partialFilterExpression: { 'sourcesRead.recordIds': { $exists: true } } },
+);
 // A citation goes once no message of the org names it (`citationIdsInUse`); only messages with citations are indexed.
 chatSessionMessageSchema.index(
   { orgId: 1, 'citations.citationId': 1 },

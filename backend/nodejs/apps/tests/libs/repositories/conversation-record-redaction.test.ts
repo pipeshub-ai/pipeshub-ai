@@ -13,6 +13,7 @@ import {
   citedRecordsInternal,
   readRecordsInternal,
   redactRecordsInternal,
+  redactedRecordsInternal,
 } from '../../../src/modules/enterprise_search/controller/es_controller';
 import { citedRecordsSchema } from '../../../src/modules/enterprise_search/validators/es_validators';
 
@@ -88,7 +89,7 @@ describe('conversation record redaction', () => {
   });
 
   it("the sweep's cursor may be any stored record id, a web citation's long address included", () => {
-    const address = `https://example.test/${'a'.repeat(300)}`;
+    const address = `https://example.test/${'a'.repeat(10_000)}`;
     expect(citedRecordsSchema.safeParse({ body: { after: address, limit: 10 } }).success).to.equal(true);
     expect(citedRecordsSchema.safeParse({ body: { after: '' } }).success).to.equal(false);
     expect(citedRecordsSchema.safeParse({ body: { source: 'journalIndex' } }).success).to.equal(true);
@@ -103,7 +104,11 @@ describe('conversation record redaction', () => {
     });
 
     it("redact the token's org's records and answer what changed", async () => {
-      const redact = sinon.stub().resolves({ citations: 2, messages: 3 });
+      // The repository runs the hook between clearing the rows and marking the citations.
+      const redact = sinon.stub().callsFake(async (_o: string, _ids: string[], opts?: { beforeMarking?: () => Promise<void> }) => {
+        await opts?.beforeMarking?.();
+        return { citations: 2, messages: 3 };
+      });
       setConversationRepository({ redactRecordText: redact } as never);
       const drop = sinon.stub().resolves(1);
       setSemanticSearchRepository({ dropRecords: drop } as never);
@@ -111,12 +116,14 @@ describe('conversation record redaction', () => {
       const next = sinon.stub();
       await redactRecordsInternal()({ tokenPayload: { orgId: 'o1' }, body: { recordIds: ['r1'] } } as any, res, next);
       expect(next.called).to.equal(false);
-      expect(redact.calledOnceWithExactly('o1', ['r1'])).to.equal(true);
+      expect(redact.calledOnce).to.equal(true);
+      expect(redact.firstCall.args.slice(0, 2)).to.deep.equal(['o1', ['r1']]);
       // Saved searches before the citations (an unredacted citation is how the sweep finds a failed call's searches) and
       // again after (a search saved while it ran has its hits among the citations it marked).
       expect(drop.callCount).to.equal(2);
       expect(drop.alwaysCalledWithExactly('o1', ['r1'])).to.equal(true);
       expect(drop.firstCall.calledBefore(redact.firstCall)).to.equal(true);
+      // The second drop is the hook: inside the redaction, before the citations are marked.
       expect(drop.secondCall.calledAfter(redact.firstCall)).to.equal(true);
       expect(res.json.calledWith({ citations: 2, messages: 3, searches: 2, journalEvents: 0 })).to.equal(true);
     });
@@ -191,11 +198,20 @@ describe('conversation record redaction', () => {
       expect(refused.calledOnce).to.equal(true);
     });
 
+    it("answer which of the token's org's records a redaction already removed", async () => {
+      const redacted = sinon.stub().resolves(['r1']);
+      setConversationRepository({ listRedactedRecordIds: redacted } as never);
+      const res = response();
+      await redactedRecordsInternal({ tokenPayload: { orgId: 'o1' }, body: { recordIds: ['r1', 'r2'] } } as any, res, sinon.stub());
+      expect(redacted.calledOnceWithExactly('o1', ['r1', 'r2'])).to.equal(true);
+      expect(res.json.calledWith({ redacted: ['r1'] })).to.equal(true);
+    });
+
     it('refuse a token without an org, and pass a store failure on', async () => {
       const redact = sinon.stub().rejects(new Error('store down'));
       const list = sinon.stub().rejects(new Error('store down'));
-      setConversationRepository({ redactRecordText: redact, listCitedRecordIds: list } as never);
-      for (const handler of [redactRecordsInternal(), citedRecordsInternal()]) {
+      setConversationRepository({ redactRecordText: redact, listCitedRecordIds: list, listRedactedRecordIds: list } as never);
+      for (const handler of [redactRecordsInternal(), citedRecordsInternal(), redactedRecordsInternal]) {
         const refused = sinon.stub();
         await handler({ tokenPayload: {}, body: { recordIds: ['r1'] } } as any, response(), refused);
         expect(refused.calledOnce).to.equal(true);
@@ -203,7 +219,7 @@ describe('conversation record redaction', () => {
         await handler({ tokenPayload: { orgId: 'o1' }, body: { recordIds: ['r1'] } } as any, response(), failed);
         expect((failed.firstCall.args[0] as Error).message).to.equal('store down');
       }
-      expect(redact.calledOnce && list.calledOnce).to.equal(true);
+      expect(redact.calledOnce && list.calledTwice).to.equal(true);
     });
   });
 });

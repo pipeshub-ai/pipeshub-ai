@@ -56,6 +56,8 @@ on:
       - 'backend/python/app/utils/db_query_log.py'
       # The start-up backfill of a code path's scope runs against each graph store (tests/integration/graph_db/*code_path_scope*).
       - 'backend/python/app/migrations/code_path_scope_migration.py'
+      # The one-time re-index of GitLab tickets and merge requests (tests/integration/graph_db/test_gitlab_system_notes_requeue_real_backend.py).
+      - 'backend/python/app/migrations/gitlab_system_notes_requeue.py'
       - 'backend/python/app/core/org_jobs.py'
       # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
       - 'backend/python/app/migrations/workspace_admin_link_migration.py'
@@ -242,6 +244,7 @@ on:
       - 'backend/python/tests/unit/connectors/sources/localKB/push/fake_storage.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/image_harness.py'
       - 'backend/python/tests/unit/connectors/sources/test_connector_workflow_integration.py'
+      - 'backend/python/tests/unit/migrations/test_gitlab_system_notes_requeue.py'
       - 'backend/python/tests/unit/modules/entity_resolution/conftest.py'
       - 'backend/python/tests/unit/modules/indexing/test_entity_index_rebuild.py'
       - 'backend/python/tests/unit/modules/indexing/sweep_world.py'

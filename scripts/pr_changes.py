@@ -93,8 +93,17 @@ COMPOSE = "deployment/docker-compose"
 # Checks decided by path alone.
 CHECKS: dict[str, tuple[str, ...]] = {
     # unit-test.yml
-    # backend/db/versions: the Node epoch tests (doc-store-epochs.test.ts) read the migration files, and two Node tests read the surface snapshot.
-    "node_unit": NODE_APP + ("backend/db/versions/**", "backend/db/surface.snapshot.txt", ".github/workflows/unit-test.yml"),
+    "node_unit": NODE_APP
+    + (
+        # scopes.config.test.ts reads the shipped MCP_SCOPES list from every env template and Compose file.
+        "backend/env.template",
+        f"{COMPOSE}/env.template",
+        f"{COMPOSE}/**/*.yml",
+        # backend/db/versions: the Node epoch tests (doc-store-epochs.test.ts) read the migration files, and two Node tests read the surface snapshot.
+        "backend/db/versions/**",
+        "backend/db/surface.snapshot.txt",
+        ".github/workflows/unit-test.yml",
+    ),
     "python_unit": PYTHON_APP
     + (
         # A frontend file a Python unit test checks against the API
@@ -184,6 +193,8 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/fake_storage.py",
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/image_harness.py",
     f"{PYTHON}/tests/unit/connectors/sources/test_connector_workflow_integration.py",
+    # The GitLab re-index migration's fakes, shared with its real-store test.
+    f"{PYTHON}/tests/unit/migrations/test_gitlab_system_notes_requeue.py",
     f"{PYTHON}/tests/unit/modules/entity_resolution/conftest.py",
     f"{PYTHON}/tests/unit/modules/indexing/test_entity_index_rebuild.py",
     f"{PYTHON}/tests/unit/modules/indexing/sweep_world.py",

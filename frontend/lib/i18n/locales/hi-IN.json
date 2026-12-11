@@ -1159,6 +1159,7 @@
     "copiedAsText": "टेक्स्ट के रूप में कॉपी किया गया",
     "citations": "उद्धरण",
     "citationUnavailable": "स्रोत आपके लिए उपलब्ध नहीं है",
+    "citationDeleted": "स्रोत हटा दिया गया",
     "artifactUnavailable": "फ़ाइल आपके लिए उपलब्ध नहीं है",
     "showMoreCitations_one": "{{count}} और उद्धरण दिखाएँ",
     "showMoreCitations_other": "{{count}} और उद्धरण दिखाएँ",

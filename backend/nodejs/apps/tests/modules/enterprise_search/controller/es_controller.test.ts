@@ -3545,7 +3545,9 @@ describe('Enterprise Search Controller', () => {
       expect(options).to.deep.include({ ordered: true })
       expect(docs).to.have.length(hitCount)
       docs.forEach((doc: any, i: number) => {
-        expect(doc).to.deep.equal({
+        const { _id, ...rest } = doc
+        expect(_id).to.be.instanceOf(mongoose.Types.ObjectId)
+        expect(rest).to.deep.equal({
           content: `hit ${i}`,
           chunkIndex: i % 3 === 0 ? 0 : i,
           citationType: 'vectordb|document',
@@ -3553,8 +3555,9 @@ describe('Enterprise Search Controller', () => {
         })
       })
 
+      // The search is saved first, naming its hits by the ids they are then inserted with, in hit order.
       expect(savedSearch.citationIds.map(String)).to.deep.equal(
-        insertedIds.map(String),
+        docs.map((d: any) => String(d._id)),
       )
     })
 
