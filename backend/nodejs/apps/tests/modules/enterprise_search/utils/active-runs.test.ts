@@ -17,6 +17,7 @@ import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, settle } from '../co
 import { appConfig, delta, finalAnswer, flows, requestFor, startStream } from '../controller/streaming-flows'
 import { turnDeps } from '../helpers/turn-deps'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { getCurrentOrgId, makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
 const streamSignal = (): AbortSignal | undefined => {
@@ -113,6 +114,23 @@ describe('active runs', () => {
       trackRun(stop, 'run-1')
       await stopAllRuns(5_000)
       expect(stop.firstCall.args).to.deep.equal(['shutdown'])
+    })
+  })
+
+  describe('the org a stop runs as', () => {
+    it('is the org of the request that started the run, whoever calls the stop', async () => {
+      const seen: Array<string | undefined> = []
+      const org = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+      runWithOrgContext(makeOrgContext({ orgId: org, userId: 'u', kind: 'user', source: 'jwt' }), () => {
+        trackRun(() => {
+          seen.push(getCurrentOrgId())
+          return Promise.resolve()
+        }, 'run-1')
+      })
+      // a stop from another server, then a shutdown: neither has an org bound
+      await stopRun('run-1')
+      await stopAllRuns(1_000)
+      expect(seen).to.deep.equal([org, org])
     })
   })
 

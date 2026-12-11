@@ -44,9 +44,8 @@ import { ComposerFiltersButton } from '@/chat/components/composer-filters/compos
 import { ComposerFiltersPanel, ComposerFiltersPopover } from '@/chat/components/composer-filters/composer-filters-popover';
 import { ComposerFiltersRow } from '@/chat/components/composer-filters/composer-filters-row';
 import { COMPOSER_PANEL_WIDTH } from '@/chat/components/composer-filters/constants';
-import { useComposerFilters, useNewChatStartsEmpty } from '@/chat/components/composer-filters/use-composer-filters';
+import { useComposerFilterCount, useComposerFilters, useNewChatStartsEmpty } from '@/chat/components/composer-filters/use-composer-filters';
 import {
-  composerFilterCount,
   composerFiltersOffered,
   turnComposerScope,
   useComposerFiltersStore,
@@ -923,9 +922,9 @@ export function ChatInput({
       .getState()
       .setNewChatContext({ agentId: composerContextAgentId, projectId: composerContextProjectId });
   }, [composerContextAgentId, composerContextProjectId]);
-  const { key: composerFiltersKey, filters: composerFilterState } = useComposerFilters();
+  const { key: composerFiltersKey } = useComposerFilters();
   useNewChatStartsEmpty(composerFiltersKey);
-  const composerFiltersSet = composerFilterCount(composerFilterState);
+  const composerFiltersSet = useComposerFilterCount();
   const resolvedWidgetPlaceholder = widgetPlaceholder || resolvedPlaceholder;
 
   const isSearchMode = settings.mode === 'search' && !isAgentChat;
@@ -3633,7 +3632,7 @@ export function ChatInput({
                   style={{ margin: 0, cursor: 'pointer' }}
                   aria-label={t('common.moreOptions')}
                 >
-                  <MaterialIcon name="tune" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
+                  <MaterialIcon name="more_horiz" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
                 </IconButton>
               </Popover.Trigger>
               <Popover.Content
@@ -3665,7 +3664,7 @@ export function ChatInput({
                       <MaterialIcon name="chevron_left" size={16} color="currentColor" />
                       {t('common.back')}
                     </Button>
-                    <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} />
+                    <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} selection={composerFilters} />
                   </Flex>
                 ) : (
                 <Flex direction="column" gap="1">
@@ -3691,7 +3690,7 @@ export function ChatInput({
                         data-testid="compact-composer-filters"
                         onClick={() => setCompactMenuView('filters')}
                       >
-                        <MaterialIcon name="filter_list" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
+                        <MaterialIcon name="tune" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
                         <Text size="2" style={{ color: 'var(--slate-12)' }}>
                           {composerFiltersSet > 0
                             ? t('chat.composerFilters.buttonWithCount', { count: composerFiltersSet })
@@ -4025,6 +4024,7 @@ export function ChatInput({
                     open={isComposerFiltersOpen}
                     onOpenChange={setIsComposerFiltersOpen}
                     agentKey={isAgentChat ? agentId : null}
+                    selection={composerFilters}
                   >
                     <ComposerFiltersButton
                       iconColor={toolbarIconColor}

@@ -181,7 +181,6 @@ from app.services.vector_db.models import (
 from app.services.vector_db.precision_guard import (
     UNCONFIRMED_WRITE,
     PrecisionGuard,
-    run_despite_cancellation,
 )
 from app.services.vector_db.search_retry import store_unavailable
 from app.services.vector_db.sparse_embeddings import SparseEmbedder
@@ -2678,9 +2677,10 @@ class VectorStore(Transformer):
             tokens = await self._bind_membership(virtual_record_id, org_id=org_id)
             try:
                 missing = await self._write_and_verify(documents, record_id, collection_name)
-                stale = await self._drop_superseded_units(
+                stale, residue_missing = await self._drop_superseded_units(
                     documents, groups, await stored_now(), record_id, virtual_record_id, org_id, context, collection_name,
-                ) if stored_now else set()
+                ) if stored_now else (set(), set())
+                missing |= residue_missing
             finally:
                 reset_membership_context(tokens)
             # What changed in the membership while the units were embedded is applied now, as for the other points.
@@ -2697,8 +2697,9 @@ class VectorStore(Transformer):
     async def _drop_superseded_units(
         self, documents: list[Document], groups: list, now: BlocksContainer | None, record_id: str,
         virtual_record_id: str, org_id: str, context: str, collection_name: str,
-    ) -> set[str]:
-        """Remove the units just written that the stored record ``now`` no longer holds; returns their ids.
+    ) -> tuple[set[str], set[str]]:
+        """Remove the units just written that the stored record ``now`` no longer holds; returns their ids, and the point ids of
+        the replacement residue still missing after its write (the old residue is already deleted then, so the caller must fail).
 
         A class id it no longer holds is removed (a kept id's unit stays: no reconcile re-embeds an
         unchanged class), and a residue built from older text is replaced by the current one.
@@ -2714,9 +2715,10 @@ class VectorStore(Transformer):
         if stale:
             # Nothing else would remove them: no stored metadata names these ids any more.
             await self.delete_blocks_by_ids(stale, virtual_record_id, collection_name, org_id=org_id)
+        missing: set[str] = set()
         if residue_now and code_residue_block_id(virtual_record_id) in stale:
-            await self._write_and_verify(residue_now, record_id, collection_name)
-        return stale
+            missing = await self._write_and_verify(residue_now, record_id, collection_name)
+        return stale, missing
 
     async def virtual_records_with_residue_units(self, records: list[tuple[str, str, object]]) -> set[str]:
         """Which of ``records`` ((org id, virtual record id, record)) already have a residue unit, so were indexed
@@ -4603,17 +4605,14 @@ class VectorStore(Transformer):
         *, cancelled: bool = False,
     ) -> None:
         """Leave a debt entry for the points of a batch whose write may still land (it was cancelled, or the store
-        stopped waiting for it): the entry is settled later by reading the pin and the epoch again. Never raises."""
+        stopped waiting for it): the entry is settled later by reading the pin and the epoch again. Raises only a cancellation
+        that arrives while it is written (see ``PrecisionGuard.note_debts``)."""
         record_ids = sorted({d.metadata.get("virtualRecordId") for d in documents if d.metadata.get("virtualRecordId")})
         if not record_ids:
             return
-        try:
-            note = guard.note_debt(collection_name, _bound_org(), precision, fence, {"virtualRecordId": record_ids})
-            await (run_despite_cancellation(note) if cancelled else note)
-        except (BaseException if cancelled else Exception):
-            self.logger.error(
-                "Could not record the points of an unconfirmed batch in '%s' as debt", collection_name, exc_info=True,
-            )
+        await guard.note_debts(
+            collection_name, _bound_org(), [(precision, {"virtualRecordId": record_ids})], fence, cancelled=cancelled,
+        )
 
     async def _check_for_leaks(self, collection_name: str, org_id: str | None, virtual_record_id: str) -> None:
         """End of a record: no point of the record may carry the other precision's tag.

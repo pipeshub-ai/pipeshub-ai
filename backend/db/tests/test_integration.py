@@ -1211,6 +1211,12 @@ KV_MATRIX = [
     ("query", "/services/aiEndpointCaps", True, True), ("connectors", "/services/aiEndpointCaps", True, False),
     *[(r, "/services/aiEndpointCaps", True, False) for r in ("indexing", "kv")],
     *[(r, "/services/aiEndpointCapsx", False, False) for r in ("indexing", "kv")], ("query", "/services/aiEndpointCapsx", True, False),
+    # a record delete's conversation redaction intent (platform_0023): indexing records one for a delete it gave up on, connectors'
+    # janitor settles it; indexing reaches no other janitor key, kv none
+    *[(r, "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", True, True) for r in ("indexing", "connectors")],
+    ("query", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", True, False),
+    ("kv", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", False, False),
+    ("indexing", "/services/janitor/conversationRecordRedaction/state", False, False),
     *[("kv", k, False, False) for k in ("/services/connectors/c1/config", "/services/oauth/jira", "/services/toolset-instances",
                                         "/services/mcp/credentials/i1/u1", "/services/webSearch", "/services/smtp", "crawl:reconcile:c1",
                                         "state:lock:x:leader", "/services/connectors/c1/metadataSchemas/latest",
@@ -1558,6 +1564,26 @@ def test_platform_0022_downgrades_to_the_matrix_of_platform_0021_and_upgrades_ag
     for role in ("indexing", "kv"):
         with _as(cluster, name, role) as c:
             assert c.execute(read, (caps,)).fetchone() is not None
+
+
+def test_platform_0023_downgrades_to_the_matrix_of_platform_0022_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    intent = "/services/janitor/conversationRecordRedaction/pending/o1/c1/k2"
+    assert run_migrate(url, "downgrade", "platform_0022", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "indexing") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (intent,))
+    with _as(cluster, name, "query") as c:                                       # platform_0022's grants are kept
+        c.execute(UPSERT, ("/services/aiEndpointCaps",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "indexing") as c:
+        c.execute(UPSERT, (intent,))
+        c.rollback()
 
 
 def test_a_service_role_cannot_create_anything_a_policy_function_could_resolve_to(kv_db):

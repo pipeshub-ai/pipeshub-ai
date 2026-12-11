@@ -8,6 +8,7 @@ import yaml from 'js-yaml'
 import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
@@ -38,7 +39,7 @@ const RECIPIENT = oid()
 type JsonHandler = (req: never, res: never, next: never) => Promise<unknown>
 
 async function shareAsOwner(chatId: string, body: Record<string, unknown>): Promise<Record<string, any>> {
-  const handler = behindGuard(realGuards(), 'manageSharing', controller.shareConversationById(appConfig) as JsonHandler)
+  const handler = inRequestOrg(behindGuard(realGuards(), 'manageSharing', controller.shareConversationById(appConfig) as JsonHandler))
   const res = new FakeSSEResponse()
   const next = sinon.stub()
   const req = {

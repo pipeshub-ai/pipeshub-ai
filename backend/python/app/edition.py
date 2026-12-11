@@ -5,7 +5,7 @@ backend is chosen at import time, and ``app.edition_config`` pulls in routers
 that import telemetry, so importing it from there would cycle.
 """
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # annotations only: nothing is imported at run time
     from app.config.configuration_service import ConfigurationService
@@ -13,6 +13,16 @@ if TYPE_CHECKING:  # annotations only: nothing is imported at run time
 
 # Used when TELEMETRY_COLLECTION_FLAG is unset.
 TELEMETRY_DEFAULT_ENABLED = True
+
+# The admin's Data Collection switch before an admin has set it.
+METRICS_CONSENT_DEFAULT = True
+
+# Whether recording waits for the admin's Data Collection switch as well as the flag. Off here: telemetry records
+# whenever the flag allows it, and the switch only decides whether the pusher sends. When on, it covers everything
+# recorded through ``METRICS_BACKEND`` and the event buffer, operational counters such as
+# ``pipeshub_org_context_violations_total`` included; the operators' ``/metrics`` (``app.telemetry.ops_exporter``)
+# keeps its own registry and is not affected.
+COLLECTION_NEEDS_CONSENT = False
 
 # The most characters of a tool call's arguments the chat transcript keeps; the live stream sends the
 # same preview as ``argsPreview``, which the chat shows as it is.
@@ -75,6 +85,14 @@ def check_runtime_settings() -> None:
     or app, so it holds whatever ``edition_services`` supplies. OSS runs every
     combination, so it refuses nothing.
     """
+
+
+def extra_edge_schemas() -> dict[str, dict[str, Any]]:
+    """ArangoDB schemas (collection name -> schema) of edge collections this build adds to the shared edge registry in
+    ``app.schema.node_schema_registry`` and to the edge collections ``ensure_schema`` creates. Here there are none.
+
+    This covers ArangoDB only: the Neo4j and PostgreSQL stores have no matching hook."""
+    return {}
 
 
 def extra_node_collections() -> dict[str, tuple[tuple[str, ...], ...]]:

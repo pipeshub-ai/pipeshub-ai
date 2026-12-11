@@ -23726,6 +23726,7 @@ components:
             - ENABLE_ARTIFACT_READ_SHADOW (advanced): Also read those files when a record is read and compare them with the stored record; answers still come from the stored record (default: false)
             - ENABLE_ARTIFACT_READ (advanced): Read those files instead of the stored record, falling back to the stored record (default: false)
             - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
+            - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the permission-aware knowledge graph beside the code graph (default: false)
           example:
             ENABLE_BETA_CONNECTORS: false
             ENABLE_SKILLS: true
@@ -24665,7 +24666,7 @@ components:
             ENABLE_NAMED_ENTITY_EXTRACTION, ENABLE_ARTIFACT_WRITE,
             ENABLE_ARTIFACT_READ_SHADOW, ENABLE_ARTIFACT_READ, ENABLE_USER_CONTEXT, ENABLE_RECORD_PREVIEW_CACHE,
             ENABLE_KH_SCOPE_LISTING, KNOWLEDGE_GRAPH_TOOLS, KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
-            KNOWLEDGE_GRAPH_RECORD_QUERY.
+            KNOWLEDGE_GRAPH_RECORD_QUERY, ENABLE_KNOWLEDGE_GRAPH_VIEW.
             ENABLE_BETA_CONNECTORS is hidden and never listed here.
           example: "ENABLE_MCP"
         label:
@@ -32419,6 +32420,14 @@ components:
         The upload is past one of this route's limits (`HTTP_PAYLOAD_TOO_LARGE`): a file over the size
         limit, more files than allowed, too many form fields or parts, or the whole request over its byte
         cap. Refused while the body is read, before the handler runs (see Uploads in the introduction).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    GraphForbidden:
+      description: >-
+        The bearer token is an OAuth access token without the scope the `source` requires, or `source` is
+        `knowledge` and the Knowledge Graph is turned off in Labs (`ENABLE_KNOWLEDGE_GRAPH_VIEW`).
       content:
         application/json:
           schema:
@@ -41651,6 +41660,9 @@ paths:
         `page=0` and `limit=0` pass the route's validation; the connector service then refuses
         them and Node reports that as `400` `Failed to get users`. Query parameters other than
         `page`, `limit` and `search` are ignored.
+
+        The `email` field is omitted from every user when the `HIDE_EMAIL` environment variable
+        is set to `true`, as it is from `GET /users/{id}`.
       operationId: listUsersGraph
       security:
         - bearerAuth: []
@@ -41715,7 +41727,7 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [id, _key, _id, userId, email, name, isActive]
+                      required: [id, _key, _id, userId, name, isActive]
                       properties:
                         id:
                           type: string
@@ -41733,6 +41745,7 @@ paths:
                           description: The MongoDB user id
                         email:
                           type: string
+                          description: Omitted when the `HIDE_EMAIL` environment variable is `true`
                         name:
                           type: string
                           description: Full name; empty for an invited user who has not set one
@@ -44631,7 +44644,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [upgradeGrace, permissionSync, notForProduction, connectors, seatLimit]
+                required: [upgradeGrace, syncEnding, permissionSync, notForProduction, connectors, seatLimit]
                 properties:
                   seatLimit:
                     description: |
@@ -44659,6 +44672,30 @@ paths:
                       keyIncludesSync:
                         type: boolean
                         description: Whether the key dated ahead turns permission sync on; false with no such key. Without it, the key's start lifts no limit.
+                  syncEnding:
+                    type: object
+                    nullable: true
+                    description: |
+                      Set when the key in force will stop allowing permission sync soon and no key takes over: from 14
+                      days before for a trial or development key, from 7 days before for any other key (a bought key is
+                      renewed each period, so it is briefly 14 days from the stop after each renewal). Null during the
+                      upgrade grace, which has its own notice. Admins are also mailed 14 (trial and development keys
+                      only), 7, 3 and 1 days before.
+                    properties:
+                      endsAt:
+                        type: string
+                        format: date-time
+                        description: When permission sync stops, the end of the key's own grace.
+                      keyType:
+                        type: string
+                        description: The key's type, such as trial, development or pro.
+                      keyDate:
+                        type: string
+                        format: date-time
+                        description: When the key ends or ended.
+                      keyEnded:
+                        type: boolean
+                        description: Whether the key's end has passed, so only its grace keeps permission sync on.
                   permissionSync:
                     type: boolean
                   notForProduction:
@@ -44687,6 +44724,8 @@ paths:
                             state:
                               type: string
                               enum: [affected, limited, restoring]
+                              description: |
+                                `affected`: will be limited when the upgrade grace ends or the key in force runs out.
                             status:
                               type: string
                               nullable: true
@@ -47180,6 +47219,9 @@ paths:
 
         A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
         `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+
+        The `email` field is omitted from every member when the `HIDE_EMAIL` environment variable
+        is set to `true`, as it is from `GET /users/{id}`.
       operationId: getUsersInGroup
       security:
         - bearerAuth: []
@@ -65206,7 +65248,6 @@ paths:
                   type: string
                   nullable: true
                   minLength: 1
-                  maxLength: 8192
                 limit:
                   type: integer
                   minimum: 1
@@ -65237,6 +65278,57 @@ paths:
                     nullable: true
         '400':
           description: The body is not valid.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/redacted:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Which records a redaction was already requested for (service-to-service)
+      description: |
+        The record ids among those asked that a redaction (`/conversations/internal/records/redact`) of the org named
+        by the scoped token was already asked for, whether the org's conversations cited the record or only read it. The
+        connectors service's deleted-record sweep asks it for an org whose graph holds no record, so it clears again
+        only the text of records a redaction was requested for. An id here says the request was recorded, not that the
+        text is gone: the request is recorded before the text is cleared. Not callable with a user's bearer token.
+      operationId: internalRedactedConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+      responses:
+        '200':
+          description: The ids among those asked that a redaction was already requested for.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - redacted
+                properties:
+                  redacted:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: The body is not a list of 1 to 200 record ids.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 
@@ -88615,6 +88707,7 @@ paths:
         - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: Those tools also find colleagues, companies and extracted named entities (default: true)
         - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
         - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
+        - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the permission-aware knowledge graph beside the code graph (default: false)
 
         `agentHarness` is optional; when omitted the stored value is kept.
 
@@ -99607,7 +99700,7 @@ paths:
         `page.nextCursor`: an opaque offset into the same deterministic walk, so a cursor from another request
         is harmless; a malformed one is `400`. Paging ends about 5,100 rows into one walk: past that `page.truncated`
         stays true with no `page.nextCursor`. `page.incomplete` is true only when the scan budget ran out before
-        every edge was seen. The scope is the source's own: `code:read` for `code`. A failed access check or store
+        every edge was seen. The scope is the source's own: `code:read` for `code`, `kb:read` for `knowledge`. A failed access check or store
         read is `503`, never an empty graph. Large bodies are gzip-compressed when the client accepts it.
         Answers are never cached (`Cache-Control: private, no-store`).
 
@@ -99624,7 +99717,7 @@ paths:
               type: object
               required: [source, nodeIds]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 nodeIds: { type: array, minItems: 1, maxItems: 20, items: { type: string, minLength: 1, maxLength: 200 } }
                 direction: { type: string, enum: [inbound, outbound, any], default: any }
                 edgeTypes:
@@ -99655,7 +99748,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '404':
           description: No anchor is readable. The same answer for hidden and missing anchors.
           content:
@@ -99676,6 +99769,8 @@ paths:
         - Code Graph
       summary: Find the graph node for a code symbol or file
       description: |
+        With `source: knowledge` the scope is `kb:read`; with `source: code` it is `code:read`.
+
         Turns the address a code search hit or a record page has into a node id for `/graph/expand`. Give
         `recordId`, or `repo` and `filePath`. With `qualifiedName` the answer is that symbol; without it, the
         file's first definition. A hit in test code needs `includeTests: true`. Anything the caller cannot read
@@ -99693,11 +99788,12 @@ paths:
               type: object
               required: [source]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 repo: { type: string, maxLength: 300, description: 'owner/name, name, or <connector>:owner/name' }
                 recordId: { type: string, minLength: 1, maxLength: 200 }
                 filePath: { type: string, minLength: 1, maxLength: 2000 }
                 qualifiedName: { type: string, minLength: 1, maxLength: 2000 }
+                virtualRecordId: { type: string, minLength: 1, maxLength: 200, description: "`knowledge` only." }
                 includeTests: { type: boolean, default: false }
       responses:
         '200':
@@ -99721,7 +99817,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '404':
           description: Nothing readable matches. The same answer for hidden and missing.
           content:
@@ -99798,7 +99894,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '404':
           description: An end is not readable. The same answer for hidden and missing.
           content:
@@ -99813,12 +99909,178 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           $ref: '#/components/responses/CodeGraphUnavailable'
+  /code-graph/entry-points:
+    post:
+      tags:
+        - Code Graph
+      summary: List places to start reading a repository
+      description: |
+        Starting points for a repository's code graph.
+      operationId: listCodeGraphEntryPoints
+      security:
+        - bearerAuth: []
+        - oauth2: [code:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                repo: { type: string, maxLength: 300 }
+                include_tests: { type: boolean, default: false }
+                limit: { type: integer, minimum: 1, maximum: 200 }
+      responses:
+        '200':
+          $ref: '#/components/responses/CodeToolResult'
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
+        '404':
+          $ref: '#/components/responses/CodeGraphNotFound'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+  /code-graph/query:
+    post:
+      tags:
+        - Code Graph
+      summary: Query a code graph
+      description: |
+        Selects symbols from a repository with the code query language.
+      operationId: queryCodeGraph
+      security:
+        - bearerAuth: []
+        - oauth2: [code:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [select]
+              properties:
+                repo: { type: string, maxLength: 300 }
+                include_tests: { type: boolean, default: false }
+                select: { type: string, minLength: 1, maxLength: 1000 }
+                limit: { type: integer, minimum: 1, maximum: 500 }
+      responses:
+        '200':
+          $ref: '#/components/responses/CodeToolResult'
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
+        '404':
+          $ref: '#/components/responses/CodeGraphNotFound'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+  /graph/access-path:
+    post:
+      tags:
+        - Code Graph
+      summary: Explain why a knowledge node is visible
+      description: |
+        The caller's own route to a node: their membership, then the grant. Another person's grants are never listed.
+      operationId: explainGraphAccess
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, nodeId]
+              properties:
+                source: { type: string, enum: [knowledge] }
+                nodeId: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        '200':
+          description: The route, from the caller to the node
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes, edges]
+                properties:
+                  nodes: { $ref: '#/components/schemas/GraphExpandResponse/properties/nodes' }
+                  edges: { type: array, items: { type: object } }
+        '400':
+          description: The body fails validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/GraphForbidden'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+        '404':
+          description: Not readable. The same answer for hidden and missing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /graph/search:
+    post:
+      tags:
+        - Code Graph
+      summary: Find knowledge graph nodes by name
+      description: |
+        Teams and the records, folders and apps the caller can open whose name matches.
+      operationId: searchGraph
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, query]
+              properties:
+                source: { type: string, enum: [knowledge] }
+                query: { type: string, minLength: 1, maxLength: 200 }
+                limit: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: The matching nodes the caller may see
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes]
+                properties:
+                  nodes: { $ref: '#/components/schemas/GraphExpandResponse/properties/nodes' }
+        '400':
+          description: The body fails validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/GraphForbidden'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
   /graph/revalidate:
     post:
       tags:
         - Code Graph
       summary: Check which graph nodes are still visible
       description: |
+        With `source: knowledge` the scope is `kb:read`; with `source: code` it is `code:read`.
+
         Of up to 5,000 node ids a client kept from earlier responses, returns those the caller may still see,
         in the order asked. Ids are checked in batches. Missing, malformed and hidden ids are all simply absent.
         Pass `includeTests: true` when the client shows test code. Answers are never cached.
@@ -99834,7 +100096,7 @@ paths:
               type: object
               required: [source, nodeIds]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 nodeIds: { type: array, minItems: 1, maxItems: 5000, items: { type: string, minLength: 1, maxLength: 200 } }
                 includeTests: { type: boolean, default: false }
       responses:
@@ -99860,7 +100122,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '422':
           description: The connected app's knowledge limit is too large to check.
           content:
@@ -101737,8 +101999,17 @@ paths:
         caller cannot read both give an empty list. With `connectorIds`, only records
         in those apps or collections count.
 
-        An empty `q` lists only the caller, marked `isCurrentUser`. Names match by
-        prefix from 3 characters; 2 characters match a whole name only; an exact name
+        An empty `q` lists the caller first, marked `isCurrentUser`, then other people
+        linked by that role to the searchable (indexed) records the caller can read,
+        newest first. A record's time is its last-modified time at the source, else the
+        time it was last updated here (an upload may carry a date its content states);
+        the newest 500 such records count. `limit` counts the whole result, the
+        caller included, so `limit=1` returns the caller alone. A listed person is named
+        by their name; an exact-email search may not find them (no email, or an address
+        that search does not accept). The caller is listed even when no readable record
+        links them. The order uses only records the caller can read. When the database
+        in use cannot list recent records (PostgreSQL today), an empty `q` returns the
+        caller alone. Names match by prefix from 3 characters; 2 characters match a whole name only; an exact name
         or email is preferred over a prefix. The lookup reads the people the name
         matches, never every record the caller can read, under a time limit: a name
         that cannot be checked in time answers 503, and more of the name narrows it.
@@ -101792,7 +102063,9 @@ paths:
             pattern: '^[A-Za-z0-9_\-:.,]*$'
       responses:
         '200':
-          description: The people, the caller first, then by name.
+          description: >-
+            The people, the caller first. With a name in `q`, the rest by name; with an empty
+            `q`, the rest by their newest searchable record the caller can read, newest first.
           content:
             application/json:
               schema:

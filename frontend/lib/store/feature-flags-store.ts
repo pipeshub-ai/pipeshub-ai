@@ -299,6 +299,10 @@ export const selectDataExplorerEnabled = (s: Pick<FeatureFlagsState, 'dataExplor
 export const selectRecordPreviewCacheEnabled = (s: FeatureFlagsStore) =>
   s.flags?.ENABLE_RECORD_PREVIEW_CACHE !== false;
 
+/** The knowledge graph is off until an admin turns it on in Labs; "not yet loaded" reads as off. */
+export const selectKnowledgeGraphEnabled = (s: Pick<FeatureFlagsState, 'flags'>) =>
+  s.flags?.ENABLE_KNOWLEDGE_GRAPH_VIEW === true;
+
 export type FeatureFlagGate =
   | 'mcp'
   | 'actions'

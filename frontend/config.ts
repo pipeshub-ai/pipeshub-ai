@@ -69,6 +69,9 @@ export type { FeedbackDislikeExtrasProps } from '@/app/(main)/chat/components/me
 // An extra chat filter panel tab and footer content, and the composer's pill row (OSS: none; the pills as they are)
 export { useFilterPanelExtraTab, FilterPanelFooterExtras, AgentPanelFooterExtras } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
 export type { FilterPanelExtraTab, FilterPanelExtrasProps } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
+// More groups of results in the composer's Filters popover, beside People (OSS: none)
+export { useComposerFilterGroups } from '@/app/(main)/chat/components/composer-filters/filter-groups';
+export type { ComposerFilterGroup, ComposerFilterRow, ComposerFilterChosen, ComposerFilterClause, ComposerFilterExtras, ComposerFilterGroupsInput } from '@/app/(main)/chat/components/composer-filters/filter-groups';
 export { SelectedFiltersRow } from '@/app/(main)/chat/components/selected-filters-row';
 export type { SelectedFiltersRowProps } from '@/app/(main)/chat/components/selected-filters-row';
 export { ConversationHeaderOverlay } from '@/app/(main)/chat/components/conversation-header-overlay';

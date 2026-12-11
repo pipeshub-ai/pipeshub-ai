@@ -58,6 +58,8 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    include_paths_filter_field,
+    pinned_revisions_filter_field,
 )
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -203,6 +205,8 @@ class GitHubSyncIncompleteError(SyncIncompleteError, IncompleteSyncError):
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=True,
         ))
         .add_filter_field(exclude_paths_filter_field())
+        .add_filter_field(include_paths_filter_field())
+        .add_filter_field(pinned_revisions_filter_field())
         .add_filter_field(FilterField(
             name=IndexingFilterKey.CODE_FILES.value,
             display_name="Index Code Files",
@@ -321,7 +325,7 @@ class GitHubTeamsConnector(BaseConnector):
         """
         if self.created_by:
             try:
-                creator = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+                creator = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
                 if creator and getattr(creator, "email", None):
                     self.creator_email = creator.email
             except Exception as e:
@@ -439,6 +443,7 @@ class GitHubTeamsConnector(BaseConnector):
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "githubteams", self.connector_id, self.logger
             )
+            self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each repository runs
             self._require_scope_filter()
             self.logger.info("Starting sync of GitHub org members")
             await self.users.sync_users()

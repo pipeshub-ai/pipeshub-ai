@@ -12,6 +12,7 @@ import { ConversationOperation } from '../../../../src/modules/enterprise_search
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { agentArchivesScope, agentListScope, chatListScope, ListScopeEnv, withListScope } from '../helpers/list-scope'
 import { turnDeps } from '../helpers/turn-deps'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
@@ -133,7 +134,7 @@ interface JsonOutcome {
 async function callJson(handler: JsonHandler, req: never): Promise<JsonOutcome> {
   const res = new FakeSSEResponse()
   const next = sinon.stub()
-  await handler(req, res as never, next as never)
+  await inRequestOrg(handler)(req, res as never, next as never)
   await settle()
   return { status: res.statusCode, body: res.jsonBody, error: next.firstCall?.args[0] as JsonOutcome['error'] }
 }
@@ -182,7 +183,7 @@ async function callStream(handler: StreamHandler, req: never): Promise<FakeSSERe
   const res = new FakeSSEResponse()
   openedStreams.push(res)
   const next = sinon.stub()
-  await (handler as (...args: unknown[]) => Promise<void>)(req, res, next)
+  await inRequestOrg(handler as (...args: unknown[]) => Promise<void>)(req, res, next)
   await settle()
   if (next.called) refusals.set(res, next.firstCall.args[0] as Error)
   return res

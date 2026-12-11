@@ -16,7 +16,7 @@ from app.services.graph_db.postgres.base import _pgbool
 from app.services.graph_db.postgres.kg.reader import seeks
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 
     from app.core.db import Tx
 
@@ -25,6 +25,13 @@ MAX_HOPS = 50  # ACCESS_WALK_MAX_DEPTH of the interface
 
 class ReachOverflow(Exception):
     """A bounded read (``record_filter_readable``) reached more than its cap: the caller answers incomplete."""
+
+
+# The memory bound of a bounded walk (``record_filter_readable``), never compared with the answer's ceiling: the groups (and other nodes that are not
+# records the search reads) it holds, one hop's frontier, and the rows of one statement or page. 100k nodes are about 25 MB, as ``dated_scope.READ_BUDGET_FACTOR``
+# notes. The records the search reads are counted against the ceiling after the search's filters (``keep``), page by page.
+WALK_NODE_BOUND = 100_000
+WALK_WORK_FACTOR = 20      # the rows a bounded walk reads in all, in multiples of its node bound (a walk whose paths converge reads nodes again)
 
 
 def over_cap(cap: int | None, n: int) -> None:
@@ -473,6 +480,20 @@ CHILDREN = """/* pipeshub:graph.access_children */ SELECT e.from_coll, e.from_id
     LIMIT $7"""
 
 
+def _paged(sql: str, name: str, after: tuple[int, int], limit: int) -> str:
+    """``sql`` read after a child key (``$after[0]``, ``$after[1]``: the collection and id of the last child of the previous page), in key order, ``limit`` rows (``$limit``)."""
+    key = 'AND e.from_id COLLATE "C" = k.i COLLATE "C" AND e.doc->>\'relationshipType\' = ANY($4::text[])'
+    assert sql.count(key) == 1 and sql.count(f"LIMIT ${limit}") == 1
+    return (sql.replace(key, key + f' AND (e.to_coll COLLATE "C", e.to_id COLLATE "C") > (${after[0]}::text, ${after[1]}::text)')
+            .replace(f"LIMIT ${limit}", f'ORDER BY e.to_coll COLLATE "C", e.to_id COLLATE "C" LIMIT ${limit}').replace("pipeshub:graph.access_children", name, 1))
+
+
+# The children of one parent a page at a time, for a parent with more than a page of them: the statements above with a keyset on the child key ($8 and $9 of
+# CHILDREN, $6 and $7 of CHILDREN_OPEN).
+CHILDREN_PAGE = _paged(CHILDREN, "pipeshub:graph.access_children_page", (8, 9), 7)
+CHILDREN_OPEN_PAGE = _paged(CHILDREN_OPEN, "pipeshub:graph.access_children_open_page", (6, 7), 5)
+
+
 async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list[str], app_id: str = "", *,
                 cap: int | None = None) -> set[Node]:
     """The nodes below ``starts`` over hierarchy edges, a level at a time (``MAX_HOPS``, as the walks up). The statement holds the whole hop rule of
@@ -519,20 +540,143 @@ async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list
     return reached
 
 
-async def records_below_app(tx: Tx, org: str, app_id: str, granted: set[str], *, opens: bool, cap: int | None = None) -> set[str]:
+class _ReadBefore:
+    """A bounded sketch of the nodes whose children a walk has read (two hashes into a fixed bit array, 16 MB at the production bound): ``seen`` says whether a node was
+    asked about before. It has false positives (a first read counted as a repeat, a few in a hundred at the bound) and no false negatives."""
+
+    def __init__(self, nodes: int) -> None:
+        self.bits = min(1 << 28, max(1 << 20, 64 * min(nodes, 1 << 24)))
+        self.array = bytearray(self.bits // 8 + 1)
+
+    def seen(self, node: Node) -> bool:
+        """Whether ``node`` was asked about before; remembers it."""
+        before = True
+        for key in (hash(node), hash((node[1], node[0], 1))):
+            at = key % self.bits
+            mask = 1 << (at & 7)
+            if not self.array[at >> 3] & mask:
+                before = False
+                self.array[at >> 3] |= mask
+        return before
+
+
+async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list[str], app_id: str, *, cap: int,
+                     keep: Callable[[set[str]], Awaitable[set[str]]]) -> tuple[set[Node], set[str]]:
+    """``_down`` for a bounded read: the nodes below ``starts`` that are not records (the groups and anything else the walk goes through) and the ids of the
+    records ``keep`` admits (the search's filters and dates). The walk goes depth first, a statement's children at a time: the records of a statement are decided by
+    ``keep`` at once, and only the admitted ones are kept and counted against ``cap``. A record the filters drop is followed (it may have children) but held only
+    while its children are read, so what the walk holds is the other nodes it went through (at most ``WALK_NODE_BOUND``) and a page of ``WALK_NODE_BOUND`` child
+    rows for each level of one path down, whatever ``cap`` is. A parent with more children than a page is read by keyset, so its number of children bounds nothing.
+    A node is read again when a shorter path reaches it (``seen`` holds the shallowest depth of each node the walk keeps), and a dropped record reached by two paths is read
+    twice: the rows a node's children are read again for (a repeat, told by a bounded sketch of the nodes already read) are bounded by ``WALK_WORK_FACTOR`` pages, so a
+    walk whose paths converge answers incomplete rather than read without end; the first read of each node is not charged, so a tree of any size is read whole. The caller's
+    own allowance (``cap``, as the unbounded read of a search with no kind index passes it) widens the bound on the nodes held and the repeat reads, never narrows it."""
+    held = max(WALK_NODE_BOUND, cap)
+    work = 0
+    seen: dict[Node, int] = dict.fromkeys(starts, 0)
+    others: set[Node] = set()
+    kept: set[str] = set()
+
+    read_before = _ReadBefore(WALK_WORK_FACTOR * held)
+
+    def count(rows: list[Any], repeated: float) -> None:
+        """Charge the share of ``rows`` that is a repeat read against the work bound."""
+        nonlocal work
+        work += int(len(rows) * repeated + 0.999)
+        over_cap(WALK_WORK_FACTOR * held, work)
+
+    async def pages(pairs: list[Node]) -> AsyncIterator[list[Any]]:
+        """The children rows of ``pairs``, at most ``WALK_NODE_BOUND`` at a time. A statement cut at a page is read again a parent at a time, each parent by keyset on its
+        children, so no statement holds more than a page and a parent of any number of children is read whole."""
+        async with seeks(tx):
+            if mode == "open":
+                rows = await tx.fetch(CHILDREN_OPEN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, WALK_NODE_BOUND)
+            else:
+                rows = await tx.fetch(CHILDREN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND)
+        again = {parent: read_before.seen(parent) for parent in pairs}
+        count(rows, sum(again.values()) / len(pairs))
+        if len(rows) < WALK_NODE_BOUND:
+            yield rows
+            return
+        for parent in pairs:
+            after = ("", "")
+            while True:
+                async with seeks(tx):
+                    if mode == "open":
+                        page = await tx.fetch(CHILDREN_OPEN_PAGE, org, [parent[0]], [parent[1]], _HIER_TYPES, WALK_NODE_BOUND, *after)
+                    else:
+                        page = await tx.fetch(CHILDREN_PAGE, org, [parent[0]], [parent[1]], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND, *after)
+                count(page, 1.0 if again[parent] else 0.0)
+                if page:
+                    yield page
+                if len(page) < WALK_NODE_BOUND:
+                    break
+                after = (page[-1]["to_coll"], page[-1]["to_id"])
+
+    async def below(parents: list[Node], depth: int) -> None:
+        if depth > MAX_HOPS:
+            return
+        for k in range(0, len(parents), _CHUNK):
+            async for rows in pages(parents[k:k + _CHUNK]):
+                children: dict[Node, bool] = {}      # the new nodes of this page, and whether the walk goes on below each
+                for r in rows:
+                    child = (r["to_coll"], r["to_id"])
+                    if seen.get(child, depth + 1) > depth and child not in children:
+                        children[child] = not (r["model"] == "RECORD_GROUP_LEVEL" and r["cid"] == app_id)
+                decided = await keep({i for c, i in children if c == "records"}) if any(c == "records" for c, _ in children) else set()
+                kept.update(decided)
+                over_cap(cap, len(kept))
+                for child in children:
+                    if child[0] != "records":
+                        others.add(child)
+                        seen[child] = depth
+                    elif child[1] in decided:
+                        seen[child] = depth
+                over_cap(held, len(others))
+                await below([c for c, follow in children.items() if follow], depth + 1)
+
+    await below(list(starts), 1)
+    return others, kept
+
+
+async def records_below_app(tx: Tx, org: str, app_id: str, granted: set[str], *, opens: bool, cap: int | None = None,
+                            keep: Callable[[set[str]], Awaitable[set[str]]] | None = None) -> set[str]:
     """Ids of the records ``from_app`` would take up to ``app_id`` (so ``accessible_rows`` admits them): the walk down from the app, with the hop rule
-    of an app that opens everything (``opens``) or of one that does not. A record of another connector below it is only this app's to the caller to drop."""
+    of an app that opens everything (``opens``) or of one that does not. A record of another connector below it is only this app's to the caller to drop.
+    With ``keep`` (and ``cap``), only the records ``keep`` admits are returned and counted against ``cap`` (see ``_down_kept``)."""
+    if keep is not None and cap is not None:
+        return (await _down_kept(tx, org, [("apps", app_id)], "open" if opens else "app", sorted(granted), app_id, cap=cap, keep=keep))[1]
     return {i for c, i in await _down(tx, org, [("apps", app_id)], "open" if opens else "app", sorted(granted), app_id, cap=cap) if c == "records"}
 
 
+async def _group_members_kept(tx: Tx, org: str, groups: list[str], cap: int, keep: Callable[[set[str]], Awaitable[set[str]]]) -> set[str]:
+    """The records that belong to ``groups`` and that ``keep`` admits, read a page of ``WALK_NODE_BOUND`` ids at a time (keyset on the record id); counted against ``cap``."""
+    kept: set[str] = set()
+    after = ""
+    while True:
+        rows = await tx.fetch("""/* pipeshub:graph.access_group_members */ SELECT DISTINCT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
+            AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' AND e.to_id = ANY($2::text[]) AND e.from_id > $3 ORDER BY e.from_id LIMIT $4""",
+                              org, groups, after, WALK_NODE_BOUND)
+        if not rows:
+            return kept
+        kept |= await keep({r["from_id"] for r in rows})
+        over_cap(cap, len(kept))
+        if len(rows) < WALK_NODE_BOUND:
+            return kept
+        after = rows[-1]["from_id"]
+
+
 async def reachable_records(tx: Tx, org: str, access: dict[str, Any], app_ids: list[str], *,
-                            cap: int | None = None) -> tuple[set[str], dict[str, set[str]]]:
+                            cap: int | None = None, keep: Callable[[set[str]], Awaitable[set[str]]] | None = None) -> tuple[set[str], dict[str, set[str]]]:
     """Ids of the records of the record-level apps ``app_ids`` that an arm of ``accessible_rows`` could admit, found by walking down from what the
     user reaches: the app itself, the records and groups granted to them, and the groups that declare a scope. Never more than the arms: the final decision
     stays with ``accessible_rows``; this only keeps the candidates to what the user can reach, not to everything in the app. Also, per app, the part
     that ``from_app`` itself reaches (``records_below_app``), which needs no further check. With ``cap``, raises ``ReachOverflow`` once more than
-    ``cap`` nodes are reached (``record_filter_readable``)."""
+    ``cap`` nodes are reached (``record_filter_readable``). With ``keep`` as well, each record the walk reaches is decided by the search's filters and dates as
+    it is read (``_down_kept``, ``_group_members_kept``), and ``cap`` counts the records admitted: what the walk holds is bounded by ``WALK_NODE_BOUND``, not by the
+    answer."""
     granted = Grants(g for ids in access["by_connector"].values() for g in ids)
+    bounded = cap is not None and keep is not None      # the search's filters decide each record the walk reaches (``keep``) and ``cap`` counts the admitted ones
     out: set[str] = set()
     sure: dict[str, set[str]] = {}
     for app_id in app_ids:
@@ -542,21 +686,31 @@ async def reachable_records(tx: Tx, org: str, access: dict[str, Any], app_ids: l
         info = await _info(tx, org, seeds)
         open_seeds = [n for n in seeds if (v := info.get(n)) and v["cid"] == app_id and not v["deleted"] and v["rule"] == "OPEN"]
         declared = await _declared_groups(tx, org, app_id)
-        sure[app_id] = await records_below_app(tx, org, app_id, granted, opens=False, cap=cap)
-        reached = {*open_seeds, *(("records", i) for i in sure[app_id]), *await _down(tx, org, open_seeds, "seed", sorted(granted), cap=cap)}
+        sure[app_id] = await records_below_app(tx, org, app_id, granted, opens=False, cap=cap, keep=keep if bounded else None)
+        if bounded:
+            _, below_seeds = await _down_kept(tx, org, open_seeds, "seed", sorted(granted), "", cap=cap, keep=keep)       # type: ignore[arg-type]
+            reached = set(sure[app_id]) | below_seeds | await keep({i for c, i in open_seeds if c == "records"})            # type: ignore[misc]
+        else:
+            reached_nodes = {*open_seeds, *(("records", i) for i in sure[app_id]), *await _down(tx, org, open_seeds, "seed", sorted(granted), cap=cap)}
+            reached = {i for c, i in reached_nodes if c == "records"}
         if declared:     # a declared group that is granted, or that the app reaches, opens the groups below it and what belongs to them
             ok = {g for g in declared if g in granted}
             rest = [g for g in declared if g not in ok]
             if rest:
                 ok |= {r["sid"] for r in await from_app(tx, org, rest, ["recordGroups"] * len(rest), [app_id] * len(rest), [False] * len(rest), granted)}
-            below = await _down(tx, org, [("recordGroups", g) for g in sorted(ok)], "group", [], cap=cap)
-            groups = sorted({*ok, *(i for _, i in below)})
-            members = await tx.fetch("""/* pipeshub:graph.access_group_members */ SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
-                AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' AND e.to_id = ANY($2::text[]) LIMIT $3""", org, groups, None if cap is None else cap + 1)
-            over_cap(cap, len(members))      # a cut list (rows, not records) answers incomplete
-            for r in members:
-                reached.add(("records", r["from_id"]))
-        out |= {i for c, i in reached if c == "records"}
+            if bounded:
+                below_groups, _ = await _down_kept(tx, org, [("recordGroups", g) for g in sorted(ok)], "group", [], "", cap=cap, keep=keep)   # type: ignore[arg-type]
+                groups = sorted({*ok, *(i for _, i in below_groups)})
+                reached |= await _group_members_kept(tx, org, groups, cap, keep)         # type: ignore[arg-type]
+            else:
+                below = await _down(tx, org, [("recordGroups", g) for g in sorted(ok)], "group", [], cap=cap)
+                groups = sorted({*ok, *(i for _, i in below)})
+                members = await tx.fetch("""/* pipeshub:graph.access_group_members */ SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
+                    AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' AND e.to_id = ANY($2::text[]) LIMIT $3""",
+                                         org, groups, None if cap is None else cap + 1)
+                over_cap(cap, len(members))      # a cut list (rows, not records) answers incomplete
+                reached |= {r["from_id"] for r in members}
+        out |= reached
         over_cap(cap, len(out))
     return out, sure
 

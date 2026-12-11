@@ -742,7 +742,9 @@
     "docs": "문서",
     "enterprise": {
       "label": "Enterprise에서 제공",
+      "labelBusiness": "Business 및 Enterprise에서 제공",
       "tooltip": "PipesHub Enterprise Edition에 포함",
+      "tooltipBusiness": "Business 플랜과 PipesHub Enterprise Edition에 포함",
       "short": "EE"
     },
     "errorBoundary": {
@@ -1175,6 +1177,7 @@
     "copiedAsText": "텍스트로 복사됨",
     "citations": "인용",
     "citationUnavailable": "이 출처에 액세스할 수 없습니다",
+    "citationDeleted": "삭제된 출처",
     "artifactUnavailable": "이 파일에 액세스할 수 없습니다",
     "showMoreCitations_one": "인용 {{count}}개 더 보기",
     "showMoreCitations_other": "인용 {{count}}개 더 보기",
@@ -2289,7 +2292,13 @@
       "peopleError": "사람을 불러오지 못했습니다. 다시 시도하세요.",
       "unnamedPerson": "이름 없는 사용자",
       "otherPeople": "사용자",
-      "peopleLimit_other": "작성자는 최대 {{count}}명까지 선택할 수 있습니다."
+      "peopleLimit_other": "작성자는 최대 {{count}}명까지 선택할 수 있습니다.",
+      "searchPeople": "사람 검색",
+      "groupPeople": "사람",
+      "cleared": "필터를 지웠습니다",
+      "clearedDescription": "다음 질문은 더 이상 작성자로 제한되지 않습니다.",
+      "removeChip": "{{name}} 제거",
+      "selectedCount_other": "{{count}}개 선택됨"
     },
     "quickFilters": {
       "tab": "빠른 필터",
@@ -2705,12 +2714,13 @@
           "included": "포함",
           "notIncluded": "포함되지 않음",
           "communityHas": {
-            "permissionSync": "라이선스 키가 필요해지면 각 커넥터를 만든 사람으로 제한",
+            "permissionSync": "라이선스 키가 필요해지면 21일의 유예 기간 후 각 커넥터를 만든 사람으로 제한",
             "samlSso": "비밀번호, 이메일 일회용 코드, Google, Microsoft",
             "scim": "수동 사용자 관리",
             "collaborativeChat": "읽기용 채팅 공유",
             "groups": "팀",
-            "oidc": "Google, Microsoft"
+            "oidc": "Google, Microsoft",
+            "personalConnectors": "라이선스 키가 필요해지면 21일의 유예 기간 후 앱당 최대 5명"
           }
         },
         "faq": {
@@ -2721,7 +2731,7 @@
           },
           "proVsEnterprise": {
             "question": "Business와 Enterprise Edition의 차이는 무엇인가요?",
-            "answer": "Business는 온라인으로 구매하는 이 설치용 라이선스 키로, 권한 동기화와 SAML 로그인을 켭니다. Enterprise Edition은 저희 팀이 함께 설정하는 별도 빌드로, Business의 모든 기능에 이 페이지의 나머지 기능이 더해집니다."
+            "answer": "Business는 온라인으로 구매하는 이 설치용 라이선스 키로, 권한 동기화와 SAML 로그인을 켜고 개인 커넥터 제한을 없앱니다. Enterprise Edition은 저희 팀이 함께 설정하는 별도 빌드로, Business의 모든 기능에 이 페이지의 나머지 기능이 더해집니다."
           },
           "getPro": {
             "question": "Business는 어떻게 받나요?",
@@ -2798,6 +2808,22 @@
           "oidc": {
             "name": "OpenID Connect(OIDC) 로그인",
             "description": "모든 OpenID Connect 공급자로 로그인합니다."
+          },
+          "personalConnectors": {
+            "name": "모두를 위한 개인 커넥터",
+            "description": "다른 사람이 공유한 항목까지 가져오는 커넥터의 앱(예: 메일함, 드라이브)에 누구나 자신의 계정을 연결할 수 있습니다."
+          },
+          "quickFilters": {
+            "name": "빠른 필터",
+            "description": "소스, 작업, MCP 도구 묶음을 이름으로 저장해 어떤 채팅에서든 사용하고, 사용자 및 팀과 공유하세요."
+          },
+          "serviceAccountScopes": {
+            "name": "서비스 계정의 세부 권한",
+            "description": "client credentials를 사용하는 애플리케이션을 선택한 소스, 공간, 폴더, 파일로 제한합니다."
+          },
+          "semanticCache": {
+            "name": "시맨틱 캐싱",
+            "description": "이전의 유사한 검색 결과를 재사용해 일관된 답변과 더 빠른 반복 검색을 제공합니다. 재사용할 때마다 해당 사용자가 볼 수 있는 항목인지 확인합니다."
           }
         }
       },
@@ -4268,9 +4294,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML 싱글 사인온 및 OpenID Connect",
-        "description": "Okta, OneLogin 또는 기타 SAML 2.0·OpenID Connect ID 공급자로 로그인하도록 합니다."
+      "lockedSaml": {
+        "title": "SAML 싱글 사인온",
+        "description": "Okta, OneLogin 또는 기타 SAML 2.0 ID 공급자로 로그인하도록 합니다."
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect 로그인",
+        "description": "모든 OpenID Connect ID 공급자로 로그인하도록 합니다."
       }
     },
     "connectors": {
@@ -6825,7 +6855,7 @@
       },
       "on": "켜짐",
       "off": "꺼짐",
-      "notEnforced": "이 버전은 아직 라이선스 키가 필요하지 않으므로 모든 기능이 계속 켜져 있습니다.",
+      "notEnforced": "이 버전은 아직 라이선스 키가 필요하지 않으므로 권한 동기화가 계속 켜져 있습니다. SAML 로그인에는 이를 포함하는 키가 필요합니다.",
       "installTitle": "라이선스 키 설치",
       "installDescription": "라이선스 키 파일의 내용을 붙여넣거나 파일을 업로드하세요. 현재 사용 중인 키는 이 페이지의 상태에 표시됩니다.",
       "keyLabel": "라이선스 키",
@@ -6892,7 +6922,7 @@
         "renewsOn": "{{date}}에 갱신",
         "cancelledEndsOn": "취소됨, {{date}}에 종료",
         "pastDue": "마지막 결제가 실패했습니다. 라이선스를 유지하려면 구독 관리에서 카드를 업데이트하세요.",
-        "revoked": "이 구독은 취소되었습니다. 여기 있는 키는 종료일까지, 그 후 14일의 유예 기간 동안 작동합니다.",
+        "revoked": "이 구독은 취소되었습니다. 여기 있는 키는 종료일까지, 그 후 유예 기간 동안 작동합니다.",
         "changeSeats": "좌석 변경",
         "seatsChanged": "좌석이 변경되었습니다. 새 키가 설치되었습니다.",
         "manageSubscription": "구독 관리",
@@ -7986,6 +8016,12 @@
       "refusedNotAllowed": "이 작업이 실행되는 대상자만 보낼 내용을 바꿀 수 있습니다. 요청대로 허용하거나 거부할 수 있습니다.",
       "refusedNotOffered": "이 요청은 편집할 수 없습니다. 요청대로 허용하거나 거부하세요."
     },
+    "notApprovable": {
+      "sharedSources": "이 채팅은 공유되어 있고 이 답변은 여기 있는 모든 사람이 열 수 없는 출처를 사용했으므로, 이 작업은 여기에서 실행할 수 없습니다.",
+      "sharedAnswer": "누군가 회원님과만 공유한 답변을 전달하게 되므로, 이 작업은 여기에서 실행할 수 없습니다.",
+      "sharedSkill": "이 채팅은 공유되어 있고 이 답변은 여기 있는 모든 사람이 열 수 없는 출처를 사용했으므로, 스킬을 여기에 저장할 수 없습니다.",
+      "refused": "이 작업은 이 채팅에서 실행할 수 없습니다. 거부할 수 있습니다."
+    },
     "externalPolicy": {
       "why": "조직의 정책 시스템이 이 작업을 사람이 승인하도록 요청했습니다. 결정하기 전까지는 아무것도 실행되지 않습니다."
     },
@@ -8350,6 +8386,7 @@
       "partial": "일부 연결 그룹을 불러오지 못했습니다. 다시 시도하세요."
     },
     "title": "코드 그래프",
+    "knowledgeTitle": "지식 그래프",
     "ui": {
       "back": "뒤로",
       "forward": "앞으로",
@@ -8419,8 +8456,21 @@
       "relationshipsHint": "하나를 클릭하면 해당 연결만 표시합니다.",
       "familiesLabel": "표시된 연결",
       "moreRow": "더 보기",
+      "moreCount": "+{{n}}개 더",
+      "help": "이 보기에 대해",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "그래프",
+      "hideDetails": "세부 정보 숨기기",
+      "showDetails": "세부 정보 표시",
+      "backHint": "이 노드 전에 연 노드",
+      "forwardHint": "이 노드 다음에 연 노드",
+      "collapse": "접기",
+      "includeTestsShort": "테스트",
+      "nodeMenu": "노드 메뉴",
+      "rightClick": "마우스 오른쪽 클릭",
+      "zoomTo": "노드로 확대",
+      "loadMore": "더 불러오기"
     },
     "capped": "그림에는 이 보기의 일부만 표시됩니다. 표에는 모두 나열됩니다.",
     "crowded": "이 보기가 복잡해지고 있습니다. 필터로 좁히세요.",
@@ -8508,6 +8558,58 @@
       "CONTAINS": {
         "out": "포함",
         "in": "포함됨"
+      },
+      "PARENT_CHILD": {
+        "out": "포함함",
+        "in": "내부에 있음"
+      },
+      "userAppRelation": {
+        "out": "접근 권한 있음",
+        "in": "접근하는 사용자"
+      },
+      "memberOf": {
+        "out": "소속",
+        "in": "구성원"
+      },
+      "mentionsEntity": {
+        "out": "언급함",
+        "in": "언급됨"
+      },
+      "belongsToTopic": {
+        "out": "주제에 속함",
+        "in": "의 주제"
+      },
+      "belongsToCategory": {
+        "out": "카테고리에 속함",
+        "in": "의 카테고리"
+      },
+      "belongsToLanguage": {
+        "out": "언어에 속함",
+        "in": "의 언어"
+      },
+      "belongsToDepartment": {
+        "out": "부서에 속함",
+        "in": "의 부서"
+      },
+      "ATTACHMENT": {
+        "out": "첨부 파일 있음",
+        "in": "첨부된 대상"
+      },
+      "SIBLING": {
+        "out": "형제 항목",
+        "in": "형제 항목"
+      },
+      "LINKED_TO": {
+        "out": "연결됨",
+        "in": "연결한 항목"
+      },
+      "CREATED_BY": {
+        "out": "작성자",
+        "in": "작성한 항목"
+      },
+      "AUTHORED_BY": {
+        "out": "저자",
+        "in": "작성한 항목"
       }
     },
     "code": {
@@ -8515,7 +8617,15 @@
       "loading": "코드를 불러오는 중…",
       "failed": "코드를 불러오지 못했습니다.",
       "open": "저장소에서 열기",
-      "atLine": "{{n}}행의 코드"
+      "atLine": "{{n}}행의 코드",
+      "lead": "이름을 알 필요가 없습니다. 아래에서 시작점을 열면 그 지점부터 그래프가 그려집니다.",
+      "noRepos": "아직 동기화된 저장소가 없습니다. 코드 저장소를 연결하고 동기화가 끝나면 여기로 돌아오세요.",
+      "finding": "이 저장소의 시작점을 찾는 중…",
+      "noStart": "이 저장소에서는 아직 열 수 있는 항목이 없습니다.",
+      "optionalSearch": "이름을 이미 알고 있다면 검색할 수 있습니다.",
+      "directions": "둘 다는 양쪽을 모두 보여 줍니다. 사용하는 곳은 이것을 사용하는 코드만, 사용하는 대상은 이것이 사용하는 코드만 보여 줍니다. 뒤로와 앞으로는 이미 연 노드를 차례로 이동합니다.",
+      "searchTitle": "코드 찾기",
+      "startTitle": "또는 저장소에서 시작하기"
     },
     "path": {
       "start": "연결 방식 찾기",
@@ -8528,6 +8638,51 @@
       "none": "볼 수 있는 코드에서 최대 6단계 안에 두 심볼을 잇는 경로가 없습니다.",
       "limited": "모든 연결을 확인하기 전에 검색이 멈췄고, 확인한 범위에서는 경로를 찾지 못했습니다. 더 먼 곳에서 두 심볼이 이어져 있을 수 있습니다.",
       "back": "그래프로 돌아가기"
+    },
+    "knowledge": {
+      "why": "이 항목이 왜 보이나요?",
+      "step": "단계",
+      "tab": "지식",
+      "codeTab": "코드",
+      "lead": "자신 또는 검색에서 시작하세요. 그림은 한 단계씩 확장됩니다.",
+      "search": "레코드, 사람, 주제 검색",
+      "finding": "찾는 중…",
+      "find": "찾기",
+      "me": "나",
+      "apps": "앱에서 시작",
+      "none": "읽을 수 있는 항목 중 일치하는 것이 없습니다.",
+      "searchFailed": "검색을 완료하지 못했습니다.",
+      "related": "관련 항목",
+      "relatedLoading": "이웃 항목을 찾는 중…",
+      "relatedFailed": "이웃 항목을 불러오지 못했습니다.",
+      "relatedEmpty": "한 단계 거리에 읽을 수 있는 다른 항목이 없습니다.",
+      "open": "그래프에서 열기",
+      "group": {
+        "in": "들어오는 링크",
+        "out": "나가는 링크"
+      },
+      "links": "링크",
+      "folder": "폴더",
+      "file": "파일",
+      "emptyNode": "아직 이 안에 아무것도 없습니다.",
+      "connector": {
+        "KB": "컬렉션"
+      },
+      "kind": {
+        "record_group": "그룹",
+        "topic": "주제",
+        "category": "카테고리",
+        "subcategory": "하위 카테고리",
+        "department": "부서",
+        "language": "언어",
+        "named_entity": "개체명",
+        "user": "사람",
+        "person": "사람",
+        "team": "팀",
+        "group": "그룹",
+        "role": "역할"
+      },
+      "retry": "다시 시도"
     }
   },
   "accessNotice": {
@@ -11312,7 +11467,9 @@
     "graceKeyEnded": "라이선스 키가 {{ended}}에 종료되었습니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터는 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후 새 키가 없으면 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
     "openLicensePage": "라이선스 설정 열기",
     "seatsOver": "설치에 활성 사용자가 {{used}}명 있으며, 라이선스는 {{seats}}명까지 허용합니다. 새 사용자는 {{date}}까지 추가할 수 있습니다.",
-    "seatsRefusing": "설치의 사용자 수가 라이선스 한도를 초과했습니다. 사용자를 제거하거나 더 많은 사용자를 허용하는 키를 설치할 때까지 새 사용자를 추가할 수 없습니다."
+    "seatsRefusing": "설치의 사용자 수가 라이선스 한도를 초과했습니다. 사용자를 제거하거나 더 많은 사용자를 허용하는 키를 설치할 때까지 새 사용자를 추가할 수 없습니다.",
+    "syncEndingKeyEnded": "라이선스 키가 {{ended}}에 종료되었습니다. 키의 유예 기간 덕분에 회사 전체 커넥터는 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후 새 키가 없으면 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
+    "syncEndingKeyEnds": "라이선스 키가 {{ended}}에 종료됩니다. 키의 유예 기간까지 회사 전체 커넥터는 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후 새 키가 없으면 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다."
   },
   "apiError": {
     "cancelled": "요청이 취소되었습니다.",

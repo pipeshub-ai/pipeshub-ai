@@ -30,6 +30,8 @@ class CONFIG:
     # use their own per-agent `sendUserContext` field instead of this flag.
     ENABLE_USER_CONTEXT = "ENABLE_USER_CONTEXT"
     ENABLE_KNOWLEDGE_PUBLICATIONS = "ENABLE_KNOWLEDGE_PUBLICATIONS"
+    # The knowledge tab of the graph page. Defaults to disabled; admins turn it on in Labs.
+    ENABLE_KNOWLEDGE_GRAPH_VIEW = "ENABLE_KNOWLEDGE_GRAPH_VIEW"
     # The org's agent harness (ADR-OPS-08), with the server switch AGENT_HARNESS_WORKER_ENABLED: read only through
     # ``is_agent_harness_on``. Defaults to disabled; admins turn it on in Labs.
     ENABLE_AGENT_HARNESS = "ENABLE_AGENT_HARNESS"

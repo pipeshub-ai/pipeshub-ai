@@ -109,6 +109,9 @@ def routes_approval(reason: Mapping[str, JsonValue] | None) -> bool:
     """Whether ``reason`` is an edition rule's that names who approves, which another ask's reason never replaces."""
     return reason is not None and reason.get("rule") in _ROUTING_RULES
 _OWN_SPACE: Final[frozenset[str]] = frozenset({"none", "self"})
+# The reason's field naming an ask approving can't make run here (``reason_for_journal``): one of the contract's
+# ``NOT_APPROVABLE_REASONS``. Set by the host, which alone knows its own checks (``app.harness.not_approvable``).
+NOT_APPROVABLE_FIELD: Final = "notApprovable"
 FLOW_DENIAL: Final = (
     FLOW_RULE,
     "denied: this run has read private data, and this tool would send it outside the organization",
@@ -221,6 +224,7 @@ def reason_for_journal(
     external_policy: bool = False,
     edit_order: bool = False,
     args_digest: bool = False,
+    not_approvable: bool = False,
 ) -> Mapping[str, JsonValue] | None:
     """``reason`` as the journal of a claim accepts it (QA6-F6). One that names rule layers takes it whole. An older
     one refuses a field or a rule its schema does not list, and the commit with it: it gets the two rules it knows
@@ -230,7 +234,9 @@ def reason_for_journal(
     offer (``editable``, AP-06) only reaches a journal that accepts an edited approval, and the tool's argument order
 with it (``fieldOrder``, WP-56) only one that also names ``approval_edit_order``. The policy webhook's rule
     (G-40) only reaches a journal that names it; elsewhere the card shows the call alone, as before it was named. The call's ``argsDigest`` (R38-AUTHZ) only reaches a journal that names
-    ``approval_args_digest``."""
+    ``approval_args_digest``. ``notApprovable`` (an ask approving can't make run here) only reaches a journal that names
+    ``approval_not_approvable``; elsewhere the card offers Allow as before, and the check that refuses the call still
+    refuses it once approved."""
     edition_feature = _EDITION_RULES.get(str(reason.get("rule")))
     if edition_feature is not None and edition_feature not in edition_features:
         return None
@@ -245,6 +251,8 @@ with it (``fieldOrder``, WP-56) only one that also names ``approval_edit_order``
         reason = {key: value for key, value in reason.items() if key != "fieldOrder"}
     if not args_digest and "argsDigest" in reason:
         reason = {key: value for key, value in reason.items() if key != "argsDigest"}
+    if not not_approvable and NOT_APPROVABLE_FIELD in reason:
+        reason = {key: value for key, value in reason.items() if key != NOT_APPROVABLE_FIELD}
     if layers:
         return reason
     if reason.get("rule") not in _UNLAYERED_RULES:
@@ -803,6 +811,7 @@ __all__ = [
     "EXPLAINED_EVENT",
     "FLOW_DENIAL",
     "FLOW_RULE",
+    "NOT_APPROVABLE_FIELD",
     "WEB_ADDRESS_DENIAL",
     "WEB_ADDRESS_RULE",
     "VouchesAddress",

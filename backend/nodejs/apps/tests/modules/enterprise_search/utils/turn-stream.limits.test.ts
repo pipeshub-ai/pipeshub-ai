@@ -10,7 +10,7 @@ import {
   RunWatchdog,
 } from '../../../../src/modules/enterprise_search/utils/turn-stream'
 import { settle } from '../controller/chat-test-harness'
-import { appConfig, delta, finalAnswer, flows, startStream } from '../controller/streaming-flows'
+import { appConfig, delta, finalAnswer, flows, startStream, asOwnerRequest } from '../controller/streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -153,7 +153,7 @@ describe('run limits', () => {
         const run = await startStream(flow)
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('Still '))
         await settle()
-        clock.tick(40 * 60_000)
+        asOwnerRequest(() => clock.tick(40 * 60_000))
         await settle(20)
 
         expect(run.res.writableEnded).to.equal(false)
@@ -170,10 +170,10 @@ describe('run limits', () => {
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('Three '))
         await settle()
 
-        clock.tick(55_000)
+        asOwnerRequest(() => clock.tick(55_000))
         await settle()
         expect(run.res.writableEnded).to.equal(false)
-        clock.tick(5_000)
+        asOwnerRequest(() => clock.tick(5_000))
         await settle(20)
 
         expect(run.res.eventsOf('RUN_ERROR').map((e) => [e.data.code, e.data.message])).to.deep.equal([
@@ -189,7 +189,7 @@ describe('run limits', () => {
       it('records an error when a run that timed out had no text', async () => {
         withLimits(SILENCE)
         const run = await startStream(flow)
-        clock.tick(60_000)
+        asOwnerRequest(() => clock.tick(60_000))
         await settle(20)
 
         expect(run.res.eventsOf('RUN_ERROR').map((e) => e.data.code)).to.deep.equal(['timeout'])
@@ -200,7 +200,7 @@ describe('run limits', () => {
       it('keeps a run going on heartbeats alone without a lease, and saves it when it finishes', async () => {
         const run = await startStream(flow)
         for (let i = 0; i < 40; i += 1) {
-          clock.tick(15_000)
+          asOwnerRequest(() => clock.tick(15_000))
           run.ai.send('HEARTBEAT')
           await settle()
         }
@@ -222,7 +222,7 @@ describe('run limits', () => {
         const run = await startStream(flow)
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('Ask secret'))
         await settle()
-        clock.tick(60_000)
+        asOwnerRequest(() => clock.tick(60_000))
         await settle(20)
 
         expect(redactStopped.calledOnce).to.equal(true)
@@ -239,11 +239,11 @@ describe('run limits', () => {
         const run = await startStream(flow)
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('Partly'))
         await settle()
-        clock.tick(15_000)
+        asOwnerRequest(() => clock.tick(15_000))
         run.ai.send('HEARTBEAT')
         await settle()
         expect(run.res.writableEnded).to.equal(false)
-        clock.tick(15_000)
+        asOwnerRequest(() => clock.tick(15_000))
         await settle(20)
 
         expect(runLimits.calledOnce).to.equal(true)
@@ -257,7 +257,7 @@ describe('run limits', () => {
         const run = await startStream(flow)
         run.ai.send('RUN_FINISHED', finalAnswer('Done, then silence.'))
         await settle()
-        clock.tick(60_000)
+        asOwnerRequest(() => clock.tick(60_000))
         await settle(20)
 
         expect(run.res.eventsOf('RUN_ERROR')).to.deep.equal([])

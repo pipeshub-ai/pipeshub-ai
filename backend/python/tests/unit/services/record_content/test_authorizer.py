@@ -610,3 +610,34 @@ async def test_otherwise_a_grant_on_another_record_still_grants() -> None:
     access = _EdgesGrantNoChatContent(False)
     await _authorize(graph, access, _stored_record(is_deleted=False))
     assert access.asked == 0
+
+
+class _ChatReaders:
+    """An access under which an edge on chat content grants nothing; it reads ``readers`` (record ids) itself."""
+
+    graph_grants_chat_content = False
+
+    def __init__(self, readers: set[str]) -> None:
+        self.readers = set(readers)
+
+    async def can_read_chat_content(self, graph, *, record, **_: object) -> bool:
+        return record.id in self.readers
+
+
+def _chat_attachment(record_id: str) -> object:
+    record = _make_record(record_id=record_id)
+    record.connector_name = "ATTACHMENTS"
+    return record
+
+
+@pytest.mark.asyncio
+async def test_the_batch_check_applies_the_chat_content_rule_as_authorize_does() -> None:
+    """An edge alone on a chat attachment does not make it readable in the batch; the access's own reader is."""
+    records = {rid: _chat_attachment(rid) for rid in ("edge-only", "reader")}
+    records["doc"] = _make_record(record_id="doc")
+    graph = _Graph(records, edges={("key-user1", "edge-only"), ("key-user1", "reader"), ("key-user1", "doc")})
+    authorizer = TieredRecordAuthorizer(graph, _ChatReaders({"reader"}))
+    sources = [PipeshubRecordSource(kind="attachment", record_id=rid) for rid in ("edge-only", "reader", "doc")]
+
+    assert await authorizer.decide(_make_actor(), sources) == ["denied", "readable", "readable"]
+    assert await authorizer.readable(_make_actor(), ["edge-only", "reader", "doc"]) == {"reader", "doc"}
