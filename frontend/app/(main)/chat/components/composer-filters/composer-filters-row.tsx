@@ -12,9 +12,10 @@ import {
   type ComposerFilters,
   type PersonChip,
 } from '@/chat/stores/composer-filters-store';
+import { useComposerFilterGroups } from '@/config';
 import { useComposerFilters } from './use-composer-filters';
 
-type FilterField = 'people' | 'modifiers' | 'others';
+type FilterField = 'people' | 'modifiers' | 'others' | (string & {});
 
 interface ChipModel {
   field: FilterField;
@@ -115,13 +116,19 @@ export interface ComposerFiltersRowProps {
 export function ComposerFiltersRow({ onOpenFilters, onEmptied }: ComposerFiltersRowProps) {
   const { t } = useTranslation();
   const { key, filters } = useComposerFilters();
+  const extras = useComposerFilterGroups({ query: '', open: false });
   const rowRef = useRef<HTMLDivElement>(null);
-  if (composerFilterCount(filters) === 0) return null;
-  const chips = composerFilterChips(filters, t);
+  if (composerFilterCount(filters) === 0 && extras.clauses.length === 0) return null;
+  const chips: ChipModel[] = [
+    ...composerFilterChips(filters, t),
+    ...extras.clauses.map((c) => ({ field: c.key, icon: c.icon, label: c.label, op: c.op, value: c.value, text: c.text })),
+  ];
 
   const clear = (field: FilterField) => {
     const s = useComposerFiltersStore.getState();
-    if (field === 'people') s.setPeople(key, []);
+    const clause = extras.clauses.find((c) => c.key === field);
+    if (clause) clause.clear();
+    else if (field === 'people') s.setPeople(key, []);
     else if (field === 'modifiers') s.setModifiers(key, []);
     else s.setOthers(key, []);
     // Focus stays in the row: the next chip's ✕, or the message box once none is left.

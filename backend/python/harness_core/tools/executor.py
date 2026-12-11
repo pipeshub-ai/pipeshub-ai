@@ -489,6 +489,7 @@ class ToolExecutor:
                     sources=list(final.sources),
                     artifact_meta=post_ctx.metadata.get("artifact_meta"),
                     error_code=None if final.success else (final.error_code or "failed"),
+                    public_reason=None if final.success else final.public_reason,
                     retry_after_s=None if final.success else final.retry_after_s,
                 )
 
@@ -672,6 +673,7 @@ class ToolExecutor:
                     error=str(core_result.content) if core_result.is_error else None,
                     sources=list(core_result.sources),
                     error_code=known_code(core_result.error_code),
+                    public_reason=core_result.public_reason if core_result.is_error else None,
                     retry_after_s=core_result.retry_after_s,
                     cause=core_result.cause,
                     end_fields=core_result.end_fields,
@@ -696,6 +698,8 @@ class ToolExecutor:
             # `ToolErrorTracker`'s 3-strike limit blocks the tool outright.
             return ToolOutput(
                 success=False, error=f"{exc}\n\n{_usage_hint(tool)}", error_code="invalid_call",
+                # The harness's own words about the arguments, never a dependency's; the tool's path is internal.
+                public_reason=str(exc).removeprefix(f"{tool.path}: "),
                 end_fields={"reason": "bad_args", "error_class": "bad_request"},
             )
         except Exception as exc:
@@ -723,7 +727,9 @@ def _without_secrets(output: ToolOutput) -> ToolOutput:
     stay (the model needs them to correct its call), a key, token or password in them is masked."""
     if output.success:
         return output
-    return replace(output, error=_masked(output.error), data=_masked(output.data))
+    return replace(
+        output, error=_masked(output.error), data=_masked(output.data), public_reason=_masked(output.public_reason),
+    )
 
 
 def _masked(value: object) -> object:

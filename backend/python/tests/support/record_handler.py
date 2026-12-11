@@ -47,9 +47,12 @@ def make_record_handler(
     if "stage_ingress" not in vars(event_processor) and isinstance(event_processor, MagicMock):
         event_processor.stage_ingress = None
 
-    return RecordEventHandler(
+    handler = RecordEventHandler(
         logger=logger,
         config_service=config_service,
         event_processor=event_processor,
         producer=producer,
     )
+    # No Node in unit tests: a delete's conversation redaction is recorded, not sent.
+    handler._redact_conversations = AsyncMock()
+    return handler

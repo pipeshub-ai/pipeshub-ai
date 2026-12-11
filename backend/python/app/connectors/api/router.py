@@ -321,6 +321,7 @@ from app.utils.oauth_config import (
     oauth_app_owner,
     oauth_app_usable_by,
     pin_oauth_urls,
+    validate_oauth_destinations,
 )
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
 from app.utils.oauth_redirect import resolve_oauth_base_url
@@ -7702,18 +7703,41 @@ async def _update_oauth_infrastructure_fields(
 
     Updates the config dict in-place with missing infrastructure fields.
 
+    Every OAuth app is saved through here, after the fields sent are merged into the stored
+    ones: the destinations of the app as it is saved are checked first (400), so one an update
+    kept from the stored app (it did not send it) is refused, not kept.
+
     Args:
         oauth_config: OAuth config dictionary to update
         connector_type: Type of connector
         config_service: Configuration service for endpoints
         base_url: Base URL for OAuth redirects
     """
+    _check_oauth_app_urls(connector_type, oauth_config.get(OAuthConfigKeys.CONFIG) or {})
+
     from app.connectors.core.registry.oauth_config_registry import (
         get_oauth_config_registry,
     )
 
     oauth_registry = get_oauth_config_registry()
     oauth_registry_config = oauth_registry.get_config(connector_type)
+
+    # The sign-in flow reads the app's top-level authorize and token URLs. One kept from the stored app
+    # (an update that did not send it) is checked as the nested ones are, so an http one is refused, not
+    # kept; the registry's own default is code, not a stored value.
+    registry_defaults = {
+        AuthFieldKeys.AUTHORIZE_URL: getattr(oauth_registry_config, "authorize_url", None),
+        AuthFieldKeys.TOKEN_URL: getattr(oauth_registry_config, "token_url", None),
+    }
+    kept_destinations = {
+        key: oauth_config[key]
+        for key, default in registry_defaults.items()
+        if oauth_config.get(key) and oauth_config[key] != default
+    }
+    try:
+        validate_oauth_destinations(connector_type, kept_destinations)
+    except ValueError as e:
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(e)) from e  # user-written message
 
     if not oauth_registry_config:
         return
@@ -10893,8 +10917,12 @@ async def _create_or_update_oauth_config(
     # Get OAuth configs for this connector type
     oauth_config_path = _get_oauth_config_path(connector_type)
     # Uncached: the whole list is written back, and people now save their own apps into it. A failed
-    # read raises: read as empty, the write would drop every other app.
-    oauth_configs = await config_service.get_config(oauth_config_path, default=[], use_cache=False, raise_on_error=True)
+    # read raises: read as empty, the write would drop every other app. A copy: the uncached read still
+    # leaves the list it returns in the store's cache, and an update refused below (a stored http
+    # destination) must not change what later cached reads return.
+    oauth_configs = copy.deepcopy(
+        await config_service.get_config(oauth_config_path, default=[], use_cache=False, raise_on_error=True)
+    )
 
     if not isinstance(oauth_configs, list):
         oauth_configs = []
@@ -11019,7 +11047,11 @@ async def _get_oauth_configs_from_etcd(
         List of OAuth configs (empty list if none found)
     """
     config_path = _get_oauth_config_path(connector_type)
-    oauth_configs = await config_service.get_config(config_path, default=[], use_cache=False, raise_on_error=True)
+    # A copy: the uncached read still leaves the list it returns in the store's cache, and a route that
+    # changes an app and is then refused (a stored http destination) must not change later cached reads.
+    oauth_configs = copy.deepcopy(
+        await config_service.get_config(config_path, default=[], use_cache=False, raise_on_error=True)
+    )
     return oauth_configs if isinstance(oauth_configs, list) else []
 
 
@@ -11567,6 +11599,11 @@ async def update_oauth_config(
             merged = {**existing_cfg, **cleaned}
             _check_oauth_app_urls(connector_type, merged)
             oauth_config[OAuthConfigKeys.CONFIG] = merged
+            # The app's top-level provider URLs, which the sign-in flow reads, follow a new value sent here,
+            # so an edit that corrects one is checked and saved as sent; one it does not send is kept and checked.
+            for key in (AuthFieldKeys.AUTHORIZE_URL, AuthFieldKeys.TOKEN_URL):
+                if cleaned.get(key):
+                    oauth_config[key] = cleaned[key]
 
         # Ensure OAuth infrastructure fields are present (if missing, add from registry)
         await _update_oauth_infrastructure_fields(oauth_config, connector_type, config_service, base_url)

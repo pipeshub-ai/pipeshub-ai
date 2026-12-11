@@ -35,6 +35,7 @@ from tests.integration.graph_db.search_under_filters_support import (
     _scan_cap,
     retrieval_for,
 )
+from tests.support.ai_mode_config import resolver_ready
 from tests.unit.modules.retrieval.people_oracle import app_of, token
 from tests.unit.modules.retrieval.people_world import (
     ARJUN,
@@ -207,7 +208,8 @@ class Harness:
         config = MagicMock()
         # One answer for every key: blob storage reads the first two; the Knowledge listing (navigate) signs its cursors with the secret.
         config.get_config = AsyncMock(return_value={"storageType": "local", "mountName": "PipesHub", "scopedJwtSecret": "e2e-cursor-secret"})
-        return config
+        # The search tool asks the AI-mode resolver which mode the org is in; with no AI models document saved it is a cloud turn.
+        return resolver_ready(config)
 
     @contextlib.contextmanager
     def running(self) -> Iterator[None]:

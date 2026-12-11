@@ -40,6 +40,7 @@ from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import install_log_redaction
 from app.utils.process_hardening import mark_process_non_dumpable
 from harness_core.logs import HarnessLog
+from harness_core.models.transports.prompt_cache import check_prompt_cache_settings
 
 logger = logging.getLogger("extraction_main")
 
@@ -54,6 +55,7 @@ signal.signal(signal.SIGINT, handle_sigterm)
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
+check_prompt_cache_settings()
 
 container = ExtractionAppContainer.init("extraction_service")
 container_lock = asyncio.Lock()

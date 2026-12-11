@@ -1122,9 +1122,13 @@ def _processor(world: _World) -> DataSourceEntitiesProcessor:
     return processor
 
 
+@pytest.mark.usefixtures("hard_delete_by_default")
 async def test_a_full_listing_removes_a_trashed_record_the_source_no_longer_has(world: _World) -> None:
     """Nextcloud's full-sync removal scan on the real store: a trashed record the
-    listing no longer returns still goes through ``on_record_deleted``."""
+    listing no longer returns still goes through ``on_record_deleted``.
+
+    The trash off (``hard_delete_by_default``): this is the hard-delete path; the trash-on default is
+    ``test_with_the_trash_on_a_full_listing_leaves_a_trashed_record_for_the_purge``."""
     processor = _processor(world)
     connector = SimpleNamespace(
         data_entities_processor=processor, connector_id=world.connector_id, logger=logger
@@ -1189,8 +1193,11 @@ async def _put_shared_records_in_group(world: _World, group_external_id: str, ex
         )
 
 
+@pytest.mark.usefixtures("hard_delete_by_default")
 async def test_the_folder_scope_cleanup_removes_a_trashed_record_outside_the_scope(world: _World) -> None:
-    """The cleanup S3, Azure Blob, GCS and network shares run when the synced folders narrow."""
+    """The cleanup S3, Azure Blob, GCS and network shares run when the synced folders narrow.
+
+    The trash off (``hard_delete_by_default``): this is the hard-delete path, where the record leaves the store."""
     await _put_shared_records_in_group(world, "bucket-vis", {
         "live_shared": "bucket-vis/reports/a.pdf",
         "trashed_shared": "bucket-vis/legal/old.pdf",
@@ -1206,7 +1213,10 @@ async def test_the_folder_scope_cleanup_removes_a_trashed_record_outside_the_sco
     assert await world.graph.get_document(world.ids["live_shared"], records) is not None
 
 
+@pytest.mark.usefixtures("hard_delete_by_default")
 async def test_the_github_prune_removes_a_trashed_record_the_tree_no_longer_has(world: _World) -> None:
+    """The trash off (``hard_delete_by_default``): this is the hard-delete path; the trash-on default is
+    ``test_with_the_trash_on_the_github_prune_leaves_a_trashed_record_for_the_purge``."""
     repo = SimpleNamespace(id=4242, full_name="org/repo")
     await _put_shared_records_in_group(world, f"{repo.id}-code-repository", {
         "live_shared": blob_external_id(repo.id, "kept.py"),
@@ -1271,8 +1281,12 @@ async def test_a_child_listing_finds_the_trash_only_when_asked(world: _World) ->
     assert {world.ids["trashed"], world.ids["live"]} <= _ids(every)
 
 
+@pytest.mark.usefixtures("hard_delete_by_default")
 async def test_confluence_dc_removes_a_trashed_page_and_its_trashed_comment(world: _World) -> None:
-    """A page the space no longer lists is deleted even from the trash, with the comments under it."""
+    """A page the space no longer lists is deleted even from the trash, with the comments under it.
+
+    The trash off (``hard_delete_by_default``): this is the hard-delete path; the trash-on default is
+    ``test_with_the_trash_on_confluence_dc_trashes_what_hangs_under_a_trashed_page``."""
     records = CollectionNames.RECORDS.value
     page_id, comment_id = world.ids["trashed_shared"], world.ids["trashed"]
     await world.graph.update_node(

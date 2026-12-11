@@ -7,6 +7,7 @@ import type {
   InstallResult,
   LicenseStatusView,
   Plan,
+  PlansView,
   SubscriptionAnswer,
   SubscriptionView,
 } from './types';
@@ -60,6 +61,12 @@ export const LicenseApi = {
   /** POST /api/v1/license/development — gets the one-time development key and installs it. */
   async developmentKey(): Promise<InstallResult> {
     const { data } = await apiClient.post<InstallResult>(`${LICENSE_URL}/development`, {}, { suppressErrorToast: true });
+    return data;
+  },
+
+  /** GET /api/v1/license/plans — prices per seat and the launch offer, for the buy form. */
+  async plans(): Promise<PlansView> {
+    const { data } = await apiClient.get<PlansView>(`${LICENSE_URL}/plans`, { suppressErrorToast: true });
     return data;
   },
 

@@ -1,0 +1,245 @@
+"""A record delete removes the record's text from stored conversations: inline on ``deleteRecord``, where a failure
+raises so the broker redelivers, and through the intent a connector or knowledge base delete records before its graph
+cascade. An outage of the graph never reads as a deletion."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames
+from app.connectors.services import conversation_redaction_intents as intents
+from app.exceptions.indexing_exceptions import IndexingError
+from app.modules.indexing import conversation_redaction as mod
+from tests.unit.services.messaging.test_record_delete_guard import LIVE, ORG, REC, World
+
+pytestmark = pytest.mark.unit
+
+RECORDS = CollectionNames.RECORDS.value
+
+
+# --- the call to Node ---------------------------------------------------------------------------------------
+
+
+class Node:
+    def __init__(self, status: int = 200) -> None:
+        self.status = status
+        self.calls: list[tuple[str, dict, dict]] = []
+
+    async def post(self, url: str, *, json: dict, headers: dict) -> tuple[int, Any]:
+        self.calls.append((url, json, headers))
+        return self.status, {"citations": len(json["recordIds"]), "messages": 1}
+
+
+@pytest.fixture
+def node_call(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    minted: list[dict] = []
+    monkeypatch.setattr("app.services.janitor.node_call.nodejs_endpoint", AsyncMock(return_value="http://node"))
+    monkeypatch.setattr("app.services.janitor.node_call.mint_service_token", lambda _s, claims: minted.append(claims) or "tok")
+    return minted
+
+
+def _config() -> AsyncMock:
+    config = AsyncMock()
+    config.get_config.return_value = {"scopedJwtSecret": "secret"}
+    return config
+
+
+async def test_node_is_asked_in_pages_with_a_purge_token_for_the_org(node_call: list[dict]) -> None:
+    node = Node()
+    ids = [f"r{i:03d}" for i in range(mod.MAX_RECORD_IDS_PER_CALL + 5)] + ["r000", ""]
+
+    changed = await mod.redact_record_text(_config(), ORG, ids, node)
+
+    assert [c[0] for c in node.calls] == [f"http://node{mod.REDACT_PATH}"] * 2
+    assert [len(c[1]["recordIds"]) for c in node.calls] == [mod.MAX_RECORD_IDS_PER_CALL, 5]
+    assert node_call == [{"orgId": ORG, "scopes": ["conversation:purge"]}] * 2
+    assert changed == mod.MAX_RECORD_IDS_PER_CALL + 5
+
+
+async def test_a_refused_or_unreachable_node_raises_for_a_redelivery(node_call: list[dict]) -> None:
+    with pytest.raises(IndexingError):
+        await mod.redact_record_text(_config(), ORG, ["r1"], Node(status=503))
+    config = AsyncMock()
+    config.get_config.return_value = {}
+    with pytest.raises(IndexingError):
+        await mod.redact_record_text(config, ORG, ["r1"], Node())
+
+
+async def test_gone_ids_are_those_the_graph_does_not_hold_and_an_outage_raises() -> None:
+    graph = AsyncMock()
+    graph.get_existing_keys.return_value = {"held", "trashed"}
+    assert await mod.gone_record_ids(graph, ["held", "gone", "trashed", "gone"]) == ["gone"]
+    graph.get_existing_keys.assert_awaited_once_with(RECORDS, ["held", "gone", "trashed"])
+
+    graph.get_existing_keys.side_effect = ConnectionError("graph down")
+    with pytest.raises(ConnectionError):
+        await mod.gone_record_ids(graph, ["gone"])
+
+
+# --- deleteRecord ---------------------------------------------------------------------------------------------
+
+
+async def test_a_record_delete_redacts_the_record_in_its_org() -> None:
+    world = World([None])
+
+    await world.delete()
+
+    world.handler._redact_conversations.assert_awaited_once_with(ORG, [REC])
+
+
+async def test_a_failed_redaction_fails_the_delete_so_the_broker_redelivers() -> None:
+    world = World([None])
+    world.handler._redact_conversations.side_effect = IndexingError("Node down")
+
+    with pytest.raises(IndexingError):
+        await world.delete()
+
+
+async def test_a_late_delete_of_an_id_live_again_still_redacts_the_earlier_life_s_text() -> None:
+    world = World([LIVE])
+
+    await world.delete()
+
+    world.handler._redact_conversations.assert_awaited_once_with(ORG, [REC])
+
+
+# --- the intent of a connector or knowledge base delete ---------------------------------------------------------
+
+
+class Kv:
+    """A key-value store: what set_config, get_config, delete_config and list_keys_in_directory do."""
+
+    def __init__(self, *, refuse_writes: bool = False) -> None:
+        self.kv: dict[str, Any] = {}
+        self.refuse_writes = refuse_writes
+
+    async def set_config(self, key: str, value: Any, **_kw: Any) -> bool:  # noqa: ANN401
+        if self.refuse_writes:
+            return False
+        self.kv[key] = value
+        return True
+
+    async def get_config(self, key: str, default: Any = None, **_kw: Any) -> Any:  # noqa: ANN401
+        if key == "/services/secretKeys":
+            return {"scopedJwtSecret": "secret"}
+        return self.kv.get(key, default)
+
+    async def delete_config(self, key: str) -> bool:
+        return self.kv.pop(key, None) is not None
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.kv if k.startswith(directory)]
+
+
+def _graph(*held: str, fails: bool = False, connector: dict | None = None) -> AsyncMock:
+    graph = AsyncMock()
+    # The deleted connector's app row: gone by default, as after a delete that finished.
+    graph.get_document.return_value = connector
+    if fails:
+        graph.get_existing_keys.side_effect = ConnectionError("graph down")
+    else:
+        graph.get_existing_keys.side_effect = lambda _c, keys: {k for k in keys if k in held}
+    return graph
+
+
+async def test_a_delete_records_its_ids_in_chunks_before_the_graph_and_refuses_to_start_when_it_cannot() -> None:
+    kv = Kv()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=[f"r{i}" for i in range(5001)])
+    assert len(keys) == 2 and all(k.startswith(f"{intents.DIRECTORY}{ORG}/c1/") for k in keys)
+    assert [len(kv.kv[k]["recordIds"]) for k in keys] == [5000, 1]
+    assert {kv.kv[k]["armed"] for k in keys} == {False}
+
+    with pytest.raises(intents.RedactionIntentError):
+        await intents.record_redaction_intent(Kv(refuse_writes=True), org_id=ORG, connector_id="c1", record_ids=["r1"])
+
+
+async def test_after_the_cascade_the_gone_records_are_redacted_and_the_intent_goes(node_call: list[dict]) -> None:
+    kv, node = Kv(), Node()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["gone", "kept"])
+
+    async def redact(c: Any, o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        return await mod.redact_record_text(c, o, ids, node)
+
+    with patch.object(intents, "redact_record_text", new=redact):
+        await intents.settle_after_delete(kv, _graph("kept"), MagicMock(), keys)
+
+    assert [c[1]["recordIds"] for c in node.calls] == [["gone"]]
+    assert kv.kv == {}
+
+
+@pytest.mark.parametrize(("connector", "kept"), [({"_key": "c1", "status": "DELETING"}, True), ({"_key": "c1"}, False), (None, False)])
+async def test_records_a_stopped_cascade_left_stay_in_the_intent_while_the_connector_is_being_deleted(
+    node_call: list[dict], connector: dict | None, kept: bool,
+) -> None:
+    """A cascade that stopped part way can leave records a later listing no longer finds (their type edge went): they
+    stay until the connector is gone or its delete was reverted."""
+    kv, node = Kv(), Node()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["gone", "left"])
+
+    async def redact(c: Any, o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        return await mod.redact_record_text(c, o, ids, node)
+
+    with patch.object(intents, "redact_record_text", new=redact):
+        await intents.settle_after_delete(kv, _graph("left", connector=connector), MagicMock(), keys)
+
+    assert [c[1]["recordIds"] for c in node.calls] == [["gone"]]
+    if kept:
+        assert kv.kv[keys[0]]["recordIds"] == ["left"] and kv.kv[keys[0]]["armed"] is True
+    else:
+        assert kv.kv == {}
+
+
+async def test_a_settle_that_fails_leaves_the_intent_armed_for_the_janitor_and_never_raises(node_call: list[dict]) -> None:
+    kv = Kv()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["gone"])
+    logger = MagicMock()
+
+    async def redact(c: Any, o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        return await mod.redact_record_text(c, o, ids, Node(status=503))
+
+    with patch.object(intents, "redact_record_text", new=redact):
+        await intents.settle_after_delete(kv, _graph(), logger, keys)
+    await intents.settle_after_delete(kv, _graph(fails=True), logger, keys)
+
+    assert kv.kv[keys[0]]["armed"] is True and kv.kv[keys[0]]["recordIds"] == ["gone"]
+    assert logger.warning.call_count == 2
+
+
+async def test_the_janitor_settles_armed_intents_and_unarmed_ones_a_day_old() -> None:
+    kv = Kv()
+    armed, fresh, stale = [await intents.record_redaction_intent(kv, org_id=ORG, connector_id=c, record_ids=["r"]) for c in ("a", "b", "c")]
+    kv.kv[armed[0]]["armed"] = True
+    now = kv.kv[fresh[0]]["requestedAt"]
+    kv.kv[stale[0]]["requestedAt"] = now - intents.STALE_MS
+
+    due = await intents.due_entries(kv, now_ms=now, limit=10)
+
+    assert sorted(k for k, _ in due) == sorted([armed[0], stale[0]])
+    assert len(await intents.due_entries(kv, now_ms=now, limit=1)) == 1
+
+
+async def test_a_record_moved_to_the_trash_keeps_its_conversation_text_until_it_is_purged() -> None:
+    """A source delete moves a record to the trash (``softDeleteRecords``, vectors only): it can be restored, so its
+    answers keep their text. Its purge sends the hard delete's ``deleteRecord`` (``trash_purge``), which redacts."""
+    from app.config.constants.arangodb import EventTypes
+    from app.services.messaging.config import IndexingEvent
+    from tests.support.record_handler import make_record_handler
+
+    handler = make_record_handler()
+    handler.event_processor.processor.indexing_pipeline.bulk_delete_embeddings = AsyncMock(return_value={"success": True})
+
+    events = [
+        e.event async for e in handler.process_event(
+            EventTypes.SOFT_DELETE_RECORDS.value, {"orgId": ORG, "virtualRecordIds": ["vr1"], "batchId": "b"},
+        ) if e.event != IndexingEvent.START_DOWNLOAD
+    ]
+
+    assert events == ["parsing_complete", "indexing_complete"]
+    handler._redact_conversations.assert_not_awaited()
+
+    world = World([None])
+    await world.delete()
+    world.handler._redact_conversations.assert_awaited_once_with(ORG, [REC])

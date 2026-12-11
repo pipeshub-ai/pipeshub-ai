@@ -44,6 +44,7 @@ import {
 import { responseSink, writeSseHead } from './sse';
 import { formatSseFrame } from '../projection/frames';
 import { SURFACE_HEADER } from './surface-header';
+import { turnKeptOnClassicLoop } from './classic-turn-mark';
 
 /** Legacy's own run deadline for a chat turn (the admission default). */
 const CHAT_TURN_DEADLINE_MS = RELEASE_DEFAULTS.runs.deadlineMs;
@@ -85,16 +86,31 @@ const ATTACHMENT_FIELDS = [
 export const SLACK_THREAD_FIELD = 'slackThread';
 
 /**
+ * The id a client gives one sent message so a resend of it is not a second message (the web app's and the Slack
+ * bot's sends carry it). A durable turn takes it as its idempotency key; a chat whose rules live only in today's loop
+ * is kept there by the guard in front of the harness (`keepTurnOnClassicLoop`), never by this field.
+ */
+export const CLIENT_MESSAGE_FIELD = 'clientMessageId';
+
+/** The idempotency key a client's message id names its turn with, or null when it cannot be one. */
+const messageKey = (clientMessageId: unknown): string | null => {
+  if (typeof clientMessageId !== 'string') return null;
+  const parsed = boundedId.safeParse(`message:${clientMessageId}`);
+  return parsed.success ? parsed.data : null;
+};
+
+/**
  * Legacy fields a durable turn serves the same way without them: the wire
  * protocol is always AG-UI, the caller context becomes `input.caller`, and
- * the client's run id names the turn (its idempotency key). Anything else
- * (client history, forged identities) keeps the turn on legacy.
+ * the client's message id or run id names the turn (its idempotency key).
+ * Anything else (client history, forged identities) keeps the turn on legacy.
  */
 const SERVED_FIELDS = new Set([
   'protocol',
   'callerDisplayName',
   'callerEmail',
   'runId',
+  CLIENT_MESSAGE_FIELD,
   SLACK_THREAD_FIELD,
 ]);
 
@@ -282,6 +298,13 @@ export function chatTurnInput(
     return role !== undefined && role !== 'legacy';
   };
   if (!Object.keys(sent).every(durable)) return null;
+  // A message id that cannot name the turn could not stop a resend from running twice; today's loop checks it.
+  if (
+    sent[CLIENT_MESSAGE_FIELD] !== undefined &&
+    messageKey(sent[CLIENT_MESSAGE_FIELD]) === null
+  ) {
+    return null;
+  }
   const picked: Json = Object.fromEntries(
     RUN_INPUT_FIELDS.filter((key) => key in sent).map((key) => [
       key,
@@ -441,7 +464,11 @@ const sentChatMode = (body: unknown): string | undefined => {
   return typeof chatMode === 'string' ? chatMode : undefined;
 };
 
-/** The turn's idempotency key: the client's, its run id's, or one minted for this request. */
+/**
+ * The turn's idempotency key: the client's header, its message id's, its run id's, or one minted for this request.
+ * The message id comes before the run id: a client sends the same message again with a new run id, and only the
+ * message id makes that resend the same turn.
+ */
 function turnKey(
   req: Request,
   body: unknown,
@@ -455,6 +482,12 @@ function turnKey(
       );
     }
     return { idempotencyKey: parsed.data, firstSubmission: false };
+  }
+  const fromMessage = isObject(body)
+    ? messageKey(body[CLIENT_MESSAGE_FIELD])
+    : null;
+  if (fromMessage !== null) {
+    return { idempotencyKey: fromMessage, firstSubmission: false };
   }
   const runId = isObject(body) ? body['runId'] : undefined;
   const fromRun =
@@ -684,10 +717,12 @@ export function chatTurnMiddleware(
     };
     const turn = options.turn ?? 'send';
     const input = chatTurnInput(body, options.kind, turn, expandedCommand(res));
-    // A knowledge-limited token's turn stays with today's loop, which holds it to the limit.
+    // A knowledge-limited token's turn stays with today's loop, which holds it to the limit; so does one a guard in
+    // front of the harness kept there (a chat other people read or write in).
     if (
       input === null ||
       knowledgeLimited(req) ||
+      turnKeptOnClassicLoop(req) ||
       (sessionId !== undefined &&
         (await options.legacyOnly?.(identity, sessionId)) === true)
     ) {

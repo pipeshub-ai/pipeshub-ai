@@ -23,7 +23,14 @@ from app.services.graph_db.interface.graph_db_provider import (
     requested_scope_ids,
 )
 from app.services.graph_db.postgres import access as access_sql
-from app.services.graph_db.postgres.base import _VALIDATOR, PgBase, _arango, _doc, _j
+from app.services.graph_db.postgres.base import (
+    _VALIDATOR,
+    PgBase,
+    _arango,
+    _doc,
+    _j,
+    _timeout_ms,
+)
 from app.services.graph_db.postgres.identity import _AGENT_CAN, _soft
 from app.services.graph_db.postgres.kg import listing as kgl
 from app.services.graph_db.postgres.kg import read as kg_read
@@ -62,11 +69,6 @@ _GRANTS_SQL = """/* pipeshub:graph.access_grants_all */ WITH acct AS (SELECT * F
 SELECT n.cid, h.to_id AS id FROM hit h CROSS JOIN LATERAL (SELECT n.doc->>'connectorId' AS cid FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = h.to_coll
     AND n.id = h.to_id AND NOT coalesce((n.doc->>'isDeleted')::boolean, false) OFFSET 0) n
 WHERE n.cid IS NOT NULL AND (h.only_cid IS NULL OR n.cid = h.only_cid)"""
-
-
-def _timeout_ms(timeout: float | None) -> int | None:
-    """``check_access``'s per-statement limit, in the milliseconds a unit of work takes."""
-    return max(1, int(timeout * 1000)) if timeout is not None else None
 
 
 # The connector gate in one statement of single-table seeks by key. ``ap`` reads each grantee's edges to apps by edges_app_by_grantee (graph_0033: the edges to

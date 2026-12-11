@@ -287,3 +287,22 @@ async def test_no_langchain_fallback_fastembed_only():
     doc_results = await embedder.embed_documents(["a", "b"])
     assert len(doc_results) == 2
     fake_model.embed.assert_called_once_with(["a", "b"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "normalised"), [("cpu", True), ("gpu_small", True), ("cloud", False), ("", False)])
+async def test_bm25_gets_nfc_text_in_a_private_mode_only(monkeypatch, mode: str, normalised: bool) -> None:
+    """U+095B reaches BM25 as ज + nukta in a Private mode; cloud keeps the text its stored vectors were built from."""
+    monkeypatch.setenv("PIPESHUB_AI_MODE", mode)
+    fake_model = MagicMock()
+    fake_model.query_embed.return_value = iter([_make_raw_sparse()])
+    fake_model.embed.return_value = iter([_make_raw_sparse(), _make_raw_sparse()])
+    embedder = SparseEmbedder()
+    embedder._model = fake_model
+
+    await embedder.embed_query("ज़रूरी")
+    await embedder.embed_documents(["ज़रूरी सूचना", "plain"])
+
+    word = "ज़रूरी" if normalised else "ज़रूरी"
+    assert fake_model.query_embed.call_args.args[0] == word
+    assert list(fake_model.embed.call_args.args[0]) == [f"{word} सूचना", "plain"]

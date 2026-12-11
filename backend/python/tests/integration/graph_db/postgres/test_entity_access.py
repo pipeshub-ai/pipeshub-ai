@@ -471,8 +471,9 @@ async def test_an_org_argument_other_than_the_ambient_org_reaches_no_collection_
     await w.nodes("recordGroups", {"_key": "rgm", "connectorId": "conn"})
     await w.edge("permission", ("users", "c1"), ("recordGroups", "rgm"), type="USER", role="READER")
     assert (await w.p.get_entity_access_context("uid-c1", w.org))["record_group_ids"] == ["rgm"]
-    # Under another org's name the user is not found in that org, so nothing of this org is reached.
-    assert await w.p.get_entity_access_context("uid-c1", "another-org") is None
+    got = await w.p.get_entity_access_context("uid-c1", "another-org")
+    # The user is read within the org asked for (#7203), so under another org's name the user is not in the graph: None, the interface's answer for that.
+    assert got is None
 
 
 async def test_the_record_groups_a_user_reaches_by_each_grant_and_what_inherits_from_them(w: World) -> None:

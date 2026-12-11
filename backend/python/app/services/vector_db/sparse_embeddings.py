@@ -20,6 +20,7 @@ blocks the event loop.
 from __future__ import annotations
 
 import asyncio
+import unicodedata
 from typing import TYPE_CHECKING, List, Optional
 
 from app.services.vector_db.models import SparseVector, to_generic_sparse_vector
@@ -33,6 +34,16 @@ if TYPE_CHECKING:
 logger = create_logger("sparse_embeddings")
 
 _MODEL_NAME = "Qdrant/bm25"
+
+
+def bm25_form(text: str) -> str:
+    """``text`` as BM25 sees it. In a Private mode it is NFC: BM25 compares tokens as code points, so one word in two
+    Unicode forms (a precomposed Devanagari nukta letter such as U+095B against ज + nukta, a precomposed accent against
+    a combining one) would be two tokens. Cloud keeps the vectors its indexes were built with (a re-index question).
+    """
+    from app.ai_mode.prefetch import private_mode
+
+    return unicodedata.normalize("NFC", text) if private_mode() else text
 
 
 class SparseEmbedder:
@@ -112,6 +123,7 @@ class SparseEmbedder:
         Uses ``query_embed`` for query-optimised BM25 scoring.
         """
         model = await self._ensure_initialized()
+        text = bm25_form(text)
         raw = await asyncio.to_thread(
             lambda: next(iter(model.query_embed(text)))  # type: ignore[attr-defined]
         )
@@ -127,6 +139,7 @@ class SparseEmbedder:
         if not texts:
             return []
         model = await self._ensure_initialized()
+        texts = [bm25_form(t) for t in texts]
         raw_list = await to_thread_in(
             executor, lambda: list(model.embed(texts))  # type: ignore[attr-defined]
         )

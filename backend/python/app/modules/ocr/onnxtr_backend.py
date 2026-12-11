@@ -31,6 +31,7 @@ from app.modules.ocr.result import (
     OcrWord,
     normalized_box,
 )
+from app.utils.error_class import log_failure
 from app.utils.process_hardening import is_memory_failure, resident_budget
 
 if TYPE_CHECKING:
@@ -121,12 +122,12 @@ def onnxtr_pages(
     over_budget = resident_budget(limits.memory_bytes)
     try:
         predictor = _predictor(model_dir, limits.jobs)
-        for number, image, _dpi in page_images(pdf, page_numbers, limits, deadline_s):
+        renders = page_images(pdf, page_numbers, limits, deadline_s)
+        # The budget is checked before the next page is rendered: past it, none is, and the rest are named below.
+        while not over_budget() and (item := next(renders, None)) is not None:
+            number, image, _dpi = item
             if image is None or time.monotonic() - started > deadline_s:
                 failed.append(number)
-                continue
-            if over_budget():
-                lost.append(number)
                 continue
             try:
                 document = predictor([np.asarray(image)])
@@ -134,13 +135,14 @@ def onnxtr_pages(
                 if is_memory_failure(exc):
                     lost.append(number)
                 else:
-                    logger.warning("ocr.page_failed", extra={"ocr_engine": "onnxtr", "error_class": type(exc).__name__})
+                    log_failure(logger, "ocr.page_failed", exc, include_error_text=False, ocr_engine="onnxtr")
                     failed.append(number)
                 continue
             pages.append(page_from_document(document.pages[0], number))
     except MemoryError:
-        done = {p.page_number for p in pages} | set(failed) | set(lost)
-        lost.extend(n for n in page_numbers if n not in done)
+        pass
+    done = {p.page_number for p in pages} | set(failed) | set(lost)
+    lost.extend(n for n in page_numbers if n not in done)
     failed.extend(lost)
     # A page the job's memory budget stopped says so, rather than "not read".
     return OcrResult(onnxtr_identity(limits), tuple(pages), tuple(sorted(failed)), tuple((n, MEMORY_LIMIT) for n in lost))
