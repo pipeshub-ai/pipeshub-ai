@@ -773,9 +773,7 @@ export class AgentHarnessSessionController {
         ...(body.edits !== undefined ? { edits: body.edits } : {}),
         ...(body.remember === true ? { remember: true } : {}),
         // W-04: the decider's credential checks an approval against what the run used; it also saves their rule.
-        ...(req.headers.authorization !== undefined
-          ? { authorization: req.headers.authorization }
-          : {}),
+        ...authorizationOf(req),
       });
       res.status(HTTP_STATUS.OK).json({
         receipt:
@@ -809,9 +807,7 @@ export class AgentHarnessSessionController {
           : {}),
         ...(body.remember === true ? { remember: true } : {}),
         ...(body.reason !== undefined ? { reason: body.reason } : {}),
-        ...(req.headers.authorization !== undefined
-          ? { authorization: req.headers.authorization }
-          : {}),
+        ...authorizationOf(req),
       });
       res.status(HTTP_STATUS.OK).json({
         receipt:

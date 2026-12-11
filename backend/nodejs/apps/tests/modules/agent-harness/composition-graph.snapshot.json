@@ -300,6 +300,7 @@
       "info": "function",
       "warn": "function"
      },
+     "sources": "undefined",
      "store": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
@@ -383,6 +384,7 @@
      "forRun": "function"
     },
     "sessions": "fake:sessions",
+    "sources": "undefined",
     "toolRules": "undefined"
    },
    "reach": {
@@ -6814,6 +6816,7 @@
      "info": "function",
      "warn": "function"
     },
+    "sources": "undefined",
     "store": {
      "class": "AuditedJournalStore",
      "audit": {
@@ -7023,6 +7026,7 @@
     "forRun": "function"
    },
    "sessions": "fake:sessions",
+   "sources": "undefined",
    "toolRules": "undefined"
   },
   "AgentHarnessSessionParticipants": {
@@ -8658,6 +8662,13 @@
       ]
      },
      "logger": "fake:logger",
+     "sources": {
+      "class": "ApprovalSourceCheck",
+      "actors": "fake:schedules.actors",
+      "executions": "ExecutionService",
+      "logger": "fake:logger",
+      "records": "fake:recordAccess"
+     },
      "store": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
@@ -8733,6 +8744,68 @@
      "forRun": "function"
     },
     "sessions": "fake:sessions",
+    "sources": {
+     "class": "ApprovalSourceCheck",
+     "actors": "fake:schedules.actors",
+     "executions": {
+      "class": "ExecutionService",
+      "asksListeners": [
+       "function"
+      ],
+      "budgets": "MongoBudgetLedger",
+      "capabilities": "HarnessCapabilityService",
+      "children": "MongoChildRunStore",
+      "clock": "Object",
+      "endedListeners": [
+       "function",
+       "function"
+      ],
+      "engineEligibility": "Object",
+      "engineImages": "HttpEngineAvailability",
+      "floor": "ClaimFloor",
+      "grantableAskListeners": [
+       "function"
+      ],
+      "guardedFeatures": [
+       "string",
+       "string",
+       "string",
+       "string",
+       "string",
+       "string",
+       "string"
+      ],
+      "history": "RunHistoryContent",
+      "inputs": "RunInputSeal",
+      "journal": "AuditedJournalStore",
+      "journals": "JournalService",
+      "labelledListeners": [
+       "function"
+      ],
+      "labelledRuns": "Set",
+      "logger": "fake:logger",
+      "metrics": "Object",
+      "movedListeners": [
+       "function"
+      ],
+      "resolveSpec": "function",
+      "runJournal": "RunJournalReader",
+      "store": "MongoExecutionStore",
+      "sweptTranscripts": "Object",
+      "unlabelledListeners": [
+       "function"
+      ],
+      "upcasters": "Object",
+      "waitingListeners": [],
+      "wakeup": "fake:wakeup",
+      "workerFeatures": "WorkerFeatureAvailability",
+      "workingListeners": [
+       "function"
+      ]
+     },
+     "logger": "fake:logger",
+     "records": "fake:recordAccess"
+    },
     "toolRules": "fake:toolRules"
    },
    "reach": {
@@ -18380,6 +18453,68 @@
      ]
     },
     "logger": "fake:logger",
+    "sources": {
+     "class": "ApprovalSourceCheck",
+     "actors": "fake:schedules.actors",
+     "executions": {
+      "class": "ExecutionService",
+      "asksListeners": [
+       "function"
+      ],
+      "budgets": "MongoBudgetLedger",
+      "capabilities": "HarnessCapabilityService",
+      "children": "MongoChildRunStore",
+      "clock": "Object",
+      "endedListeners": [
+       "function",
+       "function"
+      ],
+      "engineEligibility": "Object",
+      "engineImages": "HttpEngineAvailability",
+      "floor": "ClaimFloor",
+      "grantableAskListeners": [
+       "function"
+      ],
+      "guardedFeatures": [
+       "string",
+       "string",
+       "string",
+       "string",
+       "string",
+       "string",
+       "string"
+      ],
+      "history": "RunHistoryContent",
+      "inputs": "RunInputSeal",
+      "journal": "AuditedJournalStore",
+      "journals": "JournalService",
+      "labelledListeners": [
+       "function"
+      ],
+      "labelledRuns": "Set",
+      "logger": "fake:logger",
+      "metrics": "Object",
+      "movedListeners": [
+       "function"
+      ],
+      "resolveSpec": "function",
+      "runJournal": "RunJournalReader",
+      "store": "MongoExecutionStore",
+      "sweptTranscripts": "Object",
+      "unlabelledListeners": [
+       "function"
+      ],
+      "upcasters": "Object",
+      "waitingListeners": [],
+      "wakeup": "fake:wakeup",
+      "workerFeatures": "WorkerFeatureAvailability",
+      "workingListeners": [
+       "function"
+      ]
+     },
+     "logger": "fake:logger",
+     "records": "fake:recordAccess"
+    },
     "store": {
      "class": "AuditedJournalStore",
      "audit": {
@@ -18583,6 +18718,186 @@
     "forRun": "function"
    },
    "sessions": "fake:sessions",
+   "sources": {
+    "class": "ApprovalSourceCheck",
+    "actors": "fake:schedules.actors",
+    "executions": {
+     "class": "ExecutionService",
+     "asksListeners": [
+      "function"
+     ],
+     "budgets": {
+      "class": "MongoBudgetLedger",
+      "costs": "null",
+      "time": "Object"
+     },
+     "capabilities": {
+      "class": "HarnessCapabilityService",
+      "intervalMs": "number",
+      "logger": "fake:logger",
+      "now": "function",
+      "probes": [
+       "JournalDurabilityProbe",
+       "DispatchCapabilityProbe",
+       "fake:capabilityProbe",
+       "HttpSandboxIsolationProbe"
+      ],
+      "refreshing": "null",
+      "retryDelayMs": "number",
+      "retryTimer": "null",
+      "snapshot": "null",
+      "timer": "null"
+     },
+     "children": {
+      "class": "MongoChildRunStore",
+      "budgets": "MongoBudgetLedger",
+      "dispatches": "MongoDispatchOutbox",
+      "inputs": "RunInputSeal",
+      "journal": "AuditedJournalStore",
+      "runKeys": "HmacRunKeyDigest",
+      "time": "Object"
+     },
+     "clock": {
+      "class": "Object",
+      "now": "function"
+     },
+     "endedListeners": [
+      "function",
+      "function"
+     ],
+     "engineEligibility": {
+      "class": "Object",
+      "check": "function"
+     },
+     "engineImages": {
+      "class": "HttpEngineAvailability",
+      "asking": "null",
+      "cached": "null",
+      "credential": "function",
+      "endpoint": "function",
+      "fetchImpl": "function",
+      "options": "Object",
+      "outage": "null"
+     },
+     "floor": {
+      "class": "ClaimFloor",
+      "claims": "number",
+      "floorEvery": "number"
+     },
+     "grantableAskListeners": [
+      "function"
+     ],
+     "guardedFeatures": [
+      "string",
+      "string",
+      "string",
+      "string",
+      "string",
+      "string",
+      "string"
+     ],
+     "history": {
+      "class": "RunHistoryContent",
+      "blobs": "fake:payloads",
+      "cipher": "EnvelopeCipher",
+      "partBytes": "number",
+      "references": "null"
+     },
+     "inputs": {
+      "class": "RunInputSeal",
+      "cipher": "EnvelopeCipher"
+     },
+     "journal": {
+      "class": "AuditedJournalStore",
+      "audit": "MongoAuditChainStore",
+      "inner": "RecordingJournalStore"
+     },
+     "journals": {
+      "class": "JournalService",
+      "cipher": "EnvelopeCipher",
+      "inlineMaxBytes": "number",
+      "payloads": "fake:payloads",
+      "recorders": [
+       "Object"
+      ]
+     },
+     "labelledListeners": [
+      "function"
+     ],
+     "labelledRuns": {
+      "class": "Set"
+     },
+     "logger": "fake:logger",
+     "metrics": {
+      "class": "Object",
+      "approvalsRequested": "function",
+      "claimed": "function",
+      "commitReplayed": "function",
+      "modelCharged": "function",
+      "runCacheRead": "function",
+      "runQuarantined": "function",
+      "turnEnded": "function"
+     },
+     "movedListeners": [
+      "function"
+     ],
+     "resolveSpec": "function",
+     "runJournal": {
+      "class": "RunJournalReader",
+      "bytes": "number",
+      "clock": "Object",
+      "followers": "Map",
+      "held": "Map",
+      "idleMs": "number",
+      "journal": "AuditedJournalStore",
+      "journals": "JournalService",
+      "logger": "fake:logger",
+      "maxBytes": "number",
+      "pageSize": "number"
+     },
+     "store": {
+      "class": "MongoExecutionStore",
+      "approverNotices": "null",
+      "conversations": "fake:conversations",
+      "dispatches": "MongoDispatchOutbox",
+      "journal": "AuditedJournalStore",
+      "time": "Object"
+     },
+     "sweptTranscripts": {
+      "class": "Object",
+      "expired": "function",
+      "openCalls": "function",
+      "project": "function",
+      "settled": "function"
+     },
+     "unlabelledListeners": [
+      "function"
+     ],
+     "upcasters": {
+      "2": "function",
+      "class": "Object"
+     },
+     "waitingListeners": [],
+     "wakeup": "fake:wakeup",
+     "workerFeatures": {
+      "class": "WorkerFeatureAvailability",
+      "cached": "Map",
+      "clock": "Object",
+      "known": "Map",
+      "logger": "fake:logger",
+      "metrics": "Object",
+      "sightings": "MongoWorkerFeatureSightings",
+      "windowMs": "number",
+      "writeFailed": "boolean",
+      "written": "Map"
+     },
+     "workingListeners": [
+      "function"
+     ]
+    },
+    "logger": "fake:logger",
+    "records": "fake:recordAccess"
+   },
    "toolRules": "fake:toolRules"
   },
   "AgentHarnessSessionParticipants": {
