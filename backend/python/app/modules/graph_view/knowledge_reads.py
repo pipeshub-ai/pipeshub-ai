@@ -59,7 +59,7 @@ _NODE_COLLECTION = {
 }
 # The most record relations a store read keeps per record and direction.
 RELATION_CAP = 200
-# The most records listed under one topic, entity or person, and the most groups and roles named.
+# The most records listed under one topic, entity or person.
 _LIST_CAP = 100
 _INHERIT_HOPS = 8
 _FANOUT = 8
@@ -225,17 +225,22 @@ async def grantees(graph: IGraphDBProvider, user_key: str, org_id: str) -> set[s
 async def memberships(
     graph: IGraphDBProvider, user_key: str, org_id: str, team_ids: set[str],
 ) -> dict[tuple[str, str], str]:
-    """The caller's own groups and roles as ``(kind, id) -> name``. No other member is read."""
-    others = sorted(await grantees(graph, user_key, org_id) - {user_key, org_id} - team_ids)[:_LIST_CAP]
+    """The caller's own groups and roles as ``(kind, id) -> name``. No other member is read.
 
-    async def one(ident: str) -> tuple[str, str, str] | None:
-        for kind, coll in (("group", CollectionNames.GROUPS.value), ("role", CollectionNames.ROLES.value)):
-            doc = await graph.get_document(ident, coll)
-            if doc:
-                return kind, ident, str(doc.get("name") or ident)
-        return None
-
-    return {(kind, ident): name for kind, ident, name in filter(None, await _gather(one(i) for i in others))}
+    All of them: visibility is decided from this, so a cap would hide the caller's own memberships.
+    """
+    others = sorted(await grantees(graph, user_key, org_id) - {user_key, org_id} - team_ids)
+    if not others:
+        return {}
+    found: dict[tuple[str, str], str] = {}
+    for kind, coll in (("group", CollectionNames.GROUPS.value), ("role", CollectionNames.ROLES.value)):
+        docs = await graph.get_nodes_by_field_in(
+            coll, "_key", others, return_fields=["_key", "name"], raise_on_error=True,
+        )
+        for doc in docs:
+            ident = str(doc.get("_key") or doc.get("id"))
+            found[(kind, ident)] = str(doc.get("name") or ident)
+    return found
 
 
 async def grant_chain(

@@ -96,12 +96,6 @@ class KnowledgeSource:
         rows.extend(await self._app_rows(q.anchors, key))
         rows.extend(await self._container_rows(q.anchors, key, q.rows or 50))
 
-        # One check names every record and group that arrived without a label (only what the caller may read).
-        ends = {(k, i) for a in q.anchors if (p := parse_knowledge_id(a)) for k, i in [p]}
-        ends |= {(r[f"{side}Kind"], r[f"{side}Id"]) for r in rows for side in ("from", "to")}
-        wanted = sorted({i for k, i in ends if k in {"record", "record_group"}})
-        self._names = dict((await self._graph.check_access(key, self._org_id, node_ids=wanted)).names) if wanted else {}
-
         edges: dict[str, GraphEdge] = {}
         ends_of: dict[str, tuple[str, str]] = {}
         for row in rows:
@@ -142,6 +136,9 @@ class KnowledgeSource:
         for edge in page:
             for nid in (edge.from_, edge.to):
                 wanted_nodes.setdefault(nid, ends_of[nid])
+        # One check names every record and group that arrived without a label (only what the caller may read).
+        wanted = sorted({i for k, i in wanted_nodes.values() if k in {"record", "record_group"}})
+        self._names = dict((await self._graph.check_access(key, self._org_id, node_ids=wanted)).names) if wanted else {}
         nodes = [await self._node(kind, ident, rows, key) for kind, ident in wanted_nodes.values()]
         return Candidates(
             nodes=nodes, edges=page, anchors=list(q.anchors), truncated=truncated,

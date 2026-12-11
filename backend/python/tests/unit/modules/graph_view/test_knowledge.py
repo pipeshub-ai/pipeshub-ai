@@ -76,8 +76,9 @@ class KWorld:
     async def get_groups_with_permission_to_node(self, *a: object, **k: object) -> None:
         self._forbid("get_groups_with_permission_to_node")
 
-    async def get_nodes_by_field_in(self, *a: object, **k: object) -> list:
-        return []
+    async def get_nodes_by_field_in(self, collection: str, field_name: str, values: list, *a: object, **k: object) -> list:
+        named = {"groups": self.spec.synced_groups, "roles": self.spec.roles}.get(collection, {})
+        return [{"_key": v, "name": named[v]["name"]} for v in values if v in named]
 
     async def get_user_by_user_id(self, user_id: str, **k: object) -> dict | None:
         user = self.spec.users.get(user_id)
@@ -213,10 +214,6 @@ class KWorld:
         held = [e["toId"] for e in self._edges() if e["type"] == "memberOf" and e["fromId"] == user_key
                 and e["toKind"] in {"group", "role"}]
         return {"grantee_ids": [user_key, *teams, *held, org_id]}
-
-    async def get_document(self, document_key: str, collection: str, *a: object, **k: object) -> dict | None:
-        found = {"groups": self.spec.synced_groups, "roles": self.spec.roles}.get(collection, {}).get(document_key)
-        return {"name": found["name"]} if found else None
 
     # ---- the entity index's permission-checked reads (``entity_permissions``) -------------------------------
     async def readable(self, user: str, kind: str, ident: str) -> list[dict]:
@@ -624,6 +621,15 @@ def test_expanding_me_shows_my_teams_and_not_another_teams() -> None:
     assert "team:T1" in ids_of(res) and "team:T2" not in ids_of(res)
     assert "role:role-eng" in ids_of(res)
     assert "user:ned" not in ids_of(res)
+
+
+def test_every_synced_group_of_the_caller_opens() -> None:
+    graph = world()
+    spec = graph.spec
+    many = [f"G{i:03}" for i in range(150)]
+    spec.synced_groups.update({g: {"name": g, "members": ["ada"]} for g in many})
+    spec.edges += [{"fromKind": "user", "fromId": "ada", "toKind": "group", "toId": g, "type": "memberOf"} for g in many]
+    assert expand(graph, "ada", ["group:G149"]).status_code == 200
 
 
 def test_team_members_follow_the_teams_page_and_skip_service_accounts() -> None:
