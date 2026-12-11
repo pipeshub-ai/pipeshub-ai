@@ -65,8 +65,11 @@ async def test_the_open_walk_reads_a_parent_with_more_than_a_page_of_children_wh
     """The walk down an app that opens everything (``opens=True``, the whole-app read) pages a parent's children by keyset: with a page of 20, the 61 records of a
     space come back as with the default page."""
     from app.services.graph_db.postgres import access
-    from tests.integration.graph_db.record_filter_driver_support import _connectors, _path_world, rp
-    from tests.unit.modules.retrieval.people_oracle import token
+    from tests.integration.graph_db import restricted_page_support as rp
+    from tests.integration.graph_db.record_filter_driver_support import (
+        _connectors,
+        _path_world,
+    )
 
     w = _path_world("space", 61, set(), 0)
     await store.load(w)

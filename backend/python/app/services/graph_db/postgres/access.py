@@ -31,6 +31,7 @@ class ReachOverflow(Exception):
 # records the search reads) it holds, one hop's frontier, and the rows of one statement or page. 100k nodes are about 25 MB, as ``dated_scope.READ_BUDGET_FACTOR``
 # notes. The records the search reads are counted against the ceiling after the search's filters (``keep``), page by page.
 WALK_NODE_BOUND = 100_000
+WALK_WORK_FACTOR = 20      # the rows a bounded walk reads in all, in multiples of its node bound (a walk whose paths converge reads nodes again)
 
 
 def over_cap(cap: int | None, n: int) -> None:
@@ -546,10 +547,19 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
     ``keep`` at once, and only the admitted ones are kept and counted against ``cap``. A record the filters drop is followed (it may have children) but held only
     while its children are read, so what the walk holds is the other nodes it went through (at most ``WALK_NODE_BOUND``) and a page of ``WALK_NODE_BOUND`` child
     rows for each level of one path down, whatever ``cap`` is. A parent with more children than a page is read by keyset, so its number of children bounds nothing.
-    A dropped record reached by two paths is read twice."""
-    seen = set(starts)
+    A node is read again when a shorter path reaches it (``seen`` holds the shallowest depth of each node the walk keeps), and a dropped record reached by two paths is read
+    twice: the rows read in all are bounded by ``WALK_WORK_FACTOR`` pages, so a walk whose paths converge answers incomplete rather than read without end. The caller's own
+    allowance (``cap``, as the unbounded read of a search with no kind index passes it) widens the bound on the nodes held and the rows read, never narrows it."""
+    held = max(WALK_NODE_BOUND, cap)
+    work = 0
+    seen: dict[Node, int] = dict.fromkeys(starts, 0)
     others: set[Node] = set()
     kept: set[str] = set()
+
+    def count(rows: list[Any]) -> None:
+        nonlocal work
+        work += len(rows)
+        over_cap(WALK_WORK_FACTOR * held, work)
 
     async def pages(pairs: list[Node]) -> AsyncIterator[list[Any]]:
         """The children rows of ``pairs``, at most ``WALK_NODE_BOUND`` at a time. A statement cut at a page is read again a parent at a time, each parent by keyset on its
@@ -559,6 +569,7 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
                 rows = await tx.fetch(CHILDREN_OPEN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, WALK_NODE_BOUND)
             else:
                 rows = await tx.fetch(CHILDREN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND)
+        count(rows)
         if len(rows) < WALK_NODE_BOUND:
             yield rows
             return
@@ -570,6 +581,7 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
                         page = await tx.fetch(CHILDREN_OPEN_PAGE, org, [parent[0]], [parent[1]], _HIER_TYPES, WALK_NODE_BOUND, *after)
                     else:
                         page = await tx.fetch(CHILDREN_PAGE, org, [parent[0]], [parent[1]], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND, *after)
+                count(page)
                 if page:
                     yield page
                 if len(page) < WALK_NODE_BOUND:
@@ -584,7 +596,7 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
                 children: dict[Node, bool] = {}      # the new nodes of this page, and whether the walk goes on below each
                 for r in rows:
                     child = (r["to_coll"], r["to_id"])
-                    if child not in seen and child not in children:
+                    if seen.get(child, depth + 1) > depth and child not in children:
                         children[child] = not (r["model"] == "RECORD_GROUP_LEVEL" and r["cid"] == app_id)
                 decided = await keep({i for c, i in children if c == "records"}) if any(c == "records" for c, _ in children) else set()
                 kept.update(decided)
@@ -592,10 +604,10 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
                 for child in children:
                     if child[0] != "records":
                         others.add(child)
-                        seen.add(child)
+                        seen[child] = depth
                     elif child[1] in decided:
-                        seen.add(child)
-                over_cap(WALK_NODE_BOUND, len(others))
+                        seen[child] = depth
+                over_cap(held, len(others))
                 await below([c for c, follow in children.items() if follow], depth + 1)
 
     await below(list(starts), 1)
