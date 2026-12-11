@@ -957,16 +957,23 @@ class _Settled:
 _NOT_RUN_REASON = {"expired": "expired", "declined": "declined"}
 
 
+def _given(row: dict[str, Any]) -> bool:
+    """Whether the app's server gave the model this history row: sealed with its id (`_ref`), as it seals every row it
+    gives, and not one a check withheld (`_withheld`), which goes empty and unsealed."""
+    return isinstance(row.get("_ref"), str) and row["_ref"] != "" and row.get("_withheld") is not True
+
+
 def _turn_carried(context: "AgentContext", answer: ToolApprovalAnswer, pending: PendingCall) -> bool:
     """Whether the history the app's server sent with the answer still gives the model the turn the card stopped:
-    the row that held the card (`card_row_id`), sealed with its id as every row given to the model is. With no row
-    named, the call's own result in that history; a sub-agent's call, whose row is nested in its parent's reply,
-    can only be checked by its row."""
-    rows = [row for row in context.previous_conversations or () if isinstance(row, dict)]
+    the row that held the card (`card_row_id`, which the server binds to every answer), sealed with its id as every
+    row given to the model is. With no row named, the call's own result in a row that history gives the model. A
+    sub-agent's call, whose row is nested in its parent's reply, can only be checked by its row: with none named it
+    is not carried, so access lost since the card was shown never lets it run."""
+    rows = [row for row in context.previous_conversations or () if isinstance(row, dict) and _given(row)]
     if answer.card_row_id is not None:
-        return any(row.get("_ref") == answer.card_row_id for row in rows)
+        return any(row["_ref"] == answer.card_row_id for row in rows)
     if pending.nested:
-        return True
+        return False
     return any(
         isinstance(result, dict) and result.get("tool_id") == pending.tool_call_id
         for row in rows if row.get("role") == "bot_response"
