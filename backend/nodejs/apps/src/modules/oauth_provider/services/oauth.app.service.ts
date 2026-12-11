@@ -51,6 +51,10 @@ import {
 
 const CLIENT_SECRET_LENGTH = 32;
 
+// RFC 6749 §4.4: the client credentials grant MUST only be used by confidential clients.
+const CLIENT_CREDENTIALS_PUBLIC_CLIENT_MESSAGE =
+  'client_credentials is only allowed for confidential clients: a public client cannot keep a secret.';
+
 /** Token lifetimes, in seconds, of a dynamically registered client. */
 export const DYNAMIC_ACCESS_TOKEN_LIFETIME = 3600;
 export const DYNAMIC_REFRESH_TOKEN_LIFETIME = 2592000;
@@ -208,6 +212,12 @@ export class OAuthAppService {
       OAuthGrantType.REFRESH_TOKEN,
     ];
     this.validateGrantTypes(allowedGrantTypes);
+    if (
+      data.isConfidential === false &&
+      allowedGrantTypes.includes(OAuthGrantType.CLIENT_CREDENTIALS)
+    ) {
+      throw new BadRequestError(CLIENT_CREDENTIALS_PUBLIC_CLIENT_MESSAGE);
+    }
 
     // An app that allows client_credentials gets tokens with no person in
     // them. Without a service account to act as, it falls back to whoever
@@ -720,6 +730,11 @@ export class OAuthAppService {
       // it afterwards.
       if (gainingClientCredentials && !isAdmin) {
         throw new ForbiddenError(ADMIN_ACCESS_REQUIRED_MESSAGE);
+      }
+
+      // A public app that already has the grant predates this rule and keeps it, like an unbound one above.
+      if (gainingClientCredentials && app.isConfidential === false) {
+        throw new BadRequestError(CLIENT_CREDENTIALS_PUBLIC_CLIENT_MESSAGE);
       }
 
       if (gainingClientCredentials && !app.tokenIdentityUserId) {

@@ -7,6 +7,7 @@ Shared router imports these via ``edition_config`` (comment-flip).
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any, Optional
 
 from fastapi import HTTPException, Request
@@ -157,6 +158,17 @@ async def forbid_inherited_oauth_mutation(
 ) -> None:
     """OSS: no inheritance — no-op (caller already 404'd local miss)."""
     del container, config_path, org_id, config_id
+
+
+async def prepare_oauth_app_delete(
+    container: Any,
+    request: Request,
+    org_id: str,
+    config_id: str,
+) -> Optional[Callable[[], Awaitable[None]]]:
+    """OSS: an app is deleted whether or not connectors use it; nothing to run afterwards."""
+    del container, request, org_id, config_id
+    return None
 
 
 def default_connector_scope(

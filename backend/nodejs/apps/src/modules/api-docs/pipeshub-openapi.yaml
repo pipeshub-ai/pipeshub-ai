@@ -7971,7 +7971,7 @@ components:
           description: |
             Whether the app can securely store secrets.
             - `true`: Server-side app (secret required for token requests)
-            - `false`: Browser/mobile app (must use PKCE)
+            - `false`: Browser/mobile app (must use PKCE, and may not use `client_credentials`)
           default: true
         accessTokenLifetime:
           type: integer
@@ -36575,6 +36575,10 @@ paths:
             its tokens act as. ...`), or names a disabled service account (`That service account is
             disabled. Enable it before pointing an application at it.`).
 
+            `allowedGrantTypes` holds `client_credentials` and `isConfidential` is `false`
+            (`HTTP_BAD_REQUEST`, `client_credentials is only allowed for confidential clients: ...`):
+            RFC 6749 §4.4 allows that grant for confidential clients only.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -36794,6 +36798,9 @@ paths:
           description: |
             Validation error, including a `knowledgeLimit` with a key other than `apps`, `recordGroups` and `records`, an id that
             is not a UUID, or no id at all or more than 50 once duplicates are dropped. `null` is accepted and lifts the limit.
+
+            The update adds `client_credentials` to a public application (`isConfidential` false)
+            (`HTTP_BAD_REQUEST`, `client_credentials is only allowed for confidential clients: ...`).
 
             The update adds `client_credentials` and the application is not bound to a service account
             (`HTTP_BAD_REQUEST`, `Point this application at a service account before allowing
@@ -84660,9 +84667,11 @@ paths:
       description: |
         Delete an OAuth configuration.
 
-        **Admin Only:**
+        **Who may delete:**
 
-        Only admins can delete OAuth configurations.
+        Admins delete the organization's OAuth configurations. A person's own OAuth app, made
+        when they entered their own client ID and secret on a personal connector, is deleted
+        by that person only; to everyone else it answers like a missing one.
 
         **Warning:**
 
@@ -84714,7 +84723,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `connector:delete` scope
-            - the token lacks `connector:delete`, or the caller is not an admin
+            - the token lacks `connector:delete`, or the caller is not an admin and the configuration is not their own app
 
             The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
           content:

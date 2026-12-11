@@ -84,6 +84,7 @@ from app.connectors.api.connector_resolvers import (
     forbid_inherited_oauth_mutation,
     mask_oauth_config_for_response,
     oauth_create_extra_fields,
+    prepare_oauth_app_delete,
     resolve_config_service,
     resolve_oauth_config,
     resolve_oauth_configs,

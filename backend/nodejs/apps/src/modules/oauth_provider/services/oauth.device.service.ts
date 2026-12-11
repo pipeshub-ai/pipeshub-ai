@@ -40,6 +40,20 @@ const DEVICE_TTL_SECONDS = 600
 const POLL_INTERVAL_SECONDS = 5
 const USER_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789'
 
+/** The stored form of a normalized user code: a copy of the store must not hand out codes someone could approve. */
+export const hashDeviceUserCode = (userCode: string): string =>
+  crypto.createHash('sha256').update(userCode).digest('hex')
+
+/** The device login a normalized user code names. */
+export async function findDeviceByUserCode(userCode: string): Promise<DeviceCodeDto | null> {
+  const repo = getOAuthTokenRepository()
+  // A code issued before user codes were hashed is stored in plain text, until it expires DEVICE_TTL_SECONDS after issue.
+  return (
+    (await repo.findDeviceByUserCode(hashDeviceUserCode(userCode))) ??
+    (await repo.findDeviceByUserCode(userCode))
+  )
+}
+
 export interface DeviceAuthorizationResponse {
   device_code: string
   user_code: string
@@ -99,7 +113,7 @@ export class OAuthDeviceService {
     const userCode = this.generateUserCode()
     await getOAuthTokenRepository().createDevice({
       deviceCodeHash: this.hashDeviceCode(deviceCode),
-      userCode,
+      userCode: hashDeviceUserCode(userCode),
       clientId,
       scopes: granted,
       knowledgeLimit: toKnowledgeLimit(app.knowledgeLimit),
@@ -316,8 +330,8 @@ export class OAuthDeviceService {
       throw new BadRequestError('user_code is required')
     }
     // Runs in the signed-in person's org: a login stored in another org is brought into it first.
-    await getIdentityLookup().adoptDevice(userCode);
-    const record = await getOAuthTokenRepository().findDeviceByUserCode(userCode)
+    await getIdentityLookup().adoptDevice(hashDeviceUserCode(userCode));
+    const record = await findDeviceByUserCode(userCode)
     if (!record) {
       throw new NotFoundError('Unknown user_code')
     }
