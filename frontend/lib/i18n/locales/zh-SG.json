@@ -1177,6 +1177,7 @@
     "copiedAsText": "已复制为纯文本",
     "citations": "引用",
     "citationUnavailable": "您无法访问此来源",
+    "citationDeleted": "来源已删除",
     "artifactUnavailable": "您无法访问此文件",
     "showMoreCitations_one": "显示另外 {{count}} 条引用",
     "showMoreCitations_other": "显示另外 {{count}} 条引用",

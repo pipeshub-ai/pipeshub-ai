@@ -1177,6 +1177,7 @@
     "copiedAsText": "已複製為純文字",
     "citations": "引用",
     "citationUnavailable": "您無法存取此來源",
+    "citationDeleted": "來源已刪除",
     "artifactUnavailable": "您無法存取此檔案",
     "showMoreCitations_one": "顯示另外 {{count}} 則引用",
     "showMoreCitations_other": "顯示另外 {{count}} 則引用",

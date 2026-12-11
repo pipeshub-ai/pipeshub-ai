@@ -39,7 +39,8 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
     with org_db.admin() as c:
         rows = dict(c.execute("SELECT rel::text, class FROM kernel.rls_registry"))
         conversation = {f"conversation.{t}": "org" for t in ("chat_sessions", "chat_session_members", "chat_messages", "citations", "semantic_searches", "semantic_search_members",
-                                                             "answer_closures")}      # conversation_0011
+                                                             "answer_closures",       # conversation_0011
+                                                             "redacted_records")}     # conversation_0014
         retrieval = {f"retrieval.{t}": "org" for t in ("org_spaces", "points", "point_text", "point_groups", "group_members", "point_tombstones", "placement_requests",
                                                        "postings", "lexical_df_delta", "collection_stats", "member_stats", "space_checks",
                                                        "lexical_df", "lexical_term_delta", "lexical_df_pending", "lexical_bound_pending")}
