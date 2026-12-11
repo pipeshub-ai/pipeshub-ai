@@ -40,7 +40,9 @@ __all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "PARSER_VERSION"]
 # 2026.11.25: Python and JS/TS INDIRECT_CALL facts for functions passed as values; accessors carry isAccessor.
 # 2026.12.9: a Python name's plain qualified name is the definition it is bound to (not an @overload stub
 # or a property setter).
-PARSER_VERSION = "2026.12.9"
+# 2026.12.11: a span ends on its own last line, not the next definition's first (its indentation is the next
+# span's); a Python parse with errors re-reads Cython statements masked (.pyx/.pxd).
+PARSER_VERSION = "2026.12.11"
 
 # 2026.10.20: EXTENDS merged into INHERITS (an interface extending one stays
 # INHERITS); the full rebuild this forces replaces stored EXTENDS edges.
