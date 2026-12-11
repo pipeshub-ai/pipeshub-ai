@@ -42,6 +42,7 @@ __all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "PARSER_VERSION"]
 # or a property setter).
 # 2026.12.11: Python attribute reads and assignments on `self` or a typed receiver are CALLS facts (read/write);
 # a Python decorator's CALLS fact has context "decorator".
+# A Python property's setter/deleter methods carry the modifier "setter"/"deleter".
 PARSER_VERSION = "2026.12.11"
 
 # 2026.10.20: EXTENDS merged into INHERITS (an interface extending one stays

@@ -1241,15 +1241,14 @@ class _Builder:
         return max(above)[1] if above else None
 
     def _setter_of(self, getter: str) -> str | None:
-        """A property's setter: the getter's next same-named definition, `Box.name#2` of `Box.name`.
-        shortcut: a property with a deleter and no setter takes its deleter; project decorators to tell them apart
-        if that shows up."""
+        """A property's setter: the getter's same-named definition marked `setter` (`@x.setter`, `Box.name#2` of
+        `Box.name`); None for a read-only property, whose assignment raises."""
         prefix = f"{self.index.rows[getter].qualified_name}#"
-        return min(((row.start_line or 0, block_id)
-                    for block_id in self.index.blocks_by_record.get(self.index.record_by_block.get(getter, ""), ())
-                    if (row := self.index.rows.get(block_id)) and row.is_accessor
-                    and (row.qualified_name or "").startswith(prefix)
-                    and row.qualified_name[len(prefix):].isdigit()), default=(0, None))[1]
+        return next((block_id
+                     for block_id in self.index.blocks_by_record.get(self.index.record_by_block.get(getter, ""), ())
+                     if (row := self.index.rows.get(block_id)) and "setter" in row.modifiers
+                     and (row.qualified_name or "").startswith(prefix)
+                     and row.qualified_name[len(prefix):].isdigit()), None)
 
     def _resolve_within_record(self, record_id: str, name: str) -> str | None:
         for block_id in self.index.blocks_by_record.get(record_id, ()):

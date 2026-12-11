@@ -1959,6 +1959,31 @@ _SELF_RECEIVERS = frozenset({"self", "this"})
 # Decorators (their last segment) that make a method read like an attribute. A setter shares the
 # property's name, so `self.x` may resolve to either.
 _ACCESSOR_DECORATORS = frozenset({"property", "cached_property", "setter", "getter", "deleter"})
+# The modifier words of a Python property's setter and deleter (`@x.setter`).
+_PROPERTY_ROLES = frozenset({"setter", "deleter"})
+
+
+# What an attribute target sits in on its way to the statement binding it: `self.a, self.b = ...`,
+# `with f() as self.fh`.
+_TARGET_PATTERNS = frozenset({"pattern_list", "tuple_pattern", "list_pattern", "as_pattern_target"})
+
+
+def _access_contexts(node: Node) -> tuple[str, ...]:
+    """What a Python attribute access runs: a write (assignment, unpacking, `for`/`with ... as` target), a read and
+    a write (`+=`), a read, or nothing (`del`, a deleter, is not followed)."""
+    target, holder = node, node.parent
+    while holder is not None and holder.type in _TARGET_PATTERNS:
+        target, holder = holder, holder.parent
+    if holder is None or holder.type == "delete_statement" or (
+            holder.type == "expression_list" and holder.parent is not None
+            and holder.parent.type == "delete_statement"):
+        return ()
+    left = _field(holder, "left" if holder.type != "as_pattern" else "alias") == target
+    if holder.type == "augmented_assignment" and left:
+        return (READ, WRITE)
+    if holder.type in ("assignment", "for_statement", "for_in_clause", "as_pattern") and left:
+        return (WRITE,)
+    return (READ,)
 
 
 def _values_of(holder: Node) -> list[Node]:
@@ -3084,8 +3109,7 @@ class _Walker:
         receiver_type = self._receiver_type(node, receiver, qualifier)
         if qualifier != "self" and not receiver_type:
             return
-        assigned = parent.type in ("assignment", "augmented_assignment") and _field(parent, "left") == node
-        contexts = (WRITE,) if parent.type == "assignment" and assigned else (READ, WRITE) if assigned else (READ,)
+        contexts = _access_contexts(node)
         for context in contexts:
             self.out.pending.append(PendingEdgeFact(
                 relation=Relation.CALLS, to_name=name, line=self._line_at(node.start_byte),
@@ -3208,6 +3232,10 @@ class _Walker:
         trailing_body = any(node.type in self.cfg.trailing_body_types for node in span.nodes)
         if kind in _CALLABLE_KINDS and _body_of(def_node, self.cfg) is None and not trailing_body:
             words = (DECLARATION, *words)
+        # `@x.setter` / `@x.deleter`: which of a property's same-named methods an assignment or `del` runs.
+        if kind == "method" and self.cfg.type_table_handler_name == "python":
+            words = (*words, *(role for d in span.decorators
+                               if (role := d.strip().rpartition(".")[2]) in _PROPERTY_ROLES and "." in d))
         return words
 
     def _line_at(self, offset: int) -> int:
