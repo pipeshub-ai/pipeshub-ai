@@ -591,6 +591,7 @@ services:
       - CODE_EDGE_BUILD_MAX_CONCURRENT=${CODE_EDGE_BUILD_MAX_CONCURRENT:-}
       - CODE_EDGE_BUILD_MAX_PER_ORG=${CODE_EDGE_BUILD_MAX_PER_ORG:-}
       - CODE_EDGE_BUILD_MAX_BLOCKS=${CODE_EDGE_BUILD_MAX_BLOCKS:-}
+      - CODE_EDGE_BUILD_CHUNK_FILES=${CODE_EDGE_BUILD_CHUNK_FILES:-}
       - CODE_EDGE_BUILD_MAX_FAILURES=${CODE_EDGE_BUILD_MAX_FAILURES:-}
       # Worker processes that parse large text, code and CSV files off the
       # indexing event loop. Empty derives it from the CPU limit (1 on a

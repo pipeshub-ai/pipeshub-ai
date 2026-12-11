@@ -1647,6 +1647,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.codeEdgeBuildMaxPerOrg | quote }}
             - name: CODE_EDGE_BUILD_MAX_BLOCKS
               value: {{ .Values.config.codeEdgeBuildMaxBlocks | quote }}
+            - name: CODE_EDGE_BUILD_CHUNK_FILES
+              value: {{ .Values.config.codeEdgeBuildChunkFiles | quote }}
             - name: CODE_EDGE_BUILD_MAX_FAILURES
               value: {{ .Values.config.codeEdgeBuildMaxFailures | quote }}
             - name: CODE_GRAPH_ENABLED

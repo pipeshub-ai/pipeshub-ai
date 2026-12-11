@@ -249,7 +249,7 @@ class TestLifecycle:
         assert point["edgeBuildNextAttemptAt"] > 1000
 
     @pytest.mark.asyncio
-    async def test_too_large_is_reported_and_not_retried(self) -> None:
+    async def test_too_large_is_reported_and_counted_again_a_day_later(self) -> None:
         points = FakeSyncPoints()
         store = _store(points)
         await store.mark_requested(ORG, CONN, REPO, 100)
@@ -258,8 +258,11 @@ class TestLifecycle:
                                      started_at_ms=200, reason="400000 blocks")
         state = await store.read_or_empty(ORG, REPO)
         assert graph_status(state) is GraphStatus.TOO_LARGE
-        assert not state.pending
         assert state.last_error == "400000 blocks"
+        # Owed, so a raised limit builds it without waiting for a change to the repo; not before a day.
+        assert state.pending
+        assert not is_due(state, 200 + 23 * 3600_000)
+        assert is_due(state, 200 + 24 * 3600_000)
 
     @pytest.mark.asyncio
     async def test_a_full_request_made_during_a_full_build_stays_owed(self) -> None:

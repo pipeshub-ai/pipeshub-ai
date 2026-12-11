@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import builtins
 import logging
+import pickle
 import re
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -47,7 +49,7 @@ from app.modules.parsers.code_parser.models import (
 from app.utils.env_config import env_int
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Iterator
+    from collections.abc import Awaitable, Callable, Container, Iterable, Iterator
 
     from app.modules.code_graph.facts_source import CodeFactsSource
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -168,10 +170,14 @@ def _split_arity(type_name: str, family: str | None) -> tuple[str, int]:
 # this many), the store is presumed unavailable rather than a few blobs being
 # missing, and the build stops before touching any edge.
 _MAX_MISSING_FACTS_SHARE = 0.2
-# A build holds every block of the repo in memory (SC-1); past this many it is
-# refused instead of risking the connectors service's memory.
-# shortcut: a ceiling, not a bounded-memory build; phase 2 streams the index.
-MAX_BLOCKS_PER_BUILD = max(1, env_int("CODE_EDGE_BUILD_MAX_BLOCKS", 300000))
+# A build holds every block of the repo in memory (SC-1), about 1 KB a block; past
+# this many it is refused instead of risking the connectors service's memory.
+# shortcut: the symbol index is still whole; a repo past this needs it on disk.
+MAX_BLOCKS_PER_BUILD = max(1, env_int("CODE_EDGE_BUILD_MAX_BLOCKS", 3000000))
+# Files a full build resolves at a time. Every file's call facts held at once
+# were most of a large repo's build (torvalds/linux: 1.9 GB, then more than the
+# 12 GB it was given while resolving); a slice is resolved, written and dropped.
+FULL_BUILD_CHUNK_FILES = max(1, env_int("CODE_EDGE_BUILD_CHUNK_FILES", 2000))
 # A bare name with no import, same-file or module evidence and more definitions
 # than this is left unresolved: a proximity guess among that many is how god
 # nodes form, and scoring every candidate per call made builds quadratic.
@@ -534,12 +540,34 @@ class _Builder:
         self._bases_memo: dict[str, list[str]] = {}
         # file -> macro -> callees, of the macros its macro scope (its includes) defines.
         self._scoped_macros: dict[str, dict[str, list[str]]] = {}
-        # (record, name) -> blocks: the same-file and imported-module rungs look
+        # record -> name -> blocks: the same-file and imported-module rungs look
         # up one file's definitions instead of filtering every same-named block.
-        self._by_record_name: dict[tuple[str, str], list[str]] = {}
+        # Nested, and a lone block held as itself: a (record, name) tuple and a
+        # one-item list per block were a tenth of a large repo's build.
+        self._by_record_name: dict[str, dict[str, str | list[str]]] = {}
         for block_id, row in index.rows.items():
             if row.name and block_id not in index.shadowed:
-                self._by_record_name.setdefault((row.record_id, row.name), []).append(block_id)
+                names = self._by_record_name.setdefault(row.record_id, {})
+                held = names.get(row.name)
+                if held is None:
+                    names[row.name] = block_id
+                elif isinstance(held, list):
+                    held.append(block_id)
+                else:
+                    names[row.name] = [held, block_id]
+
+    def forget_per_file_lookups(self) -> None:
+        """Drop the lookups worked out for one calling file at a time, rebuilt when asked again.
+
+        A full build in slices calls this between slices: kept, a C file's include closure and the
+        macros it sees (thousands, through the kernel's headers) grew the build by a slice's worth
+        of memory each time.
+        """
+        self._expr_memo.clear()
+        self._scoped_macros.clear()
+        self._outside_imports.clear()
+        self.index.c_visible.clear()
+        self.index.__dict__.pop("_c_scope_sets", None)
 
     def track_unloaded(self, reresolve: set[str], types_loaded: set[str]) -> None:
         """Incremental: only ``reresolve``'s imports are bound and ``types_loaded``'s
@@ -1385,9 +1413,15 @@ class _Builder:
             return None, CONFIDENCE_INFERRED, None
         return in_file[0][1], CONFIDENCE_EXTRACTED, RESOLUTION_QUALIFIER
 
+    def _named_in(self, record_id: str | None, name: str) -> list[str]:
+        """The blocks of one file with this name."""
+        held = self._by_record_name.get(record_id, {}).get(name) if record_id else None
+        if held is None:
+            return []
+        return list(held) if isinstance(held, list) else [held]
+
     def _defined_in(self, file_path: str, name: str) -> list[str]:
-        record_id = self.index.record_by_file.get(file_path)
-        return self._by_record_name.get((record_id, name), []) if record_id else []
+        return self._named_in(self.index.record_by_file.get(file_path), name)
 
     def _eligible(self, candidates: list[str], family: str | None, relation: str) -> list[str]:
         """Same language family; a type for a type relation, a callable for a call."""
@@ -2248,10 +2282,10 @@ class _Builder:
         binds (where it often shares its name with an interface) or in this file."""
         bound_row = self.index.rows.get(bound)
         ns_record, ns_name = (bound_row.record_id, bound_row.name) if bound_row is not None else (record_id, receiver)
-        for ns in self._by_record_name.get((ns_record, ns_name), ()):
+        for ns in self._named_in(ns_record, ns_name):
             if self.index.rows[ns].kind != "module":
                 continue
-            for cid in self._by_record_name.get((ns_record, name), ()):
+            for cid in self._named_in(ns_record, name):
                 if self.index.rows[cid].parent_block_id == ns:
                     return cid
         return None
@@ -2877,8 +2911,9 @@ class _Builder:
         The last safety net: a resolver bug can only make the graph smaller,
         never wrong.
         """
-        live_blocks = set(self.index.rows)
-        live_records = set(self.index.blocks_by_record)
+        # The index's own maps, not copies: a full build in slices prunes once a slice.
+        live_blocks = self.index.rows
+        live_records = self.index.blocks_by_record
         return [
             (key, meta) for key, meta in self.edges.items()
             if self._endpoint_live(key[0], live_blocks, live_records)
@@ -2912,7 +2947,7 @@ class _Builder:
             f"{owner.name}.{row.name}=>" in self._types(row.record_id)
 
     @staticmethod
-    def _endpoint_live(key: str, live_blocks: set[str], live_records: set[str]) -> bool:
+    def _endpoint_live(key: str, live_blocks: Container[str], live_records: Container[str]) -> bool:
         collection, _, ident = key.partition("/")
         if collection == CollectionNames.BLOCKS.value:
             return ident in live_blocks
@@ -2995,6 +3030,12 @@ async def build_code_graph_edges(
         reresolve |= _under_changed_ts_configs(ts_configs, files.paths, touched_record_ids, deleted_names)
     builder.result.files_touched = len(touched_record_ids or ())
     builder.result.files_reresolved = len(reresolve)
+
+    if facts_source is not None and touched_record_ids is None:
+        return await _build_full_in_chunks(
+            graph_provider, builder, index, org_id, record_group_id, reresolve,
+            facts_source, dry_run=dry_run, log=log, fence=fence, started=started,
+        )
 
     if facts_source is not None:
         # Only a file with blocks has stored facts. A sync touches docs, tests left
@@ -3093,6 +3134,140 @@ async def _no_fence() -> None:
     return None
 
 
+def _without_calls(facts: list[dict] | tuple[dict, ...]) -> list[dict] | tuple[dict, ...]:
+    """What another file's resolution may read of this file's facts: all but its calls.
+
+    Imports, heritage and re-exports are read across files (bindings, base chains,
+    barrels); calls only by the file that makes them.
+    """
+    return [fact for fact in facts if fact.get("relation") not in _CALL_RELATIONS] or ()
+
+
+async def _build_full_in_chunks(
+    graph_provider: IGraphDBProvider,
+    builder: _Builder,
+    index: SymbolIndex,
+    org_id: str,
+    record_group_id: str,
+    reresolve: set[str],
+    facts_source: CodeFactsSource,
+    *,
+    dry_run: bool,
+    log: logging.Logger,
+    fence: Callable[[], Awaitable[None]],
+    started: float,
+) -> EdgeBuildResult:
+    """A full build that holds one slice of files' call facts at a time.
+
+    What resolving one file reads of another is its import bindings, its type
+    table and its facts other than calls -- what an incremental build loads for
+    the files it does not re-resolve. So every file's are loaded first, its
+    imports bound, and then each slice's calls are resolved, written and dropped:
+    the edges are those of resolving every file at once. The call facts read in
+    the first pass wait on local disk, so each blob is read once.
+    """
+    result = builder.result
+    with_blocks = sorted(r for r in reresolve if r in index.blocks_by_record)
+    unknown: set[str] = set()
+    with tempfile.TemporaryFile() as spill:
+        for chunk in _chunks(with_blocks, FULL_BUILD_CHUNK_FILES):
+            loaded = await facts_source.load(org_id, set(chunk))
+            calls: dict[str, dict[str, list[dict]]] = {}
+            for record_id in chunk:
+                facts = loaded.get(record_id)
+                if facts is None or not facts.recognised:
+                    result.facts_missing += 1
+                    unknown.add(record_id)
+                    log.warning("No usable stored facts for record %s; keeping its existing edges", record_id)
+                    continue
+                result.facts_loaded += 1
+                if facts.type_table:
+                    index.type_table_by_record[record_id] = facts.type_table
+                for block_id in index.blocks_by_record.get(record_id, ()):
+                    index.rows[block_id] = replace(
+                        index.rows[block_id], pending_edges=_without_calls(facts.pending_edges.get(block_id, ())))
+                calls[record_id] = facts.pending_edges
+            await asyncio.to_thread(pickle.dump, calls, spill, pickle.HIGHEST_PROTOCOL)
+            del loaded, calls
+        if unknown and len(unknown) >= _MIN_MISSING_FACTS_TO_ABORT \
+                and len(unknown) > _MAX_MISSING_FACTS_SHARE * len(with_blocks):
+            raise EdgeBuildAbortedError(
+                f"stored facts unreadable for {len(unknown)} of {len(with_blocks)} files; "
+                "keeping the existing edges"
+            )
+        reresolve = reresolve - unknown
+        result.files_reresolved = len(reresolve)
+
+        now = int(time.time() * 1000)
+        written = 0
+
+        async def flush(records: set[str]) -> None:
+            nonlocal written
+            edges = await asyncio.to_thread(builder.prune_dangling)
+            called_fields = builder.called_field_records(edges)
+            known = (called_fields & reresolve) | \
+                await _load_type_tables(facts_source, index, org_id, called_fields - reresolve)
+            edges = builder.tag_callback_calls(edges, known)
+            if not dry_run:
+                for part in _chunks(edges):
+                    await fence()
+                    await graph_provider.batch_upsert_node_relations(
+                        [builder.edge_document(key, meta, now) for key, meta in part])
+                await _write_external_refs(graph_provider, builder, index, records, fence)
+            written += len(edges)
+            builder.edges.clear()
+            builder.edge_context.clear()
+            builder.external_refs_by_block.clear()
+
+        imports_work = [(block_id, fact) for record_id in sorted(reresolve)
+                        for block_id in index.blocks_by_record.get(record_id, ())
+                        for fact in index.rows[block_id].pending_edges]
+        await asyncio.to_thread(builder.resolve_imports, imports_work)
+        builder.resolving = None
+        del imports_work
+        await flush(set())
+
+        spill.seek(0)
+        for _ in _chunks(with_blocks, FULL_BUILD_CHUNK_FILES):
+            calls = await asyncio.to_thread(pickle.load, spill)
+            for record_id, facts in calls.items():
+                for block_id in index.blocks_by_record.get(record_id, ()):
+                    index.rows[block_id] = replace(index.rows[block_id], pending_edges=facts.get(block_id, ()))
+            records = set(calls)
+            await asyncio.to_thread(_resolve_calls, builder, index, records)
+            await flush(records)
+            for record_id in records:
+                for block_id in index.blocks_by_record.get(record_id, ()):
+                    row = index.rows[block_id]
+                    index.rows[block_id] = replace(row, pending_edges=_without_calls(row.pending_edges))
+            builder.forget_per_file_lookups()
+            del calls
+
+    if not dry_run:
+        source_keys = _source_keys_for(index, reresolve)
+        await fence()
+        result.edges_removed = await _delete_previous_edges(
+            graph_provider, org_id, record_group_id, source_keys, builder.build_id
+        )
+    result.edges_written = written
+    result.duration_s = time.monotonic() - started
+    return result
+
+
+def _resolve_calls(builder: _Builder, index: SymbolIndex, records: set[str]) -> None:
+    """Resolve the facts other than imports of *records*, whose imports every file's binding already holds."""
+    work = [
+        (block_id, fact)
+        for record_id in sorted(records)
+        for block_id in index.blocks_by_record.get(record_id, ())
+        for fact in index.rows[block_id].pending_edges
+    ]
+    builder.result.pending_edges_seen += len(work)
+    builder.resolve_rest(work)
+    builder.resolving = None
+    builder.link_overrides(records)
+
+
 async def _write_external_refs(graph_provider: IGraphDBProvider, builder: _Builder, index: SymbolIndex,
                                record_ids: set[str], fence: Callable[[], Awaitable[None]]) -> None:
     """Block.externalRefs of the re-resolved files' blocks, written only where the list changed: rewriting every
@@ -3106,7 +3281,7 @@ async def _write_external_refs(graph_provider: IGraphDBProvider, builder: _Build
             row = index.rows.get(block_id)
             if refs != list(row.external_refs if row else ()):
                 nodes.append({"id": block_id, "externalRefs": refs})
-    builder.result.external_refs_written = len(nodes)
+    builder.result.external_refs_written += len(nodes)
     for chunk in _chunks(nodes):
         await fence()
         await graph_provider.batch_update_nodes(chunk, CollectionNames.BLOCKS.value)
@@ -3270,7 +3445,7 @@ def _select_reresolve_set(index: SymbolIndex, touched: set[str] | None,
     if changed_names:
         changed_names = _through_macros(index, changed_names)
         for record_id, names in index.referenced_names_by_record.items():
-            if record_id not in selected and names & changed_names:
+            if record_id not in selected and not changed_names.isdisjoint(names):
                 selected.add(record_id)
         selected |= _transitive_includers(index, changed_names)
     return selected

@@ -55,6 +55,9 @@ REQUEST_IN_FLIGHT_MS = 60_000
 # A repo whose files are still indexing is asked about again by the request its
 # last file makes; the reconciler only needs to look back now and then.
 _DEFER_MS = 30 * 60_000
+# A repo refused as too large is checked again this long after: the limit is a
+# setting, and the repo shrinks or the setting rises without a request to build.
+_TOO_LARGE_RECHECK_MS = 24 * 3600_000
 _SETTLE_ATTEMPTS = 3
 
 
@@ -399,11 +402,13 @@ class BuildStateStore:
 
     async def settle_too_large(self, org_id: str, record_group_id: str, *, lease_token: str,
                                start: BuildState, started_at_ms: int, reason: str) -> bool:
-        """The repo is past the size a build may load; retrying would not change that."""
-        return await self._settle(org_id, record_group_id, lease_token, lambda now: {
+        """The repo is past the size a build may load. It stays owed and is counted
+        again a day later: cleared, it was never built after the limit was raised
+        until a file of it changed (torvalds/linux)."""
+        return await self._settle(org_id, record_group_id, lease_token, lambda _: {
             "edgeBuildStatus": BuildOutcome.TOO_LARGE.value,
-            "edgeBuildPending": still_owed(now, started_at_ms, start.request_id),
-            "edgeBuildNextAttemptAt": None,
+            "edgeBuildPending": True,
+            "edgeBuildNextAttemptAt": started_at_ms + _TOO_LARGE_RECHECK_MS,
             "edgeBuildLastError": reason[:500],
         })
 
