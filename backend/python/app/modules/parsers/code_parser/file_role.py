@@ -252,15 +252,16 @@ def in_tracked_output_dir(rel: str) -> bool:
     return any(seg in _TRACKED_SOURCE_OUTPUT for seg in rel.split("/")[:-1])
 
 
-def is_generated_content(content: bytes, file_name: str | None = None) -> bool:
+def is_generated_content(content: bytes, *file_names: str | None) -> bool:
     """True for minified bundles and files a generator marked as its output.
 
     The content half of ``is_generated_file_name``: a bundle committed as
     ``public/embed.js`` has no telling name, and parsing one yields a block
-    for every one-letter function in it. Give ``file_name`` when known: a
-    Python file is judged by its generator header only (``_UNMINIFIABLE_SUFFIXES``).
+    for every one-letter function in it. Give the file's names (record name, path, ``.ext`` declared) when known: a
+    Python one is judged by its generator header only (``_UNMINIFIABLE_SUFFIXES``).
     """
-    if len(content) >= _MINIFIED_MIN_BYTES and not _basename(file_name or "").lower().endswith(_UNMINIFIABLE_SUFFIXES):
+    python = any(_basename(n or "").lower().endswith(_UNMINIFIABLE_SUFFIXES) for n in file_names)
+    if len(content) >= _MINIFIED_MIN_BYTES and not python:
         lines = content.count(b"\n") + 1
         if len(content) / lines > _MINIFIED_AVG_LINE_CHARS:
             return True

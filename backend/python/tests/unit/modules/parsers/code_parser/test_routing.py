@@ -216,3 +216,9 @@ def test_hand_written_python_with_long_lines_is_parsed_but_a_bundle_of_that_shap
     assert repository_skip("ro.py", "sphinx/search/ro.py", content) is None
     assert plan_repository("ro.js", "sphinx/search/ro.js", None, content).skip_cause is SkipCause.GENERATED
     assert repository_skip("ro.txt", "sphinx/search/ro.txt", content).skip_cause is SkipCause.GENERATED
+
+
+@pytest.mark.parametrize(("name", "path", "ext"), [("", "sympy/polys/consts.py", None), ("manage", "bin/manage", "py")])
+def test_long_line_python_known_by_its_path_or_declared_extension_is_parsed(monkeypatch: pytest.MonkeyPatch, name: str, path: str, ext: str | None) -> None:
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024 * 1024)
+    assert plan_repository(name, path, ext, b"x = " + b"1 + " * 3000 + b"1\n").route is CodeFileRoute.CODE
