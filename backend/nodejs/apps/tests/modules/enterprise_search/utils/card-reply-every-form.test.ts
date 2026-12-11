@@ -143,6 +143,14 @@ const FORMS: Form[] = [
     },
   },
   {
+    name: 'a typed answer bound to its card, stored after the card expired',
+    turn: () => {
+      const card = cardRow([{ uuid: 'q-5', question: 'Which region?', options: [{ id: 'q5-o1', label: PICKED }] }])
+      const reply = row({ messageType: 'user_query', content: PICKED, answersCard: card._id, openCardReply: false })
+      return { asked: [row({ messageType: 'user_query', content: 'Plan it' }), card], reply, ids: [] }
+    },
+  },
+  {
     name: "an approval card's decision",
     turn: () => ({
       asked: [row({ messageType: 'user_query', content: 'Send it' })],
@@ -317,15 +325,17 @@ describe('a reply to a card or a block of answer choices, in every stored form',
           : rand(2) === 0
             ? blockRow([{ id: pick, ...(rand(2) === 0 ? { recordId: `rec-${i}` } : {}) }, { id: `other-${i}` }])
             : row({ messageType: 'bot_response', content: 'Plain answer.', sourcesRead: null })
-      // Ids, or none and typed while the card was open (as keptCardReply stores a typed answer).
-      const typed = rand(3) === 0
+      // Ids; or none, typed while the card was open; or none, bound to its card though stored as typed after it expired.
+      const form = rand(3)
       const reply = row({
         messageType: 'user_query',
         content: contents[rand(contents.length)],
-        ...(rand(2) === 0 && { answersCard: before._id }),
-        ...(typed
-          ? { openCardReply: true }
-          : { answers: [{ questionUuid: rand(2) === 0 ? 'blk-1' : `q-${i}`, optionIds: [pick] }] }),
+        ...((form === 2 || rand(2) === 0) && { answersCard: before._id }),
+        ...(form === 0
+          ? { answers: [{ questionUuid: rand(2) === 0 ? 'blk-1' : `q-${i}`, optionIds: [pick] }] }
+          : form === 1
+            ? { openCardReply: true }
+            : { openCardReply: false }),
       })
       const rows = [row({ messageType: 'user_query', content: 'Start' }), before, reply]
       stubAccess()
