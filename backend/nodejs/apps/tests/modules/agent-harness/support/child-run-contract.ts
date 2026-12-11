@@ -166,6 +166,8 @@ export function describeChildRunContract(
         const service = (live: boolean) =>
           new ChildRunService({
             runs: backend.executionStore,
+            // A store that seals run inputs is opened with its key, as the service is built in production.
+            inputs: backend.inputs,
             children,
             journals: new JournalService(backend.payloads, testCipher()),
             workerFeatures: live

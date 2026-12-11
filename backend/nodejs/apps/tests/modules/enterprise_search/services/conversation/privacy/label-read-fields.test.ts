@@ -202,7 +202,8 @@ const replyingTo = (content: string, to: Row): Row => {
 const onNote = replyingTo('Replied to the note.', note)
 const onCardAnswer = replyingTo('Replied to the answer of a card.', cardAnswer)
 // Answers to a card stored with no binding: the option ids picked, or words typed while the card was open.
-const { answersCard: _bound, ...unbound } = cardAnswer
+const unbound: Row = { ...cardAnswer }
+delete unbound.answersCard
 const pickedAnswer: Row = { ...unbound, _id: nextId(), content: 'Option 2', answers: [{ questionUuid: 'q-1', optionIds: ['o-2'] }] }
 const typedAnswer: Row = { ...unbound, _id: nextId(), content: 'Europe', openCardReply: true }
 const onPickedAnswer = replyingTo('Replied to a pick.', pickedAnswer)

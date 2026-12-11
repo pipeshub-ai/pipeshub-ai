@@ -50,7 +50,11 @@ export const CARD_ANSWER_TEXT =
  * answered it (`openCardReply`; false says the text is a request of its own). `answersACard` reads each one, and the
  * reader check's label read (`MESSAGE_LABEL_FIELDS`) reads them all.
  */
-export const CARD_ANSWER_FIELDS = ['answersCard', 'answers', 'openCardReply'] as const;
+export const CARD_ANSWER_FIELDS = [
+  'answersCard',
+  'answers',
+  'openCardReply',
+] as const;
 
 /**
  * Whether a stored user message answers a card or a block of answer choices, in any form it is stored in: by one of

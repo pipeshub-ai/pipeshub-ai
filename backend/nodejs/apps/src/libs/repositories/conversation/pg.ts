@@ -191,8 +191,11 @@ const labelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
   ...(r.run_id !== null && { runId: r.run_id }),
   ...(r.consent !== null && { consent: r.consent }),
   ...(r.consent_to.length > 0 && { consentTo: r.consent_to }),
-  ...(Array.isArray(r.answers) && r.answers.length > 0 && { answers: r.answers }),
-  ...(typeof r.open_card_reply === 'boolean' && { openCardReply: r.open_card_reply }),
+  ...(Array.isArray(r.answers) &&
+    r.answers.length > 0 && { answers: r.answers }),
+  ...(typeof r.open_card_reply === 'boolean' && {
+    openCardReply: r.open_card_reply,
+  }),
 });
 /** A removed row stays, emptied, as a marker that it changed; every read of a chat's rows skips it. */
 const LIVE_ROW = 'm.removed_at IS NULL';

@@ -16,8 +16,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from app.agents.agent_loop.pre_run_questions import (
     PRE_RUN_QUESTIONS_KEY,
-    budget_for,
     pre_run_question,
+    questions_budget_for,
     validated_questions,
 )
 from harness_core.kernel.durable.slots import PRE_RUN_SLOT_PREFIX
@@ -146,7 +146,7 @@ def pre_run_questions_step(
 
     if not asks_person(claim.spec) or not may_ask(run, has_ui_client=bool(env.context.has_ui_client)):
         return None
-    budget = budget_for(env.context)
+    budget = questions_budget_for(env.context)
     return PreRunQuestionsStep(env, run, budget, prefetched) if budget > 0 else None
 
 

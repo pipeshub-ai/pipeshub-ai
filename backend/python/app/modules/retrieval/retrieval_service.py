@@ -106,6 +106,7 @@ from app.modules.retrieval.result_merging import (
     merge_collection_results,
     merger_for,
 )
+from app.modules.retrieval.result_provenance import attach_provenance
 from app.modules.retrieval.retrieved_review import (
     ReviewUnusedError,
     review_clock,
@@ -113,7 +114,6 @@ from app.modules.retrieval.retrieved_review import (
     stamped_answer,
 )
 from app.modules.retrieval.search_admission import SearchAdmission
-from app.modules.retrieval.result_provenance import attach_provenance
 from app.modules.retrieval.selection_scope import (
     SELECTION_EMPTY_MESSAGE,
     SELECTION_NOT_READY_MESSAGE,

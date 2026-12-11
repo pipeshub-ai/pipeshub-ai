@@ -233,7 +233,7 @@ def may_ask_before_run(request: AgentContext, query: str) -> bool:
     return cards_in_request(request.previous_conversations) < MAX_CARDS_PER_REQUEST
 
 
-def budget_for(request: AgentContext) -> float:
+def questions_budget_for(request: AgentContext) -> float:
     """The seconds a check may take for this request: the budget the seam gives, or 0 (no check) when there is none,
     it cannot be read or it is not a positive finite number."""
     from app import edition_services
@@ -276,7 +276,7 @@ async def pre_run_question(
         stamped_answer,
     )
 
-    budget = budget_for(request) if budget is None else budget
+    budget = questions_budget_for(request) if budget is None else budget
     if budget <= 0:
         return None
     deadline = (review_clock() if known_at is None else known_at) + budget
@@ -315,7 +315,7 @@ __all__ = [
     "PreRunContext",
     "PreRunSearch",
     "RECORD_CHOICE_QUESTION",
-    "budget_for",
+    "questions_budget_for",
     "may_ask_before_run",
     "pre_run_question",
     "validated_questions",
