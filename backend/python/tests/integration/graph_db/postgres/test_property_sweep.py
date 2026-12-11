@@ -5,7 +5,8 @@ agree with the Python reference of the staleness test, the change seek pages by 
 stamped far in the future does not hide later changes, a trashed record is never selected, the index is the revision's (valid, found by the
 sweep), and the epoch on the connector's ``apps`` document is a compare-and-set that exactly one of several claimants wins.
 
-Needs a migrated database (graph_0038): PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_POOLER=none.
+Needs a migrated database (graph_0038): PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_POOLER=none; the plan tests also PG_ADMIN_URL (a superuser DSN of
+the same database: they plan as the role the vetted function runs as). ``scripts/prepare_pg_test_db.sh`` sets both.
 """
 from __future__ import annotations
 
@@ -195,7 +196,9 @@ async def _seek_plan(w: World, edit: Callable[[str], str] = lambda sql: sql) -> 
     Sequential scans and every kind of sort are costed out of reach (``SET LOCAL``, in the EXPLAIN's own transaction). Whether the planner *prefers* the
     index at 3,000 rows is a tie of costs that the statistics autovacuum last wrote decide (the plan flipped to Seq Scan plus Sort on CI runs), and what
     the test asks is whether the index *can* serve the statement."""
-    admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    admin_url = os.environ.get("PG_ADMIN_URL")
+    assert admin_url, "PG_ADMIN_URL is not set: the plan tests plan as the vetted role, which the connectors login cannot take (scripts/prepare_pg_test_db.sh sets it)"
+    admin = await asyncpg.connect(admin_url)
     try:
         body = await admin.fetchval("SELECT prosrc FROM pg_proc WHERE oid = 'graph.records_updated_since(text, numeric, text, bigint, text, int)'::regprocedure")
         found = _SEEK_SQL.search(body)
@@ -231,6 +234,12 @@ async def test_the_seek_reads_the_index(w: World) -> None:
     read of the connector from its start), and the index delivers the order, so there is no sort."""
     await w.nodes("records", *[_rec(w, f"p{i:04d}", updated=i + 1) for i in range(3000)])
     _assert_the_index_serves_the_seek(await _seek_plan(w))
+
+
+async def test_the_plan_tests_name_the_variable_they_need_when_it_is_missing(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PG_ADMIN_URL", raising=False)
+    with pytest.raises(AssertionError, match="PG_ADMIN_URL"):
+        await _seek_plan(w)
 
 
 @pytest.mark.pg_table_lock
