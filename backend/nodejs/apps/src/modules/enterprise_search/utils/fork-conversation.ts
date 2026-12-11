@@ -18,6 +18,7 @@ import type {
   SessionScope,
 } from '../../../libs/repositories/conversation/types';
 import type { ConversationRepository } from '../../../libs/repositories/conversation';
+import { partsWithoutToolResults } from '../../../libs/repositories/conversation/record-redaction';
 import { sessionOf } from '../../../libs/repositories/mongo';
 import type { Tx } from '../../../libs/repositories/uow';
 import {
@@ -338,17 +339,35 @@ function citationIdOf(link: unknown): string | null {
   return id === undefined || id === null ? null : idText(id);
 }
 
+/** Deleted records a fork's copied citations name (already redacted), and whether a copied row may still hold their text. */
+interface ForkDeletedRecords {
+  records: Set<string>;
+  /** A row with no `sourcesRead` was copied with tool results before any deleted record was seen. */
+  unknownCopied: boolean;
+  /** The records rows copied with their tool results on an earlier page read (`sourcesRead`). */
+  readCopied: Set<string>;
+}
+
+const MARKED_CHANGED =
+  'A record this chat cites was deleted while the chat was being copied. Try again.';
+
 /**
  * Each message's citations pointed at new citation documents of the fork's
  * own: erasing either conversation deletes the citation documents its
  * messages name, so a shared one would vanish from the other. A citation
  * whose document is already gone is dropped, as "continue privately" does.
+ *
+ * A copied citation a redaction already marked is not found again by the deleted-record sweep, so the copied rows
+ * lose the tool results the redaction removed from the original (`redactRecordText`'s rule): a row that cites or
+ * read the record, and a row with no `sourcesRead`. The original's rows may have been read before the redaction
+ * reached them. A row with no `sourcesRead` copied on an earlier page cannot be cleared here, so the fork fails.
  */
 async function withCopiedCitations(
   messages: IMessage[],
   orgId: string,
   tx: Tx | undefined,
   repo: ConversationRepository,
+  deleted: ForkDeletedRecords,
 ): Promise<IMessage[]> {
   const ids = [
     ...new Set(
@@ -360,8 +379,46 @@ async function withCopiedCitations(
       ),
     ),
   ];
-  if (ids.length === 0) return messages;
-  const stored = await repo.getCitations(ids, orgId);
+  const stored = ids.length === 0 ? [] : await repo.getCitations(ids, orgId);
+  const marked = new Set<string>();
+  for (const c of stored) {
+    const m = c.metadata as
+      { recordDeleted?: unknown; recordId?: unknown } | undefined;
+    if (m?.recordDeleted !== true) continue;
+    marked.add(idText(c._id));
+    if (typeof m.recordId === 'string') deleted.records.add(m.recordId);
+  }
+  // A row on an earlier page was copied with its tool results: its text can no longer be cleared here.
+  if (
+    (deleted.records.size > 0 && deleted.unknownCopied) ||
+    [...deleted.records].some((r) => deleted.readCopied.has(r))
+  ) {
+    throw new ConflictError(MARKED_CHANGED);
+  }
+  const cleared = messages.map((message) => {
+    // A stored row may hold null where the type says absent.
+    const unknownReads = (message.sourcesRead ?? null) === null;
+    const read = (message.sourcesRead as { recordIds?: unknown } | undefined)
+      ?.recordIds;
+    const clear =
+      (message.citations ?? []).some((link) => {
+        const id = citationIdOf(link);
+        return id !== null && marked.has(id);
+      }) ||
+      (Array.isArray(read) &&
+        read.some((r) => deleted.records.has(r as string))) ||
+      (unknownReads && deleted.records.size > 0);
+    const parts = partsWithoutToolResults(message.parts);
+    if (parts === null) return message;
+    if (clear) return { ...message, parts: parts as IMessage['parts'] };
+    if (unknownReads) deleted.unknownCopied = true;
+    if (Array.isArray(read)) {
+      for (const r of read)
+        if (typeof r === 'string') deleted.readCopied.add(r);
+    }
+    return message;
+  });
+  if (stored.length === 0) return cleared;
   const created = await repo.createCitations(
     stored.map(({ content, chunkIndex, citationType, metadata }) => ({
       content,
@@ -378,7 +435,7 @@ async function withCopiedCitations(
       return copy === undefined ? [] : [[source._id, copy._id] as const];
     }),
   );
-  return messages.map((message) =>
+  return cleared.map((message) =>
     Array.isArray(message.citations) && message.citations.length > 0
       ? {
           ...message,
@@ -551,6 +608,11 @@ export async function copySessionUpToMessage(
     userId,
   );
   const ownerId = idOfValue(source.initiator) ?? idOfValue(source.userId) ?? '';
+  const deleted: ForkDeletedRecords = {
+    records: new Set(),
+    unknownCopied: false,
+    readCopied: new Set<string>(),
+  };
   const append = async (rows: object[]): Promise<void> => {
     if (rows.length === 0) return;
     const copied = rows.map((row) =>
@@ -573,7 +635,7 @@ export async function copySessionUpToMessage(
     await appendMessages(
       forkId,
       orgId,
-      await withCopiedCitations(copied, orgId, unit, repo),
+      await withCopiedCitations(copied, orgId, unit, repo, deleted),
       unit,
     );
     messageCount += rows.length;
@@ -963,6 +1025,57 @@ export async function createCompareBranch(
     throw error;
   }
   return { conversation, messageCount };
+}
+
+/**
+ * Run once a fork, a Compare branch or the turn a branch replaced is committed: rows copied from a thread may still hold
+ * tool results a redaction cleared from the thread after the copy read it. Each record the session's rows name (the
+ * record of a citation they link, or in `sourcesRead`) that a redaction was already requested for is redacted again,
+ * which clears the copies. A redaction records its request before it reads any row, so a copy committed before that
+ * request is found by its row passes, and one committed after it is found here: whichever commits last, no copy keeps
+ * the text. A failed read or redaction throws.
+ */
+export async function redactMarkedCitationRows(
+  sessionId: string,
+  orgId: string,
+  repo: ConversationRepository = getConversationRepository(),
+): Promise<void> {
+  const named = new Set<string>();
+  for (let skip = 0; ; skip += FORK_COPY_BATCH_SIZE) {
+    const rows = await repo.listMessages(sessionId, {
+      orgId,
+      skip,
+      limit: FORK_COPY_BATCH_SIZE,
+    });
+    const linked = [
+      ...new Set(
+        rows.flatMap((r) =>
+          (r.dto.citations ?? []).flatMap((link) => {
+            const id = citationIdOf(link);
+            return id === null ? [] : [id];
+          }),
+        ),
+      ),
+    ];
+    if (linked.length > 0) {
+      for (const c of await repo.getCitations(linked, orgId)) {
+        const recordId = (c.metadata as { recordId?: unknown } | undefined)
+          ?.recordId;
+        if (typeof recordId === 'string') named.add(recordId);
+      }
+    }
+    for (const r of rows) {
+      const ids = (r.dto.sourcesRead as { recordIds?: unknown } | undefined)
+        ?.recordIds;
+      if (Array.isArray(ids)) {
+        for (const id of ids) if (typeof id === 'string') named.add(id);
+      }
+    }
+    if (rows.length < FORK_COPY_BATCH_SIZE) break;
+  }
+  if (named.size === 0) return;
+  const requested = await repo.listRedactedRecordIds(orgId, [...named]);
+  if (requested.length > 0) await repo.redactRecordText(orgId, requested);
 }
 
 /**

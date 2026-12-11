@@ -6,7 +6,8 @@ machine with access, copies the folder, and points ``OCR_MODEL_DIR`` at it. A fi
 never loaded: the engine that needs it is reported unavailable and the next engine in the chain reads the page.
 
 RapidOCR's PP-OCRv6 small models ship inside its (hash-locked) wheel, and Tesseract's come from the OS packages, so
-neither is fetched here; ``engines`` checks at build time that every engine an image needs is there.
+neither is fetched here; ``engines`` checks at build time that every engine an image needs is there, including
+Tesseract's Hindi model (``tesseract-ocr-hin``), which must match its pinned hash.
 """
 
 from __future__ import annotations
@@ -23,7 +24,8 @@ from pathlib import Path
 from typing import Final
 
 MODEL_DIR_ENV: Final = "OCR_MODEL_DIR"
-DEFAULT_MODEL_DIR: Final = "/root/.cache/pipeshub-ocr"
+# The folder's name under the user's cache root when ``OCR_MODEL_DIR`` is not set.
+DEFAULT_MODEL_DIR_NAME: Final = "pipeshub-ocr"
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,13 @@ SHIPPED: Final[tuple[ModelFile, ...]] = (ONNXTR_DET, ONNXTR_REC)
 ENGINE_MODULES: Final[tuple[str, ...]] = ("onnxtr", "onnxruntime", "rapidocr", "ocrmypdf", "pypdfium2")
 # RapidOCR's PP-OCRv6 small models, inside its wheel (``rapidocr/models``).
 RAPIDOCR_BUNDLED: Final[tuple[str, ...]] = ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx")
+# Tesseract's Hindi model (tessdata_fast 4.1.0, Apache-2.0), which reads the chain's Devanagari lines. It comes from
+# the OS package ``tesseract-ocr-hin`` (Debian ships tessdata_fast) and is checked here by hash, never fetched.
+TESSERACT_HINDI: Final = ModelFile(
+    "hin.traineddata",
+    "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/hin.traineddata",
+    "4c73ffc59d497c186b19d1e90f5d721d678ea6b2e277b719bee4e2af12271825",
+)
 
 
 class ModelUnavailable(RuntimeError):
@@ -57,7 +66,13 @@ class ModelUnavailable(RuntimeError):
 
 
 def model_dir() -> Path:
-    return Path(os.environ.get(MODEL_DIR_ENV) or DEFAULT_MODEL_DIR)
+    """``OCR_MODEL_DIR`` (the image sets it to the folder it bakes), else ``pipeshub-ocr`` in the user's cache root
+    (``XDG_CACHE_HOME``, else ``~/.cache``), where Hugging Face keeps its own models: the prefetch and the app read
+    the same folder, and a user who is not root can write it."""
+    configured = os.environ.get(MODEL_DIR_ENV)
+    if configured:
+        return Path(configured)
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / DEFAULT_MODEL_DIR_NAME
 
 
 def _sha256(path: Path) -> str:
@@ -105,11 +120,47 @@ def fetch(directory: Path) -> list[Path]:
     return out
 
 
+def tesseract_env() -> dict[str, str]:
+    """The environment every Tesseract run gets: the reads and the check of its models alike, so the folder checked
+    (``tessdata_dir``) is the one read from (no ``TESSDATA_PREFIX`` of the service's moves either)."""
+    return {"PATH": os.environ.get("PATH", ""), "OMP_THREAD_LIMIT": "1", "LC_ALL": "C"}
+
+
+def tessdata_dir() -> Path | None:
+    """The folder Tesseract reads its language models from, as ``tesseract --list-langs`` names it."""
+    import subprocess
+
+    path = shutil.which("tesseract")
+    if path is None:
+        return None
+    try:
+        out = subprocess.run([path, "--list-langs"], capture_output=True, text=True, timeout=30, check=False,
+                             env=tesseract_env())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    first = (out.stdout or out.stderr).splitlines()[:1]
+    return Path(first[0].split('"')[1]) if first and first[0].count('"') >= 2 else None
+
+
+def hindi_problem() -> str | None:
+    """Why Tesseract cannot read Hindi with the pinned model here, or None."""
+    folder = tessdata_dir()
+    if folder is None:
+        return "tesseract cannot list its languages"
+    try:
+        checked_path(TESSERACT_HINDI, folder)
+    except ModelUnavailable:
+        return "Tesseract's Hindi model (tesseract-ocr-hin) is missing or altered"
+    return None
+
+
 def engine_problems(directory: Path) -> list[str]:
-    """What keeps a CPU OCR engine from running here: Tesseract (the fallback) on PATH, every module in
-    ``ENGINE_MODULES`` importable, OnnxTR's pinned models in ``directory``, RapidOCR's models in its wheel. Empty when
-    every engine can run."""
+    """What keeps a CPU OCR engine from running here: Tesseract (the fallback and the Hindi reader) on PATH with its
+    pinned Hindi model, every module in ``ENGINE_MODULES`` importable, OnnxTR's pinned models in ``directory``,
+    RapidOCR's models in its wheel. Empty when every engine can run."""
     problems = [] if shutil.which("tesseract") else ["tesseract is not on PATH"]
+    if not problems and (hindi := hindi_problem()):
+        problems.append(hindi)
     imported = {}
     # OCRmyPDF's import installs a log record factory for the whole process (every record gains ``pageno``); the
     # check only asks whether the modules import, so it leaves the process's logging as it found it.

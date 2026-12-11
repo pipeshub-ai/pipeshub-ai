@@ -5,6 +5,7 @@ Each part names the failure it answers; the text is what stage 1 sent before it 
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from app.utils.output_language import build_output_language
@@ -12,6 +13,8 @@ from harness_core.workspace.sync.storage_classes import TOOL_RESULTS_DIR
 
 if TYPE_CHECKING:
     from app.harness.contracts.state import HarnessRun
+
+logger = logging.getLogger(__name__)
 
 # Engines answer the literal question and leave out the rest of what a source sets (G2 run 2: figures and deadlines
 # missing from records the engine had read).
@@ -115,6 +118,29 @@ def engine_task_instructions(run_kind: str) -> str:
     return ENGINE_TASK_INSTRUCTIONS + "\n" + HANDED_OVER if run_kind == "child" else ENGINE_TASK_INSTRUCTIONS
 
 
+# ORG-INSTR: the loop's prompt carries the organization's custom instructions; an engine run must follow them too.
+# shortcut: a fixed character cap (legacy's full prompt has none, its compact one 300 tokens); measure if orgs exceed it.
+ORG_INSTRUCTIONS_MAX_CHARS = 8_000
+
+
+def org_instructions(text: str | None) -> str:
+    """The organization's custom instructions as a section of an engine run's instructions, cut to
+    ``ORG_INSTRUCTIONS_MAX_CHARS`` (the cut logged with counts only); "" when the organization set none."""
+    whole = (text or "").strip()
+    kept = whole[:ORG_INSTRUCTIONS_MAX_CHARS].rstrip()
+    if not kept:
+        return ""
+    if len(kept) < len(whole):
+        logger.warning(
+            "engine_instructions.org_instructions_cut",
+            extra={"instruction_chars": len(whole), "kept_chars": len(kept)},
+        )
+    return (
+        "\n\n## Your organization's instructions\nAn admin of the person's organization set these for every task. "
+        "Follow them where they do not conflict with PipesHub's other instructions for this task:\n" + kept
+    )
+
+
 def engine_answer_language(run: HarnessRun | None) -> str:
     """G-52: the line naming the person's answer language for an engine run, from the run's pinned locale (its
     request's, a child's parent's, a schedule's owner's); "" when it names none. Said at the first task's tail, not
@@ -141,9 +167,11 @@ __all__ = [
     "GIVEN_FACTS",
     "HANDED_OVER",
     "MEMORY_AND_FILE_SOURCES",
+    "ORG_INSTRUCTIONS_MAX_CHARS",
     "TOOLS_AND_LONG_WORK",
     "WORK_THAT_SURVIVES_A_LIMIT",
     "engine_answer_language",
     "engine_task_instructions",
     "engine_time_line",
+    "org_instructions",
 ]

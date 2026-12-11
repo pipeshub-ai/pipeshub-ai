@@ -740,7 +740,9 @@
     "docs": "Documentación",
     "enterprise": {
       "label": "Disponible en Enterprise",
+      "labelBusiness": "Disponible en Business y Enterprise",
       "tooltip": "Incluido en PipesHub Enterprise Edition",
+      "tooltipBusiness": "Incluido en el plan Business y en PipesHub Enterprise Edition",
       "short": "EE"
     },
     "errorBoundary": {
@@ -1174,6 +1176,7 @@
     "copiedAsText": "Copiado como texto",
     "citations": "Citas",
     "citationUnavailable": "Fuente no disponible para ti",
+    "citationDeleted": "Fuente eliminada",
     "artifactUnavailable": "Archivo no disponible para ti",
     "showMoreCitations_one": "Mostrar {{count}} cita más",
     "showMoreCitations_many": "Mostrar {{count}} de citas más",
@@ -2254,6 +2257,7 @@
       "sources_one": "Leyó {{count}} fuente.",
       "sources_other": "Leyó {{count}} fuentes.",
       "nothingGathered": "Se detuvo antes de reunir nada.",
+      "answeredAbove": "La respuesta está arriba; el archivo no se escribió. Vuelve a pedir el archivo para obtenerlo.",
       "kept": "Lo que reunió está guardado en los archivos de esta conversación.",
       "lost": "Lo que reunió no se pudo guardar, así que volver a intentarlo empieza de cero.",
       "writtenByEngine": "{{name}} contiene lo que la tarea había escrito cuando se detuvo; puede faltar la última parte.",
@@ -2331,7 +2335,15 @@
       "otherPeople": "Personas",
       "peopleLimit_one": "Puedes elegir hasta {{count}} autores.",
       "peopleLimit_many": "Puedes elegir hasta {{count}} autores.",
-      "peopleLimit_other": "Puedes elegir hasta {{count}} autores."
+      "peopleLimit_other": "Puedes elegir hasta {{count}} autores.",
+      "searchPeople": "Buscar personas",
+      "groupPeople": "Personas",
+      "cleared": "Filtros borrados",
+      "clearedDescription": "La siguiente pregunta ya no está limitada por autor.",
+      "removeChip": "Quitar {{name}}",
+      "selectedCount_one": "{{count}} seleccionado",
+      "selectedCount_many": "{{count}} seleccionados",
+      "selectedCount_other": "{{count}} seleccionados"
     },
     "quickFilters": {
       "tab": "Filtros rápidos",
@@ -2773,12 +2785,13 @@
           "included": "Incluido",
           "notIncluded": "No incluido",
           "communityHas": {
-            "permissionSync": "Limitado a quien creó cada conector cuando las claves de licencia sean obligatorias",
+            "permissionSync": "Limitado a quien creó cada conector tras un periodo de gracia de 21 días, cuando las claves de licencia sean obligatorias",
             "samlSso": "Contraseña, código de un solo uso por correo, Google y Microsoft",
             "scim": "Gestión manual de usuarios",
             "collaborativeChat": "Compartir un chat para leer",
             "groups": "Equipos",
-            "oidc": "Google y Microsoft"
+            "oidc": "Google y Microsoft",
+            "personalConnectors": "Hasta 5 personas por aplicación tras un periodo de gracia de 21 días, cuando las claves de licencia sean obligatorias"
           }
         },
         "faq": {
@@ -2789,7 +2802,7 @@
           },
           "proVsEnterprise": {
             "question": "¿Qué diferencia hay entre Business y Enterprise Edition?",
-            "answer": "Business es una clave de licencia para esta instalación que compras en línea. Activa la sincronización de permisos y el inicio de sesión SAML. Enterprise Edition es una compilación aparte que nuestro equipo configura contigo: todo lo de Business y, además, el resto de esta página."
+            "answer": "Business es una clave de licencia para esta instalación que compras en línea. Activa la sincronización de permisos y el inicio de sesión SAML, y elimina el límite de conectores personales. Enterprise Edition es una compilación aparte que nuestro equipo configura contigo: todo lo de Business y, además, el resto de esta página."
           },
           "getPro": {
             "question": "¿Cómo consigo Business?",
@@ -2866,6 +2879,22 @@
           "oidc": {
             "name": "Inicio de sesión con OpenID Connect (OIDC)",
             "description": "Inicia sesión con cualquier proveedor de OpenID Connect."
+          },
+          "personalConnectors": {
+            "name": "Conectores personales para todos",
+            "description": "Todos pueden conectar su propia cuenta de una aplicación cuyo conector incorpora lo que otros han compartido con ellos, como un buzón o una unidad."
+          },
+          "quickFilters": {
+            "name": "Filtros rápidos",
+            "description": "Guarda un conjunto de fuentes, acciones y herramientas MCP con un nombre, úsalo en cualquier chat y compártelo con personas y equipos."
+          },
+          "serviceAccountScopes": {
+            "name": "Permisos detallados para cuentas de servicio",
+            "description": "Limita una aplicación que usa client credentials a las fuentes, espacios, carpetas y archivos que elijas."
+          },
+          "semanticCache": {
+            "name": "Caché semántica",
+            "description": "Reutiliza los resultados de una búsqueda anterior similar para obtener respuestas coherentes y búsquedas repetidas más rápidas. Cada reutilización se comprueba con lo que la persona puede ver."
           }
         }
       },
@@ -4241,9 +4270,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "Inicio de sesión único SAML y OpenID Connect",
-        "description": "Permite iniciar sesión con Okta, OneLogin o cualquier otro proveedor de identidad SAML 2.0 u OpenID Connect."
+      "lockedSaml": {
+        "title": "Inicio de sesión único SAML",
+        "description": "Permite iniciar sesión con Okta, OneLogin o cualquier otro proveedor de identidad SAML 2.0."
+      },
+      "lockedOidc": {
+        "title": "Inicio de sesión con OpenID Connect",
+        "description": "Permite iniciar sesión con cualquier proveedor de identidad OpenID Connect."
       }
     },
     "connectors": {
@@ -6939,7 +6972,7 @@
       },
       "on": "Activada",
       "off": "Desactivada",
-      "notEnforced": "Esta versión todavía no exige una clave de licencia, así que todas las funciones siguen activas.",
+      "notEnforced": "Esta versión todavía no exige una clave de licencia, así que la sincronización de permisos sigue activa. El inicio de sesión con SAML necesita una clave que lo incluya.",
       "installTitle": "Instalar una clave de licencia",
       "installDescription": "Pega el contenido del archivo de tu clave de licencia o sube el archivo. El estado de esta página muestra qué clave se está usando.",
       "keyLabel": "Clave de licencia",
@@ -7006,7 +7039,7 @@
         "renewsOn": "Se renueva el {{date}}",
         "cancelledEndsOn": "Cancelada, termina el {{date}}",
         "pastDue": "El último pago falló. Actualiza tu tarjeta en Gestionar suscripción para conservar tu licencia.",
-        "revoked": "Esta suscripción se revocó. La clave de aquí sigue funcionando hasta que termine y después durante un periodo de gracia de 14 días.",
+        "revoked": "Esta suscripción se revocó. La clave de aquí sigue funcionando hasta que termine y después durante su periodo de gracia.",
         "changeSeats": "Cambiar plazas",
         "seatsChanged": "Plazas cambiadas. La nueva clave está instalada.",
         "manageSubscription": "Gestionar suscripción",
@@ -8505,6 +8538,7 @@
       "partial": "Algunos grupos de enlaces no se pudieron cargar. Inténtalo de nuevo."
     },
     "title": "Grafo de código",
+    "knowledgeTitle": "Grafo de conocimiento",
     "ui": {
       "back": "Atrás",
       "forward": "Adelante",
@@ -8574,8 +8608,21 @@
       "relationshipsHint": "Haz clic en una para mostrar solo esos enlaces.",
       "familiesLabel": "Enlaces mostrados",
       "moreRow": "Mostrar más",
+      "moreCount": "+{{n}} más",
+      "help": "Acerca de esta vista",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "Grafo",
+      "hideDetails": "Ocultar detalles",
+      "showDetails": "Mostrar detalles",
+      "backHint": "El nodo que abriste antes que este",
+      "forwardHint": "El nodo que abriste después de este",
+      "collapse": "Contraer",
+      "includeTestsShort": "Pruebas",
+      "nodeMenu": "menú del nodo",
+      "rightClick": "Clic derecho",
+      "zoomTo": "Acercar al nodo",
+      "loadMore": "Cargar más"
     },
     "capped": "La imagen muestra solo una parte de esta vista. La tabla lo lista todo.",
     "crowded": "Esta vista se está llenando. Acótala con filtros.",
@@ -8663,6 +8710,58 @@
       "CONTAINS": {
         "out": "contiene",
         "in": "dentro de"
+      },
+      "PARENT_CHILD": {
+        "out": "contiene",
+        "in": "dentro de"
+      },
+      "userAppRelation": {
+        "out": "tiene acceso a",
+        "in": "accedido por"
+      },
+      "memberOf": {
+        "out": "miembro de",
+        "in": "tiene como miembro"
+      },
+      "mentionsEntity": {
+        "out": "menciona",
+        "in": "mencionado por"
+      },
+      "belongsToTopic": {
+        "out": "pertenece al tema",
+        "in": "tema de"
+      },
+      "belongsToCategory": {
+        "out": "pertenece a la categoría",
+        "in": "categoría de"
+      },
+      "belongsToLanguage": {
+        "out": "pertenece al idioma",
+        "in": "idioma de"
+      },
+      "belongsToDepartment": {
+        "out": "pertenece al departamento",
+        "in": "departamento de"
+      },
+      "ATTACHMENT": {
+        "out": "tiene adjunto",
+        "in": "adjunto de"
+      },
+      "SIBLING": {
+        "out": "hermano de",
+        "in": "hermano de"
+      },
+      "LINKED_TO": {
+        "out": "enlazado con",
+        "in": "enlazado desde"
+      },
+      "CREATED_BY": {
+        "out": "creado por",
+        "in": "creador de"
+      },
+      "AUTHORED_BY": {
+        "out": "escrito por",
+        "in": "autor de"
       }
     },
     "code": {
@@ -8670,7 +8769,15 @@
       "loading": "Cargando el código…",
       "failed": "No se pudo cargar el código.",
       "open": "Abrir en el repositorio",
-      "atLine": "El código en la línea {{n}}"
+      "atLine": "El código en la línea {{n}}",
+      "lead": "No necesitas saber ningún nombre. Abre un punto de partida de abajo y el grafo se dibuja desde ahí.",
+      "noRepos": "Aún no hay ningún repositorio sincronizado. Conecta un repositorio de código, espera a que se sincronice y vuelve aquí.",
+      "finding": "Buscando por dónde empieza este repositorio…",
+      "noStart": "Todavía no se puede abrir nada de este repositorio.",
+      "optionalSearch": "Si ya conoces un nombre, puedes buscarlo.",
+      "directions": "Ambos muestra las dos cosas. Usado por muestra solo el código que lo usa. Usa muestra solo el código que usa. Atrás y adelante recorren los nodos que ya abriste.",
+      "searchTitle": "Buscar código",
+      "startTitle": "O empieza por un repositorio"
     },
     "path": {
       "start": "Ver cómo se conecta",
@@ -8683,6 +8790,51 @@
       "none": "Ningún camino de hasta 6 pasos une estos dos en el código que puedes ver.",
       "limited": "La búsqueda se detuvo antes de revisar todos los enlaces y no encontró ningún camino en lo que revisó. Puede que los dos estén unidos más allá.",
       "back": "Volver al grafo"
+    },
+    "knowledge": {
+      "why": "¿Por qué puedo ver esto?",
+      "step": "Paso",
+      "tab": "Conocimiento",
+      "codeTab": "Código",
+      "lead": "Empieza por ti o con una búsqueda. La imagen crece paso a paso.",
+      "search": "Buscar registros, personas, temas",
+      "finding": "Buscando…",
+      "find": "Buscar",
+      "me": "Yo",
+      "apps": "Empezar desde una app",
+      "none": "No hay coincidencias que puedas leer.",
+      "searchFailed": "No se pudo completar la búsqueda.",
+      "related": "Relacionado",
+      "relatedLoading": "Buscando elementos vecinos…",
+      "relatedFailed": "No se pudieron cargar los elementos vecinos.",
+      "relatedEmpty": "No hay nada más que puedas leer a un paso de distancia.",
+      "open": "Abrir en el grafo",
+      "group": {
+        "in": "Enlaces entrantes",
+        "out": "Enlaces salientes"
+      },
+      "links": "Enlaces",
+      "folder": "carpeta",
+      "file": "archivo",
+      "emptyNode": "Todavía no hay nada aquí dentro.",
+      "connector": {
+        "KB": "colección"
+      },
+      "kind": {
+        "record_group": "grupo",
+        "topic": "tema",
+        "category": "categoría",
+        "subcategory": "subcategoría",
+        "department": "departamento",
+        "language": "idioma",
+        "named_entity": "entidad con nombre",
+        "user": "persona",
+        "person": "persona",
+        "team": "equipo",
+        "group": "grupo",
+        "role": "rol"
+      },
+      "retry": "Reintentar"
     }
   },
   "accessNotice": {
@@ -11632,7 +11784,9 @@
     "graceKeyEnded": "Tu clave de licencia terminó el {{ended}}. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "openLicensePage": "Abrir la configuración de la licencia",
     "seatsOver": "Tu instalación tiene {{used}} usuarios activos; tu licencia cubre {{seats}}. Puedes añadir usuarios nuevos hasta el {{date}}.",
-    "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos hasta que elimines usuarios o instales una clave con más usuarios."
+    "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos hasta que elimines usuarios o instales una clave con más usuarios.",
+    "syncEndingKeyEnded": "Tu clave de licencia terminó el {{ended}}. Su periodo de gracia mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
+    "syncEndingKeyEnds": "Tu clave de licencia termina el {{ended}}. Con su periodo de gracia, los conectores de toda la empresa siguen copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada."
   },
   "apiError": {
     "cancelled": "Se canceló la solicitud.",

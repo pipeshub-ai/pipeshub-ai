@@ -1377,6 +1377,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             logger.error(f"File-type re-queue failed: {e}", exc_info=True)
 
+        try:
+            from app.migrations.gitlab_system_notes_requeue import (
+                run_gitlab_system_notes_requeue_at_startup,
+            )
+
+            await run_gitlab_system_notes_requeue_at_startup(
+                app_container.config_service(), graph_provider, app_container.kafka_service(), logger,
+                redis_config=await MessagingUtils._get_redis_config(app_container),
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "migration.gitlab_system_notes_requeue.failed", e, include_error_text=False)
+
     post_startup_task = spawn_detached(_post_startup(), name="connector_post_startup")
     app_container.post_startup_task = post_startup_task
 

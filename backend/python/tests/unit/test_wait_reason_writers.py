@@ -101,6 +101,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('events/events.py', 'keyword', 'exc.reason'): 1,
     ('events/events.py', 'keyword', 'refusal'): 1,
     ('events/events.py', 'subscript', 'reason'): 1,
+    ('events/processor.py', 'dict', 'reason'): 1,  # a picture read with the local OCR: EMPTY with why, a final state
     ('events/processor.py', 'keyword', "'code_file_skipped'"): 1,
     ('events/processor.py', 'keyword', 'reason'): 1,
     ('events/processor.py', 'subscript', "''"): 1,
@@ -111,6 +112,10 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('indexing_main.py', 'dict', 'RECOVERY_RETRY'): 1,
     ('indexing_main.py', 'subscript', 'refresh_intent.REFRESH_EXPIRED_REASON'): 1,
     ('migrations/code_path_scope_migration.py', 'dict', "'rows remain that the backfill cannot fill'"): 1,
+    # The GitLab re-index migration's skip and failure log lines; never a record's reason.
+    ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'no_lease'"): 1,
+    ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'state_unreadable'"): 3,
+    ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'switched_off'"): 1,
     ('models/entities.py', 'dict', 'self.reason'): 1,
     ('models/entities.py', 'keyword', "arango_base_record.get('reason')"): 2,
     ('modules/code_graph/edge_build_runner.py', 'keyword', 'str(exc)'): 1,
@@ -128,6 +133,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/named_entities/strategies/agentic.py', 'dict', 'None'): 1,
     ('modules/named_entities/strategies/agentic.py', 'subscript', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agentic.py', 'subscript', "'no_progress'"): 1,
+    ('modules/ocr/cpu_chain.py', 'dict', 'check.reason'): 1,  # a log field: why the Hindi check left pages unchecked
     ('modules/ocr/selection.py', 'dict', 'status.reason'): 1,  # a log field: why the optional backend is not ready
     ('modules/ocr/text_layer.py', 'attribute', 'reason'): 1,  # TextLayerError's cause (timed_out, failed), never a record's
     ('modules/parsers/excel/excel_parser.py', 'dict', 'detail'): 1,

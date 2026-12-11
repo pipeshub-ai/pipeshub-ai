@@ -77,6 +77,11 @@ export function composerFilterCount(f: ComposerFilters): number {
   );
 }
 
+/** How many values are chosen: one per person in any role, however it was set. The Filters button's badge counts these. */
+export function composerValueCount(f: ComposerFilters): number {
+  return f.people.length + f.modifiers.length + new Set((f.others ?? []).flatMap((c) => c.ids)).size;
+}
+
 export interface ComposerApiFilters {
   /** Merged into the turn's `filters`. */
   filters: { people?: PeopleFilterClause[] };

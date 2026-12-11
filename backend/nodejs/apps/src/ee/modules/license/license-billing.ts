@@ -459,7 +459,7 @@ export async function startCheckout(
 ): Promise<{ url: string; launchOffer: boolean }> {
   const request = parse(
     z.object({
-      plan: z.enum(['enterprise_monthly', 'enterprise_annual']),
+      plan: z.enum(['business_monthly', 'business_annual']),
       seats,
       orgName,
     }),
@@ -661,7 +661,7 @@ export async function fetchSubscription(
 const plansAnswer = z.object({
   plans: z.array(
     z.object({
-      id: z.enum(['enterprise_monthly', 'enterprise_annual']),
+      id: z.enum(['business_monthly', 'business_annual']),
       unitAmount: z.number().int().nonnegative(),
       currency: z.string().regex(/^[a-z]{3}$/),
     }),

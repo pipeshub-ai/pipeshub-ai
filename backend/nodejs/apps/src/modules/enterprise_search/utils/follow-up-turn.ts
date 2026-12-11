@@ -41,6 +41,7 @@ import {
   appendMessages,
   asTurnSession,
   buildUserQueryMessage,
+  storedScopeOf,
   formatPreviousConversations,
   mirrorModelInfo,
   patchTurnSession,
@@ -117,7 +118,7 @@ export async function appendPlainFollowUp(
   const authorUserId = idOf(input.userId);
   const userMessage = buildUserQueryMessage(
     body.query,
-    body.appliedFilters,
+    storedScopeOf(body),
     body.chatMode,
     input.attachments,
     input.command,

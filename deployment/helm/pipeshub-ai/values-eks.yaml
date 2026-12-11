@@ -33,7 +33,8 @@ autoscaling:
   targetMemoryUtilizationPercentage: 80
 podDisruptionBudget:
   enabled: true
-  minAvailable: 1
+  maxUnavailable: 1
+  minAvailable: null
 
 resources:
   requests:

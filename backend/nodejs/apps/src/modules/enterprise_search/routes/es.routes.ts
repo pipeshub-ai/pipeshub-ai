@@ -28,6 +28,7 @@ import {
   sessionParticipants,
   sharedArtifacts,
   sharedCitations,
+  journalRecords,
 } from '../../agent-harness/composition';
 import {
   slackSurface,
@@ -98,6 +99,10 @@ import {
   deleteAgent,
   deleteAgentChatsInternal,
   conversationsExistInternal,
+  redactRecordsInternal,
+  citedRecordsInternal,
+  readRecordsInternal,
+  redactedRecordsInternal,
   updateAgent,
   agentVersions,
   listAgents,
@@ -144,6 +149,9 @@ import { ValidationMiddleware } from '../../../libs/middlewares/validation.middl
 import {
   conversationIdParamsSchema,
   conversationsExistSchema,
+  redactRecordsSchema,
+  citedRecordsSchema,
+  readRecordsSchema,
   agentChatsSoftDeleteSchema,
   enterpriseSearchCreateSchema,
   slackStreamCreateSchema,
@@ -451,6 +459,38 @@ export function createConversationalRouter(container: Container): Router {
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
     ValidationMiddleware.validate(conversationsExistSchema),
     conversationsExistInternal,
+  );
+
+  // A record delete in the connectors or indexing service: the records' text leaves the org's journal and conversations.
+  router.post(
+    '/internal/records/redact',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(redactRecordsSchema),
+    redactRecordsInternal(journalRecords(container)),
+  );
+
+  // The connectors service's deleted-record sweep: which records the org's unredacted citations or its journal name.
+  router.post(
+    '/internal/records/cited',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(citedRecordsSchema),
+    citedRecordsInternal(journalRecords(container)),
+  );
+
+  // The same sweep, in an org whose graph holds no record: which records a redaction was already requested for.
+  router.post(
+    '/internal/records/redacted',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(redactRecordsSchema),
+    redactedRecordsInternal,
+  );
+
+  // The same sweep's pass over the records answers read without citing them.
+  router.post(
+    '/internal/records/read',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(readRecordsSchema),
+    readRecordsInternal,
   );
 
   router.post(

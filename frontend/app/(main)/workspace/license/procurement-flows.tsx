@@ -264,7 +264,7 @@ async function fetchPlans(): Promise<PlansView> {
 export function BuyFlow() {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [plan, setPlan] = useState<Plan>('enterprise_annual');
+  const [plan, setPlan] = useState<Plan>('business_annual');
   const [seats, setSeats] = useState('');
   // While the address is checked and the checkout opens: the order sent is the one on screen.
   const [submitting, setSubmitting] = useState(false);
@@ -283,7 +283,7 @@ export function BuyFlow() {
 
   const price = prices?.plans.find((p) => p.id === plan);
   const offer = prices?.launchOffer ?? null;
-  const yearly = plan === 'enterprise_annual';
+  const yearly = plan === 'business_annual';
   const money = (cents: number) => (price ? formatMoney(cents, price.currency, i18n.language) : '');
 
   return (
@@ -300,8 +300,8 @@ export function BuyFlow() {
             aria-label={t('workspace.license.procurement.planLabel')}
             disabled={submitting}
           >
-            <RadioGroup.Item value="enterprise_annual">{t('workspace.license.procurement.planAnnual')}</RadioGroup.Item>
-            <RadioGroup.Item value="enterprise_monthly">{t('workspace.license.procurement.planMonthly')}</RadioGroup.Item>
+            <RadioGroup.Item value="business_annual">{t('workspace.license.procurement.planAnnual')}</RadioGroup.Item>
+            <RadioGroup.Item value="business_monthly">{t('workspace.license.procurement.planMonthly')}</RadioGroup.Item>
           </RadioGroup.Root>
           <TextField.Root
             type="number"
@@ -561,9 +561,9 @@ export function SubscriptionPanel({
   };
 
   const planWord = (plan: string) =>
-    plan === 'enterprise_monthly'
+    plan === 'business_monthly'
       ? t('workspace.license.procurement.planMonthly')
-      : plan === 'enterprise_annual'
+      : plan === 'business_annual'
         ? t('workspace.license.procurement.planAnnual')
         : plan;
 

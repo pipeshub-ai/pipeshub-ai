@@ -27,6 +27,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import (
     LOCAL_QUERY_EMBEDDING_DEADLINE_SECONDS,
     QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS,
+    QUERY_EMBEDDING_THROTTLE_WINDOW_SECONDS,
     embedder_in_use,
     fallback_embedding_model,
 )
@@ -4031,13 +4032,14 @@ class RetrievalService:
             if cache is not None and (cached := cache.get(org_id, config_hash, text)) is not None:
                 return cached
             vector = await asyncio.wait_for(await_with_retry(
-                # A provider 429 pauses the key for the fleet; this search still retries and answers as before.
+                # A provider 429 pauses the key for the fleet; this search keeps retrying it for a bounded window.
                 lambda: reporting_throttles(
                     dense_embeddings, asyncio.wait_for(dense_embeddings.aembed_query(text), timeout=attempt_timeout)
                 ),
                 max_retries=_RETRIEVAL_EMBED_MAX_RETRIES,
                 operation="aembed_query",
                 service_name="retrieval",
+                throttle_window_s=QUERY_EMBEDDING_THROTTLE_WINDOW_SECONDS,
             ), timeout=deadline)
             if cache is not None and isinstance(vector, list):
                 cache.put(org_id, config_hash, text, vector)

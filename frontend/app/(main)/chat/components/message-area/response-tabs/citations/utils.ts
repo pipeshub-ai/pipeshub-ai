@@ -80,8 +80,9 @@ export function getConnectorConfig(connector: string, instanceName?: string): Co
  * `[N]` so the answer's markers still line up, and is left out of the
  * Sources list: there is no record to group it under.
  */
-function unavailableCitation(citationId: string, chunkIndex: number): CitationData {
+function unavailableCitation(citationId: string, chunkIndex: number, deleted = false): CitationData {
   return {
+    ...(deleted && { deleted: true }),
     citationId,
     content: '',
     chunkIndex,
@@ -109,9 +110,11 @@ export function buildCitationMapsFromApi(
   for (const raw of rawCitations) {
     const citationId = raw.citationId;
     const data = raw.citationData;
-    if (data?.unavailable) {
+    // A citation of a deleted record shows as unavailable too (its text and name are gone), labelled as deleted.
+    const deleted = data?.metadata?.recordDeleted === true;
+    if (data?.unavailable || deleted) {
       if (typeof data.chunkIndex === 'number') {
-        citations[citationId] = unavailableCitation(citationId, data.chunkIndex);
+        citations[citationId] = unavailableCitation(citationId, data.chunkIndex, deleted);
         citationsOrder[data.chunkIndex] = citationId;
       }
       continue;

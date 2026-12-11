@@ -1,5 +1,6 @@
 """The entity index and the weight precision: its fingerprint, its tags, and the flip that must not be swallowed."""
 
+from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -29,6 +30,7 @@ class _Bundled(EmbeddingServerEmbeddings):
 def _store(embedder, per_org: bool = False) -> EntityVectorStore:
     store = object.__new__(EntityVectorStore)
     store._index_ensures, store._drops, store._pending_placement = {}, 0, {}
+    store._deleting, store._delete_turns = Counter(), 0
     store._dense_embeddings = embedder
     store._model_id = "provider:model"
     store._embedding_size = 3

@@ -177,11 +177,11 @@ def test_pw113_7_the_scripted_coordinator_rule_is_the_roots_alone() -> None:
 
 
 def test_pw113_8_every_st1_row_checks_no_sub_agent_was_offered_them() -> None:
-    import sys
+    from e2e_isolation import e2e_on_path
 
-    sys.path.insert(0, str(SERVER.parents[3] / "integration-tests" / "harness" / "e2e"))
-    import checks
-    import observe
+    with e2e_on_path(SERVER.parents[3] / "integration-tests" / "harness" / "e2e"):
+        import checks
+        import observe
 
     check = next(c for c in checks.CHECKS if "sub-agent is offered no coordination tools" in c.name)
     seen = observe.Observation(route="durable", terminal="finished", first_frame="conversation_created")

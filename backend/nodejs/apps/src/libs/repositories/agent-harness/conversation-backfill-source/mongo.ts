@@ -82,8 +82,23 @@ export class HarnessConversationBackfillSource implements BackfillSource {
     rows: readonly SessionRow[],
   ): Promise<ConversationObservation[]> {
     if (rows.length === 0) return [];
-    const ids = rows.map((row) => row._id);
-    const strings = ids.map(String);
+    // Each store is read per org, as the rows' org names it: a page with no org filter spans several.
+    const byOrg = new Map<string, Types.ObjectId[]>();
+    for (const row of rows) {
+      const org = String(row.orgId);
+      byOrg.set(org, [...(byOrg.get(org) ?? []), row._id]);
+    }
+    // An aggregate's $match is not cast: the runs store keeps both ids as strings, the chat stores as ObjectIds.
+    const inOrgs = (
+      key: string,
+      asStrings = false,
+    ): { $or: Array<Record<string, unknown>> } => ({
+      $or: [...byOrg].map(([org, ids]) =>
+        asStrings
+          ? { orgId: org, [key]: { $in: ids.map(String) } }
+          : { orgId: new Types.ObjectId(org), [key]: { $in: ids } },
+      ),
+    });
     const [messages, conversations, agentConversations, runs] =
       await Promise.all([
         ChatSessionMessage.aggregate<{
@@ -91,7 +106,7 @@ export class HarnessConversationBackfillSource implements BackfillSource {
           messages: number;
           citations: number;
         }>([
-          { $match: { sessionId: { $in: ids } } },
+          { $match: inOrgs('sessionId') },
           {
             $group: {
               _id: '$sessionId',
@@ -100,14 +115,12 @@ export class HarnessConversationBackfillSource implements BackfillSource {
             },
           },
         ]).read('primary'),
-        Conversation.find({ _id: { $in: ids } }, { _id: 1 })
-          .read('primary')
-          .lean(),
-        AgentConversation.find({ _id: { $in: ids } }, { _id: 1 })
+        Conversation.find(inOrgs('_id'), { _id: 1 }).read('primary').lean(),
+        AgentConversation.find(inOrgs('_id'), { _id: 1 })
           .read('primary')
           .lean(),
         AgentRunModel.aggregate<{ _id: string; runs: number }>([
-          { $match: { sessionId: { $in: strings } } },
+          { $match: inOrgs('sessionId', true) },
           { $group: { _id: '$sessionId', runs: { $sum: 1 } } },
         ]).read('primary'),
       ]);

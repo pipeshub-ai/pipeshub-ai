@@ -1,14 +1,17 @@
 'use client';
 
+import { useEffect, useState, useRef } from 'react';
 import { Badge, Button, Flex, Heading, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import {
   FAMILY_HUE,
   familyLabelKey,
   familyOf,
+  kindWord,
   FAMILIES,
   groupTitleKey,
-  linkWordKey,
+  linkWord,
   SIDES,
   type Family,
   type Side,
@@ -19,12 +22,17 @@ import { groupKey } from '../model/group-placement';
 import { displayLabels } from '../model/labels';
 import type { NodeId } from '../types';
 import { CodePreview, type ReadLines } from './code-preview';
+import { previewableRecord } from '../model/previewable';
 
 /** The most lines a preview shows: a symbol's first lines, or the lines around where a link was found. */
 const PREVIEW_LINES = 30;
 const AROUND = 5;
 
 export interface DetailPanelProps {
+  /** The knowledge graph: its links are read as links in and out, not as code relationships. */
+  knowledge?: boolean;
+  /** Knowledge graph only: the chain of grants that lets the caller see a node. */
+  onWhy?: (id: NodeId) => Promise<{ id: string; label?: string; kind?: string }[]>;
   model: GraphModel;
   selection: NodeId | null;
   /** A selected link takes the panel over from a node. */
@@ -49,6 +57,8 @@ export interface DetailPanelProps {
   /** The path on screen, if the view is one. */
   path?: PathView | null;
   onClosePath?: () => void;
+  /** Opens a record's file beside the graph. */
+  onPreview?: (id: NodeId) => void;
 }
 
 const line = (hue: string, dashed = false) => (
@@ -59,7 +69,7 @@ const line = (hue: string, dashed = false) => (
 export function DetailPanel(props: DetailPanelProps) {
   const { model, path = null, onClosePath } = props;
   const { t } = useTranslation();
-  const names = displayLabels(model.nodes);
+  const names = displayLabels(model.nodes, model.edges);
   if (!path) return <Details {...props} />;
   // An end the picture does not hold (a searched symbol with no path to it) keeps the name it had when picked.
   const name = (id: NodeId) => names[id] ?? (id === path.from ? path.names?.from : id === path.to ? path.names?.to : undefined) ?? '';
@@ -89,7 +99,7 @@ export function DetailPanel(props: DetailPanelProps) {
                 <li key={s.id}>
                   <Text size="2">
                     {name(s.here)}{' '}
-                    <Text weight="bold" color={FAMILY_HUE[family] as 'violet'}>{t(linkWordKey(s.type, s.side))}</Text>{' '}
+                    <Text weight="bold" color={FAMILY_HUE[family] as 'violet'}>{linkWord(t, s.type, s.side)}</Text>{' '}
                     {name(s.there)}
                   </Text>
                 </li>
@@ -106,10 +116,14 @@ export function DetailPanel(props: DetailPanelProps) {
   );
 }
 
-function Details({ model, selection, edgeSelection = null, focus = null, onOpen, onExpand, onShowMore, onOnly, onSelect, selectionGone = false, readLines, pathFrom = null, onStartPath, onPathTo, path = null }: DetailPanelProps) {
+function Details({ model, selection, edgeSelection = null, focus = null, onOpen, onExpand, onShowMore, onOnly, onSelect, selectionGone = false, readLines, pathFrom = null, onStartPath, onPathTo, path = null, onWhy, knowledge = false, onPreview }: DetailPanelProps) {
   const { t, i18n } = useTranslation();
+  const [why, setWhy] = useState<{ id: string; label?: string; kind?: string }[] | null>(null);
+  // An answer that arrives after the selection moved on belongs to another node.
+  const whyFor = useRef<NodeId | null>(null);
+  useEffect(() => { whyFor.current = null; setWhy(null); }, [selection]);
   const fmt = (n: number) => n.toLocaleString(i18n.language);
-  const names = displayLabels(model.nodes);
+  const names = displayLabels(model.nodes, model.edges);
   const edge = edgeSelection ? model.edges[edgeSelection] : undefined;
 
   if (edge && model.nodes[edge.from] && model.nodes[edge.to]) {
@@ -119,7 +133,7 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
     const where = from.file ? `${from.file}${edge.line ? `:${edge.line}` : ''}` : null;
     const end = (id: NodeId) => (
       <Button size="2" variant="soft" color="gray" highContrast onClick={() => onSelect?.(id)} style={{ justifyContent: 'flex-start', maxWidth: '100%' }}>
-        {model.nodes[id].kind ? <Badge color="gray">{model.nodes[id].kind}</Badge> : null}
+        {kindWord(t, model.nodes[id]) ? <Badge color="gray">{kindWord(t, model.nodes[id])}</Badge> : null}
         <Text truncate>{names[id]}</Text>
       </Button>
     );
@@ -130,12 +144,13 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
           <Flex align="center" gap="2" pl="3">
             {line(FAMILY_HUE[family], edge.confidence === 'INFERRED')}
             <Text size="2" weight="bold" color={FAMILY_HUE[family] as 'violet'}>
-              {t(linkWordKey(edge.type, 'out'))}
+              {linkWord(t, edge.type, 'out')}
             </Text>
           </Flex>
           {end(edge.to)}
         </Flex>
-        <dl style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: '6px 12px', margin: 0 }}>
+        {/* How a link was found, and where in a file, are about code. */}
+        {knowledge ? null : <dl style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: '6px 12px', margin: 0 }}>
           <Text as="span" size="2" color="gray">{t('graph.edge.title')}</Text>
           <Text as="span" size="2">{t(familyLabelKey(family))}</Text>
           <Text as="span" size="2" color="gray">{t('graph.edge.found')}</Text>
@@ -146,7 +161,7 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
               <Text as="span" size="1" style={{ fontFamily: 'var(--code-font-family)', overflowWrap: 'anywhere' }}>{where}</Text>
             </>
           ) : null}
-        </dl>
+        </dl>}
         {edge.confidence === 'INFERRED' ? <Text size="1" color="gray">{t('graph.edge.inferredNote')}</Text> : null}
         {readLines && from.recordId && edge.line ? (
           <Flex direction="column" gap="1">
@@ -166,7 +181,7 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
   return (
     <Flex direction="column" gap="3" aria-label={t('graph.ui.details')} role="region">
       <Flex direction="column" gap="1">
-        {node.kind ? <Badge color="gray" highContrast style={{ alignSelf: 'flex-start' }}>{node.kind}</Badge> : null}
+        {kindWord(t, node) ? <Badge color="gray" highContrast style={{ alignSelf: 'flex-start' }}>{kindWord(t, node)}</Badge> : null}
         <Heading size="4" as="h2" style={{ overflowWrap: 'anywhere' }}>{names[node.id]}</Heading>
         {node.file ? (
           <Text size="1" color="gray" style={{ fontFamily: 'var(--code-font-family)', overflowWrap: 'anywhere' }}>
@@ -176,6 +191,12 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
         ) : null}
       </Flex>
       <Flex gap="2" wrap="wrap">
+        {onPreview && previewableRecord(node) ? (
+          <Button size="2" highContrast onClick={() => onPreview(node.id)}>
+            <MaterialIcon name="visibility" size={14} />
+            {t('filePreview.preview')}
+          </Button>
+        ) : null}
         {node.id !== focus ? (
           <Button size="2" highContrast title={t('graph.ui.openHint')} onClick={() => onOpen(node.id)}>
             {t('graph.ui.open')}
@@ -184,6 +205,16 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
         {!model.expanded[node.id] ? (
           <Button size="2" variant="soft" highContrast title={t('graph.ui.expandHint')} onClick={() => onExpand(node.id)}>
             {t('graph.ui.expand')}
+          </Button>
+        ) : null}
+        {onWhy ? (
+          <Button size="2" variant="soft" onClick={() => {
+            setWhy(null);
+            whyFor.current = node.id;
+            const keep = (steps: Awaited<ReturnType<typeof onWhy>> | null) => { if (whyFor.current === node.id) setWhy(steps); };
+            void onWhy(node.id).then(keep).catch(() => keep(null));
+          }}>
+            {t('graph.knowledge.why', { defaultValue: 'Why can I see this?' })}
           </Button>
         ) : null}
         {onStartPath && !path && !pathFrom ? (
@@ -197,23 +228,35 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
           </Button>
         ) : null}
       </Flex>
+      {why ? <Text size="2">{why.map((step) => step.label || step.kind || t('graph.knowledge.step', { defaultValue: 'Step' })).join(' → ')}</Text> : null}
       {groups.length ? (
         <Flex direction="column" gap="1">
-          <Text size="2" weight="bold" color="gray">{t('graph.ui.relationships')}</Text>
-          <Text size="1" color="gray">{t('graph.ui.relationshipsHint')}</Text>
+          <Text size="2" weight="bold" color="gray">{t(knowledge ? 'graph.knowledge.links' : 'graph.ui.relationships')}</Text>
+          {knowledge ? null : <Text size="1" color="gray">{t('graph.ui.relationshipsHint')}</Text>}
           {groups.map((g) => {
             const key = groupKey(g.anchor, g.side, g.family);
             const count = g.exact ? fmt(g.total) : t('graph.ui.countAtLeast', { n: fmt(g.total) });
+            const row = (
+              <>
+                {line(FAMILY_HUE[g.family])}
+                <Text style={{ flex: 1, textAlign: 'start' }}>{knowledge ? t(`graph.knowledge.group.${g.side}`) : t(groupTitleKey(g.family, g.side))}</Text>
+                <Text weight="bold" style={{ fontVariantNumeric: 'tabular-nums' }}>{count}</Text>
+              </>
+            );
             return (
               <Flex key={key} align="center" gap="2">
-                <Button size="2" variant="ghost" color="gray" highContrast onClick={() => onOnly?.(node.id, g.side, g.family)} style={{ flex: 1, justifyContent: 'flex-start' }}>
-                  {line(FAMILY_HUE[g.family])}
-                  <Text style={{ flex: 1, textAlign: 'start' }}>{t(groupTitleKey(g.family, g.side))}</Text>
-                  <Text weight="bold" style={{ fontVariantNumeric: 'tabular-nums' }}>{count}</Text>
-                </Button>
+                {/* The knowledge graph has no link families to filter by: its two rows only count. */}
+                {knowledge ? (
+                  <Flex align="center" gap="2" px="2" style={{ flex: 1 }}>{row}</Flex>
+                ) : (
+                  <Button size="2" variant="ghost" color="gray" highContrast onClick={() => onOnly?.(node.id, g.side, g.family)} style={{ flex: 1, justifyContent: 'flex-start' }}>
+                    {row}
+                  </Button>
+                )}
                 {g.more ? (
-                  <Button size="1" variant="outline" highContrast onClick={() => onShowMore(key)}>
-                    {t('graph.ui.moreRow')}
+                  <Button size="1" variant="soft" color="gray" highContrast title={g.exact ? t('graph.ui.moreCount', { n: fmt(Math.max(0, g.total - g.members.length)) }) : undefined} onClick={() => onShowMore(key)}>
+                    <MaterialIcon name="unfold_more" size={14} />
+                    {t('graph.ui.loadMore', { defaultValue: 'Load more' })}
                   </Button>
                 ) : null}
               </Flex>
