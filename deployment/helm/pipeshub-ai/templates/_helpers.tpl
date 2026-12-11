@@ -1282,8 +1282,10 @@ The parsing pod's stop settings as they stand before the checks in templates/par
     default (10 s, or grace - 45 down to 0), so a release that does not set the delay still renders. When a value is
     unread the earlier default is kept: the chart computes the other two from the delay, and only the earlier one is
     known to leave room for what the pod will read.
-  graceForWindow: the grace period that holds the full window with that in-flight bound. Meaningless while unread: the
-    hidden value may be the bound, so NOTES gives the rule instead of the figure until the values are readable.
+  unreadNames: the PARSING_DRAIN_* names whose value is unread.
+  graceForWindow: the grace period NOTES asks for, after its fix (every PARSING_DRAIN_* extraEnv entry removed, the delay
+    and the in-flight bound left for the chart to compute, the answer window kept): window + 30 s + the larger of 15 s and
+    the answer window + 10 s. Meaningless while the answer window is unread.
 */}}
 {{- define "pipeshub-ai.parsingDrainSettings" -}}
 {{- $drain := .Values.parsing.drain | default dict -}}
@@ -1291,12 +1293,13 @@ The parsing pod's stop settings as they stand before the checks in templates/par
 {{- $drainSet := dict "delay" (toString $drain.delaySeconds) "inflight" (toString $drain.inflightSeconds) "answer" (toString $drain.answerSeconds) -}}
 {{- $overridden := list -}}
 {{- $unread := false -}}
+{{- $unreadNames := list -}}
 {{- range .Values.parsing.extraEnv -}}
 {{- $v := toString .value -}}
 {{- if and (hasKey $names .name) (not (and (hasKey . "value") (or (eq $v "") (eq $v "<nil>")))) -}}
 {{- $_ := set $drainSet (get $names .name) $v -}}
 {{- $overridden = append $overridden .name -}}
-{{- if not (hasKey . "value") -}}{{- $unread = true -}}{{- end -}}
+{{- if not (hasKey . "value") -}}{{- $unread = true -}}{{- $unreadNames = append $unreadNames .name -}}{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- range $key, $v := $drainSet -}}{{- if eq $v "<nil>" -}}{{- $_ := set $drainSet $key "" -}}{{- end -}}{{- end -}}
@@ -1321,7 +1324,10 @@ The parsing pod's stop settings as they stand before the checks in templates/par
 {{- $_ := set $drainSet "window" $window -}}
 {{- $_ := set $drainSet "unread" $unread -}}
 {{- $_ := set $drainSet "default" (ternary $earlier (max $earlier (min $window $room)) $unread) -}}
-{{- $_ := set $drainSet "graceForWindow" (add (add $window 30) $inflightNeeded) -}}
+{{- $_ := set $drainSet "unreadNames" $unreadNames -}}
+{{- $answerBound := 15 -}}
+{{- if regexMatch "^[0-9]+$" $drainSet.answer -}}{{- $answerBound = max 15 (add (int $drainSet.answer) 10) -}}{{- end -}}
+{{- $_ := set $drainSet "graceForWindow" (add (add $window 30) $answerBound) -}}
 {{- $drainSet | toJson -}}
 {{- end -}}
 

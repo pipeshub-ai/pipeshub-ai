@@ -299,13 +299,15 @@ pods can run). Set sandbox.capacity.maxTotal to override.
 {{- $drainDelay := include "pipeshub-ai.parsingDrainSettings" . | fromJson }}
 {{- $window := int $drainDelay.window }}
 {{- $delaySet := $drainDelay.delay }}
-{{- /* One fix for every drain note, in one change, that meets every check templates/parsing.yaml makes once the delay is
-left empty: the delay is a whole number (it is computed), the answer window is at least 5 s, the answer window + 10 s fits
-the in-flight bound, and delay + in-flight bound + 30 s fits the grace period, with the delay at the full window. The grace
-period is a rule over the values the operator ends up with, so it also holds for a value the chart cannot read (valueFrom)
-once it is written in; the figure for the values as rendered is added only when all of them are readable. */}}
-{{- $fix := printf "For the full window, in one change: remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv if there is\n  one, leave parsing.drain.delaySeconds empty, give any other PARSING_DRAIN_* entry of parsing.extraEnv a plain value instead\n  of valueFrom, keep an answer window you set at 5 s or more and an in-flight bound you set at least the answer window + 10 s\n  and at least 15 s (or leave parsing.drain.inflightSeconds empty), and set parsing.terminationGracePeriodSeconds to at least\n  %d s + 30 s + the in-flight bound (the one you set, or else the answer window + 10 s, and at least 15 s)" $window }}
-{{- if not $drainDelay.unread }}{{- $fix = printf "%s: %d s with the values set now" $fix (int $drainDelay.graceForWindow) }}{{- end }}
+{{- /* One fix for every drain note, in one change, with as few choices as possible: each value can live in two places
+(an extraEnv entry wins over parsing.drain), so the fix moves everything to parsing.drain and lets the chart compute the
+delay and the in-flight bound. What is left to choose then meets every check templates/parsing.yaml makes: the delay is
+computed as the window once the grace period holds window + 30 s + the in-flight bound; the computed bound, grace - delay -
+30 s, is then at least the answer window + 10 s and at least 15 s; and an answer window kept at 5 s or more passes its own
+check. A pinned in-flight bound can be set again afterwards; the chart checks it. The figure is the rule applied to the
+answer window as it is now, so it is given only when that value is readable. */}}
+{{- $fix := printf "For the full window, in one change: remove every PARSING_DRAIN_* entry from parsing.extraEnv, leave\n  parsing.drain.delaySeconds and parsing.drain.inflightSeconds empty, set parsing.drain.answerSeconds to the answer window you\n  want (5 s or more; the number the pod reads, if it came from valueFrom) or leave it empty, and set\n  parsing.terminationGracePeriodSeconds to at least %d s + 30 s + the larger of 15 s and answerSeconds + 10 s" $window }}
+{{- if not (has "PARSING_DRAIN_ANSWER_SECONDS" ($drainDelay.unreadNames | default list)) }}{{- $fix = printf "%s: %d s with the values set now" $fix (int $drainDelay.graceForWindow) }}{{- end }}
 {{- if and (eq $delaySet "") $drainDelay.unread (lt (int $drainDelay.default) $window) }}
 
   NOTE: a PARSING_DRAIN_* entry of parsing.extraEnv takes its value from valueFrom, which the chart cannot read, so it sizes
