@@ -1,4 +1,5 @@
 import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
+import { bindOrgContext } from '../../../libs/context/orgContext';
 
 /** Why a run ends before its stream does: this process is stopping, or someone stopped that run. */
 export type RunStopReason = 'shutdown' | 'stop';
@@ -30,7 +31,9 @@ export const refuseRunWhileShuttingDown = (): void => {
 };
 
 /** Registers a running answer's stop, by its run id when it has one; call the returned function once the run has ended. */
-export const trackRun = (stop: RunStop, runId?: string): (() => void) => {
+export const trackRun = (run: RunStop, runId?: string): (() => void) => {
+  // A shutdown or a stop from another server calls it with no org bound: its save still runs as the run's org.
+  const stop = bindOrgContext(run);
   stops.add(stop);
   if (runId !== undefined) stopsByRunId.set(runId, stop);
   // Next tick: the caller finishes registering first, as `stopAllRuns` would have found it.

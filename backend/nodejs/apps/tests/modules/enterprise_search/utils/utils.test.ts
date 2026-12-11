@@ -1,4 +1,5 @@
 import 'reflect-metadata'
+import { asRequestUser } from '../../../helpers/request-org-context'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
@@ -2312,12 +2313,13 @@ describe('Enterprise Search Utils', () => {
 
       const mockConv: any = {
         _id: sessionId,
+        orgId: VALID_OID2,
         conversationErrors: [],
         save: sinon.stub().resolves(true),
       }
-      stubUpdateMessageById({ _id: messageId, sessionId, orgId: 'org-1', seq: 2 })
+      stubUpdateMessageById({ _id: messageId, sessionId, orgId: VALID_OID2, seq: 2 })
       stubSessionWrite()
-      sinon.stub(ChatSession, 'findById').resolves({
+      sinon.stub(ChatSession, 'findOne').resolves({
         _id: sessionId,
         toObject: () => ({ _id: sessionId, initiator: 'author-1', title: 'Test' }),
       })
@@ -2325,8 +2327,11 @@ describe('Enterprise Search Utils', () => {
         { _id: messageId, content: 'Regeneration failed', messageType: 'error' },
       ])
 
-      await handleRegenerationError(
-        res, error, mockConv, messageId, sessionId.toString(), null, 'req-1', 'regen_error', undefined, reader
+      // As the request would run it: in its user's org.
+      await asRequestUser({ userId: 'author-1', orgId: VALID_OID2 }, () =>
+        handleRegenerationError(
+          res, error, mockConv, messageId, sessionId.toString(), null, 'req-1', 'regen_error', undefined, reader
+        ),
       )
 
       expect(res.write.calledOnce).to.be.true

@@ -9,12 +9,17 @@ import { NOT_ALLOWED, NOT_ALLOWED_TEXT, notAllowed, withTestAdminRefusals } from
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, settle } from './chat-test-harness'
-import { AGENT_KEY, Flow, ORG, OWNER, RUN, SEEDED_ANSWER, appConfig, delta, finalAnswer, flows, seedConversation, sendAgain, startStream, type Run } from './streaming-flows'
+import { AGENT_KEY, Flow, ORG, OWNER, RUN, SEEDED_ANSWER, StreamHandler, appConfig, delta, finalAnswer, flows as requestFlows, seedConversation, sendAgain, startStream, type Run } from './streaming-flows'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { turnDeps } from '../helpers/turn-deps'
 import { withOwnerGrant } from '../helpers/conversation-grant'
+import { asRequestUser } from '../../../helpers/request-org-context'
+
+/** The owner's requests, as the auth middleware runs them: in the org of the signed-in owner. */
+const asOwner = <T>(fn: () => T): T => asRequestUser({ userId: String(OWNER), orgId: String(ORG) }, fn)
+const flows: Flow[] = requestFlows.map((f) => ({ ...f, handler: (c) => ((req, res, next) => asOwner(() => f.handler(c)(req, res, next))) as StreamHandler }))
 
 /**
  * Records the status each chat-session write sets, and holds a Failed one until `release`. A run saves its state
@@ -665,7 +670,8 @@ describe('es_controller streaming answers', () => {
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('Still working'))
         await settle()
 
-        await clock.tickAsync(40 * 60 * 1000) // browser still connected the whole time
+        // A fake timer fires in the context of whoever ticks it; a real one carries the request's org, so tick as the owner.
+        await asOwner(() => clock.tickAsync(40 * 60 * 1000)) // browser still connected the whole time
         const second = sendAgain(flow, run)
         await clock.tickAsync(16_000)
         await second.done
@@ -735,7 +741,7 @@ describe('es_controller streaming answers', () => {
     const res = new FakeSSEResponse()
     let error: unknown
     try {
-      await controllerModule.streamChat(appConfig, turnDeps())({ body: {}, query: {}, user: { userId: OWNER, orgId: ORG } } as never, res as never)
+      await asOwner(() => controllerModule.streamChat(appConfig, turnDeps())({ body: {}, query: {}, user: { userId: OWNER, orgId: ORG } } as never, res as never))
     } catch (e) {
       error = e
     }
@@ -893,13 +899,13 @@ describe('es_controller streaming answers', () => {
     } as never)
     const res = new FakeSSEResponse()
 
-    await controllerModule.regenerateAnswers(appConfig, turnDeps())(
+    await asOwner(() => controllerModule.regenerateAnswers(appConfig, turnDeps())(
       withOwnerGrant({
         headers: {}, params: { conversationId: String(session._id), messageId: String(bot._id) }, body: {}, query: {},
         user: { userId: OWNER, orgId: ORG }, context: {},
       }) as never,
       res as never,
-    )
+    ))
     await settle()
 
     expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/ran an action you approved/)
@@ -921,13 +927,13 @@ describe('es_controller streaming answers', () => {
     } as never)
     const res = new FakeSSEResponse()
 
-    await controllerModule.regenerateAgentAnswers(appConfig, turnDeps())(
+    await asOwner(() => controllerModule.regenerateAgentAnswers(appConfig, turnDeps())(
       withOwnerGrant({
         headers: {}, params: { conversationId: String(session._id), messageId: String(bot._id), agentKey: AGENT_KEY },
         body: {}, query: {}, user: { userId: OWNER, orgId: ORG }, context: {},
       }) as never,
       res as never,
-    )
+    ))
     await settle()
 
     expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/ran an action you approved/)
@@ -951,13 +957,13 @@ describe('es_controller streaming answers', () => {
     } as never)
     const res = new FakeSSEResponse()
 
-    await controllerModule.regenerateAgentAnswers(appConfig, turnDeps())(
+    await asOwner(() => controllerModule.regenerateAgentAnswers(appConfig, turnDeps())(
       withOwnerGrant({
         headers: {}, params: { conversationId: String(session._id), messageId: String(bot._id), agentKey: AGENT_KEY },
         body: {}, query: {}, user: { userId: OWNER, orgId: ORG }, context: {},
       }) as never,
       res as never,
-    )
+    ))
     await settle()
 
     expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/answer to an approval request/)
@@ -1074,7 +1080,7 @@ describe('es_controller streaming answers', () => {
     const firstQuestion = store.messagesOf(session._id)[0] as { _id: Types.ObjectId }
     const res = new FakeSSEResponse()
 
-    await controllerModule.regenerateAnswers(appConfig, turnDeps())(
+    await asOwner(() => controllerModule.regenerateAnswers(appConfig, turnDeps())(
       withOwnerGrant({
         headers: {},
         params: { conversationId: String(session._id), messageId: String(firstQuestion._id) },
@@ -1084,7 +1090,7 @@ describe('es_controller streaming answers', () => {
         context: {},
       }) as never,
       res as never,
-    )
+    ))
     await settle()
 
     expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.equal('Can only regenerate the last message in the conversation')

@@ -14,10 +14,15 @@ import { InternalServerError } from '../../../../src/libs/errors/http.errors'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
 import { assertNotLogged } from '../../../helpers/mock-logger'
 import { oid, settle } from './chat-test-harness'
-import { AGENT_KEY, RUN, delta, finalAnswer, flows, startStream, Flow, appConfig } from './streaming-flows'
+import { AGENT_KEY, ORG, OWNER, RUN, StreamHandler, delta, finalAnswer, flows as requestFlows, startStream, Flow, appConfig } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
+import { asRequestUser } from '../../../helpers/request-org-context'
+
+/** The owner's requests, as the auth middleware runs them: in the org of the signed-in owner. */
+const asOwner = <T>(fn: () => T): T => asRequestUser({ userId: String(OWNER), orgId: String(ORG) }, fn)
+const flows: Flow[] = requestFlows.map((f) => ({ ...f, handler: (c) => ((req, res, next) => asOwner(() => f.handler(c)(req, res, next))) as StreamHandler }))
 
 const ANSWER = 'nightjar answer text'
 const ERROR_TEXT = 'nightjar provider said no'

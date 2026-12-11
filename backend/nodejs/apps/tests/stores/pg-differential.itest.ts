@@ -361,13 +361,17 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
     it('every answer is JSON-semantically equal', async () => {
       const ledger = new OrgLedger();
+      const convOrgArgs = {
+        findIdsByContent: 0, listArtifactMarkerContents: 1, updateUserQueryContent: 1, listVisibleSummaries: 0, appendMessages: 1, replaceMessage: 1, deleteMessages: 1, appendFeedback: 1, findMessage: 1, countMessages: 1, getCitations: 1,
+      };
       const pg: Repos = {
-        conv: scoped(new PgConversationRepository(), ledger, {
-          findIdsByContent: 0, listArtifactMarkerContents: 1, updateUserQueryContent: 1, listVisibleSummaries: 0, appendMessages: 1, replaceMessage: 1, deleteMessages: 1, appendFeedback: 1, findMessage: 1, countMessages: 1, getCitations: 1,
-        }),
+        conv: scoped(new PgConversationRepository(), ledger, convOrgArgs),
         search: scoped(new PgSemanticSearchRepository(), ledger, { findVisible: 0, listVisible: 0, unarchive: 0, delete: 0, deleteVisible: 0, findCitations: 0 }),
       };
-      const mongoLog = normalise(await run({ conv: new MongoConversationRepository(), search: new MongoSemanticSearchRepository() })) as Array<{ label: string; out: unknown }>;
+      // Mongo runs each call as the same org PostgreSQL does: methods that name no org act for the bound one.
+      const mongoLog = normalise(
+        await run({ conv: scoped(new MongoConversationRepository(), new OrgLedger(), convOrgArgs), search: new MongoSemanticSearchRepository() }),
+      ) as Array<{ label: string; out: unknown }>;
       const pgLog = normalise(await run(pg)) as Array<{ label: string; out: unknown }>;
       expect(pgLog.map((l) => l.label)).to.deep.equal(mongoLog.map((l) => l.label));
       const problems = mongoLog.flatMap((m, i) => jsonDiff(m.out, pgLog[i]?.out).map((d) => `${m.label}: ${d}`));
