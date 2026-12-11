@@ -14,8 +14,9 @@ import random
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import app.edition_config  # noqa: F401  (the route modules load cleanly only after this)
 import pytest
+
+import app.edition_config  # noqa: F401  (the route modules load cleanly only after this)
 from app.api.routes import entity_tools as et
 from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
