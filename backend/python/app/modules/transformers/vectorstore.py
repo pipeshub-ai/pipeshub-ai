@@ -196,6 +196,7 @@ from app.utils.aimodels import (
     INDEXING_SDK_RETRIES,
     EmbeddingProvider,
     _ambient_cloud_credentials_allowed,
+    configured_region,
     embedding_client_key,
     is_local_cpu_embedding_provider,
     rate_limit_of,
@@ -3210,9 +3211,7 @@ class VectorStore(Transformer):
             configuration.get("endpoint") if configuration else None
         )
         self.model_name = model_name
-        self.region_name = (
-            str(configuration.get("region") or "").strip() or None if configuration else None
-        )
+        self.region_name = configured_region(provider, configuration)
         from app.services.embeddings.multimodal.factory import configured_base_url
 
         self.base_url = configured_base_url(provider, configuration)

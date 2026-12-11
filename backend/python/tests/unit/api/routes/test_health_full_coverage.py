@@ -5,6 +5,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
+
 @pytest.fixture(autouse=True)
 def _stand_in_provider_names(monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests drive the routes' plumbing with stand-in provider names ("openai", "bad"); the refusal of a
