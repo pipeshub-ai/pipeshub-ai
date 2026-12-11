@@ -571,8 +571,12 @@ async def add_org_members(
         # The emails of the listed people that are not members (a person node can share a member's email), so the
         # member behind them is not listed twice.
         others = sorted({str(p["id"]) for p in listed} - member_ids)
+        # The read returns each asked node's email-mates too, sorted by id and cut at the limit: a full page may
+        # have dropped an asked node, so it is a failed read, not a complete one.
         nodes = await _within_deadline(
-            graph_provider.get_person_nodes(org_id, others, limit=len(others)), deadline) if others else []
+            graph_provider.get_person_nodes(org_id, others, limit=RECENT_NODE_READ), deadline) if others else []
+        if len(nodes) >= RECENT_NODE_READ:
+            raise PermissionVerificationUnavailableError()
     except PermissionVerificationUnavailableError:
         raise
     except Exception as exc:
