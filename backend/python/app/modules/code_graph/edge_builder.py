@@ -591,13 +591,13 @@ class _Builder:
     def _types(self, record_id: str | None) -> dict[str, str]:
         """A file's type table, noting it when this build has not loaded it."""
         if record_id and self.types_loaded is not None and record_id not in self.types_loaded:
-            self._note_miss(False, record_id)
+            self._note_miss(record_id, binding=False)
         return self.index.type_table_by_record.get(record_id, {}) if record_id else {}
 
     def _note_binding_miss(self, file_path: str) -> None:
-        self._note_miss(True, file_path)
+        self._note_miss(file_path, binding=True)
 
-    def _note_miss(self, binding: bool, key: str) -> None:
+    def _note_miss(self, key: str, *, binding: bool) -> None:
         """The record being resolved read a file this build did not load (its bindings or its type table)."""
         readers = (self.bindings_missing if binding else self.types_missing).setdefault(key, set())
         if self.resolving is not None:
@@ -608,7 +608,7 @@ class _Builder:
     def _replay_misses(self, misses: set[tuple[bool, str]] | None) -> None:
         """A cached value read now: its reader read what computing it read."""
         for binding, key in misses or ():
-            self._note_miss(binding, key)
+            self._note_miss(key, binding=binding)
 
     def _captured[T](self, compute: Callable[[], T]) -> tuple[T, set[tuple[bool, str]]]:
         self._capturing.append(set())
