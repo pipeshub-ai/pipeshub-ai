@@ -38,6 +38,9 @@ FILES = {
     # Python: a package re-exports `helper` twice; its last import is what `from py.reexp import helper` gets.
     "py/reexp/__init__.py": "from py.a import helper\n\n\ndef between():\n    return 0\n\n\nfrom py.b import helper\n",
     "py/use_reexp.py": "from py.reexp import helper\n\n\ndef go():\n    return helper()\n",
+    # Python: `except ImportError:` is a fallback; the package re-exports the `try` branch's import.
+    "py/fallback/__init__.py": "try:\n    from py.a import helper\nexcept ImportError:\n    from py.b import helper\n",
+    "py/use_fallback.py": "from py.fallback import helper\n\n\ndef go():\n    return helper()\n",
     # Python: a function's or a class's own import of `helper` is no package binding.
     "py/lazy/__init__.py": ("from py.a import helper\n\n\ndef _lazy():\n    from py.b import helper\n    return helper()\n"
                             "\n\nclass C:\n    from py.b import helper\n"),
@@ -138,6 +141,7 @@ async def test_the_ties_go_to_the_body_the_first_definition_and_the_last_import(
         "py/late.py::function:go2 -CALLS/import-binding-> py/b.py::function:helper",
         "py/use_reexp.py::function:go -CALLS/import-binding-> py/b.py::function:helper",
         "py/use_lazy.py::function:go -CALLS/import-binding-> py/a.py::function:helper",
+        "py/use_fallback.py::function:go -CALLS/import-binding-> py/a.py::function:helper",
         "rs/src/run.rs::function:go -CALLS/receiver-type-> rs/src/foo.rs::method:Foo.run",
         "src/main/java/com/x/Main.java::method:Main.go -CALLS/receiver-type-> src/main/java/com/x/Util.java::method:Util.f",
         "cs/Main.cs::method:X.Main.Go -CALLS/receiver-type-> cs/Util.cs::method:X.Util.F",

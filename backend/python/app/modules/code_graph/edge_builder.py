@@ -2514,7 +2514,11 @@ class _Builder:
             # Only a module-level import binds the package's name: not a function's (`def _lazy(): from .b import
             # helper`), nor one in a class body (an imports block under the class). Module-level `if`/`try` count.
             module_level = row and row.kind not in CALLABLE_KINDS and not row.parent_block_id
-            for fact in reversed(row.pending_edges) if module_level else ():
+            # An unconditional import is always an `imports` block; one in a `statements` block sits under an
+            # `if`/`try`, where the first branch (`try`'s, not `except ImportError`'s fallback) is the usual binding.
+            facts = (row.pending_edges if row.kind == "statements" else reversed(row.pending_edges)) \
+                if module_level else ()
+            for fact in facts:
                 if fact.get("relation") != RecordRelations.IMPORTS.value:
                     continue
                 star = fact.get("toName") == _STAR
