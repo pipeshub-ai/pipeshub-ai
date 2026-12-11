@@ -569,13 +569,14 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
     A node the walk holds is read again when a shorter path reaches it (``seen`` holds the shallowest depth of each), and a record the filters drop is read again for each path
     that reaches it. The rows that can be such a repeat are charged against ``WALK_WORK_FACTOR`` pages, so a walk whose paths converge answers incomplete rather than read without end:
     each row of a node read again (a held node, told by ``seen``), and each row that arrives at a node with another hierarchy parent (the only way a dropped record is reached twice;
-    the ``shared`` column). Nothing is charged on a tree, whatever its size, and nothing is kept for it. The caller's own allowance (``cap``, as the unbounded read of a search with
+    the ``shared`` column), and each row of a dropped record with a second parent read again (``shared_dropped``; one such record is held for each, at most ``held``). Nothing is charged on a tree, whatever its size, and nothing is kept for it. The caller's own allowance (``cap``, as the unbounded read of a search with
     no kind index passes it) widens the bound on the nodes held and the rows charged, never narrows it."""
     held = max(WALK_NODE_BOUND, cap)
     work = 0
     seen: dict[Node, int] = dict.fromkeys(starts, 0)
     others: set[Node] = set()
     kept: set[str] = set()
+    shared_dropped: set[Node] = set()      # the records with a second parent that the filters drop and the walk has gone below: a later arrival reads them again
 
     def count(rows: list[Any], again: frozenset[Node]) -> None:
         """Charge the rows of a read that may be a repeat: those of a parent read again, and those that arrive at a node with a second parent."""
@@ -616,13 +617,16 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
         for k in range(0, len(parents), _CHUNK):
             async for rows in pages(parents[k:k + _CHUNK], again):
                 children: dict[Node, bool] = {}      # the new nodes of this page, and whether the walk goes on below each
-                again_below: set[Node] = set()       # those the walk held before: it reads their children again
+                again_below: set[Node] = set()       # those the walk went below before: it reads their children again
+                shared: set[Node] = set()            # those with a second parent
                 for r in rows:
                     child = (r["to_coll"], r["to_id"])
                     if seen.get(child, depth + 1) > depth and child not in children:
                         children[child] = not (r["model"] == "RECORD_GROUP_LEVEL" and r["cid"] == app_id)
                         if child in seen:
                             again_below.add(child)
+                        if r["shared"]:
+                            shared.add(child)
                 decided = await keep({i for c, i in children if c == "records"}) if any(c == "records" for c, _ in children) else set()
                 kept.update(decided)
                 over_cap(cap, len(kept))
@@ -632,7 +636,13 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
                         seen[child] = depth
                     elif child[1] in decided:
                         seen[child] = depth
-                over_cap(held, len(others))
+                for child in shared:
+                    if child[0] == "records" and child[1] not in decided and children[child]:      # a dropped record: not in ``seen``, so told here
+                        if child in shared_dropped:
+                            again_below.add(child)
+                        else:
+                            shared_dropped.add(child)
+                over_cap(held, len(others) + len(shared_dropped))
                 await below([c for c, follow in children.items() if follow], depth + 1, frozenset(again_below))
 
     await below(list(starts), 1)

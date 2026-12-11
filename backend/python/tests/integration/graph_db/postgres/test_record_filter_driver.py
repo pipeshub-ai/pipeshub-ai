@@ -110,6 +110,8 @@ async def test_the_walk_marks_a_child_with_a_second_hierarchy_parent_as_shared(s
     from tests.integration.graph_db import restricted_page_support as rp
     from tests.integration.graph_db.record_filter_driver_support import _path_world
 
+    if not os.environ.get("PG_ADMIN_URL"):
+        pytest.skip("PG_ADMIN_URL is not set: the test writes a second parent edge as the administrator")
     w = _path_world("space", 4, set(), 0)
     await store.load(w)
     con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])

@@ -134,3 +134,20 @@ async def test_a_held_node_with_more_than_a_page_of_children_is_charged_when_rea
     await access._down_kept(_Tx(world(5)), "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
     with pytest.raises(access.ReachOverflow):
         await access._down_kept(_Tx(world(25)), "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
+
+
+async def test_a_dropped_record_with_a_second_parent_is_charged_for_each_read_of_its_children(monkeypatch: pytest.MonkeyPatch) -> None:
+    """S -> R and G1; G1 -> R and G2; G2 -> R: the record R (dropped by the filters, 25 single-parent leaves, a page of 10) is reached three times and its leaves are read
+    three times. The arrivals are 3 charged rows; the two repeat reads of its 25 leaves are charged too, so the allowance of 20 rows is passed. R with one parent (a tree)
+    is read whole with no allowance at all."""
+    monkeypatch.setattr(access, "WALK_NODE_BOUND", 10)
+    monkeypatch.setattr(access, "WALK_WORK_FACTOR", 2)
+    leaves = [_r(f"leaf{i}") for i in range(25)]
+    converging = {_g("S"): [_r("R"), _g("G1")], _g("G1"): [_r("R"), _g("G2")], _g("G2"): [_r("R")], _r("R"): leaves}
+    with pytest.raises(access.ReachOverflow):
+        await access._down_kept(_Tx(converging), "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
+    monkeypatch.setattr(access, "WALK_WORK_FACTOR", 0)
+    tree = {_g("S"): [_r("R")], _r("R"): leaves}
+    tx = _Tx(tree)
+    await access._down_kept(tx, "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
+    assert tx.rows_read >= 26
