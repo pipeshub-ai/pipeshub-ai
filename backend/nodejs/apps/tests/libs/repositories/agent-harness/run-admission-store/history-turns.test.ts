@@ -125,7 +125,8 @@ describe('a card reply admitted: the ids the run and the saved turn keep', () =>
   })
 
   it('a reply with no ids leaves the turn as it is', () => {
-    const out = withCheckedCardAnswers({ query: REPLY }, turn(), stored(), true)
+    const reply: { query: string; cardAnswers?: undefined } = { query: REPLY }
+    const out = withCheckedCardAnswers(reply, turn(), stored(), true)
     expect(out.input).to.deep.equal({ query: REPLY })
     expect(out.turn).to.deep.equal(turn())
   })

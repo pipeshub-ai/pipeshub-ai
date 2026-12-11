@@ -13,6 +13,7 @@
  * its text, so two writes of one conversation never share a ledger digest:
  * each writer's ledger must be the one its own stored rows give instead.
  */
+import { forOrg } from '../../../src/libs/context/orgContext';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import mongoose, { ClientSession, Types } from 'mongoose';
@@ -331,11 +332,13 @@ describe('PERFE2: the lean conversation writer stores what the legacy writer sto
         tx,
       ),
     );
-    const stored = await getConversationRepository().findById(sessionId);
+    // Read as the chat's header reads it: in the request of its org.
+    const read = (id: string) => forOrg(ORG, 'test', () => getConversationRepository().findById(id));
+    const stored = await read(sessionId);
     expect(scheduledConversationOrigin(stored?.metadata as never)).to.deep.equal(origin);
     // A person's own chat records none.
     const own = await newSession();
-    expect(scheduledConversationOrigin((await getConversationRepository().findById(own))?.metadata as never)).to.equal(null);
+    expect(scheduledConversationOrigin((await read(own))?.metadata as never)).to.equal(null);
   });
 
   it('PERFE2-7: the next import reads the history the ledger accounts for', async () => {

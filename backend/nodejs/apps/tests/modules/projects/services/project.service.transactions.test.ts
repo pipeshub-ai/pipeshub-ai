@@ -5,10 +5,13 @@ import mongoose from 'mongoose';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ForbiddenError } from '../../../../src/libs/errors/http.errors';
+import { itAsOrg } from '../../../helpers/request-org-context';
 
 const SERVICE = '../../../../src/modules/projects/services/project.service';
 
 const ORG_ID = new mongoose.Types.ObjectId().toString();
+// The services act for the org the request runs as.
+const it = itAsOrg(ORG_ID);
 const OWNER_ID = new mongoose.Types.ObjectId().toString();
 const MEMBER_ID = new mongoose.Types.ObjectId().toString();
 

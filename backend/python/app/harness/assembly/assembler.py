@@ -732,6 +732,7 @@ class PipesHubRuntimeAssembler:
             finally:
                 await usage.end()
 
+        from app.harness.not_approvable import not_approvable_asks
         from app.harness.tool_rules import ToolRulesPolicy
 
         # A runtime build() does not return is one the driver can never close: from here to the return, a failure
@@ -818,14 +819,20 @@ class PipesHubRuntimeAssembler:
                 tools=built.port,
                 content=content,
                 bindings=durable,
-                # An outside policy outermost, asked after every rule under it.
-                approval=external_policy_gate().guard(
-                    rules,
-                    external_policy,
-                    org_id=run.org_id,
-                    run_id=run.run_id,
+                # An outside policy outermost among the rules, asked after every rule under it; around it, what the
+                # card says of a call the host's own checks refuse however it is answered (8f).
+                approval=not_approvable_asks(
+                    external_policy_gate().guard(
+                        rules,
+                        external_policy,
+                        org_id=run.org_id,
+                        run_id=run.run_id,
+                        log=log,
+                        dry_run=dry_run(claim.spec),
+                    ),
+                    context=env.context,
+                    registry=tools.registry,
                     log=log,
-                    dry_run=dry_run(claim.spec),
                 ),
                 ledger=fed,
                 connect=built.catalog.connect_gate(),

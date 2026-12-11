@@ -43,6 +43,7 @@ import { workerEvent } from './support/journal-fixtures';
 import { testCipher } from './support/data-protection';
 import { createHash } from 'crypto';
 import { NO_RECORD_OPTIONS } from '../../../src/libs/utils/card-options-access';
+import { asRequestUser } from '../../helpers/request-org-context';
 
 const V2 = { ...HARNESS_ENABLED, harnessMajor: 2 as const };
 
@@ -324,11 +325,12 @@ describe('P1b T3 session import and rollback on a MongoDB replica set', function
       const first = await h.admit({ sessionId, ...text('q3') });
       await answer(h, first.run, 'a3');
       const a2 = await ChatSessionMessage.findOne({ sessionId, seq: 4 }).lean();
-      await updateMessageById(String(a2!._id), a2!.orgId, {
+      // As the legacy regenerate route writes it: in the chat's org.
+      await asRequestUser({ orgId: String(a2!.orgId) }, () => updateMessageById(String(a2!._id), a2!.orgId, {
         messageType: 'bot_response',
         content: 'a2, regenerated',
         citations: [],
-      } as unknown as IMessage);
+      } as unknown as IMessage));
 
       const expected = await legacyHistory(sessionId);
       const second = await h.admit({ sessionId, ...text('q4') });

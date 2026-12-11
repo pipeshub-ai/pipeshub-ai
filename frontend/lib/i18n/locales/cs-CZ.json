@@ -8336,6 +8336,12 @@
       "refusedNotAllowed": "Jen osoba, pro kterou úloha běží, může změnit, co odešle. Můžete ji povolit nebo zamítnout tak, jak je požadováno.",
       "refusedNotOffered": "Tento požadavek nelze upravit. Povolte ho nebo zamítněte tak, jak je požadováno."
     },
+    "notApprovable": {
+      "sharedSources": "Tento chat je sdílený a tato odpověď použila zdroje, které tu nemůže otevřít každý, takže akci tady nelze spustit.",
+      "sharedAnswer": "Tím by se dál předala odpověď, kterou někdo sdílel jen s vámi, takže akci tady nelze spustit.",
+      "sharedSkill": "Tento chat je sdílený a tato odpověď použila zdroje, které tu nemůže otevřít každý, takže dovednost tady nelze uložit.",
+      "refused": "Tuto akci nelze z tohoto chatu spustit. Můžete ji zamítnout."
+    },
     "externalPolicy": {
       "why": "Systém zásad vaší organizace požádal, aby to schválil člověk. Dokud nerozhodnete, nic se nestane."
     },

@@ -249,6 +249,8 @@ APPROVAL_EDITS: Final = "approval_edits"  # interaction.explained offering edita
 APPROVAL_EDIT_ORDER: Final = "approval_edit_order"
 # interaction.explained carrying argsDigest: what a person's decline covers when the ask names no destination (R38-AUTHZ)
 APPROVAL_ARGS_DIGEST: Final = "approval_args_digest"
+# interaction.explained carrying notApprovable: an ask approving can't make run here, so nobody is offered Allow
+APPROVAL_NOT_APPROVABLE: Final = "approval_not_approvable"
 # interaction.explained with rule external_policy: the org's policy webhook asks for a person (G-40, WP-39)
 EXTERNAL_POLICY_ASKS: Final = "external_policy_asks"
 # x.pipeshub.knowledge.exported: a run's knowledge export to its sandbox; the export tool is offered only then (G-35)
@@ -461,6 +463,7 @@ __all__ = [
     "APPROVAL_EDITS",
     "APPROVAL_ARGS_DIGEST",
     "APPROVAL_EDIT_ORDER",
+    "APPROVAL_NOT_APPROVABLE",
     "PRIORITY_PREEMPTION",
     "OUTCOME_WORDS",
     "PROVENANCE_RECORDS",

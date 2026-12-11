@@ -15,6 +15,7 @@ import { MongoSemanticSearchRepository } from '../../src/libs/repositories/seman
 import Citation from '../../src/modules/enterprise_search/schema/citation.schema';
 import EnterpriseSemanticSearch from '../../src/modules/enterprise_search/schema/search.schema';
 import { describeSemanticSearchContract } from './contract/semantic-search.contract';
+import { inOrg } from './pg-store-harness';
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -120,7 +121,7 @@ describe('MongoSemanticSearchRepository against a real MongoDB', function () {
         hits: [],
         records: new Map([['a', 'b']]),
       });
-      await repo.setSharing(created._id, { isShared: true, shareLink: 'l', sharedWith: [{ userId: newId(), accessLevel: 'read' }] });
+      await inOrg(orgId, () => repo.setSharing(created._id, { isShared: true, shareLink: 'l', sharedWith: [{ userId: newId(), accessLevel: 'read' }] }));
       const lean = (await EnterpriseSemanticSearch.findById(created._id).lean())!;
       const dto = await repo.findVisible(orgId, userId, created._id);
       expect(Object.keys(dto!).sort()).to.deep.equal(Object.keys(lean).sort());

@@ -174,7 +174,11 @@ const resumeOf = (
  * `/chat`. The project's tool scope is applied after the request's own
  * `tools`, so a project always narrows what the caller asked for.
  */
-/** The answer to a tool approval card, for the agent paths (where MCP and toolset tools run). */
+/**
+ * The answer to a tool approval card, for the agent paths (where MCP and toolset tools run), with the row of
+ * the card it answers (`cardRowId`) that the turn guard bound it to: the AI backend runs the call only while
+ * the history it is sent still gives the model that row.
+ */
 const assignToolApprovalToPayload = (
   payload: Record<string, unknown>,
   body: Record<string, unknown>,
