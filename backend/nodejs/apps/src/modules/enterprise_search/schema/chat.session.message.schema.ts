@@ -435,6 +435,11 @@ chatSessionMessageSchema.index(
   { orgId: 1, 'attachments.recordId': 1 },
   { partialFilterExpression: { 'attachments.recordId': { $exists: true } } },
 );
+// A deleted record's text leaves the answers that read it (`redactRecordText`); only messages that say what they read are indexed.
+chatSessionMessageSchema.index(
+  { orgId: 1, 'sourcesRead.recordIds': 1 },
+  { partialFilterExpression: { 'sourcesRead.recordIds': { $exists: true } } },
+);
 // A citation goes once no message of the org names it (`citationIdsInUse`); only messages with citations are indexed.
 chatSessionMessageSchema.index(
   { orgId: 1, 'citations.citationId': 1 },

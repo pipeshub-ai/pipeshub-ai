@@ -1,6 +1,7 @@
 import { z, ZodRawShape } from 'zod';
 import { sessionRepositorySchema } from '../../agent-harness/domain/repository';
 import { runGatesSchema } from '../../agent-harness/domain/run-gates';
+import { REDACT_RECORDS_MAX } from '../../../libs/repositories/conversation/record-redaction';
 import { contract } from '../../agent-harness/contracts/zod-contract';
 import {
   appliedFiltersSchema as sharedAppliedFiltersSchema,
@@ -2009,6 +2010,46 @@ export const carriedAttachmentsSchema = z.object({
         .array(z.string().min(1).max(128))
         .min(1)
         .max(CARRIED_ATTACHMENTS_MAX),
+    })
+    .strict(),
+});
+
+/** A deleted-record redaction: the records whose text leaves the org's conversations (the org is the token's). */
+export const redactRecordsSchema = z.object({
+  body: z
+    .object({
+      recordIds: z
+        .array(z.string().min(1).max(128))
+        .min(1)
+        .max(REDACT_RECORDS_MAX),
+    })
+    .strict(),
+});
+
+/** Citations read in one page of the deleted-record sweep. */
+export const CITED_RECORDS_MAX = 5000;
+
+/** The deleted-record sweep's page: the records the org's unredacted citations name, after `after` (the org is the token's). */
+export const citedRecordsSchema = z.object({
+  body: z
+    .object({
+      // A page can end on a web citation, whose record id is its address: the cursor takes any stored id.
+      after: z.string().min(1).max(8192).nullable().optional(),
+      limit: z.number().int().min(1).max(CITED_RECORDS_MAX).optional(),
+      source: z.enum(['citations', 'journal', 'journalIndex']).optional(),
+    })
+    .strict(),
+});
+
+/** Rows read in one page of the deleted-record sweep's pass over the answers' `sourcesRead`. */
+export const READ_RECORD_ROWS_MAX = 500;
+
+/** That pass's page: after the row `after` (the org is the token's). */
+export const readRecordsSchema = z.object({
+  body: z
+    .object({
+      after: objectId('message ID').nullable().optional(),
+      limit: z.number().int().min(1).max(READ_RECORD_ROWS_MAX).optional(),
     })
     .strict(),
 });

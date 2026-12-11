@@ -109,7 +109,8 @@ export function buildCitationMapsFromApi(
   for (const raw of rawCitations) {
     const citationId = raw.citationId;
     const data = raw.citationData;
-    if (data?.unavailable) {
+    // A citation of a deleted record shows as one the reader cannot open: its text is gone.
+    if (data?.unavailable || data?.metadata?.recordDeleted === true) {
       if (typeof data.chunkIndex === 'number') {
         citations[citationId] = unavailableCitation(citationId, data.chunkIndex);
         citationsOrder[data.chunkIndex] = citationId;
