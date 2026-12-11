@@ -210,10 +210,10 @@ describe('session backup and restore (P9, Mongo replica set)', function () {
     }
   });
 
-  it("an export given the ids in capitals is the whole session, under the ids as stored", async () => {
+  it("an export given the org's id in capitals is the whole session, under the org's id as stored", async () => {
     const upper = await mkdtemp(join(tmpdir(), 'pxh-p9-backup-upper-'));
     try {
-      const manifest = await new MongoSessionBackup(source.db!).export(ORG.toUpperCase(), KEEP.toUpperCase(), upper);
+      const manifest = await new MongoSessionBackup(source.db!).export(ORG.toUpperCase(), KEEP, upper);
       expect(manifest.orgId).to.equal(ORG);
       expect(manifest.sessionId).to.equal(KEEP);
       const counts = Object.fromEntries(Object.entries(manifest.collections).map(([k, v]) => [k, v.documents]));
@@ -221,6 +221,20 @@ describe('session backup and restore (P9, Mongo replica set)', function () {
       expect(counts).to.include({ agentRuns: 1, sessionEvents: 2, chatSessions: 1, chatSessionMessages: 1, citations: 1, agentHarnessDataKeys: 1 });
     } finally {
       await rm(upper, { recursive: true, force: true });
+    }
+  });
+
+  it('an export of a session a run stored in capitals has that run: the session id is kept as given', async () => {
+    const upperSession = new ObjectId().toHexString().toUpperCase();
+    const dir = await mkdtemp(join(tmpdir(), 'pxh-p9-backup-upper-session-'));
+    await source.db!.collection('agentRuns').insertOne({ orgId: ORG, sessionId: upperSession, runId: 'run-upper-session', status: 'queued' });
+    try {
+      const manifest = await new MongoSessionBackup(source.db!).export(ORG, upperSession, dir);
+      expect(manifest.sessionId).to.equal(upperSession);
+      expect(manifest.collections.agentRuns?.documents).to.equal(1);
+    } finally {
+      await source.db!.collection('agentRuns').deleteOne({ runId: 'run-upper-session' });
+      await rm(dir, { recursive: true, force: true });
     }
   });
 

@@ -166,14 +166,12 @@ export class MongoSessionBackup {
 
   async export(
     givenOrgId: string,
-    givenSessionId: string,
+    sessionId: string,
     directory: string,
   ): Promise<SessionBackupManifest> {
-    // Stored ids are lowercase hex, and a string id matches exactly: an id given in capitals would select only the
-    // ObjectId-keyed documents and make an incomplete archive.
+    // An org id is stored as lowercase hex, and a string id matches exactly: one given in capitals would select only
+    // the ObjectId-keyed documents. A session id is kept as given: a run stores it as its request named it.
     const orgId = objectIdOrNull(givenOrgId)?.toHexString() ?? givenOrgId;
-    const sessionId =
-      objectIdOrNull(givenSessionId)?.toHexString() ?? givenSessionId;
     // The messages and citations are plaintext in the archive: only the operator who made it may read it.
     await mkdir(directory, { recursive: true, mode: 0o700 });
     await chmod(directory, 0o700);
