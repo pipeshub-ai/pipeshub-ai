@@ -136,17 +136,18 @@ def compliant_changes(parsing: dict[str, Any], text: str, hidden: dict[str, str]
     grace_now = int(parsing.get("terminationGracePeriodSeconds", 120))
     changes = []
     if "remove every PARSING_DRAIN_* entry from parsing.extraEnv" in flat:
-        answer = in_effect(parsing, "answer", hidden)
-        kept = int(answer) if answer not in ("", "None") else None
-        answers: list[int | None] = [None]
-        if kept is not None:
-            answers += [max(5, kept), max(5, kept) + 25]
-        else:
-            answers += [5, 45]
+        # The answer window kept can be the one in effect or parsing.drain's own (an extraEnv entry hid it); either may
+        # be kept as it is, so the printed figure must hold for both. A new one is held to the rule, not the figure.
+        existing = {int(v) for v in (in_effect(parsing, "answer", hidden), str(parsing.get("drain", {}).get("answerSeconds", "")))
+                    if v not in ("", "None")}
+        kept = {max(5, v) for v in existing}
+        answers: list[int | None] = [None, *sorted(kept), max(kept | {5}) + 25]
+        if not kept:
+            answers.append(5)
         for chosen in answers:
             needed = window + 30 + max(15, chosen + 10 if chosen is not None else 15)
             graces = {max(grace_now, needed), needed + 23}
-            if figure and int(figure.group(1)) >= needed:
+            if figure and (chosen is None or chosen in kept):
                 graces.add(int(figure.group(1)))
             for grace in sorted(graces):
                 change = json.loads(json.dumps(parsing))
@@ -551,6 +552,8 @@ class ParsingDrain(unittest.TestCase):
             ({"drain": {"delaySeconds": 10, "inflightSeconds": 20}, "extraEnv": [hidden_entry(answer)]}, {answer: "70"}),
             ({"drain": {"delaySeconds": 10, "answerSeconds": 70}, "extraEnv": [hidden_entry(inflight)]}, {inflight: "20"}),
             ({"drain": {"delaySeconds": 10, "answerSeconds": 70}, "extraEnv": [plain(inflight, 20)]}, {}),
+            # parsing.drain's answer window hidden behind a smaller extraEnv one: the figure must hold for either.
+            ({"drain": {"delaySeconds": 10, "answerSeconds": 70}, "extraEnv": [plain(answer, 20)]}, {}),
         ]
         cases = [({"enabled": True, "drain": {}, "extraEnv": [], **json.loads(json.dumps(c))}, h) for c, h in cases]
         noted, pairs = self.assert_every_way_to_follow_reaches_the_window(cases)
