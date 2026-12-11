@@ -140,3 +140,38 @@ async def test_a_failed_file_is_named_by_key_even_when_another_file_shares_its_p
     sent = UploadRecordsinKBResponse(**result).model_dump()
     assert sent["failedRecordKeys"] == ["k2"]
     assert sent["skippedFiles"] == []
+
+
+# The gateway sends a file's name without its extension, and some extensions share a MIME type.
+_PAIRS = {"k-ts": ("application/typescript", "ts"), "k-tsx": ("application/typescript", "tsx"),
+          "k-c": ("text/x-c", "c"), "k-h": ("text/x-c", "h")}
+
+
+def _pair_files(*keys: str) -> tuple[list[dict], dict]:
+    files = [_file(k, f"pair.{_PAIRS[k][1]}", "pair") for k in keys]
+    return files, {k: GrantedDocument(f"doc-{k}", *_PAIRS[k]) for k in keys}
+
+
+@pytest.mark.asyncio
+async def test_one_name_with_two_extensions_of_one_mime_type_is_two_files() -> None:
+    svc, processor = _service()
+    files, grant = _pair_files(*_PAIRS)
+
+    result = await svc.upload_records_to_kb(KB, USER, ORG, files, grant)
+
+    assert sorted(_created_keys(processor)) == sorted(_PAIRS)
+    assert result["skippedFiles"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_stored_file_conflicts_only_with_its_own_extension() -> None:
+    svc, processor = _service(parent_folder_id=FOLDER)
+    svc.graph_provider._fetch_existing_file_names_in_parent = AsyncMock(
+        return_value={("pair", "application/typescript", "ts")},
+    )
+    files, grant = _pair_files("k-ts", "k-tsx")
+
+    result = await svc.upload_records_to_folder(KB, FOLDER, USER, ORG, files, grant)
+
+    assert _created_keys(processor) == ["k-tsx"]
+    assert [(s["recordKey"], s["reason"]) for s in result["skippedFiles"]] == [("k-ts", "DUPLICATE_NAME")]
