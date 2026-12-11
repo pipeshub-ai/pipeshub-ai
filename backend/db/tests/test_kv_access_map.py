@@ -425,10 +425,10 @@ def matrix(cluster):
         bootstrap_roles.bootstrap(a, VETTED, extensions=EXTENSIONS)
     assert run_migrate(cluster.url(name, "pipeshub_migrate")).returncode == 0
     with cluster.admin(name) as a:
-        def may(role: str, key: str) -> bool:
+        def may(role: str, key: str, write: bool = False) -> bool:
             a.execute(f"SET ROLE pipeshub_{role}")
             try:
-                return a.execute(f"SELECT {MATRIX}(%s, false)", (key,)).fetchone()[0]
+                return a.execute(f"SELECT {MATRIX}(%s, %s)", (key, write)).fetchone()[0]
             finally:
                 a.execute("RESET ROLE")
         yield may
@@ -466,3 +466,17 @@ def test_connectors_and_query_read_every_reachable_key_but_the_node_api_own(matr
                if not matrix(role, probe) and not probe.startswith(NODE_ONLY)]
     assert refused == []
     assert [p for p in NODE_ONLY if matrix(role, p + "x" if p.endswith((":", "/")) else p)] == []
+
+
+@pytest.mark.postgres
+def test_the_symbol_unit_kind_backfill_can_read_and_write_its_marker_and_position_in_enforce(matrix):
+    """The back-fill (indexing) reads and writes its marker and its resume position; the readers of the marker (query: chat and search)
+    read it. Without the grant the back-fill could not read its position, and would start from the first org on every pass."""
+    source = (PYTHON / "app/services/vector_db/symbol_unit_kind.py").read_text(encoding="utf-8")
+    prefix = re.search(r'^MARKER_KEY = f"(/services/[^/{]+/)', source, re.M).group(1)      # the namespace the code writes under
+    marker = prefix + "records/symbolUnitKindBackfilled"
+    position = marker + "/position"
+    for key in (marker, position):
+        assert matrix("indexing", key) and matrix("indexing", key, write=True), key
+        assert matrix("query", key), key
+        assert not matrix("kv", key), key           # the configuration-only services never read it

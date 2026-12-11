@@ -14347,8 +14347,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -14818,8 +14823,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -15232,8 +15242,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -15508,8 +15523,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -17472,8 +17492,12 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
-            Points indexed before block types were recorded carry no block type and are not matched under `summary` until the
-            record is indexed again.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
     RetrieveChunk:
       type: object
       required: [id, text, record, citation]
@@ -17677,8 +17701,12 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
-            Points indexed before block types were recorded carry no block type and are not matched under `summary` until the
-            record is indexed again.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         timeline:
           type: string
           enum: [created, modified, 'off']

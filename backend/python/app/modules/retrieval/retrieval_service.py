@@ -155,12 +155,17 @@ from app.services.vector_db.models import (
     HybridSearchRequest,
     SearchFailureKind,
 )
+from app.services.vector_db.redis.errors import FilterFieldNotIndexed, IndexBackfilling
 from app.services.vector_db.search_retry import (
     VectorSearchUnavailableError,
     query_nearest_points_with_retry,
 )
 from app.services.vector_db.sparse_embeddings import SparseEmbedder
 from app.services.vector_db.strategy import ContextAxis, QueryContext
+from app.services.vector_db.symbol_unit_kind import (
+    NOT_READY_MESSAGE as CODE_SCOPE_NOT_READY_MESSAGE,
+)
+from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
 from app.sources.client.http.exception.exception import VectorDBEmptyError
 from app.utils.aimodels import (
     embedding_client_key,
@@ -592,6 +597,11 @@ NO_RELEVANT_DOCUMENTS_MESSAGE = (
 )
 # Fixed text: the clause that failed is never repeated back.
 PEOPLE_FILTER_INVALID_MESSAGE = "The people filter is not valid. Check its roles and the people it names."
+
+
+def _is_symbol_scope_not_ready(error: BaseException) -> bool:
+    """Whether a collection refused a search because its Redis index cannot yet filter by the symbol marker (still filling it, or made without it)."""
+    return isinstance(error, IndexBackfilling) or (isinstance(error, FilterFieldNotIndexed) and "metadata_unitKind" in error.fields)
 
 
 def _record_cut_for(scope_virtual_ids: list[str] | None) -> RecordCut | None:
@@ -1746,6 +1756,11 @@ class RetrievalService:
             if not self.graph_provider:
                 raise ValueError("GraphProvider is required for permission checking")
 
+            # Never a mixed answer: until every symbol point of the indexed code files is marked, a code file would be cut to its summary in
+            # some answers and not in others. Nothing is searched.
+            if code_vector_scope == "summary" and not await symbol_units_marked(self.config_service):
+                return self._create_empty_response(CODE_SCOPE_NOT_READY_MESSAGE, Status.CODE_VECTOR_SCOPE_NOT_READY)
+
             # `None` reaches here from the prefetch path, which forwards the
             # request's optional `limit` verbatim (chat_modes/setup.py ->
             # prefetch.py). A default argument cannot cover that -- an explicit
@@ -1928,6 +1943,8 @@ class RetrievalService:
                             virtual_record_ids_from_tool, selection, scopes, plan, code_vector_scope,
                         )
                     except Exception as exc:
+                        if _is_symbol_scope_not_ready(exc):
+                            raise      # the scope cannot be answered: not a failure the admitted page may stand in for
                         if not search_results:
                             # Nothing was admitted to keep: report the failure as
                             # the record-id path would, never as "no match".
@@ -2564,6 +2581,17 @@ class RetrievalService:
             return self._create_empty_response(
                 _SEARCH_INDEX_FAILURE_MESSAGES[exc.kind], Status.SEARCH_INDEX_UNAVAILABLE,
             )
+        except FilterFieldNotIndexed as exc:
+            if "metadata_unitKind" not in exc.fields:      # any other missing field is the failure it always was
+                log_failure(self.logger, "search.failed", exc, include_error_text=False)
+                return self._create_empty_response("Unexpected server error during search.", Status.ERROR)
+            # A Redis index made before the field existed has not been given it yet (the registry adds it at start): the scope cannot be
+            # answered, and is refused as while the marker is unset, not a server error.
+            return self._create_empty_response(CODE_SCOPE_NOT_READY_MESSAGE, Status.CODE_VECTOR_SCOPE_NOT_READY)
+        except IndexBackfilling:
+            # The Redis index is still reading the documents already in it (after a restart or an upgrade): a search that leaves points out
+            # by a field it is still filling would drop matches silently, so it is refused, with the answer the not-ready scope gives.
+            return self._create_empty_response(CODE_SCOPE_NOT_READY_MESSAGE, Status.CODE_VECTOR_SCOPE_NOT_READY)
         except EmbedderMismatchError:
             self.logger.error("search.embedder_mismatch", extra={"org_id": org_id})
             return self._create_empty_response(EMBEDDER_MISMATCH_MESSAGE, Status.SEARCH_INDEX_UNAVAILABLE)
@@ -2741,6 +2769,8 @@ class RetrievalService:
                     found = await by_record_ids(depth, candidate_plan)
                     hits, accessible = found.results, found.accessible
         except Exception as exc:
+            if _is_symbol_scope_not_ready(exc):
+                raise      # the plain result must not stand in for a scope that cannot be answered
             log_failure(self.logger, "search.diversity_read_failed", exc, include_error_text=False)
             return [], {}
         # These hits can join the response, so a partial search behind them is the response's too.
@@ -3306,7 +3336,7 @@ class RetrievalService:
                     queries, filter, asked, org_id, user_id, plan=plan
                 )
             except Exception as exc:
-                if attempt == 0:
+                if attempt == 0 or _is_symbol_scope_not_ready(exc):
                     raise
                 # A wider re-query that cannot run must not cost the answer the
                 # first attempt already has.
@@ -4234,12 +4264,19 @@ class RetrievalService:
         # return_exceptions; degrading when *every* one failed is not — that is
         # an outage, and reporting it as "no documents found" sends the user
         # off to reword a query that was never run.
+        # A store that cannot answer the symbol scope yet (an index still filling the field, or made without it) is not an outage to degrade around:
+        # the other collections' answer would leave its code units out silently, so the refusal reaches the caller. When every collection fails, the all-failed rule below decides which error is reported.
+        if failures and len(failures) < len(collections):
+            for failure in failures:
+                if _is_symbol_scope_not_ready(failure):
+                    raise failure
         if failures and len(failures) == len(collections):
             # A store that timed out everywhere reads differently from a bug;
             # with both, the bug is what gets reported.
+            # A bug outranks both: a not-ready index is a condition that clears, a bug is not.
             raise next(
-                (f for f in failures if not isinstance(f, VectorSearchUnavailableError)),
-                failures[0],
+                (f for f in failures if not isinstance(f, VectorSearchUnavailableError) and not _is_symbol_scope_not_ready(f)),
+                next((f for f in failures if not isinstance(f, VectorSearchUnavailableError)), failures[0]),
             )
 
         return [
@@ -4267,6 +4304,7 @@ class RetrievalService:
             Status.SELECTION_TOO_LARGE: 422,
             Status.SELECTION_NOT_READY: 422,
             Status.SELECTION_EMPTY: 404,
+            Status.CODE_VECTOR_SCOPE_NOT_READY: 422,  # the message says what to do; the gateway passes it through
             Status.SEARCH_TIMED_OUT: 503,
         }
 
