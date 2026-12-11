@@ -110,6 +110,7 @@ on:
       - 'backend/python/app/connectors/sources/linear/**'
       - 'backend/python/app/sources/client/linear/**'
       - 'backend/python/app/sources/external/linear/**'
+      - 'backend/python/app/connectors/sources/drupal_wiki/**'
       - 'backend/python/app/indexing_main.py'
       # The local repository browse migration graph_db/test_local_repo_browse_real_backends.py runs on each store.
       - 'backend/python/app/migrations/local_repo_browse_migration.py'
