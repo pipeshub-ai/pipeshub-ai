@@ -256,7 +256,7 @@ class CodeFileParser:
         if not lang:
             return BlocksContainer()
 
-        parsed = parse_code(content, lang)
+        parsed = parse_code(content, lang, cython_source=path.lower().endswith((".pyx", ".pxd")))
         if parsed.skipped_reason:
             return None
         if not parsed.symbols:

@@ -3228,8 +3228,9 @@ def _line_spans(source: bytes, language: str) -> ParsedFile:
     return parsed
 
 
-def parse_code(source: bytes, language: str) -> ParsedFile:
-    """Parse *source* for *language* into spans that tile it exactly."""
+def parse_code(source: bytes, language: str, *, cython_source: bool = False) -> ParsedFile:
+    """Parse *source* for *language* into spans that tile it exactly. *cython_source*: a .pyx/.pxd file, read
+    with the Python grammar after its Cython statements are masked."""
     cfg = LANGUAGES.get(language)
     if cfg is None and language in LINE_LANGUAGES:
         return _line_spans(source, language)
@@ -3244,9 +3245,9 @@ def parse_code(source: bytes, language: str) -> ParsedFile:
     except ImportError:
         return ParsedFile(language=cfg.name, skipped_reason="grammar_unavailable")
     tree = parser.parse(src)
-    if cfg.name == "python" and tree.root_node.has_error:
-        # Cython (.pyx/.pxd) shares the Python grammar; its own statements are masked in place, and the walker
-        # still reads names and text from the file's bytes, at the same offsets.
+    if cython_source and cfg.name == "python" and tree.root_node.has_error:
+        # Its Cython statements are masked in place; the walker still reads names and text from the file's
+        # bytes, at the same offsets.
         masked = cython.mask(src)
         if masked != src:
             tree = parser.parse(masked)

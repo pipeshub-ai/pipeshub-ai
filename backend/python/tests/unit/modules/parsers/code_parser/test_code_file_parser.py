@@ -454,3 +454,38 @@ def test_a_block_ends_on_its_own_last_line_not_the_next_definitions_first(source
     for before, after in zip(spans, spans[1:]):
         if before.parent_index == after.parent_index and before.parent_block_index == after.parent_block_index:
             assert before.data["end_line"] < after.data["start_line"], (before.name, after.name)
+
+
+def _cython_names(source: bytes) -> set[str]:
+    container = CodeFileParser().parse_to_blocks(source, "m.pyx", "m.pyx")
+    return {name for name in _blocks_by_name(container) if name}
+
+
+def test_a_bracket_in_a_cython_string_or_comment_does_not_swallow_the_file() -> None:
+    source = b'cdef str OPEN = "("\ncdef str CLOSE = \')\'  # :(\nx = 1  # :(\n\ndef f():\n    return 1\n\ncdef class C:\n    def g(self):\n        return 2\n'
+    assert {"f", "C", "g"} <= _cython_names(source)
+
+
+@pytest.mark.parametrize(("source", "names"), [
+    pytest.param(b"cdef int[:] f(int[:] a):\n    return a\n", {"f"}, id="memoryview-return"),
+    pytest.param(b"cdef np.ndarray[double, ndim=2] g(x):\n    return x\n", {"g"}, id="ndarray-return"),
+    pytest.param(b"cdef inline int h(int x): return x\n\ndef k():\n    return h(1)\n", {"h", "k"}, id="one-line-body"),
+    pytest.param(b"cdef void a(int n) nogil:\n    pass\ncdef int b(int n) except *:\n    return n\n"
+                 b"cdef int c(int n) noexcept nogil:\n    return n\n", {"a", "b", "c"}, id="suffixes"),
+    pytest.param(b"cdef int f(int a,\n          int b) except -1:\n    return a\n", {"f"}, id="multi-line-header"),
+    pytest.param(b"cdef public class A [object AObj, type AType]:\n    def m(self):\n        pass\n", {"A", "m"},
+                 id="public-class-c-names"),
+])
+def test_cython_function_and_class_headers_are_definitions(source: bytes, names: set[str]) -> None:
+    assert names <= _cython_names(source)
+
+
+def test_a_python_file_is_never_masked_as_cython() -> None:
+    """`cdef` is a plain identifier in Python: a broken .py keeps its `cdef(...)` call as upstream reads it."""
+    source = b"cdef = load()\ncdef(3)\n\ndef broken(:\n    pass\n"
+    py = CodeFileParser().parse_to_blocks(source, "m.py", "m.py")
+    calls = {f["toName"] for b in py.blocks for f in (b.code_metadata.pending_edges or []) if f.get("toName")}
+    assert {"load", "cdef"} <= calls
+    assert [s.text for s in parse_code(source, "python").symbols] == [
+        s.text for s in parse_code(source, "python", cython_source=False).symbols]
+    assert cython.mask(source) != source  # what the .pyx path would have changed
