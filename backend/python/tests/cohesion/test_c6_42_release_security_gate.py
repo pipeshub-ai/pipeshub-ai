@@ -27,6 +27,8 @@ from tests.cohesion.support import REPO_ROOT
 
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 GATE = "./.github/workflows/harness-security-gate.yml"
+# The release jobs run only in the repository that owns the registry account (a copy publishes nothing).
+REPOSITORY_GUARD = "github.repository == 'pipeshub-ai/pipeshub-ai'"
 C13 = "tests/cohesion/test_c13_sandbox_reaches_only_gateways.py"
 PYTHON = REPO_ROOT / "backend" / "python"
 ALLOWLIST = PYTHON / "harness_engines" / "allowlist.json"
@@ -143,8 +145,10 @@ def test_c6_42_nothing_in_the_gate_or_the_publish_path_can_pass_by_being_skipped
         assert "continue-on-error" not in job, f"{name}: a failing gate job would still let the release through"
         for step in job.get("steps", []):
             assert not step.get("continue-on-error") or step.get("name") == "Remove candidate tags", (name, step.get("name"))
-    # `if: always()` on promote would publish after a failed or skipped security job.
-    assert "if" not in release["promote"] and "if" not in release["security"]
+    # `if: always()` on promote would publish after a failed or skipped security job. The repository guard is the
+    # one `if` allowed: it holds no status function, so each job still needs the ones before it to succeed.
+    for name in ("promote", "security"):
+        assert release[name].get("if", REPOSITORY_GUARD) == REPOSITORY_GUARD, name
 
 
 def test_c6_42_the_gate_builds_the_engine_images_before_their_lane() -> None:

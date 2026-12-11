@@ -77,12 +77,18 @@ def test_sec_d_03_helm_broker_holds_no_platform_root_key() -> None:
 # --- SEC-D-04: first-party images are unsigned and run by mutable tag -------------------------------------------
 
 
+# The one `if` a publish-path job may carry: the job runs only in the repository that owns the registry account. It
+# holds no status function, so the job still needs every job before it to succeed, and in a copy nothing publishes.
+REPOSITORY_GUARD = "github.repository == 'pipeshub-ai/pipeshub-ai'"
+
+
 def test_sec_d_04_release_signs_images() -> None:
     text = (WORKFLOWS / "release-publish.yml").read_text(encoding="utf-8")
     assert "cosign sign" in text or "attest-build-provenance" in text
     jobs = yaml.safe_load(text)["jobs"]
     # No tag moves before the images are scanned and (once signing is on) signed by digest.
-    assert {"scan", "sign"} <= set(jobs["promote"]["needs"]) and "if" not in jobs["sign"]
+    assert {"scan", "sign"} <= set(jobs["promote"]["needs"])
+    assert jobs["sign"].get("if", REPOSITORY_GUARD) == REPOSITORY_GUARD
     assert jobs["sign"]["permissions"].get("id-token") == "write"
 
 

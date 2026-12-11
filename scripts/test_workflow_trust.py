@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import yaml
@@ -620,6 +621,11 @@ def _secret_jobs(text: str) -> list[tuple[str, Any]]:
         return [("<not a mapping>", None)]
     if not _triggers(workflow) & UNTRUSTED_PULL_REQUEST_EVENTS:
         return []
+    return _secret_jobs_in(workflow)
+
+
+def _secret_jobs_in(workflow: dict[Any, Any]) -> list[tuple[str, Any]]:
+    """(job id, job) for each job of a parsed workflow that can reach secrets, whatever starts it."""
     jobs = workflow.get("jobs")
     if not isinstance(jobs, dict):
         return [("<jobs is not a mapping>", None)] if _reads_secrets(workflow) else []
@@ -647,16 +653,55 @@ def _untrusted_triggers(text: str) -> frozenset[str]:
     return frozenset(_triggers(workflow)) & UNTRUSTED_PULL_REQUEST_EVENTS
 
 
-def _unguarded_secret_jobs(text: str) -> list[str]:
+_LOCAL_CALL = re.compile(r"\./\.github/workflows/[\w.-]+\.ya?ml")
+
+
+def _local_call(job: Any) -> str | None:
+    """The workflow of this repository a job calls (`uses: ./.github/workflows/x.yml`), when passing it
+    secrets is the job's only way to them; else None."""
+    if not isinstance(job, dict) or not isinstance(job.get("uses"), str) or not _LOCAL_CALL.fullmatch(job["uses"]):
+        return None
+    return None if _reads_secrets({k: v for k, v in job.items() if k != "secrets"}) else job["uses"]
+
+
+def _call_admits(uses: str, root: Path, flagged: Callable[[Any], bool], seen: frozenset[str] = frozenset()) -> bool:
+    """Whether a called workflow has a secret job `flagged` holds against, or cannot be read. A called
+    workflow's jobs run in the caller's event with the secrets it passes, so the call is as guarded as the
+    jobs it starts. A job of the called workflow that calls another is judged by that one the same way."""
+    if uses in seen:
+        return False
+    try:
+        workflow = yaml.load((root / uses).read_text(encoding="utf-8"), Loader=_StrictLoader)
+    except (OSError, yaml.YAMLError):
+        return True
+    if not isinstance(workflow, dict):
+        return True
+    for _job_id, job in _secret_jobs_in(workflow):
+        nested = _local_call(job)
+        if nested is not None:
+            if _call_admits(nested, root, flagged, seen | {uses}):
+                return True
+        elif flagged(job):
+            return True
+    return False
+
+
+def _admits_forks(job: Any, untrusted: frozenset[str]) -> bool:
+    condition = job.get("if") if isinstance(job, dict) else None
+    return condition is None or _admits_fork_pull_requests(_normalize_condition(str(condition)), untrusted)
+
+
+def _unguarded_secret_jobs(text: str, root: Path = REPO) -> list[str]:
     """Jobs of an untrusted pull-request workflow that read secrets without their own
-    fork guard."""
+    fork guard. A job that only passes secrets to a workflow of this repository may
+    instead rely on the guard of every job it starts there."""
     untrusted = _untrusted_triggers(text)
     offenders = []
     for job_id, job in _secret_jobs(text):
-        condition = job.get("if") if isinstance(job, dict) else None
-        if condition is None or _admits_fork_pull_requests(
-            _normalize_condition(str(condition)), untrusted,
-        ):
+        if not _admits_forks(job, untrusted):
+            continue
+        uses = _local_call(job)
+        if uses is None or _call_admits(uses, root, lambda called: _admits_forks(called, untrusted)):
             offenders.append(job_id)
     return offenders
 
@@ -676,13 +721,20 @@ def _job_environment(job: Any) -> Any:
     return environment.get("name") if isinstance(environment, dict) else environment
 
 
-def _ungated_secret_jobs(text: str) -> list[str]:
-    """Jobs of a pull_request workflow that read secrets without waiting for an approval."""
-    return [
-        job_id
-        for job_id, job in _secret_jobs(text)
-        if not isinstance(_job_environment(job), str) or _job_environment(job) not in APPROVAL_GATED_ENVIRONMENTS
-    ]
+def _ungated(job: Any) -> bool:
+    return not isinstance(_job_environment(job), str) or _job_environment(job) not in APPROVAL_GATED_ENVIRONMENTS
+
+
+def _ungated_secret_jobs(text: str, root: Path = REPO) -> list[str]:
+    """Jobs of a pull_request workflow that read secrets without waiting for an approval. A job that calls a
+    workflow cannot name an environment, so one that only passes secrets to a workflow of this repository
+    is gated when every job it starts there that can reach them waits for an approval."""
+    offenders = []
+    for job_id, job in _secret_jobs(text):
+        uses = _local_call(job)
+        if (_call_admits(uses, root, _ungated) if uses is not None else _ungated(job)):
+            offenders.append(job_id)
+    return offenders
 
 
 class TestWorkflowTrust(unittest.TestCase):
@@ -1120,6 +1172,75 @@ class TestUngatedSecretJobs(unittest.TestCase):
         probe = REPO / ".github" / "workflows" / "post-release-probe.yml"
         self.assertEqual(_unreviewed_scripts(_parsed(probe)), [])
         self.assertEqual(_unreviewed_parts(_parsed(probe)), [])
+
+
+class TestCallsToWorkflowsOfThisRepository(unittest.TestCase):
+    """A job that calls a workflow of this repository cannot name an environment; it is
+    judged by the jobs it starts there, which run in its event with the secrets it passes."""
+
+    CALLER = (
+        "on:\n"
+        "  pull_request:\n"
+        "jobs:\n"
+        "  call:\n"
+        "    uses: ./.github/workflows/called.yml\n"
+        "    secrets: inherit\n"
+    )
+    GUARDED = (
+        "on:\n"
+        "  workflow_call:\n"
+        "jobs:\n"
+        "  run:\n"
+        "    if: github.event.pull_request.head.repo.full_name == github.repository\n"
+        "    environment:\n"
+        "      name: ${{ github.event_name == 'schedule' && 'integration-test-daily' || 'integration-test-dev' }}\n"
+        "    steps:\n"
+        "      - run: echo ${{ secrets.API_KEY }}\n"
+    )
+
+    def repo(self, **workflows: str) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / ".github" / "workflows").mkdir(parents=True)
+        for name, text in workflows.items():
+            (root / ".github" / "workflows" / f"{name}.yml").write_text(text, encoding="utf-8")
+        return root
+
+    def test_a_call_to_guarded_gated_jobs_is_both(self) -> None:
+        root = self.repo(called=self.GUARDED)
+        self.assertEqual(_unguarded_secret_jobs(self.CALLER, root), [])
+        self.assertEqual(_ungated_secret_jobs(self.CALLER, root), [])
+
+    def test_a_called_job_with_no_environment_makes_the_call_ungated(self) -> None:
+        ungated = self.GUARDED.replace("    environment:\n", "    env-not:\n")
+        root = self.repo(called=ungated)
+        self.assertEqual(_ungated_secret_jobs(self.CALLER, root), ["call"])
+        self.assertEqual(_unguarded_secret_jobs(self.CALLER, root), [])
+
+    def test_a_called_job_with_no_fork_guard_makes_the_call_unguarded(self) -> None:
+        unguarded = self.GUARDED.replace("    if: github.event.pull_request.head.repo.full_name == github.repository\n", "")
+        root = self.repo(called=unguarded)
+        self.assertEqual(_unguarded_secret_jobs(self.CALLER, root), ["call"])
+        guarded_caller = self.CALLER.replace(
+            "    uses:", "    if: github.event.pull_request.head.repo.full_name == github.repository\n    uses:"
+        )
+        self.assertEqual(_unguarded_secret_jobs(guarded_caller, root), [])
+
+    def test_a_missing_or_unreadable_called_workflow_fails_closed(self) -> None:
+        self.assertEqual(_ungated_secret_jobs(self.CALLER, self.repo()), ["call"])
+        self.assertEqual(_unguarded_secret_jobs(self.CALLER, self.repo(called="jobs: [\n")), ["call"])
+
+    def test_a_call_whose_job_reads_a_secret_itself_is_judged_as_any_job(self) -> None:
+        reads = self.CALLER.replace("    secrets: inherit\n", "    with:\n      token: ${{ secrets.API_KEY }}\n")
+        self.assertEqual(_ungated_secret_jobs(reads, self.repo(called=self.GUARDED)), ["call"])
+
+    def test_a_call_two_levels_down_is_followed(self) -> None:
+        middle = "on:\n  workflow_call:\njobs:\n  inner:\n    uses: ./.github/workflows/called.yml\n    secrets: inherit\n"
+        caller = self.CALLER.replace("called.yml", "middle.yml")
+        self.assertEqual(_ungated_secret_jobs(caller, self.repo(middle=middle, called=self.GUARDED)), [])
+        ungated = self.GUARDED.replace("    environment:\n", "    env-not:\n")
+        self.assertEqual(_ungated_secret_jobs(caller, self.repo(middle=middle, called=ungated)), ["call"])
 
 
 class TestPrivilegedWorkflowsFailClosed(unittest.TestCase):
