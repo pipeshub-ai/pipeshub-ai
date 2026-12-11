@@ -1362,6 +1362,9 @@ export const ChatResponse = React.memo(function ChatResponse({
                 waiting={waitingCount}
                 waitingLine={waitingLine}
                 waitingSince={waitingFrom}
+                // A card typed past folds its open steps when the reply's run ends, as a reload shows them.
+                replied={repliedInChat}
+                chatRunning={chatRunning}
                 paused={paused}
                 defaultOpen={approvalGroups.some((group) => decidedRuns.has(group.items[0].runId ?? ''))}
                 cost={liveCost}
