@@ -10,8 +10,12 @@ Needs a migrated database (graph_0038): PG_CORE_URL (a `pipeshub_connectors_logi
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import re
 from typing import TYPE_CHECKING
 
+import asyncpg
 import pytest
 
 from app.config.constants.arangodb import Connectors
@@ -21,13 +25,13 @@ from app.modules.indexing.property_projection_sweep import (
     Scope,
     SweepState,
 )
+from tests.support import plan_gate
 from tests.unit.modules.indexing.sweep_world import stale
 
 from .test_identity import w as _identity_world  # noqa: F401
 
 if TYPE_CHECKING:
-
-    from app.core.db import KernelDB
+    from collections.abc import Callable
 
     from .test_access import World
 
@@ -179,30 +183,70 @@ async def test_the_change_index_is_the_revisions_and_is_valid(w: World) -> None:
     assert await w.p.record_change_index_online() is True
 
 
+_SEEK_SQL = re.compile(r"RETURN QUERY (SELECT.*?LIMIT p_limit);", re.S)
+_SEEK_KEYSET = "(n.doc->'updatedAtTimestamp', n.id COLLATE ucs_basic) > (to_jsonb(p_since), p_after_id COLLATE ucs_basic)"
+
+
+async def _seek_plan(w: World, edit: Callable[[str], str] = lambda sql: sql) -> dict:
+    """The plan of the statement ``graph.records_updated_since`` runs (read from the installed function, with its parameters filled in as literals),
+    as the role the function runs as (``pipeshub_vetted_graph``, policy ``vetted_read``). The caller's own role (``pipeshub_connectors``, policy ``org_scope``)
+    cannot run the jsonb operators below the policy, so the connector and the keyset would only be filters there and the index would provide the order alone.
+
+    Sequential scans and every kind of sort are costed out of reach (``SET LOCAL``, in the EXPLAIN's own transaction). Whether the planner *prefers* the
+    index at 3,000 rows is a tie of costs that the statistics autovacuum last wrote decide (the plan flipped to Seq Scan plus Sort on CI runs), and what
+    the test asks is whether the index *can* serve the statement."""
+    admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        body = await admin.fetchval("SELECT prosrc FROM pg_proc WHERE oid = 'graph.records_updated_since(text, numeric, text, bigint, text, int)'::regprocedure")
+        found = _SEEK_SQL.search(body)
+        assert found, "the function's query was not found in its body"
+        literals = {"v_org": f"'{w.org}'::text", "p_connector_id": f"'{CONNECTOR}'::text", "p_since": "2900::numeric", "p_props_hash": f"'{HASH}'::text",
+                    "p_props_gen": f"{GEN}::bigint", "p_after_id": "''::text", "p_limit": "500::int"}
+        sql = edit(found.group(1))
+        for name, literal in literals.items():
+            sql = re.sub(rf"\b{name}\b", literal, sql)
+        async with admin.transaction():
+            for setting in ("enable_seqscan = off", "enable_sort = off", "enable_incremental_sort = off"):      # an index on the connector alone with a sort on top is a plan too
+                await admin.execute(f"SET LOCAL {setting}")
+            await admin.execute("SET LOCAL ROLE pipeshub_vetted_graph")
+            return json.loads(await admin.fetchval(f"EXPLAIN (FORMAT JSON) {sql}"))[0]
+    finally:
+        await admin.close()
+
+
+def _assert_the_index_serves_the_seek(plan: dict) -> None:
+    """Every read of the records goes through ``nodes_record_change``, which bounds it by the connector and the keyset, and no sort or sequential scan is left."""
+    kinds = {n["Node Type"] for n in plan_gate.nodes(plan)}
+    assert not kinds & {"Sort", "Incremental Sort", "Seq Scan"}, kinds
+    reads = plan_gate.scans(plan, "nodes")
+    assert reads, "the plan reads no partition of graph.nodes"
+    for read in reads:
+        assert plan_gate.keyed(read, r"connectorId", r"nodes_h\d+_.*nodes_record_change"), plan_gate.bounds(read)
+        assert plan_gate.keyed(read, r"ROW\(.*updatedAtTimestamp.*\) > ROW\(", r"nodes_h\d+_.*nodes_record_change"), plan_gate.bounds(read)
+
+
 @pytest.mark.pg_table_lock
-async def test_the_seek_reads_the_index(w: World, pg_db: KernelDB) -> None:
-    """The vetted function's query can be answered from nodes_record_change alone: an index scan of it, with no sort and no read of every record of the org.
-
-    Whether the planner *prefers* that plan at 3,000 rows is a tie of costs (an index scan of an estimated one row against a read of a few pages plus
-    a sort), and statistics the tests before this one left decide the tie: the plan flipped to Seq Scan plus Sort on CI runs. So the plan is asked
-    with sequential scans and every kind of sort costed out of reach (``SET LOCAL``, inside the EXPLAIN's own transaction): what is left is whether the index covers the
-    predicate and delivers the order. Dropping or reshaping the index, or an ORDER BY it cannot serve, still fails here (the plan then has a Sort or a Seq Scan,
-    which costing them out does not forbid when nothing else can answer)."""
+async def test_the_seek_reads_the_index(w: World) -> None:
+    """The statement of the vetted function is bounded by ``nodes_record_change``: its index condition holds the connector and the keyset (a seek, not a
+    read of the connector from its start), and the index delivers the order, so there is no sort."""
     await w.nodes("records", *[_rec(w, f"p{i:04d}", updated=i + 1) for i in range(3000)])
-    await pg_db.run(lambda tx: tx.execute("ANALYZE graph.nodes"), write=True)
+    _assert_the_index_serves_the_seek(await _seek_plan(w))
 
-    async def explain(tx) -> list[str]:
-        await tx.execute("SET LOCAL enable_seqscan = off")
-        await tx.execute("SET LOCAL enable_sort = off")
-        await tx.execute("SET LOCAL enable_incremental_sort = off")      # an index on the connector alone with a sort on top of it is a plan too
-        return [r[0] for r in await tx.fetch("""EXPLAIN SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records'
-            AND n.doc->>'connectorId' = $2 AND jsonb_typeof(n.doc->'updatedAtTimestamp') = 'number'
-            AND (n.doc->'updatedAtTimestamp', n.id COLLATE ucs_basic) > (to_jsonb(2900::bigint), '' COLLATE ucs_basic)
-            ORDER BY n.doc->>'connectorId', n.doc->'updatedAtTimestamp', n.id COLLATE ucs_basic LIMIT 500""", w.org, CONNECTOR)]
 
-    plan = "\n".join(await pg_db.run(explain))
-    assert "nodes_record_change" in plan, plan
-    assert "Sort" not in plan and "Seq Scan" not in plan, plan
+@pytest.mark.pg_table_lock
+@pytest.mark.parametrize("name, edit", [
+    ("no keyset", lambda sql: sql.replace(_SEEK_KEYSET, "true")),
+    ("keyset on the time alone", lambda sql: sql.replace(_SEEK_KEYSET, "n.doc->'updatedAtTimestamp' > to_jsonb(p_since)")),
+    ("keyset on the id in the default collation", lambda sql: sql.replace("n.id COLLATE ucs_basic) > (to_jsonb(p_since), p_after_id COLLATE ucs_basic)", "n.id) > (to_jsonb(p_since), p_after_id)")),
+    ("order by the id first", lambda sql: sql.replace("ORDER BY n.doc->>'connectorId', n.doc->'updatedAtTimestamp', n.id COLLATE ucs_basic", "ORDER BY n.id COLLATE ucs_basic")),
+    ("order by the name", lambda sql: sql.replace("ORDER BY n.doc->>'connectorId', n.doc->'updatedAtTimestamp', n.id COLLATE ucs_basic", "ORDER BY n.doc->>'recordName'")),
+])
+async def test_the_seek_assertion_refuses_a_statement_the_index_cannot_serve(w: World, name: str, edit: Callable[[str], str]) -> None:
+    """The assertion above is not satisfied by any plan: each change to the statement (what a bad edit of the manifest would do) is refused."""
+    await w.nodes("records", *[_rec(w, f"p{i:04d}", updated=i + 1) for i in range(3000)])
+    plan = await _seek_plan(w, edit)
+    with pytest.raises(AssertionError):
+        _assert_the_index_serves_the_seek(plan)
 
 
 async def test_the_epoch_is_a_compare_and_set_that_one_of_six_claimants_wins(w: World) -> None:
