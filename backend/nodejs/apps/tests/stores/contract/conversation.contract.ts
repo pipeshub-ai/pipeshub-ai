@@ -1294,6 +1294,24 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listMessageLabels(fx.newId(), [a._id])).to.have.property('size', 0);
     });
 
+    it('listMessageLabels reads a card reply\'s option ids and whether it was typed while its card was open, and a plain question has neither', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const answers = [{ questionUuid: 'q-1', optionIds: ['o-2'] }];
+      const [picked, typed, plain] = written(
+        await repo.appendMessages(s._id, org, [
+          { messageType: 'user_query', content: 'Option 2', answers } as NewMessage,
+          { messageType: 'user_query', content: 'Europe', openCardReply: true } as NewMessage,
+          { messageType: 'user_query', content: 'And the budget?' } as NewMessage,
+        ]),
+        3,
+      ) as [MessageDto, MessageDto, MessageDto];
+      const rows = await repo.listMessageLabels(org, [picked._id, typed._id, plain._id]);
+      expect(rows.get(picked._id)!.answers).to.deep.equal(answers);
+      expect(rows.get(typed._id)!.openCardReply).to.equal(true);
+      expect(rows.get(plain._id)).to.not.have.any.keys('answers', 'openCardReply');
+    });
+
     it('listMessagesOfRuns finds nothing for a run no message of the chats carries, and reads only the org asked for', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
