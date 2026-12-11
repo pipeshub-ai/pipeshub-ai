@@ -30,19 +30,22 @@ def assert_oauth_app_save_failed(exc: pytest.ExceptionInfo[HTTPException]) -> No
 
 
 @pytest.fixture(autouse=True)
-def _credential_instance_and_schema():
+def _credential_instance_and_schema(monkeypatch: pytest.MonkeyPatch) -> None:
     """The credential handlers look the instance and its declared fields up in the
     registry. These tests are about what the handlers do once they have them; the
-    lookups themselves are covered in test_toolset_credential_fields.py."""
-    with patch(
+    lookups themselves are covered in test_toolset_credential_fields.py.
+
+    Set with monkeypatch, not patch: a test that re-patches these with monkeypatch is then
+    undone in order. With patch, monkeypatch (set up first by conftest) undid last and put
+    this stub back on the module for every later test on the worker."""
+    monkeypatch.setattr(
         "app.api.routes.toolsets._declared_auth_fields",
-        return_value={"apiToken", "username", "password", "email", "baseUrl"},
-    ), patch(
+        MagicMock(return_value={"apiToken", "username", "password", "email", "baseUrl"}),
+    )
+    monkeypatch.setattr(
         "app.api.routes.toolsets._instance_for_credential_update",
-        new_callable=AsyncMock,
-        return_value={"_id": "i1", "orgId": "o1", "authType": "API_TOKEN", "toolsetType": "jira"},
-    ):
-        yield
+        AsyncMock(return_value={"_id": "i1", "orgId": "o1", "authType": "API_TOKEN", "toolsetType": "jira"}),
+    )
 
 # ---------------------------------------------------------------------------
 # Custom Exceptions

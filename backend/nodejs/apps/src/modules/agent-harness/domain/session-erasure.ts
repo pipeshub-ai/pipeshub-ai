@@ -226,6 +226,12 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     residue:
       'tombstoned envelopes: ids, seq and type, no content, so the stream stays gap-free',
   },
+  // Which records the session's journal held text of (the record index): ids only, gone with the journal's content.
+  {
+    store: 'agentJournalRecordRefs',
+    kind: 'mongo',
+    coverage: { step: 'journal' },
+  },
   // Fork requests (SS3) name the source and the fork; either side's erasure takes them.
   {
     store: 'agentSessionForks',

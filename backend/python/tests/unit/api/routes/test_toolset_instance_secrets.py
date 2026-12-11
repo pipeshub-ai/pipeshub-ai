@@ -114,7 +114,13 @@ class TestOAuthConfigSave:
     ) -> None:
         config_service = MagicMock()
         config_service.get_config = AsyncMock(return_value=stored)
-        config_service.set_config = AsyncMock()
+
+        async def save(_key: str, value: list[dict], **_kwargs: object) -> bool:
+            # The store now holds what was saved: the route changes a copy of the list it read, not that list.
+            stored[:] = value
+            return True
+
+        config_service.set_config = AsyncMock(side_effect=save)
         bridge_cas(config_service)
         with patch.object(toolsets, "_prepare_toolset_auth_config", new=AsyncMock(side_effect=lambda cfg, *_: cfg)):
             await toolsets._create_or_update_toolset_oauth_config(

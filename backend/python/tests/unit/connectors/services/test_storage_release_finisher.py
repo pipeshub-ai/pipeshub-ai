@@ -234,6 +234,9 @@ def finisher_with(monkeypatch: pytest.MonkeyPatch, result: dict, *, gone: bool =
     import app.connectors.services.storage_release as sr
     monkeypatch.setattr(sr, "notify_principals_changed", AsyncMock())
     monkeypatch.setattr(sr, "free_lane_of_deleted_connector", AsyncMock())
+    # The conversation-redaction intent is the key-value store's business, pinned in test_storage_release_connector_cleanup.
+    monkeypatch.setattr(sr, "record_redaction_intent", AsyncMock(return_value=[]))
+    monkeypatch.setattr(sr, "settle_after_delete", AsyncMock())
     graph = SimpleNamespace(delete_connector_instance=AsyncMock(return_value=result), get_document=AsyncMock(return_value=None if gone else DELETING_CONNECTOR))
     kafka = SimpleNamespace(publish_event=AsyncMock(return_value=True))
     return sr._connector_finisher(MagicMock(), graph, kafka), graph, kafka

@@ -25,7 +25,7 @@ READS = frozenset("""
     sample_record_ids_in_group
     check_access check_agent_permission check_api_toolset_in_use check_collection_has_document check_connector_in_use
     check_connector_name_exists check_connector_name_uniqueness check_edge_exists check_mcp_instance_in_use
-    check_record_access_with_details check_toolset_instance_in_use count_active_apps_by_type count_connector_instances_by_scope
+    check_record_access_with_details check_toolset_instance_in_use count_active_apps_by_type count_connector_instances_by_scope count_records_by_indexing_status
     count_kb_owners count_legacy_kb_record_groups count_nodes_by_filters filter_accessible_record_ids
     get_record_ids_matching get_accessible_virtual_record_copies
     find_named_nodes find_nodes_by_emails

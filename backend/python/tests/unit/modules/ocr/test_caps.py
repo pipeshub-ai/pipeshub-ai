@@ -10,6 +10,7 @@ import pytest
 
 from app.modules.ocr.limits import OcrLimits, limits_from_env, with_memory_limit
 from app.modules.ocr.preflight import preflight
+from tests.support.log_capture import assert_text_free, failure_line
 from tests.unit.modules.ocr.samples import image_bomb_pdf, many_images_pdf, scan_pdf
 
 
@@ -130,6 +131,7 @@ def _engine_job(monkeypatch: pytest.MonkeyPatch, module: str, loader: str, reade
     monkeypatch.setattr(backend, loader, lambda *_: engine)
     monkeypatch.setattr(backend, "page_images", renders)
     monkeypatch.setattr(backend, reader, lambda _doc, number, *_a: OcrPage(number, ()))
+    monkeypatch.setattr(backend, "rendered_in_test", seen, raising=False)  # the pages the renderer was asked for
     return backend
 
 
@@ -153,6 +155,7 @@ def test_an_engine_job_stops_between_pages_once_its_resident_memory_passes_the_b
     assert [p.page_number for p in result.pages] == [1]
     assert result.failed_pages == (2, 3)
     assert dict(result.unread) == {2: "memory_limit", 3: "memory_limit"}
+    assert backend.rendered_in_test == [1]  # type: ignore[attr-defined]  # past the budget, no page is rendered
 
 
 @pytest.mark.parametrize(("module", "job", "loader", "reader"), ENGINE_JOBS)
@@ -165,7 +168,7 @@ def test_an_engine_that_cannot_allocate_names_the_memory_limit_and_any_other_fai
         if number == 1:
             raise RuntimeError("[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : std::bad_alloc")
         if number == 2:
-            raise ValueError("a broken page")
+            raise ValueError(f"a broken page {4471 * 3}")  # its text is computed: the stack shows the source, not it
         return object()
 
     backend = _engine_job(monkeypatch, module, loader, reader, read)
@@ -176,8 +179,9 @@ def test_an_engine_that_cannot_allocate_names_the_memory_limit_and_any_other_fai
     assert [p.page_number for p in result.pages] == [3]
     assert dict(result.unread) == {1: "memory_limit"}
     assert result.failed_pages == (1, 2)
-    [line] = [r for r in caplog.records if r.getMessage() == "ocr.page_failed"]
-    assert line.error_class == "ValueError" and "broken" not in caplog.text
+    fields = failure_line(caplog.records, "ocr.page_failed", "internal", logging.ERROR, "13413")
+    assert_text_free(caplog.records, "13413")
+    assert (fields["error_type"], fields["ocr_engine"]) == ("ValueError", job.removesuffix("_pages"))
 
 
 @pytest.mark.parametrize(("module", "job", "loader", "reader"), ENGINE_JOBS)

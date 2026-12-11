@@ -9927,6 +9927,16 @@ class IGraphDBProvider(ABC):
             counts[app_type] = counts.get(app_type, 0) + 1
         return counts
 
+    @abstractmethod
+    async def count_records_by_indexing_status(self, *, timeout: float | None = None) -> dict[str, int]:
+        """Records per ``indexingStatus``, ``unknown`` for those without one, for the records_by_indexing_status gauge.
+
+        Every record node counts, deleted (trashed), internal and placeholder ones too: Neo4j and ArangoDB answer from
+        their ``indexingStatus`` index without reading a record, which a filter on any other field would defeat.
+        PostgreSQL has no such index and counts each org's records, every org's under a system context. ``timeout``:
+        seconds the server may run the count (each org's statement on PostgreSQL); None keeps the store's own limits.
+        Raises when a read fails or times out; never answers a partial count."""
+
     async def get_knowledge_hub_connector_grants(
         self,
         user_key: str,

@@ -35,6 +35,17 @@ const emptyCursor = () => ({
   [Symbol.asyncIterator]: async function* () {},
 });
 
+/** The path writes the migration makes, per model. */
+const stubFilterWrites = (failWith?: Error) => {
+  const conv = sinon.stub(Conversation.collection, 'updateOne');
+  const agent = sinon.stub(AgentConversation.collection, 'updateOne');
+  for (const s of [conv, agent]) {
+    if (failWith) s.rejects(failWith);
+    else s.resolves({} as never);
+  }
+  return { conv, agent };
+};
+
 const cursorFromDocs = (docs: any[]) => ({
   [Symbol.asyncIterator]: async function* () {
     for (const doc of docs) {
@@ -222,17 +233,22 @@ describe('ChatKbFiltersMigration', () => {
             },
           },
         ],
-        markModified: sinon.stub(),
-        save: sinon.stub().resolves(),
       };
       conversationCursor = cursorFromDocs([mockDoc]);
       agentCursor = emptyCursor();
+      const writes = stubFilterWrites();
 
       const m = new ChatKbFiltersMigration(makeLogger() as any, kv as any, 'aes-256-gcm', 'a'.repeat(64));
       const result = await m.run();
 
       expect(result).to.deep.equal({ conversationsUpdated: 1, messagesUpdated: 1, errored: 0 });
-      expect(mockDoc.markModified.calledWith('messages')).to.equal(true);
+      // Only the filter paths: the rest of the chat (its tool results, which a redaction may have cleared) is not written back.
+      expect(writes.conv.calledOnce).to.equal(true);
+      expect(writes.conv.firstCall.args[0]).to.deep.equal({ _id: 'conv-1' });
+      expect(Object.keys((writes.conv.firstCall.args[1] as any).$set).sort()).to.deep.equal([
+        'messages.0.appliedFilters.apps',
+        'messages.0.appliedFilters.kb',
+      ]);
       expect(kv.set.calledWith(configPaths.chatKbFiltersMigration, 'true')).to.equal(true);
       expect(mockDoc.messages[0]!.appliedFilters.apps[0]!.nodeType).to.equal('app');
     });
@@ -255,10 +271,9 @@ describe('ChatKbFiltersMigration', () => {
             },
           },
         ],
-        markModified: sinon.stub(),
-        save: sinon.stub().resolves(),
       };
       conversationCursor = cursorFromDocs([mockDoc]);
+      stubFilterWrites();
 
       const m = new ChatKbFiltersMigration(makeLogger() as any, kv as any, 'aes-256-gcm', 'a'.repeat(64));
       await m.run();
@@ -281,16 +296,15 @@ describe('ChatKbFiltersMigration', () => {
             },
           },
         ],
-        markModified: sinon.stub(),
-        save: sinon.stub().resolves(),
       };
       conversationCursor = cursorFromDocs([mockDoc]);
+      const writes = stubFilterWrites();
 
       const m = new ChatKbFiltersMigration(makeLogger() as any, kv as any, 'aes-256-gcm', 'a'.repeat(64));
       const result = await m.run();
 
       expect(result.conversationsUpdated).to.equal(0);
-      expect(mockDoc.save.called).to.equal(false);
+      expect(writes.conv.called).to.equal(false);
     });
 
     it('processes both Conversation and AgentConversation models', async () => {
@@ -307,12 +321,11 @@ describe('ChatKbFiltersMigration', () => {
             },
           },
         ],
-        markModified: sinon.stub(),
-        save: sinon.stub().resolves(),
       });
 
       conversationCursor = cursorFromDocs([makeDoc('conv-1')]);
       agentCursor = cursorFromDocs([makeDoc('agent-conv-1')]);
+      stubFilterWrites();
 
       const m = new ChatKbFiltersMigration(makeLogger() as any, kv as any, 'aes-256-gcm', 'a'.repeat(64));
       const result = await m.run();
@@ -338,10 +351,9 @@ describe('ChatKbFiltersMigration', () => {
             },
           },
         ],
-        markModified: sinon.stub(),
-        save: sinon.stub().rejects(new Error('DB write failed')),
       };
       conversationCursor = cursorFromDocs([mockDoc]);
+      stubFilterWrites(new Error('DB write failed'));
 
       const m = new ChatKbFiltersMigration(logger as any, kv as any, 'aes-256-gcm', 'a'.repeat(64));
       const result = await m.run();
@@ -373,16 +385,15 @@ describe('ChatKbFiltersMigration', () => {
       const mockDoc = {
         _id: 'conv-no-filters',
         messages: [{ appliedFilters: undefined }, { appliedFilters: null }],
-        markModified: sinon.stub(),
-        save: sinon.stub().resolves(),
       };
       conversationCursor = cursorFromDocs([mockDoc]);
+      const writes = stubFilterWrites();
 
       const m = new ChatKbFiltersMigration(makeLogger() as any, kv as any, 'aes-256-gcm', 'a'.repeat(64));
       const result = await m.run();
 
       expect(result.conversationsUpdated).to.equal(0);
-      expect(mockDoc.save.called).to.equal(false);
+      expect(writes.conv.called).to.equal(false);
     });
 
     it('initializes apps array when undefined', async () => {
@@ -399,10 +410,9 @@ describe('ChatKbFiltersMigration', () => {
             },
           },
         ],
-        markModified: sinon.stub(),
-        save: sinon.stub().resolves(),
       };
       conversationCursor = cursorFromDocs([mockDoc]);
+      stubFilterWrites();
 
       const m = new ChatKbFiltersMigration(makeLogger() as any, kv as any, 'aes-256-gcm', 'a'.repeat(64));
       await m.run();

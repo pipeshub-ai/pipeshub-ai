@@ -421,13 +421,16 @@ class OAuthProvider:
             # aiohttp refuses any header over 8190 bytes by default.
             # An administrator's token URL gets the deployment's rule for such hosts (this server,
             # link-local and cloud metadata never); a person's own connector, public https only.
+            # Every request is https, redirects included: each carries the client secret, a code or a token,
+            # and a destination saved as http (or a 307 to one) would send them in the clear.
             # A total timeout well inside the refresh lock's TTL: a token request still running when the lock expired
             # would let another process spend the same refresh token.
             self._session = ClientSession(
                 timeout=ClientTimeout(total=TOKEN_REQUEST_TIMEOUT_SECONDS),
                 max_field_size=32 * 1024,
                 **guarded_session_kwargs(
-                    allow_private=not private_addresses_blocked(), public_https_only=self.config.public_only
+                    allow_private=not private_addresses_blocked(), public_https_only=self.config.public_only,
+                    https_only=True,
                 ),
             )
         return self._session

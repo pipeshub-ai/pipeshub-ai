@@ -1,5 +1,5 @@
 import { setMigrationFlag } from '../../../../libs/secrets/migrationFlag';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { configPaths } from '../../paths/paths';
@@ -7,8 +7,18 @@ import { Conversation } from '../../../enterprise_search/schema/conversation.sch
 import { AgentConversation } from '../../../enterprise_search/schema/agent.conversation.schema';
 import { ChatSession } from '../../../enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../enterprise_search/schema/chat.session.message.schema';
+import { partsWithoutToolResults } from '../../../../libs/repositories/conversation/record-redaction';
+import { withoutToolResultsOf } from '../../../../libs/repositories/conversation/mongo';
+import Citation from '../../../enterprise_search/schema/citation.schema';
 
 type LegacyModel = Model<any>;
+
+/** A legacy message as the copy reads it. */
+interface CopiedMessage {
+  _id: Types.ObjectId;
+  parts?: unknown;
+  citations?: Array<{ citationId?: Types.ObjectId }>;
+}
 
 const DEFAULT_BATCH_SIZE = 10;
 /** Bounded sample used for the pre-flight schema-drift key audit. */
@@ -18,7 +28,9 @@ interface ChatSessionsMigrationFlag {
   conversationsMigrated?: boolean;
   agentConversationsMigrated?: boolean;
   migratedAt?: Partial<Record<'chat' | 'agent', string>>;
-  totals?: Partial<Record<'chat' | 'agent', { sessions: number; messages: number }>>;
+  totals?: Partial<
+    Record<'chat' | 'agent', { sessions: number; messages: number }>
+  >;
 }
 
 interface CollectionSpec {
@@ -27,6 +39,71 @@ interface CollectionSpec {
   legacyModel: LegacyModel;
   /** Actual Mongo collection name — 'agentconversations', lowercase, not 'agentConversations'. */
   legacyLabel: string;
+}
+
+/**
+ * Whether a deleted record's redaction reached this legacy chat: it marked a citation the chat names (it finished, as
+ * when this is a retry after a copy whose check failed), or it cleared tool results from the chat after this copy read
+ * it (it is running). Read after the copy is written, so either this sees the redaction or the redaction's pass over
+ * the copies (`redactRecordText`, which clears the legacy chat before it, and marks the citations after it) sees the copy.
+ */
+async function redactionReached(
+  legacy: LegacyModel,
+  legacyId: unknown,
+  copied: Array<CopiedMessage>,
+): Promise<boolean> {
+  const cited = copied.flatMap((m) =>
+    (m.citations ?? []).flatMap((c) =>
+      c.citationId === undefined ? [] : [c.citationId],
+    ),
+  );
+  if (
+    cited.length > 0 &&
+    (await Citation.exists({
+      _id: { $in: cited },
+      'metadata.recordDeleted': true,
+    })) !== null
+  )
+    return true;
+  const holding = copied.filter(
+    (m) => partsWithoutToolResults(m.parts) !== null,
+  );
+  if (holding.length === 0) return false;
+  const now = (await legacy.collection.findOne(
+    { _id: legacyId as never },
+    { projection: { 'messages._id': 1, 'messages.parts': 1 } },
+  )) as { messages?: Array<{ _id?: unknown; parts?: unknown }> } | null;
+  if (now === null) return false;
+  const current = new Map(
+    (now.messages ?? []).map((m) => [String(m._id), m.parts] as const),
+  );
+  return holding.some((m) => {
+    const id = String(m._id);
+    return current.has(id) && partsWithoutToolResults(current.get(id)) === null;
+  });
+}
+
+/**
+ * A legacy chat the redaction reached loses the tool results of its copied rows, by the redaction's rule for rows
+ * without `sourcesRead`; each row is cleared over the parts it holds now, so an answer regenerated since keeps its own.
+ */
+async function followLegacyRedaction(
+  legacy: LegacyModel,
+  legacyDoc: { _id: Types.ObjectId; orgId: Types.ObjectId },
+  copied: Array<CopiedMessage>,
+): Promise<void> {
+  if (!(await redactionReached(legacy, legacyDoc._id, copied))) return;
+  const rows = await ChatSessionMessage.find(
+    {
+      _id: { $in: copied.map((m) => m._id) },
+      orgId: legacyDoc.orgId,
+      sourcesRead: { $exists: false },
+      'parts.0': { $exists: true },
+    },
+    { _id: 1, parts: 1 },
+  ).lean();
+  for (const row of rows)
+    await withoutToolResultsOf(row._id, legacyDoc.orgId, row.parts);
 }
 
 /**
@@ -224,12 +301,15 @@ export class ChatSessionsMigration {
         }
       }
 
-      this.logger.info(`Chat sessions migration progress for ${spec.legacyLabel}`, {
-        sessionsMigrated,
-        messagesMigrated,
-        errored,
-        elapsedMs: Date.now() - startedAt,
-      });
+      this.logger.info(
+        `Chat sessions migration progress for ${spec.legacyLabel}`,
+        {
+          sessionsMigrated,
+          messagesMigrated,
+          errored,
+          elapsedMs: Date.now() - startedAt,
+        },
+      );
     }
 
     if (errored > 0) {
@@ -240,11 +320,14 @@ export class ChatSessionsMigration {
       return { sessionsMigrated, messagesMigrated, errored };
     }
 
-    this.logger.info(`✅ Chat sessions migration for ${spec.legacyLabel} complete`, {
-      sessionsMigrated,
-      messagesMigrated,
-      elapsedMs: Date.now() - startedAt,
-    });
+    this.logger.info(
+      `✅ Chat sessions migration for ${spec.legacyLabel} complete`,
+      {
+        sessionsMigrated,
+        messagesMigrated,
+        elapsedMs: Date.now() - startedAt,
+      },
+    );
 
     return { sessionsMigrated, messagesMigrated, errored };
   }
@@ -286,9 +369,8 @@ export class ChatSessionsMigration {
           `Session ${String(doc._id)} has message(s) without an _id; refusing to copy (an _id-keyed upsert would collapse them)`,
         );
       }
-      const distinctMessageIdCount = new Set(
-        messageIds.map((id) => String(id)),
-      ).size;
+      const distinctMessageIdCount = new Set(messageIds.map((id) => String(id)))
+        .size;
       if (distinctMessageIdCount !== messages.length) {
         throw new Error(
           `Session ${String(doc._id)} has duplicate message _id(s): ${messages.length} messages but only ${distinctMessageIdCount} distinct ids`,
@@ -318,6 +400,11 @@ export class ChatSessionsMigration {
       await ChatSessionMessage.collection.bulkWrite(messageOps, {
         ordered: true,
       });
+      await followLegacyRedaction(
+        spec.legacyModel,
+        doc as { _id: Types.ObjectId; orgId: Types.ObjectId },
+        messages as CopiedMessage[],
+      );
 
       // Verify against actually stored rows rather than the bulkWrite
       // result's matched/upserted counters, which report a no-op matched
@@ -340,7 +427,12 @@ export class ChatSessionsMigration {
       }
     }
 
-    const { messages: _messages, isMigrated: _isMigrated, __v: _v, ...sessionFields } = doc;
+    const {
+      messages: _messages,
+      isMigrated: _isMigrated,
+      __v: _v,
+      ...sessionFields
+    } = doc;
     await ChatSession.collection.updateOne(
       { _id: doc._id },
       {

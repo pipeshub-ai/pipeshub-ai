@@ -178,16 +178,17 @@ def test_leg10a_the_switches_the_header_carries_are_not_read_from_the_settings(r
     """Actions, skills and user context answer from the header (also where the loop's factory reads them); the
     MCP switch reads the settings document until its reader goes through the same path (slice A)."""
     _served(rig.agent_stream(header=rig.header()))
-    assert rig.world.settings_reads <= 1
+    extra = edition_defaults.agent_turn_live_settings_reads_extra()
+    assert rig.world.settings_reads <= 1 + extra
     assert rig.loop.flags == rig.loop.task_flags == [
         {"ENABLE_ACTIONS": True, "ENABLE_SKILLS": True, "ENABLE_USER_CONTEXT": True}
     ]
-    assert rig.world.settings_reads <= 1, "the loop's own reads answered from the header too"
+    assert rig.world.settings_reads <= 1 + extra, "the loop's own reads answered from the header too"
 
 
 def test_leg10a_no_switch_is_read_from_the_settings_document(rig: Rig) -> None:
     _served(rig.agent_stream(header=rig.header()))
-    assert rig.world.settings_reads == 0
+    assert rig.world.settings_reads == edition_defaults.agent_turn_live_settings_reads_extra()
 
 
 def test_leg10a_the_process_builds_one_verifier_and_reads_the_keys_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

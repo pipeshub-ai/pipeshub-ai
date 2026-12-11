@@ -1028,6 +1028,9 @@ async def _create_or_update_toolset_oauth_config(
 
     try:
         oauth_configs = await _get_oauth_configs_for_type(toolset_type, config_service, for_save=True)
+        # A copy: the uncached read still leaves the list it returns in the store's cache, and an update
+        # refused below (a stored http destination) must not change what later cached reads return.
+        oauth_configs = copy.deepcopy(oauth_configs)
 
         if oauth_config_id:
             # Try to update existing
@@ -1050,6 +1053,12 @@ async def _create_or_update_toolset_oauth_config(
                         ):
                             continue  # Keep existing clientSecret if not provided / redacted
                         cfg["config"][k] = v
+                    try:
+                        # The app as it is saved: a destination this update kept from the stored app (it did
+                        # not send it) receives the client secret too, so an http one is refused, not kept.
+                        validate_oauth_destinations(toolset_type, cfg["config"])
+                    except ValueError as e:
+                        raise InvalidAuthConfigError(str(e)) from e
                     cfg["updatedAtTimestamp"] = get_epoch_timestamp_in_ms()
                     cfg["updatedBy"] = user_id
                     path = _get_toolset_oauth_config_path(toolset_type)

@@ -44,6 +44,7 @@ from app.services.graph_db.postgres.base import (
     _doc,
     _ekey,
     _j,
+    _timeout_ms,
 )
 from app.services.graph_db.user_email_identity import (
     PERMISSION_ROLE_RANK,
@@ -1394,6 +1395,22 @@ class IdentityMixin(PgBase):
                     SELECT coalesce(nullif(doc->>'type', ''), 'unknown') AS type, count(*) AS n FROM graph.nodes
                     WHERE org_id = $1 AND coll = 'apps' AND coalesce((doc->>'isActive')::boolean, false) GROUP BY 1""", org), None)
                 counts.update({r["type"]: r["n"] for r in rows})
+        self._raise_failed(errors)
+        return dict(counts)
+
+    async def count_records_by_indexing_status(self, *, timeout: float | None = None) -> dict[str, int]:
+        """Records per indexing status (``unknown`` without one): the ambient org's, or every org's under a system context. No index holds every
+        status (graph.stats_counts counts a record once per app that holds it, and leaves deleted and internal ones out), so each org's records are read:
+        a scan of the org's whole hash partition, which every org hashed to it shares."""
+        counts: Counter[str] = Counter()
+        errors: list[tuple[str, Exception]] = []
+        timeout_ms = _timeout_ms(timeout)
+        for org_id in await self._sweep_orgs():
+            with self._sweep(org_id, errors):
+                rows = await self._q(lambda tx, org=current_org_id(): tx.fetch("""/* pipeshub:graph.count_records_by_indexing_status */
+                    SELECT coalesce(doc->>'indexingStatus', 'unknown') AS status, count(*) AS n FROM graph.nodes
+                    WHERE org_id = $1 AND coll = 'records' GROUP BY 1""", org), None, timeout_ms=timeout_ms)
+                counts.update({r["status"]: r["n"] for r in rows})
         self._raise_failed(errors)
         return dict(counts)
 

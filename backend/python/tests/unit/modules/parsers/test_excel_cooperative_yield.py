@@ -201,23 +201,51 @@ class TurnCountingPacer(CooperativeYield):
         self.loop_turns += bool(turned)
 
 
+class NoopPausePacer(TurnCountingPacer):
+    """Counts its pauses like ``TurnCountingPacer`` but never hands the loop back: the counter must see that as no turn."""
+
+    async def pause(self) -> None:
+        turned: list[bool] = []
+        asyncio.get_running_loop().call_soon(turned.append, True)
+        self.pauses += 1
+        self.loop_turns += bool(turned)
+
+
 async def test_loop_takes_turns_during_xlsx_parse(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Loop turns are counted, not timed: a parse that pauses at every unit of work hands the loop back dozens of times on a real
-    workbook (only the model calls are stubbed), and the same parse with pauses disabled hands it back not once. Neither count depends on
-    how fast the host runs the parse: the pacer's own 10 ms budget is judged by ``test_excel_no_unyielded_stretch_over_budget``, on
-    CPU time."""
+    """Loop turns are counted, not timed. With a budget of zero every ``due()`` is a pause, so a parse that keeps its yield sites takes a turn
+    at every one of them: one for each of the workbook's 60,000 cells at least, and every pause really handed the loop back. A parser that lost
+    most of its yield sites (the row loops of ``stored_row_texts`` alone give about a hundred) falls far below that count. The counts follow the
+    workbook, never the speed of the host; the pacer's own 10 ms budget is judged by ``test_excel_no_unyielded_stretch_over_budget``, on CPU time."""
     patch_model_calls(monkeypatch)
-    grid = wide_grid(2_000, 30)
+    rows, cols = 2_000, 30
+    pacer = TurnCountingPacer(budget_seconds=0.0, check_every=1)
+    await _blocks(make_parser(wide_grid(rows, cols), pacer=pacer))
 
-    async def turns_during(pacer: TurnCountingPacer) -> int:
-        await _blocks(make_parser(grid, pacer=pacer))
-        return pacer.loop_turns
+    assert pacer.pauses >= rows * cols, pacer.pauses
+    assert pacer.loop_turns == pacer.pauses, (pacer.loop_turns, pacer.pauses)
 
-    with_yields = await turns_during(TurnCountingPacer(budget_seconds=0.0, check_every=1))
-    without = await turns_during(TurnCountingPacer(budget_seconds=float("inf"), check_every=1))
 
-    assert with_yields >= 30, with_yields
-    assert without == 0, without
+async def test_the_turn_counter_sees_a_pause_that_does_not_hand_the_loop_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The control for the test above: the same parse, with pauses that never await, pauses as often and takes no turn."""
+    patch_model_calls(monkeypatch)
+    rows, cols = 2_000, 30
+    pacer = NoopPausePacer(budget_seconds=0.0, check_every=1)
+    await _blocks(make_parser(wide_grid(rows, cols), pacer=pacer))
+
+    assert pacer.pauses >= rows * cols, pacer.pauses
+    assert pacer.loop_turns == 0, pacer.loop_turns
+
+
+def test_the_parser_built_without_a_pacer_paces_with_the_default_budget() -> None:
+    """Every other test injects its pacer; the one the product builds is the one that must not be unbounded (``budget_seconds=inf``)."""
+    from unittest.mock import MagicMock
+
+    from app.utils.cooperative_yield import DEFAULT_BUDGET_SECONDS, DEFAULT_CHECK_EVERY
+
+    pacer = excel_parser.ExcelParser(MagicMock(), MagicMock())._pacer
+    assert type(pacer) is CooperativeYield
+    assert (pacer._budget, pacer._check_every) == (DEFAULT_BUDGET_SECONDS, DEFAULT_CHECK_EVERY)
+    assert 0 < DEFAULT_BUDGET_SECONDS < 0.05  # a loop that works 50 ms without a pause is a stall the heartbeat can see
 
 
 @pytest.mark.parametrize("width", [0, 1, 1024, 1025, 5000])

@@ -695,6 +695,12 @@ export interface ErasureRequestDto {
 }
 
 /** A session's deletion fields and how many messages and citation links it holds (the erasure backfill). */
+/** What one `redactRecordText` call changed. */
+export interface RecordRedactionDto {
+  citations: number;
+  messages: number;
+}
+
 export interface SessionDeletionDto {
   orgId: string;
   sessionId: string;
@@ -1576,6 +1582,34 @@ export interface ConversationRepository {
     exceptSessionId: string,
     recordIds: readonly string[],
   ): Promise<number>;
+  /**
+   * Deleted records' text leaves the org's conversations (`record-redaction.ts`): the tool results of the rows that
+   * cite or read them, then their citations' text. Idempotent; a second call changes nothing. How many citations and
+   * rows it changed.
+   */
+  redactRecordText(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<RecordRedactionDto>;
+  /**
+   * The record ids that unredacted citations of the org name, those of graph records only (`namesGraphRecord`), in
+   * order after `after`, from at most `limit` citations; `next` is where the following page starts, null at the end.
+   */
+  listCitedRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }>;
+  /**
+   * The record ids the org's answers say their tools read (`sourcesRead`, live items left out), from at most `limit`
+   * rows in id order after the row `after`; `next` is the row the following page starts after, null at the end. An
+   * answer can read a record it never cites, so a sweep that only follows citations misses its tool results.
+   */
+  listReadRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }>;
   /** For each record id some message of the org attaches, one session whose message does. */
   findAttachmentCarriers(
     orgId: string,

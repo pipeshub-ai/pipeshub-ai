@@ -3,6 +3,8 @@ listing is being read; resuming after an interruption."""
 
 import contextlib
 
+import pytest
+
 from app.utils.logger import log_record_fields
 from tests.integration.gitlab_simulated.helpers import ends, fail, hook, pid
 from tests.integration.gitlab_simulated.world import World
@@ -42,6 +44,8 @@ def _end_counts(world: World) -> dict[str, object]:
             if k.startswith(("records_", "skipped_", "backoff_wait"))}
 
 
+# The counts of a delete are checked against rows gone from the graph, not rows in the trash (the trash is the default, #7620).
+@pytest.mark.usefixtures("hard_delete_by_default")
 async def test_sync_run_end_counts_agree_with_the_graph(world, org) -> None:
     """The counts are checked against the graph and the edits made on GitLab, not the processor.
     No backoff_wait_ms: python-gitlab retries by itself, outside ResiliencePolicy."""

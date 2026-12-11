@@ -23545,6 +23545,25 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return {row["type"]: row["n"] for row in rows or []}
 
+    async def count_records_by_indexing_status(self, *, timeout: float | None = None) -> dict[str, int]:
+        # Both reads leave the store files alone: the statuses come from record_indexing_status, the total from the count store.
+        rows = await self.client.execute_query(
+            """
+            CALL () { MATCH (r:Record) RETURN count(r) AS total }
+            CALL () {
+                MATCH (r:Record) WHERE r.indexingStatus IS NOT NULL
+                WITH r.indexingStatus AS status, count(*) AS n
+                RETURN collect([status, n]) AS statuses
+            }
+            RETURN total, statuses
+            """,
+            timeout=timeout,
+        )
+        row = rows[0]
+        counts = {str(status): n for status, n in row["statuses"]}
+        counts["unknown"] = counts.get("unknown", 0) + max(0, row["total"] - sum(counts.values()))
+        return counts
+
     @staticmethod
     def _kh_v3_connector_grants_cypher() -> str:
         """From ``$user_key`` to ``kh_all``: the Record and RecordGroup nodes of

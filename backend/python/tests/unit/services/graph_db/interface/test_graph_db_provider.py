@@ -558,6 +558,7 @@ class TestAbstractMethodInventory:
         "batch_update_nodes",
         "get_connector_instances_with_filters",
         "count_connector_instances_by_scope",
+        "count_records_by_indexing_status",
         # Team operations
         "get_team_with_users",
         "get_user_teams",

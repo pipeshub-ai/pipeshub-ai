@@ -215,6 +215,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     tesseract-ocr \
     tesseract-ocr-osd \
     tesseract-ocr-eng \
+    # Its Hindi model: the CPU chain reads Devanagari lines with it.
+    tesseract-ocr-hin \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
     && ! command -v gs && test "$(dpkg -l | grep -c ghostscript)" = 0
 

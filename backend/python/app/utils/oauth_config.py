@@ -556,11 +556,15 @@ def pin_oauth_urls(connector_type: str, flow_config: dict[str, Any]) -> None:
     rule = _rule_for(connector_type)
     if rule:
         rule.pin(flow_config)
-    # Runs before every code exchange, refresh and revoke, so a Salesforce destination saved
-    # before the save-time check (or by a path that skips it) cannot keep receiving the secret.
+    # Runs before every code exchange, refresh and revoke, so a destination saved before the
+    # save-time check (or by a path that skips it) cannot keep receiving the secret: Salesforce's
+    # must be on a Salesforce host, and every one must be https with no user name or password, the
+    # token URL and the instance URL whose scheme ``get_oauth_config`` copies onto it included.
     # The address rule needs no repeat here: the token request's session enforces it on the
-    # address it connects to.
+    # address it connects to (and holds it, and every redirect, to https too).
     _check_salesforce_destinations(connector_type, flow_config)
+    for key in _OAUTH_DESTINATION_URL_KEYS:
+        _oauth_destination_https_host(key, flow_config.get(key), _oauth_destination_error)
 
 
 def carry_oauth_url_settings(connector_type: str, source: dict[str, Any], flow_config: dict[str, Any]) -> None:

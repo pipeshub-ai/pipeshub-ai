@@ -39,7 +39,7 @@ from collections.abc import (
 )
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, ClassVar, Final, List, Optional, Tuple
 
 import numpy as np
 import openai
@@ -75,6 +75,10 @@ from app.models.blocks import (
     SemanticMetadata,
 )
 from app.models.entities import Record
+from app.modules.code_graph.connectors import (
+    is_repo_doc_file,
+    is_repo_file_without_points,
+)
 from app.modules.indexing import keep_old_copy, rekey_metrics
 from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.embed_resume import (
@@ -533,12 +537,13 @@ def _server_counts(
 async def _model_window(embeddings: object) -> _Window | None:
     """The window of the local embedding model, or None for any other provider.
 
+    Resolved under every policy: a repository's docs take B whatever ``EMBED_POINT_POLICY`` says.
     shortcut: hosted providers expose neither a limit nor a tokenizer, so they
     use the ceiling (``PIPESHUB_EMBED_TOKEN_LIMIT``, default 8191) counted with
     cl100k; set that variable for a hosted model with a smaller window.
     """
     ask = getattr(embeddings, "max_input_tokens", None)
-    if _point_policy() not in _BLOCK_POLICIES or not inspect.iscoroutinefunction(ask):
+    if not inspect.iscoroutinefunction(ask):
         return None
     limit = await ask()
     if not isinstance(limit, int) or limit <= 0:
@@ -906,7 +911,7 @@ def _exceeds_token_ceiling(text: str, ceiling: int) -> bool:
     return _token_len(text) > ceiling
 
 
-def _slice_on_character_boundaries(text: str, step: int) -> List[str]:
+def _slice_on_character_boundaries(text: str, step: int, *, whole: bool = True) -> List[str]:
     """Cut *text* into pieces of at most *step* tokens (or bytes) each.
 
     Slices on tokens when an encoder is available and on UTF-8 bytes otherwise,
@@ -938,7 +943,72 @@ def _slice_on_character_boundaries(text: str, step: int) -> List[str]:
     tail = decoder.decode(b"", True)
     if tail:
         pieces.append(tail)
-    return pieces
+    if text.isascii() or not whole or not _keeps_syllables_whole():
+        return pieces  # ASCII has no marks to keep whole; cloud and gpu_large cut as they always did
+    return _whole_clusters(pieces)
+
+
+# The AI modes whose last-resort cut keeps written syllables whole: the CPU and small-GPU Private modes, where Hindi
+# documents are read. Cloud and gpu_large keep their cuts byte for byte, so the chunks of indexes built with them stay
+# as they are.
+_SYLLABLE_CUT_MODES: Final = frozenset({"cpu", "gpu_small"})
+
+
+def _keeps_syllables_whole() -> bool:
+    from app.ai_mode.contract import AI_MODE_ENV
+
+    return (os.getenv(AI_MODE_ENV) or "").strip() in _SYLLABLE_CUT_MODES
+
+
+def _whole_clusters(pieces: list[str]) -> list[str]:
+    """*pieces* with every cut moved forward past the marks that belong to the character before it.
+
+    A cut between a consonant and its vowel sign, nukta or joiner, or right after a virama, splits one written
+    syllable (Devanagari and the other Indic scripts, Thai, combining accents): each chunk then holds half of it, and
+    neither matches the word when searched. A run longer than ``_MAX_CLUSTER`` code points is no syllable (hundreds
+    of stacked marks, a virama chain) and is cut at code points, so halving the step still shrinks every piece.
+    """
+    # The distinct characters that start or end a piece decide whether any cut needs moving: one pass in C for the
+    # pieces of normal text, which then come back as they are.
+    starts = {piece[0] for piece in pieces[1:]}
+    ends = {piece[-1] for piece in pieces[:-1]}
+    if not any(_continues(" ", char) for char in starts) and not any(unicodedata.combining(c) == 9 for c in ends):
+        return pieces
+    out: list[str] = []
+    for piece in pieces:
+        if not out or (piece[0] < "\u0300" and out[-1][-1] < "\u0900") or not _continues(out[-1][-1], piece[0]):
+            out.append(piece)  # no mark starts before U+0300 and no virama before U+0900: normal text costs one check
+            continue
+        start = 0
+        while start < len(piece) and _continues(out[-1][-1], piece[start]) and _cluster_tail(out[-1]) < _MAX_CLUSTER:
+            out[-1] += piece[start]
+            start += 1
+        if start < len(piece):
+            out.append(piece[start:])
+    return out
+
+
+# The longest written syllable is about a dozen code points (र्त्स्न्य with a vowel sign and a nasal); combining
+# accents stack two or three.
+_MAX_CLUSTER = 32
+
+
+def _continues(before: str, char: str) -> bool:
+    """Whether *char*, right after the character *before*, belongs to its syllable: a mark, a joiner, or any letter
+    after a virama."""
+    return (
+        unicodedata.category(char).startswith("M")
+        or char in "\u200c\u200d"
+        or unicodedata.combining(before) == 9
+    )
+
+
+def _cluster_tail(text: str) -> int:
+    """How many code points at the end of *text* continue the syllable before them (up to ``_MAX_CLUSTER``)."""
+    n = 0
+    while n < _MAX_CLUSTER and n + 1 < len(text) and _continues(text[-n - 2], text[-n - 1]):
+        n += 1
+    return n
 
 
 def _split_to_token_ceiling(
@@ -966,13 +1036,18 @@ def _split_to_token_ceiling(
     if fits([text]):
         return [text]
 
-    step = ceiling
     pieces = [text]
-    for _ in range(_MAX_SPLIT_ATTEMPTS):
-        pieces = _slice_on_character_boundaries(text, step)
-        if fits(pieces):
-            return pieces
-        step = max(1, step // 2)
+    # A syllable kept whole may alone be over the ceiling: then the cut falls inside it, as in cloud, rather than a
+    # piece the model cannot take.
+    for whole in (True, False):
+        step = ceiling
+        for _ in range(_MAX_SPLIT_ATTEMPTS):
+            pieces = _slice_on_character_boundaries(text, step, whole=whole)
+            if fits(pieces):
+                return pieces
+            step = max(1, step // 2)
+        if text.isascii() or not _keeps_syllables_whole():
+            break  # nothing was kept whole: the second pass would cut the same way
 
     if count is not None:
         # The model's own count says these pieces would be cut off by the model:
@@ -1152,6 +1227,7 @@ def _build_text_documents(
     window: _Window | None = None,
     headings: Mapping[int, str] | None = None,
     packed: Counter | None = None,
+    policy: str | None = None,
 ) -> List[Document]:
     """Sentence-split each text block into embeddable Documents.
 
@@ -1163,13 +1239,14 @@ def _build_text_documents(
     written (``_min_alnum_for_sentence_point``), and a code block (a diff, a
     fenced snippet) is cut into whole lines up to 256 tokens instead of
     sentences, each piece led by ``headings[block.index]``.
-    ``packed`` counts the blocks packed either way.
+    ``packed`` counts the blocks packed either way. ``policy`` overrides
+    ``EMBED_POINT_POLICY`` for this record.
 
     CPU-bound (regex/rule-based sentence segmentation); callers run it on
     ``_RECORD_CPU`` to keep the event loop responsive.
     """
     documents: List[Document] = []
-    policy = _point_policy()
+    policy = policy or _point_policy()
     # Links stay in the stored block for citations; only the embedded
     # text loses their targets.
     block_texts = [anchor_text_only(b.data or "") for b in text_blocks]
@@ -1659,6 +1736,7 @@ def _process_text_blocks(
     window: _Window | None = None,
     headings: Mapping[int, str] | None = None,
     packed: Counter | None = None,
+    policy: str | None = None,
 ) -> List[Document]:
     """Detect language and build embeddable Documents for a record's text blocks.
 
@@ -1666,7 +1744,7 @@ def _process_text_blocks(
     ``_RECORD_CPU`` call (see call site in ``index_documents``).
     """
     language = _detect_record_language(text_blocks)
-    return _build_text_documents(text_blocks, virtual_record_id, org_id, language, window, headings, packed)
+    return _build_text_documents(text_blocks, virtual_record_id, org_id, language, window, headings, packed, policy)
 
 
 def _storage_reconcile_enabled() -> bool:
@@ -1773,7 +1851,7 @@ def _throttle_in_chain(gateway: EmbeddingGateway, exc: BaseException) -> BaseExc
 
 
 class VectorStore(Transformer):
-    # The embedding model's input window, once known; None until then and under policy A.
+    # The embedding model's input window, once known; None until then and for a hosted model.
     model_window: _Window | None = None
     # Releases an abandoned virtual record (points, stored content, mapping row); bound by the sink orchestrator.
     release_abandoned_virtual_record: Callable[[str, str], Awaitable[Any]] | None = None
@@ -2083,8 +2161,8 @@ class VectorStore(Transformer):
                     # The moved points were written from payloads read moments earlier: membership is re-applied from the graph, and
                     # a record deleted meanwhile is released, as after any other write of points.
                     with stage("vector.cleanup"):
-                        await self._cleanup_orphaned_embeddings_if_needed(record_id, virtual_record_id, org_id, record)
-                        await self._resync_membership_after_write(virtual_record_id, record_id)
+                        if not await self._cleanup_orphaned_embeddings_if_needed(record_id, virtual_record_id, org_id, record):
+                            await self._resync_membership_after_write(virtual_record_id, record_id, record_checked=True)
                     await self._sweep_stray_points(record, record.block_containers)
                     return True
             if log is not None and not rekey_ids and recorded is not None:
@@ -2405,7 +2483,11 @@ class VectorStore(Transformer):
         semantic_metadata: "SemanticMetadata",
     ) -> Document | None:
         summary = (semantic_metadata.summary or "").strip()
-        if not summary:
+        # Text with nothing to embed (zero-width or other invisible format characters) is no summary: the writer would drop it,
+        # after the old summary point was already deleted. Like an empty summary, it leaves the previous point in place: deleting it
+        # here would also erase a good summary whenever a model run answers with nothing but format characters, and a re-classification
+        # of unchanged content replaces the point as soon as one run gives text.
+        if not _embeddable(summary):
             return None
         metadata: dict = {
             "virtualRecordId": virtual_record_id,
@@ -2526,7 +2608,11 @@ class VectorStore(Transformer):
                 own = _PointLog()
                 handle = _POINTED.set(own)
                 try:
-                    await self._write_and_verify([summary_doc], record_id, collection_name)
+                    missing = await self._write_and_verify([summary_doc], record_id, collection_name)
+                    if missing:
+                        # No lease is held here, so the verify only reports. The point's id is derived from its content, so one more write
+                        # is idempotent; a lagging replica or a lost write gets one chance before the stage is failed (and its model call repeated).
+                        missing = await self._write_and_verify([summary_doc], record_id, collection_name)
                 finally:
                     _POINTED.reset(handle)
                     reset_membership_context(tokens)
@@ -2535,6 +2621,12 @@ class VectorStore(Transformer):
                 # The membership and the stamp were read before the embedding: what changed meanwhile is applied now, as for the other points
                 await self._resync_membership_after_write(virtual_record_id, record_id)
                 await self._check_for_leaks(collection_name, org_id, virtual_record_id)
+                if missing:
+                    # The old summary point is already deleted: report the record as without a summary rather than as indexed.
+                    raise IndexingError(
+                        f"Summary point of record {record_id} was not stored",
+                        details={"record_id": record_id},
+                    )
         self.logger.debug("Indexed record summary for record %s", record_id)
 
     async def _collection_with_model(self, org_id: str, record: Optional["Record"]) -> str:
@@ -2746,6 +2838,7 @@ class VectorStore(Transformer):
         record_id: str | None = None,
         *,
         coverage: WriteCoverage | None = None,
+        record_checked: bool = False,
     ) -> None:
         """Re-apply membership from graph once the points for this VRID exist.
 
@@ -2772,9 +2865,12 @@ class VectorStore(Transformer):
         ``coverage`` says what the caller's write covered (see ``WriteCoverage``). A first write that covered every chunk, by a run
         that holds an open token, may skip the recomputation when nothing changed (see ``membership_seq``); every other call
         recomputes membership as before.
+
+        ``record_checked`` says the caller read the record after its last write and found it there
+        (``_cleanup_orphaned_embeddings_if_needed``, which raises when its read fails), so it is not read again.
         """
         try:
-            if record_id and await self._record_is_gone(record_id):
+            if record_id and not record_checked and await self._record_is_gone(record_id):
                 self.logger.warning(
                     "Record %s disappeared while it was being indexed; "
                     "reconciling virtual record %s so its points are not orphaned",
@@ -2862,23 +2958,26 @@ class VectorStore(Transformer):
                 virtual_record_id=virtual_record_id, record_id=record_id,
             )
 
-    async def _record_is_gone(self, record_id: str) -> bool:
-        """True only when the graph positively reports the record as absent.
+    async def _record_is_gone(self, record_id: str) -> bool | None:
+        """True only when the graph positively reports the record as absent; False when it is there.
 
-        A lookup failure returns False: not knowing is not the same as knowing it
-        is gone, and the caller uses this to decide whether deleting is allowed.
+        A lookup failure returns None, which is falsy: not knowing is not the same
+        as knowing it is gone, and the caller uses this to decide whether deleting
+        is allowed.
         """
         try:
+            # Without raise_on_error a provider answers a failed read with None, which would read as a deletion.
             return (
                 await self.graph_provider.get_document(
-                    record_id, CollectionNames.RECORDS.value
+                    record_id, CollectionNames.RECORDS.value, raise_on_error=True
                 )
             ) is None
         except Exception as e:
-            self.logger.warning(
-                "Could not confirm whether record %s still exists: %s", record_id, e
+            log_failure(
+                self.logger, "membership.record_check_failed", e,
+                level=logging.WARNING, include_error_text=False, record_id=record_id,
             )
-            return False
+            return None
 
     async def _bind_membership(
         self, virtual_record_id: str, record: Optional["Record"] = None, org_id: str | None = None
@@ -3136,13 +3235,23 @@ class VectorStore(Transformer):
         virtual_record_id: str,
         org_id: str,
         record: Optional["Record"] = None,
-    ) -> None:
-        """Release the virtual record when the record was deleted while it was indexed."""
-        record_doc = await self.graph_provider.get_document(
-            record_id, CollectionNames.RECORDS.value
-        )
+    ) -> bool:
+        """Release the virtual record when the record was deleted while it was indexed. True when it was released.
+
+        A failed read raises: an outage is not a deletion, and going on would only meet the same outage at the next graph
+        step. The job fails as retryable and its retry checks again.
+        """
+        try:
+            record_doc = await self.graph_provider.get_document(
+                record_id, CollectionNames.RECORDS.value, raise_on_error=True
+            )
+        except Exception as e:
+            # An IndexingError is retried wherever this runs; some callers (the re-key move) sit outside index_documents' wrapper.
+            raise IndexingError(
+                "Could not read the record after its points were written", details={"record_id": record_id},
+            ) from e
         if record_doc is not None:
-            return
+            return False
 
         self.logger.info(
             f"Record {record_id} not found in org {org_id}; "
@@ -3153,6 +3262,7 @@ class VectorStore(Transformer):
         # record on another VRID is no reason to keep them; that kept them forever.
         await _require_lease("the release of an orphaned virtual record")
         await self._release_abandoned(org_id, virtual_record_id)
+        return True
 
     async def _release_abandoned(self, org_id: str, virtual_record_id: str) -> None:
         """Release a copy whose record is gone through the one release owner: points, stored content, then the mapping row."""
@@ -4686,6 +4796,14 @@ class VectorStore(Transformer):
                 self.logger.info("Added code documents for embedding")
 
             # ── Text blocks ──
+            repo_record = (getattr(record, "connector_name", None), getattr(record, "record_type", None))
+            if text_blocks and is_repo_file_without_points(
+                    *repo_record, getattr(record, "record_name", None), getattr(record, "external_record_id", None)):
+                if is_reconciliation or not is_fresh_vrid(virtual_record_id):
+                    # Points an earlier index wrote for them go too.
+                    await self.delete_blocks_by_ids(
+                        {b.id for b in text_blocks}, virtual_record_id, collection_name, org_id=org_id)
+                text_blocks = []
             if text_blocks:
                 try:
                     code_text = [b for b in text_blocks if _is_code_text(b)]
@@ -4701,6 +4819,8 @@ class VectorStore(Transformer):
                             lambda: _process_text_blocks(
                                 text_blocks, virtual_record_id, org_id,
                                 self.model_window, headings, packed,
+                                # A repo's docs as one point a block: their sentence points crowded its code out of search.
+                                "B" if is_repo_doc_file(*repo_record) else None,
                             ),
                             _TEXT_PROCESSING_TIMEOUT_S,
                             _RECORD_CPU,
@@ -5006,10 +5126,8 @@ class VectorStore(Transformer):
             )
 
             with stage("vector.cleanup"):
-                await self._cleanup_orphaned_embeddings_if_needed(
-                    record_id, virtual_record_id, org_id, record
-                )
-                await self._resync_membership_after_write(virtual_record_id, record_id, coverage=coverage)
+                if not await self._cleanup_orphaned_embeddings_if_needed(record_id, virtual_record_id, org_id, record):
+                    await self._resync_membership_after_write(virtual_record_id, record_id, coverage=coverage, record_checked=True)
             return True
 
         except (IndexingError, VectorStoreError, DocumentProcessingError, EmbeddingError, NonRetryableError, RecordBusy):

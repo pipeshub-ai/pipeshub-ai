@@ -33,6 +33,10 @@ from app.connectors.services.connector_intents import (
     exists_in_any_org,
     held_by_another_org,
 )
+from app.connectors.services.conversation_redaction_intents import (
+    record_redaction_intent,
+    settle_after_delete,
+)
 from app.connectors.services.delete_notices import INTENT_FIELDS, DeleteNotices
 from app.connectors.services.paid_results_cleanup import (
     connector_record_ids,
@@ -434,13 +438,21 @@ def _connector_finisher(
         try:
             # As the delete event does, before the graph rows go: nothing can list the records after.
             record_ids = (
-                await connector_record_ids(graph_provider, config_service, logger, org_id, connector_id)
+                await connector_record_ids(graph_provider, config_service, logger, org_id, connector_id, raise_on_error=True)
+                if config_service is not None else []
+            )
+            # Before the graph rows go: nothing can list the records after. Raises, which leaves the delete unfinished.
+            redaction_keys = (
+                await record_redaction_intent(config_service, org_id=org_id, connector_id=connector_id, record_ids=record_ids)
                 if config_service is not None else []
             )
             try:
                 result = await graph_provider.delete_connector_instance(connector_id=connector_id, org_id=org_id)
             finally:
                 await notify_principals_changed(org_id)
+            if config_service is not None:
+                # Whatever the outcome: only the records the graph no longer holds are redacted.
+                await settle_after_delete(config_service, graph_provider, logger, redaction_keys)
             if config_service is not None and result.get("success"):
                 await purge_paid_results(config_service, logger, org_id, record_ids)
             elif config_service is not None:

@@ -16555,6 +16555,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                     op="get_message_id_header_by_key", record_id=record_key)
             return None
 
+    async def count_records_by_indexing_status(self, *, timeout: float | None = None) -> dict[str, int]:
+        # The persistent index on indexingStatus is not sparse, so it holds every record (a missing status as null) and
+        # the sorted COLLECT reads it alone, never a document.
+        rows = await self.http_client.execute_aql(
+            "FOR r IN @@records COLLECT status = r.indexingStatus WITH COUNT INTO n RETURN [status, n]",
+            bind_vars={"@records": CollectionNames.RECORDS.value},
+            max_runtime=timeout,
+        )
+        counts: dict[str, int] = {}
+        for status, n in rows:
+            key = "unknown" if status is None else str(status)
+            counts[key] = counts.get(key, 0) + n
+        return counts
+
     async def count_connector_instances_by_scope(
         self,
         collection: str,

@@ -119,7 +119,7 @@ async def _store(db: InMemoryVectorDBService, graph: Graph, embedder: Embedder, 
     store._ensure_collection = AsyncMock(return_value=COLL)  # type: ignore[method-assign]
     store._bind_membership = AsyncMock(return_value=None)  # type: ignore[method-assign]
     store._resync_membership_after_write = AsyncMock()  # type: ignore[method-assign]
-    store._cleanup_orphaned_embeddings_if_needed = AsyncMock()  # type: ignore[method-assign]
+    store._cleanup_orphaned_embeddings_if_needed = AsyncMock(return_value=False)  # type: ignore[method-assign]
     return store
 
 

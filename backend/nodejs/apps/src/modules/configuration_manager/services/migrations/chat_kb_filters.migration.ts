@@ -1,6 +1,6 @@
 import { setMigrationFlag } from '../../../../libs/secrets/migrationFlag';
 import { readConfig } from '../../../../libs/secrets/updateConfig';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { EncryptionService } from '../../../../libs/encryptor/encryptor';
@@ -149,9 +149,9 @@ export class ChatKbFiltersMigration {
 
     for await (const doc of cursor) {
       try {
-        let changed = false;
+        const set: Record<string, unknown> = {};
 
-        for (const message of doc.messages as IMessage[]) {
+        for (const [at, message] of (doc.messages as IMessage[]).entries()) {
           const appliedFilters = message.appliedFilters;
           const kb = appliedFilters?.kb;
           if (!kb || kb.length === 0) {
@@ -177,15 +177,19 @@ export class ChatKbFiltersMigration {
               connector: entry.connector,
             })),
           ];
+          set[`messages.${String(at)}.appliedFilters.kb`] = appliedFilters.kb;
+          set[`messages.${String(at)}.appliedFilters.apps`] =
+            appliedFilters.apps;
           messagesUpdated++;
-          changed = true;
         }
 
-        if (changed) {
-          // appliedFilters is a schema-less nested object, not a sub-schema —
-          // mark explicitly so Mongoose persists the deep array reassignment.
-          doc.markModified('messages');
-          await doc.save();
+        if (Object.keys(set).length > 0) {
+          // Only the filter paths: a whole-document save would write back the rest of the messages as read, undoing a
+          // deleted record's redaction of their tool results that ran in between.
+          await Model.collection.updateOne(
+            { _id: doc._id as Types.ObjectId },
+            { $set: set },
+          );
           conversationsUpdated++;
         }
       } catch (err) {

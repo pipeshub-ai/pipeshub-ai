@@ -216,6 +216,8 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
         admin=None, why_no_admin="asks the billing service to check the emailed code"),
     AdminRoute("POST", "/api/v1/license/development",
         admin=None, why_no_admin="asks the billing service for a development key and installs it"),
+    AdminRoute("GET", "/api/v1/license/plans",
+        admin=None, why_no_admin="asks the billing service for its prices and launch offer"),
     AdminRoute("POST", "/api/v1/license/checkout",
         admin=None, why_no_admin="opens a checkout on the billing service and stores its poll token"),
     AdminRoute("POST", "/api/v1/license/checkout/poll",
