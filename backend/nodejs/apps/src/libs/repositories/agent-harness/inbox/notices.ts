@@ -34,6 +34,9 @@ const FINISHED_KINDS = new Set(['run_finished', 'run_not_finished']);
 export class RepositoryInboxNotices implements InboxNotices {
   constructor(
     private readonly repository: () => NotificationRepository = getNotificationRepository,
+    private readonly logger?: {
+      warn(message: string, meta?: Record<string, unknown>): void;
+    },
   ) {}
 
   async page(
@@ -59,7 +62,8 @@ export class RepositoryInboxNotices implements InboxNotices {
       });
       const scanned = rows.slice(0, SCAN_PAGE);
       for (const row of scanned) {
-        const item = noticeItem(row, query.muted);
+        const item = this.item(row, query.muted);
+        if (item === null) continue;
         if (query.view === 'archived' || filterLists(query.filter, item))
           items.push(item);
         if (items.length === query.limit) {
@@ -81,6 +85,22 @@ export class RepositoryInboxNotices implements InboxNotices {
         ? { next: { at: cursor.createdAt.getTime(), id: cursor.id } }
         : {}),
     };
+  }
+
+  /** A row any writer may have stored oddly: one that cannot be read is left out, so it never fails the whole Inbox. */
+  private item(
+    row: NotificationRow,
+    muted: ReadonlySet<string>,
+  ): InboxItem | null {
+    try {
+      return noticeItem(row, muted);
+    } catch (error) {
+      this.logger?.warn('Inbox notice skipped: it could not be read', {
+        noticeId: row._id,
+        errorType: error instanceof Error ? error.name : typeof error,
+      });
+      return null;
+    }
   }
 
   async unreadCount(viewer: NotificationScope): Promise<number> {

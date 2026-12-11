@@ -154,6 +154,31 @@ describe('UI-B1: run lists (ADR-UI-01 D1, D2)', () => {
       ]);
     });
 
+    it("UIB1-U6b: a deleted chat's runs leave the list, and a page still fills from the runs after them", async () => {
+      const runs = [6, 5, 4, 3, 2, 1].map((n) =>
+        run({ runId: `run-${n}`, createdAt: n * 1_000, sessionId: n >= 3 && n <= 5 ? 'deleted' : 'kept', status: 'completed' }),
+      );
+      const asked: Array<[string, readonly string[]]> = [];
+      const service = new RunListService({
+        runs: store(runs),
+        seen: new InMemoryConversationSeenMarks(),
+        access,
+        erasures: {
+          findMany: async (orgId, sessionIds) => {
+            asked.push([orgId, [...sessionIds]]);
+            return new Map(sessionIds.filter((id) => id === 'deleted').map((id) => [id, {} as never]));
+          },
+        },
+      });
+      const first = await service.personRuns({ orgId: 'org-1', actorId: 'user-1' }, { limit: 2 });
+      expect(first.runs.map((item) => item.runId)).to.deep.equal(['run-6', 'run-2']);
+      expect(decodeRunListCursor(first.nextCursor!)).to.deep.equal({ createdAt: 2_000, runId: 'run-2' });
+      const second = await service.personRuns({ orgId: 'org-1', actorId: 'user-1' }, { limit: 2, after: decodeRunListCursor(first.nextCursor!)! });
+      expect(second.runs.map((item) => item.runId)).to.deep.equal(['run-1']);
+      expect(second.nextCursor).to.equal(null);
+      expect(asked.every(([orgId]) => orgId === 'org-1')).to.equal(true);
+    });
+
     it('UIB1-U8 (G11): a stopped run says who stopped it and why, and when it ended', async () => {
       const stopped = run({ status: 'cancelled', updatedAt: 9_000, operatorStop: { scope: 'session', reason: 'maintenance', at: 8_000 } });
       const service = new RunListService({ runs: store([stopped]), seen: new InMemoryConversationSeenMarks(), access });

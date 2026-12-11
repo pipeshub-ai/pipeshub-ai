@@ -23,8 +23,12 @@ import type { AgentNameReader } from '../ports/agent-names';
 import type { ChatTitleReader } from '../ports/chat-titles';
 import type { SessionExecutionScope } from '../ports/chat-session-repository';
 import type { ConversationSeenMarks, RunLists } from '../ports/run-lists';
+import type { ErasureJobStore } from '../ports/session-erasure';
 import type { RunInputSeal } from './run-input-seal';
 import type { SessionRunService } from './session-run-service';
+
+/** Reads one page may make past deleted chats' runs before it hands back a cursor to continue from. */
+const ERASED_SKIP_READS = 5;
 
 /** One run or job as a person's list shows it (`person-runs.schema.json`): plain fields, no internals. */
 export interface PersonRunView {
@@ -76,6 +80,11 @@ export interface RunListServiceDeps {
   names?: { agents?: AgentNameReader | null; chats?: ChatTitleReader | null };
   /** Opens a job's sealed goal for its title (UI-B5, UIP2-FU-1); absent: jobs list without titles. */
   inputs?: Pick<RunInputSeal, 'open'>;
+  /**
+   * The conversations deleted for erasure (E7): their runs stay stored until erased and would open only to a 410,
+   * so the list leaves them out. Absent: nothing is left out.
+   */
+  erasures?: Pick<ErasureJobStore<unknown>, 'findMany'>;
   now?: () => number;
 }
 
@@ -99,21 +108,7 @@ export class RunListService {
       Math.max(1, filter.limit ?? DEFAULT_RUN_LIST_LIMIT),
       MAX_RUN_LIST_LIMIT,
     );
-    const listed = await this.deps.runs.personRuns({
-      orgId: caller.orgId,
-      actorId: caller.actorId,
-      ...(filter.states !== undefined ? { states: filter.states } : {}),
-      ...(filter.agentKey !== undefined ? { agentKey: filter.agentKey } : {}),
-      ...(filter.kind !== undefined ? { kind: filter.kind } : {}),
-      ...(filter.createdFrom !== undefined
-        ? { createdFrom: filter.createdFrom }
-        : {}),
-      ...(filter.createdTo !== undefined
-        ? { createdTo: filter.createdTo }
-        : {}),
-      ...(filter.after !== undefined ? { after: filter.after } : {}),
-      limit: limit + 1,
-    });
+    const { listed, scannedTo } = await this.listedRuns(caller, filter, limit);
     const page = listed.slice(0, limit);
     const last = page[page.length - 1];
     const runs = page.map((item) => item.run);
@@ -138,8 +133,58 @@ export class RunListService {
               createdAt: last.run.createdAt,
               runId: last.run.runId,
             })
-          : null,
+          : scannedTo !== null
+            ? encodeRunListCursor(scannedTo)
+            : null,
     };
+  }
+
+  /**
+   * Up to `limit + 1` of the caller's runs whose conversation was not deleted, reading on past a deleted chat's runs
+   * a bounded number of times. `scannedTo` is where a read that stopped at that bound left off (null otherwise), so a
+   * page short of deleted chats' runs still carries on.
+   */
+  private async listedRuns(
+    caller: { orgId: string; actorId: string },
+    filter: PersonRunFilter,
+    limit: number,
+  ): Promise<{ listed: ListedRun[]; scannedTo: RunListCursor | null }> {
+    const kept: ListedRun[] = [];
+    let after = filter.after;
+    for (let read = 0; read < ERASED_SKIP_READS; read += 1) {
+      const listed = await this.deps.runs.personRuns({
+        orgId: caller.orgId,
+        actorId: caller.actorId,
+        ...(filter.states !== undefined ? { states: filter.states } : {}),
+        ...(filter.agentKey !== undefined ? { agentKey: filter.agentKey } : {}),
+        ...(filter.kind !== undefined ? { kind: filter.kind } : {}),
+        ...(filter.createdFrom !== undefined
+          ? { createdFrom: filter.createdFrom }
+          : {}),
+        ...(filter.createdTo !== undefined
+          ? { createdTo: filter.createdTo }
+          : {}),
+        ...(after !== undefined ? { after } : {}),
+        limit: limit + 1,
+      });
+      const erased =
+        this.deps.erasures !== undefined && listed.length > 0
+          ? await this.deps.erasures.findMany(caller.orgId, [
+              ...new Set(listed.map((item) => item.run.sessionId)),
+            ])
+          : null;
+      kept.push(
+        ...(erased === null
+          ? listed
+          : listed.filter((item) => !erased.has(item.run.sessionId))),
+      );
+      const end = listed[listed.length - 1];
+      if (kept.length > limit || listed.length <= limit || end === undefined) {
+        return { listed: kept, scannedTo: null };
+      }
+      after = { createdAt: end.run.createdAt, runId: end.run.runId };
+    }
+    return { listed: kept, scannedTo: after ?? null };
   }
 
   /**
