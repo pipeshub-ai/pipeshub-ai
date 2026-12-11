@@ -3307,7 +3307,7 @@ describe("the asker's own answer once she can no longer read what it was built o
     it(`${how}: still shown to her, and her model is given none of it, not even when she replies to it`, async () => {
       const { row, w } = make()
       const q = question('What did it say?')
-      // #1236's display rule stands: no label hides her own answer from her.
+      // The display rule stands: no label hides her own answer from her.
       expect((await verdictsFor(DANA, [row], w)).get(String(row._id))).to.include({ verdict: 'visible', basis: 'asker' })
       for (const extra of [{}, { replyTargetId: String(row._id) }]) {
         const [, given] = await modelOf([q, row], w, extra)
@@ -3315,6 +3315,73 @@ describe("the asker's own answer once she can no longer read what it was built o
       }
     })
   }
+
+  describe('a follow-up of hers built on her own answer whose source she lost', () => {
+    /** Her later answer, given `on` as text, with a card of its own run. */
+    const followUp = (on: ReaderRow & Row, text = 'As I said, R says revenue grew.') => {
+      const runId = nextId()
+      const t = answer(text, { runId }, { parents: [{ id: on._id, ver: on.labelVer, mode: 'text' }] })
+      const card = { _id: nextId(), sessionId: ROOM, messageType: 'tool_call', requestedBy: DANA, content: 'card: create_ticket "R says revenue grew"', runId }
+      return { t, card }
+    }
+
+    for (const [how, make] of losses) {
+      it(`${how}: her follow-up and its card reach no model, not even when she replies to it`, async () => {
+        const { row: a, w } = make()
+        const { t, card } = followUp(a)
+        const rows = [question('What did it say?'), a, question('And so?'), card, t]
+        for (const r of [t, card]) w.store.set(String(r._id), r)
+        for (const extra of [{}, { replyTargetId: String(t._id) }]) {
+          const given = await modelOf(rows, w, extra)
+          const of = (r: { _id: unknown }) => given.find((m) => String(m._id) === String(r._id))
+          expect(of(t), JSON.stringify(extra)).to.include({ content: '' }).and.not.have.property('_ref')
+          expect(of(card), JSON.stringify(extra)).to.not.include({ content: card.content })
+        }
+      })
+    }
+
+    it('however deep: a follow-up of a follow-up of the lost answer reaches no model when she replies to it', async () => {
+      const a = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+      const { t: t1 } = followUp(a)
+      const { t: t2 } = followUp(t1, 'So revenue grew, as I said twice.')
+      const rows = [a, t1, t2]
+      const given = await modelOf(rows, losing(world(rows), [R]), { replyTargetId: String(t2._id) })
+      for (const r of [t1, t2]) {
+        expect(given.find((m) => String(m._id) === String(r._id)), String(r._id)).to.include({ content: '' }).and.not.have.property('_ref')
+      }
+    })
+
+    it('the control: while she can still open R, her follow-up goes to her model whole and sealed', async () => {
+      const a = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+      const { t, card } = followUp(a)
+      const rows = [a, card, t]
+      const given = await modelOf(rows, world(rows))
+      expect(given.find((m) => String(m._id) === String(t._id))).to.include({ content: t.content, _ref: String(t._id) })
+      expect(given.find((m) => String(m._id) === card._id)).to.include({ content: card.content })
+    })
+
+    it('one built on an answer of hers that is hidden only for what that one was built on still goes when she replies to it', async () => {
+      const other = answer('Carol: R says.', {}, { direct: { records: [R] } }, CAROL)
+      const a = answer('Carol says R says.', {}, { parents: [{ id: other._id, ver: other.labelVer, mode: 'text' }] })
+      const { t } = followUp(a)
+      const rows = [other, a, t]
+      const w = losing(world(rows), [R])
+      const [, , quiet] = await modelOf(rows, w)
+      expect(quiet).to.include({ content: '' })
+      const [, , replied] = await modelOf(rows, w, { replyTargetId: String(t._id) })
+      expect(replied).to.include({ content: t.content, _ref: String(t._id) })
+    })
+  })
+
+  it('a card whose answer the history does not hold goes with that answer as stored: blank once she lost its source', async () => {
+    const runId = nextId()
+    const a = answer('R says revenue grew.', { runId }, { direct: { records: [R] } })
+    const card = { _id: nextId(), sessionId: ROOM, messageType: 'tool_call', requestedBy: DANA, content: 'card: create_ticket "R says revenue grew"', runId }
+    const rows = [question('What does R say?'), card]
+    const of = (given: Row[]) => given.find((m) => String(m._id) === card._id)
+    expect(of(await modelOf(rows, world([a, card])))).to.include({ content: card.content })
+    expect(of(await modelOf(rows, losing(world([a, card]), [R])))).to.not.include({ content: card.content })
+  })
 
   it('the control: while she can open it, her own answer goes to her model whole and sealed', async () => {
     const row = answer('R says revenue grew.', {}, { direct: { records: [R] } })

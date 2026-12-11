@@ -41,6 +41,13 @@ export interface AskerPart {
   marks: boolean;
   /** A version whose label cannot be relied on, or is missing: only its asker reads past it. */
   unsure: boolean;
+  /**
+   * The people, agents and upload chats its labels name, also in the fold's own sets: kept by asker too, so the
+   * asker's own model can tell what their own answers lost from what someone else's were built on.
+   */
+  personal: Set<string>;
+  agents: Set<string>;
+  uploads: Set<string>;
 }
 
 /** A version given as text, or another row, that the read judges as it is then. */
@@ -93,6 +100,9 @@ export class Fold {
         projects: new Set(),
         marks: false,
         unsure: false,
+        personal: new Set(),
+        agents: new Set(),
+        uploads: new Set(),
       };
       this.askers.set(key, part);
     }
@@ -118,6 +128,9 @@ export class Fold {
       for (const p of part.projects) mine.projects.add(p);
       mine.marks = mine.marks || part.marks;
       mine.unsure = mine.unsure || part.unsure;
+      for (const p of part.personal) mine.personal.add(p);
+      for (const a of part.agents) mine.agents.add(a);
+      for (const u of part.uploads) mine.uploads.add(u);
     }
     for (const p of other.personal) this.personal.add(p);
     for (const a of other.agents) this.agents.add(a);
@@ -160,11 +173,15 @@ export class Fold {
       );
       const marks = part.marks && !theirs.some((p) => p.marks);
       const unsure = part.unsure && !theirs.some((p) => p.unsure);
+      const named = (['personal', 'agents', 'uploads'] as const).map((field) =>
+        [...part[field]].filter((v) => !theirs.some((p) => p[field].has(v))),
+      );
       if (
         ids.length === 0 &&
         projects.length === 0 &&
         !marks &&
         !unsure &&
+        named.every((list) => list.length === 0) &&
         theirs.length > 0
       )
         continue;
@@ -173,6 +190,9 @@ export class Fold {
       for (const pid of projects) mine.projects.add(pid);
       mine.marks = marks;
       mine.unsure = unsure;
+      for (const p of named[0] ?? []) mine.personal.add(p);
+      for (const a of named[1] ?? []) mine.agents.add(a);
+      for (const u of named[2] ?? []) mine.uploads.add(u);
     }
     for (const p of this.personal)
       if (!inAny((f) => f.personal, p)) out.personal.add(p);
@@ -215,6 +235,9 @@ export class Fold {
         ...(part.projects.size > 0 && { projects: [...part.projects] }),
         ...(part.marks && { marks: true }),
         ...(part.unsure && { unsure: true }),
+        ...(part.personal.size > 0 && { personal: [...part.personal] }),
+        ...(part.agents.size > 0 && { agents: [...part.agents] }),
+        ...(part.uploads.size > 0 && { uploads: [...part.uploads] }),
       };
     }
     if (this.askers.size > 0) out.askers = askers;
@@ -248,12 +271,17 @@ export class Fold {
         if (!isRecord(raw)) return undefined;
         const ids = raw.ids ?? [];
         const projects = raw.projects ?? [];
-        if (!isStrings(ids) || !isStrings(projects)) return undefined;
+        const named = [raw.personal ?? [], raw.agents ?? [], raw.uploads ?? []];
+        if (!isStrings(ids) || !isStrings(projects) || !named.every(isStrings))
+          return undefined;
         const part = out.part(key);
         for (const id of ids) part.ids.add(id);
         for (const pid of projects) part.projects.add(pid);
         part.marks = raw.marks === true;
         part.unsure = raw.unsure === true;
+        for (const p of named[0] as string[]) part.personal.add(p);
+        for (const a of named[1] as string[]) part.agents.add(a);
+        for (const u of named[2] as string[]) part.uploads.add(u);
       }
     }
     for (const [field, target] of [
@@ -307,7 +335,15 @@ export class Fold {
 export interface StoredFold {
   askers?: Record<
     string,
-    { ids?: string[]; projects?: string[]; marks?: true; unsure?: true }
+    {
+      ids?: string[];
+      projects?: string[];
+      marks?: true;
+      unsure?: true;
+      personal?: string[];
+      agents?: string[];
+      uploads?: string[];
+    }
   >;
   personal?: string[];
   agents?: string[];
@@ -370,7 +406,7 @@ export const closureKey = (id: string, ver: string): string => `${id}@${ver}`;
 // ---- stored closures ------------------------------------------------------------------------------------------
 
 /** Bumped whenever what a closure holds, or how it is read, changes: a closure of another rev is made again. */
-export const CLOSURE_REV = 7;
+export const CLOSURE_REV = 8;
 
 /** Closures a stored one is built on, at most, before one is stored whole. */
 export const CHAIN_MAX = 32;

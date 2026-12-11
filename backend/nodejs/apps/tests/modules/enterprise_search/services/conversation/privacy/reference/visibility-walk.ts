@@ -934,6 +934,8 @@ interface JudgeOptions {
   chatsRead?: readonly string[];
   /** A share's check: every original of a copy is read, and these agents are asked about with those that answered. */
   sharing?: readonly string[];
+  /** Judged for the reader's own model: an earlier answer of their own hides a later one for what it lost (`asParent`). */
+  forModel?: boolean;
 }
 
 /**
@@ -1824,10 +1826,7 @@ class Judge {
         // A file holds what the run that wrote it read: the version that run wrote is judged as any parent is.
         for (const writer of writers) {
           const row = this.rows.get(writer.id);
-          const outcome = row ? this.judge(row, writer.ver, false) : 'parent';
-          outcomes.push(
-            outcome === 'pass' || outcome === 'unchecked' ? outcome : 'parent',
-          );
+          outcomes.push(row ? this.asParent(row, this.judge(row, writer.ver, false)) : 'parent');
         }
         continue;
       }
@@ -1849,12 +1848,17 @@ class Judge {
         );
         continue;
       }
-      const outcome = this.judge(row, ver, false);
-      outcomes.push(
-        outcome === 'pass' || outcome === 'unchecked' ? outcome : 'parent',
-      );
+      outcomes.push(this.asParent(row, this.judge(row, ver, false)));
     }
     return outcomes;
+  }
+
+  /** An earlier answer as a parent; for the reader's own model, one of their own hides a later one for what it lost. */
+  private asParent(row: ReaderRow, outcome: Outcome): Outcome {
+    if (outcome === 'pass' || outcome === 'unchecked') return outcome;
+    return this.opts.forModel === true && PRIORITY.includes(outcome as HiddenReason) && this.askerOf(row) === this.reader.userId
+      ? outcome
+      : 'parent';
   }
 }
 
@@ -2167,7 +2171,7 @@ async function judgeRows(
   viewer: Reader,
   session: ReaderSession | undefined,
   rows: readonly ReaderRow[],
-  opts: VisibleRowsOptions,
+  opts: VisibleRowsOptions & Pick<JudgeOptions, 'forModel'>,
 ): Promise<Judged> {
   const deps: VisibilityDeps = { ...configured, ...opts.deps };
   const reader = asMember(viewer, session, opts.member);
@@ -2229,6 +2233,7 @@ async function judgeRows(
     extraIds: opts.extraIds,
     labelsLoaded: true,
     chatsRead: opts.chatsRead,
+    forModel: opts.forModel,
   });
   const keyOf = (row: ReaderRow): string | undefined =>
     digest === undefined || fresh.has(idOf(row._id) as string)
@@ -3397,6 +3402,7 @@ export async function includableRows<R extends object>(
     ...opts,
     member: true,
     fresh: true,
+    forModel: true,
   });
   const { verdicts } = judged;
   // Whether a version restricts nobody is read under either rule: the outbound check reads it either way.
@@ -3478,8 +3484,16 @@ export async function includableRows<R extends object>(
       waitsForApproval(stored, deps.now())
     );
   };
+  // Beside the rows, the answers their cards follow that the rows do not hold, judged with them.
+  const inRows = new Set(asRows.map((row) => idOf(row._id)))
   const askerOnlyRuns = new Set(
-    asRows
+    [
+      ...asRows,
+      ...[...verdicts.keys()]
+        .filter((id) => !inRows.has(id))
+        .map((id) => judged.rows.get(id))
+        .filter((row): row is ReaderRow & Plain => row !== undefined),
+    ]
       .filter((row) => isLabelledType(row) && askerOnly(row))
       .map((row) => runOf(row))
       .filter((run): run is string => run !== undefined),
