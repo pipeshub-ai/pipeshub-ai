@@ -1182,6 +1182,9 @@ _RECORD_ORG_ID_INDEX = "record_org_id_key"
 _RECORD_UNDECIDED_INDEX = "record_org_extraction_status"
 _RECORD_UNDECIDED_HINT = "USING INDEX SEEK rec:Record(orgId, extractionStatus)"
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
+# The unique id index of records (``_unique_id_constraint``): a by-id read of a page names it so the org tested beside the id cannot move the seek to (orgId, id).
+_RECORD_ID_INDEX = "record_id_unique"
+_RECORD_ID_SEEK_HINT = "USING INDEX SEEK rec:Record(id)"
 # The record-filter copies read: without it the planner seeks by orgId, which in one org is every record, once per vrid.
 _VRID_COPIES_INDEX = "record_virtual_record_id"
 _VRID_COPIES_HINT = "USING INDEX SEEK r:Record(virtualRecordId)"
@@ -28173,16 +28176,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         relation = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         user = collection_to_label(CollectionNames.USERS.value)
         person = collection_to_label(CollectionNames.PEOPLE.value)
-        rows = await self.client.execute_query(
-            f"""MATCH (rec:Record) WHERE rec.id IN $ids AND rec.orgId = $org_id
+        # Seek the unique id index: with the org tested beside the id, the planner may choose the (orgId, id) index, which a browse's plan gate refuses.
+        # The unhinted twin runs where that index is not ready.
+        def statement(hint: str) -> str:
+            return f"""MATCH (rec:Record) {hint} WHERE rec.id IN $ids AND rec.orgId = $org_id
             MATCH (rec)-[e:{relation}]->(p)
             WHERE e.edgeType IN $edges AND p.orgId = $org_id AND (p:{user} OR p:{person})
             RETURN rec.id AS recordId, e.edgeType AS edgeType, p.id AS id,
                    CASE WHEN p:{user} THEN $users ELSE $people END AS collection,
                    p.fullName AS fullName, p.firstName AS firstName, p.lastName AS lastName,
-                   e.sourceTimestamp AS sourceTimestamp""",
-            parameters={"ids": ids, "org_id": org_id, "edges": edges,
-                        "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value},
+                   e.sourceTimestamp AS sourceTimestamp"""
+
+        rows = await self._execute_hinted(
+            statement(_RECORD_ID_SEEK_HINT), statement(""),
+            {"ids": ids, "org_id": org_id, "edges": edges, "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value},
+            None, index=_RECORD_ID_INDEX,
         )
         return pick_people_summary((dict(r) for r in rows or []), author_edges, modifier_edges)
 
