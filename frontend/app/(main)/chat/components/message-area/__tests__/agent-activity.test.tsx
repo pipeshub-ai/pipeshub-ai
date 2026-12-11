@@ -409,6 +409,12 @@ describe('toolActivityLabel — derived, model-independent labels', () => {
     expect(toolActivityLabel({ ...forget, status: 'completed' })).toBe('Forgot a memory');
   });
 
+  it('a typed step held for approval says its action as under way, and as done once it ran', () => {
+    const read = { type: 'tool_call', toolName: 'web_scrape', step: { action: 'readPage' } } as unknown as MessagePart;
+    expect(toolActivityLabel({ ...read, status: 'awaiting_approval' })).toBe('Reading a page');
+    expect(toolActivityLabel({ ...read, status: 'completed' })).toBe('Read a page');
+  });
+
   it('names a built-in by its action when displayName is absent (TOOLNAMES)', () => {
     expect(toolActivityLabel({ type: 'tool_call', toolName: 'web_search' })).toBe('Searched the web');
     expect(toolActivityLabel({ type: 'tool_call', toolName: 'retrieval__search_internal_knowledge' })).toBe(

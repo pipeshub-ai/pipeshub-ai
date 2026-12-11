@@ -1243,8 +1243,11 @@ export function toolActivityLabel(
   part: Pick<MessagePart, 'toolName' | 'displayName' | 'step' | 'skills'> & Partial<Pick<MessagePart, 'status'>>,
 ): string {
   if (part.skills) return skillReadLabel(part.skills);
-  // A step with typed facts names its action, whatever the engine called the tool (WP-112).
-  if (part.step) return i18n.t(`toolNames.${part.step.action}.past`);
+  // A step with typed facts names its action, whatever the engine called the tool (WP-112); held for approval, it
+  // has not run yet.
+  if (part.step) {
+    return i18n.t(`toolNames.${part.step.action}.${part.status === 'awaiting_approval' ? 'present' : 'past'}`);
+  }
   return toolActivityLabelUtil(part.toolName, part.displayName, part.status);
 }
 
