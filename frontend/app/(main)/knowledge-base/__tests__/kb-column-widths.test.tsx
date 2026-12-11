@@ -42,11 +42,17 @@ describe('records table column widths', () => {
     drag(30);
     // Size grows by the drag; Created keeps its width and File name gives up the room
     expect(screen.getByTestId('w').textContent).toBe('110px 112px 112px');
-    expect(JSON.parse(window.localStorage.getItem('pipeshub.kb.columnWidths')!)).toEqual({ size: 110 });
+    expect(JSON.parse(window.localStorage.getItem('pipeshub.kb.columnWidths.v2')!)).toEqual({ size: 110 });
 
     cleanup();
     render(<Harness left="size" right="created" />);
     expect(screen.getByTestId('w').textContent).toBe('110px 112px 112px');
+  });
+
+  it('ignores widths saved under the old key, which held every column including the old defaults', () => {
+    window.localStorage.setItem('pipeshub.kb.columnWidths', JSON.stringify({ size: 96, created: 147, updated: 146 }));
+    render(<Harness left="size" right="created" />);
+    expect(screen.getByTestId('w').textContent).toBe('80px 112px 112px');
   });
 
   it("keeps each column above its own minimum, and double-click restores the defaults", () => {

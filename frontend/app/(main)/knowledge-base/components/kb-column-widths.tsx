@@ -32,7 +32,8 @@ const MIN_WIDTHS: Record<KbColumn, number> = {
   updated: 104,
 };
 const MAX_WIDTH = 480;
-const STORAGE_KEY = 'pipeshub.kb.columnWidths';
+// v2 keeps only the widths a user set. The old key held every column, old defaults included, so it is not read.
+const STORAGE_KEY = 'pipeshub.kb.columnWidths.v2';
 
 /** Width of any column by id as a CSS value, with the default used outside a provider. */
 export const kbColVar = (id: string, px: number) => `var(--kb-col-${id}, ${px}px)`;
