@@ -5,6 +5,7 @@ import {
   attemptMayReadRun,
   attemptOwnsRun,
   ChildOf,
+  childOf,
   HarnessRun,
   TERMINAL_RUN_STATUSES,
 } from '../domain/execution';
@@ -1146,10 +1147,16 @@ export class WorkspaceService {
 
   /** What a child's merge into its parent's workspace did, from its fork's record (P6.4); null: never merged. */
   async childMerge(
-    scope: SessionWorkspaceScope & WorkspacePrincipal,
+    scope: SessionWorkspaceScope &
+      WorkspacePrincipal &
+      Pick<HarnessRun, 'parent'>,
     childRunId: string,
   ): Promise<ChildMergeReport | null> {
-    const forkId = childForkOf(principalWorkspaceId(scope), childRunId);
+    // A child of a pinned run forked its own children under its root's workspace, as `bind` reads it.
+    const forkId = childForkOf(
+      principalWorkspaceId(await this.principalOf(scope)),
+      childRunId,
+    );
     const fork = await this.repository.head(scope.orgId, forkId);
     const record = fork?.lastMerge ?? null;
     if (record === null) return null;
@@ -1265,13 +1272,21 @@ export class WorkspaceService {
    * its root run's isolation: the child of a pinned run never reaches the session's workspace its root cannot. A
    * parent the store no longer holds counts as pinned (fail closed).
    */
-  private async principalOf(run: HarnessRun): Promise<WorkspacePrincipal> {
-    if (run.parent === undefined) return run;
-    let current: HarnessRun = run;
-    for (let hops = 0; current.parent !== undefined; hops += 1) {
+  private async principalOf(
+    run: WorkspacePrincipal & { orgId: string } & Pick<HarnessRun, 'parent'>,
+  ): Promise<WorkspacePrincipal> {
+    // A store may hold `parent: null` on a root run (`childOf`).
+    if (childOf(run) === null) return run;
+    let current: Pick<WorkspacePrincipal, 'requires'> &
+      Pick<HarnessRun, 'parent'> = run;
+    for (
+      let parent = childOf(current), hops = 0;
+      parent !== null;
+      parent = childOf(current), hops += 1
+    ) {
       const up: HarnessRun | null =
         hops < MAX_PRINCIPAL_HOPS
-          ? await this.runs.get(run.orgId, current.parent.runId)
+          ? await this.runs.get(run.orgId, parent.runId)
           : null;
       if (up === null) return { ...run, pinnedRoot: true };
       current = up;

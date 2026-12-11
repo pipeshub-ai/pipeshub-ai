@@ -231,6 +231,52 @@ describe('OWD-16 per-principal workspaces in a shared conversation', () => {
       runs.set('org-1/c5', ownersChild);
       expect((await service.head(claims(ownersChild), OWNER_WS))).to.not.equal(null);
     });
+
+    it("a child's own child merge is found under the asker's workspace, where the child forked it", async () => {
+      const child = childRunDocument(
+        pinned,
+        { childRunId: 'c8', invocationId: 'inv-8', requestHash: 'sha256:c8', input: { query: 'q' } as never } as never,
+        1_000,
+        { digest: (_org: string, key: string) => key },
+      );
+      // As the child stores admit it: its own features, never its parent's pin.
+      const running = {
+        ...child,
+        requires: { foldVersion: 1, features: ['child_runs'] },
+        status: 'running',
+        workerId: 'worker-1',
+        attemptId: 'attempt-c8',
+        fence: 1,
+      } as HarnessRun;
+      runs.set('org-1/c8', running);
+      await commit(pinned, NEW_OWNERS);
+      const childFork = childForkOf(principalWorkspaceId(pinned), 'c8');
+      await service.fork(claims(pinned), NEW_OWNERS, { atRevision: 1, forkId: childFork });
+      // The child's own child forks the child's fork (`childForkOf` of its pinned workspace), and merges back.
+      const grandFork = childForkOf(childFork, 'g1');
+      expect(grandFork).to.equal('ws:s1:p:u3:fork:g1');
+      await service.forkForChild(claims(running), childFork, grandFork);
+      await service.merge(claims(running), childFork, { forkId: grandFork });
+      expect(await service.childMerge(running, 'g1')).to.not.equal(null);
+      // An unpinned owner's tree is looked up under the session's, as before.
+      expect(await service.childMerge(owner, 'g1')).to.equal(null);
+    });
+
+    it('a root a store holds with `parent: null` is a root: it reads, and a child walks up to it', async () => {
+      await commit(owner, OWNER_WS);
+      const nullRoot = { ...run('run-null', 'u1', 'owner'), parent: null } as unknown as HarnessRun;
+      runs.set('org-1/run-null', nullRoot);
+      expect(await service.head(claims(nullRoot), OWNER_WS)).to.not.equal(null);
+      const child = { ...run('c6', 'u1', 'owner', { runId: 'run-null', invocationId: 'i', depth: 1 }) } as HarnessRun;
+      runs.set('org-1/c6', child);
+      expect(await service.head(claims(child), OWNER_WS)).to.not.equal(null);
+      // The same under a pinned root held with `parent: null`: refused.
+      const pinnedNull = { ...pinned, runId: 'run-pinned-null', attemptId: 'attempt-run-pinned-null', parent: null } as unknown as HarnessRun;
+      runs.set('org-1/run-pinned-null', pinnedNull);
+      const pinnedChild = { ...run('c7', 'u3', 'owner', { runId: 'run-pinned-null', invocationId: 'i', depth: 1 }) } as HarnessRun;
+      runs.set('org-1/c7', pinnedChild);
+      expect(await workspaceCode(service.head(claims(pinnedChild), OWNER_WS))).to.equal('WORKSPACE_FORBIDDEN');
+    });
   });
 
   it("OWD-16: the owner's ids are unchanged, and match the worker's (harness_core.workspace.forks)", () => {
