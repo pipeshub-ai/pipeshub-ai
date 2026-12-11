@@ -128,6 +128,18 @@ async def check_the_world_matches_the_expected_answer(store: Store) -> None:
     assert got == EXPECTED, got
 
 
+async def check_nameless_members_are_named_by_email_only_when_asked(store: Store) -> None:
+    """The opt-in names a nameless member by its email (and lets its earlier edge win); the default is unchanged; another
+    org's member and an outsider are never named this way."""
+    await store.load(summary_world())
+    with store.scope(ORG_A):
+        asked = await store.provider.get_records_people_summary(
+            [NAMELESS, FOREIGN, MULTI], store.org(ORG_A), author_edges=AUTHOR, modifier_edges=EDITOR, name_from_email=True)
+    assert asked[NAMELESS]["author"] == _person(NONAME, "users", "noname@ps-acme.test"), asked
+    assert asked[MULTI] == EXPECTED[MULTI] and FOREIGN not in asked, asked
+    assert await _summary(store, [NAMELESS]) == {NAMELESS: EXPECTED[NAMELESS]}
+
+
 async def check_other_org_reads_its_own_only(store: Store) -> None:
     await store.load(summary_world())
     got = await _summary(store, [MULTI, FOREIGN, B_REC], org=ORG_B)
@@ -171,6 +183,7 @@ async def check_outage_raises(store: Store) -> None:
 CASES = (
     "one_query_for_1_10_50_records",
     "the_world_matches_the_expected_answer",
+    "nameless_members_are_named_by_email_only_when_asked",
     "other_org_reads_its_own_only",
     "empty_org_and_bad_edges_raise_before_any_query",
     "empty_ids_read_nothing",

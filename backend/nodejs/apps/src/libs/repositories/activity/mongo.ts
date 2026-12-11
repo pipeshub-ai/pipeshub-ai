@@ -8,6 +8,7 @@ import {
   userActivitiesType,
 } from '../../utils/userActivities.utils';
 import { Org } from '../../../modules/user_management/schema/org.schema';
+import { ambientOrgId } from '../mongo';
 import { toPlain } from '../plain';
 import type {
   ActivityAgeRow,
@@ -62,8 +63,10 @@ export class MongoActivityRepository implements ActivityRepository {
     userIds: string[],
     since: Date,
   ): Promise<ActivityDto[]> {
+    if (userIds.length === 0) return [];
     const rows = await UserActivities.find({
       userId: { $in: userIds },
+      orgId: ambientOrgId(),
       isDeleted: false,
       activityType: { $in: [...SESSION_INVALIDATING_ACTIVITIES] },
       createdAt: { $gte: since },

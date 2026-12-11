@@ -21,6 +21,7 @@ from app.services.messaging.kafka.handlers.entity import (
     EntityEventService,
     _login_user_key,
 )
+from tests.support.log_capture import assert_not_logged_mock
 
 ORG, USER = "org-1", "user-1"
 LIVE_USER = {"_id": USER, "orgId": ORG, "email": "Admin@Example.com", "fullName": "Admin", "isDeleted": False}
@@ -63,6 +64,19 @@ class TestEnsureCallerUser:
             {"orgId": ORG, "userId": USER, "email": "Admin@Example.com", "fullName": "Admin"}, bootstrap=True
         )
         assert [c.args[3] for c in fetch.await_args_list] == [f"/api/v1/users/internal/{USER}", "/api/v1/org/internal"]
+
+    @pytest.mark.parametrize(("written", "said"), [(True, "Wrote the graph user"), (False, "Wrote no graph user")])
+    async def test_the_log_says_a_user_was_written_only_when_one_was(self, written: bool, said: str) -> None:
+        graph = AsyncMock()
+        graph.get_document = AsyncMock(return_value={"_key": ORG})
+        svc = _service(graph)
+        _handlers(svc)[1].return_value = written
+        with _node():
+            assert await svc.ensure_user(ORG, USER) is written
+        said_it = [c for c in svc.logger.info.call_args_list if c.args[0].startswith(said)]
+        assert said_it and said_it[0].kwargs["extra"] == {"target_user_id": USER}, svc.logger.info.call_args_list
+        if not written:
+            assert_not_logged_mock(svc.logger, "Wrote the graph user")
 
     async def test_an_org_already_in_the_graph_is_not_rewritten(self) -> None:
         graph = AsyncMock()

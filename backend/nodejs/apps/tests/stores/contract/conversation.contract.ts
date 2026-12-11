@@ -8,11 +8,13 @@ import { expect } from 'chai';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS } from '../../../src/libs/repositories/conversation';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
-import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
+import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/context/orgContext';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
 
 export interface ConversationFixture {
   repo: ConversationRepository;
+  /** The same store with no org bound around its calls (the harness binds one around `repo`'s). */
+  unbound: ConversationRepository;
   uow: ScopedUnitOfWork;
   /** True when a failed unit of work rolls back (replica set, PostgreSQL). */
   transactional: boolean;
@@ -2547,5 +2549,136 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listSessionAttachmentRefs(fx.newId(), s._id)).to.deep.equal([]);
     });
   });
-}
 
+  describe('the org a call runs as', () => {
+    const refused = (p: Promise<unknown>): Promise<unknown> => p.then(() => 'answered', (e: unknown) => e);
+
+    /** Org B's chat, filed under a project, with a question and a cited answer. */
+    const orgBChat = async () => {
+      const orgA = fx.newId(), orgB = fx.newId(), owner = fx.newId(), project = fx.newId();
+      const s = await open(orgB, owner, { title: 'B', status: 'Complete', projectId: project, projectVisibility: 'private' }, userMsg('b question'));
+      const [cit] = await repo.createCitations([{ content: 'c', chunkIndex: 1, citationType: 't', metadata: { orgId: orgB, mimeType: 'm', recordId: 'rec', recordName: 'n', origin: 'o' } }]);
+      const [answer] = await repo.appendMessages(s._id, orgB, [botMsg('see here', { citations: [{ citationId: cit!._id }] } as Partial<NewMessage>)]);
+      return { orgA, orgB, owner, project, s, answer: answer! };
+    };
+
+    it('reads nothing of a chat of another org by its id, and reads it as its own org', async () => {
+      const { orgA, orgB, owner, s } = await orgBChat();
+      const reads = (org: string) =>
+        asOrg(org, owner, async () => ({
+          findById: (await repo.findById(s._id))?._id ?? null,
+          attachments: (await repo.listAttachmentsAndCitedRecords(s._id)).length,
+        }));
+      expect(await reads(orgA)).to.deep.equal({ findById: null, attachments: 0 });
+      expect(await reads(orgB)).to.deep.equal({ findById: s._id, attachments: 2 });
+    });
+
+    it('changes nothing of a chat of another org by its id, and changes it as its own org', async () => {
+      const { orgA, orgB, owner, project, s } = await orgBChat();
+      const before = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+      const nothing = (v: unknown): boolean => v === null || v === false || v instanceof Error || (Array.isArray(v) && v.length === 0);
+      const answers = await asOrg(orgA, owner, async () => {
+        const out: Record<string, boolean> = {};
+        const tried = async (name: string, p: Promise<unknown>) => {
+          out[name] = nothing(await p.catch((e: unknown) => e));
+        };
+        await tried('recordRunState', repo.recordRunState(s._id, { title: 'A1' }));
+        await tried('setTitle', repo.setTitle(s._id, 'A2'));
+        await tried('setSharing', repo.setSharing(CHAT, s._id, { isShared: true, sharedWith: [] }));
+        await tried('unlinkProject', repo.unlinkProject(project));
+        return out;
+      });
+      expect(Object.keys(answers).filter((k) => !answers[k]), 'answered for another org').to.deep.equal([]);
+      const after = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+      expect(after).to.include({ title: 'B', projectId: project, isShared: before.isShared, rev: before.rev, status: before.status });
+      // As its own org, the same calls write.
+      await asOrg(orgB, owner, async () => {
+        expect(await repo.setTitle(s._id, 'B2')).to.include({ title: 'B2' });
+        expect(await repo.unlinkProject(project)).to.deep.equal([s._id]);
+      });
+    });
+
+    it('holds or touches no run of a chat of another org, and does as its own org', async () => {
+      const { orgA, orgB, owner, s } = await orgBChat();
+      const run = (await asOrg(orgB, owner, () => repo.reserveRun(CHAT, s._id, actor(orgB, owner), 0)))!;
+      expect(run).to.include({ sessionId: s._id });
+      const held = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await asOrg(orgA, owner, async () => {
+        await repo.touchRun(s._id, run.runId);
+        await repo.releaseRun(run);
+      });
+      const still = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+      expect(still).to.include({ status: held.status, lastActivityAt: held.lastActivityAt });
+      await asOrg(orgB, owner, () => repo.releaseRun(run));
+      expect((await asOrg(orgB, owner, () => repo.findById(s._id)))!.status).to.equal(run.previousStatus);
+    });
+
+    it('refuses an org a call names that is not the one it runs as', async () => {
+      const { orgA, orgB, owner, s } = await orgBChat();
+      const rev = (await asOrg(orgB, owner, () => repo.findById(s._id)))!.rev;
+      const answered = await asOrg(orgA, owner, async () => {
+        const out: string[] = [];
+        const tried = async (name: string, p: Promise<unknown>) => {
+          if (!((await refused(p)) instanceof Error)) out.push(name);
+        };
+        await tried('setSharing', repo.setSharing(CHAT, s._id, { sharedWith: [], orgId: orgB }));
+        await tried('reserveChangeRevs', repo.reserveChangeRevs(s._id, orgB, 1));
+        return out;
+      });
+      expect(answered, 'answered for a named org that is not the bound one').to.deep.equal([]);
+      expect((await asOrg(orgB, owner, () => repo.findById(s._id)))!.rev).to.equal(rev);
+    });
+
+    it("claims no run of another org's chat with that org's actor", async () => {
+      const { orgA, orgB, owner, s } = await orgBChat();
+      const before = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+      const claimed = await asOrg(orgA, owner, () => repo.reserveRun(CHAT, s._id, actor(orgB, owner), 0).catch((e: unknown) => e));
+      expect(claimed === null || claimed instanceof Error, 'claimed a run of another org').to.equal(true);
+      expect(await asOrg(orgB, owner, () => repo.findById(s._id))).to.include({ status: before.status, rev: before.rev, lastActivityAt: before.lastActivityAt });
+    });
+
+    describe('a call that names an org runs only as the bound one', () => {
+      const { unbound } = fx;
+      /** The name of what each call threw (`answered` when it did not). */
+      const tries = async (run: <T>(fn: () => Promise<T>) => Promise<T>, orgB: string, sessionId: string) => {
+        const errorOf = (p: Promise<unknown>) => refused(p).then((e) => (e instanceof Error ? e.name : e));
+        return {
+          setSharing: await errorOf(run(() => unbound.setSharing(CHAT, sessionId, { isShared: true, sharedWith: [], orgId: orgB }))),
+          reserveChangeRevs: await errorOf(run(() => unbound.reserveChangeRevs(sessionId, orgB, 1))),
+        };
+      };
+      const unchanged = async (orgB: string, owner: string, sessionId: string, before: { rev?: number; isShared?: boolean }) =>
+        expect(await asOrg(orgB, owner, () => repo.findById(sessionId))).to.include({ rev: before.rev, isShared: before.isShared });
+
+      it('is refused with no org bound, and writes nothing', async () => {
+        const { orgB, owner, s } = await orgBChat();
+        const before = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+        expect(await tries((fn) => fn(), orgB, s._id)).to.deep.equal({ setSharing: 'MissingOrgContext', reserveChangeRevs: 'MissingOrgContext' });
+        await unchanged(orgB, owner, s._id, before);
+      });
+
+      it('is refused in a system context, and writes nothing', async () => {
+        const { orgB, owner, s } = await orgBChat();
+        const before = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+        expect(await tries((fn) => system('contract', fn), orgB, s._id)).to.deep.equal({
+          setSharing: 'SystemContextNotAllowed',
+          reserveChangeRevs: 'SystemContextNotAllowed',
+        });
+        await unchanged(orgB, owner, s._id, before);
+      });
+
+      it('writes when bound to the org it names', async () => {
+        const { orgB, owner, s } = await orgBChat();
+        const before = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+        await asOrg(orgB, owner, async () => {
+          expect(await unbound.setSharing(CHAT, s._id, { isShared: true, sharedWith: [], orgId: orgB })).to.include({ isShared: true });
+          expect(await unbound.reserveChangeRevs(s._id, orgB, 1)).to.be.a('number');
+        });
+        const after = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+        expect(after.isShared).to.equal(true);
+        expect(after.rev).to.be.greaterThan(before.rev as number);
+      });
+    });
+  });
+}

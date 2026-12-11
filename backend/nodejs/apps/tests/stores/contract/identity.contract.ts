@@ -19,6 +19,7 @@ import type { ResetLinkRepository } from '../../../src/libs/repositories/reset-l
 import { hashResetLink } from '../../../src/libs/repositories/reset-link/types';
 import type { PictureRepository } from '../../../src/libs/repositories/picture/types';
 import type { IdentityPort } from '../../../src/libs/repositories/identity/types';
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 
 export interface IdentityFixture {
   users: UserRepository;
@@ -58,6 +59,9 @@ export function describeIdentityContract(fx: IdentityFixture): void {
     users.create(orgId, { email: email(), fullName: uniq('Name'), ...extra });
   /** The id of a live account in the organisation: a credential belongs to an account. */
   const acct = async (orgId: string): Promise<string> => (await person(orgId))._id;
+  /** Runs `fn` as a request of `org` does: methods that take no org argument act for the bound one. */
+  const asOrg = <T>(org: string, fn: () => Promise<T>): Promise<T> =>
+    runWithOrgContext(makeOrgContext({ orgId: org, userId: fx.newId(), kind: 'user', source: 'jwt' }), fn);
   const svcEmail = (orgId: string): string =>
     `svc-${uniq('s')}-${orgId}@service.pipeshub.internal`.toLowerCase();
 
@@ -419,9 +423,17 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       await new Promise((r) => setTimeout(r, 5));
       await activities.record({ ...base, activityType: 'LOGIN' });
       await activities.record({ ...base, activityType: 'ROLE CHANGED' });
-      const all = await activities.listSessionEndingSince([uid], new Date(0));
+      const all = await asOrg(org, () => activities.listSessionEndingSince([uid], new Date(0)));
       expect(all.map((r) => r.activityType)).to.deep.equal(['ROLE CHANGED', 'LOGOUT']);
-      expect(await activities.listSessionEndingSince([uid], new Date(Date.now() + 60_000))).to.deep.equal([]);
+      expect(await asOrg(org, () => activities.listSessionEndingSince([uid], new Date(Date.now() + 60_000)))).to.deep.equal([]);
+    });
+
+    it('listSessionEndingSince reads only the activity of the org the call runs as', async () => {
+      const [orgA, orgB] = [await fx.newOrg(), await fx.newOrg()];
+      const uid = fx.newId();
+      await activities.record({ userId: uid, orgId: orgB, ipAddress: 'ip', activityType: 'LOGOUT' });
+      expect(await asOrg(orgA, () => activities.listSessionEndingSince([uid], new Date(0)))).to.deep.equal([]);
+      expect((await asOrg(orgB, () => activities.listSessionEndingSince([uid], new Date(0)))).map((r) => r.activityType)).to.deep.equal(['LOGOUT']);
     });
 
     it('listSessionEndingPage returns the newest session-ending entry per person of one organisation, in id order, in pages', async () => {
@@ -765,8 +777,15 @@ export function describeIdentityContract(fx: IdentityFixture): void {
     it('release hands the link back for another claim', async () => {
       const h = hashResetLink(uniq('tok'));
       expect(await claim(h)).to.equal(true);
-      await resetLinks.release(h);
+      await asOrg(linkOrg, () => resetLinks.release(h));
       expect(await claim(h)).to.equal(true);
+    });
+
+    it('release from another org leaves the link used', async () => {
+      const h = hashResetLink(uniq('tok'));
+      expect(await claim(h)).to.equal(true);
+      await asOrg(fx.newId(), () => resetLinks.release(h));
+      expect(await claim(h)).to.equal(false);
     });
   });
 

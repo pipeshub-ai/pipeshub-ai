@@ -12,7 +12,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.arango.arango_http_provider import (
+    ADDED_EDGE_COLLECTIONS,
+    ArangoHTTPProvider,
+)
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
 # ---------------------------------------------------------------------------
@@ -378,13 +381,14 @@ class TestDeleteNodesAndEdges:
         connected_provider.commit_transaction = AsyncMock()
         connected_provider.rollback_transaction = AsyncMock()
         connected_provider.delete_nodes = AsyncMock()
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
 
         with pytest.raises(Exception, match="fail"):
             await connected_provider.delete_nodes_and_edges(["k1"], "records")
 
         began = connected_provider.begin_transaction.await_args.kwargs
         assert set(began["write"]) == {
-            "records", "permission", "belongsTo", *RECORD_TYPE_COLLECTION_MAPPING.values()
+            "records", "permission", "belongsTo", *ADDED_EDGE_COLLECTIONS, *RECORD_TYPE_COLLECTION_MAPPING.values()
         }
         assert all(c.kwargs["txn_id"] == "own-txn" for c in connected_provider.http_client.execute_aql.await_args_list)
         connected_provider.rollback_transaction.assert_awaited_once_with("own-txn")

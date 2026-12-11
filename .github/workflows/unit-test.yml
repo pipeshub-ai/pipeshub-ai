@@ -37,6 +37,9 @@ on:
       - 'scripts/unit_shard_durations.json'
       - 'deployment/docker-compose/docker-compose.yml'
       - 'deployment/docker-compose/env.template'
+      # scopes.config.test.ts reads the shipped MCP_SCOPES list from these.
+      - 'backend/env.template'
+      - 'deployment/docker-compose/**/*.yml'
       - 'deployment/docker-compose/docker-compose.parsing.yml'
       # The memory-wrapper parity test runs the wrapper and compares the Helm chart's copy of it.
       - 'deployment/neo4j/**'
@@ -270,9 +273,9 @@ jobs:
       # The ~108 MB download once took 16-26 minutes from the runner's mirror (azure.archive.ubuntu.com, ~100 kB/s)
       # and the job hit its 30-minute limit mid-pytest. apt only fails over between the image's mirrors
       # (/etc/apt/apt-mirrors.txt) on an error, never on a slow transfer, so each download attempt is bounded and the
-      # second one goes to archive.ubuntu.com. Rewriting the mirror list keeps the package lists the image shipped:
-      # their names follow the source URI (mirror+file:...), not the mirror. Only the download is bounded; the
-      # install reads local files, so a timeout can never interrupt dpkg.
+      # second one goes to archive.ubuntu.com. Rewriting the mirror list leaves the list filenames in place (they
+      # follow the mirror+file: URI), so the retry refreshes their contents before it downloads again. Only the
+      # download is bounded; the install reads local files, so a timeout can never interrupt dpkg.
       # All network calls (list refreshes and downloads) share one deadline, NETWORK_SECONDS. A download also stops at
       # ATTEMPT_SECONDS and a refresh at REFRESH_SECONDS, so two stalled refreshes and a stalled download still leave
       # the retry part of the budget. With the install's own time the step ends, with its own error, inside
@@ -330,8 +333,9 @@ jobs:
               echo "::warning::The LibreOffice download from the runner's apt mirror failed or took over ${ATTEMPT_SECONDS}s; retrying from archive.ubuntu.com"
               printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
                 | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-              # The refresh from the runner's mirror failed too: without lists the retry could not even start.
-              has_lists || refresh_lists
+              # Fresh lists from archive.ubuntu.com: the image's lists can name versions the archive has since
+              # replaced and no longer serves, and a retry on those lists would ask for the same missing files.
+              refresh_lists
             else
               # No mirror list to rewrite: the sources name their host directly, so the second attempt is a fresh list and a retry.
               echo "::warning::The LibreOffice download failed or took over ${ATTEMPT_SECONDS}s; refreshing the lists and retrying"

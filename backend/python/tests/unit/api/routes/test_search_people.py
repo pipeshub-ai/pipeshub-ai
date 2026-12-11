@@ -503,16 +503,18 @@ def _priya_world() -> World:
 
 
 async def test_short_q_400_empty_q_self_only_limit_capped() -> None:
-    """TS-PPL-02."""
+    """TS-PPL-02 (the empty q is PPL-RECENT)."""
     with _Route(_priya_world()) as route:
         for q in ("p", "  p "):
             with pytest.raises(HTTPException) as short:
                 await route.call(q=q)
             assert short.value.status_code == 400
+        # An empty q lists the caller first, then recent readable authors (test_search_people_recent.py); it never
+        # reads the directory by name.
         me = await route.call(q="")
-        assert [p.model_dump() for p in me] == [{"id": ME_KEY, "name": "Ada Lovelace", "isCurrentUser": True}]
+        assert me[0].model_dump() == {"id": ME_KEY, "name": "Ada Lovelace", "isCurrentUser": True}
+        assert [p.id for p in me] == [ME_KEY, "u-priya"]
         route.graph.find_named_nodes.assert_not_awaited()
-        route.graph.get_entity_access_context.assert_not_awaited()
     # the declared bound: FastAPI answers 422 above 20
     api = next(r for r in et.router.routes if getattr(r, "path", "") == "/search/people")
     limit = next(p for p in api.dependant.query_params if p.name == "limit")
@@ -639,6 +641,17 @@ async def test_agent_scope_reads_the_agents_knowledge_as_the_caller() -> None:
     # The probe reads the agent's knowledge, as the caller.
     args, _ = route.graph.get_entity_access_context.await_args
     assert args[:3] == (USER, ORG, ["app-1"])
+
+
+async def test_agent_scope_narrows_the_recent_authors() -> None:
+    """With an agentKey the empty-q list reads the agent's knowledge only (here app-2)."""
+    world = World(users=[node(ME_KEY, "Ada Lovelace", "ada@acme.test"), PRIYA, PRADEEP],
+                  links={"u-priya": authored("a1"), "u-pradeep": authored("b1")}, readable={"a1", "b1"},
+                  apps=(APP, "app-2"), record_apps={"b1": "app-2"})
+    agents = _Agents(agent={"_key": "ag-1", "orgId": ORG, "knowledge": [{"connectorId": "app-2"}]}, can_use=True)
+    agents.resolved = AsyncMock(return_value={"apps": ["app-2"], "kb": []})
+    with _Route(world) as route, agents.patches(route.graph):
+        assert [p.id for p in await route.call(q="", agentKey="ag-1")] == [ME_KEY, "u-pradeep"]
 
 
 async def test_route_keeps_to_connector_ids_and_bounds_them() -> None:
