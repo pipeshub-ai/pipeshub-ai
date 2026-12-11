@@ -70,3 +70,15 @@ POST /conversations/internal/{conversationId}/messages added the new `stopped` e
 # Express matches a path with or without its trailing slash, so the delete documented at
 # /document/internal/{documentId}/ is the same route now documented without the slash.
 DELETE /document/internal/{documentId}/ api path removed without deprecation
+
+# Adding or editing a model accepts only the model types the AI service can health-check. A model
+# of the other types (ocr, slm, reasoning, multiModal) was never saved: its check always answered 400.
+POST /configurationManager/ai-models/providers removed the enum value `multiModal` of the request property `modelType`
+POST /configurationManager/ai-models/providers removed the enum value `ocr` of the request property `modelType`
+POST /configurationManager/ai-models/providers removed the enum value `reasoning` of the request property `modelType`
+POST /configurationManager/ai-models/providers removed the enum value `slm` of the request property `modelType`
+POST /configurationManager/ai-models/providers/batch request property `modelType` was restricted to a list of enum values
+PUT /configurationManager/ai-models/providers/{modelType}/{modelKey} removed the enum value `multiModal` from the `path` request parameter `modelType`
+PUT /configurationManager/ai-models/providers/{modelType}/{modelKey} removed the enum value `ocr` from the `path` request parameter `modelType`
+PUT /configurationManager/ai-models/providers/{modelType}/{modelKey} removed the enum value `reasoning` from the `path` request parameter `modelType`
+PUT /configurationManager/ai-models/providers/{modelType}/{modelKey} removed the enum value `slm` from the `path` request parameter `modelType`
