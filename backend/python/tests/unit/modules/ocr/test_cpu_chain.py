@@ -1131,9 +1131,9 @@ def test_a_sure_word_gives_way_to_a_glyph_word_only_when_that_word_beats_its_lin
     assert page.text == expected
 
 
-def test_a_glyph_word_with_no_confidence_is_judged_by_its_line() -> None:
-    """Tesseract gives some words no confidence. Over a sure OnnxTR word, such a Devanagari word is judged by its re-read
-    line alone, and the merge completes instead of failing."""
+def test_a_glyph_word_with_no_confidence_does_not_take_a_sure_word() -> None:
+    """Tesseract gives some words no confidence. Such a Devanagari word cannot show it beats OnnxTR's line, so a sure
+    word under it stays (as under an unsure one), and the merge completes instead of failing."""
     own = _measured([("Hkkjr", 0.30, (0.10, 0.1, 0.20, 0.12)), ("PAN", 0.90, (0.22, 0.1, 0.30, 0.12))])  # line 0.60
     reread = line_of([
         OcrWord("भारत", (0.10, 0.1, 0.20, 0.12), 0.99),
@@ -1142,7 +1142,7 @@ def test_a_glyph_word_with_no_confidence_is_judged_by_its_line() -> None:
 
     page, _ = merge_page(OcrPage(1, (own,)), OcrPage(1, (reread,)), latin=False)
 
-    assert page.text == "भारत सरकार"
+    assert page.text == "भारत PAN"
 
 
 def test_a_stray_read_past_the_end_of_the_cjk_line_stays() -> None:

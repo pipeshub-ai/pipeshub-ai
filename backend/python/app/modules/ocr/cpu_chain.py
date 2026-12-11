@@ -286,7 +286,7 @@ def _script_words_merged(first: OcrPage, reread: OcrPage, threshold: float) -> O
             # covers stays unless the line also beats the word (the re-read reads an English word in a Hindi line as
             # Latin).
             glyph = [
-                min([confidence, *(w.confidence for w in on_word if w.confidence is not None)])
+                min([confidence, *(w.confidence if w.confidence is not None else 0.0 for w in on_word)])
                 for _, confidence, whole, line in spans
                 if whole and _same_line(own, line)
                 and (on_word := [w for w in line.words if _word_script(w) in SECOND_ENGINE_SCRIPTS and _covered(word, w)])
@@ -300,7 +300,7 @@ def _script_words_merged(first: OcrPage, reread: OcrPage, threshold: float) -> O
                 continue
             if glyph and all(confidence > _confidence(own) for confidence in glyph):
                 gone.add((i, j))
-            elif over and all(
+            elif not glyph and over and all(
                 confidence > max(_confidence(own), 0.0 if symbol and whole else word.confidence or 0.0)
                 for confidence, whole in over
             ):
