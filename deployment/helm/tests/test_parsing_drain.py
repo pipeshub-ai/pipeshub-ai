@@ -146,6 +146,32 @@ class ParsingDrain(unittest.TestCase):
         self.assertIn("inflightSeconds or answerSeconds (or its PARSING_DRAIN_* extraEnv entry) sets", text)
         self.assertIn(f"{WINDOW + 30 + 80} s or more", text)
 
+    def test_a_drain_value_the_chart_cannot_read_keeps_the_earlier_delay(self) -> None:
+        # An extraEnv entry with valueFrom hides its value from the chart, which then computes the other two from the
+        # delay. With the earlier 10 s they leave room for the value the pod reads (an answer window up to 70 s, say); a
+        # longer delay would shrink the computed in-flight bound below it and the service would refuse to start.
+        def value_from(name: str) -> tuple[str, ...]:
+            return (
+                "--set", f"parsing.extraEnv[0].name={name}",
+                "--set", "parsing.extraEnv[0].valueFrom.configMapKeyRef.name=drain",
+                "--set", "parsing.extraEnv[0].valueFrom.configMapKeyRef.key=seconds",
+            )
+
+        for name in ("PARSING_DRAIN_ANSWER_SECONDS", "PARSING_DRAIN_INFLIGHT_SECONDS", "PARSING_DRAIN_DELAY_SECONDS"):
+            with self.subTest(name=name):
+                spec, env = parsing_pod(*ON, *value_from(name))
+                container = next(c for c in spec["containers"] if c["name"] == "parsing")
+                self.assertEqual([e["name"] for e in container["env"]].count(name), 1)
+                if name != "PARSING_DRAIN_DELAY_SECONDS":
+                    self.assertEqual(env["PARSING_DRAIN_DELAY_SECONDS"], "10")
+                if name != "PARSING_DRAIN_INFLIGHT_SECONDS":
+                    self.assertEqual(env["PARSING_DRAIN_INFLIGHT_SECONDS"], "80")
+                if name != "PARSING_DRAIN_ANSWER_SECONDS":
+                    self.assertEqual(env["PARSING_DRAIN_ANSWER_SECONDS"], "70")
+                text = notes(*value_from(name))
+                self.assertIn("takes its value from valueFrom", text)
+                self.assertNotIn("does not hold", text)
+
     def test_a_longer_delay_does_not_shorten_the_time_a_running_parse_gets(self) -> None:
         # The answer goes out at delay + answer window after the stop signal; the parse runs through the delay too.
         for grace in (120, 300):
@@ -310,6 +336,9 @@ class ParsingDrain(unittest.TestCase):
                 text = notes(*args)
                 self.assertIn("are refused", text)
                 self.assertIn(f"{WINDOW} s", text)
+                # The correction names where the delay comes from: an extraEnv entry wins over parsing.drain.
+                via_extra_env = "parsing.extraEnv[0].name=PARSING_DRAIN_DELAY_SECONDS" in args
+                self.assertEqual("the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv" in text, via_extra_env)
         # 0 stops at once: the widest gap, so it is named too.
         self.assertIn("are refused", notes(*sets("parsing.drain.delaySeconds=0")))
         for args in (

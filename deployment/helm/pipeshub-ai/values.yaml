@@ -1602,7 +1602,8 @@ parsing:
   # windows a parse running at the stop is answered at the same time whatever the delay (grace - 40 s). The delay is shortened
   # when the grace period cannot hold it with the in-flight bound, never below 10 s (or grace - 45, down to 0), so a release
   # that does not set it always renders (NOTES says when it was shortened, and when a delay you set is shorter than that
-  # window). Values you set are refused when they do not fit.
+  # window). An extraEnv PARSING_DRAIN_* entry with valueFrom, which the chart cannot read, keeps the earlier 10 s. Values you
+  # set are refused when they do not fit.
   drain:
     delaySeconds: ""
     inflightSeconds: ""
