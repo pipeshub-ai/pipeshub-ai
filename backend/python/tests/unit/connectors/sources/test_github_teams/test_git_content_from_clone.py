@@ -425,6 +425,9 @@ async def test_a_read_is_served_from_git_while_a_full_sync_runs(rig: SyncRig) ->
     assert await repos.git.read_blob(1, new.file_hash) == b"int c;\n"
 
 
+READ_FETCH_LIMIT_S = git_sync.READ_FETCH_S
+
+
 async def test_after_a_read_fetch_stalls_reads_go_to_rest_at_once_while_it_backs_off(
     rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -451,6 +454,8 @@ async def test_after_a_read_fetch_stalls_reads_go_to_rest_at_once_while_it_backs
     # held to 0.2 s, a git fetch on a busy runner stalls out, and the back-off rightly stays.
     monkeypatch.setattr(git_sync, "READ_FETCH_S", real_limit)
     rig.host.delay_s = 0.0
+    # a real git fetch can take longer than 0.2 s on a loaded runner, so it gets the normal limit again
+    monkeypatch.setattr(git_sync, "READ_FETCH_S", READ_FETCH_LIMIT_S)
     git._read_backoff[key] = (0.0, 1)
     assert await git.fetch_blobs(repo, {files["src/b.c"].file_hash: ["src/b.c"]}) is True
     assert key not in git._read_backoff
