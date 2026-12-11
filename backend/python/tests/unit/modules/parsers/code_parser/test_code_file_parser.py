@@ -489,3 +489,31 @@ def test_a_python_file_is_never_masked_as_cython() -> None:
     assert [s.text for s in parse_code(source, "python").symbols] == [
         s.text for s in parse_code(source, "python", cython_source=False).symbols]
     assert cython.mask(source) != source  # what the .pyx path would have changed
+
+
+@pytest.mark.parametrize(("source", "names"), [
+    pytest.param(b"def a():\n    return 1\n\ndef f(ndarray[object] arr, object key not None, const char* s, int n=3):\n"
+                 b"    return arr\n\ndef b():\n    return 2\n", {"a", "f", "b"}, id="typed-parameters"),
+    pytest.param(b"def f(int n):\n    cdef int i\n    for i from 0 <= i < n:\n        g(i)\n\ndef h():\n    pass\n",
+                 {"f", "h"}, id="for-from"),
+    pytest.param(b'IF UNAME_SYSNAME == "Windows":\n    def win():\n        pass\nELIF X:\n    pass\nELSE:\n'
+                 b"    def other():\n        pass\n", {"win", "other"}, id="compile-time-if"),
+    pytest.param(b"cdef class E:\n    property public_id:\n        def __get__(self):\n            return 1\n"
+                 b"    def m(self):\n        return <object>self.x if <int>self.y else c'*'\n\ndef after(x):\n"
+                 b"    return f(&x)\n", {"E", "public_id", "m", "after"}, id="property-casts-char-address"),
+    pytest.param(b"cdef public class T(B) [\n    object TObj, type TType ]:\n    def m(self):\n        pass\n",
+                 {"T", "m"}, id="multi-line-c-names"),
+])
+def test_cython_constructs_the_python_grammar_cannot_read_are_masked(source: bytes, names: set[str]) -> None:
+    container = CodeFileParser().parse_to_blocks(source, "m.pyx", "m.pyx")
+    assert names <= {name for name in _blocks_by_name(container) if name}
+    assert "parse_error_line" not in container.blocks[-1].data
+
+
+def test_a_cython_file_with_no_definitions_is_read_as_lines() -> None:
+    """A .pxd of declarations only is no single giant block: it is tiled in line spans like a file with no grammar."""
+    source = b"".join(b"cdef extern from \"h%d.h\":\n    int f%d(int x)\n\n" % (i, i) for i in range(100))
+    container = CodeFileParser().parse_to_blocks(source, "decls.pxd", "decls.pxd")
+    spans = container.blocks[:-1]
+    assert len(spans) > 1 and max(b.data["end_line"] - b.data["start_line"] + 1 for b in spans) <= 80
+    assert "".join(b.data["text"] for b in spans) == source.decode()

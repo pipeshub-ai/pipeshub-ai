@@ -1,12 +1,14 @@
 """Cython (.pyx/.pxd) read with the Python grammar.
 
-Not a Cython grammar: ``mask`` rewrites the Cython-only statements in place, byte for byte, so the Python grammar
-reads the rest. ``cdef class C:`` becomes ``class      C:`` and ``cpdef double f(x) nogil:`` becomes
-``def          f(x)      :``, with the name at the same offset; every other ``cimport``, ``ctypedef``, ``cdef``,
-``cpdef``, ``include`` or ``DEF`` statement (with the indented body of one that opens a block) is blanked. The walker
-parses the masked bytes but reads names and text from the original ones, so a block's text is the file's own. Typed
-parameters (``int n``) are left alone: the Python grammar recovers inside a parameter list. Compile-time
-``IF``/``ELIF``/``ELSE`` blocks are not masked; the Python grammar reads them as errors around their bodies.
+Not a Cython grammar: ``mask`` rewrites the Cython-only syntax in place, byte for byte, so the Python grammar reads
+the rest. ``cdef class C:`` becomes ``class      C:``, ``cpdef double f(int n) nogil:`` becomes
+``def          f(    n)      :`` (C types before a parameter's name are blanked in every ``def``), and every other
+``cimport``, ``ctypedef``, ``cdef``, ``cpdef``, ``include`` or ``DEF`` statement (with the indented body of one that
+opens a block) is blanked. ``IF``/``ELIF``/``ELSE`` become ``if``/``elif``/``else``, ``property x:`` a class,
+``for i from 0 <= i < n:`` a ``for i in ()``, casts (``<double>x``) and address-of (``&x``) lose their operator,
+and C char literals (``c'*'``) their prefix. Names stay at their offsets: the walker parses the masked bytes but
+reads names and text from the original ones, so a block's text is the file's own. Function-pointer casts
+(``<object (*)(double)>f``) are not masked.
 """
 from __future__ import annotations
 
@@ -17,9 +19,21 @@ __all__ = ["mask"]
 _STATEMENT = re.compile(
     rb"[ \t]*(?:cimport\b|from[ \t]+[\w.]+[ \t]+cimport\b|cp?def\b|ctypedef\b|include[ \t]+['\"]|DEF\b)")
 # `[object AObj, type AType]` names the C structs of a public extension type.
-_CLASS = re.compile(rb"cdef[ \t]+(?:(?:public|api|readonly|final)[ \t]+)*class\b[ \t]*\w+[ \t]*(?P<c_names>\[[^\]\n]*\])?")
+_CLASS = re.compile(rb"cdef[ \t]+(?:(?:public|api|readonly|final)[ \t]+)*class\b[ \t]*\w+[ \t]*(?:\([^)]*\)[ \t]*)?(?P<c_names>\[[^\]]*\])?")
 # The return type may hold brackets: `cdef int[:] f(`, `cdef np.ndarray[double, ndim=2] f(`.
 _FUNCTION = re.compile(rb"cp?def\b(?:[^(\n#:=\[]|\[[^\]\n]*\])*?\b(?P<name>[A-Za-z_]\w*)[ \t]*\(")
+_DEF = re.compile(rb"(?:async[ \t]+)?def[ \t]+\w+[ \t]*\(")
+_FOR_FROM = re.compile(rb"for[ \t]+\w+[ \t]+(?P<clause>from\b[^:\n]*?)[ \t]*:")
+_COMPILE_TIME = re.compile(rb"(?:IF|ELIF|ELSE)\b")
+_PROPERTY = re.compile(rb"property[ \t]+\w+[ \t]*:")
+# A cast (`<double>x`, `<ndarray[object]>v`, `<char*>p`, `<Foo?>o`) or an address-of, where an operand starts.
+_CAST = re.compile(
+    rb"<[ \t]*(?:[A-Za-z_][\w.]*[ \t]+)*?[A-Za-z_][\w.]*(?:\[[^\]\n]*\])?[ \t\*]*\??[ \t]*>|&(?=[ \t]*[A-Za-z_(])")
+# Words after which an operand starts, so a `<` there opens a cast.
+_OPERAND_FOLLOWS = re.compile(
+    rb"(?:^|\W)(?:if|elif|while|return|yield|and|or|not|in|is|else|assert|await|lambda|print)$")
+# The parameter's name: the last identifier, before an optional `not None` / `or None`.
+_PARAM_NAME = re.compile(rb"([A-Za-z_]\w*)\s*(?:(?:not|or)\s+None\s*)?$")
 _OPEN, _CLOSE = frozenset(b"([{"), frozenset(b")]}")
 
 
@@ -96,6 +110,48 @@ def _closing(code: bytes, open_pos: int, end: int) -> int:
     return -1
 
 
+def _top_level(code: bytes, start: int, end: int, byte: int) -> int:
+    """The first *byte* outside brackets in ``code[start:end]``, or -1."""
+    depth = 0
+    for pos in range(start, end):
+        if code[pos] in _OPEN:
+            depth += 1
+        elif code[pos] in _CLOSE:
+            depth -= 1
+        elif code[pos] == byte and depth == 0:
+            return pos
+    return -1
+
+
+def _untype_parameters(code: bytes, out: bytearray, open_pos: int, close_pos: int) -> None:
+    """Blank the C type before each parameter's name (`ndarray[object] arr`, `const char* s`, `object key not None`),
+    keeping names, defaults and Python annotations."""
+    start = open_pos + 1
+    while start < close_pos:
+        comma = _top_level(code, start, close_pos, ord(","))
+        end = close_pos if comma < 0 else comma
+        equals = _top_level(code, start, end, ord("="))
+        head_end = end if equals < 0 else equals
+        name = _PARAM_NAME.search(code, start, head_end) if _top_level(code, start, head_end, ord(":")) < 0 else None
+        if name and code[start:name.start()].strip() not in (b"", b"*", b"**"):
+            _blank(out, start, name.start())
+            _blank(out, name.end(1), head_end)
+        start = end + 1
+
+
+_C_CHAR = re.compile(rb"(?<![\w.])c(?=['\"])")  # a C char literal, `c'*'`
+
+
+def _uncast(code: bytes, out: bytearray, start: int, end: int) -> None:
+    for match in _C_CHAR.finditer(code, start, end):
+        out[match.start()] = 0x20
+    for match in _CAST.finditer(code, start, end):
+        before = code[start:match.start()].rstrip()
+        if before and (before[-1:].isalnum() or before[-1:] in b"_)]\"'") and not _OPERAND_FOLLOWS.search(before):
+            continue  # an operand precedes it: a comparison or a bitwise and
+        _blank(out, match.start(), match.end())
+
+
 def mask(src: bytes) -> bytes:
     """*src* with its Cython-only statements rewritten for the Python grammar, the same length and line count."""
     code = _skeleton(src)
@@ -103,10 +159,19 @@ def mask(src: bytes) -> bytes:
     pos, size = 0, len(src)
     while pos < size:
         line_end = _statement_end(code, pos)
+        start = pos + _indent(code, pos)
         if not _STATEMENT.match(code, pos):
+            _uncast(code, out, start, line_end)
+            if (header := _DEF.match(code, start)) and (close := _closing(code, header.end() - 1, line_end)) >= 0:
+                _untype_parameters(code, out, header.end() - 1, close)
+            elif (loop := _FOR_FROM.match(code, start)) and len(loop.group("clause")) >= 5:
+                out[loop.start("clause"):loop.end("clause")] = b"in ()".ljust(len(loop.group("clause")))
+            elif keyword := _COMPILE_TIME.match(code, start):
+                out[start:keyword.end()] = code[start:keyword.end()].lower()
+            elif _PROPERTY.match(code, start):
+                out[start:start + 8] = b"class   "
             pos = line_end + 1
             continue
-        start = pos + _indent(code, pos)
         cls = _CLASS.match(code, start)
         func = _FUNCTION.match(code, start)
         close = _closing(code, func.end() - 1, line_end) if func else -1
@@ -119,6 +184,8 @@ def mask(src: bytes) -> bytes:
         elif func and colon >= 0:
             out[start:func.start("name")] = b"def".ljust(func.start("name") - start)
             _blank(out, close + 1, colon)  # `nogil`, `except *`, `noexcept`, `with gil` before the colon
+            _untype_parameters(code, out, func.end() - 1, close)
+            _uncast(code, out, colon + 1, line_end)
         else:
             _blank(out, start, line_end)
             if code[start:line_end].rstrip().endswith(b":"):
