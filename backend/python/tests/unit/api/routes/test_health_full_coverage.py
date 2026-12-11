@@ -5,6 +5,15 @@ import pytest
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
+@pytest.fixture(autouse=True)
+def _stand_in_provider_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests drive the routes' plumbing with stand-in provider names ("openai", "bad"); the refusal of a
+    provider the registry does not list is tested in test_health_missing_credentials.py."""
+    from app.api.routes import health
+
+    monkeypatch.setattr(health, "_unknown_provider_refusal", lambda _model_type, _config: None)
+
+
 MODULE = "app.api.routes.health"
 
 

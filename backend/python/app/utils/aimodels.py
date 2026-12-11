@@ -745,6 +745,20 @@ def _bedrock_embeddings_class() -> type:
     return _DocumentTypedBedrockEmbeddings
 
 
+def bedrock_region(configuration: Mapping[str, Any]) -> str | None:
+    """The region a Bedrock client is built for: the model's own, else the one this server's AWS setup names
+    (``AWS_DEFAULT_REGION`` or the AWS config file). None when neither names one.
+
+    A blank region must not reach boto3: it builds ``https://bedrock-runtime..amazonaws.com`` from it.
+    """
+    region = str(configuration.get("region") or "").strip()
+    if region:
+        return region
+    import botocore.session
+
+    return str(botocore.session.get_session().get_config_variable("region") or "").strip() or None
+
+
 def _create_bedrock_client(
     configuration: Mapping[str, Any], *, allow_ambient: bool, service_name: str = "bedrock-runtime",
     sdk_retries: int | None = None,
@@ -762,7 +776,7 @@ def _create_bedrock_client(
     """
     import boto3
 
-    region = configuration.get("region") or os.environ.get("AWS_DEFAULT_REGION")
+    region = bedrock_region(configuration)
     # Optional: a private endpoint for the runtime service (for example an interface VPC endpoint). Empty keeps the regional endpoint.
     # The control-plane client keeps its own endpoint: it is a different service with its own address.
     endpoint_url = (configuration.get("endpoint_url") or "").strip() if service_name == "bedrock-runtime" else ""
@@ -1292,7 +1306,7 @@ def _get_embedding_model_impl(
         return _bedrock_embeddings_class()(
             model_id=model_name,
             client=bedrock_client,
-            region_name=configuration.get("region"),
+            region_name=bedrock_region(configuration),
         )
 
     elif provider == EmbeddingProvider.SENTENCE_TRANSFOMERS.value:
@@ -2605,7 +2619,7 @@ def _get_generator_model_impl(
             model_id=model_name,
             client=bedrock_client,
             bedrock_client=bedrock_control_client,
-            region_name=configuration.get("region"),
+            region_name=bedrock_region(configuration),
             provider=provider_in_bedrock,
         )
         if additional_fields:
