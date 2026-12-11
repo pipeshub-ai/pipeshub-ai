@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
 from app.config.file_types import FILE_TYPES, Route, by_mime
-from app.modules.ocr.pipeline import _in_worker, _ocr_slot
+from app.modules.ocr.pipeline import _document_slot, _in_worker
 from app.modules.ocr.result import MEMORY_LIMIT
 
 if TYPE_CHECKING:
@@ -157,8 +157,16 @@ def frames_as_pdf(
 
 async def read_image(image: bytes, provider: OcrProvider, limits: OcrLimits, logger: logging.Logger) -> ImageText:
     """The text ``provider`` reads in each frame of ``image``, within ``limits``."""
-    # The conversion holds the slot too: it decodes the frames, the largest memory use on this route.
-    async with _ocr_slot(limits.max_concurrent):
+    # A picture's engine is a document's: it is admitted as one (a slot, the container-wide job slot and the memory
+    # its engine takes, promised until it is done), before the conversion, which decodes the frames, the largest
+    # memory use on this route.
+    async with _document_slot(limits) as slot:
+        if not await slot.admit():  # no slot the container can give, or the memory is not free: nothing is decoded
+            # Refused before it was opened, so its frame count is not known: the log says so (no ``frames``), and the
+            # result stands for the whole image as one unit, which is what its caller (``events/processor.py``) reads:
+            # nothing read, and the reason.
+            logger.info("ocr.image", extra={"frames_read": 0, "refused": MEMORY_LIMIT})
+            return ImageText(1, (), {1: MEMORY_LIMIT})
         pdf, kept, skipped, count = await _in_worker(  # type: ignore[misc]
             frames_as_pdf, image, limits.max_pages, limits.max_page_mpixels, limits.max_ocr_mpixels,
             limits.memory_bytes, label="ocr-image", size=len(image),

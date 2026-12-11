@@ -121,6 +121,11 @@ pytest tests/unit -m stress                                       # what stress-
 
 Service-backed folders and their environment variables are listed in the workflow that runs them (`backend-matrix.yml`, `pg-runtime.yml`, `permission-conformance.yml`).
 
+The modules shard of `unit-test.yml` also runs two OCR lanes with the real engines installed:
+
+- `tests/unit/modules/ocr/real_tools` with `PIPESHUB_REQUIRE_OCR_TOOLS=1`, so a missing tool fails instead of skipping; the repo-root `scripts/assert_no_skips.py` then checks each suite's test count.
+- `tests/unit/modules/ocr/memory_limit` inside a real memory limit: `scripts/run_in_memory_limit.sh 1500` (repo root) starts a systemd scope (MemoryMax, no swap, OOMPolicy=continue so an OOM kill inside it ends only that process) as the runner's user, and the script refuses to run unless the limit, the swap cap and the uid hold. It runs with `--noconftest`, so nothing the shared conftest loads counts against the limit; the documents come from `python -m tests.unit.modules.ocr.memory_limit.test_ocr_under_a_memory_limit DIR`, made before the scope starts. A plain `pytest` run skips it.
+
 ## Keeping this file true
 
 When you change `conftest.py`, a helper named here, a marker, the coverage floor, a workflow that runs these tests, or a rule, decision or checklist step here, update this file in the same PR. Cite files and symbols, not line numbers.
