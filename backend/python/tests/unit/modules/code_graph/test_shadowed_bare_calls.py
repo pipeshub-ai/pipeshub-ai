@@ -92,6 +92,30 @@ async def test_a_class_body_name_shadows_the_body_itself(graph, index_file) -> N
     assert not {c for c in callers if c.startswith("field:")}, callers  # `h = g()` calls Holder's own `g`
 
 
+SAME_NAMED_METHOD = b'''
+def simplify(expr, **kwargs):
+    return expr
+
+
+class Expr:
+    def simplify(self, **kwargs):
+        return simplify(self, **kwargs)
+
+    def other(self):
+        return simplify(self)
+'''
+
+
+async def test_a_bare_call_in_a_method_is_the_module_function_not_a_same_named_method(graph, index_file) -> None:
+    # sympy: `Expr.simplify` returns `simplify(self, ...)`; the bare name skips the class body, so it is the module
+    # function, never the method itself (no edge at all: the method and the function were two same-file candidates).
+    await index_file("recS", "app/simplify.py", SAME_NAMED_METHOD, "python")
+    await _build(graph)
+    edges = {(e["_from"].partition("/")[2], e["_to"].partition("/")[2]) for e in graph.code_edges(CALLS)}
+    assert _callers_of(graph, edges, "function:simplify") == {"method:Expr.simplify", "method:Expr.other"}
+    assert not _callers_of(graph, edges, "method:Expr.simplify")
+
+
 TS = b'''
 import { helper } from "./helpers";
 
