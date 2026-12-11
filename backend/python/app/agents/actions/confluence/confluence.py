@@ -17,6 +17,7 @@ from app.agents.actions.confluence.attachments import (
 )
 from app.agents.actions.util.attachment_delivery import attachment_display_parameter, has_text
 from app.agents.actions.util.attachments import attachment_record_ids_parameter
+from app.agents.actions.util.error_log import clip_for_log
 from app.agents.actions.util.tool_summaries import (
     args_template,
     entity_summary,
@@ -557,7 +558,7 @@ class Confluence:
         else:
             # Fix: response.text is a method, not a property - must call it
             error_text = response.text() if hasattr(response, 'text') else str(response)
-            logger.error(f"HTTP error {response.status}: {error_text}")
+            logger.error(f"HTTP error {response.status}: {clip_for_log(error_text)}")
             return False, json.dumps({
                 "error": f"HTTP {response.status}",
                 "details": error_text

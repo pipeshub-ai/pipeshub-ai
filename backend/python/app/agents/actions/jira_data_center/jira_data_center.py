@@ -26,6 +26,7 @@ from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.util.attachment_delivery import attachment_display_parameter, has_text
 from app.agents.actions.util.attachments import attachment_record_ids_parameter
+from app.agents.actions.util.error_log import clip_for_log
 from app.agents.actions.util.tool_summaries import (
     args_template,
     confirmation,
@@ -481,7 +482,7 @@ class JiraDataCenter:
             if guidance:
                 error_response["guidance"] = guidance
 
-        logger.error(f"HTTP error {response.status}: {error_text}")
+        logger.error(f"HTTP error {response.status}: {clip_for_log(error_text)}")
         return False, json.dumps(error_response)
 
     def _get_error_guidance(self, status_code: int) -> Optional[str]:
