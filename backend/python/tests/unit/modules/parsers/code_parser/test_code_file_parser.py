@@ -166,6 +166,33 @@ def test_decode_source_reads_windows_1252(raw: bytes, expected: str) -> None:
     assert decode_source(raw) == expected.encode("utf-8")
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param("# -*- coding: koi8-r -*-\ns = 'Привет'\n".encode("koi8-r"),
+                     "# -*- coding: koi8-r -*-\ns = 'Привет'\n", id="koi8-r"),
+        pytest.param("#!/usr/bin/env python\n# vim: set fileencoding=latin-1 :\n# \x81\n".encode("latin-1"),
+                     "#!/usr/bin/env python\n# vim: set fileencoding=latin-1 :\n# \x81\n", id="latin-1-line-2"),
+        pytest.param("# coding: no-such-codec\n# café\n".encode("cp1252"), "# coding: no-such-codec\n# café\n",
+                     id="unknown-codec"),
+        pytest.param("\n\n# coding: koi8-r\n# ж\n".encode("koi8-r"), "\n\n# coding: koi8-r\n# Ö\n",
+                     id="cookie-past-line-2"),
+    ],
+)
+def test_decode_source_honours_a_pep_263_coding_declaration(raw: bytes, expected: str) -> None:
+    """A file that is not UTF-8 is read in the encoding its first two lines declare (PEP 263); a cookie further
+    down, or a codec Python does not know, leaves the Windows-1252 fallback."""
+    assert decode_source(raw).decode("utf-8") == expected
+
+
+def test_a_declared_encoding_keeps_block_text_and_offsets() -> None:
+    raw = "# -*- coding: koi8-r -*-\ndef привет():\n    return 'мир'\n\ndef other():\n    return 1\n".encode("koi8-r")
+    container = CodeFileParser().parse_to_blocks(raw, "m.py", "m.py", "python")
+    named = _blocks_by_name(container)
+    assert named["привет"].data["text"].endswith("def привет():\n    return 'мир'\n\n")
+    assert named["other"].data["start_line"] == 5
+
+
 @pytest.mark.asyncio
 async def test_parse_uses_the_extension_it_was_given_when_the_name_has_none() -> None:
     """The parsing service picks this parser by extension. A record whose name
