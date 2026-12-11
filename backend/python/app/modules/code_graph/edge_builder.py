@@ -2499,9 +2499,10 @@ class _Builder:
         # named import; the named one always wins here. Follow the order if such packages show up.
         star_hits: set[str] = set()
         record = self.index.record_by_file.get(file_path)
-        for block_id in self.index.blocks_by_record.get(record, ()):
+        # Last first: of two named imports of the name, the later is the package's binding.
+        for block_id in reversed(self.index.blocks_by_record.get(record, ())):
             row = self.index.rows.get(block_id)
-            for fact in row.pending_edges if row else ():
+            for fact in reversed(row.pending_edges) if row else ():
                 if fact.get("relation") != RecordRelations.IMPORTS.value:
                     continue
                 star = fact.get("toName") == _STAR
@@ -3374,10 +3375,12 @@ async def _write_external_refs(graph_provider: IGraphDBProvider, builder: _Build
 
 
 def _resolve(builder: _Builder, index: SymbolIndex, reresolve: set[str]) -> list[tuple]:
+    # In source order, as the full build's: `rows` is in scan order, so the last of two imports of a name differed.
     work = [
         (block_id, fact)
-        for block_id, row in index.rows.items() if row.record_id in reresolve
-        for fact in row.pending_edges
+        for record_id in sorted(reresolve)
+        for block_id in index.blocks_by_record.get(record_id, ())
+        for fact in index.rows[block_id].pending_edges
     ]
     builder.result.pending_edges_seen = len(work)
     builder.resolve_imports(work)

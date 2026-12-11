@@ -35,6 +35,9 @@ FILES = {
     "py/main.py": "from py.a import helper\n\nX = 1\n\nfrom py.b import helper\n\n\ndef go():\n    return helper()\n",
     "py/late.py": ("from py.a import helper\n\n\ndef go():\n    return helper()\n\n\n"
                    "from py.b import helper\n\n\ndef go2():\n    return helper()\n"),
+    # Python: a package re-exports `helper` twice; its last import is what `from py.reexp import helper` gets.
+    "py/reexp/__init__.py": "from py.a import helper\n\n\ndef between():\n    return 0\n\n\nfrom py.b import helper\n",
+    "py/use_reexp.py": "from py.reexp import helper\n\n\ndef go():\n    return helper()\n",
     # Python: a star re-export of two same-named definitions, overload stubs, a test-file twin.
     "py/pkg/__init__.py": "from py.pkg.x import *\nfrom py.pkg.y import *\n",
     "py/pkg/x.py": "def run():\n    return 1\n\n\nclass K:\n    def m(self):\n        return 1\n",
@@ -77,8 +80,9 @@ FILES = {
 }
 
 
-async def _edges(salt: str, seed: int) -> set[str]:
-    """The code edges of a build, named by file and qualified name (record ids differ run to run)."""
+async def _edges(salt: str, seed: int, touched: tuple[str, ...] = ()) -> set[str]:
+    """The code edges of a build, named by file and qualified name (record ids differ run to run). With *touched*,
+    an incremental build of those files follows the full one."""
     graph, parser = FakeGraphProvider(), CodeFileParser()
     files = list(FILES.items())
     random.Random(seed).shuffle(files)
@@ -95,6 +99,9 @@ async def _edges(salt: str, seed: int) -> set[str]:
             block_containers=container,
         )
     await build_code_graph_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph)
+    if touched:
+        await build_code_graph_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph,
+                                     touched_record_ids={rid for rid, p in graph.code_files.items() if p in touched})
 
     def name(node: str) -> str:
         block = graph.blocks.get(node.partition("/")[2])
@@ -121,10 +128,18 @@ async def test_the_ties_go_to_the_body_the_first_definition_and_the_last_import(
     assert {
         "py/main.py::function:go -CALLS/import-binding-> py/b.py::function:helper",
         "py/late.py::function:go2 -CALLS/import-binding-> py/b.py::function:helper",
+        "py/use_reexp.py::function:go -CALLS/import-binding-> py/b.py::function:helper",
         "src/main/java/com/x/Main.java::method:Main.go -CALLS/receiver-type-> src/main/java/com/x/Util.java::method:Util.f",
         "cs/Main.cs::method:X.Main.Go -CALLS/receiver-type-> cs/Util.cs::method:X.Util.F",
         "web/main.ts::function:go -CALLS/receiver-type-> web/shape.ts::method:Shape.area#3",
     } <= edges
+
+
+async def test_an_incremental_build_keeps_the_full_builds_edges() -> None:
+    for run in range(4):
+        want = await _edges(f"inc{run}", run)
+        got = await _edges(f"inc{run}", run, ("py/late.py", "py/main.py", "py/reexp/__init__.py", "py/use_reexp.py"))
+        assert got == want, f"run {run}\n{_diff(want, got)}"
 
 
 @pytest.mark.timeout(120)

@@ -55,7 +55,7 @@ PARSER_VERSION = "2026.12.9"
 # 2026.12.9: Python bases through a bound module's re-exports (`models.Model`); a name's shadowed definitions
 # are no targets.
 # 2026.12.11: ties go the same way every build: an overload's body wins, then the first declared;
-# a file's blocks in source order.
+# a file's blocks in source order, in incremental builds too; a package's later named re-export of a name wins.
 EDGE_RULES_VERSION = "2026.12.11"
 
 # What a code record embeds besides its blocks (class header units, the residue unit). It is folded into code
