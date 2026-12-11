@@ -81,6 +81,8 @@ def _statement_end(code: bytes, start: int) -> int:
     for pos in range(start, size):
         byte = code[pos]
         if byte == 0x0A:
+            if code[pos - 1:pos] == b"\\" or code[pos - 2:pos] == b"\\\r":
+                continue  # a backslash continuation (the skeleton keeps no backslash of a string or comment)
             if depth <= 0:
                 return pos
             nl = code.find(b"\n", pos + 1)
@@ -151,7 +153,8 @@ def _uncast(code: bytes, out: bytearray, start: int, end: int) -> None:
         while last >= start and code[last] in b" \t\n\r\x0b\x0c":
             last -= 1
         if last >= start and (code[last:last + 1].isalnum() or code[last] in b"_)]\"'") and not (
-                # The longest keyword is 6 bytes; a window from start - 1 still sees the `\W` before it.
+                # The longest keyword is 6 bytes. Same as searching the whole prefix only because code[start - 1]
+                # is a non-word byte (indentation, a newline or a header's colon), which mask() guarantees.
                 _OPERAND_FOLLOWS.search(code, max(start - 1, last - 7, 0), last + 1)):
             continue  # an operand precedes it: a comparison or a bitwise and
         _blank(out, match.start(), match.end())

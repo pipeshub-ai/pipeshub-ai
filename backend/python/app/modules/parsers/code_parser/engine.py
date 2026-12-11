@@ -3222,7 +3222,7 @@ def _trailer_only(rest: bytes) -> bool:
     """Whether the rest of a line holds nothing but a `;` or `,` and a comment that ends on it."""
     rest = rest.strip().lstrip(b";,").strip()
     # One block comment only: `/*a*/ int x = f(); /*b*/` has code between two.
-    return not rest or rest.startswith((b"#", b"//")) or (rest.startswith(b"/*") and rest.find(b"*/") == len(rest) - 2)
+    return not rest or rest.startswith((b"#", b"//")) or (rest.startswith(b"/*") and rest.find(b"*/", 2) == len(rest) - 2)
 
 
 def _line_spans(source: bytes, language: str) -> ParsedFile:
@@ -3287,8 +3287,9 @@ def parse_code(source: bytes, language: str, *, cython_source: bool = False) -> 
     parsed = walker.walk(tree.root_node)
     if cython_source and not any(sym.name for sym in parsed.symbols):
         # Declarations only (a .pxd), or a file the mask could not make readable: whole lines, not one giant block.
-        # Its imports and calls stay, attributed to the line spans below.
-        parsed.symbols = _line_spans(source, cfg.name).symbols
+        if tree.root_node.has_error:
+            return _line_spans(source, cfg.name)  # facts from a tree the mask could not repair are noise
+        parsed.symbols = _line_spans(source, cfg.name).symbols  # its imports and calls stay, on the line spans
 
     # A partially-broken file still yields usable definitions above the break;
     # record where parsing degraded so callers can judge the result.
