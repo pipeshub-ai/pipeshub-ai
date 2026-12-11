@@ -1177,6 +1177,7 @@
     "copiedAsText": "已复制为纯文本",
     "citations": "引用",
     "citationUnavailable": "您无法访问此来源",
+    "citationDeleted": "来源已删除",
     "artifactUnavailable": "您无法访问此文件",
     "showMoreCitations_one": "显示另外 {{count}} 条引用",
     "showMoreCitations_other": "显示另外 {{count}} 条引用",
@@ -8379,6 +8380,7 @@
       "partial": "部分链接组无法加载。请重试。"
     },
     "title": "代码图谱",
+    "knowledgeTitle": "知识图谱",
     "ui": {
       "back": "后退",
       "forward": "前进",
@@ -8448,8 +8450,21 @@
       "relationshipsHint": "点击一项，仅显示这些链接。",
       "familiesLabel": "显示的链接",
       "moreRow": "显示更多",
+      "moreCount": "还有 {{n}} 个",
+      "help": "关于此视图",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "图",
+      "hideDetails": "隐藏详情",
+      "showDetails": "显示详情",
+      "backHint": "在此之前打开的节点",
+      "forwardHint": "在此之后打开的节点",
+      "collapse": "收起",
+      "includeTestsShort": "测试",
+      "nodeMenu": "节点菜单",
+      "rightClick": "右键单击",
+      "zoomTo": "缩放到节点",
+      "loadMore": "加载更多"
     },
     "capped": "图中只显示此视图的一部分，表格列出全部内容。",
     "crowded": "此视图越来越拥挤。请用筛选器缩小范围。",
@@ -8537,6 +8552,58 @@
       "CONTAINS": {
         "out": "包含",
         "in": "位于"
+      },
+      "PARENT_CHILD": {
+        "out": "包含",
+        "in": "位于其中"
+      },
+      "userAppRelation": {
+        "out": "可访问",
+        "in": "被访问于"
+      },
+      "memberOf": {
+        "out": "属于",
+        "in": "成员"
+      },
+      "mentionsEntity": {
+        "out": "提及",
+        "in": "被提及于"
+      },
+      "belongsToTopic": {
+        "out": "属于主题",
+        "in": "主题涵盖"
+      },
+      "belongsToCategory": {
+        "out": "属于分类",
+        "in": "分类涵盖"
+      },
+      "belongsToLanguage": {
+        "out": "属于语言",
+        "in": "语言涵盖"
+      },
+      "belongsToDepartment": {
+        "out": "属于部门",
+        "in": "部门涵盖"
+      },
+      "ATTACHMENT": {
+        "out": "有附件",
+        "in": "附于"
+      },
+      "SIBLING": {
+        "out": "同级于",
+        "in": "同级于"
+      },
+      "LINKED_TO": {
+        "out": "链接到",
+        "in": "被链接自"
+      },
+      "CREATED_BY": {
+        "out": "创建者",
+        "in": "创建了"
+      },
+      "AUTHORED_BY": {
+        "out": "作者",
+        "in": "撰写了"
       }
     },
     "code": {
@@ -8544,7 +8611,15 @@
       "loading": "正在加载代码…",
       "failed": "无法加载代码。",
       "open": "在代码库中打开",
-      "atLine": "第 {{n}} 行的代码"
+      "atLine": "第 {{n}} 行的代码",
+      "lead": "无需知道名称。打开下方的起点，图谱会从那里开始绘制。",
+      "noRepos": "尚未同步任何代码库。请连接代码库，等待同步完成后再回到这里。",
+      "finding": "正在查找此代码库的起点…",
+      "noStart": "此代码库中暂时没有可打开的内容。",
+      "optionalSearch": "如果已经知道名称，可以直接搜索。",
+      "directions": "“两者”同时显示两个方向。“被谁使用”只显示使用它的代码。“使用了”只显示它使用的代码。后退和前进可在已打开的节点之间切换。",
+      "searchTitle": "查找代码",
+      "startTitle": "或从仓库开始"
     },
     "path": {
       "start": "查找连接方式",
@@ -8557,6 +8632,51 @@
       "none": "在你可以看到的代码中，没有 6 步以内的路径连接这两者。",
       "limited": "搜索在检查完所有链接之前就停止了，在已检查的范围内没有找到路径。两者仍可能在更远处相连。",
       "back": "返回图"
+    },
+    "knowledge": {
+      "why": "为什么我能看到这个？",
+      "step": "步骤",
+      "tab": "知识",
+      "codeTab": "代码",
+      "lead": "从你自己或搜索开始，图会一步步扩展。",
+      "search": "搜索记录、人员、主题",
+      "finding": "查找中…",
+      "find": "查找",
+      "me": "我",
+      "apps": "从应用开始",
+      "none": "没有你可以查看的匹配项。",
+      "searchFailed": "无法完成搜索。",
+      "related": "相关",
+      "relatedLoading": "正在查找相邻项…",
+      "relatedFailed": "无法加载相邻项。",
+      "relatedEmpty": "一步之内没有其他你可以查看的内容。",
+      "open": "在图中打开",
+      "group": {
+        "in": "入链",
+        "out": "出链"
+      },
+      "links": "链接",
+      "folder": "文件夹",
+      "file": "文件",
+      "emptyNode": "这里面还没有内容。",
+      "connector": {
+        "KB": "集合"
+      },
+      "kind": {
+        "record_group": "群组",
+        "topic": "主题",
+        "category": "类别",
+        "subcategory": "子类别",
+        "department": "部门",
+        "language": "语言",
+        "named_entity": "命名实体",
+        "user": "人员",
+        "person": "人员",
+        "team": "团队",
+        "group": "群组",
+        "role": "角色"
+      },
+      "retry": "重试"
     }
   },
   "accessNotice": {
@@ -11341,7 +11461,9 @@
     "graceKeyEnded": "您的许可证密钥已于 {{ended}} 到期。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
     "openLicensePage": "打开许可证设置",
     "seatsOver": "您的安装有 {{used}} 名活跃用户；您的许可证涵盖 {{seats}} 名。在 {{date}} 之前仍可添加新用户。",
-    "seatsRefusing": "您的安装用户数已超出许可证范围。在您移除用户或安装支持更多用户的密钥之前，无法添加新用户。"
+    "seatsRefusing": "您的安装用户数已超出许可证范围。在您移除用户或安装支持更多用户的密钥之前，无法添加新用户。",
+    "syncEndingKeyEnded": "您的许可证密钥已于 {{ended}} 到期。其宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
+    "syncEndingKeyEnds": "您的许可证密钥将于 {{ended}} 到期。加上其宽限期，全公司连接器会继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。"
   },
   "apiError": {
     "cancelled": "请求已取消。",

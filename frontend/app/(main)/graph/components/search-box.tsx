@@ -21,6 +21,8 @@ export interface SearchBoxProps {
   includeTests: boolean;
   /** A repository to start in (from a link). */
   initialRepo?: string | null;
+  /** Set from outside, for example when a repository name in the start screen is clicked. */
+  pinnedRepo?: string | null;
   onPick: (pick: SearchPick) => void;
   api?: SearchBoxApi;
   /** Milliseconds to wait after typing before asking. */
@@ -57,7 +59,7 @@ export function rankHits(matches: SearchMatch[], pattern: string): SearchMatch[]
  * one the caller can read, so no name is offered that they could not. A failed search says so and
  * never reads as "no matches".
  */
-export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, debounceMs = 250, focusSignal }: SearchBoxProps) {
+export function SearchBox({ includeTests, initialRepo, pinnedRepo, onPick, api = GraphApi, debounceMs = 250, focusSignal }: SearchBoxProps) {
   const { t } = useTranslation();
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -73,6 +75,8 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
   const [active, setActive] = useState(-1);
   const [dismissed, setDismissed] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const pinned = useRef(pinnedRepo);
+  pinned.current = pinnedRepo;
 
   useEffect(() => {
     let alive = true;
@@ -80,8 +84,12 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
       (list) => {
         if (!alive) return;
         setRepos(list);
-        // A repository the link named that is not in the readable list is ignored, not shown as a blank choice.
-        setRepo((current) => (list.some((r) => r.repo === current) ? current : list.length === 1 ? list[0].repo : ''));
+        // The repository already open wins. A name the link gave that is not readable is ignored.
+        setRepo((current) => {
+          const want = pinned.current;
+          if (want && list.some((r) => r.repo === want)) return want;
+          return list.some((r) => r.repo === current) ? current : list.length === 1 ? list[0].repo : '';
+        });
       },
       () => alive && setReposFailed(true),
     );
@@ -89,6 +97,10 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
       alive = false;
     };
   }, [api]);
+
+  useEffect(() => {
+    if (pinnedRepo) setRepo(pinnedRepo);
+  }, [pinnedRepo]);
 
   useEffect(() => {
     // `/` goes to the search; with no repository chosen yet it goes to the repository choice instead.
@@ -176,7 +188,7 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
         </Select.Root>
         <TextField.Root
           ref={input}
-          style={{ flex: 1, minWidth: 220 }}
+          style={{ flex: '1 1 220px', minWidth: 0 }}
           value={query}
           placeholder={repo ? t('graph.ui.search.placeholder') : t('graph.ui.search.chooseFirst')}
           aria-label={t('graph.ui.search.label')}
@@ -197,8 +209,8 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
       </Flex>
       {reposFailed ? <Text size="1" color="red">{t('graph.error.unavailable')}</Text> : null}
       {repos && repos.length === 0 ? <Text size="1" color="gray">{t('graph.ui.search.noRepos')}</Text> : null}
-      {/* Hints and results messages float under the box, so they never push the toolbar and the graph around. */}
-      <div role="status" aria-live="polite" style={{ position: 'absolute', top: '100%', left: 0, zIndex: 19, background: 'var(--color-background)', borderRadius: 'var(--radius-2)' }}>
+      {/* Hints and results messages sit in the flow under the box (an empty region takes no room), so they never lie over the line below. */}
+      <div role="status" aria-live="polite" style={{ display: 'contents' }}>
         {state === 'idle' && repo && query.trim().length === 1 ? <Text size="1" color="gray">{t('graph.ui.search.minChars')}</Text> : null}
         {state === 'failed' ? <Text size="1" color="red">{t('graph.error.unavailable')}</Text> : null}
         {/* No match shown is not "no match" when the server held some back. */}

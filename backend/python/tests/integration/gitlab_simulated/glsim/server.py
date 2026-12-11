@@ -278,7 +278,7 @@ class Api:
              "page", "per_page", "pagination", "cursor", "scope"})
         add("GET", rf"/api/v4/projects/{P}/issues/(?P<iid>\d+)", self.issue, set())
         add("GET", rf"/api/v4/projects/{P}/issues/(?P<iid>\d+)/notes", self.issue_notes,
-            {"page", "per_page", "sort", "order_by"})
+            {"page", "per_page", "sort", "order_by", "activity_filter"})
         add("GET", rf"/api/v4/projects/{P}/milestones", self.milestones, {"include_ancestors", "state", "page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/iterations", self.iterations, {"include_ancestors", "state", "page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests", self.mrs,
@@ -286,7 +286,7 @@ class Api:
              "page", "per_page", "scope"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)", self.mr, set())
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/notes", self.mr_notes,
-            {"page", "per_page", "sort", "order_by"})
+            {"page", "per_page", "sort", "order_by", "activity_filter"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/changes", self.mr_changes, {"access_raw_diffs"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/commits", self.mr_commits, {"page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/repository/branches", self.branches, {"search", "page", "per_page"})
@@ -521,6 +521,9 @@ class Api:
     def _notes(self, me: User, item: Any, q: dict[str, str], path: str) -> Any:  # noqa: ANN401
         p = item.project
         notes = [n for n in item.notes if not n.internal or self.gl.can_read_internal_note(me, p)]
+        activity = q.get("activity_filter", "all_notes")  # the spec layer refused any other value
+        if activity != "all_notes":
+            notes = [n for n in notes if n.system == (activity == "only_activity")]
         key = q.get("order_by") or "created_at"
         notes.sort(key=lambda n: (getattr(n, key), n.id), reverse=(q.get("sort") or "desc") == "desc")
         chunk, h = self.paginate(notes, q, path)

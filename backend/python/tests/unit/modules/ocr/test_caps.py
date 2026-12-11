@@ -141,11 +141,15 @@ def test_an_engine_job_stops_between_pages_once_its_resident_memory_passes_the_b
 ) -> None:
     """The engines read in the parse worker itself. Once the job has added more than ``OCR_MEMORY_MB`` of resident
     memory, the pages left are not read and say ``memory_limit``; the pages read are kept."""
-    held: list[bytearray] = []
+    # The process's resident memory, as ``resident_budget`` reads it: a number the test moves. Real memory would make the test depend on the
+    # host's allocator (a freed block of the size is reused and nothing grows) and on what else the process holds; the reading itself
+    # is tested in tests/unit/utils/test_process_hardening.py.
+    resident = [200 << 20]
+    monkeypatch.setattr("app.utils.process_hardening.resident_bytes", lambda: resident[0])
 
     def read(number: int) -> object:
         if number == 1:
-            held.append(bytearray(b"x" * (48 << 20)))  # resident: written, not only reserved
+            resident[0] += 48 << 20  # page 1 takes more than the 16 MB budget
         return object()
 
     backend = _engine_job(monkeypatch, module, loader, reader, read)

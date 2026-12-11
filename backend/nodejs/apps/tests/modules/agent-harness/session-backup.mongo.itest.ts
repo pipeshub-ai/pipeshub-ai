@@ -210,19 +210,55 @@ describe('session backup and restore (P9, Mongo replica set)', function () {
     }
   });
 
-  it("an export that named the org's id in capitals restores: the archive's ObjectIds are the same org", async () => {
+  it("an export given the ids in capitals is the whole session: the org's id as stored, the session's as given", async () => {
     const upper = await mkdtemp(join(tmpdir(), 'pxh-p9-backup-upper-'));
+    try {
+      // The session was stored in lowercase, as the server makes it; the operator names it in capitals.
+      const manifest = await new MongoSessionBackup(source.db!).export(ORG.toUpperCase(), KEEP.toUpperCase(), upper);
+      expect(manifest.orgId).to.equal(ORG);
+      expect(manifest.sessionId).to.equal(KEEP.toUpperCase());
+      const counts = Object.fromEntries(Object.entries(manifest.collections).map(([k, v]) => [k, v.documents]));
+      // The string-keyed stores too, not only the ObjectId-keyed ones.
+      expect(counts).to.include({ agentRuns: 1, sessionEvents: 2, agentWorkspaceManifests: 2, chatSessions: 1, chatSessionMessages: 1, citations: 1, agentHarnessDataKeys: 1 });
+    } finally {
+      await rm(upper, { recursive: true, force: true });
+    }
+  });
+
+  it('an export of a session a run stored in capitals has that run: the session id is kept as given', async () => {
+    const upperSession = new ObjectId().toHexString().toUpperCase();
+    const dir = await mkdtemp(join(tmpdir(), 'pxh-p9-backup-upper-session-'));
+    await source.db!.collection('agentRuns').insertOne({ orgId: ORG, sessionId: upperSession, runId: 'run-upper-session', status: 'queued' });
+    try {
+      const manifest = await new MongoSessionBackup(source.db!).export(ORG, upperSession, dir);
+      expect(manifest.sessionId).to.equal(upperSession);
+      expect(manifest.collections.agentRuns?.documents).to.equal(1);
+    } finally {
+      await source.db!.collection('agentRuns').deleteOne({ runId: 'run-upper-session' });
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an older archive that names the org in capitals restores its ObjectId-keyed documents, and refuses a string org in other capitals", async () => {
+    // As an export made before the ids were lowercased: the manifest in capitals, the string-keyed stores missing.
+    const older = await mkdtemp(join(tmpdir(), 'pxh-p9-backup-older-'));
+    const base = await mkdtemp(join(tmpdir(), 'pxh-p9-backup-older-base-'));
     const fresh = await mongoose
-      .createConnection(harnessMongoUri(), { dbName: `pxh_p9_backup_upper_${process.pid}` })
+      .createConnection(harnessMongoUri(), { dbName: `pxh_p9_backup_older_${process.pid}` })
       .asPromise();
     try {
-      const manifest = await new MongoSessionBackup(source.db!).export(ORG.toUpperCase(), KEEP, upper);
-      expect(manifest.collections.chatSessions?.documents).to.equal(1);
-      await new MongoSessionBackup(fresh.db!).restore(upper);
+      // Its own export, so the test runs alone too (`--grep`).
+      const manifest = await new MongoSessionBackup(source.db!).export(ORG, KEEP, base);
+      const kept = ['chatSessions', 'chatSessionMessages'];
+      for (const name of kept) await writeFile(join(older, `${name}.ndjson`), await readFile(join(base, `${name}.ndjson`)));
+      manifest.collections = Object.fromEntries(kept.map((name) => [name, manifest.collections[name]!]));
+      manifest.digest = manifestDigest(manifest.collections, archiveFileDigest);
+      manifest.orgId = ORG.toUpperCase();
+      await writeFile(join(older, 'manifest.json'), JSON.stringify(manifest));
+      await new MongoSessionBackup(fresh.db!).restore(older);
       expect(await fresh.db!.collection('chatSessions').countDocuments({ _id: new ObjectId(KEEP) })).to.equal(1);
-      // A string org is the org exactly as written: export with the capitals would not have selected this one.
       const { refused, written } = await restoreWithAdded(
-        'agentRuns', { orgId: ORG, sessionId: KEEP, runId: 'run-lowercase', status: 'queued' }, upper,
+        'agentRuns', { orgId: ORG, sessionId: KEEP, runId: 'run-lowercase', status: 'queued' }, older,
       );
       expect(refused).to.be.instanceOf(SessionBackupRefused);
       expect((refused as SessionBackupRefused).reasonCode).to.equal('archive_corrupt');
@@ -230,7 +266,8 @@ describe('session backup and restore (P9, Mongo replica set)', function () {
     } finally {
       await fresh.dropDatabase();
       await fresh.close();
-      await rm(upper, { recursive: true, force: true });
+      await rm(older, { recursive: true, force: true });
+      await rm(base, { recursive: true, force: true });
     }
   });
 

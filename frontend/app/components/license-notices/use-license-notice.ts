@@ -17,6 +17,16 @@ export interface LicenseNotice {
     keyDate: string | null;
     keyIncludesSync: boolean;
   } | null;
+  /**
+   * Set when the key in force stops allowing permission sync soon (`endsAt`, the end of its own grace) and no key
+   * takes over: its type, its end (`keyDate`), and whether that has passed.
+   */
+  syncEnding: {
+    endsAt: string;
+    keyType: string;
+    keyDate: string;
+    keyEnded: boolean;
+  } | null;
   permissionSync: boolean;
   notForProduction: boolean;
   connectors: {

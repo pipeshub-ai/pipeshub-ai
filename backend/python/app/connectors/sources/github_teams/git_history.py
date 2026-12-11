@@ -292,8 +292,10 @@ class CommitHistory:
             self._note_failure(key)  # a local failure (init, the move): not tried again at every backfill
             raise
         finally:
-            run.owners.pop(layout.owner_file(stage), None)
-            await asyncio.to_thread(shutil.rmtree, stage, True)
+            try:
+                await run.owners.release(layout.owner_file(stage))
+            finally:
+                await asyncio.to_thread(shutil.rmtree, stage, True)
         self._failed.pop(key, None)
         for fetch in observed:
             self._learn(fetch)
@@ -333,9 +335,11 @@ class CommitHistory:
             async with contextlib.aclosing(off_loop(walk(), kill=self._reads.kill)) as results:
                 return await anext(results)
         finally:
-            run.owners.pop(owner_path, None)
-            with contextlib.suppress(OSError):
-                owner_path.unlink()
+            try:
+                await run.owners.release(owner_path)
+            finally:
+                with contextlib.suppress(OSError):
+                    owner_path.unlink()
 
 
 def _synced(history: Path) -> str | None:

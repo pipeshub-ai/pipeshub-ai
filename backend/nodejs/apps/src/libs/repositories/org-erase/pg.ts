@@ -50,7 +50,7 @@ export const ORG_TABLES: Readonly<Record<string, 'erase' | { keep: string }>> =
     ...erased('content', 'documents project_members projects prompts'),
     ...erased(
       'conversation',
-      'answer_closures chat_messages chat_session_members chat_sessions citations semantic_search_members semantic_searches',
+      'answer_closures chat_messages chat_session_members chat_sessions citations redacted_records semantic_search_members semantic_searches',
     ),
     ...erased(
       'harness',

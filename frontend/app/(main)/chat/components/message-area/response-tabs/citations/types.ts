@@ -64,6 +64,8 @@ export interface CitationData {
    * backend sent only the `[N]` number, nothing about the record.
    */
   unavailable?: boolean;
+  /** The record was deleted: shown as unavailable, saying so, with nothing of it left. */
+  deleted?: boolean;
 }
 
 /**
