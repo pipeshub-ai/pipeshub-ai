@@ -67,6 +67,7 @@ export class TransactionWrites {
     AnyClientBulkWriteModel<Document>[]
   >();
   private readonly kept = new WeakMap<ClientSession, Map<string, unknown>>();
+  private readonly owned = new WeakMap<ClientSession, Set<string>>();
   private supported: Promise<boolean> | null = null;
 
   constructor(
@@ -81,6 +82,8 @@ export class TransactionWrites {
   async begin(session: ClientSession): Promise<void> {
     this.open.delete(session);
     this.kept.delete(session);
+    // Whatever the server: what an attempt wrote itself is known to that attempt only.
+    this.owned.set(session, new Set());
     this.supported ??= this.probe().catch(() => {
       this.supported = null;
       return false;
@@ -103,6 +106,20 @@ export class TransactionWrites {
 
   keep(session: ClientSession, key: string, value: unknown): void {
     this.kept.get(session)?.set(key, value);
+  }
+
+  /**
+   * Records that this attempt of `session`'s transaction itself wrote `key`
+   * (a document it created, or matched by a write that named its org). Nothing
+   * is recorded for a session `begin` did not open.
+   */
+  own(session: ClientSession | null, key: string): void {
+    if (session !== null) this.owned.get(session)?.add(key);
+  }
+
+  /** Whether this attempt of `session`'s transaction recorded `key` with `own`. */
+  owns(session: ClientSession | null, key: string): boolean {
+    return session !== null && (this.owned.get(session)?.has(key) ?? false);
   }
 
   /** `write` is the same insert sent on its own, for a session with no batch open. */

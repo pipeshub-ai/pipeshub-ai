@@ -1290,7 +1290,7 @@ export class MongoExecutionStore
                   updated.updatedAt,
                 );
                 await AgentRunModel.collection.updateOne(
-                  { _id: updated._id },
+                  { _id: updated._id, orgId: command.orgId },
                   { $set: fields },
                   { session },
                 );

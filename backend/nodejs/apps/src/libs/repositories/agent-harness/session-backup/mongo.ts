@@ -120,6 +120,29 @@ export const SESSION_BACKUP_SELECTED: readonly string[] = SELECTORS.map(
   ([name]) => name,
 );
 
+/** Where a backed-up document names its org, when not in `orgId`. */
+const ORG_PATHS: Readonly<Record<string, readonly string[]>> = {
+  citations: ['metadata', 'orgId'],
+  agentAdmissionReceipts: ['result', 'run', 'orgId'],
+};
+
+const orgOf = (name: string, document: Document): unknown => {
+  let value: unknown = document;
+  for (const key of ORG_PATHS[name] ?? ['orgId']) {
+    value = (value as Document | null | undefined)?.[key];
+  }
+  return value;
+};
+
+// As export selected them: an ObjectId by value (export takes its hex in either case), a string exactly.
+const ofOrg = (org: unknown, manifestOrg: string): boolean => {
+  if (org instanceof ObjectId) {
+    const own = objectIdOrNull(manifestOrg);
+    return own !== null && org.equals(own);
+  }
+  return org === manifestOrg;
+};
+
 const objectIdOrNull = (value: string): ObjectId | null =>
   ObjectId.isValid(value) && /^[0-9a-f]{24}$/i.test(value)
     ? new ObjectId(value)
@@ -202,8 +225,14 @@ export class MongoSessionBackup {
         `not a ${SESSION_BACKUP_FORMAT} archive`,
       );
     }
-    const contents = new Map<string, string>();
+    const contents = new Map<string, Document[]>();
     for (const [name, entry] of Object.entries(manifest.collections)) {
+      if (!SESSION_BACKUP_SELECTED.includes(name)) {
+        throw new SessionBackupRefused(
+          'archive_format',
+          `${name} is not a collection this backup writes`,
+        );
+      }
       const text = await readFile(join(directory, `${name}.ndjson`), 'utf-8');
       if (archiveFileDigest(text) !== entry.sha256) {
         throw new SessionBackupRefused(
@@ -211,7 +240,23 @@ export class MongoSessionBackup {
           `${name} does not match the manifest`,
         );
       }
-      contents.set(name, text);
+      const documents =
+        text === ''
+          ? []
+          : text
+              .split('\n')
+              .map((line) => EJSON.parse(line, { relaxed: false }) as Document);
+      if (
+        documents.some(
+          (document) => !ofOrg(orgOf(name, document), manifest.orgId),
+        )
+      ) {
+        throw new SessionBackupRefused(
+          'archive_corrupt',
+          `${name} holds a document of another organisation`,
+        );
+      }
+      contents.set(name, documents);
     }
     if (
       manifestDigest(manifest.collections, archiveFileDigest) !==
@@ -234,13 +279,7 @@ export class MongoSessionBackup {
         'the target database already holds this session',
       );
     }
-    for (const [name, text] of contents) {
-      const documents =
-        text === ''
-          ? []
-          : text
-              .split('\n')
-              .map((line) => EJSON.parse(line, { relaxed: false }) as Document);
+    for (const [name, documents] of contents) {
       if (documents.length === 0) continue;
       if (ORG_STORES.has(name)) {
         // The org's keys may already be there (an earlier restore, the same org): never overwrite one.
@@ -250,7 +289,7 @@ export class MongoSessionBackup {
           await this.db
             .collection(name)
             .updateOne(
-              { _id: id },
+              { _id: id, orgId: document['orgId'] },
               { $setOnInsert: document },
               { upsert: true },
             );
