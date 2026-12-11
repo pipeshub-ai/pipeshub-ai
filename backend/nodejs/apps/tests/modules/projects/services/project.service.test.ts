@@ -11,6 +11,7 @@ import { matchesFilter } from '../../enterprise_search/controller/chat-test-harn
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
 import { testAcl } from '../../enterprise_search/helpers/test-extensions';
+import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext';
 import {
   BadRequestError,
   ConflictError,
@@ -1041,7 +1042,10 @@ describe('ProjectService', () => {
       sinon.stub(ChatSession, 'updateOne').callsFake(((filter: { _id: unknown }) =>
         Promise.resolve({ modifiedCount: String(filter._id) === String(unlinked) ? 1 : 0 })) as never);
       sinon.stub(ChatSession, 'updateMany').resolves({ modifiedCount: 1 } as never);
-      const ids = await new MongoConversationRepository().unlinkProject(new mongoose.Types.ObjectId().toString());
+      const ids = await runWithOrgContext(
+        makeOrgContext({ orgId: ORG_ID, userId: OWNER_ID, kind: 'user', source: 'jwt' }),
+        () => new MongoConversationRepository().unlinkProject(new mongoose.Types.ObjectId().toString()),
+      );
       expect(ids).to.deep.equal([String(unlinked)]);
     });
   });
