@@ -1197,6 +1197,7 @@
     "copiedAsText": "Copiato come testo",
     "citations": "Citazioni",
     "citationUnavailable": "Fonte non disponibile per te",
+    "citationDeleted": "Fonte eliminata",
     "artifactUnavailable": "File non disponibile per te",
     "showMoreCitations_one": "Mostra {{count}} altra citazione",
     "showMoreCitations_other": "Mostra altre {{count}} citazioni",
@@ -1482,40 +1483,40 @@
     },
     "askMoreQuestionSets": [
       [
-        "What are the key challenges and how are they being addressed",
-        "Can you break down the main strategies involved",
-        "What metrics or KPIs are used to measure success",
-        "How does this compare to industry best practices",
-        "What are the potential risks and mitigation plans",
-        "Who are the main stakeholders and what are their roles"
+        "Quali sono le sfide principali e come vengono affrontate",
+        "Puoi illustrare le principali strategie coinvolte",
+        "Quali metriche o KPI vengono usati per misurare il successo",
+        "Come si colloca rispetto alle migliori pratiche del settore",
+        "Quali sono i rischi potenziali e i piani di mitigazione",
+        "Chi sono i principali stakeholder e quali sono i loro ruoli"
       ],
       [
-        "Can you provide more details on the implementation process",
-        "What tools or technologies are being used",
-        "How has this evolved over the past few years",
-        "What are the most common pain points teams face",
-        "Are there any case studies or examples to reference"
+        "Puoi fornire più dettagli sul processo di implementazione",
+        "Quali strumenti o tecnologie vengono utilizzati",
+        "Come si è evoluto negli ultimi anni",
+        "Quali sono le difficoltà più comuni che i team devono affrontare",
+        "Ci sono casi di studio o esempi da consultare"
       ],
       [
-        "How is the team structured to support this",
-        "What does the onboarding process look like",
-        "How are decisions prioritized and communicated",
-        "What feedback mechanisms are in place"
+        "Come è strutturato il team a supporto di tutto questo",
+        "Come si svolge il processo di onboarding",
+        "Come vengono definite le priorità e comunicate le decisioni",
+        "Quali meccanismi di feedback sono previsti"
       ],
       [
-        "What growth opportunities have been identified",
-        "How does this impact the overall business goals",
-        "What integrations or partnerships are involved",
-        "Can you summarize the key takeaways",
-        "What would a roadmap for the next quarter look like",
-        "How are results reported to leadership"
+        "Quali opportunità di crescita sono state individuate",
+        "Che impatto ha sugli obiettivi aziendali complessivi",
+        "Quali integrazioni o partnership sono coinvolte",
+        "Puoi riassumere i punti chiave",
+        "Come potrebbe essere una roadmap per il prossimo trimestre",
+        "Come vengono comunicati i risultati alla direzione"
       ],
       [
-        "What background context is important to understand this",
-        "How does this relate to other ongoing initiatives",
-        "What are the short-term vs long-term priorities",
-        "Are there any dependencies or blockers to be aware of",
-        "What lessons have been learned so far"
+        "Quale contesto è importante per comprendere questo argomento",
+        "Come si collega ad altre iniziative in corso",
+        "Quali sono le priorità a breve e a lungo termine",
+        "Ci sono dipendenze o ostacoli di cui tenere conto",
+        "Quali lezioni sono state apprese finora"
       ]
     ],
     "projects": {
@@ -4844,7 +4845,7 @@
         "addFieldValue": "Aggiungi {{field}}…",
         "authenticateForOptions": "Completa l'autenticazione e salva il connettore per caricare le opzioni di questo filtro.",
         "manualIndexingInfo": "Informazioni sull'indicizzazione manuale",
-        "manualIndexingTooltip": "OFF (predefinito): i record vengono indicizzati automaticamente in base ai filtri di indicizzazione qui sotto.\n\nON: nessun record viene indicizzato automaticamente. Scegli tu manualmente quali record indicizzare dalla knowledge base.",
+        "manualIndexingTooltip": "OFF (predefinito): i record vengono indicizzati automaticamente in base ai filtri di indicizzazione qui sotto.\n\nON: nessun record viene indicizzato automaticamente. Scegli tu manualmente quali record indicizzare dalle Raccolte.",
         "title": "Cosa sincronizzare e indicizzare",
         "description": "Scegli cosa PipesHub importa da questa app (sincronizzazione) e quali contenuti diventano ricercabili dall'AI (indicizzazione). Le impostazioni predefinite vanno bene per la maggior parte dei casi, quindi puoi lasciarle così.",
         "syncTitle": "Filtri di sincronizzazione",
@@ -6752,7 +6753,7 @@
         "explainer": "Questo account di servizio può essere autorizzato ad agire come persone specifiche. Quando lo fa, legge esattamente ciò che quella persona può leggere, e il token che riceve dura cinque minuti. Gli amministratori non possono essere indicati qui.",
         "unavailableTitle": "Agire per conto di una persona è una funzionalità Enterprise",
         "unavailableBody": "Consentire a questo account di servizio di agire come un collega specifico — l'elenco consentiti, il token di cinque minuti emesso a nome di quella persona e il registro di ogni tentativo — fa parte dell'edizione Enterprise e non è incluso in questa.",
-        "unavailableAvailableHere": "Cosa include questa edizione: l'account di servizio stesso, il suo accesso alle knowledge base che gli concedi e i token che puoi emettere e revocare. Copre qualsiasi integrazione che funzioni con i propri permessi anziché con quelli di qualcun altro.",
+        "unavailableAvailableHere": "Cosa include questa edizione: l'account di servizio stesso, il suo accesso alle raccolte che gli concedi e i token che puoi emettere e revocare. Copre qualsiasi integrazione che funzioni con i propri permessi anziché con quelli di qualcun altro.",
         "addTitle": "Consenti di agire come qualcuno",
         "subjectLabel": "Persona",
         "subjectPlaceholder": "name@example.com",
@@ -8603,6 +8604,7 @@
       "partial": "Impossibile caricare alcuni gruppi di collegamenti. Riprova."
     },
     "title": "Grafo del codice",
+    "knowledgeTitle": "Grafo della conoscenza",
     "ui": {
       "back": "Indietro",
       "forward": "Avanti",
@@ -8672,8 +8674,21 @@
       "relationshipsHint": "Fai clic su una per mostrare solo quei collegamenti.",
       "familiesLabel": "Collegamenti mostrati",
       "moreRow": "Mostra altro",
+      "loadMore": "Carica altro",
+      "moreCount": "+{{n}} altri",
+      "help": "Informazioni su questa vista",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "Grafo",
+      "hideDetails": "Nascondi dettagli",
+      "showDetails": "Mostra dettagli",
+      "backHint": "Il nodo che hai aperto prima di questo",
+      "forwardHint": "Il nodo che hai aperto dopo questo",
+      "collapse": "Comprimi",
+      "includeTestsShort": "Test",
+      "nodeMenu": "menu del nodo",
+      "rightClick": "Clic destro",
+      "zoomTo": "Zoom sul nodo"
     },
     "capped": "L'immagine mostra solo una parte di questa vista. La tabella elenca tutto.",
     "crowded": "Questa vista sta diventando affollata. Restringila con i filtri.",
@@ -8761,6 +8776,58 @@
       "CONTAINS": {
         "out": "contiene",
         "in": "dentro"
+      },
+      "PARENT_CHILD": {
+        "out": "contiene",
+        "in": "all'interno di"
+      },
+      "userAppRelation": {
+        "out": "ha accesso a",
+        "in": "accessibile da"
+      },
+      "memberOf": {
+        "out": "membro di",
+        "in": "ha come membro"
+      },
+      "mentionsEntity": {
+        "out": "menziona",
+        "in": "menzionato da"
+      },
+      "belongsToTopic": {
+        "out": "appartiene all'argomento",
+        "in": "argomento di"
+      },
+      "belongsToCategory": {
+        "out": "appartiene alla categoria",
+        "in": "categoria di"
+      },
+      "belongsToLanguage": {
+        "out": "appartiene alla lingua",
+        "in": "lingua di"
+      },
+      "belongsToDepartment": {
+        "out": "appartiene al reparto",
+        "in": "reparto di"
+      },
+      "ATTACHMENT": {
+        "out": "ha come allegato",
+        "in": "allegato a"
+      },
+      "SIBLING": {
+        "out": "elemento fratello di",
+        "in": "elemento fratello di"
+      },
+      "LINKED_TO": {
+        "out": "collegato a",
+        "in": "collegato da"
+      },
+      "CREATED_BY": {
+        "out": "creato da",
+        "in": "creatore di"
+      },
+      "AUTHORED_BY": {
+        "out": "redatto da",
+        "in": "autore di"
       }
     },
     "code": {
@@ -8768,7 +8835,15 @@
       "loading": "Caricamento del codice…",
       "failed": "Impossibile caricare il codice.",
       "open": "Apri nel repository",
-      "atLine": "Il codice alla riga {{n}}"
+      "atLine": "Il codice alla riga {{n}}",
+      "lead": "Non serve conoscere un nome. Apri uno dei punti di partenza qui sotto e il grafo verrà disegnato da lì.",
+      "noRepos": "Nessun repository è ancora sincronizzato. Collega un repository di codice, attendi la sincronizzazione, poi torna qui.",
+      "finding": "Ricerca del punto di partenza di questo repository…",
+      "noStart": "Per ora non si può aprire nulla in questo repository.",
+      "optionalSearch": "Se conosci già un nome, puoi cercarlo.",
+      "directions": "Entrambi mostra ciò che questo elemento usa e ciò che lo usa. Usato da mostra solo il codice che lo usa. Usa mostra solo il codice che usa. Indietro e Avanti del browser tornano ai nodi che hai già centrato.",
+      "searchTitle": "Trova codice",
+      "startTitle": "Oppure parti da un repository"
     },
     "path": {
       "start": "Trova come si collega",
@@ -8781,6 +8856,51 @@
       "none": "Nessun percorso di massimo 6 passaggi collega questi due nel codice che puoi vedere.",
       "limited": "La ricerca si è fermata prima di controllare ogni collegamento e non ha trovato percorsi in ciò che ha controllato. I due potrebbero comunque essere collegati più lontano.",
       "back": "Torna al grafo"
+    },
+    "knowledge": {
+      "why": "Perché posso vederlo?",
+      "step": "Passo",
+      "tab": "Conoscenza",
+      "codeTab": "Codice",
+      "lead": "Parti da te o da una ricerca. L'immagine cresce un passo alla volta.",
+      "search": "Cerca record, persone, argomenti",
+      "finding": "Ricerca in corso…",
+      "find": "Trova",
+      "me": "Io",
+      "apps": "Parti da un'app",
+      "none": "Nessun risultato tra ciò che puoi leggere.",
+      "searchFailed": "Impossibile completare la ricerca.",
+      "related": "Correlati",
+      "relatedLoading": "Ricerca dei nodi vicini…",
+      "relatedFailed": "Impossibile caricare i nodi vicini.",
+      "relatedEmpty": "Non c'è nient'altro che puoi leggere a un passo di distanza.",
+      "open": "Apri nel grafo",
+      "group": {
+        "in": "Link in entrata",
+        "out": "Link in uscita"
+      },
+      "links": "Link",
+      "folder": "cartella",
+      "file": "file",
+      "emptyNode": "Qui dentro non c'è ancora nulla.",
+      "connector": {
+        "KB": "raccolta"
+      },
+      "kind": {
+        "record_group": "gruppo",
+        "topic": "argomento",
+        "category": "categoria",
+        "subcategory": "sottocategoria",
+        "department": "reparto",
+        "language": "lingua",
+        "named_entity": "entità denominata",
+        "user": "persona",
+        "person": "persona",
+        "team": "team",
+        "group": "gruppo",
+        "role": "ruolo"
+      },
+      "retry": "Riprova"
     }
   },
   "accessNotice": {
@@ -11664,7 +11784,9 @@
     "graceKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Non viene eliminato nulla.",
     "openLicensePage": "Apri le impostazioni della licenza",
     "seatsOver": "La tua installazione ha {{used}} utenti attivi; la licenza ne copre {{seats}}. È possibile aggiungere nuovi utenti fino al {{date}}.",
-    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti finché non ne rimuovi alcuni o installi una chiave con più utenti."
+    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti finché non ne rimuovi alcuni o installi una chiave con più utenti.",
+    "syncEndingKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza consente ai connettori a livello aziendale di continuare a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato.",
+    "syncEndingKeyEnds": "La tua chiave di licenza scade il {{ended}}. Con il periodo di tolleranza, i connettori a livello aziendale continuano a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato."
   },
   "apiError": {
     "cancelled": "La richiesta è stata annullata.",
