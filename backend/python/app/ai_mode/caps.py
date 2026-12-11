@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
+from app import edition
+
 if TYPE_CHECKING:
     from app.ai_mode.contract import AiMode
 
@@ -154,7 +156,7 @@ class CapsStore:
         endpoints[key] = caps.to_json()
         document["endpoints"] = endpoints
         document["version"] = 1
-        stored = bool(await self._config.set_config(ENDPOINT_CAPS_KEY, document))
+        stored = await edition.save_config_record(self._config, ENDPOINT_CAPS_KEY, document)
         if stored and _unstored.get(key) is caps:
             # A probe that wrote after this one keeps its answer, even when its own write failed.
             del _unstored[key]
