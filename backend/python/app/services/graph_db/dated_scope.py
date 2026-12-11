@@ -82,13 +82,24 @@ def row_in_time_range(row: DatedRow, time_range: Mapping[str, Any]) -> bool:
     return not (dated_only and is_upload)
 
 
+def keep_smallest(mapping: dict[str, str], virtual_id: str | None, record_id: str | None) -> None:
+    """Name ``record_id`` for ``virtual_id`` unless the map already names a smaller one.
+
+    Several records can carry one virtual record id (the same content). The one a citation names is the smallest accessible
+    record id by code point, the choice ``check_access`` makes, so a reader gets the same record whichever grant, scope
+    order or store reached it. Python compares ``str`` by code point, whatever collation the store sorts by.
+    """
+    if virtual_id and record_id and (virtual_id not in mapping or record_id < mapping[virtual_id]):
+        mapping[virtual_id] = record_id
+
+
 def virtual_ids_in_range(rows: list[DatedRow], time_range: Mapping[str, Any]) -> dict[str, str]:
-    """``virtualRecordId -> recordId`` for the rows in ``time_range``, the first
-    admitted row winning for a virtual id, as each provider's live read does."""
+    """``virtualRecordId -> recordId`` for the rows in ``time_range``, the smallest admitted record id winning for a
+    virtual id, as each provider's live read does."""
     mapping: dict[str, str] = {}
     for row in rows:
-        if row.virtual_id and row.record_id and row.virtual_id not in mapping and row_in_time_range(row, time_range):
-            mapping[row.virtual_id] = row.record_id
+        if row_in_time_range(row, time_range):
+            keep_smallest(mapping, row.virtual_id, row.record_id)
     return mapping
 
 

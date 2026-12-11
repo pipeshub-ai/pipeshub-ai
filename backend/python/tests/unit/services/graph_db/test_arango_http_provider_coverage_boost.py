@@ -295,13 +295,13 @@ class TestGetAccessibleVirtualRecordIds:
 
     @pytest.mark.asyncio
     async def test_merges_results_across_tasks(self, provider):
-        """Results from connector + kb paths are merged; first wins on duplicates."""
+        """Results from connector + kb paths are merged; the smallest record id wins on duplicates."""
         async def fake_connector(user, org, cid, metadata, time_range=None, raise_on_error=False):
             return {"v1": "r1", "v2": "r2"}
 
         async def fake_kb(user, org, kb_ids, metadata, time_range=None, raise_on_error=False):
-            # v2 is a duplicate with a different recordId; existing mapping wins
-            return {"v2": "OVERRIDE", "v3": "r3"}
+            # v2 is a duplicate with a different recordId; "r2" < "r5" whichever task read it first
+            return {"v2": "r5", "v3": "r3", "v1": "r0"}
 
         provider._get_user_app_ids = AsyncMock(return_value=["c1"])
         provider._get_virtual_ids_for_connector = fake_connector
@@ -310,8 +310,8 @@ class TestGetAccessibleVirtualRecordIds:
         result = await provider.get_accessible_virtual_record_ids(
             "u1", "org1", filters={"apps": ["c1"], "kb": ["kb1"]}
         )
-        assert result["v1"] == "r1"
-        assert result["v2"] == "r2"  # first-wins
+        assert result["v1"] == "r0"  # smaller than the connector task's "r1"
+        assert result["v2"] == "r2"  # smaller than the kb task's "r5"
         assert result["v3"] == "r3"
 
     @pytest.mark.asyncio
@@ -348,15 +348,15 @@ class TestGetAllVirtualIdsForConnector:
     @pytest.mark.asyncio
     async def test_success_builds_mapping(self, provider):
         provider.execute_query = AsyncMock(return_value=[
-            {"virtualRecordId": "v1", "recordId": "r1"},
-            {"virtualRecordId": "v2", "recordId": "r2"},
+            {"virtualRecordId": "v1", "recordIds": ["r1"]},
+            {"virtualRecordId": "v2", "recordIds": ["r3", "r2", "Z9"]},  # the smallest by code point: "Z9" < "r2" < "r3"
             # Filtered by truthiness checks:
-            {"virtualRecordId": None, "recordId": "rX"},
-            {"virtualRecordId": "v3", "recordId": None},
+            {"virtualRecordId": None, "recordIds": ["rX"]},
+            {"virtualRecordId": "v3", "recordIds": [None]},
             None,
         ])
         result = await provider._get_virtual_ids_for_connector("u1", "org1", "c1")
-        assert result == {"v1": "r1", "v2": "r2"}
+        assert result == {"v1": "r1", "v2": "Z9"}
 
     @pytest.mark.asyncio
     async def test_empty_results(self, provider):
@@ -386,8 +386,8 @@ class TestGetAllKbVirtualIds:
     @pytest.mark.asyncio
     async def test_success_builds_mapping(self, provider):
         provider.execute_query = AsyncMock(return_value=[
-            {"virtualRecordId": "v1", "recordId": "r1"},
-            {"virtualRecordId": "", "recordId": "rX"},  # filtered
+            {"virtualRecordId": "v1", "recordIds": ["r1"]},
+            {"virtualRecordId": "", "recordIds": ["rX"]},  # filtered
         ])
         result = await provider._get_kb_virtual_ids("u1", "org1", ["kb1", "kb2"])
         assert result == {"v1": "r1"}

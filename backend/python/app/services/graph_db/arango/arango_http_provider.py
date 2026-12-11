@@ -355,6 +355,7 @@ from app.services.graph_db.dated_scope import (
     bounded_vrids,
     copies_of,
     frozen_filters,
+    keep_smallest,
     read_within,
     rows_within,
     scope_for,
@@ -1413,11 +1414,21 @@ _AQL_DATED_FIELDS = (
     ", created: record.sourceCreatedAtTimestamp, updated: record.sourceLastModifiedTimestamp,"
     f" origin: record.{SOURCE_TIMESTAMP_ORIGIN_FIELD}"
 )
+# Every record id of a virtual record id, not one: AQL compares strings by the database's collation, and the smallest is
+# the smallest by code point (``keep_smallest``), so the choice is made after the read.
 _AQL_DEDUPED_RETURN = """COLLECT virtualRecordId = pair.virtualRecordId INTO groups
-                LET recordId = FIRST(groups).pair.recordId
-                FILTER recordId != null
-                RETURN {virtualRecordId: virtualRecordId, recordId: recordId}"""
+                LET recordIds = UNIQUE(groups[*].pair.recordId)
+                RETURN {virtualRecordId: virtualRecordId, recordIds: recordIds}"""
 _AQL_DATED_RETURN = "RETURN pair"
+
+
+def _virtual_id_map(rows: list[dict[str, Any]] | None) -> dict[str, str]:
+    """``virtualRecordId -> recordId`` from the rows of ``_AQL_DEDUPED_RETURN``: the smallest record id of each."""
+    out: dict[str, str] = {}
+    for row in rows or ():
+        for record_id in (row or {}).get("recordIds") or ():
+            keep_smallest(out, row.get("virtualRecordId"), record_id)
+    return out
 
 
 def _aql_row_limit(bind_vars: dict[str, Any], limit: int | None) -> str:
@@ -30260,11 +30271,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if with_dates:
                 return _dated_rows(results)
             elapsed = time.time() - query_start
-            virtual_id_to_record_id = {
-                r["virtualRecordId"]: r["recordId"]
-                for r in results
-                if r and r.get("virtualRecordId") and r.get("recordId")
-            } if results else {}
+            virtual_id_to_record_id = _virtual_id_map(results)
 
             self.logger.debug(
                 f"Connector {connector_id}: found {len(virtual_id_to_record_id)} virtualRecordIds in {elapsed:.3f}s"
@@ -30469,11 +30476,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return _dated_rows(results)
             elapsed = time.time() - query_start
             kb_filter_info = f"filtered: {len(kb_ids)} KBs" if kb_ids else "all KBs"
-            virtual_id_to_record_id = {
-                r["virtualRecordId"]: r["recordId"]
-                for r in results
-                if r and r.get("virtualRecordId") and r.get("recordId")
-            } if results else {}
+            virtual_id_to_record_id = _virtual_id_map(results)
 
             self.logger.debug(
                 f"KB query ({kb_filter_info}): found {len(virtual_id_to_record_id)} virtualRecordIds in {elapsed:.3f}s"
@@ -30931,8 +30934,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 tasks.extend(connector_task(cid) for cid in connector_app_ids)
                 tasks.append(kb_task(None))
             else:
-                # Scope order, so a virtualRecordId shared by two scoped apps
-                # resolves to the one named first.
+                # Scope order only orders the queries: a virtualRecordId shared by two scoped apps
+                # resolves to the smallest record id, whichever app is named first.
                 connector_set = set(connector_app_ids)
                 connectors_to_query = [cid for cid in scope if cid in connector_set]
                 tasks.extend(connector_task(cid) for cid in connectors_to_query)
@@ -30980,8 +30983,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     continue
                 if result:
                     for vid, rid in result.items():
-                        if vid not in virtual_id_to_record_id:
-                            virtual_id_to_record_id[vid] = rid
+                        keep_smallest(virtual_id_to_record_id, vid, rid)
 
             total_time = time.time() - start_time
             self.logger.debug(

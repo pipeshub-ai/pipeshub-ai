@@ -94,11 +94,17 @@ class TestTheRangeRules:
         assert ds.row_in_time_range(upload, {"source_created_before_ms": 10, "dated_only": 1}) is not uploads_undated
         assert ds.row_in_time_range(DatedRow("v", "r", created=5, origin="file"), {"dated_only": 1})
 
-    def test_the_first_row_in_range_wins_for_a_virtual_id(self) -> None:
+    def test_each_range_keeps_the_copy_it_admits(self) -> None:
         # Two copies of one file, dated apart: each range keeps the copy it admits.
         rows = [DatedRow("v", "early", created=1), DatedRow("v", "late", created=9)]
         assert virtual_ids_in_range(rows, {"source_created_after_ms": 5}) == {"v": "late"}
         assert virtual_ids_in_range(rows, {"source_created_after_ms": 0}) == {"v": "early"}
+
+    def test_the_smallest_record_id_in_range_wins_whatever_order_the_rows_came_in(self) -> None:
+        # "Zeta" < "alpha" by code point (a locale-aware collation says the opposite); the row order is the walk's, not a choice.
+        rows = [DatedRow("v", "alpha", created=1), DatedRow("v", "Zeta", created=1), DatedRow("w", "b", created=1), DatedRow("w", "a", created=1)]
+        assert virtual_ids_in_range(rows, {"source_created_after_ms": 0}) == {"v": "Zeta", "w": "a"}
+        assert virtual_ids_in_range(list(reversed(rows)), {"source_created_after_ms": 0}) == {"v": "Zeta", "w": "a"}
 
 
 class TestWhatTheSpanCovers:
@@ -277,7 +283,7 @@ class TestTheWalkReturnsDates:
     @pytest.mark.parametrize("method", ["_get_virtual_ids_for_connector", "_get_kb_virtual_ids"])
     async def test_arango_live_reads_still_dedupe_in_the_query(self, method: str) -> None:
         provider = ArangoHTTPProvider(logger=MagicMock(), config_service=MagicMock())
-        provider.execute_query = AsyncMock(return_value=[{"virtualRecordId": "v", "recordId": "a"}])  # type: ignore[method-assign]
+        provider.execute_query = AsyncMock(return_value=[{"virtualRecordId": "v", "recordIds": ["b", "a"]}])  # type: ignore[method-assign]
         args = ("u", "o", "c", None) if method == "_get_virtual_ids_for_connector" else ("u", "o", None, None)
         assert await getattr(provider, method)(*args, time_range=SPAN) == {"v": "a"}
         query = provider.execute_query.await_args.args[0]
