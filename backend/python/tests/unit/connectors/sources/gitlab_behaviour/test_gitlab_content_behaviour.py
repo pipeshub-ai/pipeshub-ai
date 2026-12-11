@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import gc
 import json
 import logging
 import re
 import threading
-import time
 import tracemalloc
+import zlib
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -20,6 +21,7 @@ from gitlab_server_fake import REPORTER, Reply
 from gitlab_world import ALICE, WEB, blob, build_acme, web_mr_ids
 
 from app.connectors.core.base.data_processor.pr_links import Linked
+from tests.support.log_capture import assert_event_absent, logged_line
 
 if TYPE_CHECKING:
     from fastapi.responses import StreamingResponse
@@ -334,24 +336,17 @@ def _commits(n: int) -> list[dict]:
             for i in range(n)]
 
 
-def _file(i: int, size: int) -> dict:
+@functools.cache
+def _patch(size: int) -> str:
+    """One shared str per size, so a fixture of thousands of large patches holds one copy."""
     line = "+" + "x" * 99 + "\n"
-    diff = "@@ -0,0 +1,1 @@\n" + line * (size // len(line))
-    return {"old_path": f"f{i}.txt", "new_path": f"f{i}.txt", "a_mode": "100644", "b_mode": "100644", "diff": diff,
+    return "@@ -0,0 +1,1 @@\n" + line * (size // len(line))
+
+
+def _file(i: int, size: int) -> dict:
+    return {"old_path": f"f{i}.txt", "new_path": f"f{i}.txt", "a_mode": "100644", "b_mode": "100644", "diff": _patch(size),
             "new_file": False, "renamed_file": False, "deleted_file": False,
             "too_large": False, "collapsed": False, "generated_file": False}
-
-
-def _slow(gitlab, pattern: str, seconds: float) -> None:
-    """Make GitLab slow to answer matching paths, as a real server is (0.3 to 0.7 s per commits page)."""
-    original = gitlab.handle
-
-    def handle(method, raw_path, query, headers, body, host="gitlab.example.com") -> Reply:
-        if re.search(pattern, raw_path):
-            time.sleep(seconds)
-        return original(method, raw_path, query, headers, body, host=host)
-
-    gitlab.handle = handle
 
 
 def _drop_total(gitlab, pattern: str) -> None:
@@ -368,28 +363,48 @@ def _drop_total(gitlab, pattern: str) -> None:
     gitlab.handle = handle
 
 
-class _LoopLag:
-    """Samples how late the event loop wakes while a body runs; ``worst`` is the longest stall in seconds."""
+PAGE_2 = r"(?:^|&)page=2(?:&|$)"         # not the "page=2" inside "per_page=20"
 
-    def __init__(self) -> None:
-        self.worst = 0.0
-        self._task: asyncio.Task | None = None
 
-    async def __aenter__(self) -> _LoopLag:
-        async def sample() -> None:
-            last = time.perf_counter()
-            while True:
-                await asyncio.sleep(0.005)
-                now = time.perf_counter()
-                self.worst = max(self.worst, now - last - 0.005)
-                last = now
+class _Held:
+    """Holds the first request to a matching path in its thread until ``release`` is set (10 s at most).
 
-        self._task = asyncio.create_task(sample())
-        await asyncio.sleep(0.02)
-        return self
+    Releasing it from the event loop proves the request is not running on the loop: a request on the loop would
+    block it, the release would come only after the 10 s, and ``released_in_time`` would be false.
+    """
 
-    async def __aexit__(self, *exc: object) -> None:
-        self._task.cancel()
+    def __init__(self, gitlab, pattern: str, query: str = "") -> None:
+        self.arrived, self.release = threading.Event(), threading.Event()
+        self.released_in_time: bool | None = None
+        original = gitlab.handle
+
+        def handle(method, raw_path, q, headers, body, host="gitlab.example.com") -> Reply:
+            if re.search(pattern, raw_path) and re.search(query, q) and not self.arrived.is_set():
+                self.arrived.set()
+                self.released_in_time = self.release.wait(10)
+            return original(method, raw_path, q, headers, body, host=host)
+
+        gitlab.handle = handle
+
+    async def wait_arrived(self) -> None:
+        assert await asyncio.to_thread(self.arrived.wait, 10), "the request never came"
+
+
+def _signal_when_done(connector, name: str, mr_iid: int) -> threading.Event:
+    """Set once the data source's ``name`` call for merge request ``mr_iid`` returns, in whatever thread it ran."""
+    done = threading.Event()
+    method = getattr(connector.data_source, name)
+
+    @functools.wraps(method)
+    def wrapped(*args: object, **kwargs: object) -> object:
+        try:
+            return method(*args, **kwargs)
+        finally:
+            if kwargs.get("mr_iid") == mr_iid:
+                done.set()
+
+    setattr(connector.data_source, name, wrapped)
+    return done
 
 
 async def _stream(connector, db, iid: int = 1) -> dict:
@@ -418,13 +433,15 @@ async def test_a_merge_request_with_thousands_of_commits_indexes_the_newest_250(
     build_acme(gitlab)
     gitlab.add_merge_request(WEB, 1, "Huge", "2026-09-01T11:00:00Z", commits=_commits(2506))
     connector = await harness.sync()
-    _slow(gitlab, r"/merge_requests/1/commits", 0.03)
+    held = _Held(gitlab, r"/merge_requests/1/commits$")
     before = len(gitlab.requests)
 
-    async with _LoopLag() as lag:
-        blocks = await _stream(connector, db)
+    stream = asyncio.create_task(_stream(connector, db))
+    await held.wait_arrived()
+    held.release.set()                                   # the loop runs while a worker holds the request
+    blocks = await stream
 
-    assert lag.worst < 0.05, f"the event loop stalled for {lag.worst:.3f} s"
+    assert held.released_in_time, "the commits request blocked the event loop"
     calls = [r for r in gitlab.requests[before:] if r.path.endswith("/merge_requests/1/commits")]
     assert len(calls) <= 3
     assert {r.thread.split("_")[0].split("-")[0] for r in calls} == {"gitlab"}
@@ -515,15 +532,20 @@ class _Replay:
         def handle(method, raw_path, query, headers, body, host="gitlab.example.com") -> Reply:
             key = (raw_path, query)
             if self.recording:
-                self.table[key] = reply = original(method, raw_path, query, headers, body, host=host)
+                reply = original(method, raw_path, query, headers, body, host=host)
+                # Kept compressed: thousands of large pages would otherwise sit in memory for the whole test.
+                self.table[key] = Reply(reply.status, zlib.compress(reply.body, 1), reply.headers)
                 return reply
             if key not in self.table:
                 self.misses += 1
                 return original(method, raw_path, query, headers, body, host=host)
             reply = self.table[key]
-            raw = reply.body
-            read = b"".join([raw[i:i + _SOCKET_CHUNK] for i in range(0, len(raw), _SOCKET_CHUNK)])
-            return Reply(reply.status, read, reply.headers)
+            # Read in socket-sized chunks, then joined, as requests reads a body: the client's read is in the trace.
+            inflate, tail, chunks = zlib.decompressobj(), reply.body, []
+            while not inflate.eof:
+                chunks.append(inflate.decompress(tail, _SOCKET_CHUNK))
+                tail = inflate.unconsumed_tail
+            return Reply(reply.status, b"".join(chunks), reply.headers)
 
         gitlab.handle = handle
 
@@ -625,6 +647,24 @@ async def test_a_review_comment_on_an_omitted_file_is_kept(harness, gitlab, db) 
 
     rest = next(g for g in blocks["block_groups"] if g["name"] == "files not indexed")
     assert [c["text"] for thread in rest["comments"] for c in thread] == ["Why this one?"]
+
+
+async def test_a_review_comment_on_a_file_past_the_named_ones_is_kept(harness, gitlab, db) -> None:
+    """Long paths fill the name budget, so file 999 is neither kept nor named; its review comment still stays."""
+    deep = "d/" * 500
+    build_acme(gitlab)
+    gitlab.add_merge_request(
+        WEB, 1, "Long paths", "2026-09-01T11:00:00Z",
+        changes=[_entry(i, _sized(50), path=f"{deep}f{i}.txt") for i in range(1_000)],
+        notes=[{"id": 1, "body": "Past the names", "author": {"username": "bob"}, "system": False,
+                "position": {"new_path": f"{deep}f999.txt"}, **WHEN}],
+    )
+    connector = await harness.sync()
+
+    blocks = await _stream(connector, db)
+
+    rest = _not_indexed(blocks)
+    assert [c["text"] for thread in rest["comments"] for c in thread] == ["Past the names"]
 
 
 async def test_old_gitlab_falls_back_to_changes_with_the_same_caps(harness, gitlab, db) -> None:
@@ -961,7 +1001,7 @@ async def test_without_a_total_the_omitted_count_is_a_lower_bound(harness, gitla
 
     text = _not_indexed(await _stream(connector, db))["data"]
 
-    assert "Diff not indexed: more than 5" in text and " more files." not in text.splitlines()[0]
+    assert "Diff not indexed: at least 5" in text and " more files." not in text.splitlines()[0]
     assert "5001 more files" not in text
 
 
@@ -973,6 +1013,9 @@ async def test_with_a_total_the_omitted_count_is_exact(harness, gitlab, db) -> N
     text = _not_indexed(await _stream(connector, db))["data"]
 
     assert text.startswith("Diff not indexed: 10200 more files.")
+
+
+OLD_GITLAB_WARNING = "GitLab has no /diffs endpoint (404); reading the deprecated /changes"
 
 
 async def test_the_old_gitlab_warning_is_logged_once_with_the_stream_ids(harness, gitlab, db, caplog) -> None:
@@ -1004,7 +1047,7 @@ async def test_the_old_gitlab_warning_is_logged_once_with_the_stream_ids(harness
 
     assert [f.get("record_id") for f in seen] == ["rec-1"], seen
     assert seen[0].get("connector_id") == "c-1"
-    assert len([r for r in caplog.records if "no /diffs endpoint" in r.getMessage()]) == 1
+    logged_line(caplog.records, logging.WARNING, "no /diffs endpoint")
 
 
 # -- what a switch to /diffs must not change, and how the stream fails ---------------------------------------------
@@ -1074,17 +1117,18 @@ async def test_no_gitlab_request_of_an_mr_stream_runs_on_the_event_loop(harness,
     assert seen and on_loop == [], on_loop
 
 
-async def test_slow_diff_pages_do_not_stall_the_loop(harness, gitlab, db) -> None:
+async def test_a_held_diff_page_does_not_hold_the_loop(harness, gitlab, db) -> None:
     build_acme(gitlab)
     gitlab.add_merge_request(WEB, 1, "MR", "2026-09-01T11:00:00Z", changes=[_entry(i, _sized(30)) for i in range(300)])
     connector = await harness.sync()
-    # Each page takes 0.2 s: a page read on the loop stalls it at least that long, while CI noise stays well below.
-    _slow(gitlab, r"/diffs$", 0.2)
+    held = _Held(gitlab, r"/diffs$", query=PAGE_2)
 
-    async with _LoopLag() as lag:
-        await _stream(connector, db)
+    stream = asyncio.create_task(_stream(connector, db))
+    await held.wait_arrived()
+    held.release.set()
+    await stream
 
-    assert lag.worst < 0.15, lag.worst
+    assert held.released_in_time, "a diff page blocked the event loop"
 
 
 async def test_a_failed_diff_page_fails_the_stream_rather_than_a_short_record(harness, gitlab, db) -> None:
@@ -1107,7 +1151,42 @@ async def test_a_deleted_merge_request_answers_404_without_the_old_gitlab_warnin
     with caplog.at_level(logging.WARNING), pytest.raises(HTTPException) as failure:
         await _stream(connector, db)
     assert failure.value.status_code == 404
-    assert not [r for r in caplog.records if "no /diffs endpoint" in r.getMessage()]
+    assert_event_absent(caplog.records, OLD_GITLAB_WARNING)
+
+
+async def test_a_404_on_a_later_diff_page_fails_the_stream_without_reading_changes(harness, gitlab, db, caplog) -> None:
+    """Page 1 proved /diffs exists: a later 404 (the merge request went away mid-read) is a failure, not old GitLab."""
+    build_acme(gitlab)
+    gitlab.add_merge_request(WEB, 1, "MR", "2026-09-01T11:00:00Z", changes=[_entry(i, _sized(50)) for i in range(100)])
+    connector = await harness.sync()
+    gitlab.fail("GET", r"/merge_requests/1/diffs$", 404, skip=1)
+    before = len(gitlab.requests)
+
+    with caplog.at_level(logging.WARNING), pytest.raises(HTTPException) as failure:
+        await _stream(connector, db)
+    assert failure.value.status_code == 404
+    assert not [r for r in gitlab.requests[before:] if r.path.endswith("/merge_requests/1/changes")]
+    assert_event_absent(caplog.records, OLD_GITLAB_WARNING)
+
+
+async def test_a_cancelled_stream_requests_no_further_diff_page(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    gitlab.add_merge_request(WEB, 1, "MR", "2026-09-01T11:00:00Z", changes=[_entry(i, _sized(50)) for i in range(100)])
+    connector = await harness.sync()
+    held = _Held(gitlab, r"/merge_requests/1/diffs$", query=PAGE_2)
+    done = _signal_when_done(connector, "list_merge_request_diffs", 1)
+    before = len(gitlab.requests)
+
+    task = asyncio.create_task(_stream(connector, db, 1))
+    await held.wait_arrived()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    held.release.set()
+    assert await asyncio.to_thread(done.wait, 10), "the abandoned diff read never returned"
+
+    pages = [r for r in gitlab.requests[before:] if r.path.endswith("/merge_requests/1/diffs")]
+    assert len(pages) == 2, [r.params.get("page") for r in pages]   # of 5: none after the page in flight
 
 
 async def test_cancelling_a_stream_mid_fetch_leaves_the_worker_usable(harness, gitlab, db) -> None:
@@ -1125,6 +1204,7 @@ async def test_cancelling_a_stream_mid_fetch_leaves_the_worker_usable(harness, g
         return original(method, raw_path, query, headers, body, host=host)
 
     gitlab.handle = handle
+    done = _signal_when_done(connector, "list_merge_requests_commits", 1)
     before = len(gitlab.requests)
     task = asyncio.create_task(_stream(connector, db, 1))
     assert await asyncio.to_thread(entered.wait, 10)
@@ -1133,7 +1213,7 @@ async def test_cancelling_a_stream_mid_fetch_leaves_the_worker_usable(harness, g
         await task
     release.set()
     blocks = await _stream(connector, db, 2)             # the pool is not wedged
-    await asyncio.sleep(0.2)
+    assert await asyncio.to_thread(done.wait, 10), "the abandoned commits read never returned"
     assert len(_commit_texts(blocks)) == 3
     pages = [r.params.get("page") for r in gitlab.requests[before:] if r.path.endswith("/merge_requests/1/commits")]
     assert len(pages) <= 3, pages                        # the abandoned worker reads at most its bounded pages

@@ -8,6 +8,7 @@ Responsibilities:
 
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING
 
 from app.connectors.core.base.data_processor.pr_links import link_changed_files
@@ -228,10 +229,15 @@ class CommentsHelper:
                 block_groups.append(bg)
 
         # File diff blocks
-        file_changes_res = await c.runtime.ds_call(
-            c.data_source.list_merge_request_diffs,
-            project_id=int(project_id), mr_iid=mr_number,
-        )
+        # Set once this stream stops waiting (done, timed out or cancelled), so the worker requests no further page.
+        gave_up = threading.Event()
+        try:
+            file_changes_res = await c.runtime.ds_call(
+                c.data_source.list_merge_request_diffs,
+                project_id=int(project_id), mr_iid=mr_number, cancelled=gave_up.is_set,
+            )
+        finally:
+            gave_up.set()
         if not file_changes_res.success:
             raise_for_stream_fetch(
                 success=file_changes_res.success,
@@ -319,7 +325,7 @@ class CommentsHelper:
             omitted_count = max(int(file_changes.get("omitted_count") or 0), len(omitted_files))
             exact = bool(file_changes.get("omitted_exact", True))
             head = (f"Diff not indexed: {omitted_count} more files." if exact
-                    else f"Diff not indexed: more than {omitted_count} files.")
+                    else f"Diff not indexed: at least {omitted_count} files.")
             lines = [f"{head} The diff of this merge request was cut to its first files; "
                      f"these files changed but their diff is not here."]
             # Names are listed up to a byte budget, then only counted, so the record stays bounded.
@@ -334,10 +340,10 @@ class CommentsHelper:
             if omitted_count > shown:
                 lines.append(f"... and {omitted_count - shown} more files." if exact
                              else f"... and {omitted_count - shown} or more files.")
-            # A review comment on a file left out of the diff stays with the merge request, here.
-            omitted_names = [fc.get("new_path") or fc.get("old_path") or "" for fc in omitted_files]
-            omitted_comments = [map_file_r_comments[n] for n in dict.fromkeys(omitted_names)
-                                if map_file_r_comments.get(n)]
+            # A review comment on a file left out of the diff stays with the merge request, here, also for files
+            # past the named ones.
+            kept_paths = {fc.get("new_path", "") for fc in changes if not fc.get("omitted")}
+            omitted_comments = [cs for path, cs in map_file_r_comments.items() if cs and path not in kept_paths]
             block_groups.append(BlockGroup(
                 index=block_group_number,
                 name="files not indexed",

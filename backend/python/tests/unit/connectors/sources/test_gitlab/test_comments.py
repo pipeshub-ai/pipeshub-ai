@@ -626,10 +626,10 @@ class TestMrFileChangeContent:
         assert text.startswith("Diff not indexed: 10 more files.")
         assert text.splitlines()[-1] == "... and 7 more files."
 
-    async def test_a_count_that_is_a_lower_bound_says_more_than(self) -> None:
+    async def test_a_count_that_is_a_lower_bound_says_at_least(self) -> None:
         _, helper, _ = self._run(self._omitted(3), truncated=True, omitted_count=5001, omitted_exact=False)
         text = await self._not_indexed(helper)
-        assert text.startswith("Diff not indexed: more than 5001 files.")
+        assert text.startswith("Diff not indexed: at least 5001 files.")
         assert "5001 more files" not in text and text.splitlines()[-1] == "... and 4998 or more files."
 
     async def test_the_listed_names_have_a_byte_budget_and_the_rest_are_counted(self) -> None:

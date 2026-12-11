@@ -33,7 +33,7 @@ from app.sources.client.gitlab.gitlab import GitLabResponse
 from app.sources.client.http.address_guard import guarded_async_client
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Iterable
+    from collections.abc import AsyncGenerator, Callable, Iterable
     from datetime import datetime
 
 
@@ -48,14 +48,16 @@ MR_DIFF_MAX_NAMED = 5000
 # can be 4 KB long, so a count alone does not bound them.
 MR_DIFF_MAX_NAME_BYTES = 1024 * 1024
 # Small pages: a page holds up to ``per_page`` full patches (response bytes plus parsed JSON) at once, so the
-# peak memory of one merge request is set by this, not by the merge request's size.
+# peak memory of one merge request is set by this, not by the merge request's size. Not on GitLab before 15.7: its
+# ``/changes`` answers every patch in one response, so there the caps bound what is kept, not the read.
 # The peak assumes GitLab's default 200 KB patch limit per file; a self-managed admin can raise it (to 500 KB), and the
 # peak grows with it. A page of patches with emoji or CJK in them is held at 4 or 2 bytes per character as Python str.
 MR_DIFF_PAGE_SIZE = 20
 
 
 def _cap_diffs(
-    entries: Iterable[dict[str, Any]], max_files: int, max_bytes: int, max_named: int, max_name_bytes: int = MR_DIFF_MAX_NAME_BYTES
+    entries: Iterable[dict[str, Any]], max_files: int, max_bytes: int, max_named: int, max_name_bytes: int = MR_DIFF_MAX_NAME_BYTES,
+    cancelled: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Keep the first files' patches within the caps; name the rest.
 
@@ -68,6 +70,9 @@ def _cap_diffs(
 
     ``omitted_exact`` is false when the count is only a lower bound: reading
     stopped early and GitLab sent no total (it omits it above 10,000 files).
+
+    ``cancelled`` is checked before each entry, so once it is true no further
+    page is requested (the one in flight cannot be interrupted).
     """
     kept: list[dict[str, Any]] = []
     used = 0
@@ -77,6 +82,8 @@ def _cap_diffs(
     full = False
     stopped_early = False
     for entry in entries:
+        if cancelled is not None and cancelled():
+            raise RuntimeError("merge request diff read cancelled")
         if not full:
             size = len((entry.get("diff") or "").encode("utf-8"))
             if len(kept) < max_files and used + size <= max_bytes:
@@ -704,6 +711,7 @@ class GitLabDataSource:
         max_bytes: int = MR_DIFF_MAX_BYTES,
         max_named: int = MR_DIFF_MAX_NAMED,
         max_name_bytes: int = MR_DIFF_MAX_NAME_BYTES,
+        cancelled: Callable[[], bool] | None = None,
     ) -> GitLabResponse:
         """Read a merge request's diff, bounded, entirely in the calling worker thread.
 
@@ -716,14 +724,18 @@ class GitLabDataSource:
 
         ``data`` is ``{"changes": [...], "truncated": bool, "omitted_count": int, "omitted_exact": bool}``.
         On GitLab before 15.7 (404 on ``/diffs``) the deprecated ``/changes`` is
-        read once and the same caps are applied after the fetch.
+        read once and the same caps are applied after the fetch: they bound what
+        is kept, but that read holds the whole response.
+
+        ``cancelled`` stops the read before its next page once it returns true
+        (the caller gave up on the result).
         """
         try:
             pid = quote(str(project_id), safe="") if not isinstance(project_id, int) else project_id
             path = f"/projects/{pid}/merge_requests/{mr_iid}/diffs"
             try:
-                entries = self._sdk.http_list(path, iterator=True, per_page=MR_DIFF_PAGE_SIZE)
-                data = _cap_diffs(entries, max_files, max_bytes, max_named, max_name_bytes)
+                # Fetches the first page only: a 404 here means no /diffs, a 404 on a later page is a failure.
+                entries: Iterable[dict[str, Any]] = self._sdk.http_list(path, iterator=True, per_page=MR_DIFF_PAGE_SIZE)
             except GitlabError as e:
                 if getattr(e, "response_code", None) != 404:
                     raise
@@ -733,9 +745,8 @@ class GitLabDataSource:
                 if not self._warned_no_diffs:
                     self._warned_no_diffs = True
                     logger.warning("GitLab has no /diffs endpoint (404); reading the deprecated /changes")
-                data = _cap_diffs(
-                    (legacy.data or {}).get("changes", []), max_files, max_bytes, max_named, max_name_bytes
-                )
+                entries = (legacy.data or {}).get("changes", [])
+            data = _cap_diffs(entries, max_files, max_bytes, max_named, max_name_bytes, cancelled)
             return GitLabResponse(success=True, data=data)
         except Exception as e:
             return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))

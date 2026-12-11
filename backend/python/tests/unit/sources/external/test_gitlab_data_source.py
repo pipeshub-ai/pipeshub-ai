@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -10,6 +11,7 @@ import httpx
 import pytest
 
 from app.sources.external.gitlab.gitlab_data_source import GitLabDataSource
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -627,7 +629,33 @@ class TestMergeRequestReads:
         with caplog.at_level("WARNING", logger="app.sources.external.gitlab.gitlab_data_source"):
             for iid in (1, 2, 3):
                 assert ds.list_merge_request_diffs(1, iid).success
-        assert len([r for r in caplog.records if "no /diffs endpoint" in r.getMessage()]) == 1
+        logged_line(caplog.records, logging.WARNING, "no /diffs endpoint")
+
+    def test_a_404_after_the_first_page_is_a_failure_not_old_gitlab(self) -> None:
+        from gitlab.exceptions import GitlabHttpError
+
+        class _GoneOnPage2(_Paged):
+            def __next__(self) -> dict:
+                if self.pulled == 20:
+                    raise GitlabHttpError("404 Not Found", response_code=404)
+                return super().__next__()
+
+        ds, sdk = self._ds()
+        sdk.http_list.return_value = _GoneOnPage2([_diff_entry(i) for i in range(50)], total=50)
+
+        res = ds.list_merge_request_diffs(1, 7)
+
+        assert res.success is False and res.status_code == 404
+        sdk.projects.get.return_value.mergerequests.get.return_value.changes.assert_not_called()
+
+    def test_once_cancelled_no_further_entry_is_pulled(self) -> None:
+        ds, sdk = self._ds()
+        paged = _Paged([_diff_entry(i) for i in range(50)], total=50)
+        sdk.http_list.return_value = paged
+
+        res = ds.list_merge_request_diffs(1, 7, cancelled=lambda: paged.pulled >= 3)
+
+        assert res.success is False and paged.pulled == 3
 
 
 def lazy_items(n: int) -> list[dict]:
