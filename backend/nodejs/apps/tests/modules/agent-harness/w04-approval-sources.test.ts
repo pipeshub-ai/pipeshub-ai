@@ -20,6 +20,7 @@ import { InMemoryApproverDirectory } from '../../../src/modules/agent-harness/ad
 import { InMemoryRecordReadAccess } from '../../../src/modules/agent-harness/adapters/in-memory-record-access';
 import { HarnessDecisionRefusedError } from '../../../src/modules/agent-harness/domain/errors';
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
+import { MAX_SOURCES_READ } from '../../../src/modules/agent-harness/domain/sources-read';
 import {
   CheckedSource,
   sourceKey,
@@ -35,7 +36,11 @@ const EARLIER: CheckedSource = {
   recordId: 'rec-earlier-answer-source',
 };
 
-type Used = { sources: CheckedSource[]; complete: boolean };
+type Used = {
+  sources: CheckedSource[];
+  complete: boolean;
+  truncated?: boolean;
+};
 const named = (...sources: CheckedSource[]): Used => ({
   sources,
   complete: true,
@@ -65,18 +70,18 @@ const approve: DecideInteraction = {
 function serviceWith(
   used: Used | Error | (() => Promise<Used>),
   access: InMemoryRecordReadAccess,
+  /** The receipt a decision already committed left; absent, none. */
+  prior: unknown = null,
 ) {
-  const control = sinon
-    .stub()
-    .callsFake(async () => ({
-      commandId: 'c',
-      run,
-      firstEventSeq: 1,
-      lastEventSeq: 1,
-    }));
+  const control = sinon.stub().callsFake(async () => ({
+    commandId: 'c',
+    run,
+    firstEventSeq: 1,
+    lastEventSeq: 1,
+  }));
   const executions = {
     get: sinon.stub().resolves(run),
-    controlReceipt: sinon.stub().resolves(null),
+    controlReceipt: sinon.stub().resolves(prior),
     control,
     sourcesUsed:
       typeof used === 'function'
@@ -138,7 +143,11 @@ describe('W-04: an approval runs nothing once a source its run used is taken awa
       named(RECORD),
       new InMemoryRecordReadAccess(),
     );
-    const { interactionId: _one, ...rest } = approve;
+    // `decideAll` takes the ids as a list: the single id of `approve` is replaced, not kept.
+    const rest: Omit<typeof approve, 'interactionId'> & {
+      interactionId?: string;
+    } = { ...approve };
+    delete rest.interactionId;
     expect(
       await refusal(
         service.decideAll({
@@ -149,6 +158,26 @@ describe('W-04: an approval runs nothing once a source its run used is taken awa
       ),
     ).to.equal('ACCESS_LOST');
     expect(control.called).to.equal(false);
+  });
+
+  it('a retry of an approval that already committed gets its receipt back, not a refusal; nothing runs again', async () => {
+    const committed = {
+      commandId: 'c',
+      run,
+      firstEventSeq: 1,
+      lastEventSeq: 1,
+    };
+    const access = new InMemoryRecordReadAccess().grant(DANA, RECORD.recordId);
+    access.revoke(DANA, RECORD.recordId);
+    const { service, control } = serviceWith(named(RECORD), access, committed);
+    const decided = await service.decide(approve);
+    expect(decided.receipt).to.deep.equal(committed);
+    expect(control.called).to.equal(false);
+    // A decision that never committed is still checked.
+    const fresh = serviceWith(named(RECORD), access);
+    expect(await refusal(fresh.service.decide(approve))).to.equal(
+      'ACCESS_LOST',
+    );
   });
 
   it('fails closed: the authority down or silent, or the run unreadable', async () => {
@@ -274,6 +303,20 @@ describe('W-04: the check itself (ApprovalSourceCheck)', () => {
     ).to.equal('denied');
   });
 
+  it('a run whose tools read more records than are kept is unconfirmed, though every one named is readable', async () => {
+    const check = new ApprovalSourceCheck(
+      {
+        sourcesUsed: async () => ({
+          sources: [RECORD],
+          complete: false,
+          truncated: true,
+        }),
+      },
+      answering('readable') as never,
+    );
+    expect(await check.lost(run, DANA)).to.equal('unchecked');
+  });
+
   it('a label that names nothing (complete or not) needs no credential and refuses nothing', async () => {
     const access = new InMemoryRecordReadAccess();
     expect(
@@ -332,7 +375,11 @@ describe('W-04: what a run used (ExecutionService.sourcesUsed)', () => {
       { 'run-1': [citations('run-1', [RECORD.recordId, 'live:tmp-1'])] },
       [],
     ).sourcesUsed(run);
-    expect(live).to.deep.equal({ sources: [RECORD], complete: true });
+    expect(live).to.deep.equal({
+      sources: [RECORD],
+      complete: true,
+      truncated: false,
+    });
     for (const label of [null, { complete: false, sources: [EARLIER] }]) {
       const seen = await executionsWith({ 'run-1': [] }, [label]).sourcesUsed(
         run,
@@ -341,7 +388,25 @@ describe('W-04: what a run used (ExecutionService.sourcesUsed)', () => {
     }
     expect(
       await executionsWith({ 'run-1': [] }, []).sourcesUsed(run),
-    ).to.deep.equal({ sources: [], complete: true });
+    ).to.deep.equal({ sources: [], complete: true, truncated: false });
+  });
+
+  it('says when its tools read more records than are kept (the rest are never named); an incomplete label does not', async () => {
+    const many = Array.from(
+      { length: MAX_SOURCES_READ + 1 },
+      (_, i) => `rec-${String(i).padStart(5, '0')}`,
+    );
+    const cut = await executionsWith(
+      { 'run-1': [citations('run-1', many)] },
+      [],
+    ).sourcesUsed(run);
+    expect(cut.truncated).to.equal(true);
+    expect(cut.sources).to.have.length(MAX_SOURCES_READ);
+    const label = await executionsWith(
+      { 'run-1': [citations('run-1', [RECORD.recordId])] },
+      [{ complete: false, sources: [EARLIER] }],
+    ).sourcesUsed(run);
+    expect(label).to.include({ complete: false, truncated: false });
   });
 });
 
@@ -519,6 +584,62 @@ describe('W-04: a conversation grant never answers an ask whose run used a lost 
     } as unknown as HarnessRun;
     expect(await reach.answerHeld(other, ['ix-other'], 'cmd-held')).to.equal(0);
     expect(resolved).to.deep.equal([]);
+  });
+
+  /** Her other run holds no copy of the grant yet and has no open ask: the grant is only copied to it. */
+  function copyWith(check: Pick<ApprovalSourceCheck, 'lost'>) {
+    const appended: unknown[] = [];
+    const reach = new ConversationGrantReach<undefined>(
+      {
+        grantState: async (_org: string, runId: string) => ({
+          held: runId === 'run-given' ? [{ ...ASKED, by: BY }] : [],
+          openOffers: new Map(),
+          given:
+            runId === 'run-given'
+              ? new Map([['ix-given', { ...ASKED, by: BY }]])
+              : new Map(),
+          declined: [],
+          openAsks: new Map(),
+          declinedHere: new Map(),
+        }),
+        openSessionRuns: async () =>
+          ['run-given', 'run-other'].map((runId) => ({
+            orgId: 'org-1',
+            sessionId: 'ses-1',
+            runId,
+            status: 'running',
+            actorId: 'dana',
+          })) as unknown as HarnessRun[],
+      },
+      { resolveAll: async () => ({}) as never },
+      {
+        append: async (append: unknown) => {
+          appended.push(append);
+          return { streamId: 's', firstSeq: 1, lastSeq: 1, ts: '' };
+        },
+      } as never,
+      { prepare: async (append: never) => append as never },
+      async (work) => work(undefined),
+      undefined,
+      check,
+    );
+    return { reach, appended };
+  }
+
+  it('her grant is never copied to her other run built on a record she has lost: its later calls would pass unasked', async () => {
+    const { reach, appended } = copyWith({
+      lost: async (r) => (r.runId === 'run-other' ? 'denied' : null),
+    });
+    const reached = await reach.reach(given);
+    expect(reached.shared).to.equal(0);
+    expect(appended).to.deep.equal([]);
+  });
+
+  it('control: with every source readable the grant is copied to her other run as before', async () => {
+    const { reach, appended } = copyWith({ lost: async () => null });
+    const reached = await reach.reach(given);
+    expect(reached.shared).to.equal(1);
+    expect(appended).to.have.length(1);
   });
 
   it('control: with every source readable the grant answers it as before', async () => {

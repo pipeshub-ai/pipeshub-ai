@@ -30,8 +30,8 @@ export const SOURCE_CHECK_CREDENTIAL_TTL_S = 60;
  *   gone) refuses it, and so does one that no longer exists;
  * - a live item they can no longer open refuses it; one the authority cannot place (no indexed copy) has no check
  *   that could decide it and is let through, as a result of their own sign-in is;
- * - a check that cannot be made (the journal or labels unread, no credential to check with, the authority down or
- *   silent on a source) refuses it;
+ * - a check that cannot be made (the journal or labels unread, its tools' reads past what is kept, no credential to
+ *   check with, the authority down or silent on a source) refuses it;
  * - what no label names (an earlier run with no label, or an incomplete one) is not held against them, as their own
  *   answers with no label are not on the conversation's view; what those labels do name is checked.
  */
@@ -50,7 +50,9 @@ export class ApprovalSourceCheck {
    */
   async lost(run: HarnessRun, credential?: string): Promise<SourceLoss | null> {
     try {
-      const { sources } = await this.executions.sourcesUsed(run);
+      const { sources, truncated } = await this.executions.sourcesUsed(run);
+      // More records than are kept were read: those past the cut could not be checked.
+      if (truncated) return 'unchecked';
       if (sources.length === 0) return null;
       const authorization = credential ?? (await this.minted(run));
       if (authorization === null) return 'unchecked';

@@ -117,6 +117,15 @@ export class ConversationGrantReach<Tx> {
       // SEC-B-01, SEC-C-04 (D9): one person's decision never reaches a run that acts for someone else.
       if (!decisionReaches(principalRefFor(run.actorId), given.by)) continue;
       try {
+        // W-04: a copy of a grant approves that run's later calls with no ask, so no approval check runs on them: it
+        // goes only to a run whose actor may still read every source it used. A decline is always copied.
+        if (
+          !declining &&
+          run.runId !== given.runId &&
+          (await this.grantWithheld(run, 'copy'))
+        ) {
+          continue;
+        }
         let state = await this.executions.grantState(run.orgId, run.runId);
         if (run.runId !== given.runId) {
           const missing = missingGrants(state.held, grants);
@@ -169,6 +178,33 @@ export class ConversationGrantReach<Tx> {
       }),
     );
     return reached;
+  }
+
+  /**
+   * W-04: whether a grant is kept from `run` because its actor can no longer read a source the run used, or it cannot
+   * be confirmed (`ApprovalSourceCheck`); logged. `copy`: the grant is not copied to the run; `answer`: its open asks
+   * stay with the person. Never withheld without a check.
+   */
+  private async grantWithheld(
+    run: HarnessRun,
+    kept: 'copy' | 'answer',
+    asks?: number,
+  ): Promise<boolean> {
+    const lost = (await this.sources?.lost(run)) ?? null;
+    if (lost === null) return false;
+    this.logger.warn(
+      'interaction.grant_withheld',
+      harnessLogMeta('interaction.grant_withheld', {
+        orgId: run.orgId,
+        sessionId: run.sessionId,
+        runId: run.runId,
+        reason: 'ACCESS_LOST',
+        detail: lost,
+        kept,
+        ...(asks !== undefined ? { asks } : {}),
+      }),
+    );
+    return true;
   }
 
   /**
@@ -333,21 +369,7 @@ export class ConversationGrantReach<Tx> {
     },
   ): Promise<number> {
     if (ids.length === 0) return 0;
-    const lost = (await this.sources?.lost(run)) ?? null;
-    if (lost !== null) {
-      this.logger.warn(
-        'interaction.grant_withheld',
-        harnessLogMeta('interaction.grant_withheld', {
-          orgId: run.orgId,
-          sessionId: run.sessionId,
-          runId: run.runId,
-          reason: 'ACCESS_LOST',
-          detail: lost,
-          asks: ids.length,
-        }),
-      );
-      return 0;
-    }
+    if (await this.grantWithheld(run, 'answer', ids.length)) return 0;
     return this.resolveOpen(run, ids, {
       decision: 'approved',
       scope: 'conversation',
