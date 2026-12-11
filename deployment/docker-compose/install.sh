@@ -4849,7 +4849,9 @@ repair_redis_aof() {
   [[ "$reply" =~ ^([Yy]|[Yy][Ee][Ss])?$ ]] || return 1
 
   mkdir -p "$MONGO_BACKUP_DIR"
-  if ! (umask 077; docker run --rm --network none -v "${volume}:/data:ro" --entrypoint tar "$image" \
+  # --log-driver none: Docker would otherwise also keep the streamed copy in the container's log, a second, larger
+  # copy on Docker's own disk.
+  if ! (umask 077; docker run --rm --log-driver none --network none -v "${volume}:/data:ro" --entrypoint tar "$image" \
       -C /data -cf - appendonlydir >"$backup"); then
     rm -f "$backup"
     warn "Could not copy the log to ${backup}; nothing was changed. Free disk space and run install.sh again."
@@ -5553,8 +5555,11 @@ upgrade_qdrant_storage_locked() {
   fi
   if $do_backup; then
     info "Copying ${volume} to ${backup}..."
-    if ! (umask 077; docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint tar \
-        "qdrant/qdrant:v${from}" -C /qdrant/storage -cf - . >"$backup"); then
+    # --log-driver none keeps the stream out of the container's log, which would hold a second, JSON-encoded copy
+    # on Docker's disk. -S: Qdrant's files are sparse; without it their holes are written out, many times the size
+    # du measured above.
+    if ! (umask 077; docker run --rm --log-driver none --network none -v "${volume}:/qdrant/storage:ro" \
+        --entrypoint tar "qdrant/qdrant:v${from}" -C /qdrant/storage -S -cf - . >"$backup"); then
       rm -f "$backup"
       ! $marked_here || qdrant_volume_remove "$volume" "$image" "$QDRANT_MARKER" \
         || die "The copy of ${volume} failed, and the record of ${from} written on it could not be removed. Free disk space in ${MONGO_BACKUP_DIR} and run install.sh again."
