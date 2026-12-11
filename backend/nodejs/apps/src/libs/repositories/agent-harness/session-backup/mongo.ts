@@ -134,7 +134,8 @@ const orgOf = (name: string, document: Document): unknown => {
   return value;
 };
 
-// As export selected them: an ObjectId by value (export takes its hex in either case), a string exactly.
+// As export selected them: an ObjectId by value (an archive made before export lowercased the id may name it in
+// capitals), a string exactly.
 const ofOrg = (org: unknown, manifestOrg: string): boolean => {
   if (org instanceof ObjectId) {
     const own = objectIdOrNull(manifestOrg);
@@ -164,10 +165,15 @@ export class MongoSessionBackup {
   constructor(private readonly db: Db) {}
 
   async export(
-    orgId: string,
-    sessionId: string,
+    givenOrgId: string,
+    givenSessionId: string,
     directory: string,
   ): Promise<SessionBackupManifest> {
+    // Stored ids are lowercase hex, and a string id matches exactly: an id given in capitals would select only the
+    // ObjectId-keyed documents and make an incomplete archive.
+    const orgId = objectIdOrNull(givenOrgId)?.toHexString() ?? givenOrgId;
+    const sessionId =
+      objectIdOrNull(givenSessionId)?.toHexString() ?? givenSessionId;
     // The messages and citations are plaintext in the archive: only the operator who made it may read it.
     await mkdir(directory, { recursive: true, mode: 0o700 });
     await chmod(directory, 0o700);
