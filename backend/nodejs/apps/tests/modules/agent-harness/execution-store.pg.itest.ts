@@ -54,6 +54,7 @@ import {
   contractClock,
   ContractHarness,
   createContractHarness,
+  admittedHistory,
   describeExecutionStoreContract,
   START,
   TranscriptProbe,
@@ -1040,6 +1041,14 @@ for (const bin of pgBins()) {
           await answer(first.run, 'One.');
           return first.sessionId;
         };
+
+        it("a new conversation's first pinned turn carries exactly the pinned turns, and its question names its run without host fields", async () => {
+          const first = await send(undefined, 'and the budget?', PINNED, { answer: rows.answer });
+          expect(first.run.requires?.features).to.include(PINNED_HISTORY_FEATURE);
+          expect(await admittedHistory(backend, first.run)).to.deep.equal(PINNED);
+          const question = (await messages(first.sessionId)).find((row) => row['_id'] === first.run.userMessageKey);
+          expect(question).to.include({ runId: first.run.runId });
+        });
 
         it("a pinned turn's question carries the host's fields; its run keeps those for its answer, which carries them", async () => {
           const sessionId = await firstTurn();

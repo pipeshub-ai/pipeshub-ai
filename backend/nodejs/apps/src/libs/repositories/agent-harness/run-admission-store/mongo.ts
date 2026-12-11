@@ -493,13 +493,6 @@ export class MongoRunAdmissionStore
           ) {
             previousConversations = answersOnlyTurns(previousConversations);
           }
-          // The host chose the earlier turns this run's model is given: exactly those, as it shaped them. The session's
-          // history is still read above, so its journal imports what it holds as for any run.
-          if (command.pinnedHistory !== undefined) {
-            previousConversations = withoutSandboxCommands(
-              structuredClone([...command.pinnedHistory]),
-            );
-          }
           // A v1 run has no journal to import into (v1 is failed on claim).
           if (command.harnessMajor === 2) {
             // Whether a run was ever admitted here, not whether the stream has
@@ -513,6 +506,14 @@ export class MongoRunAdmissionStore
               ledger: planned.ledger,
             };
           }
+        }
+
+        // The host chose the earlier turns this run's model is given: exactly those, as it shaped them, in a new
+        // conversation too. An existing session's history is still read above, so its journal imports what it holds.
+        if (command.pinnedHistory !== undefined) {
+          previousConversations = withoutSandboxCommands(
+            structuredClone([...command.pinnedHistory]),
+          );
         }
 
         if (command.sessionId !== null && sessionCounter?.compactRequest) {
@@ -537,12 +538,11 @@ export class MongoRunAdmissionStore
           {
             ...turn,
             ...(role === 'collaborator' ? { senderId: command.actorId } : {}),
-            ...(command.pinnedHistory !== undefined &&
-            command.turnRows?.question !== undefined
+            ...(command.pinnedHistory !== undefined
               ? {
                   // The run that answers it, as the classic loop names it on a question: who asks while it runs is read from it.
                   hostFields: {
-                    ...command.turnRows.question,
+                    ...(command.turnRows?.question ?? {}),
                     runId: command.runId,
                   },
                 }

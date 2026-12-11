@@ -6,6 +6,10 @@
  * earlier results only when the pinned turns give them, and his personal memories stay out. The session's journal
  * still imports what it holds. The fields the host stores on the turn's rows go on its question at admission, and are
  * kept with the run (`turnRows`) for its answer, which carries them.
+ *
+ * Needs a MongoDB replica set (transactions): set `MONGO_IT_URI` or `AGENT_HARNESS_TEST_MONGO_URI` to its URI, e.g.
+ * `mongodb://127.0.0.1:27017/?replicaSet=rs0`. Run from `backend/nodejs/apps`:
+ *   MONGO_IT_URI=... npm run test:itest -- --spec tests/modules/agent-harness/pinned-history.mongo.itest.ts
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
@@ -237,6 +241,14 @@ describe('a run whose host pinned its earlier turns, as admission on a MongoDB r
       const stored = await ChatSessionMessage.findOne({ sessionId, runId: unpinned.run.runId }).lean();
       expect(stored).to.not.have.property('requestedBy');
       expect(stored).to.not.have.property('inReplyTo');
+    });
+
+    it("a new conversation's first pinned turn carries exactly the pinned turns, and its question names its run without host fields", async () => {
+      const first = await send(ben, undefined, 'and the budget?', PINNED, { answer: rows.answer });
+      expect(first.run.requires?.features).to.include(PINNED_HISTORY_FEATURE);
+      expect(await admittedHistory(backend, first.run)).to.deep.equal(PINNED);
+      const question = await ChatSessionMessage.findById(first.run.userMessageKey).lean();
+      expect(question?.runId).to.equal(first.run.runId);
     });
 
     it('a pinned turn with fields for its question only: its run keeps none', async () => {
