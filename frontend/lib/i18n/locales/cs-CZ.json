@@ -11872,7 +11872,9 @@
     "graceKeyEnded": "Platnost vašeho licenčního klíče skončila {{ended}}. Ochranná lhůta po upgradu nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže.",
     "openLicensePage": "Otevřít nastavení licence",
     "seatsOver": "Počet aktivních uživatelů ve vaší instalaci: {{used}}. Vaše licence jich pokrývá {{seats}}. Nové uživatele lze přidávat do {{date}}.",
-    "seatsRefusing": "Vaše instalace má více uživatelů, než pokrývá licence. Nové uživatele nelze přidat, dokud některé uživatele neodeberete nebo nenainstalujete klíč pro více uživatelů."
+    "seatsRefusing": "Vaše instalace má více uživatelů, než pokrývá licence. Nové uživatele nelze přidat, dokud některé uživatele neodeberete nebo nenainstalujete klíč pro více uživatelů.",
+    "syncEndingKeyEnded": "Platnost vašeho licenčního klíče skončila {{ended}}. Jeho ochranná lhůta nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže.",
+    "syncEndingKeyEnds": "Platnost vašeho licenčního klíče končí {{ended}}. Díky jeho ochranné lhůtě budou celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže."
   },
   "apiError": {
     "cancelled": "Požadavek byl zrušen.",

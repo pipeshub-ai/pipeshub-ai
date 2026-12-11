@@ -27,7 +27,7 @@
                       margin: 0 0 16px 0;
                     "
                   >
-                    The upgrade grace ends on {{endsOn}}
+                    {{#if keyEnd}}Permission sync stops on {{endsOn}}{{else}}The upgrade grace ends on {{endsOn}}{{/if}}
                   </div>
                   <div
                     style="
@@ -39,7 +39,15 @@
                     "
                   >
                     <div>
-                      {{#if keyStartsLater}}
+                      {{#if keyEnd}}
+                      {{#if keyEndEnded}}
+                      The {{keyName}} on this {{productName}} installation ended on
+                      <strong>{{keyOn}}</strong>.
+                      {{else}}
+                      The {{keyName}} on this {{productName}} installation ends on
+                      <strong>{{keyOn}}</strong>.
+                      {{/if}}
+                      {{else if keyStartsLater}}
                       {{#if keyIncludesSync}}
                       The license key installed on this {{productName}} installation starts on
                       <strong>{{keyOn}}</strong>, after the upgrade grace ends.
@@ -59,7 +67,10 @@
                     </div>
                     <div style="height: 12px; line-height: 12px;">&nbsp;</div>
                     <div>
-                      {{#if keyStartsLater}}
+                      {{#if keyEnd}}
+                      After that, each of them is limited to the person who created it until a new key
+                      is installed. Nothing is deleted.
+                      {{else if keyStartsLater}}
                       After that, each of them is limited to the person who created it until a key
                       that includes copying access from sources is in force. Nothing is deleted.
                       {{else}}
@@ -84,7 +95,7 @@
                         padding: 8px 16px;
                         border-radius: 3px;
                       "
-                    >{{#if keyStartsLater}}Review the license{{else}}Install a license key{{/if}}</a>
+                    >{{#if keyEnd}}Buy or install a license key{{else if keyStartsLater}}Review the license{{else}}Install a license key{{/if}}</a>
                   </div>
                   <div
                     style="
@@ -98,7 +109,7 @@
                     "
                   >
                     You get this because you are an admin of this installation. Admins are mailed
-                    14, 7, 3 and 1 days before the grace ends.
+                    {{#if keyEnd}}before permission sync stops{{else}}14, 7, 3 and 1 days before the grace ends{{/if}}.
                   </div>
                 </td>
               </tr>

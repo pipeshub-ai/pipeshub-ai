@@ -50,6 +50,8 @@ export interface ConnectorNotice {
 export interface LicenseNotice {
   /** Set while no license key is in force and the upgrade grace runs. */
   upgradeGrace: UpgradeGraceNotice | null;
+  /** Set when the key in force stops allowing permission sync soon and no key takes over. */
+  syncEnding: SyncEndingNotice | null;
   /** Whether connectors may copy access from their sources now; true while nothing is enforced. */
   permissionSync: boolean;
   /** A development key is in force. */
@@ -120,6 +122,58 @@ export function keyTakesOver(
   );
 }
 
+/**
+ * The key in force allows permission sync until `endsAt` (the end of its own grace), and no key takes over then.
+ * `keyDate` is the key's end; `keyEnded` once that has passed and only its grace keeps sync on.
+ */
+export interface SyncEndingNotice {
+  endsAt: string;
+  keyType: string;
+  keyDate: string;
+  keyEnded: boolean;
+}
+
+/**
+ * How many days before permission sync stops a key's end is announced. A trial or development key is not renewed,
+ * so from 14 (the day a trial with the default grace ends). Any other key from 7: a bought key is refreshed daily
+ * and renewed at its period's end, so for up to a day after each renewal it is 14 days from the stop.
+ */
+export const syncEndingWarningDays = (keyType: string): number =>
+  keyType === 'trial' || keyType === 'development' ? 14 : 7;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Whole days, rounded up, until `iso`. */
+export const daysLeftUntil = (iso: string, now: Date): number =>
+  Math.ceil((Date.parse(iso) - now.getTime()) / DAY_MS);
+
+/**
+ * When permission sync stops because the key in force runs out, once that is close; else null. Never during the
+ * upgrade grace's own notice, and never when a key dated ahead that turns permission sync on starts in time.
+ */
+export function syncEndingNotice(
+  view: LicenseStatusView,
+  now: Date,
+): SyncEndingNotice | null {
+  if (upgradeGraceNotice(view, now) !== null) return null;
+  const until = view.permissionSync?.allowed ? view.permissionSync.until : null;
+  const license = view.license;
+  if (!IN_FORCE.has(view.status) || !license || until === null) return null;
+  if (
+    view.upcoming?.features.includes(PERMISSION_SYNC_FEATURE) &&
+    Date.parse(view.upcoming.startDate) <= Date.parse(until)
+  )
+    return null;
+  if (daysLeftUntil(until, now) > syncEndingWarningDays(license.type))
+    return null;
+  return {
+    endsAt: until,
+    keyType: license.type,
+    keyDate: license.endDate,
+    keyEnded: now.getTime() >= Date.parse(license.endDate),
+  };
+}
+
 export interface NoticeViewer {
   userId: string;
   orgId: string;
@@ -169,9 +223,11 @@ export async function licenseNotice(
   const now = await licenseNow(store, clock);
   const view = await licenseStatus(store, now);
   const grace = upgradeGraceNotice(view, now);
+  const syncEnding = syncEndingNotice(view, now);
+  // When permission sync stops for the connectors listed as affected: the upgrade grace's end or the key's.
   const graceEndsAt = keyTakesOver(view, grace)
     ? null
-    : (grace?.endsAt ?? null);
+    : (grace?.endsAt ?? syncEnding?.endsAt ?? null);
   const permissionSync = view.permissionSync?.allowed ?? true;
 
   const states = (await storedConnectors(store))
@@ -196,6 +252,7 @@ export async function licenseNotice(
 
   return {
     upgradeGrace: grace,
+    syncEnding,
     permissionSync,
     notForProduction:
       IN_FORCE.has(view.status) && view.license?.notForProduction === true,
