@@ -652,6 +652,12 @@ def _pins_history(spec: object) -> bool:
     return isinstance(history, dict) and history.get("earlierTurns") == "pinned"
 
 
+def spec_pins_history(spec: RunSpec) -> bool:
+    """Whether the claim's spec says its host pinned the run's earlier turns (``SessionSourceLedger``'s
+    ``pinned_run``)."""
+    return _pins_history({"extensions": spec.extensions or {}})
+
+
 class SessionSourceLedger:
     """``SourceLedger`` for PipesHub runs: P3.5's conservative rule over the session's journal.
 
@@ -660,7 +666,10 @@ class SessionSourceLedger:
     recorded (none recorded: unknown), the run and its in-progress ancestors by their own work so far (imported
     history included, by the label Node derived for it), and any other run still in progress as unknown. A child
     run reads only its own stream: its parent's context is the label the parent passed at the spawn
-    (``inherited``, UX2), and unknown when it passed none.
+    (``inherited``, UX2), and unknown when it passed none. A run whose host pinned its earlier turns, or whose
+    in-progress ancestor's host did, was given turns no event of the stream names: its context is unknown, while the
+    label its answer records still counts its own work only (``answer_label``). ``pinned_run``: the claim's run, when
+    its spec says so (``spec_pins_history``), so the ledger knows before it reads the run's pinned spec.
     """
 
     def __init__(
@@ -669,6 +678,7 @@ class SessionSourceLedger:
         tool_names: Mapping[str, str] | None = None,
         inherited: TurnLabel | None = None,
         inherited_fields: Mapping[str, str] | None = None,
+        pinned_run: str | None = None,
     ) -> None:
         self._tool_names = dict(tool_names or {})
         self._inherited = inherited
@@ -682,7 +692,7 @@ class SessionSourceLedger:
         self._answers: dict[str, TurnLabel | None] = {}
         # Runs whose host pinned their earlier turns (their pinned spec's ``x.pipeshub.history``): an answer's label
         # counts the run's own work only, never the turns it was given.
-        self._pinned: set[str] = set()
+        self._pinned: set[str] = {pinned_run} if pinned_run is not None else set()
         self._ended: set[str] = set()
         self._titled: dict[LabelSource, AskSource] = {}
 
@@ -710,12 +720,22 @@ class SessionSourceLedger:
                     _ = self._titled.setdefault(source, described)
 
     def label_for(self, run_id: str) -> TurnLabel:
+        """The run's context: what its model may hold, which the flow rule, a classification and a child it asks for
+        read."""
+        return self._label(run_id, context=True)
+
+    def _label(self, run_id: str, *, context: bool) -> TurnLabel:
+        """``context``: count the turns the host pinned for the run or an in-progress ancestor as unknown; else (the
+        label the run's answer records) its own work only."""
         labels: list[TurnLabel | None] = []
         if self._parent_unseen(run_id):
             if self._inherited is None:
                 return unknown_label()
             labels.append(self._inherited)
         working = {run_id, *self._ancestors(run_id)}
+        if context and not working.isdisjoint(self._pinned):
+            # The model was given the turns its host pinned, which no event names: unknown, even with no reads.
+            labels.append(None)
         for run in self.provenance.runs:
             if run in working:
                 labels.append(turn_label(self.provenance.run_provenance(run)))
@@ -760,9 +780,10 @@ class SessionSourceLedger:
         return self._inherited_fields.get(name)
 
     def answer_label(self, run_id: str) -> dict[str, JsonValue]:
-        """The label an engine run's answer records: ``label_for`` with the run's integrity (SEC-B-05), session-wide as
-        ``untrusted_read``."""
-        return label_wire(self.label_for(run_id), integrity="external" if self.untrusted_read(run_id) else "first_party")
+        """The label an engine run's answer records: ``label_for`` without the turns its host pinned, which count as
+        Node seals them (its own work only), with the run's integrity (SEC-B-05), session-wide as ``untrusted_read``."""
+        own = self._label(run_id, context=False)
+        return label_wire(own, integrity="external" if self.untrusted_read(run_id) else "first_party")
 
     def untrusted_read(self, run_id: str) -> bool:
         """Session-wide, as the sources: what this stream shows. A child's inherited label names its parent's sources
@@ -812,6 +833,7 @@ __all__ = [
     "label_provenance",
     "own_work",
     "own_work_label",
+    "spec_pins_history",
     "public_result",
     "turn_label",
     "skill_labels",

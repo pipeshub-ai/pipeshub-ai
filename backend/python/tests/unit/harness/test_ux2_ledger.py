@@ -4,6 +4,8 @@ by the label Node derived for it. Without either, the context is unknown, as bef
 from __future__ import annotations
 
 from itertools import count
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -13,9 +15,13 @@ from app.harness.labels import (
     SessionSourceLedger,
     label_from_wire,
     own_work_label,
+    spec_pins_history,
 )
 from harness_core.journal.types import JournalEvent
 from harness_core.security.labels import label_of
+
+if TYPE_CHECKING:
+    from harness_core.contracts.generated.run_spec import RunSpec
 
 _seq = count(1)
 DIGEST = "sha256:" + "a" * 64
@@ -229,3 +235,54 @@ def test_a_later_run_counts_an_unpinned_runs_answer_by_its_label(earlier_turns: 
     ledger = SessionSourceLedger()
     ledger.apply(stream)
     assert ledger.source_records("r2") == frozenset()
+
+
+@pytest.mark.parametrize("told", [False, True])
+def test_a_pinned_runs_own_context_is_unknown_but_its_answer_counts_its_own_work(told: bool) -> None:
+    """The run's model was given the turns its host pinned, which no journal event names: its context (what the flow
+    rule, a classification and a child it asks for read) is unknown, while the label its answer records still counts
+    its own work only. ``told``: the ledger learns the pin from the claim's spec before it reads the stream."""
+    stream = [event("run.admitted", "r1", principalRef="p", runKind="interactive")]
+    if not told:
+        stream.append(_spec_pinned("r1", "pinned"))
+    ledger = SessionSourceLedger(pinned_run="r1" if told else None)
+    ledger.apply(stream)
+    assert not ledger.label_for("r1").complete
+    assert ledger.source_records("r1") is None
+    assert ledger.classified_sources("r1") is None
+    assert ledger.context_label("r1")["complete"] is False
+    assert ledger.answer_label("r1")["complete"] is True
+    assert ledger.answer_label("r1")["sources"] == []
+
+
+@pytest.mark.parametrize("earlier_turns", [None, "answers"])
+def test_an_unpinned_runs_own_context_stays_its_own_work(earlier_turns: str | None) -> None:
+    stream = [event("run.admitted", "r1", principalRef="p", runKind="interactive"), _spec_pinned("r1", earlier_turns)]
+    ledger = SessionSourceLedger()
+    ledger.apply(stream)
+    assert ledger.source_records("r1") == frozenset()
+    assert ledger.context_label("r1")["complete"] is True
+
+
+def test_a_child_on_its_pinned_parents_stream_is_unknown() -> None:
+    """A run whose in-progress ancestor on the same stream was pinned: its goal came from that context."""
+    stream = [
+        event("run.admitted", "r1", principalRef="p", runKind="interactive"),
+        _spec_pinned("r1", "pinned"),
+        event("x.pipeshub.answer.finalized", "r1", writer="worker", label={"complete": True, "sources": []}),
+        event("run.admitted", "c1", principalRef="p", runKind="interactive", parentRunId="r1"),
+    ]
+    ledger = SessionSourceLedger(inherited=label_from_wire({"complete": True, "sources": []}))
+    ledger.apply(stream)
+    assert ledger.source_records("c1") is None
+
+
+def test_the_claims_spec_says_whether_its_host_pinned_the_earlier_turns() -> None:
+    def spec(history: object) -> RunSpec:
+        extension: dict[str, object] = {"via": "session"} if history is None else {"via": "session", "history": history}
+        return cast("RunSpec", SimpleNamespace(extensions={"x.pipeshub": extension}))
+
+    assert spec_pins_history(spec({"earlierTurns": "pinned"}))
+    assert not spec_pins_history(spec({"earlierTurns": "answers"}))
+    assert not spec_pins_history(spec(None))
+    assert not spec_pins_history(cast("RunSpec", SimpleNamespace(extensions=None)))

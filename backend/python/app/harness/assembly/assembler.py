@@ -138,6 +138,7 @@ from app.harness.labels import (
     inherited_fields,
     inherited_grants,
     inherited_label,
+    spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
 from app.harness.memory_asks import memory_asks
@@ -746,7 +747,9 @@ class PipesHubRuntimeAssembler:
 
             # The kernel feeds the ledger the session's stream only when the flow rule or a classification reads it.
             sessions = SessionSourceLedger(
-                inherited=inherited_label(claim.spec), inherited_fields=inherited_fields(claim.spec)
+                inherited=inherited_label(claim.spec),
+                inherited_fields=inherited_fields(claim.spec),
+                pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
             )
             ledger = (
                 GrantingLedger(sessions, inherited_grants(claim.spec, enabled=tuning.conversation_grants))
