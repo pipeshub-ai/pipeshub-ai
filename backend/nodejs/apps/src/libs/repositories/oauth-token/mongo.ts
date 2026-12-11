@@ -5,6 +5,7 @@ import { AuthorizationCode } from '../../../modules/oauth_provider/schema/author
 import { OAuthDeviceCode } from '../../../modules/oauth_provider/schema/oauth.device_code.schema';
 import { OAuthAgentRegistration } from '../../../modules/oauth_provider/schema/oauth.agent_registration.schema';
 import { mapMongoError } from '../mongo';
+import { ConflictError } from '../../errors/http.errors';
 import { toPlain } from '../plain';
 import type { KnowledgeLimit } from '../../../modules/oauth_provider/types/oauth.types';
 import {
@@ -520,19 +521,36 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
           orgId: string;
         },
   ): Promise<void> {
-    await OAuthDeviceCode.updateOne(
-      { _id: oid(id) },
+    if (decision.status !== OAuthDeviceCodeStatus.APPROVED) {
+      // A denial leaves an approved request as it is, as on PostgreSQL.
+      await OAuthDeviceCode.updateOne(
+        {
+          _id: oid(id),
+          status: {
+            $in: [OAuthDeviceCodeStatus.PENDING, OAuthDeviceCodeStatus.DENIED],
+          },
+        },
+        { $set: { status: decision.status } },
+      );
+      return;
+    }
+    const approver = {
+      status: OAuthDeviceCodeStatus.APPROVED,
+      userId: oid(decision.userId),
+      orgId: oid(decision.orgId),
+    };
+    // Only a pending request, or one this person already approved (a repeated confirm): a decided request stays decided.
+    const approved = await OAuthDeviceCode.updateOne(
       {
-        $set:
-          decision.status === OAuthDeviceCodeStatus.APPROVED
-            ? {
-                status: decision.status,
-                userId: oid(decision.userId),
-                orgId: oid(decision.orgId),
-              }
-            : { status: decision.status },
+        _id: oid(id),
+        $or: [{ status: OAuthDeviceCodeStatus.PENDING }, approver],
       },
+      { $set: approver },
     );
+    if (approved.matchedCount !== 1)
+      throw new ConflictError(
+        'This device authorization can no longer be approved.',
+      );
   }
 
   async recordDevicePoll(id: string, at: Date): Promise<void> {
