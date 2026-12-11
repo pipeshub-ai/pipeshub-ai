@@ -79,6 +79,8 @@ export class RunStreamController {
       next(new NotFoundError('Agent run not found'));
       return;
     }
+    // The viewer left while access was checked: a close listener installed now would never fire, so open nothing.
+    if (res.destroyed || res.writableEnded) return;
     const lastEventId =
       (req as Request).header('last-event-id') ??
       (typeof req.query['lastEventId'] === 'string'
