@@ -9,7 +9,7 @@ import { NOT_ALLOWED, NOT_ALLOWED_TEXT, notAllowed, withTestAdminRefusals } from
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, settle } from './chat-test-harness'
-import { AGENT_KEY, Flow, ORG, OWNER, RUN, SEEDED_ANSWER, StreamHandler, appConfig, delta, finalAnswer, flows as requestFlows, seedConversation, sendAgain, startStream, type Run } from './streaming-flows'
+import { AGENT_KEY, Flow, ORG, OWNER, RUN, SEEDED_ANSWER, StreamHandler, appConfig, delta, finalAnswer, flows as requestFlows, seedConversation, sendAgain, startStream, type Run, asOwnerRequest } from './streaming-flows'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
@@ -164,7 +164,7 @@ describe('es_controller streaming answers', () => {
         await settle(10)
         expect(run.conversation().status).to.equal('Inprogress')
 
-        clock.tick(DETACHED_RUN_MAX_MS + 1)
+        asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
         await settle(20)
 
         expect(run.conversation().status).to.equal('Stopped')
@@ -203,7 +203,7 @@ describe('es_controller streaming answers', () => {
         await settle(10)
         expect(run.conversation().status).to.equal('Inprogress')
 
-        clock.tick(DETACHED_RUN_MAX_MS + 1)
+        asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
         await settle(20)
 
         expect(run.conversation().status, 'a finished answer is completed, not left running or stopped').to.equal('Complete')
@@ -220,7 +220,7 @@ describe('es_controller streaming answers', () => {
         run.res.disconnect()
         await settle(10)
 
-        clock.tick(DETACHED_RUN_MAX_MS + 1)
+        asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
         await settle(20)
 
         expect(run.conversation().status, 'the saved failure is not overwritten by a stop').to.equal('Failed')
@@ -233,7 +233,7 @@ describe('es_controller streaming answers', () => {
         await settle(10)
 
         run.res.disconnect()
-        clock.tick(DETACHED_RUN_MAX_MS + 1)
+        asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
         await run.done
         await settle(10)
 

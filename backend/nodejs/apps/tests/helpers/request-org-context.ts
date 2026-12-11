@@ -39,12 +39,16 @@ export const TEST_REQUEST_ORG = 'org-test'
 
 /**
  * A handler called directly, as the auth middleware would run it: in the org context of `req.user`, or of TEST_REQUEST_ORG when
- * the request names no org.
+ * the request names no org. A token carries its ids as strings; an ObjectId a test put there reads as its string.
  */
 export function inRequestOrg<H extends (req: any, res: any, next: any) => unknown>(handler: H): H {
   return ((req: any, res: any, next: any) => {
     const user = req?.user
-    const signedIn = typeof user?.orgId === 'string' && user.orgId !== '' ? user : { ...(user ?? {}), orgId: TEST_REQUEST_ORG }
+    const org = user?.orgId == null ? '' : String(user.orgId)
+    const signedIn =
+      org !== ''
+        ? { ...user, orgId: org, userId: user.userId == null ? user.userId : String(user.userId) }
+        : { ...(user ?? {}), orgId: TEST_REQUEST_ORG }
     return asRequestUser(signedIn, () => handler(req, res, next))
   }) as H
 }

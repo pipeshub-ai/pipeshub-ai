@@ -13,8 +13,8 @@ import {
   FORK_TITLE_MAX_LENGTH,
   FORK_TITLE_PREFIX,
   stripMessageForCopy,
-  copyArtifactsForFork,
-  copySessionUpToMessage,
+  copyArtifactsForFork as copyArtifactsForForkUnbound,
+  copySessionUpToMessage as copySessionUpToMessageUnbound,
   resolveForkProjectId,
   resolveForkOrigin,
   resolveForks,
@@ -29,6 +29,13 @@ import { labelContentHash, labelStateOf } from '../../../../src/modules/enterpri
 import { configureVisibility, rememberAnswerClosures, resetVisibility, visibleRows, type ReaderRow } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { memoryClosureStore, type Row } from '../services/conversation/privacy/closure-world'
 import type { ChatSessionDto } from '../../../../src/libs/repositories/conversation/types'
+import { asRequestUser } from '../../../helpers/request-org-context'
+
+// As the fork route runs them: in the org of the request, which is the org each is given (the copy's, the source's).
+const copySessionUpToMessage = ((...args: Parameters<typeof copySessionUpToMessageUnbound>) =>
+  asRequestUser({ orgId: String(args[3]) }, () => copySessionUpToMessageUnbound(...args))) as typeof copySessionUpToMessageUnbound
+const copyArtifactsForFork = ((...args: Parameters<typeof copyArtifactsForForkUnbound>) =>
+  asRequestUser({ orgId: String(args[0].orgId) }, () => copyArtifactsForForkUnbound(...args))) as typeof copyArtifactsForForkUnbound
 
 describe('fork-conversation helpers', () => {
   it('buildForkTitle prefixes the original title', () => {

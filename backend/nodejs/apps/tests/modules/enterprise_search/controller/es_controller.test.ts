@@ -10,14 +10,14 @@ import {
   assignRetrievalContextToPayload,
   createConversation,
   getAllConversations as getAllConversationsUnscoped,
-  getConversationById,
+  getConversationById as getConversationByIdHandler,
   deleteConversationById,
   shareConversationById as shareConversationByIdHandler,
   unshareConversationById as unshareConversationByIdHandler,
   updateTitle,
   updateFeedback as updateFeedbackHandler,
   archiveConversation as archiveConversationHandler,
-  archiveAgentConversation,
+  archiveAgentConversation as archiveAgentConversationHandler,
   unarchiveConversation as unarchiveConversationHandler,
   listAllArchivesConversation as listAllArchivesConversationUnscoped,
   searchArchivedConversations as searchArchivedConversationsUnscoped,
@@ -39,7 +39,7 @@ import {
   regenerateAnswers as regenerateAnswersHandler,
   createAgentConversation,
   getAllAgentConversations as getAllAgentConversationsUnscoped,
-  getAgentConversationById,
+  getAgentConversationById as getAgentConversationByIdHandler,
   deleteAgentConversationById,
   createAgent,
   getAgent,
@@ -52,7 +52,7 @@ import {
   addMessageToAgentConversation,
   addMessageStreamToAgentConversation,
   addMessageStreamToAgentConversationInternal,
-  regenerateAgentAnswers,
+  regenerateAgentAnswers as regenerateAgentAnswersHandler,
   updateAgentFeedback as updateAgentFeedbackHandler,
   unarchiveAgentConversation as unarchiveAgentConversationHandler,
   updateAgentConversationTitle,
@@ -60,8 +60,8 @@ import {
   resolveChatAttachmentMimeType,
   uploadChatAttachmentsInternal,
   deleteChatAttachment,
-  cancelConversationStream,
-  cancelAgentConversationStream,
+  cancelConversationStream as cancelConversationStreamHandler,
+  cancelAgentConversationStream as cancelAgentConversationStreamHandler,
 } from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { chatListScope, withListScope } from '../helpers/list-scope'
 import { TEST_REQUEST_ORG, asRequestUser } from '../../../helpers/request-org-context'
@@ -85,6 +85,12 @@ const addMessageStream = (...args: Parameters<typeof addMessageStreamHandler>) =
 const regenerateAnswers = (...args: Parameters<typeof regenerateAnswersHandler>) => inRequestOrg(regenerateAnswersHandler(...args))
 const shareConversationById = (...args: Parameters<typeof shareConversationByIdHandler>) => inRequestOrg(shareConversationByIdHandler(...args))
 const unshareConversationById = (...args: Parameters<typeof unshareConversationByIdHandler>) => inRequestOrg(unshareConversationByIdHandler(...args))
+const archiveAgentConversation = inRequestOrg(archiveAgentConversationHandler)
+const getConversationById = (...args: Parameters<typeof getConversationByIdHandler>) => inRequestOrg(getConversationByIdHandler(...args))
+const getAgentConversationById = (...args: Parameters<typeof getAgentConversationByIdHandler>) => inRequestOrg(getAgentConversationByIdHandler(...args))
+const regenerateAgentAnswers = (...args: Parameters<typeof regenerateAgentAnswersHandler>) => inRequestOrg(regenerateAgentAnswersHandler(...args))
+const cancelConversationStream = (...args: Parameters<typeof cancelConversationStreamHandler>) => inRequestOrg(cancelConversationStreamHandler(...args))
+const cancelAgentConversationStream = (...args: Parameters<typeof cancelAgentConversationStreamHandler>) => inRequestOrg(cancelAgentConversationStreamHandler(...args))
 const listAllArchivesConversation = (appConfig: any) =>
   withListScope(listAllArchivesConversationUnscoped(appConfig), 'chat', { includeProjects: false })
 const searchArchivedConversations = (appConfig: any) =>

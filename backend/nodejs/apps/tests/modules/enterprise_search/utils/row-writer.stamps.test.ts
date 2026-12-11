@@ -20,7 +20,7 @@ import { ChatSession } from '../../../../src/modules/enterprise_search/schema/ch
 import type { IAIResponse, IChatSessionDocument, IMessage } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { chatArchivesScope, withListScope } from '../helpers/list-scope'
 import { FakeSSEResponse, InMemoryChatStore, matchesFilter, oid, plain, settle } from '../controller/chat-test-harness'
-import { asRequestUser } from '../../../helpers/request-org-context'
+import { asRequestUser, itAsOrg } from '../../../helpers/request-org-context'
 
 /**
  * Every row write takes its own value of the session's `rev` (its `changeRev`), so a reader
@@ -30,6 +30,8 @@ import { asRequestUser } from '../../../helpers/request-org-context'
 
 const ORG = oid()
 const OWNER = oid()
+// Each test runs as a request of ORG does: the row writer and the handlers act only for the org the call runs as.
+const it = itAsOrg(String(ORG))
 const AGENT_KEY = 'agent-1'
 const appConfig = { aiBackend: 'http://ai.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never
 

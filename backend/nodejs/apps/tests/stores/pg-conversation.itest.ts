@@ -32,6 +32,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     describe('ConversationRepository contract', () => {
       describeConversationContract({
         repo: scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+        unbound: new PgConversationRepository(),
         uow: scopedUow(),
         transactional: true,
         stripsNul: true,
