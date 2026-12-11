@@ -1,7 +1,7 @@
 """No Atlassian code logs an upstream response body (docs/logging.md: never log request or response bodies).
 
 A Jira or Confluence error body can be a whole HTML sign-in page, or a short JSON error that names a person; a
-search or issue body is customer content. The handlers log the HTTP status and their own context instead.
+search or issue body is the organisation's own content. The handlers log the HTTP status and their own context instead.
 
 The guard reads every Atlassian module (agent toolsets, connectors, clients, permission sync) and fails on:
 
