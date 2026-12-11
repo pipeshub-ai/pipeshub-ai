@@ -215,7 +215,7 @@ class RealMapTest(unittest.TestCase):
         self.assertEqual(sel.reasons, ["shared: backend/nodejs/apps/src/modules/agent-harness/composition.ts"])
 
     def test_a_worker_change_selects_the_worker_suites_of_the_real_map(self):
-        comps = json.loads(at.COMPONENTS.read_text())["components"]
+        comps = at.load_components()["components"]
         sel = at.select(["backend/python/app/harness/worker/claimer.py"], comps, at.walk())
         self.assertFalse(sel.everything, sel.reasons)
         self.assertIn("WRK", sel.components)
