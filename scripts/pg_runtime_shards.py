@@ -61,7 +61,8 @@ PYTHON = ROOT / "backend/python"
 SUITE = "tests/integration/graph_db/postgres"
 DURATIONS = HERE / "pg_runtime_shard_durations.json"
 # what the workflow's graph step passes besides the plugin and the shard
-SELECT = ["-m", "integration"]
+# a stress test (probabilistic load, skipped unless asked for) is left out: a skip fails the job's "No unexpected skips" step
+SELECT = ["-m", "integration and not stress"]
 
 # The `shard` list of the workflow's matrix is exactly 1..SHARDS (scripts/test_pg_runtime_shards.py checks).
 SHARDS = 12
