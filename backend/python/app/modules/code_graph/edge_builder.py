@@ -40,6 +40,7 @@ from app.modules.parsers.code_parser.languages.rust import HELD, POINTED, PRELUD
 from app.modules.parsers.code_parser.models import (
     CONSTRUCT,
     DECLARATION,
+    DECORATOR,
     FIXTURE_MARK,
     INITIALIZER,
     READ,
@@ -1049,6 +1050,13 @@ class _Builder:
                         resolution=RESOLUTION_TYPE,
                     )
                     continue
+            if family == "py" and relation in _CALL_RELATIONS and not fact.get("qualifiedPrefix"):
+                target = self._class_body_name(block_id, name, fact)
+                if target:
+                    self._add_edge(self._source_key(block_id, fact), self._block_key(target), relation,
+                                   confidence=CONFIDENCE_EXTRACTED, line=fact.get("line"),
+                                   resolution=RESOLUTION_SAME_FILE, context=fact.get("context"))
+                    continue
             source = self._source_key(block_id, fact)
             if (relation in _TYPE_RELATIONS and rules_for(family).enclosing_type
                     and block_id not in self.index.type_blocks):
@@ -1216,6 +1224,21 @@ class _Builder:
                 self._add_edge(self._block_key(block_id), self._block_key(target), RecordRelations.OVERRIDES.value,
                                confidence=CONFIDENCE_EXTRACTED, line=None, resolution=RESOLUTION_TYPE)
         self.resolving = None
+
+    def _class_body_name(self, block_id: str, name: str, fact: dict) -> str | None:
+        """A bare name in a Python class body (a field's value, a decorator of a method) reads the class namespace
+        first, top-down: the class's own definition of *name* above the use. A method body never sees it."""
+        row = self.index.rows.get(block_id)
+        if row is None or not row.parent_block_id or row.parent_block_id not in self.index.type_blocks \
+                or (row.kind in CALLABLE_KINDS and fact.get("context") != DECORATOR):
+            return None
+        line = fact.get("line") or 0
+        wanted = self.index.callable_blocks if fact.get("relation") == _INDIRECT \
+            else self.index.callable_blocks | self.index.type_blocks
+        above = [(self.index.rows[cid].start_line or 0, cid) for cid in self._named_in(row.record_id, name)
+                 if cid != block_id and cid in wanted and self.index.rows[cid].parent_block_id == row.parent_block_id
+                 and (self.index.rows[cid].start_line or 0) < line]
+        return max(above)[1] if above else None
 
     def _setter_of(self, getter: str) -> str | None:
         """A property's setter: the getter's next same-named definition, `Box.name#2` of `Box.name`.

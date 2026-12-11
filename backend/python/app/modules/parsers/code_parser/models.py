@@ -65,6 +65,9 @@ INITIALIZER = "initializer"
 # a typed receiver: it runs a `@property` getter or setter, so it binds to an accessor only.
 READ = "read"
 WRITE = "write"
+# The context of a Python decorator's CALLS fact: it runs where the decorated definition is written (a class body
+# for a method), not in the definition the fact hangs on.
+DECORATOR = "decorator"
 # The modifier prefix of an explicit interface implementation (`explicit:IHandler` on C#'s
 # `Task IHandler.Handle(..)`): it implements IHandler.Handle and is no member of its own type by that name.
 EXPLICIT = "explicit:"

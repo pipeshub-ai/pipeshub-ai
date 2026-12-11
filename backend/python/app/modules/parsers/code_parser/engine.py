@@ -29,6 +29,7 @@ from app.modules.parsers.code_parser.lang_config import (
 )
 from app.modules.parsers.code_parser.models import (
     DECLARATION,
+    DECORATOR,
     FIXTURE_MARK,
     READ,
     STAR_EXPORTS_MARK,
@@ -2644,11 +2645,15 @@ class _Walker:
             expr = child.named_children[0] if child.named_children else None
             if expr is None:
                 continue
+            before = len(self.out.pending)
             if expr.type in cfg.call_types:
                 self._emit_call(expr, enclosing)
-                self._walk_facts(expr, enclosing)
             else:
                 self._emit_reference(expr, enclosing)
+            if cfg.type_table_handler_name == "python" and len(self.out.pending) > before:
+                self.out.pending[before].context = DECORATOR
+            if expr.type in cfg.call_types:
+                self._walk_facts(expr, enclosing)
 
     def _run_handler(self, node: Node, idx: int) -> None:
         cfg = self.cfg
