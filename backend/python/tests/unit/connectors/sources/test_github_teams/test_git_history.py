@@ -369,9 +369,8 @@ async def test_a_backfill_cancelled_while_its_end_waits_for_a_beat_still_removes
     dating = asyncio.ensure_future(repos.git.history.commit_dates(_repo(rig), rig.source.head(), ["src/f0.py"]))
     try:
         assert await until(lambda: in_beat.is_set() and _released(repos.git, held[0]))
-        dating.cancel()  # lands while the end waits for the beat in flight
-        for _ in range(5):
-            await asyncio.sleep(0)
+        # release() has dropped the file and waits for the beat in flight: a cancel of the waiting task is committed at once
+        dating.cancel()
         may_write.set()
         with pytest.raises(asyncio.CancelledError):
             await dating

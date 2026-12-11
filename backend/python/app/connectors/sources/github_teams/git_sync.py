@@ -35,7 +35,7 @@ import tempfile
 import time
 import uuid
 from collections import deque
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -298,7 +298,9 @@ class _OwnerFiles:
                 if held is None:
                     continue
                 try:
-                    written = await _uncancelled(asyncio.get_running_loop().run_in_executor(None, owner_mod.beat, path, held))
+                    written = await _uncancelled(
+                        asyncio.get_running_loop().run_in_executor(None, copy_context().run, owner_mod.beat, path, held)
+                    )
                 except FileNotFoundError:
                     self.files.pop(path, None)
                     continue

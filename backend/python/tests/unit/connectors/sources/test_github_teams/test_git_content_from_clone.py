@@ -449,24 +449,35 @@ async def test_a_beat_in_flight_never_keeps_a_removed_staging_folder(
             removing.set()
             await asyncio.to_thread(remove)
 
+    release = git_sync._OwnerFiles.release
+    releasing = asyncio.Event()
+
+    async def observed_release(self: git_sync._OwnerFiles, path: Path) -> None:
+        releasing.set()
+        await release(self, path)
+
     monkeypatch.setattr(owner_mod, "beat", held_beat)
+    monkeypatch.setattr(git_sync._OwnerFiles, "release", observed_release)
     run = beating = token = None
     if holder == "sync_run":
         run, _watchdog = git._start(key)
+        holding = run.owners.files
     else:
         reading = git_sync._OwnerFiles()
+        holding = reading.files
         token = git_sync._READ_OWNERS.set(reading)
         beating = asyncio.ensure_future(reading.beat_forever())
     try:
         git._spawn_hook(staging, os.getpid())  # the fetch's git group, recorded in the folder's owner file
+        owner = layout.owner_file(staging)
         assert await until(in_beat.is_set), "precondition: a beat of the folder is in flight"
         ending = asyncio.ensure_future(fetch_ends())
-        for _ in range(5):
-            await asyncio.sleep(0)  # the end hook runs as far as it can
+        # the end hook has entered release(), or (with nothing to release) begun the removal
+        assert await until(lambda: releasing.is_set() or removing.is_set())
         if cancelled:
-            ending.cancel()
-            for _ in range(5):
-                await asyncio.sleep(0)
+            ending.cancel()  # the task waits in release(): the cancel is committed at once
+            # the removal began, or release() has dropped the file and still waits for the beat in flight
+            assert await until(lambda: removing.is_set() or owner not in holding)
         if not removing.is_set():
             may_write.set()  # the removal waits for the beat in flight: let it finish
         assert await until(removed.is_set)
