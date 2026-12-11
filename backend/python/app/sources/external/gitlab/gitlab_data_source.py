@@ -505,7 +505,7 @@ class GitLabDataSource:
         """List notes (comments) on an issue.  ``data`` is a list of ``ProjectIssueNote``."""
         try:
             issue = self._project(project_id).issues.get(issue_iid, lazy=True)
-            return GitLabResponse(success=True, data=issue.notes.list(get_all=get_all))
+            return GitLabResponse(success=True, data=issue.notes.list(get_all=get_all, activity_filter="only_comments"))
         except Exception as e:
             return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
 
@@ -583,7 +583,7 @@ class GitLabDataSource:
         try:
             p = self._sdk.projects.get(project_id, lazy=True)
             mr = p.mergerequests.get(id=mr_iid, lazy=True)
-            return GitLabResponse(success=True, data=mr.notes.list(get_all=get_all))
+            return GitLabResponse(success=True, data=mr.notes.list(get_all=get_all, activity_filter="only_comments"))
         except Exception as e:
             return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
 

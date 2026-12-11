@@ -111,6 +111,16 @@
             ]
           },
           {
+            "name": "activity_filter",
+            "in": "query",
+            "type": "string",
+            "enum": [
+              "all_notes",
+              "only_comments",
+              "only_activity"
+            ]
+          },
+          {
             "name": "page",
             "in": "query",
             "type": "integer"

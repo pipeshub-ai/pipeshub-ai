@@ -38,6 +38,11 @@ def is_internal_note(note: object) -> bool:
     return getattr(note, "internal", False) is True or getattr(note, "confidential", False) is True
 
 
+def is_system_note(note: object) -> bool:
+    """GitLab hides cross-references a reader cannot see; the connector reads as one account, so none are kept."""
+    return getattr(note, "system", False) is True
+
+
 class CommentsHelper:
     """Comment block building for ``GitLabConnector``."""
 
@@ -78,7 +83,7 @@ class CommentsHelper:
 
         for comment in comments:
             # The issue's readers include Guests; an internal note is not theirs to read.
-            if is_internal_note(comment):
+            if is_internal_note(comment) or is_system_note(comment):
                 continue
             raw_markdown_content: str = getattr(comment, "body", "") or ""
             child_records, remaining_records = await c.attachments.make_child_records_of_attachments(
@@ -145,7 +150,8 @@ class CommentsHelper:
         base_project_url = f"{c._gitlab_base_url}/api/v4/projects/{project_id}"
 
         for comment in comments:
-            is_system_comment = getattr(comment, "system", False)
+            if is_system_note(comment):
+                continue
             is_review_comment = getattr(comment, "position", None)
 
             if is_review_comment:
@@ -181,20 +187,11 @@ class CommentsHelper:
                 list_remaining_attachments.extend(remaining_attachments)
                 comment_author = getattr(comment, "author", {})
                 comment_username = comment_author.get("username")
-                data = markdown_content_with_images_base64
 
                 if comment_username:
-                    if is_system_comment:
-                        comment_name = f"System Comment by {comment_username} on merge request {mr_number}"
-                        data = f"System comment \n\n {markdown_content_with_images_base64}"
-                    else:
-                        comment_name = f"Comment by {comment_username} on merge request {mr_number}"
+                    comment_name = f"Comment by {comment_username} on merge request {mr_number}"
                 else:
-                    if is_system_comment:
-                        comment_name = f"System Comment on merge request {mr_number}"
-                        data = f"System comment \n\n {markdown_content_with_images_base64}"
-                    else:
-                        comment_name = f"Comment on merge request {mr_number}"
+                    comment_name = f"Comment on merge request {mr_number}"
 
                 comment_modified_date = getattr(comment, GitlabLiterals.UPDATED_AT.value, "")
                 source_modified_date = string_to_datetime(comment_modified_date)
@@ -205,7 +202,7 @@ class CommentsHelper:
                     type=GroupType.TEXT_SECTION.value,
                     format=DataFormat.MARKDOWN.value,
                     sub_type=GroupSubType.COMMENT.value,
-                    data=data,
+                    data=markdown_content_with_images_base64,
                     weburl=mr_url,
                     source_modified_date=source_modified_date,
                     requires_processing=True,
