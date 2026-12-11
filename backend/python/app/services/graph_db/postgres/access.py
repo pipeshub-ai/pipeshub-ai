@@ -495,9 +495,12 @@ CHILDREN_OPEN_PAGE = _paged(CHILDREN_OPEN, "pipeshub:graph.access_children_open_
 
 
 # Whether the child has a hierarchy parent besides this one ($4 the hierarchy types): a node with two parents is the only way a walk down reaches it twice, so the bounded walk
-# (``_down_kept``) charges the rows that arrive at one. One probe of ``edges_by_target`` per row.
-_SHARED = """, EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = $1 AND o.coll = 'nodeRelations' AND o.to_coll = e.to_coll AND o.to_id = e.to_id
-        AND o.doc->>'relationshipType' = ANY($4::text[]) AND (o.from_coll, o.from_id) <> (e.from_coll, e.from_id)) AS shared"""
+# (``_down_kept``) charges the rows that arrive at one. At most two of its parent edges are read, by ``edges_by_neighbour_in`` and all its key columns: the equality on each in
+# its collation and the order of the whole index, fenced by ``OFFSET 0``, leave the planner no other path, so the read is the same on a leaf whose statistics predate the org's
+# rows (a fresh database, or between autoanalyses), where any other form was planned by ``org_id`` alone: a scan of the org's edges for each child.
+_SHARED = """, (SELECT count(*) FROM (SELECT 1 FROM graph.edges o WHERE o.org_id = $1 AND o.coll = 'nodeRelations' AND o.to_coll = e.to_coll
+        AND o.to_id COLLATE "C" = e.to_id COLLATE "C" AND o.doc->>'relationshipType' = ANY($4::text[])
+        ORDER BY o.to_coll, o.to_id COLLATE "C", o.from_coll COLLATE "C", o.from_id COLLATE "C" OFFSET 0 LIMIT 2) s) > 1 AS shared"""
 
 
 def _with_shared(sql: str, name: str) -> str:
@@ -576,7 +579,8 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
     seen: dict[Node, int] = dict.fromkeys(starts, 0)
     others: set[Node] = set()
     kept: set[str] = set()
-    shared_dropped: set[Node] = set()      # the records with a second parent that the filters drop and the walk has gone below: a later arrival reads them again
+    shared_dropped: set[Node] = set()      # the records with a second parent that the filters drop: told on arrival
+    read_dropped: set[Node] = set()        # those of them whose children have been read: a later read of one is a repeat
 
     def count(rows: list[Any], again: frozenset[Node]) -> None:
         """Charge the rows of a read that may be a repeat: those of a parent read again, and those that arrive at a node with a second parent."""
@@ -615,15 +619,19 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
         if depth > MAX_HOPS:
             return
         for k in range(0, len(parents), _CHUNK):
-            async for rows in pages(parents[k:k + _CHUNK], again):
+            pairs = parents[k:k + _CHUNK]
+            # a dropped record with a second parent is read again when its children were read before: told here, as they are read, not as it arrives
+            repeat = again | {p for p in pairs if p in read_dropped}
+            read_dropped.update(p for p in pairs if p in shared_dropped)
+            async for rows in pages(pairs, repeat):
                 children: dict[Node, bool] = {}      # the new nodes of this page, and whether the walk goes on below each
-                again_below: set[Node] = set()       # those the walk went below before: it reads their children again
+                again_below: set[Node] = set()       # those that are read again: held before, or below a node that is read again
                 shared: set[Node] = set()            # those with a second parent
                 for r in rows:
                     child = (r["to_coll"], r["to_id"])
                     if seen.get(child, depth + 1) > depth and child not in children:
                         children[child] = not (r["model"] == "RECORD_GROUP_LEVEL" and r["cid"] == app_id)
-                        if child in seen or (r["from_coll"], r["from_id"]) in again:      # held before, or below a node that is read again
+                        if child in seen or (r["from_coll"], r["from_id"]) in repeat:
                             again_below.add(child)
                         if r["shared"]:
                             shared.add(child)
@@ -636,12 +644,7 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
                         seen[child] = depth
                     elif child[1] in decided:
                         seen[child] = depth
-                for child in shared:
-                    if child[0] == "records" and child[1] not in decided and children[child]:      # a dropped record: not in ``seen``, so told here
-                        if child in shared_dropped:
-                            again_below.add(child)
-                        else:
-                            shared_dropped.add(child)
+                shared_dropped.update(c for c in shared if c[0] == "records" and c[1] not in decided and children[c])      # a dropped record: not in ``seen``, so told here
                 over_cap(held, len(others) + len(shared_dropped))
                 await below([c for c, follow in children.items() if follow], depth + 1, frozenset(again_below))
 

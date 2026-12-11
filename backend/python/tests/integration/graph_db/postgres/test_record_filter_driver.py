@@ -122,6 +122,14 @@ async def test_the_walk_marks_a_child_with_a_second_hierarchy_parent_as_shared(s
         await con.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
             SELECT org_id, coll, from_coll, 'zz-other-group', to_coll, to_id, 'zz-' || ekey, doc FROM graph.edges
             WHERE org_id = $1 AND coll = 'nodeRelations' AND from_id = $2 AND to_id = $3""", org, space, first)
+        # another in-edge of a child is not a second hierarchy parent when it is of another relationship type, or of another collection
+        others = sorted(r["to_id"] for r in await con.fetch("SELECT to_id FROM graph.edges WHERE org_id = $1 AND coll = 'nodeRelations' AND from_id = $2", org, space))[1:3]
+        await con.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+            SELECT org_id, coll, from_coll, 'zz-other-group', to_coll, to_id, 'zz-type-' || ekey, jsonb_set(doc, '{relationshipType}', '"LINKED_TO"') FROM graph.edges
+            WHERE org_id = $1 AND coll = 'nodeRelations' AND from_id = $2 AND to_id = $3""", org, space, others[0])
+        await con.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+            SELECT org_id, 'recordLinks', from_coll, 'zz-other-group', to_coll, to_id, 'zz-coll-' || ekey, doc FROM graph.edges
+            WHERE org_id = $1 AND coll = 'nodeRelations' AND from_id = $2 AND to_id = $3""", org, space, others[1])
         with store.scope(rp.ORG):
             rows = await store.provider._q(lambda tx: tx.fetch(access.CHILDREN_OPEN_SHARED, org, ["recordGroups"], [space], access._HIER_TYPES, 100), None)
         assert {r["to_id"]: r["shared"] for r in rows if r["to_coll"] == "records"} == {rid: rid == first for rid in {r["to_id"] for r in rows if r["to_coll"] == "records"}}

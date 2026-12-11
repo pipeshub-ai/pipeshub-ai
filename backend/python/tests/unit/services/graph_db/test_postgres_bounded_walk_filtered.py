@@ -164,3 +164,14 @@ async def test_the_whole_subtree_of_a_record_read_again_is_charged(monkeypatch: 
     tree = {_g("S"): [_r("R")], _r("R"): graph[_r("R")], _r("C"): graph[_r("C")]}
     monkeypatch.setattr(access, "WALK_WORK_FACTOR", 0)
     await access._down_kept(_Tx(tree), "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("chunk", [1, 10_000])
+async def test_a_repeat_is_charged_once_whatever_the_order_the_parents_are_read_in(monkeypatch: pytest.MonkeyPatch, chunk: int) -> None:
+    """S -> ra and rz (dropped records); ra -> rz; rz -> K -> 15 leaves. rz is read twice, so K and its leaves are read twice: the true repeat is 1 + 15 rows beside the 2
+    arrivals, 18 in all, under the allowance of 20 whether ra's subtree is read before S's read of rz or in the same statement."""
+    monkeypatch.setattr(access, "WALK_NODE_BOUND", 10)
+    monkeypatch.setattr(access, "WALK_WORK_FACTOR", 2)
+    monkeypatch.setattr(access, "_CHUNK", chunk)
+    graph = {_g("S"): [_r("ra"), _r("rz")], _r("ra"): [_r("rz")], _r("rz"): [_g("K")], _g("K"): [_r(f"leaf{i}") for i in range(15)]}
+    await access._down_kept(_Tx(graph), "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
