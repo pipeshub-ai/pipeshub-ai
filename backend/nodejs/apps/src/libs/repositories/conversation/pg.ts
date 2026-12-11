@@ -151,8 +151,8 @@ const MESSAGE_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.co
  * is hashed over, who asked, the run that wrote it, and its share with whom it covers. Never returned to a client.
  */
 const LABEL_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.parts, m.label_ver, m.provenance, m.label_history,
-  m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.consent, m.consent_to,
-  m.harness->'answers' AS answers, m.harness->'openCardReply' AS open_card_reply`;
+  m.harness->'answers' AS answers, m.harness->'openCardReply' AS open_card_reply,
+  m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.consent, m.consent_to`;
 interface LabelSqlRow {
   id: string;
   session_id: string;
