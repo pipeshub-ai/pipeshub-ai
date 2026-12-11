@@ -5,7 +5,6 @@ import contextlib
 import inspect
 import ipaddress
 import logging
-import re
 from collections.abc import Awaitable, Callable, MutableMapping
 from dataclasses import dataclass, replace
 from time import perf_counter
@@ -22,7 +21,7 @@ from app.core.db.errors import CommitOutcomeUnknown
 from app.core.org_context import spawn_in_request
 from app.utils import error_class
 from app.utils.logger import create_logger
-from app.utils.logging_fields import bind_log_fields, log_event
+from app.utils.logging_fields import bind_log_fields, is_shown_id, log_event
 from app.utils.route_template import route_template
 from app.utils.user_messages import SOMETHING_WENT_WRONG
 
@@ -36,8 +35,6 @@ _CRASH_BODY = {"detail": "Internal server error"}
 # A read can be sent again whatever it met: the methods Node's own retry policy resends (isSafeMethod).
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _RETRY_AFTER = {"Retry-After": "5"}
-# Node's isShownId (logger.service.ts), which its bindPathLogFields applies too: one rule for an id on a line.
-_SHOWN_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 # When the line saw the client leave: before the answer started, or after it started and before its last body message.
 # A disconnect seen after the last body was handed over is the server's "response complete" and not recorded.
 _BEFORE_ANSWER = "before_answer"
@@ -93,7 +90,7 @@ def path_log_fields(**field_by_param: str) -> Callable[[Request], Awaitable[None
     async def bind(request: Request) -> None:  # async: a sync dependency runs in a thread, which loses the binding
         values = {field: request.path_params.get(param) for param, field in field_by_param.items()}
         bind_request_log_fields(request, **{field: v for field, v in values.items()
-                                            if v is not None and _SHOWN_ID.fullmatch(str(v))})
+                                            if v is not None and is_shown_id(str(v))})
 
     return bind
 

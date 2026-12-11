@@ -3409,6 +3409,14 @@ def _parse_stages(request_body: dict[str, Any] | None) -> list[str] | None:
     return list(dict.fromkeys(names))
 
 
+def _log_reindex_failure(logger: logging.Logger, kind: str, target_id: str, status_code: int, reason: object) -> None:
+    # A refused request (4xx) is the caller's, not a fault, so it is kept out of error alerts.
+    if status_code >= HttpStatusCode.INTERNAL_SERVER_ERROR.value:
+        logger.error("❌ Failed to reindex %s %s: %s", kind, target_id, reason)
+    else:
+        logger.info("Reindex of %s %s refused (%s): %s", kind, target_id, status_code, reason)
+
+
 async def _refuse_reindex_of_chat_content(
     graph_provider: IGraphDBProvider, record_id: str, user_id: str, org_id: str, result: dict,
 ) -> None:
@@ -3531,9 +3539,13 @@ async def reindex_single_record(
                 "depth": depth
             }
         else:
-            logger.error("❌ Failed to reindex record %s: %s", record_id, result.get("reason"))
-            await _refuse_reindex_of_chat_content(graph_provider, record_id, user_id, org_id, result)
+            try:
+                await _refuse_reindex_of_chat_content(graph_provider, record_id, user_id, org_id, result)
+            except HTTPException as refusal:
+                _log_reindex_failure(logger, "record", record_id, refusal.status_code, refusal.detail)
+                raise
             status_code, detail = provider_failure(result, "reindex this file")
+            _log_reindex_failure(logger, "record", record_id, status_code, result.get("reason"))
             raise HTTPException(status_code=status_code, detail=detail)
 
     except HTTPException:
@@ -3611,8 +3623,8 @@ async def reindex_record_group(
         )
 
         if not result["success"]:
-            logger.error("❌ Failed to reindex record group %s: %s", record_group_id, result.get("reason"))
             status_code, detail = provider_failure(result, "reindex these files")
+            _log_reindex_failure(logger, "record group", record_group_id, status_code, result.get("reason"))
             raise HTTPException(status_code=status_code, detail=detail)
 
         await require_connector_not_locked_for_record_group(record_group_id, graph_provider)

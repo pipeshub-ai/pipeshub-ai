@@ -702,10 +702,10 @@ class TestFetchExistingFileNamesInParent:
     @pytest.mark.asyncio
     async def test_with_parent(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=[
-            {"name_lower": "file.pdf", "mime_type": "application/pdf"}
+            {"name_lower": "file", "mime_type": "application/pdf", "extension": "pdf"}
         ])
         result = await connected_provider._fetch_existing_file_names_in_parent("kb1", "parent1")
-        assert ("file.pdf", "application/pdf") in result
+        assert ("file", "application/pdf", "pdf") in result
 
     @pytest.mark.asyncio
     async def test_at_root(self, connected_provider):

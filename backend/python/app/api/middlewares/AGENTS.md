@@ -44,7 +44,7 @@ flowchart LR
 
 **`path_log_fields(...)` returns an async dependency; keep it async.** FastAPI runs a sync dependency in a thread, and the route's own lines would lose the binding. `test_a_router_binds_its_path_ids_on_the_route_lines_and_the_request_line` checks the id on both the route's line and the request line.
 
-**`path_log_fields` binds a path value only when it is shaped like an id.** `_SHOWN_ID` is the rule of Node's `isShownId`, which its `bindPathLogFields` applies too ([middlewares guide](../../../../nodejs/apps/src/libs/middlewares/AGENTS.md)); any other value is dropped, not bound. Still bind only params that hold ids. Tested in `test_a_path_value_that_is_not_an_id_is_not_bound`.
+**`path_log_fields` binds a path value only when it is shaped like an id.** `is_shown_id` (`app/utils/logging_fields.py`) is the rule of Node's `isShownId`, which its `bindPathLogFields` applies too ([middlewares guide](../../../../nodejs/apps/src/libs/middlewares/AGENTS.md)); any other value is dropped, not bound. Still bind only params that hold ids. Tested in `test_a_path_value_that_is_not_an_id_is_not_bound`.
 
 **The line logs the route template, never the raw path or query.** `route_template(scope)` gives `/api/v1/kb/{kb_id}`, or the route a request refused before routing would have reached, or `unmatched`. Do not add `scope["path"]`, the query or a header to the fields. Tested in `test_no_raw_path_query_or_email_is_logged`.
 

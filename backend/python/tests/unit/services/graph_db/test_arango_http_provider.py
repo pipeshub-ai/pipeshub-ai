@@ -18676,8 +18676,8 @@ class TestFetchExistingFileNamesInParent:
     async def test_with_parent_folder_id_success(self, connected_provider):
         """Should fetch file names using parent folder query when parent_folder_id provided."""
         mock_results = [
-            {"name_lower": "file1.txt", "mime_type": "text/plain"},
-            {"name_lower": "file2.pdf", "mime_type": "application/pdf"}
+            {"name_lower": "file1", "mime_type": "text/plain", "extension": "txt"},
+            {"name_lower": "file2", "mime_type": "application/pdf", "extension": ".PDF"}
         ]
         connected_provider.execute_query = AsyncMock(return_value=mock_results)
         
@@ -18686,7 +18686,7 @@ class TestFetchExistingFileNamesInParent:
             parent_folder_id="folder456"
         )
         
-        assert result == {("file1.txt", "text/plain"), ("file2.pdf", "application/pdf")}
+        assert result == {("file1", "text/plain", "txt"), ("file2", "application/pdf", "pdf")}
         connected_provider.execute_query.assert_called_once()
         call_args = connected_provider.execute_query.call_args
         assert "parent_from" in call_args[1]["bind_vars"]
@@ -18705,7 +18705,7 @@ class TestFetchExistingFileNamesInParent:
             parent_folder_id=None
         )
         
-        assert result == {("root_file.txt", "text/plain")}
+        assert result == {("root_file.txt", "text/plain", "")}
         connected_provider.execute_query.assert_called_once()
         call_args = connected_provider.execute_query.call_args
         assert "parent_from" in call_args[1]["bind_vars"]
@@ -18751,7 +18751,7 @@ class TestFetchExistingFileNamesInParent:
             parent_folder_id="folder456"
         )
         
-        assert result == {("file1.txt", "text/plain"), ("file2.txt", "")}
+        assert result == {("file1.txt", "text/plain", ""), ("file2.txt", "", "")}
 
     @pytest.mark.asyncio
     async def test_handles_missing_mime_type(self, connected_provider):
@@ -18767,7 +18767,7 @@ class TestFetchExistingFileNamesInParent:
             parent_folder_id="folder456"
         )
         
-        assert result == {("file1.txt", ""), ("file2.txt", "")}
+        assert result == {("file1.txt", "", ""), ("file2.txt", "", "")}
 
     @pytest.mark.asyncio
     async def test_exception_logs_and_returns_empty_set(self, connected_provider, caplog):

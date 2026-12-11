@@ -257,3 +257,24 @@ class TestPostgres:
         got = await _check(_provider(_postgres, _Graph(set(), kb=True)))
         assert got is not None
         assert got["knowledgeBase"] is None     # the fake user holds no role on it: read, and answered
+
+
+def _logged(p: Any) -> list[str]:  # noqa: ANN401
+    calls = [c for level in ("debug", "info", "warning", "error", "exception", "critical")
+             for c in getattr(p.logger, level).call_args_list]
+    return [c.args[0] % c.args[1:] if len(c.args) > 1 else str(c.args[0]) for c in calls]
+
+
+@pytest.mark.parametrize("make", STORES.values(), ids=STORES.keys())
+class TestARecordIdFromAPathIsLoggedOnlyWhenItIsAnId:
+    @pytest.mark.parametrize("sent", ["ada.lovelace@example.com", "some free text"])
+    async def test_a_value_that_is_not_an_id_is_not_logged(self, make: Callable, sent: str) -> None:
+        p = _provider(make, _Graph(set(), record=False))
+        assert await p.check_record_access_with_details(USER, ORG, sent) is None
+        assert not [line for line in _logged(p) if sent in line]
+
+    async def test_an_id_is_still_logged(self, make: Callable) -> None:
+        p = _provider(make, _Graph(set(), record=False))
+        assert await _check(p) is None
+        if make is not _postgres:  # it does not log a missing record
+            assert [line for line in _logged(p) if "Record not found" in line] == [f"⚠️ Record not found: {REC}"]

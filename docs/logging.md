@@ -286,7 +286,8 @@ the auth middleware bound.
   parameters with `dependencies=[Depends(path_log_fields(instance_id="toolset_id"))]` (an async dependency: a sync one runs in
   a thread, and the route's own lines would lose the binding). A path value is bound only when it is shaped like an id (letters,
   digits, `._:-`, at most 128), the rule Node applies to an id field it binds from a route's params; an email, a name with a
-  space or a path is not bound, and a single token such as `ada` still is. A route marks the
+  space or a path is not bound, and a single token such as `ada` still is. A request value written into a message goes
+  through `shown_id` (`app/utils/logging_fields.py`), which gives `[not an id]` for anything else. A route marks the
   `HTTPException` it raises, not its cause, then raises it `from` the cause. `add_request_log_fields(request, oauth_error=…)` adds
   a bounded event field to this line only.
 - `cause_type` is the type name of the innermost cause (`__cause__`, else `__context__` unless suppressed; a group counts as its

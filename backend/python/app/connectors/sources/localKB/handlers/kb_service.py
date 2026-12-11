@@ -77,6 +77,7 @@ from app.services.graph_db.common.cascade_retry import backoff as cascade_backof
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.common.record_visibility import RecordVisibility, is_live_record
 from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH
+from app.services.graph_db.common.utils import file_extension_key
 from app.services.storage_documents import KB_UPLOADS_PREFIX, StorageDocuments, StorageUploadError
 from app.services.messaging.lanes.lifecycle import (
     assign_lane_to_new_connector,
@@ -443,10 +444,10 @@ def checked_upload_fields(record_dict: dict, file_dict: dict, now: int) -> dict[
 
 
 # The duplicate-name check reads the parent's names, then the write lands several
-# awaits later, so two uploads of one name at the same moment both pass the check.
-# Neither graph backend has a uniqueness constraint over (parent, name, type), so
-# uploads to one KB are serialised here. This covers one process only: replicas of
-# the connectors service can still race.
+# awaits later, so two uploads (or folder creates) of one name at the same moment
+# both pass the check. Neither graph backend has a uniqueness constraint over
+# (parent, name, type), so uploads and folder creates in one KB are serialised here.
+# This covers one process only: replicas of the connectors service can still race.
 _UPLOAD_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 
 
@@ -1753,29 +1754,30 @@ class KnowledgeBaseService:
             if (deleting := await self._refuse_if_deleting(kb_id)):
                 return deleting
 
-            # Check for name conflicts in KB root
-            existing_folder = await self.graph_provider.find_folder_by_name_in_parent(
-                kb_id=kb_id,
-                folder_name=name,
-                parent_folder_id=None,  # KB root
-            )
+            async with _upload_lock(kb_id):
+                # Check for name conflicts in KB root
+                existing_folder = await self.graph_provider.find_folder_by_name_in_parent(
+                    kb_id=kb_id,
+                    folder_name=name,
+                    parent_folder_id=None,  # KB root
+                )
 
-            if existing_folder:
-                return {
-                    "success": False,
-                    "code": 409,
-                    "reason": f"Folder '{name}' already exists in KB root"
-                }
+                if existing_folder:
+                    return {
+                        "success": False,
+                        "code": 409,
+                        "reason": f"Folder '{name}' already exists in KB root"
+                    }
 
-            # Create folder through the shared entities processor (same graph-write
-            # path connectors use): records+files+isOfType, belongsTo→apps/<kbId>,
-            # inheritPermissions. Folders are created COMPLETED and emit no event.
-            folder_id = str(uuid.uuid4())
-            folder_record = self._build_kb_folder_record(
-                kb_id, folder_id, name, org_id, parent_folder_id=None
-            )
-            processor = await self.processor_for_kb(kb_id)
-            await processor.on_new_records([(folder_record, [])])
+                # Create folder through the shared entities processor (same graph-write
+                # path connectors use): records+files+isOfType, belongsTo→apps/<kbId>,
+                # inheritPermissions. Folders are created COMPLETED and emit no event.
+                folder_id = str(uuid.uuid4())
+                folder_record = self._build_kb_folder_record(
+                    kb_id, folder_id, name, org_id, parent_folder_id=None
+                )
+                processor = await self.processor_for_kb(kb_id)
+                await processor.on_new_records([(folder_record, [])])
             # Folders are born COMPLETED, so they never pass through the indexing
             # hook. They carry no virtualRecordId today and so cannot appear in an
             # accessible-record map — this keeps the KB's entry honest if that changes.
@@ -1829,29 +1831,30 @@ class KnowledgeBaseService:
             if await self._exceeds_folder_depth(parent_folder_id, 1):
                 return {"success": False, "code": 400, "reason": FOLDER_DEPTH_LIMIT_REASON}
 
-            # Check for name conflicts in parent location
-            existing_folder = await self.graph_provider.find_folder_by_name_in_parent(
-                kb_id=kb_id,
-                folder_name=name,
-                parent_folder_id=parent_folder_id,
-            )
+            async with _upload_lock(kb_id):
+                # Check for name conflicts in parent location
+                existing_folder = await self.graph_provider.find_folder_by_name_in_parent(
+                    kb_id=kb_id,
+                    folder_name=name,
+                    parent_folder_id=parent_folder_id,
+                )
 
-            if existing_folder:
-                location = "this folder" if parent_folder_id else "KB root"
-                return {
-                    "success": False,
-                    "code": 409,
-                    "reason": f"Folder '{name}' already exists in {location}"
-                }
+                if existing_folder:
+                    location = "this folder" if parent_folder_id else "KB root"
+                    return {
+                        "success": False,
+                        "code": 409,
+                        "reason": f"Folder '{name}' already exists in {location}"
+                    }
 
-            # Create nested folder through the shared entities processor. The parent
-            # linkage is a PARENT_CHILD edge from the parent folder's _key.
-            folder_id = str(uuid.uuid4())
-            folder_record = self._build_kb_folder_record(
-                kb_id, folder_id, name, org_id, parent_folder_id=parent_folder_id
-            )
-            processor = await self.processor_for_kb(kb_id)
-            await processor.on_new_records([(folder_record, [])])
+                # Create nested folder through the shared entities processor. The parent
+                # linkage is a PARENT_CHILD edge from the parent folder's _key.
+                folder_id = str(uuid.uuid4())
+                folder_record = self._build_kb_folder_record(
+                    kb_id, folder_id, name, org_id, parent_folder_id=parent_folder_id
+                )
+                processor = await self.processor_for_kb(kb_id)
+                await processor.on_new_records([(folder_record, [])])
             # Folders are born COMPLETED, so they never pass through the indexing
             # hook. They carry no virtualRecordId today and so cannot appear in an
             # accessible-record map — this keeps the KB's entry honest if that changes.
@@ -3320,7 +3323,7 @@ class KnowledgeBaseService:
             by_parent.setdefault(parent_id, []).append(file_data)
 
         for parent_id, group in by_parent.items():
-            existing_name_mime = await gp._fetch_existing_file_names_in_parent(
+            existing_files = await gp._fetch_existing_file_names_in_parent(
                 kb_id=kb_id, parent_folder_id=parent_id
             )
             seen: set = set()
@@ -3332,9 +3335,10 @@ class KnowledgeBaseService:
                 ) or ""
                 granted = granted_documents.get(record.get("_key"))
                 mime_type = granted.mime_type if granted else self._file_mime_type(record, file_rec)
-                key = (file_name.lower(), str(mime_type or ""))
+                extension = file_extension_key(_upload_extension(granted.extension) if granted else None)
+                key = (file_name.lower(), str(mime_type or ""), extension)
                 variants = gp._normalized_name_variants_lower(file_name)
-                conflict = any((v, str(mime_type or "")) in existing_name_mime for v in variants) or key in seen
+                conflict = any((v, str(mime_type or ""), extension) in existing_files for v in variants) or key in seen
                 if conflict:
                     skipped_files.append({
                         "filePath": file_data.get("filePath", ""),
