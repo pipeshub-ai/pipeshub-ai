@@ -249,8 +249,9 @@ compose() {
   [[ "$(envv E2E_DOC_STORE)" == "postgres" ]] && files+=(-f "$PG_OVERLAY")
   [[ "$(envv E2E_AIRGAP)" == "1" ]] && files+=(-f "$AIRGAP_OVERLAY")
   [[ "$(envv E2E_FAKE_GIT)" == "1" ]] && files+=(-f "$FAKEGIT_OVERLAY")
-  local extra
-  for extra in $(envv E2E_EXTRA_COMPOSE | tr ':' ' '); do files+=(-f "$(from_root "$extra")"); done
+  local extra extras=()
+  IFS=: read -r -a extras <<<"$(envv E2E_EXTRA_COMPOSE)"
+  for extra in "${extras[@]}"; do [[ -z "$extra" ]] || files+=(-f "$(from_root "$extra")"); done
   # A compose call before a run has its folder (a test, `clean`) has no networks.yml yet.
   [[ -n "${WORK:-}" && -f "$WORK/networks.yml" ]] && files+=(-f "$WORK/networks.yml")
   for profile in $(envv COMPOSE_PROFILES | tr ',' ' '); do profiles+=(--profile "$profile"); done

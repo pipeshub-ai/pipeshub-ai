@@ -8,6 +8,7 @@ the lane runs.
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -43,9 +44,10 @@ def _run(tmp_path: Path, env_lines: list[str], call: str) -> subprocess.Complete
     stub.parent.mkdir(exist_ok=True)
     stub.write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && echo "$2"; shift; done\n')
     stub.chmod(0o755)
+    q = shlex.quote
     prelude = (
-        f"PATH={stub.parent}:$PATH\nROOT={tmp_path / 'repo'}\nWORK={tmp_path}\nENV_FILE={env_file}\nPROJECT=p\n"
-        "BASE_COMPOSE=base.yml\nOVERLAY=overlay.yml\n"
+        f"PATH={q(str(stub.parent))}:$PATH\nROOT={q(str(tmp_path / 'repo'))}\nWORK={q(str(tmp_path))}\n"
+        f"ENV_FILE={q(str(env_file))}\nPROJECT=p\nBASE_COMPOSE=base.yml\nOVERLAY=overlay.yml\n"
     )
     return subprocess.run(
         ["bash", "-c", prelude + "".join(parts) + call],
@@ -58,13 +60,21 @@ def _run(tmp_path: Path, env_lines: list[str], call: str) -> subprocess.Complete
 def test_a_stack_with_no_extra_compose_files_runs_on_the_lane_files_alone(tmp_path: Path) -> None:
     result = _run(tmp_path, ["E2E_EXTRA_COMPOSE=", "E2E_STACK_HOOK="], "compose ps")
     assert result.returncode == 0, result.stderr
-    assert result.stdout.split() == ["base.yml", "overlay.yml"]
+    assert result.stdout.splitlines() == ["base.yml", "overlay.yml"]
 
 
 def test_extra_compose_files_follow_the_lane_files_relative_ones_from_the_repository_root(tmp_path: Path) -> None:
     result = _run(tmp_path, ["E2E_EXTRA_COMPOSE=deploy/more.yml:/abs/other.yml"], "compose ps")
     assert result.returncode == 0, result.stderr
-    assert result.stdout.split() == ["base.yml", "overlay.yml", f"{tmp_path}/repo/deploy/more.yml", "/abs/other.yml"]
+    assert result.stdout.splitlines() == ["base.yml", "overlay.yml", f"{tmp_path}/repo/deploy/more.yml", "/abs/other.yml"]
+
+
+def test_an_extra_compose_path_keeps_its_spaces_and_pattern_characters(tmp_path: Path) -> None:
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "one.yml").write_text("")  # what an unquoted `*.yml` would expand to
+    result = _run(tmp_path, ["E2E_EXTRA_COMPOSE=deploy/extra stack.yml:*.yml"], "cd \"$ROOT\" && compose ps")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[2:] == [f"{tmp_path}/repo/deploy/extra stack.yml", f"{tmp_path}/repo/*.yml"]
 
 
 def test_no_stack_hook_does_nothing(tmp_path: Path) -> None:
