@@ -128,13 +128,12 @@ describe('the run stream, for a viewer who is not the run\'s owner', () => {
   });
 
   it('a viewer who left while the rule was asked: nothing is opened or written', async () => {
-    let rig_: ReturnType<typeof rig> | undefined;
+    const rig_ = rig('shared', 'user-2');
     setSharedRunWatch(async () => {
       // The viewer disconnects while the rule is being asked.
-      (rig_!.res as unknown as { destroyed: boolean }).destroyed = true;
+      (rig_.res as unknown as { destroyed: boolean }).destroyed = true;
       return true;
     });
-    rig_ = rig('shared', 'user-2');
     await rig_.stream();
     expect(rig_.streams.open.called).to.equal(false);
     expect(rig_.res.writeHead.called).to.equal(false);

@@ -7,9 +7,13 @@
  * still imports what it holds. The fields the host stores on the turn's rows go on its question at admission, and are
  * kept with the run (`turnRows`) for its answer, which carries them.
  *
- * Needs a MongoDB replica set (transactions): set `MONGO_IT_URI` or `AGENT_HARNESS_TEST_MONGO_URI` to its URI, e.g.
- * `mongodb://127.0.0.1:27017/?replicaSet=rs0`. Run from `backend/nodejs/apps`:
- *   MONGO_IT_URI=... npm run test:itest -- --spec tests/modules/agent-harness/pinned-history.mongo.itest.ts
+ * Needs a MongoDB replica set (transactions) and a Redis, as `npm run test:itest` requires for every itest:
+ * `MONGO_IT_URI` (a replica-set URI, e.g. `mongodb://127.0.0.1:27017/itest?replicaSet=rs0&directConnection=true`) and
+ * `REDIS_IT_URL` (e.g. `redis://127.0.0.1:6379`). Run from `backend/nodejs/apps`:
+ *   MONGO_IT_URI=... REDIS_IT_URL=... npx cross-env TS_NODE_PROJECT=tsconfig.test.json REPLICA_SET_AVAILABLE=true \
+ *     AGENT_HARNESS_WORKER_ENABLED=true mocha --no-config --require reflect-metadata --require ts-node/register \
+ *     --require ./tests/helpers/require-itest-stores.ts --require ./tests/helpers/harness-switch-env-global.ts \
+ *     --extension ts --exit --timeout 120000 tests/modules/agent-harness/pinned-history.mongo.itest.ts
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
