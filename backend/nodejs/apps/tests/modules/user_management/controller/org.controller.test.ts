@@ -1948,7 +1948,7 @@ describe('OrgController - additional coverage', () => {
         expect(error).to.be.instanceOf(BadRequestError)
         return error.message
       }
-      return expect.fail(`accepted ${svg}`)
+      return expect.fail(`accepted ${svg.slice(0, 120)}`)
     }
 
     const nestedSvg = Buffer.from(
@@ -1961,6 +1961,8 @@ describe('OrgController - additional coverage', () => {
       ['a tab inside the scheme', '<svg><a href="java\tscript:alert(1)"/></svg>'],
       ['an encoded newline inside the scheme', '<svg><a href="java&#10;script:alert(1)"/></svg>'],
       ['a declared entity', '<!DOCTYPE svg [<!ENTITY js "javascript">]><svg><a href="&js;:alert(1)"/></svg>'],
+      ['a reference with leading zeroes', '<svg><a href="java&#x0000073;cript:alert(1)"/></svg>'],
+      ['a decimal reference with leading zeroes', '<svg><a href="&#00000106;avascript:alert(1)"/></svg>'],
     ] as const) {
       it(`refuses a javascript: link hidden behind ${label}`, () => {
         expect(refusal(svg)).to.include('javascript:')
@@ -1986,6 +1988,34 @@ describe('OrgController - additional coverage', () => {
           '<!DOCTYPE svg [<!ENTITY a "java"><!ENTITY b "&a;script">]><svg><a href="&b;:x"/></svg>',
         ),
       ).to.include('entity')
+    })
+
+    it('refuses an entity that names another one through a character reference', () => {
+      expect(
+        refusal(
+          '<!DOCTYPE svg [<!ENTITY a "java"><!ENTITY b "&#38;a;script">]><svg><a href="&b;:x"/></svg>',
+        ),
+      ).to.include('entity')
+    })
+
+    it('refuses a data: URL in a CSS @import', () => {
+      expect(
+        refusal('<svg><style>@import "data:text/css,rect{fill:red}";</style></svg>'),
+      ).to.include('data:')
+    })
+
+    it('refuses an SVG whose entities expand past the limit', () => {
+      const svg =
+        `<!DOCTYPE svg [<!ENTITY a "${'x'.repeat(10000)}">]>` +
+        `<svg><text>${'&a;'.repeat(300)}</text></svg>`
+      expect(refusal(svg)).to.include('expands')
+    })
+
+    it('accepts character references in an entity value and visible text that names a scheme', () => {
+      const svg =
+        '<!DOCTYPE svg [<!ENTITY label "A &amp; B &#169;">]>' +
+        '<svg><title>&label;</title><text>Java Script: training</text></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
     })
 
     it('accepts a PNG embedded as a data: URL, an editor DOCTYPE and text that says data:', () => {

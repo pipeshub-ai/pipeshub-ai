@@ -132,55 +132,93 @@ const ONBOARDING_REASONS: Readonly<Record<string, string>> = {
 // `&js;` inside an attribute, so the scheme check reads the expanded text.
 const SVG_ENTITY_DECLARATION =
   /<!ENTITY\s+(%\s+)?([\w.:-]{1,200})\s+(?:"([^"]{0,10000})"|'([^']{0,10000})')/gi;
-const SVG_REFERENCE = /&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z_][\w.:-]{0,199});?/gi;
-const SVG_NAMED_CHARACTERS: Readonly<Record<string, string>> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  colon: ':',
-  tab: '\t',
-  newline: '\n',
-};
+// Leading zeroes are legal (`&#x0000073;` is `s`), so they are read past.
+const SVG_REFERENCE =
+  /&(#x0*[0-9a-f]{1,6}|#0*[0-9]{1,7}|[a-z_][\w.:-]{0,199});?/gi;
+const SVG_NAMED_REFERENCE = /&[a-z_][\w.:-]{0,199};/i;
+const XML_PREDEFINED_ENTITIES = new Map([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+]);
+// HTML-only names, read too in case the logo is ever inlined into a page.
+const SVG_NAMED_CHARACTERS = new Map([
+  ...XML_PREDEFINED_ENTITIES,
+  ['colon', ':'],
+  ['tab', '\t'],
+  ['newline', '\n'],
+]);
+// Each expansion is counted, so a few references to a long entity cannot
+// build a string far larger than the upload.
+const SVG_MAX_EXPANDED_CHARACTERS = 2_000_000;
+const SVG_ATTRIBUTE_VALUE = /=\s*(?:"([^"]*)"|'([^']*)')/g;
 // A data: URL may carry only a raster picture: an SVG or HTML one is a document
 // with scripts of its own.
-const SVG_UNSAFE_DATA_URL =
-  /(?:=["']?|url\(["']?)data:(?!image\/(?:png|jpe?g|gif|webp)[;,])/;
+const SVG_RASTER_DATA = String.raw`(?!image\/(?:png|jpe?g|gif|webp)[;,])`;
+const SVG_UNSAFE_DATA_IN_ATTRIBUTE = new RegExp(
+  String.raw`(?:^|;)data:${SVG_RASTER_DATA}`,
+);
+const SVG_CSS_URL_SCHEME = new RegExp(
+  String.raw`(?:url\(|@import)["']?(javascript:|data:text\/html|data:${SVG_RASTER_DATA})`,
+);
+
+function svgCharacter(ref: string): string | undefined {
+  if (!ref.startsWith('#')) return undefined;
+  const hex = ref[1] === 'x' || ref[1] === 'X';
+  const code = parseInt(ref.slice(hex ? 2 : 1), hex ? 16 : 10);
+  return code <= 0x10ffff ? String.fromCodePoint(code) : '';
+}
 
 /**
- * The text as a browser reads a URL in it: character and entity references
- * expanded, and the ASCII whitespace and control characters it skips inside a
- * scheme removed, so `java&#x73;cript:` and `java<TAB>script:` both read as
- * `javascript:`.
+ * Reads SVG text the way a browser reads a URL in it: character and entity
+ * references expanded, and the ASCII whitespace and control characters it
+ * skips inside a scheme removed, so `java&#x73;cript:` and `java<TAB>script:`
+ * both read as `javascript:`.
  */
-function svgTextAsUrls(svg: string): string {
-  const entities = new Map<string, string>();
-  for (const [, parameter, name, double, single] of svg.matchAll(
-    SVG_ENTITY_DECLARATION,
-  )) {
-    const value = double ?? single ?? '';
-    if (value.includes('&')) {
-      throw new BadRequestError(
-        'SVG file contains an entity declaration built from other entities, which is not allowed for security reasons',
+class SvgUrlReader {
+  private readonly entities = new Map<string, string>();
+  private expanded = 0;
+
+  constructor(svg: string) {
+    for (const [, parameter, name, double, single] of svg.matchAll(
+      SVG_ENTITY_DECLARATION,
+    )) {
+      // Character references in a value are expanded when it is declared;
+      // a reference to another entity left after that would nest.
+      const value = (double ?? single ?? '').replace(
+        SVG_REFERENCE,
+        (whole, ref: string) =>
+          svgCharacter(ref) ?? XML_PREDEFINED_ENTITIES.get(ref) ?? whole,
       );
+      if (SVG_NAMED_REFERENCE.test(value)) {
+        throw new BadRequestError(
+          'SVG file contains an entity declaration built from other entities, which is not allowed for security reasons',
+        );
+      }
+      if (!parameter && name) this.entities.set(name, value);
     }
-    if (!parameter && name) entities.set(name, value);
   }
-  const expanded = svg.replace(SVG_REFERENCE, (whole, ref: string) => {
-    if (ref.startsWith('#')) {
-      const code =
-        ref[1] === 'x' || ref[1] === 'X'
-          ? parseInt(ref.slice(2), 16)
-          : parseInt(ref.slice(1), 10);
-      return code <= 0x10ffff ? String.fromCodePoint(code) : '';
-    }
-    return (
-      entities.get(ref) ?? SVG_NAMED_CHARACTERS[ref.toLowerCase()] ?? whole
-    );
-  });
-  // eslint-disable-next-line no-control-regex
-  return expanded.replace(/[\x00-\x20\x7f]/g, '').toLowerCase();
+
+  read(text: string): string {
+    const expanded = text.replace(SVG_REFERENCE, (whole, ref: string) => {
+      const value =
+        svgCharacter(ref) ??
+        this.entities.get(ref) ??
+        SVG_NAMED_CHARACTERS.get(ref.toLowerCase()) ??
+        whole;
+      this.expanded += value.length;
+      if (this.expanded > SVG_MAX_EXPANDED_CHARACTERS) {
+        throw new BadRequestError(
+          'SVG file expands to too much text through its entities',
+        );
+      }
+      return value;
+    });
+    // eslint-disable-next-line no-control-regex
+    return expanded.replace(/[\x00-\x20\x7f]/g, '').toLowerCase();
+  }
 }
 
 @injectable()
@@ -283,18 +321,34 @@ export class OrgController {
         );
       }
 
-      const asUrls = svgTextAsUrls(checkString);
-      if (asUrls.includes('javascript:')) {
+      // Attribute values are where a URL can sit; the whole text is read only
+      // for CSS url() and @import, so visible text that names a scheme passes.
+      const reader = new SvgUrlReader(checkString);
+      const urls = Array.from(
+        checkString.matchAll(SVG_ATTRIBUTE_VALUE),
+        ([, double, single]) => reader.read(double ?? single ?? ''),
+      );
+      const cssScheme = SVG_CSS_URL_SCHEME.exec(reader.read(checkString))?.[1];
+      if (
+        urls.some((url) => url.includes('javascript:')) ||
+        cssScheme === 'javascript:'
+      ) {
         throw new BadRequestError(
           'SVG file contains javascript: protocols which are not allowed for security reasons',
         );
       }
-      if (asUrls.includes('data:text/html')) {
+      if (
+        urls.some((url) => url.includes('data:text/html')) ||
+        cssScheme === 'data:text/html'
+      ) {
         throw new BadRequestError(
           'SVG file contains data:text/html protocols which are not allowed for security reasons',
         );
       }
-      if (SVG_UNSAFE_DATA_URL.test(asUrls)) {
+      if (
+        urls.some((url) => SVG_UNSAFE_DATA_IN_ATTRIBUTE.test(url)) ||
+        cssScheme !== undefined
+      ) {
         throw new BadRequestError(
           'SVG file contains a data: URL other than a PNG, JPEG, GIF or WebP image, which is not allowed for security reasons',
         );
