@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 
 import pytest
@@ -148,15 +149,19 @@ async def test_a_checkpoint_delete_error_still_announces_the_removal_once(harnes
 @pytest.mark.parametrize("part", PARTS)
 async def test_re_enable_after_a_checkpoint_delete_error_brings_everything_back(harness, gitlab, db, checkpoints,
                                                                               part, monkeypatch) -> None:
-    """Records went, the checkpoint stayed (the delete failed); the feature is then turned back on. The next run
-    must list the part in full, not from the stale checkpoint (which would skip what was removed)."""
+    """The checkpoints go before the records, so a failed checkpoint delete stops the removal with everything still
+    stored; the feature is then turned back on and nothing is lost. (A fault after some records went is
+    ``test_re_enable_after_a_part_way_delete_error_brings_everything_back``.)"""
     seed(gitlab)
-    connector, _ = await connector_with_notices(harness)
+    connector, notices = await connector_with_notices(harness)
     await harness.sync(connector)
     before = content(db, part)
     _fail_checkpoint_delete_once(checkpoints, monkeypatch, part)
     turn(gitlab, part, "disabled")
-    await run(harness, connector)
+    assert not await run(harness, connector)
+    assert content(db, part) == before
+    assert f"GITLAB/{WEB}{CHECKPOINT_SUFFIX[part]}/" in checkpoints.points
+    assert removal_notices(notices) == []
     turn(gitlab, part, "enabled")
     await run(harness, connector)
     await run(harness, connector)
@@ -319,14 +324,14 @@ async def test_a_flag_delete_error_for_one_part_does_not_leave_another_disabled_
     turn(gitlab, "repository", "enabled")
     turn(gitlab, "merge_requests", "enabled")
     turn(gitlab, "issues", "disabled")
-    await run(harness, connector)
-    issues_after_faulty_run = content(db, "issues")
-    problems = list(connector.sync_problems)
-    await run(harness, connector)
+    assert not await run(harness, connector)
+    # Each part is handled on its own: the repository's flag error does not keep the issues.
+    assert not content(db, "issues")
+    assert [p for p in connector.sync_problems if p.startswith("the repository of") and "turned on again" in p], (
+        connector.sync_problems)
+    assert await run(harness, connector)
     assert not content(db, "issues")
     assert web_code(db) == WEB_CODE
-    # Record (not assert) what the faulty run left: issues readable one more run, with a sync problem.
-    print("issues after faulty run:", sorted(issues_after_faulty_run), "problems:", problems)
 
 
 # --- 6. A store error while the part is turned back on ------------------------------------------------------------
@@ -469,17 +474,23 @@ async def test_older_gitlab_issues_off_removes_them_through_the_sweep(harness, g
     assert not connector.sync_problems
 
 
-async def test_older_gitlab_issues_off_without_a_total_is_reported_not_silently_kept(harness, gitlab, db,
-                                                                                     monkeypatch) -> None:
-    """The fake's own issues-off answer carries no X-Total: the count rule then cannot see a deletion."""
+async def test_older_gitlab_issues_off_without_a_total_keeps_them_and_logs_why(harness, gitlab, db, monkeypatch,
+                                                                                caplog) -> None:
+    """No level in the payload and no X-Total on the listing: without a count the deletion check does not run
+    (GitLab leaves the count out above 10,000 items), so the issues stay and each run logs that it did not look."""
     seed(gitlab)
-    connector, notices = await connector_with_notices(harness)
+    connector, _ = await connector_with_notices(harness)
     await harness.sync(connector)
     _older_gitlab(monkeypatch)
     turn(gitlab, "issues", "disabled")
-    ok = [await run(harness, connector) for _ in range(2)]
-    assert not content(db, "issues") or not all(ok), (
-        "issues GitLab hides are kept and the run reports nothing", ok, connector.sync_problems)
+    gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues$", 200, body=[],
+                headers={"X-Total-Pages": "1", "X-Page": "1", "X-Per-Page": "100"})
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):
+            assert await run(harness, connector)
+    assert content(db, "issues") == web_issue_ids(1, 2)
+    no_count = [r for r in caplog.records if r.getMessage().startswith("GitLab gave no issue count for project 11")]
+    assert len(no_count) == 2
 
 
 async def test_older_gitlab_issues_off_with_a_graph_read_error_in_the_sweep(harness, gitlab, db, checkpoints,
@@ -592,15 +603,18 @@ async def test_a_full_walk_with_a_graph_read_error_does_not_advance_past_a_delet
     real = FakeDataStore.get_nodes_by_filters
 
     async def outage(self, collection, filters, return_fields=None, *, raise_on_error=False):
-        if filters.get("externalGroupId") == f"{WEB}-code-repository" and not raise_on_error:
+        if filters.get("externalGroupId") == f"{WEB}-code-repository":
+            if raise_on_error:
+                raise RuntimeError("graph store unavailable")
             return []
         return await real(self, collection, filters, return_fields, raise_on_error=raise_on_error)
 
     monkeypatch.setattr(FakeDataStore, "get_nodes_by_filters", outage)
-    await run(harness, await harness.connector())
+    assert not await run(harness, await harness.connector())
+    assert any(p.endswith("src/util/helpers.py") for p in web_code(db))
+    assert f"GITLAB/{WEB}-code-repository/" not in checkpoints.points
     monkeypatch.setattr(FakeDataStore, "get_nodes_by_filters", real)
-    for _ in range(2):
-        await run(harness, await harness.connector())
+    assert await run(harness, await harness.connector())
     assert not any(p.endswith("src/util/helpers.py") for p in web_code(db)), "deleted file kept for good"
 
 
@@ -619,22 +633,22 @@ async def test_re_enable_after_an_interrupted_removal_with_staggered_items(harne
     before = (set(db.by_type("TICKET")) & web_issue_ids(1, 2, 3)) if part == "issues" else set(
         db.by_type("PULL_REQUEST"))
     assert len(before) == 3
-    if fault == "checkpoint_delete":
-        _fail_checkpoint_delete_once(checkpoints, monkeypatch, part)
-    else:
-        real = db.on_record_deleted
-        calls = {"n": 0}
+    with monkeypatch.context() as fault_patch:
+        if fault == "checkpoint_delete":
+            _fail_checkpoint_delete_once(checkpoints, fault_patch, part)
+        else:
+            real = db.on_record_deleted
+            calls = {"n": 0}
 
-        async def flaky(record_id, **kw):
-            calls["n"] += 1
-            if calls["n"] == 3:
-                raise RuntimeError("graph write failed")
-            return await real(record_id, **kw)
+            async def flaky(record_id, **kw):
+                calls["n"] += 1
+                if calls["n"] == 3:
+                    raise RuntimeError("graph write failed")
+                return await real(record_id, **kw)
 
-        monkeypatch.setattr(db, "on_record_deleted", flaky)
-    turn(gitlab, part, "disabled")
-    await run(harness, connector)
-    monkeypatch.undo()
+            fault_patch.setattr(db, "on_record_deleted", flaky)
+        turn(gitlab, part, "disabled")
+        await run(harness, connector)
     turn(gitlab, part, "enabled")
     await run(harness, connector)
     await run(harness, connector)
@@ -656,17 +670,21 @@ async def test_a_deleted_issue_with_a_graph_read_error_in_the_sweep_is_removed_l
     real = FakeDataStore.get_nodes_by_filters
 
     async def outage(self, collection, filters, return_fields=None, *, raise_on_error=False):
-        if "work-items" in str(filters.get("externalGroupId", "")) and not raise_on_error:
+        if "work-items" in str(filters.get("externalGroupId", "")):
+            if raise_on_error:
+                raise RuntimeError("graph store unavailable")
             return []
         return await real(self, collection, filters, return_fields, raise_on_error=raise_on_error)
 
+    sweep = f"GITLAB/{WEB}-work-items-deletion-check/"
     monkeypatch.setattr(FakeDataStore, "get_nodes_by_filters", outage)
-    await run(harness, connector)
+    assert not await run(harness, connector)
+    assert "11001" in db.records
+    assert checkpoints.points[sweep]["sweep_pending"] is True
     monkeypatch.setattr(FakeDataStore, "get_nodes_by_filters", real)
-    for _ in range(3):
-        await run(harness, connector)
-    assert "11001" not in db.records, (
-        f"deleted issue kept; deletion-check state {checkpoints.points.get(f'GITLAB/{WEB}-work-items-deletion-check/')}")
+    assert await run(harness, connector)
+    assert "11001" not in db.records
+    assert checkpoints.points[sweep]["sweep_pending"] is False
 
 
 # --- the removal runs every run while a part is off; the flag only records that it finished ------------------------

@@ -211,8 +211,9 @@ async def test_trashed_records_are_not_removed_or_announced_again_while_the_part
     sent: list[str] = []
     deleted: list[str] = []
 
-    async def announce(self: Any, part_name: str, project_path: str) -> None:  # noqa: ANN401
+    async def announce(self: Any, part_name: str, project_path: str) -> bool:  # noqa: ANN401
         sent.append(part_name)
+        return True  # the broker took it
 
     monkeypatch.setattr(ProjectFeatures, "_announce", announce)
     processor = world.connector.data_entities_processor

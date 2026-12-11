@@ -1,5 +1,5 @@
 """More feature-off cases: levels, cycles, notices, 403s, a crash between steps."""
-# ruff: noqa: ANN202, SIM105
+# ruff: noqa: ANN202
 
 from __future__ import annotations
 
@@ -19,6 +19,10 @@ PART_ATTR = {"repository": "repository_access_level", "issues": "issues_access_l
 GROUP_SUFFIX = {"repository": "-code-repository", "issues": "-work-items", "merge_requests": "-merge-requests"}
 
 
+def flag_key(part: str) -> str:
+    return f"GITLAB/{WEB}-feature-off:{part.replace('_', ' ')}/"
+
+
 def removal_notices(notices) -> list[str]:
     return [m for m in notices.sent if "turned off in GitLab" in m]
 
@@ -33,7 +37,8 @@ def content(db, part) -> set[str]:
 
 # --- A store read that fails during removal is read as "nothing to remove" -----------------------------
 @pytest.mark.parametrize("part", ["repository", "issues", "merge_requests"])
-async def test_a_store_outage_during_removal_is_not_reported_as_removed(harness, gitlab, db, part, monkeypatch) -> None:
+async def test_a_store_outage_during_removal_is_not_reported_as_removed(harness, gitlab, db, checkpoints, part,
+                                                                         monkeypatch) -> None:
     """The graph providers answer [] for a failed get_nodes_by_filters unless raise_on_error=True. The removal
     must not then claim success: no notice, no 'removed' flag, and the next healthy run removes the content."""
     seed(gitlab)
@@ -53,22 +58,17 @@ async def test_a_store_outage_during_removal_is_not_reported_as_removed(harness,
 
     monkeypatch.setattr(FakeDataStore, "get_nodes_by_filters", outage)
     setattr(gitlab.projects[WEB], PART_ATTR[part], "disabled")
-    try:
-        await harness.sync(connector)
-    except Exception:
-        pass
-    monkeypatch.setattr(FakeDataStore, "get_nodes_by_filters", real)
-    still_there_after_outage = bool(content(db, part))
-    noticed_during_outage = len(removal_notices(notices))
+    before = content(db, part)
+    await harness.sync_incomplete(connector)
+    assert content(db, part) == before
+    assert removal_notices(notices) == []
+    assert flag_key(part) not in checkpoints.points
 
     # The store is back; the feature is still off.
-    try:
-        await harness.sync(connector)
-    except Exception:
-        pass
-    assert not content(db, part), (
-        f"{part} content still stored and readable after a healthy run while GitLab has it turned off "
-        f"(after outage run: still_there={still_there_after_outage}, notices={noticed_during_outage})")
+    monkeypatch.setattr(FakeDataStore, "get_nodes_by_filters", real)
+    await harness.sync(connector)
+    assert not content(db, part)
+    assert len(removal_notices(notices)) == 1
 
 
 # --- passing guards ------------------------------------------------------------------------------------------
@@ -212,13 +212,13 @@ async def test_a_crash_after_removal_before_the_flag_converges(harness, gitlab, 
 
     monkeypatch.setattr(checkpoints, "update_sync_point", flaky)
     gitlab.projects[WEB].merge_requests_access_level = "disabled"
-    try:
-        await harness.sync(connector)
-    except Exception:
-        pass
+    await harness.sync_incomplete(connector)
+    assert state["failed"]
     assert not db.by_type("PULL_REQUEST")
+    assert flag_key("merge_requests") not in checkpoints.points
     await harness.sync(connector)
     assert not db.by_type("PULL_REQUEST")
+    assert checkpoints.points[flag_key("merge_requests")] == {"removed": True}
     assert len(removal_notices(notices)) == 1
     assert not connector.sync_problems
 

@@ -8,6 +8,13 @@ import pytest
 from gitlab_store_fakes import FakeDataStore
 from gitlab_world import API, BOB, WEB, blob, build_acme, web_issue_ids, web_mr_ids
 
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
+from app.connectors.sources.gitlab.features import ProjectFeatures
+from app.services.notification.types import NotificationOutcome
+from tests.support.log_capture import assert_not_logged, failure_line, logged_line
+
+# Built at run time: a traceback quotes the raising line, which must not carry the marker itself.
+SECRET = "-".join(("SECRET", "DETAIL"))
 WEB_CODE = {blob("README.md"), blob("src/app.py"), blob("src/util/helpers.py")}
 
 
@@ -28,17 +35,24 @@ def seed(gitlab) -> None:
 
 
 class Notices:
+    """Stands in for ``notify_and_wait``: records each notice the broker took; ``failing`` refuses that many first."""
+
     def __init__(self) -> None:
         self.sent: list[str] = []
+        self.failing = 0
 
-    async def __call__(self, **kw) -> None:
+    async def __call__(self, **kw) -> NotificationOutcome:
+        if self.failing:
+            self.failing -= 1
+            return NotificationOutcome.FAILED
         self.sent.append(kw["message"])
+        return NotificationOutcome.SENT
 
 
 async def connector_with_notices(harness) -> tuple[object, Notices]:
     connector = await harness.connector()
     notices = Notices()
-    connector.notify = notices
+    connector.notify_and_wait = notices
     return connector, notices
 
 
@@ -264,7 +278,7 @@ async def test_a_store_outage_during_removal_is_not_reported_as_removed(
     async def outage(self, collection, filters, return_fields=None, *, raise_on_error=False) -> list:
         if filters.get("externalGroupId") == group:
             if raise_on_error:
-                raise RuntimeError("graph store unavailable SECRET-DETAIL")
+                raise RuntimeError(f"graph store unavailable {SECRET}")
             return []  # what the providers answer on an error without raise_on_error
         return await real(self, collection, filters, return_fields, raise_on_error=raise_on_error)
 
@@ -275,10 +289,7 @@ async def test_a_store_outage_during_removal_is_not_reported_as_removed(
     assert content(db, part)
     assert removal_notices(notices) == []
     assert any("could not be removed" in p for p in connector.sync_problems)
-    failures = [r for r in caplog.records if getattr(r, "message", r.getMessage()) == "gitlab.feature_removal_failed"
-                or "feature_removal_failed" in r.getMessage()]
-    assert len(failures) == 1
-    assert "SECRET-DETAIL" not in caplog.text.split("feature_removal_failed", 1)[-1].splitlines()[0]
+    failure_line(caplog.records, "gitlab.feature_removal_failed", "internal", logging.ERROR, SECRET)
 
     monkeypatch.setattr(FakeDataStore, "get_nodes_by_filters", real)
     await harness.sync(connector)
@@ -301,5 +312,81 @@ async def test_an_empty_repository_logs_no_error_on_a_run(harness, gitlab, db, c
     gitlab.projects[WEB].commits = []
     with caplog.at_level(logging.DEBUG):
         await harness.sync()
-    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR and "branch" in r.getMessage()] == []
-    assert any("not found" in r.getMessage() and "Default branch" in r.getMessage() for r in caplog.records)
+    logged_line(caplog.records, logging.DEBUG, "Default branch", "not found")
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    if errors:  # assert_not_logged needs a record; no error line at all is the expected case
+        assert_not_logged(errors, "branch")
+
+
+async def test_a_notice_the_broker_refuses_is_sent_on_a_later_run(harness, gitlab, db, checkpoints) -> None:
+    seed(gitlab)
+    connector, notices = await connector_with_notices(harness)
+    await harness.sync(connector)
+    notices.failing = 1
+    gitlab.projects[WEB].merge_requests_access_level = "disabled"
+    await harness.sync(connector)
+    assert not db.by_type("PULL_REQUEST")
+    assert removal_notices(notices) == []
+    assert checkpoints.points.get(f"GITLAB/{WEB}-feature-off:merge requests/") == {"removed": True}
+
+    await harness.sync(connector)
+    await harness.sync(connector)
+    assert len(removal_notices(notices)) == 1, notices.sent
+    assert not connector.sync_problems
+
+
+async def test_a_notice_that_raises_is_logged_without_its_text_and_retried(harness, gitlab, db, caplog) -> None:
+    seed(gitlab)
+    connector, notices = await connector_with_notices(harness)
+    await harness.sync(connector)
+
+    async def broken(**kw) -> NotificationOutcome:
+        raise RuntimeError(f"broker down {SECRET}")
+
+    connector.notify_and_wait = broken
+    gitlab.projects[WEB].merge_requests_access_level = "disabled"
+    with caplog.at_level(logging.DEBUG):
+        await harness.sync(connector)
+    failure_line(caplog.records, "gitlab.feature_notice_failed", "internal", logging.WARNING, SECRET)
+    assert not connector.sync_problems
+
+    connector.notify_and_wait = notices
+    await harness.sync(connector)
+    assert len(removal_notices(notices)) == 1, notices.sent
+
+
+async def test_a_sign_in_rejected_on_one_project_removes_nothing_from_the_next(harness, gitlab, db) -> None:
+    """The run stops once GitLab rejects the sign-in, before the next project's switched-off part is removed."""
+    seed(gitlab)
+    harness.use_personal_access_token()
+    connector, notices = await connector_with_notices(harness)
+    await harness.sync(connector)
+    api_code = {ext for ext in db.by_type("CODE_FILE") if ext.startswith("/acme/platform/api")}
+    assert api_code
+    gitlab.projects[API].repository_access_level = "disabled"
+    # The last call for the first project is refused, and so is the check that follows it.
+    gitlab.hold("GET", rf"^/api/v4/projects/{WEB}/merge_requests$", until=lambda: gitlab.valid_tokens.clear() or True)
+
+    with pytest.raises(ReconnectRequiredError):
+        await harness.sync(connector)
+
+    assert {ext for ext in db.by_type("CODE_FILE") if ext.startswith("/acme/platform/api")} == api_code
+    assert removal_notices(notices) == []
+
+
+async def test_a_feature_state_error_keeps_its_text_out_of_the_sync_problem(harness, gitlab, db, caplog,
+                                                                             monkeypatch) -> None:
+    seed(gitlab)
+    connector, _ = await connector_with_notices(harness)
+
+    async def broken(self, project, project_path) -> set[str]:
+        raise RuntimeError(f"payload {SECRET}")
+
+    monkeypatch.setattr(ProjectFeatures, "apply", broken)
+    with caplog.at_level(logging.DEBUG):
+        await harness.sync_incomplete(connector)
+    problems = [p for p in connector.sync_problems if p.startswith("features of project")]
+    assert problems and not [p for p in problems if SECRET in p], connector.sync_problems
+    lines = [r for r in caplog.records if r.getMessage() == "gitlab.feature_states_failed"]
+    assert len(lines) == 2  # one per project
+    assert_not_logged(lines, SECRET)

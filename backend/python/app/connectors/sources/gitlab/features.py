@@ -23,7 +23,11 @@ from app.connectors.core.base.connector.failure_notices import ReconnectRequired
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
-from app.services.notification.types import NotificationSeverity, NotificationType
+from app.services.notification.types import (
+    NotificationOutcome,
+    NotificationSeverity,
+    NotificationType,
+)
 from app.utils import error_class
 
 if TYPE_CHECKING:
@@ -145,24 +149,28 @@ class ProjectFeatures:
         else:
             await c.deleted_merge_requests.remove_all(project_id, before_removing)
         # Notice before the flag write: a failed write then cannot hold the notice back past a restart.
-        if (project_id, part) in self._unannounced:
-            await self._announce(part, project_path)
+        if (project_id, part) in self._unannounced and await self._announce(part, project_path):
             self._unannounced.discard((project_id, part))
         if not was_removed:
             await c.record_sync_point.update_sync_point(flag, {"removed": True})
 
-    async def _announce(self, part: str, project_path: str) -> None:
-        """One information notice per removal; it is not a sync problem, so the run still counts as complete."""
+    async def _announce(self, part: str, project_path: str) -> bool:
+        """One information notice per removal; it is not a sync problem, so the run still counts as complete.
+        False when the broker did not take it: the notice stays pending and the next run sends it again."""
         c = self.c
         try:
-            await c.notify(
+            outcome = await c.notify_and_wait(
                 type=NotificationType.CONNECTOR_INFO,
                 severity=NotificationSeverity.INFO,
                 title=c._notification_title("content removed"),
                 message=f"The {part} of project {project_path} was removed from PipesHub: it is turned off in GitLab.",
             )
         except Exception as e:
-            self.logger.warning("Could not send the notice about the removed %s of %s: %s", part, project_path, e)
+            error_class.log_failure(self.logger, "gitlab.feature_notice_failed", e, level=logging.WARNING,
+                                    include_error_text=False, part=part, project=project_path)
+            return False
+        # SKIPPED (no notification service) cannot change on a retry; SUPPRESSED means it went out recently.
+        return outcome is not NotificationOutcome.FAILED
 
     async def sync_code(self, project: Any, project_path: str) -> None:  # noqa: ANN401
         """Sync the code of a project whose repository is not turned off."""
