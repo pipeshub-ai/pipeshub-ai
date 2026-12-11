@@ -15,6 +15,10 @@ const CALLS = new Set([
   'findOneAndReplace',
 ]);
 const DEPRECATED = new Set(['new', 'returnOriginal']);
+const MAY_MATCH = [
+  /\b(?:findOneAndUpdate|findByIdAndUpdate|findOneAndReplace)\b/,
+  /\b(?:new|returnOriginal)\s*:/,
+];
 
 function sourceFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -68,9 +72,13 @@ describe('Mongoose return-document option', () => {
   });
 
   it('no call in src passes `new` or `returnOriginal`', () => {
-    const found = sourceFiles(SRC).flatMap((file) =>
-      deprecatedReturnOptions(file, fs.readFileSync(file, 'utf8')),
-    );
+    // Only files that name such a call and such an option are parsed: parsing all of src is slow.
+    const found = sourceFiles(SRC).flatMap((file) => {
+      const text = fs.readFileSync(file, 'utf8');
+      return MAY_MATCH.every((pattern) => pattern.test(text))
+        ? deprecatedReturnOptions(file, text)
+        : [];
+    });
     expect(found).to.deep.equal([]);
   });
 });
