@@ -216,6 +216,10 @@ jobs:
       # One fixed place for the fastembed model files, so the cache step, the
       # pre-download step and test_bm25_golden.py all use the same directory.
       FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.fastembed-cache
+      # The LibreOffice packages the modules shard installs, and where their .debs are kept between runs. The cache
+      # key names the list, so changing it starts a new cache.
+      LIBREOFFICE_PACKAGES: libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui
+      LIBREOFFICE_DEBS: ${{ github.workspace }}/.libreoffice-debs
 
     strategy:
       fail-fast: false
@@ -234,6 +238,32 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+
+      # The .debs a run downloaded, so most runs install without the apt mirror at all. Only the .debs are kept: apt's
+      # partial downloads and lock are readable by root alone. Only runs outside pull requests (the weekly coverage run
+      # on main) save them, so pull requests share one copy and do not fill the cache. The key holds the runner image:
+      # a newer image restores an older image's .debs, apt reuses the ones whose versions still match and downloads
+      # only the rest.
+      # ImageOS and ImageVersion are the runner process's variables, not the env context's: a key written with
+      # env.ImageVersion would render it empty, never change with the image, and never be saved again.
+      - name: Read the runner image
+        id: runner-image
+        if: ${{ matrix.shard == 'modules' }}
+        run: |
+          if [ -z "${ImageOS:-}" ] || [ -z "${ImageVersion:-}" ]; then
+            echo "::error::The runner set no ImageOS or ImageVersion, which the LibreOffice cache key needs"
+            exit 1
+          fi
+          { echo "os=$ImageOS"; echo "version=$ImageVersion"; } >> "$GITHUB_OUTPUT"
+
+      - name: Restore the LibreOffice packages
+        id: libreoffice-debs
+        if: ${{ matrix.shard == 'modules' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.LIBREOFFICE_DEBS }}/*.deb
+          key: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-${{ steps.runner-image.outputs.version }}
+          restore-keys: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-
 
       # Real-file conversions run in the modules shard and must not skip there (checked below). The
       # same LibreOffice components as the application image: Writer (doc, odt, rtf), Calc (xls), Impress (ppt).
@@ -256,7 +286,17 @@ jobs:
           NETWORK_SECONDS: '480'
           KILL_AFTER_SECONDS: '10'
         run: |
-          packages=(libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui)
+          read -ra packages <<< "$LIBREOFFICE_PACKAGES"
+          # apt keeps the .debs it downloads in the restored cache directory, and installs from there.
+          archives=(-o "Dir::Cache::archives=$LIBREOFFICE_DEBS")
+          mkdir -p "$LIBREOFFICE_DEBS"
+          # Every package the install needs is in the cache (the same runner image): no network call at all. When one
+          # is missing, apt stops before dpkg runs, and the download below fetches only what the cache lacks.
+          if compgen -G "$LIBREOFFICE_DEBS/*.deb" >/dev/null \
+            && sudo apt-get install -y --no-install-recommends --no-download "${archives[@]}" "${packages[@]}"; then
+            echo "Installed LibreOffice from the cached packages"
+            exit 0
+          fi
           deadline=$(( $(date +%s) + NETWORK_SECONDS ))
           bounded() { # args: cap command...; the cap or what is left of the network deadline, whichever is less
             local cap=$1 left=$(( deadline - $(date +%s) ))
@@ -269,7 +309,7 @@ jobs:
             sudo timeout --kill-after="$KILL_AFTER_SECONDS" "$left" "$@"
           }
           download() {
-            bounded "$ATTEMPT_SECONDS" apt-get install -y --no-install-recommends --download-only \
+            bounded "$ATTEMPT_SECONDS" apt-get install -y --no-install-recommends --download-only "${archives[@]}" \
               -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${packages[@]}"
           }
           # A failed refresh does not end the step (the shell runs with -e): the download that follows decides.
@@ -302,7 +342,16 @@ jobs:
               exit 1
             fi
           fi
-          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          sudo apt-get install -y --no-install-recommends "${archives[@]}" "${packages[@]}"
+          # Drops the cached .debs of versions the lists no longer offer (an older image's), so the cache does not grow.
+          sudo apt-get autoclean "${archives[@]}" || echo "::warning::Pruning the cached LibreOffice packages failed"
+
+      - name: Save the LibreOffice packages
+        if: ${{ matrix.shard == 'modules' && github.event_name != 'pull_request' && steps.libreoffice-debs.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.LIBREOFFICE_DEBS }}/*.deb
+          key: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-${{ steps.runner-image.outputs.version }}
 
       # The OCR route's real-tool suite (tests/unit/modules/ocr/real_tools) runs Tesseract on generated scans; the
       # package lists are fresh from the LibreOffice step. OCRmyPDF comes from the hashed lock, with no Ghostscript.
