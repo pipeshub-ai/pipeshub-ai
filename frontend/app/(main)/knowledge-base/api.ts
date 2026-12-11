@@ -262,6 +262,7 @@ export const KnowledgeHubApi = {
         q: params.q,
         ...(params.connectorIds?.length ? { connectorIds: params.connectorIds.join(',') } : {}),
         limit: 20,
+        members: true,
       },
       signal,
       suppressErrorToast: true,

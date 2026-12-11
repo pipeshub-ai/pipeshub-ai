@@ -102,14 +102,14 @@ describe('ChatApi.searchPeople', () => {
     vi.mocked(apiClient.get).mockResolvedValueOnce({ data: [{ id: 'p1', name: 'Arjun Rao', isCurrentUser: false }] });
     const out = await ChatApi.searchPeople({ q: 'ar', agentKey: 'agent-1' });
     expect(vi.mocked(apiClient.get).mock.calls[0][0]).toBe('/api/v1/search/people');
-    expect(vi.mocked(apiClient.get).mock.calls[0][1]).toMatchObject({ params: { q: 'ar', agentKey: 'agent-1', limit: 20 } });
+    expect(vi.mocked(apiClient.get).mock.calls[0][1]).toMatchObject({ params: { q: 'ar', agentKey: 'agent-1', limit: 20, members: true } });
     expect(out).toEqual([{ id: 'p1', name: 'Arjun Rao', isCurrentUser: false, linked: true }]);
   });
 
   it('leaves agentKey out in the assistant and drops malformed rows', async () => {
     vi.mocked(apiClient.get).mockResolvedValueOnce({ data: [{ id: 'p1', name: 'A' }, { name: 'no id' }, null] });
     const out = await ChatApi.searchPeople({ q: '' });
-    expect(vi.mocked(apiClient.get).mock.calls[0][1]).toMatchObject({ params: { q: '', limit: 20 } });
+    expect(vi.mocked(apiClient.get).mock.calls[0][1]).toMatchObject({ params: { q: '', limit: 20, members: true } });
     expect((vi.mocked(apiClient.get).mock.calls[0][1] as { params: object }).params).not.toHaveProperty('agentKey');
     expect(out).toEqual([{ id: 'p1', name: 'A', isCurrentUser: false, linked: true }]);
   });

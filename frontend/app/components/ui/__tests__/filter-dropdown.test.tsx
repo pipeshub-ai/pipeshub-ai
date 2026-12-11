@@ -96,5 +96,12 @@ describe('FilterDropdown groups', () => {
     const [ana, head, bo] = ['Ana', 'Other members', 'Bo'].map((text) => screen.getByText(text));
     expect(ana!.compareDocumentPosition(head!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(head!.compareDocumentPosition(bo!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // A screen reader hears the heading and note with each grouped option, and nothing extra with the others.
+    const described = (name: string) =>
+      (screen.getByRole('checkbox', { name }).getAttribute('aria-describedby') ?? '')
+        .split(' ').filter(Boolean).map((id) => document.getElementById(id)?.textContent);
+    expect(described('Bo')).toEqual(['Other members', 'Nothing by them here.']);
+    expect(described('Cy')).toEqual(['Other members', 'Nothing by them here.']);
+    expect(described('Ana')).toEqual([]);
   });
 });

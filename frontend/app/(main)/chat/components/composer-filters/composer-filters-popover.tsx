@@ -289,7 +289,7 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
       ? t('chat.composerFilters.peopleMinChars')
       : status === 'error'
         ? t('chat.composerFilters.peopleError')
-        : status === 'ready' && linkedRows.length === 0
+        : status === 'ready' && linkedRows.length === 0 && memberRows.length === 0
           ? t('chat.composerFilters.peopleNone')
           : undefined;
 
@@ -373,18 +373,24 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
         // One scroller: in the popover this list (the box around it does not); in the sheet, the sheet.
         style={bounded ? { flex: '1 1 auto', minHeight: 0, overflowY: 'auto' } : undefined}
       >
-        <Group label={t('chat.composerFilters.groupPeople')} id="composer-filter-group-people">
-          {status === 'loading' && peopleRows.length === 0 && <Loading />}
-          {linkedRows.map(personRow)}
-          {peopleMessage && (
-            <Text as="p" size="2" color="gray" aria-live="polite" style={{ padding: 'var(--space-1) var(--space-2)' }}>
-              {peopleMessage}
-            </Text>
-          )}
-        </Group>
+        {(linkedRows.length > 0 || memberRows.length === 0) && (
+          <Group label={t('chat.composerFilters.groupPeople')} id="composer-filter-group-people">
+            {status === 'loading' && peopleRows.length === 0 && <Loading />}
+            {linkedRows.map(personRow)}
+            {peopleMessage && (
+              <Text as="p" size="2" color="gray" aria-live="polite" style={{ padding: 'var(--space-1) var(--space-2)' }}>
+                {peopleMessage}
+              </Text>
+            )}
+          </Group>
+        )}
         {memberRows.length > 0 && (
-          <Group label={t('chat.composerFilters.groupOtherMembers')} id="composer-filter-group-members">
-            <Text as="p" size="1" color="gray" style={{ padding: '0 var(--space-2) var(--space-1)' }}>
+          <Group
+            label={t('chat.composerFilters.groupOtherMembers')}
+            id="composer-filter-group-members"
+            describedBy="composer-filter-group-members-note"
+          >
+            <Text id="composer-filter-group-members-note" as="p" size="1" color="gray" style={{ padding: '0 var(--space-2) var(--space-1)' }}>
               {t('chat.composerFilters.otherMembersNote')}
             </Text>
             {memberRows.map(personRow)}
@@ -454,9 +460,19 @@ function ValuePill({ label, icon }: { label: string; icon?: React.ReactNode }) {
   );
 }
 
-function Group({ label, id, children }: { label: string; id: string; children: React.ReactNode }) {
+function Group({
+  label,
+  id,
+  describedBy,
+  children,
+}: {
+  label: string;
+  id: string;
+  describedBy?: string;
+  children: React.ReactNode;
+}) {
   return (
-    <Box role="group" aria-labelledby={id}>
+    <Box role="group" aria-labelledby={id} aria-describedby={describedBy}>
       <Text id={id} as="p" size="1" weight="medium" color="gray" style={{ padding: 'var(--space-1) var(--space-2)' }}>
         {label}
       </Text>

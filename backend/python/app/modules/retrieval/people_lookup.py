@@ -54,6 +54,7 @@ from app.modules.retrieval.people_filter import (
 from app.modules.retrieval.person_roles import edge_types_for
 from app.modules.retrieval.selection_scope import candidate_filters
 from app.services.graph_db.common.utils import is_full_address
+from app.utils.user_lookup import is_live_identity
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -538,44 +539,49 @@ async def add_org_members(
     caller_nodes: list[tuple[str, str]],
 ) -> list[dict[str, Any]]:
     """``listed`` (the caller and the people linked to a readable record), each marked ``linked``, then the org's
-    other members by name, marked ``linked`` false, until ``limit``. A member here is an active user of ``org_id``,
-    never a service account, never someone ``listed`` already names (by id or by a shared email). A typed ``q``
-    keeps the members the people filter's name rules name (exact or prefix). Nothing the caller can read in this
-    scope links an added member, so picking one matches nothing. Only members are added: a non-member is listed
-    only through a readable record.
+    other members by name, marked ``linked`` false, until ``limit``. A member here is a live (``is_live_identity``)
+    active user of ``org_id``, never a service account, never someone ``listed`` already names (by id, or by an email
+    one of the listed nodes holds). A typed ``q`` keeps the members the people filter's name rules name (exact or
+    prefix). Nothing the caller can read in this scope links an added member, so picking one matches nothing. Only
+    members are added: a non-member is listed only through a readable record.
 
-    shortcut: reads every active member of the org per lookup; move to a paged, searched member read past ~10k
-    members.
+    shortcut: reads every active member of the org per lookup, under ``DEADLINE_SECONDS``; move to a paged, searched
+    member read (one that raises on failure) past ~10k members.
 
     Raises:
-        PermissionVerificationUnavailableError: the member read failed. Never read as "no one".
+        PermissionVerificationUnavailableError: a member or node read failed or ran out of time. Never "no members".
     """
     cap = max(1, min(limit, MAX_LIMIT))
     listed = [{**p, "linked": True} for p in listed]
     if len(listed) >= cap:
         return listed[:cap]
+    deadline = time.monotonic() + DEADLINE_SECONDS
     try:
-        docs = await _within_deadline(
-            graph_provider.get_users(org_id, active=True, raise_on_error=True), time.monotonic() + DEADLINE_SECONDS)
-    except PeopleLookupUndecided as exc:
-        raise PermissionVerificationUnavailableError() from exc
+        docs = await _within_deadline(graph_provider.get_users(org_id, active=True, raise_on_error=True), deadline)
+        members = [
+            {"id": str(d.get("_key") or d.get("id") or ""), "collection": _USERS, "fullName": d.get("fullName"),
+             "firstName": d.get("firstName"), "lastName": d.get("lastName"), "email": d.get("email")}
+            for d in docs or []
+            # The read follows the org's membership edges; a document naming another org is dropped all the same. A
+            # blank orgId (left by a backfill) is the org's, as the stores read it.
+            if (d.get("orgId") or org_id) == org_id and not is_a_service_account(d) and is_live_identity(d)
+        ]
+        member_ids = {m["id"] for m in members}
+        # The emails of the listed people that are not members (a person node can share a member's email), so the
+        # member behind them is not listed twice.
+        others = sorted({str(p["id"]) for p in listed} - member_ids)
+        nodes = await _within_deadline(
+            graph_provider.get_person_nodes(org_id, others, limit=len(others)), deadline) if others else []
     except PermissionVerificationUnavailableError:
         raise
     except Exception as exc:
         raise PermissionVerificationUnavailableError() from exc
     mine = set(caller_nodes)
     wanted = " ".join(q.split()).lower()
-    members = [
-        {"id": str(d.get("_key") or d.get("id") or ""), "collection": _USERS, "fullName": d.get("fullName"),
-         "firstName": d.get("firstName"), "lastName": d.get("lastName"), "email": d.get("email")}
-        for d in docs or []
-        # The read follows the org's membership edges; a document naming another org is dropped all the same. A blank
-        # orgId (left by a backfill) is the org's, as the stores read it.
-        if (d.get("orgId") or org_id) == org_id and not is_a_service_account(d)
-    ]
     members = [m for m in members if m["id"] and (not wanted or _user_exact(m, wanted) or _user_prefix(m, wanted))]
     taken_ids = {str(p["id"]) for p in listed}
-    taken_emails = {_email(m) for m in members if m["id"] in taken_ids} - {""}
+    taken_emails = ({_email(m) for m in members if m["id"] in taken_ids}
+                    | {_email(n) for n in nodes if str(n.get("id")) in taken_ids}) - {""}
     by_person: dict[str, dict[str, Any]] = {}
     for m in sorted(members, key=lambda m: ((_USERS, m["id"]) not in mine, m["id"])):
         if m["id"] in taken_ids or (_email(m) and _email(m) in taken_emails):
@@ -587,8 +593,7 @@ async def add_org_members(
             p for p in ((m.get("firstName") or "").strip(), (m.get("lastName") or "").strip()) if p
         ) or (m.get("email") or "").strip()
         if name:
-            extra.append({"id": m["id"], "name": name, "isCurrentUser": (_USERS, m["id"]) in mine,
-                          "linked": False})
+            extra.append({"id": m["id"], "name": name, "isCurrentUser": (_USERS, m["id"]) in mine, "linked": False})
     extra.sort(key=_key)
     return [*listed, *extra][:cap]
 
