@@ -6,12 +6,13 @@
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
-import mongoose, { Types } from 'mongoose';
+import mongoose, { ClientSession, Types } from 'mongoose';
 import type { CommandStartedEvent, Document } from 'mongodb';
 import { mongoActorReader } from '../../../src/libs/repositories/agent-harness/actor-authority/mongo';
 import { linkAllPendingAudit, pendingAuditAppend, AUDIT_PENDING } from '../../../src/libs/repositories/agent-harness/audit-linking/mongo';
 import { HarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/mongo';
 import { appendAccounted } from '../../../src/libs/repositories/agent-harness/history-source/mongo';
+import { HarnessChatSessionRepository } from '../../../src/libs/repositories/agent-harness/chat-session-repository/mongo';
 import { MongoOrgData } from '../../../src/libs/repositories/agent-harness/principal-erasure/mongo';
 import { inMongoTransaction } from '../../../src/libs/repositories/agent-harness/durable-transaction/mongo';
 import { MongoChildRunStore } from '../../../src/libs/repositories/agent-harness/child-runs/mongo';
@@ -98,30 +99,44 @@ describe('harness stores filter by org on MongoDB, as on PostgreSQL', function (
 
   it("history-source: an accounted append for org A naming org B's session leaves B's session as it was", async () => {
     const [orgA, orgB] = [oid(), oid()];
-    const sessionA = await seedSession(orgA);
+    const ownerA = new Types.ObjectId();
+    const sessionA = String((await ChatSession.create({ userId: ownerA, orgId: new Types.ObjectId(orgA), initiator: ownerA, title: 't' }))._id);
     const sessionB = await seedSession(orgB);
-    const append = (sessionId: string, session?: { orgId: string; sessionId: string }) =>
-      appendAccounted({ _id: sessionId, orgId: orgA }, null, [{ messageType: 'user_query', content: 'q' } as never], {}, {
+    const counters = { lastSeq: 0, ledger: null, rev: 0 };
+    const append = (sessionId: string, tx: ClientSession | null = null) =>
+      appendAccounted({ _id: sessionId, orgId: orgA }, tx, [{ messageType: 'user_query', content: 'q' } as never], {}, {
         ref: { orgId: orgA, sessionId },
-        accounted: { lastSeq: 0, ledger: null, rev: 0, ...(session !== undefined ? { session } : {}) },
+        accounted: counters,
       });
-    // Counters that do not say whose session they are, or name another org's: read in org A, found nowhere.
+    const bindA = (tx: ClientSession) =>
+      new HarnessChatSessionRepository().bindDurableSession({ orgId: orgA, actorId: String(ownerA), sessionId: sessionA }, 1, tx);
+    const rowsOfB = () => ChatSessionMessage.countDocuments({ sessionId: new Types.ObjectId(sessionB) });
+
+    // Counters the caller holds, naming org B's session as org A's: refused before any write.
     expect(await append(sessionB)).to.equal(null);
-    expect(await append(sessionB, { orgId: orgB, sessionId: sessionB })).to.equal(null);
-    expect(await ChatSessionMessage.countDocuments({ sessionId: new Types.ObjectId(sessionB) })).to.equal(0);
+    // In a transaction that bound another session of org A, the ref is still not one it bound: refused too.
+    const echoed = await inMongoTransaction(async (tx) => {
+      expect(await bindA(tx)).to.not.equal(null);
+      return append(sessionB, tx);
+    }, { batchWrites: true });
+    expect(echoed).to.equal(null);
+    expect(await rowsOfB()).to.equal(0);
     const b = await ChatSession.findById(sessionB).select('+nextSeq').lean();
     expect(b?.nextSeq ?? 0).to.equal(0);
     expect((b as { rev?: number } | null)?.rev ?? 0).to.equal(0);
-    // Org A's own session: read when unstamped, and taken as known when its bind stamped the counters.
+
+    // Org A's own session: found in its org without a bind, and taken as known once this attempt bound it.
     expect(await append(sessionA)).to.have.length(1);
-    expect((await ChatSession.findById(sessionA).select('+nextSeq').lean())?.nextSeq).to.equal(1);
     const reads = await commandsOn('chatSessions', () =>
-      appendAccounted({ _id: sessionA, orgId: orgA }, null, [{ messageType: 'user_query', content: 'q2' } as never], {}, {
-        ref: { orgId: orgA, sessionId: sessionA },
-        accounted: { lastSeq: 1, ledger: null, rev: 1, session: { orgId: orgA, sessionId: sessionA } },
-      }),
+      inMongoTransaction(async (tx) => {
+        const binding = await bindA(tx);
+        return appendAccounted({ _id: sessionA, orgId: orgA }, tx, [{ messageType: 'user_query', content: 'q2' } as never], {}, {
+          ref: { orgId: orgA, sessionId: sessionA },
+          accounted: binding!.accounted,
+        });
+      }, { batchWrites: true }),
     );
-    expect(reads.filter((c) => c['find'] !== undefined), 'a stamped session is not read again').to.have.length(0);
+    expect(reads.filter((c) => c['find'] !== undefined), 'a session this attempt bound is not read again').to.have.length(0);
     expect(await ChatSessionMessage.countDocuments({ sessionId: new Types.ObjectId(sessionA), orgId: new Types.ObjectId(orgA) })).to.equal(2);
   });
 
