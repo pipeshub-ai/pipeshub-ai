@@ -193,7 +193,9 @@ export class ConversationSharing implements IConversationSharing {
     const userIds = normalizedIds(requestedIds);
     // The owner already reads the chat; listed as a reader, they would make it count as read by others.
     if (userIds.includes(identity.userId.toLowerCase())) {
-      throw new BadRequestError('You cannot share a conversation with yourself');
+      throw new BadRequestError(
+        'You cannot share a conversation with yourself',
+      );
     }
     if (grant.session.agentKey !== undefined) {
       if (accessLevel !== undefined && accessLevel !== 'read') {

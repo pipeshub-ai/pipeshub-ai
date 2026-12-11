@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
 from app.utils.pattern_match import (
     PatternMatchCoverage,
     await_pattern_match,
@@ -293,8 +294,6 @@ class TestCoverageCountsOnlyTheCallersSources:
 
     @pytest.mark.asyncio
     async def test_a_source_the_caller_cannot_reach_is_not_counted(self) -> None:
-        from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
-
         find = self._by_connector({
             "mine": _found([{"virtual_record_id": "vr-1"}]),
             "slow": (False, "Error: command timed out after 30s"),
@@ -312,8 +311,6 @@ class TestCoverageCountsOnlyTheCallersSources:
 
     @pytest.mark.asyncio
     async def test_a_failure_only_where_the_caller_cannot_search_leaves_the_search_complete(self) -> None:
-        from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
-
         find = self._by_connector({
             "mine": _found([]),
             "theirs": (False, "Command failed (exit 2). Its output is withheld."),
@@ -325,8 +322,6 @@ class TestCoverageCountsOnlyTheCallersSources:
 
     @pytest.mark.asyncio
     async def test_a_source_reached_through_one_of_its_groups_is_counted(self) -> None:
-        from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
-
         find = self._by_connector({
             "team": (False, "Command failed (exit 2). Its output is withheld."),
             "theirs": (False, "Command failed (exit 2). Its output is withheld."),
@@ -346,8 +341,6 @@ class TestCoverageCountsOnlyTheCallersSources:
         None,
     ])
     async def test_every_source_counts_when_the_callers_reach_cannot_be_told(self, containers: object) -> None:
-        from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
-
         given = {
             "fallback": AccessibleContainers(fallback_reason="too_many_terms:9000"),
             # A record shared with the caller directly may sit in any connector.

@@ -516,7 +516,7 @@ describe('es_controller non-streaming chat routes', () => {
         r.res.disconnect()
         await r.done
 
-        expect(error.called, String(error.firstCall?.args[0])).to.equal(false)
+        expect(error.called, 'nothing is logged as an error').to.equal(false)
         expect(info.calledWith('AI backend call failed')).to.equal(true)
         expect(info.calledWith('Non-streaming chat turn failed')).to.equal(true)
         expect(r.next.called, 'nobody is waiting for an error response').to.equal(false)
