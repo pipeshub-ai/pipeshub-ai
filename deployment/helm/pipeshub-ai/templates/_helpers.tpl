@@ -1284,8 +1284,9 @@ The parsing pod's stop settings as they stand before the checks in templates/par
     known to leave room for what the pod will read.
   unreadNames: the PARSING_DRAIN_* names whose value is unread.
   graceForWindow: the grace period NOTES asks for, after its fix (every PARSING_DRAIN_* extraEnv entry removed, the delay
-    and the in-flight bound left for the chart to compute, the answer window kept): window + 30 s + the larger of 15 s and
-    the answer window + 10 s. Meaningless while the answer window is unread.
+    and the in-flight bound left for the chart to compute, an answer window kept): window + 30 s + the larger of 15 s and
+    the answer window + 10 s, for the larger of the answer window in effect and parsing.drain.answerSeconds, since either
+    can be the one kept. Meaningless while the answer window is unread.
 */}}
 {{- define "pipeshub-ai.parsingDrainSettings" -}}
 {{- $drain := .Values.parsing.drain | default dict -}}
@@ -1325,8 +1326,12 @@ The parsing pod's stop settings as they stand before the checks in templates/par
 {{- $_ := set $drainSet "unread" $unread -}}
 {{- $_ := set $drainSet "default" (ternary $earlier (max $earlier (min $window $room)) $unread) -}}
 {{- $_ := set $drainSet "unreadNames" $unreadNames -}}
+{{- /* The fix removes the extraEnv entries, so the answer window that remains may be parsing.drain's rather than the one in
+effect: the figure covers both. */ -}}
 {{- $answerBound := 15 -}}
-{{- if regexMatch "^[0-9]+$" $drainSet.answer -}}{{- $answerBound = max 15 (add (int $drainSet.answer) 10) -}}{{- end -}}
+{{- range list $drainSet.answer (toString $drain.answerSeconds) -}}
+{{- if regexMatch "^[0-9]+$" . -}}{{- $answerBound = max $answerBound (add (int .) 10) -}}{{- end -}}
+{{- end -}}
 {{- $_ := set $drainSet "graceForWindow" (add (add $window 30) $answerBound) -}}
 {{- $drainSet | toJson -}}
 {{- end -}}
