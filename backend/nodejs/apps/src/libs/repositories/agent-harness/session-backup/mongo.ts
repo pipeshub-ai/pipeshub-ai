@@ -126,19 +126,22 @@ const ORG_PATHS: Readonly<Record<string, readonly string[]>> = {
   agentAdmissionReceipts: ['result', 'run', 'orgId'],
 };
 
-const orgOf = (name: string, document: Document): string => {
+const orgOf = (name: string, document: Document): unknown => {
   let value: unknown = document;
   for (const key of ORG_PATHS[name] ?? ['orgId']) {
     value = (value as Document | null | undefined)?.[key];
   }
-  // An ObjectId prints as its hex, as the manifest names the org.
-  return String(value);
+  return value;
 };
 
-// An ObjectId prints in lowercase, and export takes the org's hex in either case.
-const sameOrg = (org: string, manifestOrg: string): boolean =>
-  org === manifestOrg ||
-  (objectIdOrNull(manifestOrg) !== null && org === manifestOrg.toLowerCase());
+// As export selected them: an ObjectId by value (export takes its hex in either case), a string exactly.
+const ofOrg = (org: unknown, manifestOrg: string): boolean => {
+  if (org instanceof ObjectId) {
+    const own = objectIdOrNull(manifestOrg);
+    return own !== null && org.equals(own);
+  }
+  return org === manifestOrg;
+};
 
 const objectIdOrNull = (value: string): ObjectId | null =>
   ObjectId.isValid(value) && /^[0-9a-f]{24}$/i.test(value)
@@ -245,7 +248,7 @@ export class MongoSessionBackup {
               .map((line) => EJSON.parse(line, { relaxed: false }) as Document);
       if (
         documents.some(
-          (document) => !sameOrg(orgOf(name, document), manifest.orgId),
+          (document) => !ofOrg(orgOf(name, document), manifest.orgId),
         )
       ) {
         throw new SessionBackupRefused(

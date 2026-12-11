@@ -167,13 +167,13 @@ describe('session backup and restore (P9, Mongo replica set)', function () {
   });
 
   /** The archive with one more document in `name`, its digests made to match, restored into a fresh database. */
-  async function restoreWithAdded(name: string, document: Record<string, unknown>): Promise<{ refused: unknown; written: number }> {
+  async function restoreWithAdded(name: string, document: Record<string, unknown>, from = archive): Promise<{ refused: unknown; written: number }> {
     const copy = await mkdtemp(join(tmpdir(), 'pxh-p9-added-'));
     const fresh = await mongoose
       .createConnection(harnessMongoUri(), { dbName: `pxh_p9_backup_added_${process.pid}` })
       .asPromise();
     try {
-      for (const file of await readdir(archive)) await writeFile(join(copy, file), await readFile(join(archive, file)));
+      for (const file of await readdir(from)) await writeFile(join(copy, file), await readFile(join(from, file)));
       const manifest = JSON.parse(await readFile(join(copy, 'manifest.json'), 'utf-8')) as SessionBackupManifest;
       const file = join(copy, `${name}.ndjson`);
       const before = name in manifest.collections ? await readFile(file, 'utf-8') : '';
@@ -220,6 +220,13 @@ describe('session backup and restore (P9, Mongo replica set)', function () {
       expect(manifest.collections.chatSessions?.documents).to.equal(1);
       await new MongoSessionBackup(fresh.db!).restore(upper);
       expect(await fresh.db!.collection('chatSessions').countDocuments({ _id: new ObjectId(KEEP) })).to.equal(1);
+      // A string org is the org exactly as written: export with the capitals would not have selected this one.
+      const { refused, written } = await restoreWithAdded(
+        'agentRuns', { orgId: ORG, sessionId: KEEP, runId: 'run-lowercase', status: 'queued' }, upper,
+      );
+      expect(refused).to.be.instanceOf(SessionBackupRefused);
+      expect((refused as SessionBackupRefused).reasonCode).to.equal('archive_corrupt');
+      expect(written).to.equal(0);
     } finally {
       await fresh.dropDatabase();
       await fresh.close();
