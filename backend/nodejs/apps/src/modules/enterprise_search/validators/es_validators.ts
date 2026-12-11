@@ -166,6 +166,8 @@ const contextFieldsSchema = {
   // The person's answer to a tool approval card (Python `tool_approvals.py`). Same
   // declare-or-be-stripped constraint as `protocol` above. The call it answers is
   // the one saved server-side; only its id, the decision and "don't ask again" travel here.
+  // The card's row (`cardRowId`) is never the caller's to name: it is stripped here, and
+  // the turn guard sets it from the card it finds (`bindApproval`).
   toolApproval: z
     .object({
       approvalId: z.string().min(1).max(64),
