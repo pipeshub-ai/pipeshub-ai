@@ -28173,8 +28173,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         relation = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         user = collection_to_label(CollectionNames.USERS.value)
         person = collection_to_label(CollectionNames.PEOPLE.value)
+        # Seek the unique id index: with the org tested beside the id, the planner may choose the (orgId, id) index, which a browse's plan gate refuses.
         rows = await self.client.execute_query(
-            f"""MATCH (rec:Record) WHERE rec.id IN $ids AND rec.orgId = $org_id
+            f"""MATCH (rec:Record) USING INDEX SEEK rec:Record(id) WHERE rec.id IN $ids AND rec.orgId = $org_id
             MATCH (rec)-[e:{relation}]->(p)
             WHERE e.edgeType IN $edges AND p.orgId = $org_id AND (p:{user} OR p:{person})
             RETURN rec.id AS recordId, e.edgeType AS edgeType, p.id AS id,
