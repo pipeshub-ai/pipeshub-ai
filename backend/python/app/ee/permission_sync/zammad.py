@@ -93,11 +93,14 @@ class ZammadPermissionsMixin:
         if await self._copies_no_source_access():
             return [], ReadOutcome.COMPLETE
         datasource = await self._get_fresh_datasource()
+        started_with = self._token_in_use()
         roles: list[dict[str, Any]] = []
         page = 1
         per_page = 100
         while True:
             response = await datasource.list_roles(page=page, per_page=per_page, expand=True)
+            if await self._token_replaced(started_with, "role list", page):
+                return roles, ReadOutcome.INTERRUPTED
             if not response.success:
                 outcome = read_failure(response.status_code)
                 hint = ""
