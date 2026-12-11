@@ -5,17 +5,23 @@ answer never does.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from contextlib import ExitStack
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
 
-from app.agents.mcp.token_refresh import MCPRefreshLockTimeoutError, MCPTokenRefreshError
+from app.agents.mcp.token_refresh import (
+    MCPRefreshLockTimeoutError,
+    MCPTokenRefreshError,
+)
 from app.api.routes import mcp_servers
 from tests.support.bound_org import bind_test_org
 from tests.support.in_memory_config import InMemoryConfigService
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 INSTANCE = {"_id": "inst-1", "orgId": "org-1", "name": "Notion", "authMode": "oauth"}
 PATH = "/services/mcp/credentials/inst-1/user-1"

@@ -7,7 +7,6 @@ sign-in field out keeps its stored value: sending a new token keeps the email it
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,6 +17,7 @@ from tests.support.bound_org import bind_test_org
 from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from types import ModuleType
 
 FIELDS = [

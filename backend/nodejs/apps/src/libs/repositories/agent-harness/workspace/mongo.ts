@@ -350,7 +350,12 @@ export class MongoWorkspaceKeyStore implements WorkspaceKeyStore {
           },
         },
       ],
-      { updatePipeline: true, upsert: true, returnDocument: 'before', ...MAJORITY_WRITE },
+      {
+        updatePipeline: true,
+        upsert: true,
+        returnDocument: 'before',
+        ...MAJORITY_WRITE,
+      },
     ).lean();
     return prior?.wrapped != null;
   }

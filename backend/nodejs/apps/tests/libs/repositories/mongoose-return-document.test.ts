@@ -9,14 +9,20 @@ import path from 'path';
 import ts from 'typescript';
 
 const SRC = path.resolve(__dirname, '../../../src');
-const CALLS = new Set(['findOneAndUpdate', 'findByIdAndUpdate', 'findOneAndReplace']);
+const CALLS = new Set([
+  'findOneAndUpdate',
+  'findByIdAndUpdate',
+  'findOneAndReplace',
+]);
 const DEPRECATED = new Set(['new', 'returnOriginal']);
 
 function sourceFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) return sourceFiles(full);
-    return entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts') ? [full] : [];
+    return entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')
+      ? [full]
+      : [];
   });
 }
 
@@ -33,8 +39,14 @@ export function deprecatedReturnOptions(file: string, text: string): string[] {
       for (const arg of node.arguments) {
         if (!ts.isObjectLiteralExpression(arg)) continue;
         for (const prop of arg.properties) {
-          if (prop.name && ts.isIdentifier(prop.name) && DEPRECATED.has(prop.name.text)) {
-            const { line } = source.getLineAndCharacterOfPosition(prop.getStart());
+          if (
+            prop.name &&
+            ts.isIdentifier(prop.name) &&
+            DEPRECATED.has(prop.name.text)
+          ) {
+            const { line } = source.getLineAndCharacterOfPosition(
+              prop.getStart(),
+            );
             found.push(`${path.relative(SRC, file)}:${String(line + 1)}`);
           }
         }
@@ -50,7 +62,9 @@ describe('Mongoose return-document option', () => {
   it('finds the deprecated option in a call', () => {
     const text =
       "M.findOneAndUpdate({}, {}, { sort: { a: 1 }, new: true });\nM.findOneAndUpdate({}, {}, { returnDocument: 'after' });";
-    expect(deprecatedReturnOptions(path.join(SRC, 'x.ts'), text)).to.deep.equal(['x.ts:1']);
+    expect(deprecatedReturnOptions(path.join(SRC, 'x.ts'), text)).to.deep.equal(
+      ['x.ts:1'],
+    );
   });
 
   it('no call in src passes `new` or `returnOriginal`', () => {
