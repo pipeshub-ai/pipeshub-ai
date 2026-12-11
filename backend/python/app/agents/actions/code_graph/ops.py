@@ -287,9 +287,11 @@ async def _repo_groups(graph_provider: IGraphDBProvider, org_id: str, repo: str,
     found = {repo}
     tops = await graph_provider.get_nodes_by_filters(
         collection=_RECORD_GROUPS, filters={"orgId": org_id, "repoKey": key},
-        return_fields=["_key", "connectorId", "externalGroupId"], raise_on_error=True,
+        return_fields=["_key", "connectorId", "externalGroupId", "groupName"], raise_on_error=True,
     ) or []
     for top in map(_unwrap, tops):
+        if named and (top.get("groupName") or "").casefold() != named.casefold() and (top.get("_key") or top.get("id")) != repo:
+            continue          # a group id names one repo: another repo that ends in the same segment is not a candidate, and its children are not read
         if top.get("connectorId") not in (None, "", connector_id):       # another connector's repo holds none of this connector's files
             continue
         found.add(top.get("_key") or top.get("id"))
