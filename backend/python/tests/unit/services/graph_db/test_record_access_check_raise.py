@@ -22,6 +22,7 @@ from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
+from tests.support.log_capture import LOG_METHODS, assert_not_logged_mock
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -259,10 +260,8 @@ class TestPostgres:
         assert got["knowledgeBase"] is None     # the fake user holds no role on it: read, and answered
 
 
-def _logged(p: Any) -> list[str]:  # noqa: ANN401
-    calls = [c for level in ("debug", "info", "warning", "error", "exception", "critical")
-             for c in getattr(p.logger, level).call_args_list]
-    return [c.args[0] % c.args[1:] if len(c.args) > 1 else str(c.args[0]) for c in calls]
+def _log_calls(p: Any) -> list:  # noqa: ANN401
+    return [c for c in p.logger.mock_calls if c[0].rsplit(".", 1)[-1] in LOG_METHODS]
 
 
 @pytest.mark.parametrize("make", STORES.values(), ids=STORES.keys())
@@ -271,10 +270,13 @@ class TestARecordIdFromAPathIsLoggedOnlyWhenItIsAnId:
     async def test_a_value_that_is_not_an_id_is_not_logged(self, make: Callable, sent: str) -> None:
         p = _provider(make, _Graph(set(), record=False))
         assert await p.check_record_access_with_details(USER, ORG, sent) is None
-        assert not [line for line in _logged(p) if sent in line]
+        if make is _postgres:  # it does not log a missing record
+            assert _log_calls(p) == []
+        else:
+            assert_not_logged_mock(p.logger, sent)
 
     async def test_an_id_is_still_logged(self, make: Callable) -> None:
         p = _provider(make, _Graph(set(), record=False))
         assert await _check(p) is None
-        if make is not _postgres:  # it does not log a missing record
-            assert [line for line in _logged(p) if "Record not found" in line] == [f"⚠️ Record not found: {REC}"]
+        if make is not _postgres:
+            p.logger.warning.assert_any_call("⚠️ Record not found: %s", REC)
