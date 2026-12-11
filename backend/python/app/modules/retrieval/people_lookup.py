@@ -542,8 +542,8 @@ async def add_org_members(
     other members by name, marked ``linked`` false, until ``limit``. A member here is a live (``is_live_identity``)
     active user of ``org_id``, never a service account, never someone ``listed`` already names (by id, or by an email
     one of the listed nodes holds). A typed ``q`` keeps the members the people filter's name rules name (exact or
-    prefix). ``linked`` false says only that ``listed`` does not name them: with a typed ``q`` no readable record in
-    scope links anyone the name matched, with an empty ``q`` none of the recent records ``lookup_recent_people``
+    prefix). ``linked`` false says only that ``listed`` does not name them: with a typed ``q`` none of the people found
+    on readable records in scope is this member (by id or email), with an empty ``q`` none of the recent records ``lookup_recent_people``
     read does. A filter on them can still match a record linked to another node with their email. Only members
     are added: a non-member is listed only through a readable record.
 
