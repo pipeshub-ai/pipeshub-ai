@@ -6,64 +6,90 @@ import { Box } from '@radix-ui/themes';
 /** The fixed-width columns of the records table; File name takes the rest. */
 export type KbColumn = 'status' | 'source' | 'author' | 'size' | 'created' | 'updated';
 
+/** A column an extension adds after Updated: its id (used in `kbColVar`), default and minimum widths in px. */
+export interface KbExtraColumnWidth {
+  id: string;
+  width: number;
+  minWidth: number;
+}
+
+// Just wide enough for each column's header and values, so File name gets the rest.
 const DEFAULT_WIDTHS: Record<KbColumn, number> = {
-  status: 72,
-  source: 72,
-  author: 160,
-  size: 96,
-  created: 147,
-  updated: 146,
+  status: 56,
+  source: 64,
+  author: 136,
+  size: 80,
+  created: 112,
+  updated: 112,
 };
 // Narrowest each column can be without its header or a value ("29 Oct 2026") wrapping.
 const MIN_WIDTHS: Record<KbColumn, number> = {
-  status: 64,
-  source: 64,
-  author: 112,
-  size: 80,
-  created: 120,
-  updated: 120,
+  status: 52,
+  source: 56,
+  author: 80,
+  size: 72,
+  created: 104,
+  updated: 104,
 };
 const MAX_WIDTH = 480;
 const STORAGE_KEY = 'pipeshub.kb.columnWidths';
 
+/** Width of any column by id as a CSS value, with the default used outside a provider. */
+export const kbColVar = (id: string, px: number) => `var(--kb-col-${id}, ${px}px)`;
+
 /** Width of a column as a CSS value; falls back to the default outside a provider. */
-export const kbCol = (column: KbColumn) => `var(--kb-col-${column}, ${DEFAULT_WIDTHS[column]}px)`;
+export const kbCol = (column: KbColumn) => kbColVar(column, DEFAULT_WIDTHS[column]);
 
 /** Narrowest a column may shrink to when the table is narrower than the saved widths. */
 export const kbColMin = (column: KbColumn) => `${MIN_WIDTHS[column]}px`;
 
-const clamp = (column: KbColumn, n: number) =>
-  Math.min(MAX_WIDTH, Math.max(MIN_WIDTHS[column], Math.round(n)));
+/** Sum of the given columns' minimum widths, in px. */
+export const kbColsMin = (columns: KbColumn[]) => columns.reduce((n, c) => n + MIN_WIDTHS[c], 0);
 
-function readStored(): Record<KbColumn, number> {
-  if (typeof window === 'undefined') return DEFAULT_WIDTHS;
+/** File name keeps this much room; the other columns shrink to their minimums first. */
+export const KB_NAME_MIN_PX = 160;
+export const KB_NAME_MIN = `min(${KB_NAME_MIN_PX}px, 15%)`;
+
+/** The widths the user set, by column id; unknown or bad values are dropped. */
+function readStored(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Partial<Record<KbColumn, unknown>>) : {};
-    const out = { ...DEFAULT_WIDTHS };
-    (Object.keys(DEFAULT_WIDTHS) as KbColumn[]).forEach((c) => {
-      const v = parsed[c];
-      if (typeof v === 'number' && Number.isFinite(v)) out[c] = clamp(c, v);
-    });
-    return out;
+    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    return Object.fromEntries(
+      Object.entries(parsed).filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1]))
+    );
   } catch {
-    return DEFAULT_WIDTHS;
+    return {};
   }
 }
 
 /**
  * Column widths for the records table (All records and Collections), saved per browser.
- * Spread `style` on an element wrapping the header and the rows; cells read `kbCol(...)`.
+ * Spread `style` on an element wrapping the header and the rows; cells read `kbCol(...)`
+ * (or `kbColVar(id, px)` for an extension's columns, passed in as `extras`).
  */
-export function useKbColumnWidths() {
-  const [widths, setWidths] = useState<Record<KbColumn, number>>(DEFAULT_WIDTHS);
-  const widthsRef = useRef(widths);
-  widthsRef.current = widths;
+export function useKbColumnWidths(extras: KbExtraColumnWidth[] = []) {
+  const [saved, setSaved] = useState<Record<string, number>>({});
 
   // Read before paint (no jump from the defaults) but after hydration, so server and client agree
-  useLayoutEffect(() => setWidths(readStored()), []);
+  useLayoutEffect(() => setSaved(readStored()), []);
 
-  const save = (next: Record<KbColumn, number>) => {
+  const defaults: Record<string, number> = { ...DEFAULT_WIDTHS };
+  const mins: Record<string, number> = { ...MIN_WIDTHS };
+  extras.forEach((c) => {
+    defaults[c.id] = c.width;
+    mins[c.id] = c.minWidth;
+  });
+  const clamp = (column: string, n: number) => Math.min(MAX_WIDTH, Math.max(mins[column] ?? 0, Math.round(n)));
+  const widths: Record<string, number> = Object.fromEntries(
+    Object.keys(defaults).map((c) => [c, clamp(c, saved[c] ?? defaults[c])])
+  );
+  // The callbacks below are stable; they read this render's values through the ref
+  const current = useRef({ widths, saved, mins, clamp });
+  current.current = { widths, saved, mins, clamp };
+
+  const save = (next: Record<string, number>) => {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch {
@@ -72,34 +98,29 @@ export function useKbColumnWidths() {
   };
 
   /**
-   * Drag the boundary between `left` and `right`. 'name' on the left means the flexible
-   * File name column; `right` null means the last fixed column, before the actions.
+   * Drag the boundary between `left` and `right`: the column on the left takes the new width and
+   * File name gives or takes the difference. 'name' on the left (the boundary after File name)
+   * resizes `right` instead; `right` null means the last fixed column, before the actions.
    */
   const startResize = useCallback(
-    (e: React.PointerEvent, left: KbColumn | 'name', right: KbColumn | null) => {
+    (e: React.PointerEvent, left: string, right: string | null) => {
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
       const startX = e.clientX;
-      const start = widthsRef.current;
-      // The last widths of this drag; the ref only catches up on the next render
-      let latest = start;
+      const { widths: start, saved: startSaved, clamp: fit } = current.current;
+      // The last widths of this drag; state only catches up on the next render
+      let latest = startSaved;
       const onMove = (ev: PointerEvent) => {
         const dx = ev.clientX - startX;
-        const next = { ...start };
-        if (left === 'name' && right) {
-          next[right] = clamp(right, start[right] - dx);
-        } else if (left !== 'name' && !right) {
-          next[left] = clamp(left, start[left] + dx);
-        } else if (left !== 'name' && right) {
-          // Only the boundary moves: what one column gains the other gives up
-          const total = start[left] + start[right];
-          const l = clamp(left, Math.min(start[left] + dx, total - MIN_WIDTHS[right]));
-          next[left] = l;
-          next[right] = clamp(right, total - l);
+        const next = { ...startSaved };
+        if (left === 'name') {
+          if (right) next[right] = fit(right, start[right] - dx);
+        } else {
+          next[left] = fit(left, start[left] + dx);
         }
         latest = next;
-        setWidths(next);
+        setSaved(next);
       };
       const onUp = () => {
         window.removeEventListener('pointermove', onMove);
@@ -107,7 +128,7 @@ export function useKbColumnWidths() {
         window.removeEventListener('pointercancel', onUp);
         document.body.style.removeProperty('cursor');
         document.body.style.removeProperty('user-select');
-        if (latest !== start) save(latest);
+        if (latest !== startSaved) save(latest);
       };
       document.body.style.cursor = 'col-resize';
       document.body.style.userSelect = 'none';
@@ -119,15 +140,16 @@ export function useKbColumnWidths() {
     []
   );
 
-  const reset = useCallback((columns: KbColumn[]) => {
-    const next = { ...widthsRef.current };
-    columns.forEach((c) => (next[c] = DEFAULT_WIDTHS[c]));
-    setWidths(next);
+  /** Puts the given columns back to their default widths. */
+  const reset = useCallback((columns: string[]) => {
+    const next = { ...current.current.saved };
+    columns.forEach((c) => delete next[c]);
+    setSaved(next);
     save(next);
   }, []);
 
   const style = Object.fromEntries(
-    (Object.keys(widths) as KbColumn[]).map((c) => [`--kb-col-${c}`, `${widths[c]}px`])
+    Object.keys(widths).map((c) => [`--kb-col-${c}`, `${widths[c]}px`])
   ) as React.CSSProperties;
 
   return { style, startResize, reset };

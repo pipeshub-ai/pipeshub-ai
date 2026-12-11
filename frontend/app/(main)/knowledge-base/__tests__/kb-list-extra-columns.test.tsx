@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, screen, within } from '@testing-library/react';
 import axe from 'axe-core';
-import { KbListView, TableHeaderCell, type KbListExtraColumns } from '../components/kb-list-view';
+import { KbListView, type KbListExtraColumns } from '../components/kb-list-view';
 import { hubNode, installBrowserShims, renderInTheme } from './kb-page-harness';
 
 const viewport = vi.hoisted(() => ({ mobile: false, belowDesktop: false }));
@@ -15,7 +15,7 @@ vi.mock('@/lib/hooks/use-is-mobile', () => ({
 const AXE_OPTIONS: axe.RunOptions = { rules: { 'color-contrast': { enabled: false }, region: { enabled: false } } };
 
 const OWNER_COLUMN: KbListExtraColumns = {
-  header: <TableHeaderCell label="Owner" width="90px" />,
+  columns: [{ id: 'owner', label: 'Owner', width: 90, minWidth: 90 }],
   cell: () => <span>Alice</span>,
 };
 
@@ -48,6 +48,13 @@ describe('records list with an extra column', () => {
 
     expect(screen.getAllByRole('columnheader', { name: 'Owner' })).toHaveLength(1);
     expect(screen.getAllByRole('columnheader').filter((h) => h.querySelector('[role="columnheader"]'))).toEqual([]);
+  });
+
+  it('gives the extra column a resize handle like the built-in columns', () => {
+    renderList();
+    expect(screen.getAllByRole('separator', { hidden: true }).map((h) => h.getAttribute('aria-label'))).toEqual(
+      expect.arrayContaining([expect.stringContaining('Owner')]),
+    );
   });
 
   it('has no axe violations', async () => {
@@ -91,14 +98,14 @@ describe('records list Author column', () => {
     expect(cell.querySelector('[aria-hidden="true"]')?.textContent).toBe('PS');
   });
 
-  it('blank cell when no author', () => {
+  it('a dash when no author', () => {
     renderRows([
       hubNode({ id: 'd1', name: 'D1.pdf', author: null }),
       hubNode({ id: 'd2', name: 'D2.pdf' }),
     ]);
     for (const name of ['D1.pdf', 'D2.pdf']) {
       const cell = authorCell(name);
-      expect(cell.textContent).toBe('');
+      expect(cell.textContent).toBe('-');
       expect(cell.querySelector('[aria-hidden="true"]')).toBeNull();
     }
     expect(document.body.textContent).not.toMatch(/Unknown|Not recorded/);
@@ -106,7 +113,7 @@ describe('records list Author column', () => {
 
   it('shows no author on a folder row', () => {
     renderRows([hubNode({ id: 'f1', name: 'Folder', nodeType: 'folder', author: { id: 'u-priya', name: 'Priya Shah' } })]);
-    expect(authorCell('Folder').textContent).toBe('');
+    expect(authorCell('Folder').textContent).toBe('-');
   });
 
   it('Last updated tooltip names modifier', async () => {
@@ -121,7 +128,7 @@ describe('records list Author column', () => {
     expect((await screen.findAllByText('Last modified by Arjun Rao')).length).toBeGreaterThan(0);
   });
 
-  it('F1: a nameless author or modifier leaves the cell blank and adds no tooltip', async () => {
+  it('F1: a nameless author or modifier shows a dash and adds no tooltip', async () => {
     renderRows([
       hubNode({
         id: 'n1',
@@ -132,7 +139,7 @@ describe('records list Author column', () => {
       }),
     ]);
     const cell = authorCell('N1.docx');
-    expect(cell.textContent).toBe('');
+    expect(cell.textContent).toBe('-');
     expect(cell.querySelector('[aria-hidden="true"]')).toBeNull();
     const date = within(screen.getByRole('row', { name: 'N1.docx' })).getByText(/2026/);
     await act(async () => {
@@ -151,3 +158,43 @@ describe('records list Author column', () => {
   });
 });
 
+describe('records list on a narrow table', () => {
+  // jsdom lays nothing out, so give every element the table width under test.
+  const withTableWidth = (px: number) =>
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(px);
+  const shown = (name: string) => screen.queryAllByRole('columnheader', { name: new RegExp(`^${name}`) }).length > 0;
+  const renderNarrow = () =>
+    renderInTheme(
+      <KbListView
+        items={[hubNode({ id: 'r1', name: 'Budget.xlsx' })]}
+        selectedItems={new Set()}
+        allSelected={false}
+        sort={{ field: 'name', order: 'asc' }}
+        onSelectAll={() => {}}
+        onSelectItem={() => {}}
+        onItemClick={() => {}}
+        onSort={() => {}}
+        extraColumns={OWNER_COLUMN}
+      />,
+    );
+  afterEach(() => vi.restoreAllMocks());
+
+  // Without Author, Size and Created: selection 36 + name 160 + status 52 + updated 104 + Owner 90 + actions 104 = 546px;
+  // those three need 256px more.
+  it('keeps every column when they fit', () => {
+    withTableWidth(806);
+    renderNarrow();
+    expect(['Author', 'Size', 'Created', 'Owner'].filter(shown)).toEqual(['Author', 'Size', 'Created', 'Owner']);
+  });
+
+  it('drops Author, Size and Created first, then the extension columns, but never File name or Actions', () => {
+    withTableWidth(700);
+    renderNarrow();
+    expect(['File name', 'Author', 'Size', 'Created', 'Owner', 'Actions'].filter(shown)).toEqual(['File name', 'Owner', 'Actions']);
+
+    cleanup();
+    withTableWidth(500);
+    renderNarrow();
+    expect(['File name', 'Owner', 'Actions'].filter(shown)).toEqual(['File name', 'Actions']);
+  });
+});
