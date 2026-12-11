@@ -60,7 +60,7 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "modules/code_graph/resolvers/c_family.py": (2, _CODE_GRAPH),
     "modules/parsers/code_parser/engine.py": (3, _CODE_GRAPH),
     "modules/parsers/code_parser/file_role.py": (2, _CODE_GRAPH),
-    "modules/parsers/code_parser/lang_config.py": (3, _CODE_GRAPH),
+    "modules/parsers/code_parser/lang_config.py": (4, _CODE_GRAPH),
     "modules/parsers/epub/epub_reader.py": (2, "members inside an EPUB container"),
     "modules/parsers/image_parser/image_parser.py": (1, _IMAGES),
     "modules/transformers/document_extraction.py": (1, _IMAGES),

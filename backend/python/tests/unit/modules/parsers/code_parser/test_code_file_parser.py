@@ -3,6 +3,7 @@ import pytest
 
 from app.modules.parsers.code_parser import CodeFileParser, code_file_parser
 from app.modules.parsers.code_parser.engine import decode_source, parse_code
+from app.modules.parsers.code_parser.languages import cython
 
 NESTED_PY = b'''
 class Outer:
@@ -330,3 +331,54 @@ def test_functions_passed_as_values_never_crowd_out_a_blocks_calls(monkeypatch: 
     facts = _facts(CodeFileParser().parse_to_blocks(source, "m.py", "m.py", "python"), "f")
     assert sorted((f["relation"], f["toName"]) for f in facts) == [
         ("CALLS", "consume"), ("CALLS", "important"), ("INDIRECT_CALL", "alpha"), ("INDIRECT_CALL", "beta")]
+
+
+CYTHON_PYX = b'''cimport numpy as cnp
+from libc.math cimport sqrt
+
+ctypedef double DTYPE_t
+
+cdef inline int _fast(int a, int b) nogil:
+    return a + b
+
+def helper(x):
+    """Help."""
+    return sqrt(x)
+
+cpdef double dist(double[:] a):
+    return sqrt(a[0])
+
+cdef extern from "math.h":
+    double cos(double x)
+
+cdef class Tree(Base):
+    cdef public int n
+    cpdef int size(self) except -1:
+        return self.n
+'''
+
+
+@pytest.mark.parametrize("name", ["tree.pyx", "tree.pxd"])
+def test_cython_files_are_read_with_the_python_grammar(name: str) -> None:
+    """scikit-learn and pandas keep core code in .pyx, behind `cimport` lines the Python grammar cannot read.
+    `def`, `cdef`/`cpdef` functions and `cdef class` are definitions; the other Cython lines stay in the
+    file's blocks as text."""
+    container = CodeFileParser().parse_to_blocks(CYTHON_PYX, name, f"src/{name}")
+
+    named = _blocks_by_name(container)
+    assert {"helper", "_fast", "dist", "Tree", "size"} <= set(named)
+    assert named["helper"].code_metadata.language == "python"
+    assert named["helper"].code_metadata.docstring == "Help."
+    assert named["size"].code_metadata.qualified_name == "method:Tree.size"
+    assert named["dist"].data["text"].startswith("cpdef double dist(double[:] a):")
+    assert "".join(b.data["text"] for b in container.blocks[:-1]) == CYTHON_PYX.decode()
+
+
+def test_cython_masking_keeps_every_offset() -> None:
+    masked = cython.mask(CYTHON_PYX)
+    assert len(masked) == len(CYTHON_PYX)
+    assert masked.count(b"\n") == CYTHON_PYX.count(b"\n")
+    assert b"cimport" not in masked
+    assert masked.index(b"dist(") == CYTHON_PYX.index(b"dist(")
+    assert cython.mask(b"def f(x):\n    return x\n") == b"def f(x):\n    return x\n"
+

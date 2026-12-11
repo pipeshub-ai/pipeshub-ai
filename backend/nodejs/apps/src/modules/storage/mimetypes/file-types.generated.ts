@@ -1,7 +1,7 @@
 // Generated from backend/python/app/config/file_types.py. Do not edit by hand:
 // run `python -m app.config.file_types --emit node` from backend/python.
 
-export const REGISTRY_VERSION = 5;
+export const REGISTRY_VERSION = 6;
 
 export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   '3gp': 'video/3gpp',
@@ -269,4 +269,4 @@ export const CHAT_ATTACHMENT_MAX_BYTES: Readonly<Record<string, number>> = {
 };
 
 export const CONTENT_SHA256 =
-  '6582b381d597e8c28ce9b7676e688a950e86912279a05f9e4cc0303f18d5daaa';
+  '992f2b8c154641d06c55b34b1ace2865636cb0864398eb7518326d4da39d6aae';

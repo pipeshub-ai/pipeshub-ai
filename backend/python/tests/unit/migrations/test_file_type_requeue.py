@@ -236,7 +236,7 @@ async def test_a_run_whose_flag_was_not_saved_moves_and_sends_nothing_twice() ->
 
 async def test_a_flag_of_an_older_registry_runs_it_again() -> None:
     graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm")])
-    config = FakeConfig({FLAG_KEY: {"version": file_types.REGISTRY_VERSION - 2, "skipped_disabled": []}})
+    config = FakeConfig({FLAG_KEY: {"version": 1, "skipped_disabled": []}})
 
     _, config, kafka = await _run(graph, config=config)
 
@@ -826,3 +826,13 @@ async def test_an_org_whose_setting_cannot_be_read_waits_and_the_others_run() ->
     _, _, kafka = await _run(graph, config=config)
     assert kafka.ids() == ["r2"] and graph.status("r1") == FTNS
     assert FLAG_KEY not in config.values  # org-1's records are still owed
+
+
+async def test_a_cython_file_refused_at_registry_version_5_is_requeued() -> None:
+    """.pyx and .pxd became readable at version 6 (the Python grammar): their refused records come back, others stay."""
+    graph = FakeGraph([DRIVE], [_file("r1", "_tree.pyx", ext="pyx"), _file("r2", "x.zzqx", ext="zzqx")])
+    config = FakeConfig({FLAG_KEY: {"version": 5, "skipped_disabled": []}})
+
+    _, config, kafka = await _run(graph, config=config)
+
+    assert kafka.ids() == ["r1"] and graph.status("r2") == FTNS
