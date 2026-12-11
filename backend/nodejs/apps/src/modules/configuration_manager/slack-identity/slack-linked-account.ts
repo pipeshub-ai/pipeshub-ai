@@ -1,4 +1,5 @@
 import { getUserRepository } from '../../../libs/repositories/user';
+import { forOrg } from '../../../libs/context/orgContext';
 import { loadConfigurationManagerConfig } from '../config/config';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { getSlackUserLinkRepository } from '../../../libs/repositories/slack-user-link';
@@ -68,7 +69,10 @@ export async function accountStanding(
   if (link.orgId !== orgId) return { reason: 'account_removed' };
   const user = await users.getLive(orgId, link.userId);
   if (!user) return { reason: 'account_removed' };
-  const state = await users.getAccountState(link.userId);
+  // Read as the link's org: a Slack bot's request names no org, so none is bound.
+  const state = await forOrg(orgId, 'slack-identity', () =>
+    users.getAccountState(link.userId),
+  );
   if (!state) return { reason: 'account_removed' };
   if (state.isDisabled === true) return { reason: 'account_disabled' };
   if (state.kind === 'service') return { reason: 'service_account' };

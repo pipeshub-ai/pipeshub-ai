@@ -11,6 +11,7 @@ import { findActiveOrgById } from '../../user_management/utils/org.utils';
 import { normalizeUserRole } from '../../user_management/services/user-admin.service';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { isValidId } from '../../../libs/repositories/ids';
+import { inAccountOrg } from '../../../libs/context/orgContext';
 
 export const SERVICE_ACCOUNT_SIGN_IN_MESSAGE =
   'Service accounts cannot sign in. Use a service token instead.';
@@ -58,7 +59,14 @@ export async function generateAuthToken(
     throw new NotFoundError('User not found');
   }
 
-  const account = await getUserRepository().getAccountState(userId);
+  // Read as the account's org: a sign-in that exchanges an address-verified session has none bound yet.
+  const orgId = String(user.orgId);
+  if (!isValidId(orgId)) {
+    throw new NotFoundError('Organization not found');
+  }
+  const account = await inAccountOrg(orgId, userId, 'sign-in', () =>
+    getUserRepository().getAccountState(userId),
+  );
 
   if (!account) {
     throw new NotFoundError('User not found');
