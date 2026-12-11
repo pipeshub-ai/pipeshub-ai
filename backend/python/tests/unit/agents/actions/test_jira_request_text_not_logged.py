@@ -54,7 +54,7 @@ async def test_a_jira_search_logs_the_jql_length_not_the_jql(caplog: pytest.LogC
     assert_not_logged(caplog.records, _EMAIL, "payroll dispute")
 
 
-@pytest.mark.parametrize(("cls", "event"), [(Jira, "jira.search_issues"), (JiraDataCenter, "jira_data_center.search_issues")])
+@pytest.mark.parametrize(("cls", "event"), [(Jira, "jira.request_failed"), (JiraDataCenter, "jira_data_center.search_issues")])
 async def test_a_failed_search_logs_neither_the_jql_nor_the_error_text(
     cls: type, event: str, caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -71,7 +71,25 @@ async def test_a_failed_search_logs_neither_the_jql_nor_the_error_text(
     assert json.loads(payload)["jql_query"] == _JQL
     record = logged_line(caplog.records, logging.ERROR, event)
     assert record.jql_chars == len(_JQL)
+    # Logged once: no other WARNING-or-above line for the same failure.
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == [event]
     assert_not_logged(caplog.records, _EMAIL, "payroll dispute")
+
+
+async def test_every_jira_request_that_raises_logs_its_operation_not_the_error_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``_jira_failure`` serves every Jira tool: the operation and the error class, never the exception text."""
+    caplog.set_level(logging.DEBUG)
+    jira = _toolset(Jira)
+    jira.client.get_issue = AsyncMock(side_effect=RuntimeError(f"GET /issue/PT-1 failed: assignee {_EMAIL}"))
+
+    ok, payload = await jira.get_issue("PT-1")
+
+    assert ok is False and _EMAIL not in payload
+    record = logged_line(caplog.records, logging.ERROR, "jira.request_failed")
+    assert record.operation == "getting issue"
+    assert_not_logged(caplog.records, _EMAIL)
 
 
 async def test_a_failed_jira_user_lookup_logs_the_status_not_the_query(caplog: pytest.LogCaptureFixture) -> None:

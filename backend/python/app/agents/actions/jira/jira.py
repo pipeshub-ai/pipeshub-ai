@@ -411,9 +411,15 @@ def _jira_error_message(status: int, reason: object, headers: dict[str, str]) ->
     return f"Jira rejected the request.{said} Correct it and try again."
 
 
-def _jira_failure(doing: str, error: Exception) -> tuple[bool, str]:
-    """A request that raised instead of answering: say so plainly, never relay the exception text."""
-    logger.error("Error %s: %s", doing, error)
+def _jira_failure(doing: str, error: Exception, /, **fields: object) -> tuple[bool, str]:
+    """A request that raised instead of answering: say so plainly, never relay the exception text.
+
+    Logged once, as ``jira.request_failed`` with ``operation=doing`` and the error class, and without the exception
+    text: a client error can quote the request it sent (a JQL, a user lookup, an issue's fields).
+    """
+    error_class.log_failure(
+        logger, "jira.request_failed", error, include_error_text=False, operation=doing, **fields,
+    )
     if isinstance(error, httpx.TransportError):
         message = f"Jira could not be reached while {doing}. Try again in a moment."
     else:
@@ -2875,11 +2881,8 @@ class Jira:
                     # If parsing fails, return original error
                     return error_result
         except Exception as e:
-            # No JQL and no exception text (a client error can quote the request); the stack keeps its frames.
-            error_class.log_failure(
-                logger, "jira.search_issues", e, include_error_text=False, jql_chars=len(jql),
-            )
-            error_response = json.loads(_jira_failure("searching issues", e)[1])
+            # Logged once by _jira_failure, without the JQL or the exception text; the JQL's length only.
+            error_response = json.loads(_jira_failure("searching issues", e, jql_chars=len(jql))[1])
             error_response["jql_query"] = jql
             return False, json.dumps(error_response)
 
