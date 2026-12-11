@@ -161,11 +161,10 @@ class LeaverWithdrawal:
                 "who never were members could not open any of its records; anyone who just left it lost that access.",
             )
         try:
-            saved = await c.config_service.set_config(path, True, raise_on_error=True)
+            # Set once, never rewritten: False only means another run has already set it.
+            await c.config_service.create_config_if_absent(path, True)
         except Exception as e:
             log_failure(self.logger, "gitlab.users.scope_marker_write_failed", e, include_error_text=False)
-            saved = False
-        if not saved:
             # The next run narrows again; whoever this one unlinked is no longer linked, so is not counted again.
             c.note_sync_problem("members who left: that the user scope was narrowed could not be saved")
         return {link.id for link in outside}

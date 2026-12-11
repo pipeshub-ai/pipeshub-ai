@@ -390,18 +390,20 @@ class TestWithdrawLeavers:
     async def test_a_refused_scope_marker_save_is_reported_and_narrows_nobody_twice(self, world: World) -> None:
         marker = SCOPE_NARROWED_KEY.format(connector_id=CONNECTOR)
         del world.config.configs[marker]
-        saved = world.config.set_config
+        saved = world.config.create_config_if_absent
 
         async def refused(path: str, value: object, **kwargs: object) -> bool:
-            return False if path == marker else await saved(path, value, **kwargs)
+            if path == marker:
+                raise ConnectionError("config store unavailable")
+            return await saved(path, value, **kwargs)
 
-        world.config.set_config = refused
+        world.config.create_config_if_absent = refused
         world.link("u20@example.com", "20")
         await world.run({"1"}, listed={"1", "20"})
         assert marker not in world.config.configs
         assert any("scope was narrowed could not be saved" in p for p in world.problems)
 
-        world.config.set_config = saved
+        world.config.create_config_if_absent = saved
         await world.run({"1"}, listed={"1", "20"})
         assert len(world.db.withdrawals) == 1, "the unlinked user is not linked, so not unlinked again"
         assert len(world.notices) == 1
