@@ -3211,7 +3211,7 @@ class VectorStore(Transformer):
         )
         self.model_name = model_name
         self.region_name = (
-            configuration.get("region") if configuration else None
+            str(configuration.get("region") or "").strip() or None if configuration else None
         )
         from app.services.embeddings.multimodal.factory import configured_base_url
 

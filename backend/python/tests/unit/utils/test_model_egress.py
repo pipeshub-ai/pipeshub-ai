@@ -264,6 +264,25 @@ async def test_bedrock_private_endpoint_answer_refused_only_in_blocked_mode(
     assert set(connects) == set(dialled)
 
 
+@pytest.mark.parametrize("call", ["bedrock-llm", "bedrock-embedding"])
+@pytest.mark.parametrize(("switch", "answer"), [
+    ("", [METADATA]),
+    ("", ["::ffff:169.254.169.254"]),
+    ("true", ["127.0.0.1"]),
+    ("true", ["::ffff:127.0.0.1"]),
+    ("true", [PUBLIC, PRIVATE]),
+], ids=["metadata", "mapped-metadata", "loopback", "mapped-loopback", "one-private-answer"])
+async def test_a_bedrock_endpoint_name_that_rebinds_after_its_check_is_never_dialled(
+    monkeypatch: pytest.MonkeyPatch, dns: dict, connects: list, call: str, switch: str, answer: list[str],
+) -> None:
+    """The name passed when the model was saved; botocore looks it up again for each connection, and that answer is
+    the one checked."""
+    monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, switch)
+    dns["models.example"] = answer
+    await _call(MODEL_CALLS[call])
+    assert connects == []
+
+
 def test_bedrock_regional_client_keeps_botocores_own_connections() -> None:
     from botocore.awsrequest import AWSHTTPSConnectionPool
 

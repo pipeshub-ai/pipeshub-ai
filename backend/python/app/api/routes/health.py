@@ -800,7 +800,8 @@ def _endpoint_path_refusal(config: dict) -> JSONResponse | None:
 async def _settings_refusal(model_type: str, config: dict) -> JSONResponse | None:
     """A 400 for settings that need no provider call to reject, else None."""
     return (
-        await _private_mode_refusal(model_type, config)
+        _unknown_provider_refusal(model_type, config)
+        or await _private_mode_refusal(model_type, config)
         or _endpoint_path_refusal(config)
         or await _endpoint_refusal(config)
         or _missing_credential_refusal(model_type, config)
@@ -882,9 +883,45 @@ async def _probe_local_endpoint(config: dict, logger: Logger) -> None:
         log_failure(logger, "ai_mode.endpoint_probe_failed", exc, include_error_text=False)
 
 
-# Required in the form, but the client builder supplies a value when it is blank: Bedrock's region
-# from the server's environment (AWS_DEFAULT_REGION), Fireworks' embedding endpoint from its stock URL.
-_ENVIRONMENT_DEFAULTED_FIELDS = frozenset({("bedrock", "region"), ("fireworks", "endpoint")})
+def _filled_in_when_blank(provider: str, name: str) -> bool:
+    """A field required in the form that the client builder fills in when it is blank: Fireworks' embedding
+    endpoint from its stock URL, and Bedrock's region from this server's AWS setup when that names one."""
+    if (provider, name) == ("fireworks", "endpoint"):
+        return True
+    if (provider, name) == ("bedrock", "region"):
+        from app.utils.aimodels import bedrock_region
+
+        return bedrock_region({}) is not None
+    return False
+
+
+_PROVIDER_KIND = {
+    "llm": "chat model",
+    "embedding": "embedding",
+    "imageGeneration": "image generation",
+    "tts": "text-to-speech",
+    "stt": "speech-to-text",
+    "decision": "decision model",
+}
+
+
+def _unknown_provider_refusal(model_type: str, config: dict) -> JSONResponse | None:
+    """A 400 for a provider this server has no models for, else None. The model builders raise on one, which
+    used to come back as a 500 that blamed the connection. The name is not repeated back."""
+    from app.config.ai_models.providers import ai_model_registry
+
+    if not isinstance(config, dict):
+        return None
+    provider = config.get("provider")
+    if isinstance(provider, str) and ai_model_registry.get_provider(provider) is not None:
+        return None
+    configuration = config.get("configuration")
+    model = configuration.get("model", "") if isinstance(configuration, dict) else ""
+    kind = _PROVIDER_KIND.get(model_type, "model")
+    return _config_error(
+        f"PipesHub doesn't support this {kind} provider. Choose another provider, then try again.",
+        config, model, error_code="invalid_settings",
+    )
 
 
 def _missing_field_refusal(model_type: str, config: dict) -> JSONResponse | None:
@@ -909,7 +946,7 @@ def _missing_field_refusal(model_type: str, config: dict) -> JSONResponse | None
             or field.get("fieldType") not in ("URL", "TEXT")
             or field.get("defaultValue") not in (None, "")
             or name in ("model", "modelFriendlyName")
-            or (provider, name) in _ENVIRONMENT_DEFAULTED_FIELDS
+            or _filled_in_when_blank(provider, name)
         ):
             continue
         value = configuration.get(name)
@@ -2067,7 +2104,7 @@ async def _probe_image_embedding(
                 api_key=configuration.get("apiKey"),
                 base_url=configured_base_url(provider, configuration),
                 locality=embedding_config.get("locality"),
-                region_name=configuration.get("region"),
+                region_name=str(configuration.get("region") or "").strip() or None,
                 aws_access_key_id=configuration.get("awsAccessKeyId"),
                 aws_secret_access_key=configuration.get("awsAccessSecretKey"),
                 # A request body carries no model entry, so it is unstamped.

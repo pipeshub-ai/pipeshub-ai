@@ -88,12 +88,6 @@ async def test_a_missing_service_account_file_is_named_too() -> None:
     perform.assert_not_awaited()
 
 
-async def test_an_unknown_provider_is_left_to_the_check() -> None:
-    config = {"provider": "notARealProvider", "configuration": {"model": "m"}}
-    with patch.object(health, "perform_llm_health_check", new_callable=AsyncMock, return_value="checked"):
-        assert await health.health_check(_request(), "llm", config) == "checked"
-
-
 async def test_the_bulk_routes_refuse_an_empty_key_the_same_way() -> None:
     with patch.object(health, "perform_llm_health_check", new_callable=AsyncMock) as perform:
         response = await health.llm_health_check(_request(), [_azure("")])
@@ -161,13 +155,94 @@ async def test_the_bulk_routes_refuse_a_missing_endpoint_the_same_way() -> None:
     initialize.assert_not_awaited()
 
 
-async def test_a_bedrock_region_may_come_from_the_server_environment() -> None:
+@pytest.fixture
+def no_server_region(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # noqa: ANN001
+    """A server whose environment and AWS config file name no region."""
+    for name in ("AWS_DEFAULT_REGION", "AWS_REGION", "AWS_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "absent-config"))
+
+
+async def test_a_bedrock_region_may_come_from_the_server_environment(
+    no_server_region: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
     config = {
         "provider": "bedrock",
         "configuration": {"model": "anthropic.claude-3-haiku", "provider": "anthropic", "region": ""},
     }
     with patch.object(health, "perform_llm_health_check", new_callable=AsyncMock, return_value="checked"):
         assert await health.health_check(_request(), "llm", config) == "checked"
+
+
+@pytest.mark.parametrize("model_type", ["llm", "embedding"])
+@pytest.mark.parametrize("region", ["", "  ", None, "absent"])
+@pytest.mark.parametrize("server_region", [None, "", "  "])
+async def test_a_bedrock_model_with_no_region_anywhere_is_refused_before_any_call(
+    no_server_region: None, monkeypatch: pytest.MonkeyPatch, model_type: str, region: object, server_region: object,
+) -> None:
+    if server_region is not None:
+        monkeypatch.setenv("AWS_DEFAULT_REGION", server_region)
+    configuration = {"model": "amazon.titan-embed-text-v2:0", "awsAccessKeyId": "k", "awsAccessSecretKey": "s"}
+    if region != "absent":
+        configuration["region"] = region
+    config = {"provider": "bedrock", "configuration": configuration}
+    with patch.object(health, "perform_llm_health_check", new_callable=AsyncMock) as checked:
+        response = await health.health_check(_request(), model_type, config)
+    checked.assert_not_awaited()
+    assert response.status_code == 400
+    body = json.loads(response.body)
+    assert body["message"].startswith("Bedrock models need a Region.")
+    assert body["details"]["error_code"] == "missing_required_field"
+    assert body["details"]["field"] == "region"
+
+
+@pytest.mark.parametrize("provider", ["qa-nope", "", None, "OpenAI", ["openAI"]])
+@pytest.mark.parametrize("model_type", ["llm", "embedding", "imageGeneration", "tts", "stt", "decision"])
+async def test_a_provider_this_server_does_not_know_is_refused_with_a_400(model_type: str, provider: object) -> None:
+    config = {"provider": provider, "configuration": {"model": "m", "apiKey": "k"}}
+    checker = AsyncMock()
+    with patch.dict(health._HEALTH_CHECKERS, {model_type: checker}):
+        response = await health.health_check(_request(), model_type, config)
+    checker.assert_not_awaited()
+    assert response.status_code == 400
+    body = json.loads(response.body)
+    assert body["details"]["error_code"] == "invalid_settings"
+    assert body["message"].startswith("PipesHub doesn't support this ")
+    if isinstance(provider, str) and provider:
+        assert provider not in body["message"]
+
+
+async def test_the_batch_checks_refuse_an_unknown_provider_too() -> None:
+    config = {"provider": "qa-nope", "configuration": {"model": "m", "apiKey": "k"}}
+    with patch.object(health, "perform_llm_health_check", new_callable=AsyncMock) as checked:
+        response = await health.llm_health_check(_request(), [config])
+    checked.assert_not_awaited()
+    assert response.status_code == 400
+    assert json.loads(response.body)["details"]["error_code"] == "invalid_settings"
+    with patch.object(health, "initialize_embedding_model", new_callable=AsyncMock) as initialize:
+        response = await health.embedding_health_check(_request(), [config])
+    initialize.assert_not_awaited()
+    assert response.status_code == 400
+    assert json.loads(response.body)["details"]["error_code"] == "invalid_settings"
+
+
+def test_every_provider_a_model_builder_accepts_is_in_the_registry() -> None:
+    from app.config.ai_models.providers import ai_model_registry
+    from app.utils.aimodels import (
+        EmbeddingProvider,
+        ImageGenerationProvider,
+        LLMProvider,
+        STTProvider,
+        TTSProvider,
+    )
+
+    accepted = {
+        member.value
+        for enum in (EmbeddingProvider, LLMProvider, ImageGenerationProvider, TTSProvider, STTProvider)
+        for member in enum
+    }
+    assert {p for p in accepted if ai_model_registry.get_provider(p) is None} == set()
 
 
 @pytest.mark.parametrize("endpoint", ["", "  ", None])
