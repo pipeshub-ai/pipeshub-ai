@@ -242,6 +242,12 @@ def rig_config_nodes_extra() -> dict[str, object]:
     return {}
 
 
+async def rig_update_config(config: object, key: str, value: object, **_kwargs: object) -> bool:
+    """``update_config`` of the rigs' fake configuration service, as this build's ``ConfigurationService.update_config``
+    takes it: here the new value."""
+    return await config.set_config(key, value)  # type: ignore[attr-defined]
+
+
 def rig_unscoped_key(key: str) -> str | None:
     """The install-wide key the rigs' fake configuration service answers an org's read of ``key`` with, or ``None`` when
     ``key`` is not an org's key. Here every read is install-wide."""

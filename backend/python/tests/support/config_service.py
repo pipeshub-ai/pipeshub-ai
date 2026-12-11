@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.service import config_node_constants
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
-from tests.support.edition_defaults import rig_config_nodes_extra, rig_unscoped_key
+from tests.support.edition_defaults import rig_config_nodes_extra, rig_unscoped_key, rig_update_config
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -140,8 +140,8 @@ class FakeConfigurationService:
         self._nodes[key] = copy.deepcopy(value)
         return True
 
-    async def update_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
-        return await self.set_config(key, value)
+    async def update_config(self, key: str, value: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        return await rig_update_config(self, key, value, **kwargs)
 
     async def create_config_if_absent(self, key: str, value: Any) -> bool:  # noqa: ANN401
         if key in self._nodes:
