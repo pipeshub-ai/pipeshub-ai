@@ -65,6 +65,10 @@ const event = (type: string, data: Record<string, unknown>, writer = 'worker'): 
 /** The worker's ask for a Jira create after the run read restricted sources in a shared chat. */
 const SOURCE_TITLE = 'Q3 Board Pack';
 const PERSON = 'priya.sharma@acme.example';
+const FIRST_NAME = 'Priya';
+const LAST_NAME = 'Sharmawala';
+/** The held call's arguments: the person's email rides in them, as an assignee would. */
+const ARGS = { summary: 'x', assignee: PERSON };
 
 const explained = (interactionId: string, notApprovable?: unknown): JournalEvent =>
   event('interaction.explained', {
@@ -73,9 +77,9 @@ const explained = (interactionId: string, notApprovable?: unknown): JournalEvent
     toolId: 'jira@default/create_issue',
     sensitivity: 'private',
     // What the ask may show its asker, and what must never reach a log or another reader: a source and a person.
-    sources: [{ title: SOURCE_TITLE, recordId: 'rec-9' }],
+    sources: [{ title: SOURCE_TITLE, recordId: 'rec-9', url: `https://drive.example/u/${PERSON}/rec-9` }],
     moreSources: 0,
-    destination: { label: PERSON, key: `sha256:${'2'.repeat(64)}` },
+    destination: { label: `${FIRST_NAME} ${LAST_NAME} <${PERSON}>`, key: `sha256:${'2'.repeat(64)}` },
     conversationGrant: false,
     ...(notApprovable !== undefined ? { notApprovable } : {}),
   });
@@ -84,7 +88,7 @@ const explained = (interactionId: string, notApprovable?: unknown): JournalEvent
 const ask = (interactionId: string, callId: string, notApprovable?: unknown): JournalEvent[] => [
   event('model.response', {
     messageRef: inlineContentRef(
-      canonicalJsonBytes({ text: '', toolCalls: [{ id: callId, name: 'jira_create', args: { summary: 'x' } }] }),
+      canonicalJsonBytes({ text: '', toolCalls: [{ id: callId, name: 'jira_create', args: ARGS }] }),
     ),
     toolCalls: [{ callId, modelName: 'jira_create', argsDigest: `sha256:${'c'.repeat(64)}` }],
     usage: { inputTokens: 0, outputTokens: 0 },
@@ -94,7 +98,7 @@ const ask = (interactionId: string, callId: string, notApprovable?: unknown): Jo
   event('x.pipeshub.tool.call_presented', {
     callId,
     toolName: 'jira.create_issue',
-    argsJson: '{"summary":"x"}',
+    argsJson: JSON.stringify(ARGS),
     argsSummary: 'Create “x”',
   }),
   explained(interactionId, notApprovable),
@@ -288,7 +292,7 @@ describe('8f: a card the server knows approving cannot make run', () => {
       expect(resolve.called).to.equal(false);
       const logged = warn.getCalls().map((call) => JSON.stringify(call.args));
       expect(logged.some((line) => line.includes('APPROVAL_NOT_POSSIBLE'))).to.equal(true);
-      assertNotLogged(logger, SOURCE_TITLE, 'rec-9', PERSON);
+      assertNotLogged(logger, SOURCE_TITLE, 'rec-9', PERSON, FIRST_NAME, LAST_NAME);
       const answered = transportError(refused);
       expect(answered).to.include({ statusCode: 409 });
       expect(String((answered as { code?: unknown }).code)).to.contain('APPROVAL_NOT_POSSIBLE');

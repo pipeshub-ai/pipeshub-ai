@@ -244,9 +244,7 @@ describe('8f: what the page reads from the server', () => {
     );
     expect(toApprovalReason({ rule: 'flow_external_write', notApprovable: 'x' })?.notApprovable).toBe('shared_sources');
     expect(toApprovalReason({ rule: 'flow_external_write' })).not.toHaveProperty('notApprovable');
-    expect(toApprovalReason({ rule: 'flow_external_write', notApprovable: 'shared_answer' })).not.toHaveProperty(
-      'sources',
-    );
+    expect(toApprovalReason({ rule: 'flow_external_write', notApprovable: 'shared_answer' })?.sources).toEqual([]);
     expect(toNotApprovable(null)).toBeUndefined();
     expect(toNotApprovable(3)).toBe('shared_sources');
   });
