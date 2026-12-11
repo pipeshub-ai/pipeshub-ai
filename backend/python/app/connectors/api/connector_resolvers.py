@@ -7,8 +7,7 @@ Shared router imports these via ``edition_config`` (comment-flip).
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from fastapi import HTTPException, Request
 
@@ -24,6 +23,9 @@ from app.config.redaction import (
 from app.api.middlewares.auth import is_request_admin
 from app.utils.user_lookup import await_or_503, get_document_or_503, get_user_or_503
 from app.utils.user_messages import not_found
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +163,7 @@ async def forbid_inherited_oauth_mutation(
 
 
 async def prepare_oauth_app_delete(
-    container: Any,
+    container: object,
     request: Request,
     org_id: str,
     config_id: str,
