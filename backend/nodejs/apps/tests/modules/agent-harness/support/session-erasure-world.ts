@@ -59,6 +59,10 @@ import { InMemoryLiveBus } from '../../../../src/modules/agent-harness/adapters/
 import { RedisLiveBus, liveStreamKey } from '../../../../src/modules/agent-harness/adapters/redis/redis-live-bus';
 import { AuditedJournalStore } from '../../../../src/modules/agent-harness/application/audited-journal-store';
 import { SealedJournalStore } from '../../../../src/modules/agent-harness/application/sealed-journal-store';
+import { RecordingJournalStore } from '../../../../src/modules/agent-harness/application/recording-journal-store';
+import { recordIndexRecorder } from '../../../../src/modules/agent-harness/application/journal-record-redaction';
+import { MongoJournalRecordIndex } from '../../../../src/libs/repositories/agent-harness/journal-record-index/mongo';
+import { AgentJournalRecordRefModel } from '../../../../src/libs/repositories/agent-harness/journal-record-index/schema/journal-record-index.schema';
 import { PayloadReferencingJournalStore } from '../../../../src/modules/agent-harness/application/payload-referencing-journal-store';
 import { JournalService } from '../../../../src/modules/agent-harness/application/journal-service';
 import { sealRunContent } from '../../../../src/modules/agent-harness/application/run-content-service';
@@ -80,7 +84,7 @@ import { redisConnectionConfigFromHostPort } from '../../../../src/libs/services
 
 export const SENTINEL = 'SENTINEL-session-content';
 
-registerHarnessModels([AgentMemoryModel, AgentMemoryTombstoneModel, AgentSessionForkModel] as unknown as Array<Model<never>>);
+registerHarnessModels([AgentMemoryModel, AgentMemoryTombstoneModel, AgentSessionForkModel, AgentJournalRecordRefModel] as unknown as Array<Model<never>>);
 export const INLINE_MAX = 2_000;
 
 /** The artifact registry as erasure sees it, in memory (Python's side has its own tests). */
@@ -146,11 +150,13 @@ export function world(): World {
   const cipher = testCipher();
   const payloads = new MongoPayloadStore();
   const sealed = new SealedJournalStore(new MongoJournalStore(mongoTimeFor(clock)), cipher);
+  // The journal's record index, as production composes it under the audit chain.
+  const recorder = recordIndexRecorder(new MongoJournalRecordIndex());
   const journal = new AuditedJournalStore(
-    new PayloadReferencingJournalStore(sealed, payloads),
+    new RecordingJournalStore(new PayloadReferencingJournalStore(sealed, payloads), [recorder]),
     new MongoAuditChainStore(),
   );
-  const journals = new JournalService(payloads, cipher, INLINE_MAX);
+  const journals = new JournalService(payloads, cipher, INLINE_MAX, [recorder]);
   const keys = new SessionWorkspaceKeys({ store: new MongoWorkspaceKeyStore(), cipher });
   const liveBus = redis !== null ? new RedisLiveBus(redis) : new InMemoryLiveBus();
   const artifacts = new FakeArtifacts();
@@ -249,6 +255,11 @@ export async function seed(w: World, options: { running: boolean; tenant?: { org
   await append(w, {
     ...writer,
     events: [workerEvent('tool.outcome', { invocationId: 'inv-2', status: 'ok', receipt: { body: { ref: formatContentRef({ writerRunId: first.run.runId, storeRef: legacyStoreRef }) } }, labels: { integrity: 'external' } })],
+  });
+  // What a knowledge search added to the citation state: the record index names the record with the session.
+  await append(w, {
+    ...writer,
+    events: [workerEvent('x.pipeshub.citations.recorded', { callId: 'inv-2', records: { v1: { recordId: `rec-${sessionId}`, content: canary } } })],
   });
   // A participant event on the session stream (SS1), as a shared session has.
   await append(w, sessionAppend(orgId, sessionId, [

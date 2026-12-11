@@ -1444,6 +1444,9 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         resources: Mapping[str, str | bytes] | None = None, *, provenance: SkillProvenance | None = None,
         change_note: str | None = None, approved_by: str | None = None,
     ) -> SkillMetadata:
+        if not self._org_id or not self._user_id:
+            # A skill is held by its organization and owned by its creator: a store missing either cannot create one.
+            raise RegistryError("A skill is created only by a known user of an organization")
         await self.ensure_name_available(name)
         skill = parse_skill_md(content, expected_name=name, validator=self._validator)
         self._validator.validate_skill(skill, expected_name=name)

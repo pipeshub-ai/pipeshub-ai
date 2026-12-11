@@ -79,6 +79,7 @@ import { chatExtension } from '@/config';
 import type { HistoryLoadOptions, RowCustom } from './chat-extension';
 import { parseUnavailableTools } from './unavailable-tools';
 import { ANSWER_FAILED } from './stream-error';
+import { resendScope } from './utils/restore-applied-filters';
 
 /** Non-empty query required by the chat API when the user sends attachments only (matches Slack bot). */
 export const ATTACHMENT_ONLY_STREAM_QUERY = 'See below attached file(s).';
@@ -375,15 +376,8 @@ export function buildStreamChatRequestForSlot(
     : Boolean(projectScope && !isWebSearch && currentState.projectKnowledgeScope === null);
   // Try again sends a failed question with the scope it was sent with (`retryTurnMessage`), whatever is selected now.
   const resent = outgoingMessage?.metadata?.custom?.resendFilters as AppliedFilters | undefined;
-  const idsOf = (nodes: AppliedFilterNode[] | undefined) => (nodes ?? []).map((node) => node.id);
   const placeFilters: ChatKnowledgeFilters = resent
-    ? {
-        apps: idsOf(resent.apps),
-        kb: idsOf(resent.kb),
-        ...(resent.recordGroups?.length ? { recordGroups: idsOf(resent.recordGroups) } : {}),
-        ...(resent.records?.length ? { records: idsOf(resent.records) } : {}),
-        ...(resent.recordsExact?.length ? { recordsExact: idsOf(resent.recordsExact) } : {}),
-      }
+    ? resendScope(resent, isAgent)
     : mentionIds.size > 0
       ? withMentionedIds(unnarrowed ? { apps: [], kb: [] } : chatFilters, [...mentionIds], (id) => metaCache[id]?.nodeType)
       : chatFilters;

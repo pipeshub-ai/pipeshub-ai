@@ -167,7 +167,7 @@ class TestConnectorFinisherForgetsTheReplaySets:
         graph.delete_connector_instance = AsyncMock(side_effect=lambda **k: order.append("graph") or delete.return_value)
         config = MagicMock()
 
-        async def listed(g: object, c: object, *_a: object) -> list[str]:
+        async def listed(g: object, c: object, *_a: object, **_k: object) -> list[str]:
             assert (g, c) == (graph, config)
             order.append("listed")
             return ["r1"]
@@ -194,3 +194,25 @@ class TestConnectorFinisherForgetsTheReplaySets:
         assert await storage_release._connector_finisher(MagicMock(), graph, kafka, None, config)(ORG, KB) == {"success": False}
 
         of_gone.assert_awaited_once_with(graph, config, ANY, ORG, ["r1", "r2"])
+
+class TestConnectorFinisherRedactsTheConversations:
+    @pytest.mark.parametrize("result", [{"success": True, "virtual_record_ids": []}, {"success": False, "partial": True, "error": "x"}])
+    @pytest.mark.asyncio
+    async def test_the_listed_records_are_recorded_before_the_graph_delete_and_settled_after(self, monkeypatch: pytest.MonkeyPatch, result: dict) -> None:
+        order: list[str] = []
+        _, graph, kafka = finisher_with(monkeypatch, result)
+        graph.get_document = AsyncMock(return_value=DELETING_CONNECTOR)
+        delete = graph.delete_connector_instance
+        graph.delete_connector_instance = AsyncMock(side_effect=lambda **k: order.append("graph") or delete.return_value)
+        monkeypatch.setattr(storage_release, "connector_record_ids", AsyncMock(return_value=["r1", "r2"]))
+        monkeypatch.setattr(storage_release, "purge_paid_results", AsyncMock())
+        monkeypatch.setattr(storage_release, "purge_paid_results_of_gone", AsyncMock())
+        record = AsyncMock(side_effect=lambda *_a, **k: order.append("record") or ["k1"])
+        settle = AsyncMock(side_effect=lambda *_a, **_k: order.append("settle"))
+        monkeypatch.setattr(storage_release, "record_redaction_intent", record)
+        monkeypatch.setattr(storage_release, "settle_after_delete", settle)
+
+        await storage_release._connector_finisher(MagicMock(), graph, kafka, None, MagicMock())(ORG, KB)
+
+        assert order == ["record", "graph", "settle"]
+        assert record.await_args.kwargs["record_ids"] == ["r1", "r2"]

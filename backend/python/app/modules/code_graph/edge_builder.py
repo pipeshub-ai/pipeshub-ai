@@ -68,7 +68,7 @@ _BLOCK_SCAN_FIELDS = [
     "_key", "recordId", "name", "kind", "qualifiedName", "language",
     "isBlockGroup", "parentBlockId", "pendingEdges", "typeTable", "referencedNames", "modifiers", "macroTable",
     "typeParamCount",
-    "startLine", "externalRefs", "isAccessor",
+    "startLine", "externalRefs", "isAccessor", "parserVersion",
 ]
 
 _INDIRECT = RecordRelations.INDIRECT_CALL.value
@@ -504,6 +504,8 @@ class _Builder:
         # file -> local name -> every (block holding the import, its line) a binding was made at: one at module
         # level and others inside functions bind the name for different callers.
         self.module_binding_sites: dict[str, dict[str, list[tuple[str, int | None]]]] = {}
+        # (block holding the import, local name) -> the module that import binds, for the binding a scope sees.
+        self.module_binding_at: dict[tuple[str, str], str | ExternalRef] = {}
         self.symbol_binding_sites: dict[str, dict[str, list[tuple[str, int | None]]]] = {}
         # file -> the repo modules it imports with `from m import *` (only what m exports).
         self.star_imports: dict[str, set[str]] = {}
@@ -536,7 +538,7 @@ class _Builder:
         # up one file's definitions instead of filtering every same-named block.
         self._by_record_name: dict[tuple[str, str], list[str]] = {}
         for block_id, row in index.rows.items():
-            if row.name:
+            if row.name and block_id not in index.shadowed:
                 self._by_record_name.setdefault((row.record_id, row.name), []).append(block_id)
 
     def track_unloaded(self, reresolve: set[str], types_loaded: set[str]) -> None:
@@ -698,9 +700,9 @@ class _Builder:
                 local = fact.get("localName") or (
                     specifier if family == "py" and fact.get("context") != _FROM_IMPORT else None)
                 if local:
-                    self.module_bindings.setdefault(from_file or "", {})[local] = (
-                        target_file or self._unplaced(specifier, from_file or "", family)
-                    )
+                    self.module_bindings.setdefault(from_file or "", {})[local] = \
+                        self.module_binding_at[(block_id, local)] = (
+                            target_file or self._unplaced(specifier, from_file or "", family))
                     self.module_binding_sites.setdefault(from_file or "", {}).setdefault(local, []).append(
                         (block_id, fact.get("line")))
             if not target_file:
@@ -801,7 +803,7 @@ class _Builder:
         submodule = self._python_submodule(specifier, name, from_file, family)
         if submodule:
             # `from app.analytics import jobs`: the name is a module, not a symbol.
-            self.module_bindings.setdefault(from_file, {})[local] = submodule
+            self.module_bindings.setdefault(from_file, {})[local] = self.module_binding_at[(block_id, local)] = submodule
             self.module_binding_sites.setdefault(from_file, {}).setdefault(local, []).append(
                 (block_id, fact.get("line")))
             self.module_imports.setdefault(from_file, set()).add(submodule)
@@ -1145,7 +1147,7 @@ class _Builder:
     def _resolve_within_record(self, record_id: str, name: str) -> str | None:
         for block_id in self.index.blocks_by_record.get(record_id, ()):
             row = self.index.rows.get(block_id)
-            if row and row.name == name:
+            if row and row.name == name and block_id not in self.index.shadowed:
                 return block_id
         return None
 
@@ -1278,7 +1280,7 @@ class _Builder:
             # ignored, so an unresolved module path falls through below.
             pinned = self._prefix_candidates(
                 self._linkable(self._eligible(self.index.candidates(name), family, relation), call_file, family),
-                qualified_prefix, call_file, family,
+                qualified_prefix, call_file, family, caller,
             )
             if pinned:
                 return pinned[0], CONFIDENCE_EXTRACTED, RESOLUTION_QUALIFIER
@@ -2364,9 +2366,24 @@ class _Builder:
             record = self.index.record_by_file.get(file_path)
             self._top_level_memo[key] = next(
                 (candidate for candidate in self.index.blocks_by_record.get(record, ())
-                 if (row := self.index.rows.get(candidate)) and row.name == name and not row.parent_block_id),
+                 if (row := self.index.rows.get(candidate)) and row.name == name and self._at_module_scope(row)
+                 and candidate not in self.index.shadowed),
                 None)
         return self._top_level_memo[key]
+
+    def _at_module_scope(self, row: BlockRow) -> bool:
+        """Whether *row* is defined at module scope: every block it hangs off is a statement (a module-level
+        `if`/`try` branch), never a function or class."""
+        seen: set[str] = set()
+        while row.parent_block_id:
+            if row.parent_block_id in seen:
+                return False
+            seen.add(row.parent_block_id)
+            parent = self.index.rows.get(row.parent_block_id)
+            if parent is None or parent.kind != "statements":
+                return False
+            row = parent
+        return True
 
     def _defined_or_reexported(self, file_path: str, name: str) -> str | None:
         if file_path.endswith(".go"):
@@ -2444,6 +2461,24 @@ class _Builder:
         if declared.startswith(STAR_EXPORTS_MARK):
             return name in declared[len(STAR_EXPORTS_MARK):].split(",")
         return not name.startswith("_")
+
+    def _module_binding(self, file_path: str, name: str, caller: str | None) -> str | ExternalRef | None:
+        """The module *name* is bound to where *caller* runs: an enclosing function's own import, else the last
+        module-level one, else the file-wide binding (a function's import elsewhere: `import pkg2.models as m`
+        in a helper never rebinds the module-level `m` a class base reads)."""
+        local: tuple[int, str] | None = None
+        module_level: tuple[int, str] | None = None
+        for import_block, import_line in self.module_binding_sites.get(file_path, {}).get(name, ()):
+            site = (import_line or 0, import_block)
+            importer = self.index.rows.get(import_block)
+            if importer is None or importer.kind not in CALLABLE_KINDS:
+                module_level = max(module_level or site, site)
+            elif caller and (caller == import_block or self._nested_in(caller, import_block)):
+                local = max(local or site, site)
+        chosen = local or module_level
+        if chosen and (chosen[1], name) in self.module_binding_at:
+            return self.module_binding_at[(chosen[1], name)]
+        return self.module_bindings.get(file_path, {}).get(name)
 
     def _own_definition_wins(self, file_path: str, name: str, caller: str | None, family: str | None,
                              binding_sites: dict[str, dict[str, list[tuple[str, int | None]]]],
@@ -2724,7 +2759,7 @@ class _Builder:
         return self._impl_names
 
     def _prefix_candidates(self, candidates: list[str], prefix: str | None,
-                           from_file: str, family: str | None) -> list[str] | None:
+                           from_file: str, family: str | None, caller: str | None = None) -> list[str] | None:
         """One candidate selected by a dotted qualifier, or None to ignore it.
 
         A qualifier that resolves to a repo file (`pkg.mod.Parent`) keeps only
@@ -2734,13 +2769,21 @@ class _Builder:
         """
         if not prefix:
             return None
-        target_file = self.imports.resolve(prefix, from_file, family)
+        # `from django.db import models; class A(models.Model)`: the prefix is a module the file bound.
+        bound = self._module_binding(from_file, prefix, caller)
+        target_file = (bound if bound and not _is_external(bound)
+                       else self.imports.resolve(prefix, from_file, family))
         if target_file:
             target_file = self.imports.walk_barrel_chain(target_file, self.re_exports)
             narrowed = [
                 cid for cid in candidates
                 if self.index.file_by_block.get(cid) == target_file
             ]
+            if not narrowed and candidates:
+                # `models.Model`: the package `__init__` imports it from its defining module, as a
+                # module-qualified call follows it (`_resolve_module_qualified_call`).
+                hit = self._defined_or_reexported(target_file, self.index.rows[candidates[0]].name or "")
+                narrowed = [hit] if hit in candidates else []
         else:
             parent_name = prefix.rsplit(".", 1)[-1]
             narrowed = [
@@ -2771,7 +2814,7 @@ class _Builder:
             return None
         if bound in self.index.type_blocks:
             return bound
-        module = self.module_bindings.get(from_file, {}).get(qualified_prefix or "")
+        module = self._module_binding(from_file, qualified_prefix, caller) if qualified_prefix else None
         if module:
             hit = self._defined_or_reexported(module, name)
             if hit in self.index.type_blocks:
@@ -2786,7 +2829,7 @@ class _Builder:
                 cid for cid in candidates
                 if self._family_of(cid) == family
             ]
-        pinned = self._prefix_candidates(candidates, qualified_prefix, from_file, family)
+        pinned = self._prefix_candidates(candidates, qualified_prefix, from_file, family, caller)
         if pinned:
             return pinned[0]
         if len(candidates) > 1:

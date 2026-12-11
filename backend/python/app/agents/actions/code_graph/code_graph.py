@@ -41,6 +41,7 @@ from uuid import uuid4
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
+from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.registry.auth_builder import AuthBuilder
 from app.connectors.core.registry.tool_builder import (
@@ -455,14 +456,14 @@ class CodeGraph:
             return None, None, denied
         if not record_id:
             if qualified_name:
-                return None, None, {"error": (
+                return None, None, public_error(
                     "qualified_name needs file_path too: give the repo-relative `file_path` "
                     "(or `record_id`) of the file that defines it."
-                )}
-            return None, None, {"error": (
+                )
+            return None, None, public_error(
                 "Give either `file_path` (repo-relative) or `record_id` (the "
                 "`Record ID` from a knowledge-search result)."
-            )}
+            )
         not_code = {"error": (
             f"record_id {record_id!r} is not an indexed code file. Code files "
             "show `Type: CODE_FILE` and a `Path:` in search results."

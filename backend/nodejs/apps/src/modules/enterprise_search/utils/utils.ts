@@ -196,6 +196,8 @@ export { conversationTitleFromQuery } from './quoted-selection';
 /** Who wrote a `user_query` row, and any other fields it is stored with. */
 export type UserQueryAuthorship = Partial<IMessage>;
 
+export { storedScopeOf } from './stored-scope';
+
 export const buildUserQueryMessage = (
   query: string,
   appliedFilters?: IAppliedFilters,

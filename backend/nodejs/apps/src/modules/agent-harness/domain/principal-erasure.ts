@@ -123,6 +123,7 @@ export const ORG_STORE_COVERAGE: Readonly<Record<string, OrgStoreCoverage>> = {
   sessionEvents: 'org_stores',
   agentSessionForks: 'org_stores',
   agentJournalPayloads: 'org_stores',
+  agentJournalRecordRefs: 'org_stores',
   agentWorkspaceManifests: 'org_stores',
   agentWorkspaceHeads: 'org_stores',
   agentWorkspaceWriters: 'org_stores',

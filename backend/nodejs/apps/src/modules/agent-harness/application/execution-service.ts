@@ -2001,21 +2001,16 @@ export class ExecutionService {
     }
     const limit = Math.min(Math.max(query.limit, 1), MAX_JOURNAL_PAGE);
     try {
-      const events =
+      return await this.journals.readResolved(() =>
         query.scope === 'run'
-          ? await this.journal.readRun(
-              run.orgId,
-              run.runId,
-              query.afterSeq,
-              limit,
-            )
-          : await this.journal.readStream(
+          ? this.journal.readRun(run.orgId, run.runId, query.afterSeq, limit)
+          : this.journal.readStream(
               run.orgId,
               journalStreamId(run),
               query.afterSeq,
               limit,
-            );
-      return await this.journals.resolve(events);
+            ),
+      );
     } catch (error) {
       if (error instanceof JournalPayloadMissingError) {
         await this.failRun(

@@ -15,6 +15,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import Connectors
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.code_graph.version import EMBED_UNITS_VERSION
@@ -123,9 +124,9 @@ async def search_code_impl(
     ``mode="external"`` to one name of the module ``pattern`` names."""
     pattern = (pattern or "").strip()
     if not pattern:
-        return {"error": "pattern is required"}
+        return public_error("pattern is required")
     if mode not in SEARCH_MODES:
-        return {"error": f"mode must be one of {', '.join(SEARCH_MODES)}"}
+        return public_error(f"mode must be one of {', '.join(SEARCH_MODES)}")
     limit = max(1, min(int(limit or DEFAULT_SEARCH_LIMIT), max_limit))
     access = RecordAccess(graph_provider, org_id, user_id)
     if mode == "identifier":
@@ -150,10 +151,10 @@ async def search_code_impl(
         return await _by_external(graph_provider, org_id, connector_id, pattern, (name or "").strip() or None,
                                   path, repo, limit, include_tests=include_tests, access=access)
     if len(pattern) > _MAX_PATTERN:
-        return {"error": f"pattern is longer than {_MAX_PATTERN} characters"}
+        return public_error(f"pattern is longer than {_MAX_PATTERN} characters")
     if mode == "regex":
         if _NESTED_QUANTIFIER.search(pattern):
-            return {"error": "nested quantifiers like (a+)+ are not allowed; simplify the regex"}
+            return public_error("nested quantifiers like (a+)+ are not allowed; simplify the regex")
         try:
             matcher = re.compile(pattern)
         except re.error as exc:
@@ -341,11 +342,11 @@ async def _by_index(
 ) -> dict[str, Any]:
     """Lines matching ``matcher`` in the files the lexical index proposes, with whether any can be missing."""
     if retrieval_service is None:
-        return {"error": _NEEDS_PATH}
+        return public_error(_NEEDS_PATH)
     lookup = _lookup_word(matcher.pattern)
     if lookup is None:
-        return {"error": ("The pattern has no whole word to look up in the keyword index, so it "
-                          "needs `path`: a directory ('src/'), a file or a glob ('src/**/*.py').")}
+        return public_error("The pattern has no whole word to look up in the keyword index, so it "
+                            "needs `path`: a directory ('src/'), a file or a glob ('src/**/*.py').")
     word, whole = lookup
     groups = None
     if repo:
@@ -355,7 +356,7 @@ async def _by_index(
     try:
         vrids, partial = await _lexical_candidates(retrieval_service, word, user_id, org_id, connector_id)
     except LexicalSearchUnavailableError:
-        return {"error": _NEEDS_PATH}
+        return public_error(_NEEDS_PATH)
     paths, records, commits = await _records_holding(graph_provider, org_id, connector_id, vrids, groups, access)
     grep = await _grep(graph_provider, blob_store, org_id, matcher, paths, records, include_tests=include_tests)
     await grep.note_shown(graph_provider, org_id, limit, commits)
@@ -655,7 +656,7 @@ async def _in_repo(
     ) if ids else []
     records = _in_connector(rows, org_id, connector_id)
     if repo:
-        names = await repo_names(graph_provider, org_id, (r.get("recordGroupId") for r in records.values()))
+        names = await repo_names(graph_provider, org_id, {repo, *(r.get("recordGroupId") for r in records.values())})
         records = {k: r for k, r in records.items() if _repo_matches(repo, r.get("recordGroupId"), names)}
     return records
 

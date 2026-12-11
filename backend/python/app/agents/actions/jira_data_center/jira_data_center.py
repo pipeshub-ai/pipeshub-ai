@@ -146,7 +146,7 @@ class GetIssueInput(BaseModel):
 
 class SearchIssuesInput(BaseModel):
     """Schema for searching issues using JQL"""
-    jql: str = Field(description="JQL query with time filter")
+    jql: str = Field(description="JQL query")
     maxResults: Optional[int] = Field(default=50, description="Max results")
 
 
@@ -1764,8 +1764,10 @@ class JiraDataCenter:
             "- Use `assignee = currentUser()` for 'my tickets' or 'assigned to me'\n"
             "- Do NOT call search_users first - currentUser() auto-resolves\n"
             "\n"
-            "REQUIRED TIME FILTER (prevents unbounded query errors):\n"
-            "- Always include: `AND updated >= -30d` or `AND created >= -7d`\n"
+            "BOUNDED QUERY (prevents unbounded query errors):\n"
+            "- Always include at least one restriction, e.g. `project = \"PA\"`, `assignee = currentUser()` or a date\n"
+            "- Add a date filter (`updated >= -30d`) only when the user asks about a time span; "
+            "leave it out when searching past issues or history\n"
             "\n"
             "JQL SYNTAX RULES:\n"
             "- Unresolved issues: `resolution IS EMPTY` (not `resolution = Unresolved`)\n"
@@ -1773,12 +1775,12 @@ class JiraDataCenter:
             "- Status values: `status = \"Open\"` with quotes\n"
             "\n"
             "EXAMPLES:\n"
-            "- `project = \"PA\" AND assignee = currentUser() AND resolution IS EMPTY AND updated >= -30d`\n"
+            "- `project = \"PA\" AND assignee = currentUser() AND resolution IS EMPTY`\n"
             "- `project = \"PA\" AND status = \"In Progress\" AND updated >= -7d`\n"
-            "- `reporter = currentUser() AND created >= -30d ORDER BY created DESC`"
+            "- `project = \"PA\" AND summary ~ \"timeout\" ORDER BY created DESC`"
         ),
         parameters=[
-            ToolParameter(name="jql", type=ParameterType.STRING, description="JQL query string with time filter", required=True),
+            ToolParameter(name="jql", type=ParameterType.STRING, description="JQL query string", required=True),
             ToolParameter(name="maxResults", type=ParameterType.INTEGER, description="Max results to return (default 50)", required=False),
         ],
         tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],

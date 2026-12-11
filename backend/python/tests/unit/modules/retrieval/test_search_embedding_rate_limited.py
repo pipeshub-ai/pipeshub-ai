@@ -104,10 +104,13 @@ async def test_a_rate_limited_query_embedding_answers_503_try_again(
     provider: _Provider, caplog: pytest.LogCaptureFixture,
 ) -> None:
     provider.headers = {"Retry-After": "12"}
+    sleep = AsyncMock()
     with caplog.at_level(logging.INFO):
-        result = await _search(provider)
+        result = await _search(provider, sleep)
 
-    assert provider.calls == retrieval._RETRIEVAL_EMBED_MAX_RETRIES
+    # A throttle is retried past the usual attempts, until the window has been slept.
+    assert provider.calls > retrieval._RETRIEVAL_EMBED_MAX_RETRIES
+    assert sum(c.args[0] for c in sleep.await_args_list) == retrieval.QUERY_EMBEDDING_THROTTLE_WINDOW_SECONDS
     assert result["status"] == Status.EMBEDDING_RATE_LIMITED.value
     assert result["status_code"] == 503
     assert result["message"] == retrieval.EMBEDDING_RATE_LIMITED_MESSAGE
@@ -213,6 +216,14 @@ async def test_a_limit_that_lifts_during_the_retries_is_not_an_error(provider: _
     provider.refusals = retrieval._RETRIEVAL_EMBED_MAX_RETRIES - 1
 
     assert (await _search(provider))["status_code"] == 200
+
+
+async def test_a_limit_that_outlasts_three_attempts_still_answers(provider: _Provider) -> None:
+    """An indexing run holding the key at its quota: the query's 429s outlast the old three quick attempts."""
+    provider.refusals = retrieval._RETRIEVAL_EMBED_MAX_RETRIES + 1
+
+    assert (await _search(provider))["status_code"] == 200
+    assert provider.calls == retrieval._RETRIEVAL_EMBED_MAX_RETRIES + 2
 
 
 async def test_out_of_credit_is_still_its_own_answer(provider: _Provider) -> None:

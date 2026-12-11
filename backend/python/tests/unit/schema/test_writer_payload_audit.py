@@ -41,6 +41,7 @@ from app.config.constants.neo4j import (
 )
 from app.schema.arango import documents as arango_documents
 from app.schema.node_schema_registry import adapt_schema, get_node_schema
+from tests.support import edition_defaults
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -717,7 +718,7 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     'update_node_fields_if_match', 'update_nodes_if', 'update_node_if_match', 'update_nodes_fields_if_match', 'update_sync_point_if',
     'update_user_sync_state', 'upsert_authenticated_as', 'upsert_person_by_email', 'upsert_person_by_source_key', 'upsert_record_under_parent',
     'upsert_sync_point'
-})
+}) | edition_defaults.neo4j_audited_writers_extra()
 
 
 def _cypher_writers() -> set[str]:

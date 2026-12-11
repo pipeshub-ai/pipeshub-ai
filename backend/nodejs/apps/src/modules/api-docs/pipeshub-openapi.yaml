@@ -1011,7 +1011,7 @@ components:
     LicenseView:
       type: object
       nullable: true
-      description: A licence as shown to an admin. Null where no licence fills the place.
+      description: A license as shown to an admin. Null where no license fills the place.
       additionalProperties: false
       required: [licenseId, licensee, type, seats, features, url, notForProduction, startDate, endDate, graceEndsAt]
       properties:
@@ -1026,11 +1026,11 @@ components:
         features:
           type: array
           items: { type: string }
-          description: What the licence turns on. A key with no `features` list at all gets its plan's (`permissionSync` and `sso` for every plan today); a key that has the list, a special deal, gets exactly what it names, so an empty list turns nothing on.
+          description: What the license turns on. A key with no `features` list at all gets its plan's (`permissionSync` and `sso` for every plan today); a key that has the list, a special deal, gets exactly what it names, so an empty list turns nothing on.
         url: { type: string, nullable: true }
         notForProduction:
           type: boolean
-          description: A development licence; every page says the installation is not for production use.
+          description: A development license; every page says the installation is not for production use.
         startDate: { type: string, format: date-time }
         endDate: { type: string, format: date-time }
         graceEndsAt: { type: string, format: date-time }
@@ -1055,7 +1055,7 @@ components:
           description: "Stripe's subscription status: `active`, `past_due` (a renewal declined, Stripe retrying), `canceled`, …"
         plan:
           type: string
-          example: enterprise_annual
+          example: business_annual
         seats:
           type: integer
         currentPeriodEnd:
@@ -1077,7 +1077,7 @@ components:
         status:
           type: string
           enum: [none, pending, active, expiring, grace, expired]
-        # The licence in force, or for an expired installation the one that ended last. Under OpenAPI 3.0 a
+        # The license in force, or for an expired installation the one that ended last. Under OpenAPI 3.0 a
         # sibling of $ref is ignored, so the null these two can hold is declared on LicenseView itself.
         license:
           $ref: '#/components/schemas/LicenseView'
@@ -1086,7 +1086,7 @@ components:
         permissionSync:
           type: object
           nullable: true
-          description: What the connectors are told. Null while no licence has ever started here, which they read as allowed.
+          description: What the connectors are told. Null while no license has ever started here, which they read as allowed.
           additionalProperties: false
           required: [allowed, until, status]
           properties:
@@ -1105,7 +1105,7 @@ components:
         upgradeGrace:
           type: object
           nullable: true
-          description: Set once licence enforcement is on. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
+          description: Set once license enforcement is on. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
           additionalProperties: false
           required: [endsAt, affected]
           properties:
@@ -1115,14 +1115,14 @@ components:
           type: object
           nullable: true
           description: |
-            Null when nothing limits seats: no licence in force, or unlimited seats. Seats are held by every
+            Null when nothing limits seats: no license in force, or unlimited seats. Seats are held by every
             account that is not removed, invited ones included; service accounts hold none. Once the count goes
             above the seats, admins are warned for 14 days; after that new users are refused (those already here
-            keep working) until the count is back within the licence, which clears `overSince`.
+            keep working) until the count is back within the license, which clears `overSince`.
           additionalProperties: false
           required: [seats, used, over, overSince, refuseFrom, daysLeft, refusing]
           properties:
-            seats: { type: integer, description: The seats of the licence in force. }
+            seats: { type: integer, description: The seats of the license in force. }
             used: { type: integer, description: Accounts holding a seat now. }
             over: { type: integer, description: How many `used` is above `seats`; 0 when within. }
             overSince: { type: string, format: date-time, nullable: true, description: When the count first went above the seats; null when within. }
@@ -5505,7 +5505,7 @@ components:
             - `otp`: One-time password via email (6-digit, expires in 10 minutes)
             - `google`: Google OAuth 2.0
             - `microsoft`: Microsoft OAuth 2.0
-            - `samlSso`: SAML single sign-on, offered only while the install's licence key covers
+            - `samlSso`: SAML single sign-on, offered only while the install's license key covers
               SSO. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
               be a one-step sign-in
             - `github`: accepted and stored, but no sign-in flow implements it:
@@ -5514,7 +5514,7 @@ components:
             `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a policy is
             saved. A stored policy that still names one is read without it (`azureAd` reads as
             `microsoft`), with `password` added to the first step. A stored `samlSso` is kept
-            while the licence does not cover SSO and read without it until a key covers it; a
+            while the license does not cover SSO and read without it until a key covers it; a
             step it leaves with no other method offers `password` in its place.
       required:
         - type
@@ -5564,7 +5564,7 @@ components:
             type: string
           description: |
             Sign-in methods held back now, left out of `authMethods`: `samlSso` while the
-            install's licence key does not cover SSO. A saved policy keeps them.
+            install's license key does not cover SSO. A saved policy keeps them.
       required:
         - authMethods
     UpdateAuthMethodResponse:
@@ -13675,8 +13675,13 @@ components:
           description: Whether the agent may use deeper, higher-latency retrieval for this turn.
     Filters:
       type: object
+      nullable: true
       additionalProperties: false
       description: |
+        `null`, for `filters` or for any source list in it, means not given: the request runs as
+        if it were left out. On an agent turn that is the agent's own knowledge of that kind.
+        An empty list keeps its meaning: none of that kind. A `null` `people` is refused.
+
         What retrieval is narrowed to for a turn: whole apps, and selections below app
         level (record groups, folders, records). The keys are a union. For **org assistant**
         chat streams, send explicit lists. For **agent** chat streams, send explicit id lists,
@@ -13703,6 +13708,7 @@ components:
       properties:
         apps:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13711,6 +13717,7 @@ components:
             Each element must be a valid UUID.
         kb:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13719,6 +13726,7 @@ components:
             Each element must be a valid UUID.
         recordGroups:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13728,6 +13736,7 @@ components:
             Each element must be a valid UUID.
         records:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13737,6 +13746,7 @@ components:
             Each element must be a valid UUID.
         recordsExact:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13927,12 +13937,11 @@ components:
       additionalProperties: false
       description: |
         A single filter node selected by the user (used for display/persistence of active
-        filters). The gateway refuses a node that lacks any of the four fields.
+        filters). Only `id` is required: a scope stored from a request's `filters` ids holds
+        the id alone, and such a node is accepted back on a later request. The web app sends
+        the display fields too.
       required:
         - id
-        - name
-        - nodeType
-        - connector
       properties:
         id:
           type: string
@@ -13962,6 +13971,14 @@ components:
         Rich filter state selected by the user, used for display and persistence only.
         This mirrors the active selection shown in the UI and is distinct from the
         machine-readable `filters` field used for retrieval scoping.
+        On a saved user message it is what the request sent as `appliedFilters`. When the
+        request sent none, it holds the ids the turn was narrowed to in `filters`, without
+        names, and it is absent when the request sent no `filters` either (in an agent chat:
+        the agent's own knowledge). A list the request left out stays absent (in an agent
+        chat: the agent's own sources of that kind, unless the scope selects record groups,
+        folders or records: then a left-out `apps` or `kb` is none of that kind, and the
+        lists sent are kept); an empty list stays empty (none of that kind). Its nodes may hold only `id`; such a node is accepted back on a later
+        request.
       properties:
         apps:
           type: array
@@ -14417,12 +14434,10 @@ components:
         - type: object
           description: |
             Request body for `POST /conversations/stream`. The public stream
-            requires an explicit universal execution mode; the legacy modes
+            runs in `agent` mode when `chatMode` is left out; the legacy modes
             the non-streaming route accepts are refused here. Unlike
             `POST /conversations/create`, a `query` of only whitespace is not
             refused: the turn runs and the conversation is titled with it.
-          required:
-            - chatMode
           properties:
             codingEngine:
               $ref: '#/components/schemas/NewChatCodingEngine'
@@ -14441,6 +14456,8 @@ components:
                 - agent
                 - internal_search
                 - web_search
+              default: agent
+              description: Execution mode. Omitted, the turn runs in `agent` mode.
             compareTurn:
               type: boolean
               description: |
@@ -14605,12 +14622,10 @@ components:
         - type: object
           description: |
             Request body for `POST /agents/{agentKey}/conversations/stream`.
-            `query` and `chatMode` are required; all other fields are
-            optional overrides. Unknown fields are stripped during validation.
+            `query` is required; `chatMode` defaults to `quick`, as on the
+            non-streaming route. All other fields are optional overrides. Unknown fields are stripped during validation.
             Unlike the non-streaming route, a `query` of only whitespace is
             accepted and starts a conversation.
-          required:
-            - chatMode
           properties:
             codingEngine:
               $ref: '#/components/schemas/NewChatCodingEngine'
@@ -14628,9 +14643,9 @@ components:
       additionalProperties: false
       description: |
         First turn of an agent conversation. Used as-is by the non-streaming
-        `POST /agents/{agentKey}/conversations`, where `chatMode` may be
-        omitted; `AgentStreamCreateConversationRequest` additionally requires
-        it. Unknown fields are stripped during validation, except
+        `POST /agents/{agentKey}/conversations`. `chatMode` may be omitted
+        here and on `AgentStreamCreateConversationRequest`; it defaults to
+        `quick`. Unknown fields are stripped during validation, except
         `previousConversations`: history is never accepted from the caller,
         so `previousConversations` with any value but an empty list (`null`,
         a string or an object included) is rejected with 400; an empty list
@@ -14664,6 +14679,17 @@ components:
             Optional retrieval scope (`apps` / `kb`) for this turn. Each id must
             be a valid UUID. Omit for agent defaults; send `{ "apps": [], "kb": [] }`
             to force no knowledge sources for this turn.
+            Omitted, or `null`, the turn searches the agent's own knowledge and nothing
+            else; a list left out of `filters` is all of the agent's sources of that kind,
+            unless `filters` selects record groups, folders or records: then a left-out
+            `apps` or `kb` is none of that kind, and the lists sent are kept.
+            Other ids the agent was not given are dropped, with one exception: in `kb`, a
+            hidden collection of the same organization (a project's file collection) is kept
+            when the caller holds a role on it. This holds for an agent that is not a service
+            agent and for a service agent bound to its own service account; an unbound service
+            agent drops it too. The search still runs with the permissions of the identity the
+            agent runs as, so it never returns what that identity cannot read. What the saved
+            user message carries as `appliedFilters` is described there.
         appliedFilters:
           allOf:
             - $ref: '#/components/schemas/AppliedFilters'
@@ -15239,12 +15265,10 @@ components:
           description: |
             Request body for
             `POST /conversations/{conversationId}/messages/stream`. The public
-            stream requires an explicit universal execution mode; the legacy
+            stream runs in `agent` mode when `chatMode` is left out; the legacy
             modes the non-streaming route accepts are refused here. Unlike the
             non-streaming route, a `query` of only whitespace is not refused:
             the turn runs with it.
-          required:
-            - chatMode
           properties:
             harness:
               $ref: '#/components/schemas/AssistantHarness'
@@ -15259,6 +15283,8 @@ components:
                 - agent
                 - internal_search
                 - web_search
+              default: agent
+              description: Execution mode. Omitted, the turn runs in `agent` mode.
             compareTurn:
               type: boolean
               description: |
@@ -15327,10 +15353,8 @@ components:
         - type: object
           description: |
             Request body for `POST /agents/{agentKey}/conversations/{conversationId}/messages/stream`.
-            `query` and `chatMode` are required; all other fields are
-            optional overrides. Unknown fields are stripped during validation.
-          required:
-            - chatMode
+            `query` is required; `chatMode` defaults to `quick`, as on the
+            non-streaming route. All other fields are optional overrides. Unknown fields are stripped during validation.
           properties:
             harness:
               $ref: '#/components/schemas/AssistantHarness'
@@ -15345,8 +15369,8 @@ components:
       description: |
         Follow-up turn on an agent conversation. Used as-is by the
         non-streaming `POST /agents/{agentKey}/conversations/{conversationId}/messages`,
-        where `chatMode` may be omitted; `AgentAddMessageStreamRequest`
-        additionally requires it. Unknown fields are stripped during validation.
+        `chatMode` may be omitted here and on `AgentAddMessageStreamRequest`;
+        it defaults to `quick`. Unknown fields are stripped during validation.
       required:
         - query
       properties:
@@ -18604,6 +18628,11 @@ components:
         hideWeburl:
           type: boolean
           nullable: true
+        recordDeleted:
+          type: boolean
+          description: |
+            The record was deleted. The citation keeps its id, `chunkIndex`, `recordId` and position fields;
+            `content` is empty, `recordName` is empty and the other text fields are gone.
         connector:
           type: string
           nullable: true
@@ -22456,7 +22485,7 @@ components:
 
         `event` carries the AG-UI type name and `data` is a JSON-encoded
         object that includes a `"type"` field matching `event`, plus
-        type-specific fields. The route requires `chatMode`.
+        type-specific fields. A request without `chatMode` runs in `quick`.
         Forwarded lifecycle events may carry `runId`, `threadId`, and
         `parentRunId`; gateway-generated root terminal events do not.
 
@@ -22515,7 +22544,7 @@ components:
 
         `event` carries the AG-UI type name and `data` is a JSON-encoded
         object that includes a `"type"` field matching `event`, plus
-        type-specific fields. The route requires `chatMode`.
+        type-specific fields. A request without `chatMode` runs in `quick`.
         Forwarded lifecycle events may carry `runId`, `threadId`, and
         `parentRunId`. Stable gateway-generated top-level outcomes:
 
@@ -32088,10 +32117,10 @@ components:
           type: string
         state:
           type: string
-          enum: [empty, syncing, indexing, ready, partial, failed, stuck]
+          enum: [empty, syncing, indexing, ready, failed, stuck]
         note:
           type: string
-          description: Present when the state is `partial`; says how many files failed to index.
+          description: Present when the state is `ready` and `indexing.failed` is not zero; says how many files failed to index. A failed file that was never indexed cannot be searched; one that was indexed before may stay searchable with its earlier copy, if that copy was kept.
         failedFiles:
           type: array
           maxItems: 50
@@ -37946,7 +37975,7 @@ paths:
             The account cannot sign in. Possible causes:
             - A disabled or service account
             - A first sign-in that would create the account (single sign-on provisioning) when the installation has had
-              more users than its licence covers for 14 days (`Your organization's licence has no free seats. Ask your
+              more users than its license covers for 14 days (`Your organization's license has no free seats. Ask your
               administrator to remove users or add seats.`); people who already have an account still sign in
           content:
             application/json:
@@ -38753,14 +38782,14 @@ paths:
         Returns an array of authentication steps, each containing:
         - `order`: The step's position, 1, 2 or 3. Steps are returned in ascending order of the
           `order` they were saved with and renumbered from 1. A method removed in 1.0 is left out
-          (`azureAd` reads as `microsoft`), and so is `samlSso` while the licence key does not
+          (`azureAd` reads as `microsoft`), and so is `samlSso` while the license key does not
           cover SSO; a step left with no method is dropped. When a method removed in 1.0 was left
           out, `password` is added to the first step. A step that `samlSso` leaves with no other
           method offers `password` in its place instead; one with another method left gets no
           `password`
         - `allowedMethods`: Array of methods allowed for that step
 
-        `unavailableMethods` names the methods held back (`samlSso` without a licence key that
+        `unavailableMethods` names the methods held back (`samlSso` without a license key that
         covers SSO), so a settings page can leave them out.
 
         **Example Response:**
@@ -38867,7 +38896,7 @@ paths:
                     description: |
                       The sign-in methods the upgrade removed from the stored policy when it ran.
                       Later releases no longer remove `samlSso`: SAML is offered again while the
-                      licence key covers SSO, and an admin can turn it back on.
+                      license key covers SSO, and an admin can turn it back on.
                   peopleWithoutPassword:
                     type: array
                     items:
@@ -38975,7 +39004,7 @@ paths:
       description: |
         Starts SAML sign-in for the sign-in session `sessionToken` names (from
         `/userAccount/initAuth`), and redirects the browser to the identity provider with an
-        AuthnRequest. Available while the install's licence key covers SSO; SAML must be allowed
+        AuthnRequest. Available while the install's license key covers SSO; SAML must be allowed
         at the step the session is on.
 
         The client, PKCE challenge and session are kept on the server under the AuthnRequest's
@@ -39018,7 +39047,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML is not in the organization's policy, or the install's licence key does not
+            SAML is not in the organization's policy, or the install's license key does not
             cover SSO
           content:
             application/json:
@@ -39088,7 +39117,7 @@ paths:
             code in the address for a desktop sign-in), or to the login page with `saml_error`
         '403':
           description: |
-            SAML single sign-on is not available: the install's licence key does not cover SSO
+            SAML single sign-on is not available: the install's license key does not cover SSO
           content:
             application/json:
               schema:
@@ -39153,7 +39182,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's licence key does not cover SSO
+            SAML single sign-on is not available: the install's license key does not cover SSO
           content:
             application/json:
               schema:
@@ -39205,7 +39234,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's licence key does not cover SSO
+            SAML single sign-on is not available: the install's license key does not cover SSO
           content:
             application/json:
               schema:
@@ -39227,13 +39256,13 @@ paths:
         - No method can appear in multiple steps
         - Each step must have at least one allowed method
         - `oauth` was removed in 1.0 and is refused; use `microsoft` in place of `azureAd`
-        - `samlSso` is accepted only while the install's licence key covers SSO (`403`
+        - `samlSso` is accepted only while the install's license key covers SSO (`403`
           otherwise), and only in a policy of one step
-        - While the licence does not cover SSO, a saved `samlSso` is kept where it was: a save
+        - While the license does not cover SSO, a saved `samlSso` is kept where it was: a save
           that leaves it out (the settings page does not show it) puts it back in the same step.
           This works only when both the saved policy and the new one have one step. Otherwise
           the save is refused with `400 HTTP_BAD_REQUEST` and nothing changes, so a saved policy
-          of more than one step that names `samlSso` can be changed only after a licence key
+          of more than one step that names `samlSso` can be changed only after a license key
           that covers SSO is entered
 
         The two rules that compare steps with each other (unique `order`, a method in only one
@@ -39248,7 +39277,7 @@ paths:
         - `otp`: One-time password via email
         - `google`: Google OAuth 2.0
         - `microsoft`: Microsoft OAuth 2.0
-        - `samlSso`: SAML single sign-on, with a licence key that covers SSO
+        - `samlSso`: SAML single sign-on, with a license key that covers SSO
 
         **Example - Single Factor (Password or Google):**
 
@@ -39337,8 +39366,8 @@ paths:
             access token, a personal access token or a service token rather than an interactive
             user session
 
-            Also returned when the policy names `samlSso` and the install's licence key does not
-            cover SSO (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: the licence key here
+            Also returned when the policy names `samlSso` and the install's license key does not
+            cover SSO (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: the license key here
             does not cover it. ...`)
           content:
             application/json:
@@ -39925,8 +39954,8 @@ paths:
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
 
-            The installation has had more users than its licence covers for 14 days, so new users are
-            refused until the count is back within it (`Your licence covers N users. Remove users or add
+            The installation has had more users than its license covers for 14 days, so new users are
+            refused until the count is back within it (`Your license covers N users. Remove users or add
             seats to invite more.`). Nothing is created.
 
             Also returned when the bearer token is an OAuth access token or a personal access token and `role` is `admin` (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted").
@@ -41008,8 +41037,8 @@ paths:
            invitation email.
         4. **Active accounts already logged in** — skipped and counted in `alreadyActive`.
 
-        New and restored accounts each take a licence seat. Once the installation has had more users
-        than its licence covers for 14 days, they are refused, whole and in the order given, beyond
+        New and restored accounts each take a license seat. Once the installation has had more users
+        than its license covers for 14 days, they are refused, whole and in the order given, beyond
         the seats left, and listed in `refused` with the reason in `refusedReason`; re-invites still go
         out. If nothing else was done, the request is refused with `403` and that reason.
 
@@ -41133,10 +41162,10 @@ paths:
                   refused:
                     type: array
                     items: { type: string }
-                    description: Addresses not added or restored because the licence has no seat left
+                    description: Addresses not added or restored because the license has no seat left
                   refusedReason:
                     type: string
-                    description: Present when `refused` is not empty, such as `Your licence covers 10 users. Remove users or add seats to invite more.`
+                    description: Present when `refused` is not empty, such as `Your license covers 10 users. Remove users or add seats to invite more.`
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
@@ -41173,8 +41202,8 @@ paths:
             A member (not an org admin) asked to invite as `admin` (`Members can only invite users as member`)
             or to assign `groupIds` (`Members cannot assign groups when inviting`).
 
-            Every new or restored address was refused because the licence has no seat left, and nothing
-            else was done (`Your licence covers N users. Remove users or add seats to invite more.`).
+            Every new or restored address was refused because the license has no seat left, and nothing
+            else was done (`Your license covers N users. Remove users or add seats to invite more.`).
 
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
@@ -41330,7 +41359,7 @@ paths:
         new/restored/pending logic as `POST /users/bulk/invite`. When the batch finishes, a
         notification is sent to the uploading admin summarizing the result
         (invited / re-invited / restored / already-members / invalid / failed-to-email, and how many were
-        not added because the licence has no seat left, with the reason).
+        not added because the license has no seat left, with the reason).
 
         Exactly one file, under the form field `file`. The declared part type must be `text/csv`,
         `application/vnd.ms-excel`, the `.xlsx` type or `application/octet-stream`; it is parsed as a
@@ -44484,10 +44513,10 @@ paths:
     get:
       tags:
         - Organizations
-      summary: Read the licence status
+      summary: Read the license status
       description: |
-        The licence key in force on this installation, one installed ahead of its start date, and what the
-        connectors are told about permission sync. Never includes a licence's signature.
+        The license key in force on this installation, one installed ahead of its start date, and what the
+        connectors are told about permission sync. Never includes a license's signature.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: getLicenseStatus
@@ -44496,7 +44525,7 @@ paths:
         - oauth2: [org:admin]
       responses:
         '200':
-          description: The licence status
+          description: The license status
           content:
             application/json:
               schema:
@@ -44516,9 +44545,9 @@ paths:
     post:
       tags:
         - Organizations
-      summary: Install or replace the licence key
+      summary: Install or replace the license key
       description: |
-        Installs a licence file. A newer file replaces the one in force; one dated ahead takes over when it starts.
+        Installs a license file. A newer file replaces the one in force; one dated ahead takes over when it starts.
         The file is checked against its signature, so it is passed through byte for byte. The connectors' answer
         on permission sync is updated at once.
 
@@ -44537,7 +44566,7 @@ paths:
               properties:
                 license:
                   type: object
-                  description: The licence file's JSON exactly as issued (`format`, `keyId`, `license`, `signature`).
+                  description: The license file's JSON exactly as issued (`format`, `keyId`, `license`, `signature`).
       responses:
         '200':
           description: Installed, or already installed
@@ -44573,7 +44602,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: A different file with the same licence ID is already installed.
+          description: A different file with the same license ID is already installed.
           content:
             application/json:
               schema:
@@ -44582,13 +44611,13 @@ paths:
     get:
       tags:
         - Organizations
-      summary: Read the licence notices
+      summary: Read the license notices
       description: |
-        What the in-app licence notices need, for any signed-in user: whether the upgrade grace runs and when it
+        What the in-app license notices need, for any signed-in user: whether the upgrade grace runs and when it
         ends, whether permission sync is allowed, whether a development key (not for production) is in force, and
         how many company-wide connectors are limited or restoring access. Admins also get each such connector's
         name and sync status; a member gets only counts, of the connectors someone else created. Never includes
-        the licence file, its signature or the licensee.
+        the license file, its signature or the licensee.
 
         **Requirements:** a signed-in user (a session, or an OAuth access token with `org:read`).
       operationId: getLicenseNotice
@@ -44597,7 +44626,7 @@ paths:
         - oauth2: [org:read]
       responses:
         '200':
-          description: The licence notices
+          description: The license notices
           content:
             application/json:
               schema:
@@ -44673,9 +44702,9 @@ paths:
         - Organizations
       summary: Read when the upgrade grace ends
       description: |
-        When this install's upgrade grace ends, while it runs with no licence key in force. `graceEndsAt` is null
+        When this install's upgrade grace ends, while it runs with no license key in force. `graceEndsAt` is null
         otherwise: a key is in force, the grace has not started (or the install does not need one), or it has ended.
-        Nothing else is returned: no licence details, no organization name, no counts.
+        Nothing else is returned: no license details, no organization name, no counts.
 
         **Note:** This endpoint requires no authentication and is publicly accessible, so a site can check it
         server to server. It is rate limited per address, like the other public routes.
@@ -44718,7 +44747,7 @@ paths:
         Asks the billing service, server to server, to email a 6-digit trial code to the address. Registers this
         install with the billing service first if it has not yet: the install ID it issues is stored and binds every
         key it issues to this install; its registration token stays in this install's configuration store and is
-        never answered. Refused without calling the billing service when any licence key was ever installed here.
+        never answered. Refused without calling the billing service when any license key was ever installed here.
         Nothing is sent to the billing service except through the `/license` trial, development key, purchase and
         subscription routes, each pressed by an admin, and the daily refresh of a purchased key.
 
@@ -44985,7 +45014,7 @@ paths:
       summary: Prices and the launch offer for the buy form
       description: |
         The billing service's list prices per user for each plan, and its launch offer while one runs, shown on the
-        licence page before buying. For display only: Stripe's page charges, and decides whether the offer applies.
+        license page before buying. For display only: Stripe's page charges, and decides whether the offer applies.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: getLicensePlans
@@ -45011,7 +45040,7 @@ paths:
                       properties:
                         id:
                           type: string
-                          enum: [enterprise_monthly, enterprise_annual]
+                          enum: [business_monthly, business_annual]
                         unitAmount:
                           type: integer
                           description: Per user per billing period, in the currency's smallest unit (cents).
@@ -45046,7 +45075,7 @@ paths:
         if it is paid later, then arrives only by email to be installed by hand), never sent to the browser; the
         browser gets only `url`, the billing service's redirect to Stripe's payment page. Stripe returns to
         `/workspace/license?checkout_id=…&result=success` (or `result=cancel`), where the page polls
-        `POST /license/checkout/poll`. Sends this install's web address (`FRONTEND_PUBLIC_URL`) and the licence page
+        `POST /license/checkout/poll`. Sends this install's web address (`FRONTEND_PUBLIC_URL`) and the license page
         on it as where to return.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
@@ -45065,7 +45094,7 @@ paths:
               properties:
                 plan:
                   type: string
-                  enum: [enterprise_monthly, enterprise_annual]
+                  enum: [business_monthly, business_annual]
                   description: Billed each month or each year.
                 seats:
                   type: integer
@@ -45226,7 +45255,7 @@ paths:
         credential, sent server to server and never answered). A newer key it brings (a renewal, a seat change or
         the 30-day refresh) is installed as `POST /license` installs one. `subscription` is null with no purchased
         key here, or when the billing service revoked the key (`revoked`): nothing new is installed then, and the
-        key held runs to its end and its grace. The periodic licence check makes the same request once a day.
+        key held runs to its end and its grace. The periodic license check makes the same request once a day.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: getLicenseSubscription
@@ -45355,7 +45384,7 @@ paths:
       summary: Open the billing portal
       description: |
         A short-lived link to Stripe's billing portal for the purchased key's subscription: card, invoices and
-        cancelling at the end of the paid period. Stripe returns to the licence page. Create it on click.
+        cancelling at the end of the paid period. Stripe returns to the license page. Create it on click.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: openLicenseBillingPortal
@@ -65082,6 +65111,187 @@ paths:
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 
+  /conversations/internal/records/redact:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Remove deleted records' text from stored conversations and the agent journal (service-to-service)
+      description: |
+        For each record id, in the org named by the scoped token: every citation of the record keeps its id,
+        `chunkIndex`, `recordId` and position and loses its text (`content` empty, `metadata.recordDeleted`
+        true), and the answers that cite or read the record lose the results of their tool calls. An answer's
+        own text is not changed. Idempotent. The indexing and connectors services call it after a record
+        delete. Saved searches that list the record lose its entry in `records`. The agent journal's events
+        that hold the record's text are rewritten without it, and the tool results of the runs that read it
+        are replaced by a placeholder that says the result is no longer available.
+        Not callable with a user's bearer token.
+      operationId: internalRedactConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+      responses:
+        '200':
+          description: How many citations, messages, saved searches and journal events this call changed (saved searches are cleaned before and after the citations, and both counted).
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - citations
+                  - messages
+                  - searches
+                  - journalEvents
+                properties:
+                  citations:
+                    type: integer
+                    minimum: 0
+                  messages:
+                    type: integer
+                    minimum: 0
+                  searches:
+                    type: integer
+                    minimum: 0
+                  journalEvents:
+                    type: integer
+                    minimum: 0
+        '400':
+          description: The body is not a list of 1 to 200 record ids.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/cited:
+    post:
+      tags:
+        - Internal Conversations
+      summary: A page of the records the org still holds text of (service-to-service)
+      description: |
+        A page of record ids the org named by the scoped token still holds text of, by `source`:
+        `citations` (the default), those citations not yet redacted name, in order after `after`, read from at
+        most `limit` citations; `journal`, those the agent journal's record index names, in order after
+        `after`, read from at most `limit` index rows; `journalIndex`, indexes up to 50 (and at most `limit`)
+        of the org's journal streams begun before the record index and answers the record ids they hold text
+        of, with a non-null `next` while such streams remain (`after` is not read). Web pages and live items
+        are left out. `next` is where the following page starts, null at the end. The connectors service's
+        deleted-record sweep calls it.
+        Not callable with a user's bearer token.
+      operationId: internalCitedConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                after:
+                  type: string
+                  nullable: true
+                  minLength: 1
+                  maxLength: 8192
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 5000
+                source:
+                  type: string
+                  enum:
+                    - citations
+                    - journal
+                    - journalIndex
+      responses:
+        '200':
+          description: The page of record ids.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - recordIds
+                  - next
+                properties:
+                  recordIds:
+                    type: array
+                    items:
+                      type: string
+                  next:
+                    type: string
+                    nullable: true
+        '400':
+          description: The body is not valid.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/read:
+    post:
+      tags:
+        - Internal Conversations
+      summary: A page of the records answers read (service-to-service)
+      description: |
+        The record ids that answers in the org named by the scoped token list as read by their tools (`sourcesRead`),
+        live items left out, from at most `limit` answers in id order after the answer `after`. An answer can read a
+        record it never cites. `next` is the answer the following page starts after, null at the end. The connectors
+        service's deleted-record sweep calls it. Not callable with a user's bearer token.
+      operationId: internalReadConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                after:
+                  type: string
+                  nullable: true
+                  pattern: '^[a-fA-F0-9]{24}$'
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 500
+      responses:
+        '200':
+          description: The page of record ids.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - recordIds
+                  - next
+                properties:
+                  recordIds:
+                    type: array
+                    items:
+                      type: string
+                  next:
+                    type: string
+                    nullable: true
+        '400':
+          description: The body is not valid.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
   /conversations/internal/attachments/carried:
     post:
       tags:
@@ -79125,7 +79335,7 @@ paths:
         - Local Repositories
       summary: Get a local repository and its indexing status
       description: |
-        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready`, `partial` (searchable, but some files failed to index; see `indexing.failed` and `failedFiles`), `failed` or `stuck` (the commit is
+        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready` (searchable; when some files failed to index, `note` says so, `indexing.failed` counts every one and `failedFiles` lists at most 50 with their reasons), `failed` or `stuck` (the commit is
         more than two minutes old and no sync is running; commit again). Polling also restarts a sync that was
         coalesced with a newer commit.
       operationId: getLocalRepo
@@ -85417,7 +85627,7 @@ paths:
       summary: Configure SAML single sign-on
       description: |
         Saves the SAML identity provider settings, replacing any saved before. Available while
-        the install's licence key covers SSO. Every API process reads the settings for each
+        the install's license key covers SSO. Every API process reads the settings for each
         sign-in, so a save takes effect at once. Fields the schema does not list are dropped.
       operationId: setSamlAuthConfig
       security:
@@ -85473,7 +85683,7 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token is not an
-            interactive session or lacks `config:write`, or the install's licence key does not
+            interactive session or lacks `config:write`, or the install's license key does not
             cover SSO
           content:
             application/json:
@@ -85494,7 +85704,7 @@ paths:
       summary: Get SAML single sign-on configuration
       description: |
         The saved SAML settings with the SP entity ID and ACS URL, or only those two when nothing
-        is saved. Available while the install's licence key covers SSO.
+        is saved. Available while the install's license key covers SSO.
       operationId: getSamlAuthConfig
       security:
         - bearerAuth: []
@@ -85527,7 +85737,7 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token lacks
-            `config:read`, or the install's licence key does not cover SSO
+            `config:read`, or the install's license key does not cover SSO
           content:
             application/json:
               schema:
@@ -85548,7 +85758,7 @@ paths:
       summary: Get SAML single sign-on configuration (Internal)
       description: |
         The same answer as `GET /configurationManager/authConfig/sso`, for the sign-in code,
-        with a scoped token. Not held back by the licence: the sign-in routes check it.
+        with a scoped token. Not held back by the license: the sign-in routes check it.
       operationId: getSamlAuthConfigInternal
       security:
         - scopedToken: []

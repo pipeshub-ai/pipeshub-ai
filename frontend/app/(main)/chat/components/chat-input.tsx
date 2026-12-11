@@ -18,6 +18,7 @@ import { bareToolFullName } from '@/chat/tool-groups';
 import { UniversalAgentResourcesPanel } from '@/chat/components/chat-panel/expansion-panels/universal-agent-resources-panel';
 import { MessageActionIndicator, QuotedExcerptChip } from '@/chat/components/chat-panel/expansion-panels/message-actions';
 import { formatQuotedSelection, parseQuotedSelection } from '@/chat/utils/quoted-selection';
+import { resendScope } from '@/chat/utils/restore-applied-filters';
 import {
   ModelSelectorPanel,
   getAppliedReasoningEffortLabel,
@@ -209,17 +210,14 @@ function chipForStoredFile(ref: AttachmentRef): UploadedFile {
 const sameFiles = (a: AttachmentRef[], b: AttachmentRef[]): boolean =>
   a.length === b.length && a.every((file) => b.some((other) => other.recordId === file.recordId));
 
-/** A past answer's scope in the form the stream request takes, with the question's Author. */
-const appliedFiltersToApi = (af: AppliedFilters | undefined) =>
+/**
+ * A past answer's scope in the form the stream request takes, with the question's Author. In an agent chat a list
+ * the question left out is the agent's own sources of that kind (`resendScope`).
+ */
+const appliedFiltersToApi = (af: AppliedFilters | undefined, forAgent: boolean) =>
   af
     ? {
-        ...buildAssistantApiFilters({
-          apps: (af.apps ?? []).map((a) => a.id),
-          kb: (af.kb ?? []).map((k) => k.id),
-          recordGroups: (af.recordGroups ?? []).map((g) => g.id),
-          records: (af.records ?? []).map((r) => r.id),
-          recordsExact: (af.recordsExact ?? []).map((r) => r.id),
-        }),
+        ...buildAssistantApiFilters(resendScope(af, forAgent)),
         ...turnComposerScope(af)?.filters,
       }
     : undefined;
@@ -1583,7 +1581,7 @@ export function ChatInput({
       if (targetSlot.isStreaming || targetSlot.stopping) return;
       dismissExpansionPanels();
       useChatStore.getState().setRegenAnswers(null);
-      streamRegenerateForSlot(targetSlotId, messageId, undefined, appliedFiltersToApi(appliedFilters));
+      streamRegenerateForSlot(targetSlotId, messageId, undefined, appliedFiltersToApi(appliedFilters, isAgentChat));
       return;
     }
     dismissExpansionPanels();
@@ -1594,7 +1592,7 @@ export function ChatInput({
     setActiveMessageAction({ type: 'regenerate', messageId, appliedFilters, ...(slotId ? { slotId } : {}) });
     // Pre-fill the field so the user can see what will be regenerated (shown dimmed/disabled)
     setMessage(applyQuotedPayload(text));
-  }, [applyQuotedPayload, dismissExpansionPanels, leaveEditFiles, stashDraftBeforeAction]);
+  }, [applyQuotedPayload, dismissExpansionPanels, isAgentChat, leaveEditFiles, stashDraftBeforeAction]);
 
   // Edit query: same as regenerate but the textarea is editable so the user can
   // amend the question before resending. Also focuses the textarea immediately.
@@ -1719,7 +1717,7 @@ export function ChatInput({
     if (isEdit && !nextQuery.trim()) return;
     const modelOverride = regenModelOverride ?? undefined;
     // The question's Author goes with it again, as Ask again sends it (`appliedFiltersToApi`).
-    const originalFilters = appliedFiltersToApi(af);
+    const originalFilters = appliedFiltersToApi(af, isAgentChat);
     // Only what changed is sent; an unchanged edit is a plain regenerate.
     const storedFiles = isEdit ? (activeMessageAction.attachments ?? []) : [];
     const editedFiles = uploadedFiles
@@ -1749,7 +1747,7 @@ export function ChatInput({
       else if (answers) streamRegenerateForSlot(...target, undefined, answers);
       else streamRegenerateForSlot(...target);
     }
-  }, [activeMessageAction, regenModelOverride, activeSlotId, message, mentions, uploadedFiles, leaveEditFiles, quotedExcerpt]);
+  }, [activeMessageAction, regenModelOverride, activeSlotId, message, mentions, uploadedFiles, leaveEditFiles, quotedExcerpt, isAgentChat]);
 
   // Submitting the reopened question card regenerates as the bar's button does, with the bar's model.
   useEffect(() => {

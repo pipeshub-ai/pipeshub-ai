@@ -75,7 +75,13 @@ import {
   PAYLOAD_GC_INDEX,
   PAYLOAD_OWNER_INDEX,
   SESSION_EVENTS_BY_SESSION_INDEX,
+  STREAMS_BY_REFS_INDEXED_INDEX,
 } from '../journal/schema/journal.schema';
+import {
+  AgentJournalRecordRefModel,
+  RECORD_REFS_BY_RECORD_INDEX,
+  RECORD_REFS_BY_SESSION_INDEX,
+} from '../journal-record-index/schema/journal-record-index.schema';
 import {
   AgentMemoryModel,
   SUPERSEDED_MEMORIES_INDEX,
@@ -603,6 +609,31 @@ export const SANDBOX_SNAPSHOTS_MIGRATION = indexMigration('sandbox-snapshots', [
   },
 ]);
 
+/**
+ * The journal's record index: a deleted record's refs, the deleted-record sweep's page of record ids, and erasure of
+ * a session's refs; the streams begun before the index, which its backfill reads.
+ */
+export const JOURNAL_RECORD_INDEX_MIGRATION = indexMigration(
+  'journal-record-index',
+  [
+    {
+      collection: AgentJournalRecordRefModel.collection.collectionName,
+      name: RECORD_REFS_BY_RECORD_INDEX,
+      key: { orgId: 1, recordId: 1, streamId: 1 },
+    },
+    {
+      collection: AgentJournalRecordRefModel.collection.collectionName,
+      name: RECORD_REFS_BY_SESSION_INDEX,
+      key: { orgId: 1, sessionId: 1 },
+    },
+    {
+      collection: SessionStreamCounterModel.collection.collectionName,
+      name: STREAMS_BY_REFS_INDEXED_INDEX,
+      key: { orgId: 1, refsIndexed: 1 },
+    },
+  ],
+);
+
 const runCopy = (
   d: Document,
 ): {
@@ -934,6 +965,7 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
   AUDIT_SEARCH_MIGRATION,
   RUN_LISTS_MIGRATION,
   INBOX_MIGRATION,
+  JOURNAL_RECORD_INDEX_MIGRATION,
 ];
 
 export async function migrateHarnessIndexes(

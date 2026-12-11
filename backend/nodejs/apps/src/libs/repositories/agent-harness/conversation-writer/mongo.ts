@@ -101,7 +101,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         : {}),
     };
     const appended = await appendAccounted(
-      { _id: ref.sessionId },
+      { _id: ref.sessionId, orgId: ref.orgId },
       tx,
       [message],
       {},
