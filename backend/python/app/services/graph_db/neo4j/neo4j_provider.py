@@ -28184,8 +28184,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WHERE e.edgeType IN $edges AND p.orgId = $org_id AND (p:{user} OR p:{person})
             RETURN rec.id AS recordId, e.edgeType AS edgeType, p.id AS id,
                    CASE WHEN p:{user} THEN $users ELSE $people END AS collection,
-                   p.fullName AS fullName, p.firstName AS firstName, p.lastName AS lastName,
-                   p.email AS email, e.sourceTimestamp AS sourceTimestamp"""
+                   p.fullName AS fullName, p.firstName AS firstName, p.lastName AS lastName, p.email AS email,
+                   e.sourceTimestamp AS sourceTimestamp"""
 
         rows = await self._execute_hinted(
             statement(_RECORD_ID_SEEK_HINT), statement(""),
