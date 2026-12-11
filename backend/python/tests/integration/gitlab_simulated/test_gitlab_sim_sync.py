@@ -44,11 +44,13 @@ def _end_counts(world: World) -> dict[str, object]:
             if k.startswith(("records_", "skipped_", "backoff_wait"))}
 
 
-# The counts of a delete are checked against rows gone from the graph, not rows in the trash (the trash is the default, #7620).
-@pytest.mark.usefixtures("hard_delete_by_default")
-async def test_sync_run_end_counts_agree_with_the_graph(world, org) -> None:
+@pytest.mark.parametrize("trash", [False, True], ids=["trash-off", "trash-on"])
+async def test_sync_run_end_counts_agree_with_the_graph(world, org, trash: bool) -> None:
     """The counts are checked against the graph and the edits made on GitLab, not the processor.
-    No backoff_wait_ms: python-gitlab retries by itself, outside ResiliencePolicy."""
+    No backoff_wait_ms: python-gitlab retries by itself, outside ResiliencePolicy. Both modes: a delete takes the record out of the
+    graph with the trash off, and leaves it there, trashed, with the trash on (the default)."""
+    await world.start()
+    world.trash(trash)
     gl, p = world.gl, org["project"]
     issues = [gl.add_issue(p, f"Issue {n:02}", author=org["dev"]) for n in range(60)]
     for n in range(10):
@@ -65,11 +67,11 @@ async def test_sync_run_end_counts_agree_with_the_graph(world, org) -> None:
         gl.touch(issue)
     await world.sync()
     left = len(await world.record_docs())
+    live = len(await world.live_docs())
     resaved = len(await world.by_type("TICKET")) + len(await world.by_type("PULL_REQUEST"))
-    assert (left, resaved) == (73, 68)
-    assert _end_counts(world) == {
-        "records_deleted": stored - left, "records_updated": 3, "records_unchanged": resaved - 3,
-    }
+    assert (left, live) == ((75, 73) if trash else (73, 73))
+    assert resaved == 68  # the listings do not return what is in the trash
+    assert _end_counts(world) == {"records_deleted": 2, "records_updated": 3, "records_unchanged": resaved - 3}
 
 
 async def test_more_than_one_page_of_everything(world, org) -> None:

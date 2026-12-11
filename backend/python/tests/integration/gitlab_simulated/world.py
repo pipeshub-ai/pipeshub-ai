@@ -363,13 +363,13 @@ class World:
 
     def trash(self, on: bool = True) -> None:
         assert self.config_service is not None
-        self.config_service.platform = {"featureFlags": {"ENABLE_SOFT_DELETE": on}} if on else {}
+        # Written for both values: the flag is on by default (#7620), so a world with no entry has the trash on.
+        self.config_service.platform = {"featureFlags": {"ENABLE_SOFT_DELETE": on}}
 
     async def start(self) -> GitLabConnector:
         if self.config_service is None:
             self.config_service = ConfigService(self.connector_id, self.config)
-            if os.environ.get("GITLAB_SIM_TRASH"):
-                self.trash(True)
+            self.trash(bool(os.environ.get("GITLAB_SIM_TRASH")))
             self.processor.config_service = self.config_service
         cls = GitLabPersonalConnector if self.personal else GitLabConnector
         connector = cls(self.logger, self.processor, self.store, self.config_service,

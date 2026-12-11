@@ -2,6 +2,7 @@
 else may be removed. Run with GL_AUDIT_SOFT_DELETE=1 for the trash."""
 
 import contextlib
+import os
 
 import pytest
 
@@ -223,3 +224,11 @@ async def test_a_full_sync_with_a_revoked_token_hides_nothing(world, org) -> Non
     gl.sync_token.revoked = False
     diff = await world.diff()
     assert diff.clean(), diff
+
+
+async def test_the_trash_is_on_only_when_the_world_asks_for_it(world, org) -> None:
+    """The flag is on by default, so a world that is not asked for the trash must write it off."""
+    from app.services.featureflag.platform_settings import is_soft_delete_enabled
+
+    await world.sync()
+    assert await is_soft_delete_enabled(world.config_service) is bool(os.environ.get("GITLAB_SIM_TRASH"))
