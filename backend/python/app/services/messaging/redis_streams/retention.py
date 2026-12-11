@@ -54,15 +54,17 @@ def retained_streams() -> list[str]:
     Derived from the topic, stage and lane configuration, never SCAN, so a topic added
     to ``Topic`` or a stage added to the indexing pipeline is covered; a Node-only topic
     must be added to ``_NODE_ONLY_TOPICS`` (a test cross-checks the Node ``BrokerTopic``
-    enum), and the edition's own streams come from ``extra_retained_streams``.
+    enum), and the edition's own streams come from ``extra_retained_streams`` and
+    ``extra_pipeline_stages``.
     """
-    from app.edition_services import extra_retained_streams
-    from app.modules.pipeline.registry import stage_topics
+    from app.edition_services import extra_pipeline_stages, extra_retained_streams
+    from app.modules.pipeline.registry import PIPELINE_TOPIC_PREFIX, stage_topics
     from app.services.messaging.messaging_factory import lane_topics_for
 
     topics = (
         [t.value for t in Topic if t.value not in _UNTRIMMED_TOPICS]
         + stage_topics()
+        + [f"{PIPELINE_TOPIC_PREFIX}{spec.stage.name}" for spec in extra_pipeline_stages()]
         + list(_NODE_ONLY_TOPICS)
         + list(extra_retained_streams())
     )

@@ -55,7 +55,10 @@ import {
 import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
 import { testCipher } from './support/data-protection';
+import { WorkerFeatureAvailability } from '../../../src/modules/agent-harness/application/worker-feature-availability';
+import { InMemoryWorkerFeatureSightings } from '../../../src/modules/agent-harness/adapters/in-memory-worker-feature-sightings';
 import { enqueue, eraseFully, seed, world } from './support/session-erasure-world';
+import { CHOICE_MADE, NO_RECORD_OPTIONS, RECORD_CHOICE_QUESTION } from '../../../src/libs/utils/card-options-access';
 
 registerHarnessModels([
   AgentSessionErasureModel,
@@ -93,7 +96,7 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
 
   /** What the legacy stream would send Python as history for this conversation now. */
   const conversationHistory = async (sessionId: string) =>
-    JSON.parse(JSON.stringify(formatPreviousConversations(await sessionMessages(sessionId)))) as Array<
+    JSON.parse(JSON.stringify(formatPreviousConversations(await sessionMessages(sessionId), NO_RECORD_OPTIONS))) as Array<
       Record<string, unknown>
     >;
 
@@ -399,5 +402,192 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
 
     expect(refused).to.be.instanceOf(Error);
     expect(await AgentJournalPayloadModel.countDocuments({})).to.equal(before);
+  });
+
+  describe('a durable reply to a question card', () => {
+    const CARD = {
+      name: 'ask_user_question',
+      userIntent: 'pick the policy the question is about',
+      questions: [{
+        uuid: 'q-policy',
+        question: 'Which policy do you mean?',
+        options: [
+          { id: 'opt_travel_policy', label: 'Travel policy', isUserInput: false },
+          { id: 'opt_expense_policy', label: 'Expense policy', isUserInput: false },
+        ],
+        multiSelect: false,
+      }],
+      expiresAt: '2030-01-01T00:00:00.000Z',
+    };
+    // The text names one option and the ids another: the ids are what the run and the saved message get.
+    const REPLY = 'User selections:\n1. "Which policy do you mean?" → Travel policy';
+
+    const harness = (): ContractHarness => {
+      const clock = contractClock();
+      const h = createContractHarness(mongoBackend({ clock }), clock);
+      h.setRollout(V2);
+      const now = { now: () => Date.now() };
+      const availability = new WorkerFeatureAvailability({ sightings: new InMemoryWorkerFeatureSightings(now), clock: now });
+      h.setWorkerFeatures(availability);
+      return Object.assign(h, { availability });
+    };
+
+    /** A durable turn that ends on the card, saved by the durable writer, then the reply admitted with `answers`. */
+    const replied = async (
+      answers: Array<{ questionUuid: string; optionIds: string[] }> | undefined,
+      card: unknown = CARD,
+      query = REPLY,
+    ) => {
+      const h = harness();
+      await (h as ContractHarness & { availability: WorkerFeatureAvailability }).availability.observe(['card_answers']);
+      const first = await h.admit(ask('Which policy applies to travel?'));
+      const claimed = await h.claim(first.run);
+      await h.service.commit({
+        commandId: `${first.run.runId}:answer`,
+        orgId: first.run.orgId,
+        runId: first.run.runId,
+        workerId: 'worker-a',
+        attemptId: 'attempt-worker-a',
+        fence: claimed.fence,
+        events: [
+          workerEvent('x.pipeshub.question.asked', { callId: 'call-ask', status: 'success', toolData: card }),
+          workerEvent('x.pipeshub.answer.finalized', { outcome: 'answered', answer: 'Which policy do you mean?', partTexts: ['Which policy do you mean?'], citations: [], confidence: null }, { critical: false }),
+        ],
+        legacyEvents: [],
+        transition: { status: 'completed', outcome: 'answer' },
+        outbox: [],
+      });
+      const second = await h.admit({
+        sessionId: first.sessionId,
+        input: { ...ask(query).input, ...(answers !== undefined ? { cardAnswers: answers } : {}) },
+      });
+      const messages = await sessionMessages(first.sessionId);
+      const claimedReply = await h.claim(second.run);
+      const answerReply = () =>
+        h.service.commit({
+          commandId: `${second.run.runId}:answer`,
+          orgId: second.run.orgId,
+          runId: second.run.runId,
+          workerId: 'worker-a',
+          attemptId: 'attempt-worker-a',
+          fence: claimedReply.fence,
+          events: [workerEvent('x.pipeshub.answer.finalized', { outcome: 'answered', answer: 'Here it is.', partTexts: ['Here it is.'], citations: [], confidence: null }, { critical: false })],
+          legacyEvents: [],
+          transition: { status: 'completed', outcome: 'answer' },
+          outbox: [],
+        });
+      /** The reply's run answers, and the person sends `next`: the claim of that later run. */
+      const admitNext = async (next: string) => {
+        await answerReply();
+        const third = await h.admit({ sessionId: first.sessionId, ...ask(next) });
+        return await h.claim(third.run);
+      };
+      /** The reply's run answers, and the person regenerates that answer, the browser sending `sent` beside it. */
+      const regenerate = async (sent?: Array<{ questionUuid: string; optionIds: string[] }>) => {
+        await answerReply();
+        const last = (await sessionMessages(first.sessionId)).filter((m) => m.messageType === 'bot_response').at(-1);
+        const again = await h.admit({
+          sessionId: first.sessionId,
+          regenerate: { messageId: String(last?._id) },
+          input: { ...ask('something the browser made up').input, ...(sent !== undefined ? { cardAnswers: sent } : {}) },
+        });
+        return await h.claim(again.run);
+      };
+      return {
+        messages,
+        reply: messages.filter((m) => m.messageType === 'user_query').at(-1),
+        input: claimedReply.input,
+        session: { admitNext, regenerate },
+      };
+    };
+
+    it('the run gets the checked ids and the reply\'s saved message keeps them, text disagreeing', async () => {
+      const ids = [{ questionUuid: 'q-policy', optionIds: ['opt_expense_policy'] }];
+      const { messages, reply, input } = await replied(ids);
+      // The card turn's answer carries the card, which is what the reply is checked against.
+      const answer = messages.find((m) => m.messageType === 'bot_response');
+      expect(answer?.tools?.map((t: { toolResult: unknown }) => t.toolResult)).to.deep.equal([CARD]);
+      expect(reply?.content).to.equal(REPLY);
+      expect(reply?.answers).to.deep.equal(ids);
+      expect(input?.cardAnswers).to.deep.equal(ids);
+    });
+
+    describe('typed rather than tapped', () => {
+      it('while the card is open, the text answers it, and the saved message keeps that', async () => {
+        const { reply } = await replied(undefined, CARD, 'the travel one');
+        expect(reply?.openCardReply).to.equal(true);
+      });
+
+      it('once the card has expired, the text is a request of its own, and every later run reads it so', async () => {
+        // Before the harness clock's start (`START`), so expired when the reply is admitted.
+        const expired = { ...CARD, expiresAt: '1970-01-01T00:00:00.000Z' };
+        const { reply, session } = await replied(undefined, expired, 'Summarise the expense policy');
+        expect(reply?.openCardReply).to.equal(false);
+        const later = await session.admitNext('And the travel one?');
+        const typed = (later.input?.previousConversations ?? []).find(
+          (turn: Record<string, unknown>) => turn['content'] === 'Summarise the expense policy',
+        );
+        expect(typed).to.include({ role: 'user_query', openCardReply: false });
+      });
+
+      it('a tapped reply is not decided: its ids say what it answers', async () => {
+        const { reply } = await replied([{ questionUuid: 'q-policy', optionIds: ['opt_expense_policy'] }]);
+        expect(reply).to.not.have.property('openCardReply');
+      });
+    });
+
+    describe('on a card of records', () => {
+      const RECORD_CARD = {
+        name: 'ask_user_question',
+        questions: [{
+          uuid: 'q-version',
+          question: RECORD_CHOICE_QUESTION,
+          multiSelect: false,
+          options: [
+            { id: 'rec-2024', label: 'Option 1', recordId: 'rec-2024' },
+            { id: 'rec-2025', label: 'Option 2', recordId: 'rec-2025' },
+          ],
+        }],
+        expiresAt: '2030-01-01T00:00:00.000Z',
+      };
+      const PICKED = `User selections:\n1. "${RECORD_CHOICE_QUESTION}" → Option 2`;
+
+      it('the pick reaches the run and the saved reply as its id, and is stored by its number', async () => {
+        const ids = [{ questionUuid: 'q-version', optionIds: ['rec-2025'] }];
+        const { reply, input } = await replied(ids, RECORD_CARD);
+        expect(reply?.answers).to.deep.equal(ids);
+        expect(reply?.content).to.equal(PICKED);
+        expect(input?.cardAnswers).to.deep.equal(ids);
+        expect(input?.query).to.equal(PICKED);
+        // The run's own history still names no option of a record.
+        expect(JSON.stringify(input?.previousConversations ?? [])).to.not.include('rec-2025');
+      });
+
+      it('a regenerate of the pick\'s answer asks again with the stored ids, never the browser\'s', async () => {
+        const ids = [{ questionUuid: 'q-version', optionIds: ['rec-2025'] }];
+        const { session } = await replied(ids, RECORD_CARD);
+        const again = await session.regenerate([{ questionUuid: 'q-version', optionIds: ['rec-2024'] }]);
+        expect(again.input?.cardAnswers).to.deep.equal(ids);
+        expect(again.input?.query).to.equal(PICKED);
+      });
+
+      it('an id the card did not offer is refused: no ids anywhere, and the reply says only that a choice was made', async () => {
+        const { reply, input } = await replied([{ questionUuid: 'q-version', optionIds: ['rec-other'] }], RECORD_CARD);
+        expect(reply?.answers).to.equal(undefined);
+        expect(input).to.not.have.property('cardAnswers');
+        expect(reply?.content).to.equal(`User selections:\n1. "${RECORD_CHOICE_QUESTION}" → ${CHOICE_MADE}`);
+      });
+    });
+
+    it('ids the card did not ask reach neither the run nor the saved message', async () => {
+      for (const forged of [
+        [{ questionUuid: 'q-policy', optionIds: ['opt_made_up'] }],
+        [{ questionUuid: 'q-other', optionIds: ['opt_expense_policy'] }],
+      ]) {
+        const { reply, input } = await replied(forged);
+        expect(reply?.answers, JSON.stringify(forged)).to.equal(undefined);
+        expect(input, JSON.stringify(forged)).to.not.have.property('cardAnswers');
+      }
+    });
   });
 });

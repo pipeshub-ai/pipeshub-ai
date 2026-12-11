@@ -84,8 +84,16 @@ from app.agent_loop_lib.transport.registry import TransportRegistry
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
 from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
+from app.agents.agent_loop.answer_choices import register_answer_choice_guard
 from app.agents.agent_loop.artifact_store import build_artifact_store
 from app.agents.agent_loop.cancellation_transport import with_cancellation
+from app.agents.agent_loop.card_answers import (
+    CardAnswer,
+    answer_uuids,
+    asked_uuids,
+    card_selections_text,
+    checked_card_answers,
+)
 from app.agents.agent_loop.compact_prompt import (
     CompactPromptBuilder,
     grant_profile_tools,
@@ -807,6 +815,7 @@ class PipesHubAgentFactory:
             transport_registry=transport_registry, model_name=model_name, query=query,
             harness_on=harness_on, legacy_flow_guard=legacy_flow_guard,
         )
+        register_answer_choice_guard(hooks, context)
         tool_registry.register_tool(RetrieveArtifactContentTool(store=artifact_store))
         _ = await register_schedule_tool(tool_registry, context)
         _register_final_answer_if_enabled(tool_registry)
@@ -844,8 +853,21 @@ class PipesHubAgentFactory:
         # An answer to a tool approval card carries on the turn that stopped on it.
         approval_resume = bool(context.previous_conversations) and begin_resume(context, query)
         chat_extension = get_chat_extension()
+        # The reply's option ids, used only once they check against a card the history showed. The resume reads them
+        # from the context, to find the card by its questions' ids rather than their wording.
+        context.card_answers = request_card_answers(
+            context,
+            tapped=is_ask_user_question_resume_query(query) and any_card_shown(context.previous_conversations),
+        )
         resume_answers, goal_query = chat_extension.resolve_resume(query, context, approval_resume=approval_resume)
         typed_reply = is_typed_card_reply(resume_answers)
+        if not resume_answers or typed_reply:
+            context.card_answers = ()
+        card_uuids = answer_uuids(context.card_answers)
+        if context.card_answers and resume_answers:
+            # The ids checked against the saved card, so they decide what was chosen: the model reads the card's own
+            # labels (and any typed words), not the client's text, which may name another option.
+            resume_answers = card_selections_text(context.previous_conversations, context.card_answers, resume_answers)
         if resume_answers:
             context.tool_state["ask_user_question_resume"] = resume_answers
 
@@ -1222,6 +1244,7 @@ class PipesHubAgentFactory:
             # A resumed run adds no goal message (`_skip_start`), so files sent with the reply ride on it.
             await inject_ask_user_question_resume(
                 agent, resume_answers, typed=typed_reply, files=goal.attachment_text if typed_reply else "",
+                question_uuids=card_uuids or None,
             )
 
         # The turn's one wiring line: counts and enums only (docs/logging.md, "Agent wiring").
@@ -1743,14 +1766,27 @@ def _is_empty_fallback_assistant(msg: Message) -> bool:
     )
 
 
+def request_card_answers(context: Any, *, tapped: bool) -> tuple[CardAnswer, ...]:  # noqa: ANN401 - AgentContext
+    """The option ids this request's card reply carried, checked against the cards the history showed; empty when
+    the request is not a tapped reply, carries none, or any id does not check (the reply is then read from its text)."""
+    sent = tuple(getattr(context, "card_answers", ()) or ())
+    if not tapped or not sent:
+        return ()
+    checked = checked_card_answers(getattr(context, "previous_conversations", None), sent)
+    if not checked:
+        log_event(logger, "ask_card.answer_ids_unchecked", answers=len(sent))
+    return checked
+
+
 def _find_ask_user_question_call(
     messages: list[Message],
     start: int,
     end: int,
     answered: set[str] | None = None,
+    uuids: set[str] | None = None,
 ) -> tuple[int | None, str | None]:
-    """The last ask_user_question call in `messages[start:end]`; given `answered`, the last one
-    that asked any of those questions."""
+    """The last ask_user_question call in `messages[start:end]`; given `answered` (question texts)
+    or `uuids` (question ids, which win), the last one that asked any of those questions."""
     results = {m.tool_call_id: m.text for m in messages if isinstance(m, ToolMessage)}
     keep_through: int | None = None
     tool_call_id: str | None = None
@@ -1761,7 +1797,10 @@ def _find_ask_user_question_call(
         for call in reversed(msg.tool_calls):
             if "ask_user_question" not in (call.name or ""):
                 continue
-            if answered and not answered & _asked_questions(call.arguments, results.get(call.id)):
+            if uuids:
+                if not uuids & asked_uuids(results.get(call.id)):
+                    continue
+            elif answered and not answered & _asked_questions(call.arguments, results.get(call.id)):
                 continue
             keep_through = i
             tool_call_id = call.id
@@ -1862,7 +1901,7 @@ def _resume_result(answers: str, *, typed: bool, files: str = "") -> dict[str, s
 
 
 async def inject_ask_user_question_resume(
-    agent: Agent, answers: str, *, typed: bool = False, files: str = "",
+    agent: Agent, answers: str, *, typed: bool = False, files: str = "", question_uuids: set[str] | None = None,
 ) -> None:
     """Bind the user's card answers to the parked ask_user_question tool call.
 
@@ -1893,14 +1932,16 @@ async def inject_ask_user_question_resume(
     # The card is the one whose questions these answers name, wherever it is: an older card answered
     # after a newer one must not take the newer call's place. Typed text names none: it is the last card.
     answered = set() if typed else _answered_questions(answers)
+    uuids = set() if typed else set(question_uuids or ())
     keep_through, tool_call_id = (
-        _find_ask_user_question_call(messages, 0, len(messages), answered) if answered else (None, None)
+        _find_ask_user_question_call(messages, 0, len(messages), answered, uuids) if answered or uuids else (None, None)
     )
-    if tool_call_id is None:
+    # A reply that names its card by id answers that card or none: never a later, unrelated one.
+    if tool_call_id is None and not uuids:
         keep_through, tool_call_id = _find_ask_user_question_call(
             messages, turn_start, len(messages),
         )
-    if tool_call_id is None:
+    if tool_call_id is None and not uuids:
         keep_through, tool_call_id = _find_ask_user_question_call(
             messages, 0, turn_start,
         )

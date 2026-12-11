@@ -817,6 +817,8 @@ const NOTICE_KEYS: Record<string, string> = {
   engine_continued: 'agentActivity.notice.engineContinued',
   // G-48: an engine run waited in the queue for a free sandbox before it ran.
   sandbox_queued: 'agentActivity.notice.sandboxQueued',
+  // The records the person chose could not be used for this answer: no worker could be given them.
+  chosen_records_unavailable: 'agentActivity.notice.chosenRecordsUnavailable',
 };
 
 /** G-48: why a turn ran without code tools, one sentence per reason; an unknown reason reads as not available. */

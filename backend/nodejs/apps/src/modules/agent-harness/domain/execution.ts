@@ -1,3 +1,4 @@
+import type { ChosenRecordsPin } from './chosen-records';
 import { attributionAuditFields, RunAttribution } from './principal';
 import type { KeywordSearchBudget } from '../../../libs/validators/keyword-search-budget';
 import type { Followup } from './followups';
@@ -177,6 +178,11 @@ export interface HarnessRun {
    */
   followups?: Followup[];
   /**
+   * The id of the answer-choices block among `followups` that a person picked from: set once, by the one turn that
+   * runs the pick, so a second pick of the same block (two tabs, a resend) is refused. Absent: not picked.
+   */
+  answerChoicePicked?: string;
+  /**
    * Which runs go first for a slot (G-45): from the run kind at admission, a child's from its parent, raised to
    * `approval_resume` once a person answers a lower-class run. `priorityRank` is its index, for the claim sort.
    * Absent on runs admitted before classes: read as interactive.
@@ -311,6 +317,33 @@ export interface RunInputSnapshot {
    * while a live worker reads it; a claim sends it only for a run that requires `keyword_search_budget`.
    */
   keywordSearchBudget?: KeywordSearchBudget;
+  /**
+   * The records chosen for the conversation as admission read them from the configured source, never a request's
+   * (admission replaces any the body sent): what the claim pins (`x.pipeshub.chosenRecordIds`, or the marker) for a
+   * run that requires `chosen_records`. Node's own: never sent to a worker (`workerInput`).
+   */
+  chosenRecords?: ChosenRecordsPin;
+  /**
+   * A card reply's option ids, as the client sent them beside the `User selections:` text (`answers` on the chat
+   * routes). The worker checks them against the card the conversation saved and uses them only when they check; the
+   * text is the fallback. Set only while a live worker reads them (`card_answers`).
+   */
+  cardAnswers?: Array<{
+    questionUuid: string;
+    optionIds: string[];
+    text?: string;
+  }>;
+  /**
+   * A pick from a block of answer choices kept with an earlier run of the conversation: the block, the option picked
+   * (ids and the record it names) and the question that run answered, read from its own input. Set only by the chat
+   * turn route after it checked the pick against the saved block, never by a request body. The run answers
+   * `question` again with the pick applied, and only read-only tools may run.
+   */
+  answerChoice?: {
+    blockId: string;
+    options: Array<{ id: string; recordId?: string }>;
+    question: string;
+  };
   /**
    * A job's task in its parts, as its parent's worker composed it (BGUI-10): what its brief shows a person. Set only
    * by a child's admission; the worker that runs the job reads `query`, and is never sent this (`workerInput`).
@@ -1352,10 +1385,13 @@ export function nodeJournalAppend(
 /**
  * What Node tells the person beside a run's steps (CTL-5b, `x.pipeshub.run.notice`): `mcp_unavailable` with
  * run.admitted, one per server left out (MCPNOTE-1); `signin_unavailable` on a parent whose code_task child runs on
- * the org's model access because no live worker carries the person's own sign-in (SIGNGAP).
+ * the org's model access because no live worker carries the person's own sign-in (SIGNGAP); `chosen_records_unavailable`
+ * on a run (and beside a child's spawn) whose conversation has chosen records that no live worker reads, so the answer
+ * could not be built from them.
  */
 export type RunNotice =
   | 'signin_unavailable'
+  | 'chosen_records_unavailable'
   | 'resumed'
   | McpUnavailableNotice
   | McpToolHeldNotice

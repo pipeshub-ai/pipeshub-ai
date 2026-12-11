@@ -160,12 +160,16 @@ class PipesHubPresenter:
         report_confidence: bool = True,
         max_turns: int | None = None,
         model: str | None = None,
+        chosen_records_unavailable: bool = False,
     ) -> None:
-        """``report_confidence``: the run's own confidence goes on the answer, as legacy's agent route
+        """``chosen_records_unavailable``: the records the person chose could not be loaded for this run, so its answer
+        carries the notice (``app.modules.retrieval.chosen_records``).
+        ``report_confidence``: the run's own confidence goes on the answer, as legacy's agent route
         reports it; its ``/chat/stream`` does not (``run_chat_stream``), so a chat run passes False."""
         from app.agents.agent_loop.tool_summarizer import PipesHubToolSummarizer
 
         self._report_confidence = report_confidence
+        self._chosen_records_unavailable = chosen_records_unavailable
         self._outcome: Callable[[], list[NewEvent]] | None = None
         self._settle: Callable[[RunEnding], LoopSettled | None] | None = None
         # What ``run_usage`` names (opt-in telemetry): the run's turn cap and model, as legacy's agent had them.
@@ -596,6 +600,9 @@ class PipesHubPresenter:
         if clarifying is not None:
             intent, questions, card = clarifying
             return await self._clarify(intent, questions, label=label, integrity=integrity, card=card)
+        supplied = _supplied_question(ending)
+        if supplied is not None:
+            return self._clarify_supplied(*supplied, label=label, integrity=integrity)
         if ending.outcome == "error":
             if ending.error_type != MAX_TURNS_EXCEEDED:
                 # A model call failed: legacy had opened its (empty) text part,
@@ -648,6 +655,19 @@ class PipesHubPresenter:
             # The not-found line leads, then what could not be done: both from the journal, whoever wrote the rest.
             with_limits(data, run_could_not_do(ending.events), unread_attachments_of(context, ending.events))
             _grounded(data, run_grounding(ending.events))
+            if self._chosen_records_unavailable:
+                # Imported here: the idle worker loads no retrieval stack (its import graph is pinned).
+                from app.modules.retrieval.chosen_records import chosen_records_notice
+
+                trail_with(data, chosen_records_notice())
+            from app.harness.assembly.pre_run_questions import notice_due_in_events
+
+            if notice_due_in_events(ending.events):
+                from app.modules.retrieval.retrieved_review import review_notice
+
+                # A review later in the run may have given the answer the notice already (``with_review_notice``).
+                if review_notice() not in str(data.get("answer") or ""):
+                    trail_with(data, review_notice())
         if ending.truncated_by is not None and ending.outcome == "answered":
             # The chat shows the answer with a notice naming the limit that cut the work short (BUDGETEND).
             data["truncatedBy"] = ending.truncated_by
@@ -699,6 +719,24 @@ class PipesHubPresenter:
         if card is not None and isinstance(tool_data, dict):
             tool_data[GROUNDING_CARD_KEY] = card
         answer = items[0].question if items else user_intent
+        return self._card_events(tool_data, answer, label=label, integrity=integrity, count=len(items))
+
+    def _clarify_supplied(
+        self, user_intent: str, questions: list[dict[str, Any]], *, label: TurnLabel, integrity: Integrity,
+    ) -> list[NewEvent]:
+        """The card a pre-run step supplied, with the option ids and kinds it named (``supplied_question_payload``)."""
+        from app.agents.actions.internal_tools.intrim_tools import (
+            supplied_question_payload,
+        )
+
+        tool_data = supplied_question_payload(user_intent, questions)
+        return self._card_events(
+            tool_data, questions[0]["question"], label=label, integrity=integrity, count=len(questions),
+        )
+
+    def _card_events(
+        self, tool_data: Any, answer: str, *, label: TurnLabel, integrity: Integrity, count: int,  # noqa: ANN401
+    ) -> list[NewEvent]:
         events = [
             self._event(QUESTION_ASKED, question_asked(PRE_RUN_QUESTION, "success", tool_data)),
             self._event(
@@ -715,7 +753,7 @@ class PipesHubPresenter:
                 },
             ),
         ]
-        self._log.info("presentation.finalized", outcome="needs_input", reason="pre_run", questions=len(items))
+        self._log.info("presentation.finalized", outcome="needs_input", reason="pre_run", questions=count)
         return [e for e in events if e is not None]
 
     @staticmethod
@@ -848,6 +886,19 @@ def lead_with(data: dict[str, Any], line: str) -> None:
     data["partTexts"] = texts
 
 
+def trail_with(data: dict[str, Any], line: str) -> None:
+    """The answer, and the text part that holds it, ending with ``line`` (a notice every surface shows as words)."""
+    said = str(data.get("answer") or "")
+    data["answer"] = f"{said.rstrip()}\n\n{line}" if said.strip() else line
+    texts = list(data.get("partTexts") or [])
+    at = next((i for i in range(len(texts) - 1, -1, -1) if texts[i] == said), None)
+    if at is not None:
+        texts[at] = data["answer"]
+    else:
+        texts.append(data["answer"])
+    data["partTexts"] = texts
+
+
 def run_could_not_do(events: Sequence[JournalEvent]) -> list[dict[str, Any]]:
     """ADR-RUN-03 D5 (R32REPO-FU-1): what the run's jobs met and could not do, from their steps' typed frames
     (``code_task``'s ``x.pipeshub.tool.result_presented`` ``limits``), in the order they ran."""
@@ -923,6 +974,20 @@ def _clarification(ending: RunEnding) -> tuple[str, list[Any], dict[str, Any] | 
             )
             return str(intent or goal.get("description") or ""), list(goal["clarifyingQuestions"]), card
     return None
+
+
+def _supplied_question(ending: RunEnding) -> tuple[str, list[dict[str, Any]]] | None:
+    """The intent and question a pre-run questions step journaled, when the run asked it instead of running."""
+    if ending.outcome != "needs_input" or ending.texts:
+        return None
+    from app.harness.assembly.pre_run_questions import questions_in
+
+    slots: dict[str, Any] = {}
+    for event in ending.events:
+        saved = cast("dict[str, Any]", event.data).get("slots") if event.type == "loop.state_saved" else None
+        if isinstance(saved, dict):
+            slots.update(saved)
+    return questions_in(slots)
 
 
 def _pending_card(goal: object) -> tuple[str, dict[str, Any]] | None:

@@ -2,7 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Types } from 'mongoose'
-import { REDACTED, readableRecordIds, historyForModel, viewerOf, newReadable, redactMessagesFor, redactConversationFor } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { REDACTED, readableRecordIds, historyForModel, historyCardAccess, viewerOf, newReadable, redactMessagesFor, redactConversationFor } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { CitationAccess } from '../../../../src/modules/agent-harness/projection/citation-access'
 import { addComputedFields, formatPreviousConversations } from '../../../../src/modules/enterprise_search/utils/utils'
 import {
@@ -21,6 +21,8 @@ import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.se
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import { NO_RECORD_OPTIONS, RECORD_CHOICE_QUESTION } from '../../../../src/libs/utils/card-options-access'
+import { MongoConversationRepository } from '../../../../src/libs/repositories/conversation/mongo'
 import { SharedArtifactService } from '../../../../src/modules/agent-harness/application/shared-artifacts'
 import { InMemoryArtifactReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-artifact-access'
 import { conversationExtensions, useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
@@ -773,8 +775,9 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
   it('the history sent to the model for a follow-up leaves out a hidden answer', async () => {
     stubAccess(['rec-ok'])
-    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), richAnswer(), { messageType: 'user_query', content: 'Repeat that answer' }] as any)
-    const sent = formatPreviousConversations(history as any)
+    const memo = newReadable()
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), richAnswer(), { messageType: 'user_query', content: 'Repeat that answer' }] as any, memo)
+    const sent = formatPreviousConversations(history as any, historyCardAccess(memo))
 
     expect(sent.map((m) => m.role)).to.deep.equal(['user_query', 'bot_response', 'user_query'])
     expect(sent[0]!.content).to.equal(QUESTION)
@@ -788,7 +791,7 @@ describe('lost access hides the whole answer, for the owner too', () => {
       { ...asked(), _id: 'q1' },
       { ...answer(), _id: 'a1', labelVer: 'v1', _pub: true },
       { ...answer(), _id: 'a2', labelVer: 'v2' },
-    ] as any)
+    ] as any, NO_RECORD_OPTIONS)
     expect(sent.map((m: any) => [m._ref, m._ver, m._pub])).to.deep.equal([
       ['q1', 'legacy', false],
       ['a1', 'v1', true],
@@ -798,14 +801,52 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
   it('the history keeps an answer whose records are all readable, as stored', async () => {
     stubAccess(['rec-ok', 'rec-no', 'att-ok', 'att-no'])
-    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), answer()] as any)
-    expect(formatPreviousConversations(history as any)[1]!.content).to.equal('The answer [1][2]')
+    const memo = newReadable()
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), answer()] as any, memo)
+    expect(formatPreviousConversations(history as any, historyCardAccess(memo))[1]!.content).to.equal('The answer [1][2]')
   })
 
   it('the history of a follow-up hides the answer when the access check fails', async () => {
     stubAccess(null)
-    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), answer()] as any)
-    expect(formatPreviousConversations(history as any)[1]!.content).to.equal('')
+    const memo = newReadable()
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), answer()] as any, memo)
+    expect(formatPreviousConversations(history as any, historyCardAccess(memo))[1]!.content).to.equal('')
+  })
+})
+
+describe('a shared chat shows its viewers no reply to a question card', () => {
+  afterEach(() => sinon.restore())
+  const TITLE = 'Confidential merger memo'
+  const rows = () => [
+    { messageType: 'user_query', content: 'Summarise the plan', createdAt: new Date(1000) },
+    { messageType: 'bot_response', content: 'Plan summary.', citations: [], answerChoices: { id: 'blk-1', label: 'Use another copy', options: [{ id: 'o1', recordId: 'rec-secret' }] }, createdAt: new Date(1001) },
+    { messageType: 'user_query', content: `Use another copy: ${TITLE}`, answers: [{ questionUuid: 'blk-1', optionIds: ['o1'] }], createdAt: new Date(1002) },
+    { messageType: 'bot_response', content: 'Re-answered.', citations: [], createdAt: new Date(1003) },
+  ]
+  const fetchAll = async (userId: string) => {
+    const r = res()
+    await getChat()(req(userId, { params: { conversationId: SESSION } }), r, sinon.stub() as any)
+    return r.json.firstCall.args[0].conversation.messages as any[]
+  }
+
+  it('hides the text and ids of a reply that names a saved card, whatever its text starts with', async () => {
+    stubAccess([])
+    stubConversation(rows())
+    const view = await fetchAll(VIEWER)
+    expect(view[2].content).to.equal('Answered a question from the assistant.')
+    expect(view[2]).to.not.have.property('answers')
+    expect(JSON.stringify(view)).to.not.contain(TITLE)
+    expect(JSON.stringify(view)).to.not.contain('rec-secret')
+    expect(view[0].content).to.equal('Summarise the plan')
+  })
+
+  it('shows the owner the reply with its ids', async () => {
+    stubAccess(['rec-secret'])
+    stubConversation(rows())
+    const view = await fetchAll(OWNER)
+    // A pick from a block of records reads as its ids say, in the neutral form, as a reply to a card of records does.
+    expect(view[2].content).to.equal(`User selections:\n1. "${RECORD_CHOICE_QUESTION}" → Option 1`)
+    expect(view[2].answers).to.deep.equal([{ questionUuid: 'blk-1', optionIds: ['o1'] }])
   })
 })
 
@@ -932,8 +973,9 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
     expect(shown[1].answerHidden).to.deep.equal(lost)
     expect(JSON.stringify(shown)).to.not.contain(SECRET)
 
-    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), rows.map((m) => ({ ...m })) as any)
-    expect(JSON.stringify(formatPreviousConversations(history as any))).to.not.contain(SECRET)
+    const memo = newReadable()
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), rows.map((m) => ({ ...m })) as any, memo)
+    expect(JSON.stringify(formatPreviousConversations(history as any, historyCardAccess(memo)))).to.not.contain(SECRET)
   })
 
   it('an answer stored as a classified failure (type error) is hidden like any answer', async () => {
@@ -1813,6 +1855,202 @@ describe('the detail hands the rows the reader check shaped to the detail extens
 
     sinon.assert.notCalled(next)
     expectHandedOver(seen, r.json.firstCall.args[0].conversation.messages)
+  })
+})
+
+describe('a share viewer and a card reply in the stored row order', () => {
+  afterEach(() => sinon.restore())
+  const TYPED = 'Use the SECRET-TITLE-memo please'
+  const card = { messageType: 'tool_call', content: '', tools: [{ toolName: 'ask_user_question', toolResult: { questions: [{ uuid: 'q1', question: 'Which one?', options: [{ id: 'o1', label: 'SECRET-TITLE-memo' }] }] } }], createdAt: new Date(1001) }
+  // The answer of a card turn keeps the card only as a call among its parts.
+  const parked = {
+    messageType: 'bot_response', content: '', citations: [], tools: [],
+    parts: [{ type: 'tool_call', toolCallId: 'call-ask', toolName: 'internaltools__ask_user_question', status: 'completed', resultSummary: 'Completed successfully' }],
+    createdAt: new Date(1002),
+  }
+  const ask = { messageType: 'user_query', content: 'Summarise the plan', createdAt: new Date(1000) }
+  const reply = { messageType: 'user_query', content: TYPED, createdAt: new Date(1003) }
+  const after = { messageType: 'bot_response', content: 'Done.', citations: [], createdAt: new Date(1004) }
+  const FILTERS = { apps: [], kb: [], recordGroups: [], records: [{ id: 'rec-secret', name: 'SECRET-FILTER-NAME' }], recordsExact: [] }
+  const view = async (rows: any[], query: Record<string, string> = {}, who = VIEWER) => {
+    stubAccess([])
+    stubConversation(rows)
+    sinon.stub(MongoConversationRepository.prototype, 'listMessages').callsFake(async (_id: string, q: { skip?: number; limit?: number }) => {
+      const skip = q.skip ?? 0
+      return rows.slice(skip, skip + (q.limit ?? rows.length)).map((dto) => ({ dto: { ...dto } })) as any
+    })
+    const r = res()
+    await getChat()(req(who, { params: { conversationId: SESSION }, query }), r, sinon.stub() as any)
+    return r.json.firstCall.args[0].conversation.messages as any[]
+  }
+
+  it('hides a typed reply that directly follows the card row', async () => {
+    const v = await view([ask, card, reply, after])
+    expect(JSON.stringify(v)).to.not.contain(TYPED)
+  })
+
+  it('hides a typed reply after the card row and the parked answer', async () => {
+    const v = await view([ask, card, parked, reply, after])
+    expect(JSON.stringify(v)).to.not.contain(TYPED)
+    expect(JSON.stringify(v)).to.contain('Summarise the plan')
+  })
+
+  it('hides a typed reply on a page that starts at the reply', async () => {
+    // The newest page of two rows holds the reply and its answer; the card turn is on the page before it.
+    const v = await view([ask, card, parked, reply, after], { page: '1', limit: '2' })
+    expect(v.map((m) => m.messageType)).to.deep.equal(['user_query', 'bot_response'])
+    expect(JSON.stringify(v)).to.not.contain(TYPED)
+  })
+
+  it('shows an ordinary question on a page that starts at it', async () => {
+    const plainAnswer = { messageType: 'bot_response', content: 'Plan.', citations: [], createdAt: new Date(1001) }
+    const next = { messageType: 'user_query', content: 'And the budget?', createdAt: new Date(1002) }
+    const v = await view([ask, plainAnswer, next, after], { page: '1', limit: '2' })
+    expect(v[0].content).to.equal('And the budget?')
+  })
+
+  it('shows the owner the typed reply', async () => {
+    const v = await view([ask, card, parked, reply, after], {}, OWNER)
+    expect(JSON.stringify(v)).to.contain(TYPED)
+  })
+
+  it('keeps the applied filters of a card reply without ids redacted', async () => {
+    const v = await view([ask, card, { ...reply, content: 'User selections:\n1. "Which one?" -> A', appliedFilters: FILTERS }, after])
+    expect(JSON.stringify(v)).to.not.contain('SECRET-FILTER-NAME')
+    expect(JSON.stringify(v)).to.not.contain('rec-secret')
+  })
+
+  it('keeps the applied filters and attachments of a card reply with ids redacted', async () => {
+    const v = await view([ask, card, { ...reply, answers: [{ questionUuid: 'q1', optionIds: ['o1'] }], appliedFilters: FILTERS, attachments: [{ recordId: 'att-secret', recordName: 'SECRET-ATTACHMENT.pdf' }] }, after])
+    const wire = JSON.stringify(v)
+    expect(wire).to.not.contain('SECRET-FILTER-NAME')
+    expect(wire).to.not.contain('SECRET-ATTACHMENT')
+    expect(wire).to.not.contain('q1')
+  })
+})
+
+describe('who sees a card reply', () => {
+  afterEach(() => sinon.restore())
+  const SECRET_ID = 'rec-secret'
+  const TITLE = 'Secret merger memo'
+  const TEXT = 'User selections:\n1. "Which report?" → Q3 report'
+  const payload = { name: 'ask_user_question', questions: [{ uuid: 'q-1', question: 'Which report?', options: [{ id: 'o1', label: 'Q3 report' }, { id: 'o2', label: 'Q4 report' }] }] }
+  const cardRow = () => ({ messageType: 'tool_call', content: '', tools: [{ toolName: 'internaltools__ask_user_question', toolResult: payload }] })
+  const parkedAnswer = () => ({
+    messageType: 'bot_response',
+    content: '',
+    tools: [],
+    parts: [{ type: 'tool_call', toolCallId: 'c1', toolName: 'internaltools__ask_user_question', args: JSON.stringify(payload), status: 'completed' }],
+  })
+  const view = async (who: string, messages: any[], opts: Record<string, unknown> = {}) =>
+    (await redactMessagesFor(appConfig, { userId: who, orgId: ORG }, messages as any, () => OWNER, opts)) as any[]
+  const question = { messageType: 'user_query', content: 'Find the report' }
+  const done = { messageType: 'bot_response', content: 'Here it is.' }
+
+  it('hides a typed reply after the card row and the parked answer', async () => {
+    stubAccess([])
+    const v = await view(VIEWER, [question, cardRow(), parkedAnswer(), { messageType: 'user_query', content: 'the March one, the merger memo' }, done])
+    expect(v[3].content, JSON.stringify(v[3])).to.equal('')
+  })
+
+  it('hides a typed reply after the card row and an answer that kept no card call', async () => {
+    stubAccess([])
+    const plainAnswer = { messageType: 'bot_response', content: 'Which report do you mean?', tools: [], parts: [] }
+    const v = await view(VIEWER, [question, cardRow(), plainAnswer, { messageType: 'user_query', content: 'the March one' }, done])
+    expect(v[3].content).to.equal('')
+  })
+
+  it('drops the card stamped on the answer for a viewer, and still hides the reply after it', async () => {
+    stubAccess([])
+    const stampedAnswer = { messageType: 'bot_response', content: '', tools: [{ toolName: 'ask_user_question', toolResult: payload }], parts: [] }
+    const v = await view(VIEWER, [question, stampedAnswer, { messageType: 'user_query', content: 'the March one' }, done])
+    const wire = JSON.stringify(v)
+    for (const secret of ['q-1', 'o1', 'Q3 report', 'Which report?']) expect(wire, secret).to.not.contain(secret)
+    expect(v[1].tools).to.deep.equal([])
+    expect(v[2].content).to.equal('')
+    // The owner sees the card on the answer.
+    const own = await view(OWNER, [question, stampedAnswer, { messageType: 'user_query', content: 'the March one' }, done])
+    expect(own[1].tools[0].toolResult.questions[0].uuid).to.equal('q-1')
+  })
+
+  it('hides a typed reply after an answer whose card is only among its parts', async () => {
+    stubAccess([])
+    const v = await view(VIEWER, [question, parkedAnswer(), { messageType: 'user_query', content: 'the March one' }, done])
+    expect(v[2].content).to.equal('')
+  })
+
+  it('drops attachments of a card reply the viewer cannot read', async () => {
+    stubAccess([])
+    const v = await view(VIEWER, [question, cardRow(), { messageType: 'user_query', content: TEXT, answers: [{ questionUuid: 'q-1', optionIds: ['o1'] }], attachments: [{ recordId: SECRET_ID, recordName: TITLE }] }, done])
+    const wire = JSON.stringify(v[2])
+    expect(wire).to.not.contain(SECRET_ID)
+    expect(wire).to.not.contain(TITLE)
+  })
+
+  it('withholds applied filters of a card reply naming a record the viewer cannot read', async () => {
+    stubAccess([])
+    const v = await view(VIEWER, [question, cardRow(), { messageType: 'user_query', content: TEXT, answers: [{ questionUuid: 'q-1', optionIds: ['o1'] }], appliedFilters: { apps: [], kb: [], recordGroups: [], records: [{ id: SECRET_ID, name: TITLE }], recordsExact: [] } }, done])
+    const wire = JSON.stringify(v[2])
+    expect(wire).to.not.contain(SECRET_ID)
+    expect(wire).to.not.contain(TITLE)
+  })
+
+  it('withholds reference data of a card reply naming a record the viewer cannot read', async () => {
+    stubAccess([])
+    const v = await view(VIEWER, [question, cardRow(), { messageType: 'user_query', content: TEXT, answers: [{ questionUuid: 'q-1', optionIds: ['o1'] }], referenceData: [{ name: TITLE, recordId: SECRET_ID }] }, done])
+    expect(JSON.stringify(v[2])).to.not.contain(TITLE)
+  })
+
+  it('hides a pick after a block of answer choices even when its ids were not kept', async () => {
+    stubAccess([])
+    const v = await view(VIEWER, [
+      { messageType: 'user_query', content: 'Summarise the plan' },
+      { messageType: 'bot_response', content: 'Plan.', answerChoices: { id: 'blk-1', label: 'Use another copy', options: [{ id: 'o1', recordId: SECRET_ID }] } },
+      { messageType: 'user_query', content: 'Use another copy: Option 1' },
+      { messageType: 'bot_response', content: 'Re-answered.' },
+    ])
+    expect(v[2].content, JSON.stringify(v[2])).to.equal('')
+  })
+
+  it('hides a tapped reply known only by its text', async () => {
+    stubAccess([])
+    const v = await view(VIEWER, [{ messageType: 'user_query', content: TEXT }, done])
+    expect(v[0].content).to.equal('')
+  })
+
+  it('shows an ordinary question after an ordinary answer', async () => {
+    stubAccess([])
+    const v = await view(VIEWER, [question, done, { messageType: 'user_query', content: 'And the budget?' }, done])
+    expect(v[2].content).to.equal('And the budget?')
+  })
+
+  it('hides a question whose turn begins before rows that could not be read', async () => {
+    stubAccess([])
+    const rows = [{ messageType: 'user_query', content: 'the second one' }, done]
+    expect((await view(VIEWER, rows, { leadUnknown: true }))[0].content).to.equal('')
+    expect((await view(VIEWER, rows))[0].content).to.equal('the second one')
+  })
+
+  it('shows the owner the reply, its ids and its own attachments', async () => {
+    stubAccess([SECRET_ID])
+    const v = await view(OWNER, [question, cardRow(), { messageType: 'user_query', content: TEXT, answers: [{ questionUuid: 'q-1', optionIds: ['o1'] }], attachments: [{ recordId: SECRET_ID, recordName: TITLE }] }, done])
+    expect(v[2].content).to.equal(TEXT)
+    expect(v[2].answers).to.deep.equal([{ questionUuid: 'q-1', optionIds: ['o1'] }])
+    expect(JSON.stringify(v[2])).to.contain(SECRET_ID)
+  })
+
+  it('hides a reply after two cards in a row, and neither card shows its ids', async () => {
+    stubAccess([])
+    const v = await view(VIEWER, [question, cardRow(), cardRow(), { messageType: 'user_query', content: 'the second' }])
+    expect(v[3].content).to.equal('')
+    expect(JSON.stringify(v)).to.not.contain('q-1')
+  })
+
+  it('hides a first-row reply that carries answers', async () => {
+    stubAccess([])
+    const v = await view(VIEWER, [{ messageType: 'user_query', content: 'the March one', answers: [{ questionUuid: 'q-1', optionIds: ['o1'] }] }])
+    expect(v[0].content).to.equal('')
+    expect(v[0]).to.not.have.property('answers')
   })
 })
 

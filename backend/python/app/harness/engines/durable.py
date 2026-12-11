@@ -89,7 +89,6 @@ from app.harness.engines.record_fetch import (
 )
 from app.harness.external_policy import external_policy_gate
 from app.harness.gateway.citations import JournalCitationSink
-from app.harness.grounding import card_answers
 from app.harness.knowledge.access_gate import knowledge_access_gate
 from app.harness.knowledge.bulk_export import (
     export_catalog,
@@ -1046,7 +1045,7 @@ class PipesHubEngineAssembler:
             # ANSWER-CONTRACT-FU-3: a job asks only for a parent that can ask a person (pinned at its admission).
             asks=asks_person(claim.spec, parent_asks=pinned_parent_asks(claim.spec)),
             # ADR-RUN-03 D2: a job handed the person's answer with its request answers its question from it.
-            answered=card_answers(str(env.context.query or "")),
+            answered=_card_answer_texts(run),
             connect=attempt.connect_wait(catalog.connect_gate()) if attempt.connect_wait is not None else None,
             # G-25: what the engine's managed policy hook asks before each of its own tool calls.
             native=NativeCallPolicy.for_profile(attempt.profile),
@@ -1297,3 +1296,10 @@ __all__ = [
     "present_for_engines",
     "with_record_fetch",
 ]
+
+
+def _card_answer_texts(run: Any) -> Any:  # noqa: ANN401 - the run and its texts, as ``card_reply.card_answer_texts`` takes them
+    # Imported here: the idle worker loads no agent-loop stack (its import graph is pinned).
+    from app.harness.assembly.card_reply import card_answer_texts
+
+    return card_answer_texts(run)

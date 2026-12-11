@@ -192,7 +192,8 @@ class TestBothInOneCall:
         provider, calls = _provider(rows)
         result = await provider.check_access("k", "o", node_ids=["n1"], virtual_record_ids=["v1"])
         assert result == AccessCheck(
-            node_ids=frozenset({"n1"}), records_by_vrid={"v1": "r1"}, node_ids_in_scope=frozenset({"n1"}),
+            node_ids=frozenset({"n1"}), records_by_vrid={"v1": "r1"}, all_records_by_vrid={"v1": ("r1",)},
+            node_ids_in_scope=frozenset({"n1"}),
             names={"n1": ""},
         )
         assert calls["node_ids"] == {"n1"} and calls["vrids"] == {"v1"}

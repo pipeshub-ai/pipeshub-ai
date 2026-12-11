@@ -44,6 +44,7 @@ import { readJournal } from '../../../contracts/support/durable';
 import { grantingAccess } from './agent-definition';
 import { asParty } from './store-race';
 import { chatCancelMiddleware } from '../../../../src/modules/agent-harness/transport/chat-cancel-route';
+import { DurableAnswerChoices } from '../../../../src/modules/agent-harness/application/answer-choice-picks';
 import { DURABLE_CAPABILITIES } from './execution-store-contract';
 import { RunAdmissionStore } from '../../../../src/modules/agent-harness/domain/admission';
 import { ExecutionStore } from '../../../../src/modules/agent-harness/ports/execution-store';
@@ -124,6 +125,8 @@ export interface ChatTurnHarnessOptions {
   modelGroups?: ChatTurnRouteOptions['modelGroups'];
   /** The participants' roles admission reads (SS0, SEC-C-12); absent: none bound. */
   roles?: SessionRoleLookup;
+  /** The picks from answer-choices blocks, on the chat and agent send routes; absent: none composed. */
+  answerChoices?: ChatTurnRouteOptions['answerChoices'] | 'durable';
 }
 
 /** A request with this header runs as that store-race party (support/store-race.ts). */
@@ -256,8 +259,15 @@ export async function startChatTurnHarness(options: ChatTurnHarnessOptions = {})
     });
   });
   const groups = options.modelGroups !== undefined ? { modelGroups: options.modelGroups } : {};
-  const chat = chatTurnMiddleware(service, { kind: 'chat', surface: publicSurface, enabled, ...groups });
-  const agent = chatTurnMiddleware(service, { kind: 'agent', surface: publicSurface, enabled, ...groups });
+  // 'durable': the picks are resolved as composition resolves them, from the runs this harness admitted.
+  const picks =
+    options.answerChoices === 'durable'
+      ? { answerChoices: new DurableAnswerChoices(executions) }
+      : options.answerChoices !== undefined
+        ? { answerChoices: options.answerChoices }
+        : {};
+  const chat = chatTurnMiddleware(service, { kind: 'chat', surface: publicSurface, enabled, ...groups, ...picks });
+  const agent = chatTurnMiddleware(service, { kind: 'agent', surface: publicSurface, enabled, ...groups, ...picks });
   const slackAgent = chatTurnMiddleware(service, { kind: 'agent', surface: slackSurface, identify, enabled, ...groups });
   const chatRegenerate = chatTurnMiddleware(service, { kind: 'chat', surface: publicSurface, enabled, turn: 'regenerate', ...groups });
   const agentRegenerate = chatTurnMiddleware(service, { kind: 'agent', surface: publicSurface, enabled, turn: 'regenerate', ...groups });

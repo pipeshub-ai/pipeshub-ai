@@ -5,7 +5,7 @@ import {
 } from '../projection/job-brief-history';
 import { HarnessNotFoundError } from '../domain/errors';
 import { HarnessRun } from '../domain/execution';
-import { Followup } from '../domain/followups';
+import { Followup, textFollowups } from '../domain/followups';
 import { RecalledMemoryView, recalledMemoryView } from '../domain/memory';
 import { JournalEvent } from '../domain/journal';
 import { BudgetLedgerStore } from '../ports/budget-ledger';
@@ -293,7 +293,7 @@ export class RunTimelineService {
       merge: run.parent ? await merge(run.runId) : null,
       budget,
       ...(memory !== null ? { memory } : {}),
-      followups: run.followups ?? [],
+      followups: textFollowups(run.followups),
       tasks: timeline.tasks,
       ...(timeline.model !== undefined ? { model: timeline.model } : {}),
       ...(timeline.compacted !== undefined

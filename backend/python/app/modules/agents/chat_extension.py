@@ -133,11 +133,14 @@ class ChatExtension:
         """`(ask_user_question answers, goal query)` for this request. The answers are the tapped
         selections, or the text typed while a card was open. `approval_resume`: it answers a tool
         approval card, so the goal is the turn that stopped on it."""
+        from app.agents.agent_loop.card_answers import answer_uuids
         from app.agents.agent_loop.resume import resolve_card_resume
 
         return resolve_card_resume(
             query, context.previous_conversations, approval_resume=approval_resume,
             conversation_id=context.conversation_id, run_id=context.run_id,
+            question_uuids=answer_uuids(getattr(context, "card_answers", ()) or ()) or None,
+            open_card_reply=getattr(context, "open_card_reply", None),
         )
 
     def install_run_hooks(

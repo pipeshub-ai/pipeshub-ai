@@ -1045,6 +1045,18 @@ export function describeControlCases(
       expect(next.run.runId).not.to.equal(first.run.runId);
     });
 
+    it('ST-1: a re-answer from a pick is never steered into the active run: a conflict, nothing queued', async () => {
+      const first = await h.admit(agentRun);
+      const picked = text('User selections:\n1. "Which?" → Travel');
+      const answerChoice = { blockId: 'blk1', options: [{ id: 'o1' }], question: 'What is the travel policy?' };
+      expect(
+        await conflictCode(
+          h.admit({ ...agentRun, sessionId: first.sessionId, input: { ...picked.input, answerChoice } }),
+        ),
+      ).to.equal('RUN_ACTIVE');
+      expect(await queuedEvents(first.run)).to.deep.equal([]);
+    });
+
     it('ST-1: a message the active run cannot take stays a conflict (a v1 run)', async () => {
       h.setRollout(HARNESS_ENABLED);
       const v1 = await h.admit();

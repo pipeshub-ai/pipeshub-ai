@@ -33,6 +33,7 @@ from app.modules.pipeline.policy import DEFAULT_POLICY
 from app.modules.pipeline.publisher import DeferredPublisher
 from app.modules.pipeline.registry import StageRegistry
 from app.modules.pipeline.stage import Deadline, StageIO
+from app.modules.pipeline.stage_spec import StageResources, StageSpec, enabled_check
 from app.modules.pipeline.stages.classify import ClassifyStage
 from app.modules.pipeline.stages.classify_io import Classifier, GraphClassifyIO
 from app.modules.pipeline.stages.entities import EntitiesStage
@@ -126,11 +127,14 @@ def build_pipeline_runtime(
     extraction_client: "ExtractionClient | None",
     record_from_document: RecordFromDocument,
     classifier: Classifier | None = None,
+    extra_stages: Sequence[StageSpec] | None = None,
     ai_mode_gate: "IndexingModeGate | None" = None,
 ) -> PipelineRuntime:
     """``classifier`` replaces the default (the Extraction service with ``USE_PARSING_SERVICE``,
-    else ``document_extraction`` in process). ``ai_mode_gate`` applies the org's AI mode: stages it turns off are
-    dispatched as SKIPPED, and every job reads the mode again before it runs; without one every stage runs."""
+    else ``document_extraction`` in process). ``extra_stages`` replaces the added stages
+    that ``edition_services.extra_pipeline_stages()`` gives. ``ai_mode_gate`` applies the org's AI mode: stages it
+    turns off are dispatched as SKIPPED, and every job reads the mode again before it runs; without one every stage
+    runs."""
     use_service = _use_extraction_service() and extraction_client is not None
 
     async def default_classifier(
@@ -150,6 +154,14 @@ def build_pipeline_runtime(
 
     classify = classifier or default_classifier
     registry = build_stage_registry()
+    # Both are bounded by the LLM, so each shares the existing indexing LLM cap rather
+    # than a knob of its own.
+    stage_limits = {
+        ClassifyStage.name: MAX_CONCURRENT_INDEXING_LLM_CALLS,
+        EntitiesStage.name: MAX_CONCURRENT_INDEXING_LLM_CALLS,
+    }
+    extra = register_extra_stages(registry, stage_limits, extra_stages)
+    stage_enabled = enabled_check(extra, logger)
 
     states = GraphStageStateStore(graph)
     headlines = GraphHeadlineStatusWriter(graph)
@@ -172,10 +184,17 @@ def build_pipeline_runtime(
         registry, states, headlines, publisher,
         policy_for=ai_mode_gate.dispatch_policy if ai_mode_gate is not None else lambda _org: DEFAULT_POLICY,
         logger=logger,
-        pause_store=pause_store, followers=follower_publisher,
+        pause_store=pause_store, stage_enabled=stage_enabled, followers=follower_publisher,
+    )
+    resources = StageResources(
+        graph=graph, sink=sink, config_service=config_service, record_leases=record_leases,
+        connector_deleting=connector_deleting, sidecars=sidecars, logger=logger,
     )
 
     def io_for(job: StageJob, deadline: Deadline) -> StageIO:
+        added = extra.get(job.stage)
+        if added is not None:
+            return added.io_factory(job, deadline, resources)
         if job.stage == EntitiesStage.name:
             return GraphEntitiesIO(
                 job,
@@ -246,18 +265,42 @@ def build_pipeline_runtime(
         handler=StageJobHandler(
             registry, states, headlines, coordinator, io_for, logger=logger, on_headline_settled=on_headline_settled,
             pause_judge=PauseJudge(pause_store, logger=logger, limits_source=spend_limits_source(config_service)),
+            stage_enabled=stage_enabled,
             policy_for=ai_mode_gate.pipeline_policy if ai_mode_gate is not None else None,
             followers=follower_publisher,
         ),
         publisher=publisher,
-        # Both are bounded by the LLM, so each shares the existing indexing LLM cap rather
-        # than a knob of its own.
-        stage_limits={
-            ClassifyStage.name: MAX_CONCURRENT_INDEXING_LLM_CALLS,
-            EntitiesStage.name: MAX_CONCURRENT_INDEXING_LLM_CALLS,
-        },
+        stage_limits=stage_limits,
         followers=follower_handler,
         follower_publisher=follower_publisher,
         follower_sweep=follower_sweep,
         follower_enrichment=follower_enrichment,
     )
+
+
+def register_extra_stages(
+    registry: StageRegistry, stage_limits: dict[str, int], specs: Sequence[StageSpec] | None = None,
+) -> dict[str, StageSpec]:
+    """Register the added stages (``edition_services.extra_pipeline_stages()`` unless ``specs`` is given) after the
+    built-in ones, with their limits. Every registered stage must then have a limit: the consumers read one per
+    stage at start, so a stage without one fails here, by name, instead of there."""
+    if specs is None:
+        from app.edition_services import extra_pipeline_stages
+
+        specs = tuple(extra_pipeline_stages())
+    added: dict[str, StageSpec] = {}
+    for spec in specs:
+        if not isinstance(spec, StageSpec):
+            raise TypeError(f"an added pipeline stage must be a StageSpec, not {type(spec).__name__}")
+        if spec.stage.headline is not None:
+            # Each record status field has one built-in writer; a second would report it done while the first runs.
+            raise ValueError(
+                f"added pipeline stage {spec.stage.name!r} may not write the record field {spec.stage.headline.value!r}"
+            )
+        registry.register(spec.stage)
+        added[spec.stage.name] = spec
+        stage_limits[spec.stage.name] = spec.concurrency_limit
+    missing = sorted(set(registry.names()) - stage_limits.keys())
+    if missing:
+        raise ValueError(f"pipeline stages {missing} have no concurrency limit")
+    return added

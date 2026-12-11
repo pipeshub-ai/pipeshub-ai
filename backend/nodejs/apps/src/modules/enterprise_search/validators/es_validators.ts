@@ -670,12 +670,35 @@ export const getAgentConversationByIdSchema = z.object({
 // Add message
 // ---------------------------------------------------------------------------
 
+/**
+ * The options a reply to a question card picked, by id, sent with the reply's `User selections:` text: the text stays
+ * what the person and the model read, and the ids say which option each answer was (two options may share a label).
+ * Each item names the question by the `uuid` the card gave it. Optional and additive: a client always sends both, and
+ * a server that does not read it answers from the text. The server checks the ids against the card it saved.
+ */
+export const CARD_ANSWERS_MAX = 12;
+export const CARD_ANSWER_OPTIONS_MAX = 8;
+export const cardAnswersSchema = z
+  .array(
+    z.object({
+      questionUuid: z.string().min(1).max(64),
+      optionIds: z
+        .array(z.string().min(1).max(128))
+        .max(CARD_ANSWER_OPTIONS_MAX),
+      // What the person typed for an option that takes their own words.
+      text: z.string().max(2000).optional(),
+    }),
+  )
+  .min(1)
+  .max(CARD_ANSWERS_MAX);
+
 const addMessageBodyFields = z.object({
   query: chatQuerySchema,
   recordIds: recordIdsSchema,
   filters: filtersSchema,
   appliedFilters: appliedFiltersSchema,
   attachments: z.array(attachmentRefSchema).optional(),
+  answers: cardAnswersSchema.optional(),
   chatMode: z.enum(PIPESHUB_CHAT_MODE).optional(),
   ...modelFieldsSchema,
   ...contextFieldsSchema,

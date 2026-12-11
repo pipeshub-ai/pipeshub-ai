@@ -244,6 +244,16 @@ class ChatState(TypedDict):
     turn_time_range: dict[str, int] | None
     # `ChatQuery.codeVectorScope`: "summary" searches a code file by its record-summary point alone. None or "units": every point.
     code_vector_scope: str | None
+    # Set by whatever sets up the request, before any tool runs: when True and the review of a knowledge call's
+    # results fails, the call's results are dropped and a notice is shown (`modules/retrieval/retrieved_review`).
+    review_strict: bool
+    # Set by whatever sets up the request, before any tool runs (`modules/retrieval/chosen_records`): the records chosen
+    # earlier in the conversation, and whether they could not be loaded, in which case the answer carries a notice.
+    chosen_record_ids: tuple[str, ...]
+    chosen_records_unavailable: bool
+    # Set when a strict request's pre-run question check failed, so its answer carries the review notice
+    # (`modules/retrieval/retrieved_review`).
+    review_notice_due: bool
     record_id_shortener: Any | None  # Lazily created by the first knowledge tool call, only when enabled above
     attachments: list[dict[str, Any]] | None  # User-uploaded attachment metadata from the client (recordId, virtualRecordId, mimeType, etc.)
     attachment_record_ids: list[str] | None  # The attachments' virtual record ids the user may read (set by chat modes; also in filters["kb"])
@@ -812,6 +822,10 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
             chat_query.get("code_vector_scope")
             or chat_query.get("codeVectorScope")
         ),
+        "review_strict": False,
+        "chosen_record_ids": (),
+        "chosen_records_unavailable": False,
+        "review_notice_due": False,
 
         # Attachments (uploaded images/PDFs from client)
         "attachments": chat_query.get("attachments", []),
@@ -842,6 +856,9 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "is_assistant_chat": bool(chat_query.get("isAssistantChat", False)),
         "chat_streaming": chat_query.get("chatStreaming", True) is not False,
         "tool_approval": chat_query.get("toolApproval"),
+        "card_answers": chat_query.get("answers"),
+        "open_card_reply": chat_query.get("openCardReply"),
+        "answer_choice": chat_query.get("answerChoice"),
         "schedule_firing": chat_query.get("scheduleFiring"),
         "node_authorization": chat_query.get("nodeAuthorization"),
     }

@@ -31,6 +31,7 @@ import { inlineContentRef } from './run-content';
 import { priorityClassOf, priorityFields } from './priority-class';
 import {
   CHILD_ASKS_FEATURE,
+  CHOSEN_RECORDS_FEATURE,
   CHILD_MODELS_FEATURE,
   INHERITED_GRANTS_FEATURE,
   INHERITED_LABELS_FEATURE,
@@ -629,6 +630,11 @@ export const childFeatures = (
       : []),
     // An older worker's strict spec model refuses the field (ANSWER-CONTRACT-FU-3).
     ...(extension?.parentAsks !== undefined ? [CHILD_ASKS_FEATURE] : []),
+    // An older worker's strict spec model refuses the field.
+    ...(extension?.chosenRecordIds !== undefined ||
+    extension?.chosenRecordsUnavailable !== undefined
+      ? [CHOSEN_RECORDS_FEATURE]
+      : []),
     ...(pinned.spec.executor?.kind !== 'engine' &&
     pinned.spec.grants.sandboxProfile === 'agent-code'
       ? (['agent_code'] as const)
@@ -727,6 +733,19 @@ export const parentCanAsk = (spec: RunSpec): boolean =>
   spec.runKind === 'interactive' ||
   (spec.runKind === 'child' && pipeshub(spec)?.parentAsks === true);
 
+/**
+ * The records chosen for the conversation as the parent's spec pins them, which its child run carries: read from
+ * the pinned spec the server wrote, never from a request.
+ */
+export const parentsChosenRecordIds = (
+  spec: RunSpec,
+): PipeshubRunSpecExtension['chosenRecordIds'] =>
+  pipeshub(spec)?.chosenRecordIds;
+
+/** Whether the parent's spec says the chosen records could not be derived, which its child run carries the same way. */
+export const parentsChosenRecordsUnavailable = (spec: RunSpec): boolean =>
+  pipeshub(spec)?.chosenRecordsUnavailable === true;
+
 /** A role's model as a child's spec pins it: its route and the configured entry that serves it. */
 export interface ChildSpecModel {
   provider: string;
@@ -761,6 +780,16 @@ export function childRunSpec(
   parentAsks?: boolean,
   /** The parent's first-use pins its worker carried (R31HOT2, ADR-OWD-07 D-LAZY-5); absent: none. */
   mcpPins?: McpFirstUsePins,
+  /**
+   * The records chosen for the conversation, from the parent's own spec (`parentsChosenRecordIds`), carried while a
+   * live worker reads them; absent or empty: none pinned, and the child's spec is as it was without them.
+   */
+  chosenRecordIds?: PipeshubRunSpecExtension['chosenRecordIds'],
+  /**
+   * The parent's marker that the chosen records could not be derived (`parentsChosenRecordsUnavailable`), carried
+   * while a live worker reads it; absent or false: not carried. Never carried together with a set.
+   */
+  chosenRecordsUnavailable?: boolean,
 ): PinnedRunSpec {
   const {
     pins: _parentsPins,
@@ -793,6 +822,9 @@ export function childRunSpec(
       inheritedLabel: _parentsOwnInheritance,
       inheritedGrants: _parentsOwnGrants,
       parentAsks: _parentsOwnParent,
+      // Carried only through the explicit argument below, which a live worker's feature gates.
+      chosenRecordIds: _parentsOwnChosen,
+      chosenRecordsUnavailable: _parentsOwnUnavailable,
       resolved: _parentsPin,
       // A child never hands off again: the engine authority is its parent turn's (CTL-6).
       codeTask: _parentsAuthority,
@@ -845,6 +877,11 @@ export function childRunSpec(
         ? { engineCarry: structuredClone(engineCarry) }
         : {}),
       ...(parentAsks !== undefined ? { parentAsks } : {}),
+      ...(chosenRecordIds !== undefined && chosenRecordIds.length > 0
+        ? { chosenRecordIds: structuredClone(chosenRecordIds) }
+        : chosenRecordsUnavailable === true
+          ? { chosenRecordsUnavailable: true as const }
+          : {}),
     };
   }
   const access = new Set(grants.access);

@@ -60,6 +60,8 @@ async def test_hk1_the_durable_registry_is_the_legacy_registry_minus_what_is_not
     unjournaled = (
         "auto_compact", "legacy_flow_guard", "loop_compaction", "sliding_window", "deterministic_compact",
         "artifact_compaction", "tool_result_clearing", "synthesis_guard", "report_context_reduction",
+        # Answer choices are offered on today's loop only (``NOT_PORTED``).
+        "answer_choice_guard",
     )
     expected = {
         event: [name for name in names if not any(cut in name for cut in unjournaled)]
@@ -69,6 +71,7 @@ async def test_hk1_the_durable_registry_is_the_legacy_registry_minus_what_is_not
     for key in (
         "shape_artifact_compaction (L2)", "shape_tool_result_clearing (L3)", "shape_loop_compaction (L4)",
         "shape_sliding_window (L5)", "shape_deterministic_compact (L6)", "shape_synthesis_guard (L8)",
+        "answer_choice_guard (PRE_TOOL_USE)",
     ):
         assert key in NOT_PORTED
     # UX3: today's loop refuses what the durable kernel asks about (FlowGuardedPolicy), so the guard is legacy-only.

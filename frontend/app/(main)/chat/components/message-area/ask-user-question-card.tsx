@@ -24,6 +24,7 @@ import type {
   AskUserQuestionOption,
   AskUserQuestionPayload,
   MessagePart,
+  CardAnswerChoice,
   PendingAskUserQuestion,
 } from '../../types';
 
@@ -91,6 +92,7 @@ export function normalizeAskUserQuestionPayload(
         label,
         isUserInput: Boolean(opt.isUserInput),
         ...(description ? { description } : {}),
+        ...(typeof opt.recordId === 'string' && opt.recordId ? { recordId: opt.recordId } : {}),
       };
     });
     const header = typeof q.header === 'string' ? q.header.trim() : '';
@@ -141,6 +143,19 @@ export function mergeAskUserQuestionPayloads(
   };
 }
 
+/** The question a card of records asks, as the server stores it: a reply never repeats a question's own text there. */
+const RECORD_CHOICE_QUESTION = 'Several versions match. Which one should I use?';
+
+/** An option that is a record is said by its place on the card ("Option N"), never by its label (a record's title). */
+function recordOptionText(q: AskUserQuestionItem, opt: AskUserQuestionOption): string {
+  return /^Option \d+$/.test(opt.label.trim()) ? opt.label.trim() : `Option ${q.options.indexOf(opt) + 1}`;
+}
+
+/** The question as a reply says it: a card of records by the template, never by its own text. */
+function askedText(q: AskUserQuestionItem): string {
+  return q.options.some((o) => o.recordId) ? RECORD_CHOICE_QUESTION : q.question;
+}
+
 /** What `a` answers `q` with: the picked labels and typed text, and `skipped` for a skipped question. */
 function answerText(q: AskUserQuestionItem, a: AskUserQuestionAnswer | undefined, skipped: string): string {
   return (a?.selectedOptionIds ?? [])
@@ -150,6 +165,7 @@ function answerText(q: AskUserQuestionItem, a: AskUserQuestionAnswer | undefined
         return a?.userInputs?.[optId]?.trim() ?? '';
       }
       const opt = q.options.find((o) => o.id === optId);
+      if (opt?.recordId) return recordOptionText(q, opt);
       const userText = a?.userInputs?.[optId]?.trim();
       return opt?.isUserInput && userText ? userText : (opt?.label ?? optId);
     })
@@ -175,7 +191,7 @@ export function answeredQuestions(
   const questions = normalizeAskUserQuestionPayload(payload).questions;
   return questions.map((q) => ({
     uuid: q.uuid,
-    question: q.question,
+    question: askedText(q),
     answer: answerText(q, answerForQuestion(q, answers, questions), skipped),
   }));
 }
@@ -186,7 +202,7 @@ export function buildAnswerMessage(
 ): string {
   const questions = normalizeAskUserQuestionPayload(payload).questions;
   const lines = questions.map(
-    (q, i) => `${i + 1}. "${q.question}" → ${answerText(q, answerForQuestion(q, answers, questions), NO_PREFERENCE_LABEL)}`,
+    (q, i) => `${i + 1}. "${askedText(q)}" → ${answerText(q, answerForQuestion(q, answers, questions), NO_PREFERENCE_LABEL)}`,
   );
   return `User selections:\n${lines.join('\n')}`;
 }
@@ -202,26 +218,30 @@ function sameAnswer(a: AskUserQuestionAnswer, b: AskUserQuestionAnswer): boolean
   );
 }
 
-/** Resume text for a submit: only questions the model has not been answered yet,
- *  or whose answer the user changed since. Everything is sent when nothing was sent before. */
+/** The questions a resume answers: those the model has not been answered yet, or whose answer the user changed
+ *  since. All of them when nothing was sent before. */
+function resumeQuestions(
+  normalized: AskUserQuestionPayload,
+  answers: Record<string, AskUserQuestionAnswer>,
+  sentAnswers?: Record<string, AskUserQuestionAnswer>,
+): AskUserQuestionItem[] {
+  if (!sentAnswers || Object.keys(sentAnswers).length === 0) return normalized.questions;
+  const questions = normalized.questions.filter((q) => {
+    const sent = q.uuid ? sentAnswers[q.uuid] : undefined;
+    const current = answerForQuestion(q, answers, normalized.questions);
+    return !sent || !current || !sameAnswer(sent, current);
+  });
+  return questions.length > 0 ? questions : normalized.questions;
+}
+
+/** Resume text for a submit: only the questions `resumeQuestions` keeps. */
 export function buildResumeMessage(
   payload: AskUserQuestionPayload,
   answers: Record<string, AskUserQuestionAnswer>,
   sentAnswers?: Record<string, AskUserQuestionAnswer>,
 ): string {
   const normalized = normalizeAskUserQuestionPayload(payload);
-  if (!sentAnswers || Object.keys(sentAnswers).length === 0) {
-    return buildAnswerMessage(normalized, answers);
-  }
-  const questions = normalized.questions.filter((q) => {
-    const sent = q.uuid ? sentAnswers[q.uuid] : undefined;
-    const current = answerForQuestion(q, answers, normalized.questions);
-    return !sent || !current || !sameAnswer(sent, current);
-  });
-  return buildAnswerMessage(
-    { ...normalized, questions: questions.length > 0 ? questions : normalized.questions },
-    answers,
-  );
+  return buildAnswerMessage({ ...normalized, questions: resumeQuestions(normalized, answers, sentAnswers) }, answers);
 }
 
 /** True when `text` is the synthetic follow-up query built by `buildAnswerMessage`. */
@@ -231,6 +251,53 @@ export function isAskUserQuestionResumeQuery(text: string | undefined | null): b
 
 const SELECTION_LINE = /^\s*\d+\.\s*["“](.+?)["”]\s*(?:→|->)\s*(.*)\s*$/;
 
+const MAX_CARD_ANSWER_ITEMS = 12;
+const MAX_CARD_ANSWER_IDS = 8;
+const MAX_CARD_ANSWER_ID_CHARS = 128;
+const MAX_CARD_ANSWER_TEXT_CHARS = 2000;
+
+/**
+ * The choices of a reply's `User selections:` text, named by the card's own question uuid and option ids, so two
+ * options that read the same stay apart. `text` must be the reply `buildResumeMessage` makes of these answers (with
+ * the same `sentAnswers`): the items are built from the same questions, one per answered question. The server reads
+ * the reply from the ids alone when they check, so when any answered question cannot be named (no uuid, a pick that is
+ * not one of the card's options, or past what the server takes) nothing is named and the server reads the text.
+ */
+export function buildCardAnswers(
+  payload: AskUserQuestionPayload,
+  answers: Record<string, AskUserQuestionAnswer>,
+  text: string,
+  sentAnswers?: Record<string, AskUserQuestionAnswer>,
+): CardAnswerChoice[] {
+  const normalized = normalizeAskUserQuestionPayload(payload);
+  const questions = resumeQuestions(normalized, answers, sentAnswers);
+  if (text !== buildAnswerMessage({ ...normalized, questions }, answers)) return [];
+  const uuids = new Set((payload.questions ?? []).map((q) => q.uuid).filter(Boolean));
+  const items: CardAnswerChoice[] = [];
+  for (const q of questions) {
+    const a = answerForQuestion(q, answers, questions);
+    const ids = [...new Set((a?.selectedOptionIds ?? []).filter((id) => typeof id === 'string' && id.length > 0))];
+    if (ids.length === 0) continue;
+    const known = new Set([...q.options.map((o) => o.id), SOMETHING_ELSE_ID, NO_PREFERENCE_ID]);
+    const typed = ids
+      .filter((id) => id === SOMETHING_ELSE_ID || q.options.find((o) => o.id === id)?.isUserInput)
+      .map((id) => a?.userInputs?.[id]?.trim() ?? '')
+      .filter(Boolean)
+      .join(LIST_SEPARATOR);
+    if (
+      !uuids.has(q.uuid) ||
+      q.uuid.length > 64 ||
+      ids.length > MAX_CARD_ANSWER_IDS ||
+      !ids.every((id) => known.has(id) && id.length <= MAX_CARD_ANSWER_ID_CHARS) ||
+      typed.length > MAX_CARD_ANSWER_TEXT_CHARS
+    ) {
+      return [];
+    }
+    items.push({ questionUuid: q.uuid, optionIds: ids, ...(typed ? { text: typed } : {}) });
+  }
+  return items.length > MAX_CARD_ANSWER_ITEMS ? [] : items;
+}
+
 function findQuestion(
   questions: AskUserQuestionItem[],
   questionText: string,
@@ -238,6 +305,9 @@ function findQuestion(
 ): AskUserQuestionItem | undefined {
   return (
     questions.find((item) => item.question === questionText) ??
+    // A card of records is answered under the template, by place: the next one from where this line falls.
+    questions.find((item, i) => i >= fallbackIndex && askedText(item) === questionText) ??
+    questions.find((item) => askedText(item) === questionText) ??
     questions.find((item) => sameText(item.question, questionText)) ??
     questions[fallbackIndex]
   );
@@ -265,7 +335,7 @@ function splitSelections(raw: string, q: AskUserQuestionItem): string[] {
   if (!text) return [];
   if (!q.multiSelect) return [text];
 
-  const known = [NO_PREFERENCE_LABEL, ...q.options.map((o) => optionLabel(o))]
+  const known = [NO_PREFERENCE_LABEL, ...q.options.map((o) => (o.recordId ? recordOptionText(q, o) : optionLabel(o)))]
     .filter(Boolean)
     .sort((a, b) => b.length - a.length);
   const lower = text.toLowerCase();
@@ -320,7 +390,8 @@ export function parseAnswerMessage(
         selectedOptionIds.push(NO_PREFERENCE_ID);
         continue;
       }
-      const opt = findOption(q.options, label);
+      // A record is said by its place ("Option N"), never by its title.
+      const opt = q.options.find((o) => o.recordId && recordOptionText(q, o) === label) ?? findOption(q.options, label);
       if (opt) {
         selectedOptionIds.push(optionId(opt));
       } else {

@@ -8,6 +8,7 @@ import { Kind, turnWorld, worldAppConfig } from '../helpers/turn-world'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { conversationContextOf } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-context'
+import { NO_RECORD_OPTIONS } from '../../../../src/libs/utils/card-options-access'
 
 const SOLO = { projectId: undefined, projectVisibility: undefined, isShared: false, sharedWith: [] }
 const BODY = { query: 'And the roadmap?', runId: 'client-run-1', clientMessageId: 'k-1', baseSeq: 0, filesShared: true }
@@ -42,7 +43,7 @@ describe('by default a follow-up behaves as before', () => {
   for (const kind of ['chat', 'agent'] as const) {
     it(`${kind} stream: same frames, same payload except the stored author fields, no lease, no run id`, async () => {
       const w = turnWorld(SOLO)
-      const priorHistory = formatPreviousConversations(w.rows(kind) as never)
+      const priorHistory = formatPreviousConversations(w.rows(kind) as never, NO_RECORD_OPTIONS)
       const priorLabel = historyLabel(w.rows(kind) as never)
 
       const turn = await w.start('A', kind, 'stream', BODY)
@@ -76,7 +77,7 @@ describe('by default a follow-up behaves as before', () => {
     it(`${kind} non-stream: the body run id is forwarded and no run id comes back`, async () => {
       const w = turnWorld(SOLO)
       w.s.ai.reply(chatPath(kind), 200, { answer: 'Roadmap.', citations: [], confidence: 'High' })
-      const priorHistory = formatPreviousConversations(w.rows(kind) as never)
+      const priorHistory = formatPreviousConversations(w.rows(kind) as never, NO_RECORD_OPTIONS)
       const priorLabel = historyLabel(w.rows(kind) as never)
 
       const turn = await w.start('A', kind, 'plain', BODY)
@@ -113,7 +114,7 @@ describe('by default a follow-up behaves as before', () => {
     w.s.store.addMessage(w.s.store.session(w.s.ids.chat)!, { messageType: 'error', content: 'earlier failure' })
     const all = w.rows()
     const turn = await w.start('A', 'chat', 'stream')
-    expect(w.s.ai.streamCalls[0]!.body.previousConversations).to.deep.equal(formatPreviousConversations(all as never))
+    expect(w.s.ai.streamCalls[0]!.body.previousConversations).to.deep.equal(formatPreviousConversations(all as never, NO_RECORD_OPTIONS))
     turn.res.disconnect()
   })
 })

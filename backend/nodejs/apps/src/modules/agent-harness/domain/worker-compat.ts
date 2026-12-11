@@ -17,10 +17,13 @@ import { OUTPUT_LOCALE_FEATURE } from './output-locale';
 import { carriesTurnFilters, TURN_FILTERS_FEATURE } from './turn-filters';
 import {
   guardedInputFeatures,
+  ANSWER_CHOICES_FEATURE,
+  CARD_ANSWERS_FEATURE,
   KEYWORD_SEARCH_BUDGET_FEATURE,
 } from './worker-input';
 import {
   ANSWERS_ONLY_HISTORY_FEATURE,
+  CHOSEN_RECORDS_FEATURE,
   CODE_TASK_TOOL_FEATURE,
   DELIVERABLE_PIN_FEATURE,
   DESCRIPTOR_PINS_FEATURE,
@@ -66,6 +69,8 @@ import {
  * (P5.11), `inherited_labels` a child whose spec pins its parent's label (UX2),
  * `inherited_grants` a child whose spec pins the conversation grants its parent held (FLOWASK),
  * `child_asks` a child whose spec pins whether its parent can ask a person (ANSWER-CONTRACT-FU-3),
+ * `chosen_records` a spec carrying the records chosen for its conversation (`x.pipeshub.chosenRecordIds`), or the
+ * marker that they could not be derived (`x.pipeshub.chosenRecordsUnavailable`), which a run's child runs carry unchanged,
  * `descriptor_pins` a spec whose tool and MCP manifest pins carry
  * `digestVersion: 2`, verified at claim (CPS), `resolved_config` a spec
  * carrying the run's pin (`x.pipeshub.resolved`), which the worker reads its
@@ -82,6 +87,7 @@ import {
  */
 export {
   ANSWERS_ONLY_HISTORY_FEATURE,
+  CHOSEN_RECORDS_FEATURE,
   CODE_TASK_TOOL_FEATURE,
   DELIVERABLE_PIN_FEATURE,
   MCP_CARRIED_PINS_FEATURE,
@@ -165,7 +171,7 @@ export const TRACE_CONTENT_FEATURE: WorkerFeature = 'trace_content';
  * shape this Node knows. Not `region_aware` or `trace_content` (worker facts). Not `vendor_signin`: no such run was pinned on a
  * person's own plan (SIGNIN came long after), and requiring it would strand
  * the run on every server without the sign-in add-on. Not `mcp_first_use`: no such run granted a server whole. Not `mcp_carried_pins`: no such child carried a pin.
- * Not `answers_only_history`: no such run pinned how its earlier turns are given.
+ * Not `answers_only_history`: no such run pinned how its earlier turns are given. Not `chosen_records`: no such run carried a set of chosen records.
  */
 export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
   KNOWN_WORKER_FEATURES.filter(
@@ -175,6 +181,9 @@ export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
       feature !== MCP_FIRST_USE_FEATURE &&
       feature !== MCP_CARRIED_PINS_FEATURE &&
       feature !== ANSWERS_ONLY_HISTORY_FEATURE &&
+      feature !== CHOSEN_RECORDS_FEATURE &&
+      feature !== ANSWER_CHOICES_FEATURE &&
+      feature !== CARD_ANSWERS_FEATURE &&
       feature !== REGION_AWARE_FEATURE &&
       feature !== TRACE_CONTENT_FEATURE,
   );
@@ -200,6 +209,8 @@ export const GUARDED_WORKER_FEATURES: readonly WorkerFeature[] = [
   OUTPUT_LOCALE_FEATURE,
   // Without it each knowledge search waits for all its keyword matches, as before R33JGAPS-FU-1.
   KEYWORD_SEARCH_BUDGET_FEATURE,
+  // Without it a card reply is read from its text alone, as before its option ids reached workers.
+  CARD_ANSWERS_FEATURE,
 ];
 
 /**
@@ -337,6 +348,11 @@ export function admissionRequirements(
   // Guarded (G-52's locale, R33JGAPS-FU-1's search budget): relaxed off one, the claim sends the input without its
   // field (`workerInput`).
   features.push(...guardedInputFeatures(run.input));
+  // A pick from a block of answer choices is a read-only re-answer: an older worker would run it with every tool, so it
+  // is never guarded: the run waits for a worker that reads it.
+  if (run.input?.answerChoice !== undefined) {
+    features.push(ANSWER_CHOICES_FEATURE);
+  }
   // Never guarded: an older worker would search without the turn's people, so the run waits.
   if (carriesTurnFilters(run.input)) features.push(TURN_FILTERS_FEATURE);
   // Also a session feature: every later run of the session folds its sessionRole.

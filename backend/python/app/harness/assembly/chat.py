@@ -64,6 +64,7 @@ async def build_chat_environment(
     )
     from app.harness.assembly.scope import requested_filters
     from app.harness.assembly.tool_environment import ToolEnvironment, _attachment, _log
+    from app.modules.retrieval.chosen_records import apply_carried_chosen_records
     from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
     from app.services.featureflag.platform_settings import is_user_context_enabled
     from app.utils.attachment_utils import keep_accessible_attachments
@@ -129,6 +130,8 @@ async def build_chat_environment(
         "runId": run.run_id,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
+        # The pick a re-answer applies; absent, the run is no pick (as on the agent path).
+        "answerChoice": run.answer_choice,
         TURN_TIME_RANGE_KEY: run.turn_time_range,
     }
     try:
@@ -153,6 +156,10 @@ async def build_chat_environment(
         )
     except TurnScopeRefused as refused:
         raise RunRefused(refused.code, refused.message) from refused
+    # The records chosen earlier in the conversation, before the context and its prefetch read the state.
+    apply_carried_chosen_records(
+        setup.chat_state, run.chosen_record_ids, unavailable=run.chosen_records_unavailable,
+    )
     # A durable run answers a question whatever its surface: it ends on needs_input and the reply resumes it.
     setup.chat_state["has_ui_client"] = True
     context = AgentContext.from_chat_state(

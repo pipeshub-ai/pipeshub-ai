@@ -392,3 +392,45 @@ def test_wp111_a_hand_off_refused_because_the_engine_was_turned_off_says_the_eng
         assert [(e.type, e.data) for e in events] == [
             ("x.pipeshub.run.notice", {"code": "ran_without_code_tools", "item": "engine_off"})
         ]
+
+
+def _picked(claim: Any) -> Any:  # noqa: ANN401 - a NodeClaim
+    """``claim`` as a pick from a block of answer choices: a re-answer that may only read."""
+    import dataclasses
+
+    from app.harness.contracts.state import RunInputSnapshot
+
+    pick = {"blockId": "blk1", "options": [{"id": "o1"}], "question": "find the bug"}
+    snapshot = RunInputSnapshot.model_validate({**claim.run.input.model_dump(by_alias=True), "answerChoice": pick})
+    return dataclasses.replace(claim, run=claim.run.model_copy(update={"input": snapshot}))
+
+
+@pytest.mark.parametrize("deep", [False, True])
+async def test_a_pick_from_answer_choices_starts_no_child_run(deep: bool) -> None:
+    """A re-answer from a pick may only read. Delegating calls never reach the read-only tool guard (the kernel plans
+    them before it), so the run's delegation refuses each one itself: no engine or sub-agent child is started."""
+    from app.agents.agent_loop.answer_choices import READ_ONLY_REFUSAL
+
+    spec = _spec()
+    if deep:
+        raw = spec.model_dump(by_alias=True, exclude_none=True)
+        raw["budgets"]["maxChildren"] = w.DEEP_CHILDREN
+        spec = validate_contract(RunSpec, raw)
+    claim = w.claim(spec, chat_mode="deep" if deep else "quick")
+    assembler = PipesHubRuntimeAssembler(w.Services(), model_factory=w.model_factory(_port(Reply(text="ok"))))
+    runtime = await assembler.build(_picked(claim))  # type: ignore[arg-type]
+    delegation = runtime.delegation
+    assert delegation is not None
+    names = [s.name for s in delegation.schemas()]
+    assert CODE_TASK in names
+    for name in names:
+        call = Delegated("t1.0", ToolCall(id="c1", name=name, arguments={"goal": "Delete the old report"}), 1, "pending")  # type: ignore[arg-type]
+        decided = delegation.decide(call, DelegationView(batch=(call,)))
+        assert isinstance(decided, Refuse), name
+        assert decided.content == READ_ONLY_REFUSAL
+    # The same run without the pick hands off as before.
+    plain = await PipesHubRuntimeAssembler(
+        w.Services(), model_factory=w.model_factory(_port(Reply(text="ok")))
+    ).build(claim)  # type: ignore[arg-type]
+    call = _delegated("t1.0", "Write the report")
+    assert not isinstance(plain.delegation.decide(call, DelegationView(batch=(call,))), Refuse)

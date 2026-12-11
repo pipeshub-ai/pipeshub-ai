@@ -168,6 +168,12 @@ def indexing_fairness(slot_limit: "Callable[[str], int]") -> "IndexingFairness |
     return None
 
 
+def extra_pipeline_stages() -> "Sequence[StageSpec]":
+    """Stages the indexing pipeline runs after its built-in ones, each with its IO, concurrency limit and a
+    per-org on/off predicate (``app.modules.pipeline.stage_spec``). OSS: none."""
+    return ()
+
+
 def get_connector_registry_cls():
     """Return the ConnectorRegistry class (lazy to avoid circular imports)."""
     from app.connectors.core.registry.connector_registry import ConnectorRegistry
@@ -236,13 +242,24 @@ if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
 
     from app.agent_loop_lib.hooks.registry import HookRegistry
+    from app.agents.agent_loop.answer_choices import (
+        AnswerChoiceContext,
+        AnswerChoices,
+        AnsweredTurn,
+    )
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.agent_loop.pre_run_questions import PreRunContext
     from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+    from app.agents.chat_modes.prefetch import PrefetchResult
     from app.agents.registry.toolset_registry import ToolsetRegistry
     from app.config.configuration_service import ConfigurationService
     from app.connectors.sources.localKB.handlers.kh_listing_ext import (
         KnowledgeHubListing,
     )
+    from app.modules.pipeline.stage_spec import StageSpec
+    from app.modules.retrieval.chosen_records import ChosenRecords, ChosenRecordsContext
+    from app.modules.retrieval.retrieved_review import RetrievalReview, RetrievedResults
+    from app.modules.retrieval.search_admission import SearchAdmission
     from app.modules.retrieval.selection_scope import VectorNarrowing
     from app.services.graph_db.interface.graph_db_provider import (
         IGraphDBProvider,
@@ -264,6 +281,101 @@ if TYPE_CHECKING:
 def register_extra_toolsets(registry: "ToolsetRegistry") -> None:
     """Register edition-specific agent toolsets. OSS: no-op."""
     pass
+
+
+def review_search_budget(admission: "SearchAdmission") -> float | None:
+    """Seconds a knowledge search gives ``review_search``, counted from the moment its admitted hits are known, or
+    None when the search is not reviewed (it starts nothing and waits for nothing). OSS: None."""
+    return None
+
+
+async def review_search(
+    admission: "SearchAdmission", hits: "list[dict[str, Any]]", call_id: str, deadline: float,
+) -> "tuple[Any, float] | None":
+    """Called by a knowledge search once its admitted hits are known, when ``review_search_budget`` gives it time:
+    ``admission`` answers what else this request would admit (``SearchAdmission.admit``), ``call_id`` names the call
+    and ``deadline`` (on ``retrieved_review.review_clock``) is when the search goes on. Answers ``(answer,
+    completed_at)``, stamped with ``review_clock`` once the answer is built; the search keeps an answer stamped by the
+    deadline on the admission (``SearchAdmission.review``) and cancels a review still running then. It must not
+    change ``hits``; the search's result never depends on it, and an error here is logged and ignored. OSS: nothing
+    to review."""
+    return None
+
+
+def review_budget(context: "Mapping[str, Any]") -> float | None:
+    """Seconds one review of a knowledge call's results (``review_retrieved``) may take for this request, counted
+    from the moment everything the call found is known, or None when the request has none (nothing is reviewed and
+    nothing is paid). Every reviewed call goes on at that moment plus the budget, whatever the review did, so how
+    quickly it answered or failed shows nothing. ``context`` is the request's chat state. OSS: None."""
+    return None
+
+
+async def review_retrieved(
+    context: "Mapping[str, Any]", call_id: str, results: "RetrievedResults", deadline: float,
+) -> "tuple[RetrievalReview, float] | None":
+    """Called by the knowledge search, the timeline search and the first-turn prefetch once everything a call found
+    is known and before any of it is shown: which of the records to keep, which to search again, which to
+    disclose and which copy of a record to cite (``app.modules.retrieval.retrieved_review``). Answers
+    ``(review, completed_at)``, stamped with ``retrieved_review.review_clock`` once the answer is built; the call uses
+    it only when stamped by ``deadline`` and cancels a review still running then. A copy to cite is read through
+    ``results.admission.read_cited`` before answering: the call reads nothing itself. It asks the person nothing. An
+    error, a late answer or one that does not hold up leaves the call's results as they are, or, in a request whose
+    state sets ``review_strict``, drops them. OSS: None, which keeps everything."""
+    return None
+
+
+def search_prompt_sections(context: "Mapping[str, Any]") -> "Mapping[str, str]":
+    """Paragraphs of the knowledge-search mode text to replace for this request, by section name
+    (``internal_search_prompt.REPLACEABLE_SECTIONS``; an empty text drops the paragraph). ``context``
+    is the request's chat state. OSS: none, so the mode text is unchanged."""
+    return {}
+
+
+def pre_run_questions_budget(context: "AgentContext") -> float:
+    """Seconds one pre-run question check may take for this request, counted from the moment its inputs are known,
+    and so the time it always takes: an answer, no question, a failure and a late answer all return at that moment
+    plus the budget. ``0`` (OSS): nothing is asked before a turn runs, ``pre_run_questions`` is not called and the
+    check costs nothing."""
+    return 0.0
+
+
+async def pre_run_questions(
+    context: "PreRunContext", prefetch_result: "PrefetchResult | None", deadline: float,
+) -> "tuple[list[dict[str, Any]] | None, float] | None":
+    """Before a turn runs, the one question to put to the person first, or ``None`` to run it. Called only when
+    ``pre_run_questions_budget`` is above zero, for a turn that may show a card, and never for a turn that
+    answers one. ``context.request`` is the request's state, ``context.query`` the person's message,
+    ``context.search`` runs the one knowledge search a check may make (with the message, or a query of its own)
+    under the same admission the knowledge-search tool would use and returns its response, and
+    ``prefetch_result`` is the search already run for the turn, if any. Answers ``(questions, completed_at)``,
+    stamped with ``retrieved_review.review_clock`` once the answer is built; the turn uses it only when stamped by
+    ``deadline`` and cancels a check still running then. A question is
+    ``{"question": str, "options": [{"id": str, "label": str, "kind": str}, ...]}``: at most one, and each
+    option id a record that search or the prefetch admitted. Anything else, an error or a late answer asks nothing
+    and the turn runs as it would have. OSS: nothing to ask."""
+    return None
+
+
+async def answer_choices(
+    context: "AnswerChoiceContext", result: "AnsweredTurn",
+) -> "AnswerChoices | None":
+    """Called once a turn has answered, after a turn that ran only read-only tools (and never for the answer a
+    pick started): a block of choices to show under the answer, ``{id, label, options: [{id, recordId?}]}``, or
+    ``None`` for none. Ids only: ``label`` is the text shown, an option names a record by id and its title is
+    decided when a reader opens the message. ``context.chosen`` is the pick that started this turn, if any
+    (``app.agents.agent_loop.answer_choices``). Anything that does not hold up, an error or ``None`` offers no
+    block. OSS: no block."""
+    return None
+
+
+async def chosen_records(context: "ChosenRecordsContext") -> "ChosenRecords | None":
+    """Called once while a chat request is set up, before any tool runs: the records chosen earlier in this
+    conversation (``ChosenRecords(record_ids=...)``), or ``ChosenRecords(unavailable=True)`` when they could not
+    be derived for this request, or ``None`` for no choice. ``context`` holds the verified org, user and
+    conversation and the request's state. A failure is never silent: an error, a timeout, an answer that does not
+    hold up or ``unavailable`` leaves the request unfiltered and its answer carries a notice
+    (``app.modules.retrieval.chosen_records``). OSS: ``None``, so a request and its answer are unchanged."""
+    return None
 
 
 def register_extra_agent_hooks(hooks: "HookRegistry", context: "AgentContext") -> None:

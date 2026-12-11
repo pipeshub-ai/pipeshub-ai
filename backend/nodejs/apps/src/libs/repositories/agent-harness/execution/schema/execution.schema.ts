@@ -218,6 +218,7 @@ const runSchema = new Schema<RunDocument>(
     /** The schedule firing a run is (P8a); store-only, pinned as `runKind: scheduled`. */
     trigger: { type: Schema.Types.Mixed, default: undefined },
     followups: { type: Schema.Types.Mixed, default: undefined },
+    answerChoicePicked: { type: String, default: undefined },
     // G11: the operator stop that cancelled the run (scope, reason, DB time).
     operatorStop: { type: Schema.Types.Mixed, default: undefined },
     createdAt: { type: Number, required: true },

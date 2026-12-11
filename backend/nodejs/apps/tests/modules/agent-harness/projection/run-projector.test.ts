@@ -107,6 +107,41 @@ describe('agent-harness projection: RunProjector', () => {
     expect(runTranscript(events, base.runId)).to.deep.include({ kind: 'answer', questions: [{ toolData }] })
   })
 
+  it('a pre-run card of records reaches the stream and the transcript with no text taken from a record', () => {
+    const base = readJournal('agent_quick_tool_call')
+    const head = base.events.filter((e) => e.type === 'run.admitted' || e.type === 'run.claimed' || e.type === 'run.spec_pinned')
+    const at = head[head.length - 1]!
+    const worker = (seq: number, type: string, data: Record<string, unknown>): JournalEvent => ({
+      ...at, seq, type, writer: 'worker', critical: false, attemptId: 'run-golden.a1', fence: 1, data,
+    })
+    const title = 'Withdrawn planning memo'
+    const toolData = {
+      name: 'ask_user_question', userIntent: title,
+      questions: [{ uuid: 'q-1', question: `Which copy of ${title}?`, header: title, options: [
+        { id: 'rec-a', label: title, recordId: 'rec-a', description: title }, { id: 'rec-b', label: 'Other', recordId: 'rec-b' }] }],
+    }
+    const events: JournalEvent[] = [
+      ...head,
+      worker(at.seq + 1, 'x.pipeshub.question.asked', { callId: 'pre-run', status: 'success', toolData }),
+      worker(at.seq + 2, 'x.pipeshub.answer.finalized', {
+        outcome: 'needs_input', answer: 'Several versions match. Which one should I use?', partTexts: [], citations: [],
+        confidence: null, answerMatchType: 'Clarification Needed',
+      }),
+      { ...at, seq: at.seq + 3, type: 'run.completed', writer: 'node', data: { outcome: 'needs_input' } },
+    ]
+    const projector = new RunProjector(projectorContext(base))
+    projector.begin()
+    const card = projector.project(events).map((f) => f.frame).find((f) => f.type === 'CUSTOM' && f['name'] === 'ask_user_question')
+    const shown = (card!['value'] as Record<string, unknown>)['toolData'] as any
+    expect(JSON.stringify(shown)).to.not.contain(title)
+    expect(shown.questions[0].question).to.equal('Several versions match. Which one should I use?')
+    expect(shown.questions[0].options.map((o: any) => [o.id, o.label, o.recordId])).to.deep.equal([
+      ['rec-a', 'Option 1', 'rec-a'], ['rec-b', 'Option 2', 'rec-b'],
+    ])
+    const transcript = runTranscript(events, base.runId) as any
+    expect(JSON.stringify(transcript.questions)).to.not.contain(title)
+  })
+
   describe('PA-9: reasoning in the legacy frame shape', () => {
     const types = (frames: ProjectedFrame[]): string[] => frames.map((f) => f.frame.type as string)
     const reasoningOf = (frames: ProjectedFrame[]): string =>

@@ -6,6 +6,11 @@ settles that reservation (a settlement needs no lease). The model sees only the 
 answer, so a suggestion can say nothing the person was not shown. The suggestions go to the activity bus (a waiting
 browser wakes) and to Node, which keeps them with the run for a reload. A call that fails or misses its deadline
 offers nothing and changes nothing else.
+
+A run may also end with a block of answer choices (ids and a label, never a record's title), offered by the deployment's
+extension only when the run made no call that is not read-only. It is kept with the run beside the suggestions, only by a
+Node that names ``followups_answer_choices``; the activity bus never carries it, so what a reader sees of it is decided
+when it is read, for that reader.
 """
 
 from __future__ import annotations
@@ -19,12 +24,12 @@ from typing import TYPE_CHECKING, Final, Protocol, cast
 
 from harness_core.activity import shared_redactor
 from harness_core.budget.metered import ReservedCall, ReservesAhead
-from harness_core.journal.types import FOLLOWUPS, LiveFrame
+from harness_core.journal.types import FOLLOWUPS, FOLLOWUPS_ANSWER_CHOICES, LiveFrame
 from harness_core.kernel.core.messages import UserMessage
 from harness_core.models.transport_model import TransportModel
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from pydantic import JsonValue
 
@@ -59,7 +64,10 @@ SYSTEM: Final = (
 class FollowupsSink(Protocol):
     """Where the suggestions are kept for the run (Node, with the attempt's token)."""
 
-    async def deliver(self, items: Sequence[str]) -> bool: ...
+    async def deliver(self, items: Sequence[str], choices: Mapping[str, JsonValue] | None = None) -> bool: ...
+
+
+CHOICES_DEADLINE_S: Final = 5.0
 
 
 def _bounded(text: str) -> str:
@@ -100,6 +108,7 @@ def parse_followups(text: str, question: str) -> list[str]:
 class _Prepared:
     messages: list[Message]
     reserved: ReservedCall | None
+    ending: RunEnding | None = None
 
 
 class FollowupsStep:
@@ -118,6 +127,7 @@ class FollowupsStep:
         sink: FollowupsSink | None,
         log: HarnessLog,
         deadline_s: float = DEADLINE_S,
+        offer: Callable[[RunEnding], Awaitable[dict[str, JsonValue] | None]] | None = None,
     ) -> None:
         base = TransportModel(transport, purpose="structured").output_limits()
         self._limit = min(OUTPUT_TOKENS, base.structured) if base.structured else OUTPUT_TOKENS
@@ -131,6 +141,7 @@ class FollowupsStep:
         self._sink = sink
         self._log = log
         self._deadline_s = deadline_s
+        self._offer = offer
 
     async def prepare(self, ending: RunEnding) -> object | None:
         answer = ending.answer if ending.answer is not None else (ending.texts[-1] if ending.texts else "")
@@ -139,25 +150,31 @@ class FollowupsStep:
         prompt = f"User's question:\n{_bounded(self._question)}\n\nAssistant's answer:\n{_bounded(answer)}"
         messages: list[Message] = [UserMessage(content=prompt)]
         if not isinstance(self._transport, ReservesAhead):
-            return _Prepared(messages, None)
+            return _Prepared(messages, None, ending)
         reserved = await self._transport.reserve_ahead(
             messages, SYSTEM, max_output_tokens=self._wire_limit(), ttl_s=RESERVATION_TTL_S
         )
-        return _Prepared(messages, reserved)
+        return _Prepared(messages, reserved, ending)
 
     async def run(self, prepared: object) -> None:
         assert isinstance(prepared, _Prepared)
+        choices = await self._choices(prepared.ending)
+        items: list[str] = []
         try:
             # In this task, so a deadline lands inside the call and its reservation is released there.
             async with asyncio.timeout(self._deadline_s):
                 response = await self._call(prepared)
+            items = parse_followups(response.message.text or "", self._question)
         except TimeoutError:
             self._log.info("followups.skipped", reason="deadline")
-            return
-        items = parse_followups(response.message.text or "", self._question)
-        self._log.info("followups.offered", count=len(items))
-        if items:
-            await self._deliver(items)
+        except Exception:
+            # The block does not depend on the suggestions; the error still reaches the kernel, which logs it.
+            if choices is not None:
+                await self._deliver([], choices)
+            raise
+        self._log.info("followups.offered", count=len(items), choices=choices is not None)
+        if items or choices is not None:
+            await self._deliver(items, choices)
 
     async def discard(self, prepared: object) -> None:
         if isinstance(prepared, _Prepared) and prepared.reserved is not None:
@@ -175,16 +192,32 @@ class FollowupsStep:
             prepared.reserved, prepared.messages, system=SYSTEM, max_output_tokens=self._wire_limit()
         )
 
-    async def _deliver(self, items: list[str]) -> None:
+    async def _choices(self, ending: RunEnding | None) -> dict[str, JsonValue] | None:
+        """The run's block of answer choices; ``None`` when none is offered or the offer fails or is slow. Cancellation
+        propagates."""
+        if self._offer is None or ending is None:
+            return None
+        try:
+            async with asyncio.timeout(CHOICES_DEADLINE_S):
+                return await self._offer(ending)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._log.info("followups.choices_skipped", errorType=type(exc).__name__)
+            return None
+
+    async def _deliver(self, items: list[str], choices: dict[str, JsonValue] | None = None) -> None:
         data: dict[str, JsonValue] = {"items": [{"text": item} for item in items]}
-        if self._bus is not None:
+        if self._bus is not None and items:
             try:
                 await self._bus.publish(LiveFrame(self._run_id, self._fence, 0, 0, FOLLOWUPS_KIND, data))  # pyright: ignore[reportArgumentType]
             except Exception as exc:
                 self._log.info("followups.unpublished", errorType=type(exc).__name__)
         if self._sink is not None:
             try:
-                kept = await self._sink.deliver(items)
+                kept = await (
+                    self._sink.deliver(items, choices) if choices is not None else self._sink.deliver(items)
+                )
             except Exception as exc:
                 self._log.warning("followups.unkept", errorType=type(exc).__name__)
                 return
@@ -202,15 +235,25 @@ def followups_steps(
     bus: LiveSinkPort | None,
     sink: FollowupsSink | None,
     log: HarnessLog,
+    offer: Callable[[RunEnding], Awaitable[dict[str, JsonValue] | None]] | None = None,
 ) -> list[AfterRunStep]:
     """The step for a top-level run whose org has suggestions on and whose model has a transport. A Node that does
     not keep suggestions (UX2's handshake) gets none sent; the browser still sees them on the activity bus."""
     if not enabled or child or transport is None:
         return []
     kept = sink if claim.journal_accepts(FOLLOWUPS) else None
+    # A block is kept only by a Node that names its feature; any other Node is sent the suggestions alone, as before.
+    offered = offer if kept is not None and claim.journal_accepts(FOLLOWUPS_ANSWER_CHOICES) else None
     return [
         FollowupsStep(
-            transport, question=question, run_id=claim.run_id, fence=claim.fence, bus=bus, sink=kept, log=log
+            transport,
+            question=question,
+            run_id=claim.run_id,
+            fence=claim.fence,
+            bus=bus,
+            sink=kept,
+            log=log,
+            offer=offered,
         )
     ]
 

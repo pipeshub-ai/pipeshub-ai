@@ -247,6 +247,13 @@ class ChatQuery(BaseModel):
     # project read that answer.
     projectId: str | None = None
     attachments: list[dict[str, Any]] = []
+    # A card reply's option ids beside its `User selections:` text (`card_answers`): `[{questionUuid, optionIds, text?}]`.
+    answers: list[dict[str, Any]] | None = None
+    # Whether text typed after a card answers it, as the server decided when it stored the message (`openCardReply`).
+    openCardReply: bool | None = None
+    # The pick that started a re-answer, as the server resolved it from a block it saved:
+    # `{blockId, options: [{id, recordId?}]}` (`answer_choices.ChosenAnswerChoice`). Set only by Node.
+    answerChoice: dict[str, Any] | None = None
     # AG-UI is the only supported SSE wire protocol. This field is
     # accepted but ignored — `resolve_protocol` always returns "agui".
     protocol: str | None = None
@@ -2951,6 +2958,9 @@ async def _stream_chat_via_agent_loop(
         "codeVectorScope": query_info.codeVectorScope,
         "runId": query_info.runId,
         "aclVersion": query_info.aclVersion,
+        "answers": query_info.answers,
+        "openCardReply": query_info.openCardReply,
+        "answerChoice": query_info.answerChoice,
         "is_service_account": bool(user.get("isServiceAccount")),
         "resolvedFlowRules": resolved.flow if resolved is not None else None,
         "scheduleFiring": scheduled_turn(request.headers),

@@ -69,6 +69,12 @@ NOT_PORTED: dict[str, str] = {
         "today's loop cannot hold a call for a person, so it refuses an external write after a read; the "
         "durable kernel asks the user instead, through FlowGuardedPolicy (UX1, UX3)"
     ),
+    "answer_choice_guard (PRE_TOOL_USE)": (
+        "today's loop notes, as each call is made, whether a turn ran anything but reads, so its answer may offer "
+        "choices. A durable run decides that from its own journaled calls when it ends (``followups``), which a "
+        "resumed attempt cannot lose, so the registry has the guard only for a run that is a re-answer: there it keeps "
+        "every call to reads (``build_hooks``)"
+    ),
     "coding_sandbox_result_propagation (POST_AGENT)": (
         "the scratch rescue reads sandboxes at run end; a durable run's sandboxes do not outlive "
         "its attempt, so a rescue could not be repeated by a re-driven one; each run_code result "
@@ -136,6 +142,12 @@ def build_hooks(
         register_tool_preloading(hooks)
     # What `Agent.__init__` installs: the deadline warning and truncation recovery.
     install_turn_guards(hooks)
+    if run.answer_choice is not None:
+        # A pick from a block of answer choices answers the first question again with reads only: no effect of the first
+        # answer can happen twice. Registered only for such a run, so any other run's hooks are as before.
+        from app.agents.agent_loop.answer_choices import register_answer_choice_guard
+
+        register_answer_choice_guard(hooks, env.context)
     return DurableHooks(hooks, tracker, repeated_reads)
 
 

@@ -329,6 +329,9 @@ export const bindRunViews: HarnessBinder = ({
               AGENT_HARNESS_EXECUTION_SERVICE,
             ),
             bus: activity?.bus ?? null,
+            ...(dependencies.recordAccess !== undefined
+              ? { recordAccess: dependencies.recordAccess }
+              : {}),
             logger,
           }),
       )

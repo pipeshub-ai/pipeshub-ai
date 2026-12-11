@@ -28,10 +28,12 @@ import {
 import { RunAdmissionService } from '../application/run-admission-service';
 import { SharedCitationService } from '../application/shared-citations';
 import { WorkerFeatureAvailability } from '../application/worker-feature-availability';
+import type { ChosenRecordIdsSource } from '../domain/chosen-records';
 import { profileExecutor } from '../domain/run-spec';
 import { EngineProfileCeilings } from '../ports/engine-profiles';
 import { Logger } from '../../../libs/services/logger.service';
 import { AgentAccessPolicy } from '../ports/agent-access';
+import { harnessEditionOf } from '../edition';
 import { boundOrNull, HarnessBinder } from './context';
 import { groupAccessOf, withGroupAccess } from './group-access';
 import {
@@ -241,6 +243,10 @@ export const bindRunAdmission: HarnessBinder = ({
                 ),
               }
             : {}),
+          // The records the configured source says were chosen for the conversation: none unless it supplies a source.
+          ...optionalChosenRecordIds(
+            harnessEditionOf(container).chosenRecordIds,
+          ),
           // UX3: a project's turn and a worker outage route to legacy, read from the conversation.
           sessions: dependencies.sessions,
           // P9: the run's root span when HARNESS_OTEL is on.
@@ -301,6 +307,12 @@ export const bindRunAdmission: HarnessBinder = ({
     )
     .inSingletonScope();
 };
+
+/** The configured source of chosen records (`HarnessEdition.chosenRecordIds`); none: the option is left out. */
+export const optionalChosenRecordIds = (
+  source: ChosenRecordIdsSource | null,
+): { chosenRecordIds?: ChosenRecordIdsSource } =>
+  source === null ? {} : { chosenRecordIds: source };
 
 const optionalQuotaCaps = (
   quotaCaps: AdmissionQuotaCapsSource | null,

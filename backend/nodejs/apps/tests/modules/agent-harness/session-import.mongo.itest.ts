@@ -42,6 +42,7 @@ import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
 import { testCipher } from './support/data-protection';
 import { createHash } from 'crypto';
+import { NO_RECORD_OPTIONS } from '../../../src/libs/utils/card-options-access';
 import { asRequestUser } from '../../helpers/request-org-context';
 
 const V2 = { ...HARNESS_ENABLED, harnessMajor: 2 as const };
@@ -70,7 +71,7 @@ const legacyMessages = (turns: Turn[]): IMessage[] =>
 /** What the legacy stream sends Python as history for this conversation now. */
 const legacyHistory = async (sessionId: string) =>
   JSON.parse(
-    JSON.stringify(formatPreviousConversations(await sessionMessages(sessionId))),
+    JSON.stringify(formatPreviousConversations(await sessionMessages(sessionId), NO_RECORD_OPTIONS)),
   ) as Array<Record<string, unknown>>;
 
 interface Imported {

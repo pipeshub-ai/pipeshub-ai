@@ -87,6 +87,7 @@ import {
 import {
   Followup,
   FollowupsWrite,
+  storedFollowups,
 } from '../../../../modules/agent-harness/domain/followups';
 import {
   PreparedJournalAppend,
@@ -2177,7 +2178,7 @@ export class PgExecutionStore
     runId: string,
     followups: readonly Followup[],
   ): Promise<FollowupsWrite | null> {
-    const stored = followups.map(({ text }) => ({ text }));
+    const stored = storedFollowups(followups);
     return inOrgRead(
       orgId,
       async (k) => {
@@ -2196,6 +2197,30 @@ export class PgExecutionStore
       },
       true,
     );
+  }
+
+  async findAnswerChoices(
+    orgId: string,
+    sessionId: string,
+    blockId: string,
+  ): Promise<{ run: HarnessRun; picked: boolean } | null> {
+    return inOrgRead(orgId, async (k) => {
+      const [doc] = await runDocs(
+        k,
+        `/* pipeshub:harness.runs_answer_choices */ SELECT doc FROM harness.runs
+          WHERE org_id = $1 AND session_id = $2 AND status = 'completed'
+            AND doc->'followups' @> $3::jsonb
+          ORDER BY updated_at DESC, run_id LIMIT 1`,
+        [
+          orgId,
+          sessionId,
+          JSON.stringify([{ kind: 'answer_choices', id: blockId }]),
+        ],
+      );
+      if (doc === undefined) return null;
+      const run = toRun(doc);
+      return { run, picked: run.answerChoicePicked === blockId };
+    });
   }
 
   async readEnding(orgId: string, runId: string): Promise<RunEnding | null> {

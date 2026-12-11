@@ -49,6 +49,25 @@ def _user_key_of(user_info: Any) -> str:  # noqa: ANN401
     return ""
 
 
+def _card_answers(raw: Any) -> tuple[Any, ...]:  # noqa: ANN401 - request JSON
+    from app.agents.agent_loop.card_answers import parse_card_answers
+
+    return parse_card_answers(raw)
+
+
+def _answer_choice(raw: Any) -> Any:  # noqa: ANN401 - request JSON
+    """The pick Node sent. One that is present but does not parse still makes a re-answer (read-only, nothing
+    applied): a turn started by a pick never runs with every tool."""
+    from app.agents.agent_loop.answer_choices import (
+        ChosenAnswerChoice,
+        parse_chosen_answer_choice,
+    )
+
+    if raw is None:
+        return None
+    return parse_chosen_answer_choice(raw) or ChosenAnswerChoice("", ())
+
+
 def _tool_approval_answer(raw: Any) -> Any:  # noqa: ANN401
     """The request's answer to an approval card, or None when it has none or it's malformed."""
     if not isinstance(raw, dict):
@@ -253,6 +272,15 @@ class AgentContext(BaseModel):
     is_assistant: bool = False
     chat_streaming: bool = True
     tool_approval: Any = None
+    # A card reply's option ids (`card_answers.CardAnswer`), as sent; the build keeps them only once they check
+    # against a card the history showed.
+    card_answers: tuple[Any, ...] = ()
+    # Whether text typed after a card answers it, as the server decided when it stored the message; None: not decided
+    # (the card's expiry is read against the clock).
+    open_card_reply: bool | None = None
+    # The pick that started this turn (`answer_choices.ChosenAnswerChoice`): the turn answers the question again
+    # with that choice applied, and only read-only tools may run.
+    answer_choice: Any = None
     # A turn a schedule fired (ADR-SCH-02 D4): its firing, and until when an ask may wait for the person (epoch s).
     schedule_firing_id: str | None = None
     ask_deadline: float | None = None
@@ -641,6 +669,9 @@ class AgentContext(BaseModel):
             is_assistant=bool(state.get("is_assistant_chat", False)),
             chat_streaming=state.get("chat_streaming", True) is not False,
             tool_approval=_tool_approval_answer(state.get("tool_approval")),
+            card_answers=_card_answers(state.get("card_answers")),
+            open_card_reply=state.get("open_card_reply") if isinstance(state.get("open_card_reply"), bool) else None,
+            answer_choice=_answer_choice(state.get("answer_choice")),
             schedule_firing_id=firing_id if isinstance(firing_id, str) else None,
             ask_deadline=ask_deadline,
             previous_conversations=state.get("previous_conversations") or [],

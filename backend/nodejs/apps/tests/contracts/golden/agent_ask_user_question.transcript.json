@@ -129,6 +129,45 @@
       "runId": "node-uuid-1",
       "citations": [],
       "followUpQuestions": [],
+      "tools": [
+        {
+          "toolName": "ask_user_question",
+          "toolResult": {
+            "name": "ask_user_question",
+            "userIntent": "The user wants a report but did not say which region.",
+            "questions": [
+              {
+                "uuid": "uuid-4",
+                "question": "Which region should the report cover?",
+                "options": [
+                  {
+                    "id": "opt_north_america",
+                    "label": "North America",
+                    "isUserInput": false
+                  },
+                  {
+                    "id": "opt_europe",
+                    "label": "Europe",
+                    "isUserInput": false
+                  },
+                  {
+                    "id": "opt_asia_pacific",
+                    "label": "Asia Pacific",
+                    "isUserInput": false
+                  },
+                  {
+                    "id": "opt_enter_a_region",
+                    "label": "Enter a region",
+                    "isUserInput": true
+                  }
+                ],
+                "multiSelect": false
+              }
+            ],
+            "expiresAt": "<timestamp>"
+          }
+        }
+      ],
       "parts": [
         {
           "type": "text",
@@ -155,7 +194,6 @@
       "feedback": [],
       "attachments": [],
       "referenceData": [],
-      "tools": [],
       "reasoning": []
     }
   ]

@@ -4207,6 +4207,7 @@
         "on": "开启",
         "off": "关闭"
       },
+      "documentChoiceNotice": "识别同一文档的不同版本和副本，并询问使用哪一个，属于 Enterprise Edition 的功能。",
       "durableNotice": {
         "title": "代理框架（Beta）现已可用",
         "body": "此服务器可以在代理框架上运行代理聊天。该功能处于 Beta 阶段，默认关闭：在管理员于 Labs 中开启 Agent harness 之前，组织中的所有人都使用经典聊天。开启后，用户会看到以下变化：",
@@ -9660,6 +9661,7 @@
       "modelSwitched": "常用的 AI 模型没有响应，因此此回答由 {{model}} 撰写。",
       "engineSwitched": "你所在组织已关闭 {{off}}，因此此任务的编码工作使用了 {{engine}}。",
       "sandboxQueued": "此任务在运行前排队等待了空闲的沙盒。",
+      "chosenRecordsUnavailable": "无法为此回答加载之前的选择。",
       "mcpUnused": {
         "signIn_one": "此回答未使用 {{names}}：请先登录。",
         "notApproved_one": "此回答未使用 {{names}}：管理员尚未批准其任何工具。",
@@ -11388,6 +11390,9 @@
     "deniedTitle": "未关联任何内容",
     "deniedLine": "链接已取消。你可以关闭此页面。",
     "otherOrg": "此链接属于另一个组织。请登录发送此链接的 Slack 机器人所属组织的 PipesHub 账户。"
+  },
+  "answerChoices": {
+    "option": "选项 {{number}}"
   },
   "search": {
     "provenance": {

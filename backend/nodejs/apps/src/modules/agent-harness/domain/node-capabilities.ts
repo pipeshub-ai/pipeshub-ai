@@ -150,6 +150,12 @@ export const ATTACHMENT_TOO_LARGE_FEATURE = 'attachment_too_large';
 export const ATTACHMENT_COUNT_FEATURE = 'attachment_count';
 
 /**
+ * A `followups` item of kind `answer_choices` (`POST …/internal/runs/{runId}/followups`): a block of choices under the
+ * answer, as ids and a label, kept with the run. Without it the worker sends the suggested questions alone, as before.
+ */
+export const FOLLOWUPS_ANSWER_CHOICES_FEATURE = 'followups_answer_choices';
+
+/**
  * `interaction.explained` carrying `notApprovable`: an ask the server already knows an Approve can't run (a shared
  * chat whose run read sources not everyone in it can open). The card offers Deny only, and a decision approving it
  * is refused. Without it the worker sends the ask as before and its gate refuses the call after an Approve.
@@ -191,6 +197,7 @@ export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
     SKIPPED_INPUTS_FEATURE,
     ATTACHMENT_TOO_LARGE_FEATURE,
     ATTACHMENT_COUNT_FEATURE,
+    FOLLOWUPS_ANSWER_CHOICES_FEATURE,
     CAPABILITY_ANNOUNCEMENTS_FEATURE,
     APPROVAL_NOT_APPROVABLE_FEATURE,
   ],

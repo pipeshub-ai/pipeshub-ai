@@ -31,7 +31,7 @@ from harness_core.kernel.durable.audience import HistoryAudience, project_turns
 from harness_core.workspace.forks import principal_workspace_id
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Mapping, Sequence
 
     from pydantic import RootModel
 
@@ -202,6 +202,13 @@ class RunContext(_Frozen):
     # D-LAZY-5 (R31HOT2): the first-use pins a child's parent carried, per instance: each tool by the server's own name
     # at the digest the parent's listing served. Such a server is the run's at that pin from the start.
     mcp_carried_pins: dict[str, dict[str, str]] = {}
+    # The records chosen for the conversation (``x.pipeshub.chosenRecordIds``), derived by Node on the server and carried
+    # unchanged into every child run's spec; ``()``: none. Read as the ids to re-check through the run's own record
+    # access, never as a grant: nothing here widens what the run may read.
+    chosen_record_ids: tuple[str, ...] = ()
+    # ``x.pipeshub.chosenRecordsUnavailable``: the chosen records could not be derived for this run, so ``chosen_record_ids``
+    # is empty and nothing is filtered by them; the run's answer says so. Carried unchanged into every child run's spec.
+    chosen_records_unavailable: bool = False
     # The version-2 pins a claim verifies before it runs (CPS PN-5/PN-6).
     descriptor_pins: tuple[DescriptorPin, ...] = ()
     skills: tuple[str, ...]
@@ -247,6 +254,15 @@ class RunContext(_Frozen):
     include_retrieval_context: bool = False
     # The turn's ``keywordSearchBudget`` (``short`` caps each search's wait for its keyword matches); ``None``: full.
     keyword_search_budget: str | None = None
+    # A card reply's option ids that check against a card the conversation saved (``card_answers.checked_card_answers``),
+    # as ``{questionUuid, optionIds, text?}``; ``()``: none sent, or they did not check (the reply's text is read).
+    card_answers: tuple[dict[str, JsonValue], ...] = ()
+    # Whether the run's text, typed after a card, answers it: decided at the run's admission, when Node stored the
+    # message and decided it the same way, so this run and every later read of the history agree.
+    open_card_reply: bool = False
+    # The pick that started this run (``{blockId, options: [{id, recordId?}]}``, resolved by the server from the block
+    # it saved): the run answers the block's question again, and only read-only tools may run. ``None``: not a pick.
+    answer_choice: dict[str, JsonValue] | None = None
     # The turn's ``filters.people`` / ``filters.types`` and its dates as a time range (``turn_filters``): every
     # knowledge search of the run holds them, inside its knowledge scope.
     turn_filters: dict[str, JsonValue] = {}
@@ -335,6 +351,14 @@ class RunContext(_Frozen):
         snapshot = run.input if run is not None else None
         route = spec.model.policy[0]
         chosen = ext.model
+        history = _visible_history(
+            snapshot.previous_conversations if snapshot is not None else (),
+            ext.audience,
+            spec.principal_ref,
+            answers_only=ext.history is not None,
+        )
+        open_card_reply = _open_card_reply(history, claim.input_text, run.created_at if run is not None else None)
+        checked_answers = _checked_card_answers(snapshot, history, open_card_reply=open_card_reply)
         return cls(
             run_id=claim.run_id,
             org_id=claim.org_id,
@@ -370,6 +394,8 @@ class RunContext(_Frozen):
                 for server in ext.mcp
                 if server.pins
             },
+            chosen_record_ids=_ids(ext.chosen_record_ids),
+            chosen_records_unavailable=ext.chosen_records_unavailable is True,
             descriptor_pins=pinned_descriptors(spec.grants.tools, ext.mcp),
             skills=tuple(skill.name for skill in ext.skills),
             skill_digests={skill.name: skill.bundle_digest for skill in ext.skills},
@@ -395,7 +421,8 @@ class RunContext(_Frozen):
                 },
             ),
             capabilities=dict(claim.capabilities),
-            query=claim.input_text,
+            # A card reply whose ids check is read as the ids say (the saved card's labels), as the streamed turn does.
+            query=_reply_as_its_ids_say(claim.input_text, checked_answers, history),
             record_ids=tuple(snapshot.record_ids) if snapshot is not None else (),
             attachments=tuple(
                 attachment
@@ -416,13 +443,11 @@ class RunContext(_Frozen):
             ),
             deep_research=bool(snapshot is not None and (snapshot.agent_capabilities or {}).get("deepSearch")),
             admitted_at=run.created_at if run is not None else None,
-            previous_conversations=_visible_history(
-                snapshot.previous_conversations if snapshot is not None else (),
-                ext.audience,
-                spec.principal_ref,
-                answers_only=ext.history is not None,
-            ),
+            previous_conversations=history,
             history_answers_only=ext.history is not None,
+            card_answers=checked_answers,
+            open_card_reply=open_card_reply,
+            answer_choice=_answer_choice(snapshot),
             caller_email=snapshot.caller.email if snapshot is not None and snapshot.caller else None,
             caller_display_name=(
                 snapshot.caller.display_name if snapshot is not None and snapshot.caller else None
@@ -517,6 +542,71 @@ def pinned_parent_asks(spec: RunSpec) -> bool:
     parent may be a schedule's run, which nobody watches."""
     extensions: dict[str, dict[str, object]] = spec.extensions or {}
     return extensions.get(PIPESHUB, {}).get("parentAsks") is True
+
+
+def _checked_card_answers(
+    snapshot: RunInputSnapshot | None, history: Sequence[Mapping[str, JsonValue]], *, open_card_reply: bool,
+) -> tuple[dict[str, JsonValue], ...]:
+    """The run's card reply ids, kept only when the run replies to a card and every one checks against a card the saved
+    history showed: a question uuid of that card, an option id of that question (or the card's own "something else" /
+    "no preference"). The ids are the client's; a message that is not a card reply keeps none, and one id that does not
+    check drops the whole set. Text typed rather than tapped is a card reply only while the card is open as of the
+    run's admission (``open_card_reply``), as Node's ``idsMayAnswerACard`` decides it."""
+    if snapshot is None or not snapshot.card_answers:
+        return ()
+    from app.agents.agent_loop.card_answers import (
+        CardAnswer,
+        answers_a_card,
+        checked_card_answers,
+    )
+    from app.agents.agent_loop.resume import is_ask_user_question_resume_query
+
+    if not answers_a_card(history, snapshot.query):
+        return ()
+    if not is_ask_user_question_resume_query(snapshot.query) and not open_card_reply:
+        return ()
+
+    sent = tuple(CardAnswer(a.question_uuid, a.option_ids, a.text) for a in snapshot.card_answers)
+    return tuple(
+        {"questionUuid": a.question_uuid, "optionIds": list(a.option_ids), **({"text": a.text} if a.text else {})}
+        for a in checked_card_answers(history, sent)
+    )
+
+
+def _open_card_reply(history: Sequence[Mapping[str, JsonValue]], text: str, admitted_at: int | None) -> bool:
+    """Whether ``text``, typed after a card, answers it, as of the run's admission (``admitted_at``, epoch ms)."""
+    from app.agents.agent_loop.resume import is_open_card_reply
+
+    at = datetime.fromtimestamp(admitted_at / 1000, tz=UTC) if admitted_at is not None else None
+    return is_open_card_reply([dict(turn) for turn in history], text, now=at)
+
+
+def _reply_as_its_ids_say(
+    text: str, answers: Sequence[Mapping[str, JsonValue]], history: Sequence[Mapping[str, JsonValue]],
+) -> str:
+    """The run's request: a card reply's ``User selections:`` lines rebuilt from the saved card's question and option
+    labels for the checked ids (and the words typed where the card takes them), so a text that names another option
+    reads as the ids say; ``text`` itself when there are no checked ids or they say nothing."""
+    if not answers:
+        return text
+    from app.agents.agent_loop.card_answers import CardAnswer, card_selections_text
+
+    parsed = tuple(
+        CardAnswer(str(a["questionUuid"]), tuple(str(i) for i in a.get("optionIds") or ()), a.get("text"))  # type: ignore[union-attr, arg-type]
+        for a in answers
+    )
+    return card_selections_text(history, parsed, text)
+
+
+def _answer_choice(snapshot: RunInputSnapshot | None) -> dict[str, JsonValue] | None:
+    """The pick this run answers again, as the loop's state carries it (Node resolved it from its saved block)."""
+    pick = snapshot.answer_choice if snapshot is not None else None
+    if pick is None:
+        return None
+    return {
+        "blockId": pick.block_id,
+        "options": [{"id": o.id, **({"recordId": o.record_id} if o.record_id else {})} for o in pick.options],
+    }
 
 
 def _ids(ids: Iterable[RootModel[str]] | None) -> tuple[str, ...]:

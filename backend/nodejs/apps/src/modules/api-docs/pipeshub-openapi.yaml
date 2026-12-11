@@ -4027,7 +4027,7 @@ components:
         features: { type: array, maxItems: 64, items: { type: string } }
     AgentHarnessNodeCapabilities:
       type: object
-      description: What this Node accepts from a worker beyond every v2 Node (UX2), sent with every claim; a worker writes a newer shape only when its claim names it here (approval_reasons, child_labels, child_grants for a child admission carrying inheritedGrants, child_mcp_pins for one carrying mcpPins, command_activity for x.pipeshub.command.finished, followups for POST /agent-harness/internal/runs/{runId}/followups after the run's terminal commit). Older Nodes send none, and a worker then behaves as before those shapes.
+      description: What this Node accepts from a worker beyond every v2 Node (UX2), sent with every claim; a worker writes a newer shape only when its claim names it here (approval_reasons, child_labels, child_grants for a child admission carrying inheritedGrants, child_mcp_pins for one carrying mcpPins, command_activity for x.pipeshub.command.finished, followups for POST /agent-harness/internal/runs/{runId}/followups after the run's terminal commit, followups_answer_choices for a block of answer choices among those items). Older Nodes send none, and a worker then behaves as before those shapes.
       required: [harnessMajor, features]
       properties:
         harnessMajor: { type: integer, enum: [2] }
@@ -4065,14 +4065,39 @@ components:
         saved: { type: integer, minimum: 0, description: Kept as memories }
         waiting: { type: integer, minimum: 0, description: Waiting for review on the Memories page }
         settling: { type: integer, minimum: 0, description: Proposed and not yet settled by the run's ending }
+    AgentHarnessAnswerChoices:
+      type: object
+      description: A block of choices under a completed answer (ids and a label only; a title is never stored). Picking an option sends a follow-up on the same conversation with `answers` naming this block (`questionUuid` is the block `id`, `optionIds` holds one option `id`); the server answers the original question again with read-only tools. A reader sees only the options whose record they can read, and the block is omitted when none is left. A block already picked from answers 409.
+      required: [kind, id, label, options]
+      additionalProperties: false
+      properties:
+        kind: { type: string, enum: [answer_choices] }
+        id: { type: string, minLength: 1, maxLength: 64 }
+        label: { type: string, minLength: 1, maxLength: 200 }
+        options:
+          type: array
+          minItems: 1
+          maxItems: 8
+          description: Option ids are distinct within a block; a block that repeats one is refused, and with it the whole write it came in (400).
+          items:
+            type: object
+            required: [id]
+            additionalProperties: false
+            properties:
+              id: { type: string, minLength: 1, maxLength: 128 }
+              recordId: { type: string, minLength: 1, maxLength: 128, description: "The record this option names, when it names one." }
     AgentHarnessFollowups:
       type: object
       required: [followups]
       properties:
         followups:
           type: array
-          maxItems: 3
-          items: { $ref: '#/components/schemas/AgentHarnessFollowup' }
+          maxItems: 4
+          description: At most three suggested questions and, when the run offered one, a block of answer choices.
+          items:
+            oneOf:
+              - $ref: '#/components/schemas/AgentHarnessFollowup'
+              - $ref: '#/components/schemas/AgentHarnessAnswerChoices'
     AgentHarnessActivityCommand:
       type: object
       description: A command the run ran in its sandbox (run_code's program or an engine's shell command), its output redacted.
@@ -15097,6 +15122,52 @@ components:
                 - planExecute
                 - verification
 
+    CardAnswers:
+      type: array
+      minItems: 1
+      maxItems: 12
+      description: |
+        The options a reply to a question card picked, by id. Send it with the
+        reply's `User selections:` text in `query`, which stays what the model
+        reads: the ids say which option each answer was when two options share
+        a label. Each item names the question by the `uuid` the card gave it.
+        The server checks every id against the card it saved; a set with any id
+        the card does not offer is ignored and the reply is read from its text.
+        Optional: a server that does not read it answers from the text.
+
+        After a card whose options name records, the reply is not read from
+        its text: the stored reply, and what the model reads, is rebuilt from
+        the ids that checked, each picked option written by its number
+        (`Option 2`), so words the client sent about an option are not kept.
+        `__no_preference__` is written as `[No preference]`. Typed words with
+        `__something_else__` are not kept there, so a question answered only
+        that way, and an option whose record the reader cannot open, says only
+        that a choice was made. When the ids do not check there, the reply says
+        only that a choice was made.
+      items:
+        type: object
+        required: [questionUuid, optionIds]
+        properties:
+          questionUuid:
+            type: string
+            minLength: 1
+            maxLength: 64
+            description: The `uuid` of the card question this answers.
+          optionIds:
+            type: array
+            maxItems: 8
+            items:
+              type: string
+              minLength: 1
+              maxLength: 128
+            description: |
+              The ids of the options picked, including the card's own
+              `__something_else__` and `__no_preference__`.
+          text:
+            type: string
+            maxLength: 2000
+            description: What the person typed for an option that takes their own words.
+
     AddMessageRequest:
       type: object
       description: |
@@ -15234,6 +15305,8 @@ components:
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
             leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
             not matched under `summary` until the record is indexed again.
+        answers:
+          $ref: '#/components/schemas/CardAnswers'
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -15510,6 +15583,8 @@ components:
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
             leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
             not matched under `summary` until the record is indexed again.
+        answers:
+          $ref: '#/components/schemas/CardAnswers'
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -15825,6 +15900,33 @@ components:
           items:
             $ref: '#/components/schemas/FollowUpQuestion'
           description: Suggested follow-up questions
+        answers:
+          $ref: '#/components/schemas/CardAnswers'
+        answerChoices:
+          type: object
+          description: |
+            `bot_response`: choices offered under this answer, as ids and a
+            label the server supplies. Absent for a reader who does not own the
+            conversation; options naming a record the reader cannot read are
+            removed, and the block with them when none is left. Choosing one
+            sends a follow-up with `answers: [{questionUuid: <id>, optionIds:
+            [<option id>]}]`.
+          required: [id, label, options]
+          additionalProperties: false
+          properties:
+            id: { type: string, maxLength: 64 }
+            label: { type: string, maxLength: 200 }
+            options:
+              type: array
+              minItems: 1
+              maxItems: 8
+              items:
+                type: object
+                required: [id]
+                additionalProperties: false
+                properties:
+                  id: { type: string, maxLength: 128 }
+                  recordId: { type: string, maxLength: 128 }
         feedback:
           type: array
           items:
@@ -58425,6 +58527,8 @@ paths:
             A tool action must be reconciled by an admin before the run can
             go on: the run ended on that error answer (`needs_reconciliation`),
             which is saved as the conversation's last message with status `Failed`.
+            Or a choice from an answer's choices was already used, or is being
+            used by another request.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -58674,6 +58778,16 @@ paths:
             Answered before the stream opens when the conversation does not
             exist, is deleted, belongs to another user or is an agent
             conversation (`HTTP_NOT_FOUND`, "Conversation not found").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            A choice from an answer's choices was already used, or is being
+            used by another request. A choice is also refused while another
+            task of this conversation is still running (`RUN_ACTIVE`): it was
+            not used, and can be sent again once that task ends.
           content:
             application/json:
               schema:
@@ -65776,6 +65890,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            A choice from an answer's choices was already used, or is being
+            used by another request. A choice is also refused while another
+            task of this conversation is still running (`RUN_ACTIVE`): it was
+            not used, and can be sent again once that task ends.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -66471,6 +66595,8 @@ paths:
             A tool action must be reconciled by an admin before the run can
             go on: the run ended on that error answer (`needs_reconciliation`),
             which is saved as the conversation's last message with status `Failed`.
+            Or a choice from an answer's choices was already used, or is being
+            used by another request.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -95602,8 +95728,12 @@ paths:
                 items:
                   type: array
                   minItems: 1
-                  maxItems: 3
-                  items: { $ref: '#/components/schemas/AgentHarnessFollowup' }
+                  maxItems: 4
+                  description: At most three suggested questions and at most one block of answer choices; the block only when the claim's nodeCapabilities list `followups_answer_choices`.
+                  items:
+                    oneOf:
+                      - $ref: '#/components/schemas/AgentHarnessFollowup'
+                      - $ref: '#/components/schemas/AgentHarnessAnswerChoices'
       responses:
         '200':
           description: What the run stores (the first write's items)

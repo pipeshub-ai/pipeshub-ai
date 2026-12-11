@@ -10,9 +10,11 @@ import { engineActionChips, engineSummaryFromTimeline, toFollowups } from '../..
 import { useRunFollowups } from '../../hooks/use-run-followups';
 import { useRunTimeline } from '../../hooks/use-run-timeline';
 import { useChatStore } from '../../store';
+import { AnswerChoicesSlot } from './answer-choices-slot';
 import { useActivityPanelStore } from '../activity-panel/activity-panel-store';
 import { useActivityRun } from '../activity-panel/use-activity-run';
 import { useAnswerSlotId } from './answer-slot-scope';
+import type { CitationMaps } from './response-tabs/citations/types';
 
 function fillComposer(text: string): void {
   useCommandStore.getState().dispatch(FILL_COMPOSER_COMMAND, { text });
@@ -52,10 +54,10 @@ function Chip({ icon, label, describedBy, onClick }: { icon: string; label: stri
 /**
  * Suggested next steps under the latest answer (UX5 D-6): the run's own
  * follow-up questions and, for an engine run, actions from what it did.
- * Rendered by the message list for the latest completed answer only. The
- * questions arrive after the run ended, so they may appear a little later.
+ * Rendered by the message list for the latest completed answer only, with that answer's citations (the only source
+ * of a choice's name). The questions arrive after the run ended, so they may appear a little later.
  */
-export function FollowupChips() {
+export function FollowupChips({ citationMaps }: { citationMaps?: CitationMaps } = {}) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const hintId = useId();
@@ -78,11 +80,15 @@ export function FollowupChips() {
   const current = timeline && run && timeline.runId === run.runId ? timeline : null;
   const followups = toFollowups([...offered, ...(current?.followups ?? [])]).map(({ text }) => text);
   const actions = current ? engineActionChips(engineSummaryFromTimeline(current)) : [];
+  // The run's block of choices, as the server resolved it for this reader (a pick sends the block and option ids).
+  const choices = offered.choices;
 
-  if (isStreaming || (!followups.length && !actions.length)) return null;
+  if (isStreaming) return null;
+  if (!followups.length && !actions.length) return choices ? <AnswerChoicesSlot block={choices} citationMaps={citationMaps} /> : null;
 
   return (
     <Flex direction="column" gap="2" style={{ marginTop: 'var(--space-4)' }} data-testid="followup-chips">
+      {choices ? <AnswerChoicesSlot block={choices} citationMaps={citationMaps} /> : null}
       <Text size="1" color="gray" weight="medium">
         {t('followups.title')}
       </Text>

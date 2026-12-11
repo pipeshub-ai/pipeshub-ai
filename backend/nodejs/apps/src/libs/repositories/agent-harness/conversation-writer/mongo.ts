@@ -21,7 +21,10 @@ import {
   getMessages,
   REGENERATE_TAIL_MESSAGES,
   RunFailureFields,
+  turnCardOf,
+  withTurnCard,
 } from '../../../../modules/enterprise_search/utils/utils';
+import { storedCardForm } from '../../../utils/card-options-access';
 import { MongoTx } from '../../mongo';
 import type {
   CitationDto,
@@ -79,6 +82,10 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
           typeof buildUserQueryMessage
         >[3],
         turn.command,
+        turn.openCardReply !== undefined
+          ? { openCardReply: turn.openCardReply }
+          : undefined,
+        turn.answers,
       ),
       _id: messageId,
       ...(turn.senderId !== undefined
@@ -158,6 +165,8 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         Record<string, unknown>
       >,
       ...(question.command ? { command: question.command } : {}),
+      // Asked again, a card reply keeps the option ids it was checked and saved with.
+      ...(question.answers?.length ? { answers: question.answers } : {}),
     };
   }
 
@@ -192,7 +201,11 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
           messageType: 'tool_call',
           content: '',
           tools: [
-            { toolName: 'ask_user_question', toolResult: question.toolData },
+            {
+              toolName: 'ask_user_question',
+              // Stored with no text taken from a record.
+              toolResult: storedCardForm(question.toolData),
+            },
           ],
           createdAt: new Date(),
           updatedAt: new Date(),
@@ -243,11 +256,15 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
           metadata: { ...citation.metadata, orgId: run.orgId },
         }),
     );
-    const answer = buildAIResponseMessage(
-      { data, statusCode: 200 },
-      // The answer refers to its citations by id; the documents are saved below, in the same transaction.
-      citations.map((citation) => citationDto(citation)),
-      modelInfo,
+    // The card the turn asked goes on its answer too, so the answer read alone still has it.
+    const answer = withTurnCard(
+      buildAIResponseMessage(
+        { data, statusCode: 200 },
+        // The answer refers to its citations by id; the documents are saved below, in the same transaction.
+        citations.map((citation) => citationDto(citation)),
+        modelInfo,
+      ),
+      turnCardOf(questions),
     );
     // An answer classified as a failure is stored as an `error` answer and carries its run too (LC2FIX).
     if (

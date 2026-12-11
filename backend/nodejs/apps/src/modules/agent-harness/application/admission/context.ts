@@ -1,3 +1,4 @@
+import type { ChosenRecordsPin } from '../../domain/chosen-records';
 import type { AccessGroupsPolicy } from '../../../control-plane';
 import type { Heads, ResolvedRunConfig } from '../../../control-plane';
 import type { RunSurface } from '../../domain/admission';
@@ -135,6 +136,13 @@ export interface PolicyContext {
   outputLocale?: string;
   /** R33JGAPS-FU-1: a live worker reads the input's `keywordSearchBudget`; otherwise the run is admitted without it. */
   keywordSearchBudget?: boolean;
+  /** A live worker reads the input's `cardAnswers` (`card_answers`); otherwise the run is admitted without them and reads the reply's text. */
+  cardAnswers?: boolean;
+  /**
+   * A live worker reads `x.pipeshub.chosenRecordIds` and the conversation has chosen records, or the source failed:
+   * what this admission read, which the run requires `chosen_records` for and its claim pins.
+   */
+  chosenRecords?: ChosenRecordsPin;
   /**
    * G-41: the org's group access section as this admission read it (null: none), so its engine and model checks
    * read it once; undefined until the harness access step ran, or where no group access is composed.

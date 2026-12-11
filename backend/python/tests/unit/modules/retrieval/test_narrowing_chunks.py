@@ -267,10 +267,17 @@ class TestChunksRunOneSearchEach:
     async def test_the_caller_and_the_search_options_reach_every_search_the_chunks_make(self, service) -> None:
         plan = _narrowing(values=["x"], chunks=[["c1"], ["c2"]])
         seen = []
+        sink = object()
 
-        async def once(*a: object, _narrowing: VectorNarrowing | None = None, _chunk_sink: dict | None = None, **k: object) -> dict:
+        deadlines: list[object] = []
+
+        async def once(
+            *a: object, _narrowing: VectorNarrowing | None = None, _chunk_sink: dict | None = None, _deadline: object = None,
+            **k: object,
+        ) -> dict:
             if _chunk_sink is not None:
                 _chunk_sink["narrowing"] = plan
+            deadlines.append(_deadline)
             seen.append((tuple(_narrowing.values) if _narrowing else ("c1",), a, dict(k)))
             vals = seen[-1][0]
             return _answer([_hit(f"p{vals[0]}", 0.5, f"r{vals[0]}")])
@@ -279,7 +286,7 @@ class TestChunksRunOneSearchEach:
         await service.search_with_filters(
             queries=["q"], user_id="u1", org_id="o1", filter_groups={"projectApps": ["a"]}, limit=7,
             virtual_record_ids_from_tool=["v9"], knowledge_search=True, time_range={"from": 1}, caller_user_id="creator-1",
-            code_vector_scope="summary",
+            code_vector_scope="summary", cache_pin="pin-1", call_id="call-1", admission_sink=sink,
         )
         assert [v for v, _, _ in seen][:2] == [("c1",), ("c2",)] and len(seen) == 3, "two chunks and the final search"
         for _, a, k in seen:
@@ -287,7 +294,11 @@ class TestChunksRunOneSearchEach:
             assert k == {
                 "knowledge_search": True, "time_range": {"from": 1}, "caller_user_id": "creator-1",
                 "people_self_user_id": None, "scope_flights": None, "code_vector_scope": "summary",
+                # One call: every chunk is admitted under the same call id and reports to the same sink.
+                "cache_pin": "pin-1", "call_id": "call-1", "admission_sink": sink,
             }
+        # Every search the chunks make ends its review before the one deadline they share.
+        assert len(set(deadlines)) == 1 and isinstance(deadlines[0], float)
         # The question a Private-mode search is evidence for reaches every chunk's search and the final one too.
         seen.clear()
         await service.search_with_filters(queries=["q"], user_id="u1", org_id="o1", evidence_for="what changed in May")

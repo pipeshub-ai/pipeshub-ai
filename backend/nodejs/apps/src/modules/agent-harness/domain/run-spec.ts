@@ -38,6 +38,7 @@ import {
   isDurableChatMode,
   modeMaxChildren,
 } from './rollout';
+import { classifyChosenRecordIds } from './chosen-records';
 import { legacySkillPinDigest } from './skill-bundle';
 import { pinnedBudgets, workTokens } from './pin-shadow';
 import {
@@ -123,6 +124,17 @@ export interface SpecSubject {
    * engine run pins no image (its worker uses the image the broker has).
    */
   engineImages?: ReadonlyMap<string, string> | null;
+  /**
+   * The records chosen for the conversation, as the run's admission read them from the configured source (never a
+   * request's); pinned as `x.pipeshub.chosenRecordIds` only on a run admitted to require `chosen_records`. Null or
+   * absent: none.
+   */
+  chosenRecordIds?: readonly string[] | null;
+  /**
+   * The configured source failed, or answered something the contract refuses, when the set was read at this claim:
+   * pinned as `x.pipeshub.chosenRecordsUnavailable`, on the same terms as `chosenRecordIds` and never together with it.
+   */
+  chosenRecordsUnavailable?: boolean;
 }
 
 export type RunSpecResolver = (
@@ -394,6 +406,14 @@ export const DELIVERABLE_PIN_FEATURE = 'deliverable_pin' as const;
  * live worker advertises it, and such a run requires it. No run admitted before it pinned one.
  */
 export const MODEL_FALLBACK_FEATURE = 'model_fallback' as const;
+
+/**
+ * A spec carrying the records a person chose for the conversation (`x.pipeshub.chosenRecordIds`, see
+ * `domain/chosen-records.ts`) or the marker that they could not be derived (`x.pipeshub.chosenRecordsUnavailable`); an
+ * older worker's strict model refuses either field. A run, root or child, whose spec carries one requires it, and a
+ * spec carries one only while a live worker reads it.
+ */
+export const CHOSEN_RECORDS_FEATURE = 'chosen_records' as const;
 
 /** The `/pipeshub` contract version this release's engine images declare (CONTRACT-V1). */
 export const PIPESHUB_CONTRACT_VERSION: number = PIPESHUB_CONTRACT.version;
@@ -929,6 +949,18 @@ export function resolveRunSpec(
       : null;
   const { mcp } = granted;
   const tools = withPullRequestGrant(granted.tools, repository);
+  const readsChosen = (run.requires?.features ?? []).includes(
+    CHOSEN_RECORDS_FEATURE,
+  );
+  const chosen = readsChosen
+    ? classifyChosenRecordIds(subject.chosenRecordIds)
+    : ({ kind: 'none' } as const);
+  const chosenRecordIds = chosen.kind === 'ids' ? chosen.ids : undefined;
+  // A set that cannot be used is never taken for "none": the spec says so (the run's answer carries a notice).
+  const chosenRecordsUnavailable =
+    readsChosen &&
+    (chosen.kind === 'unavailable' ||
+      (chosen.kind === 'none' && subject.chosenRecordsUnavailable === true));
 
   const extension: PipeshubRunSpecExtension = {
     ...(definition !== null
@@ -1005,6 +1037,11 @@ export function resolveRunSpec(
     subject.resolved !== null &&
     (run.requires?.features ?? []).includes(RESOLVED_CONFIG_FEATURE)
       ? { resolved: structuredClone(subject.resolved) }
+      : {}),
+    // Only a worker that reads it claims a run that carries it; the set is the configured source's, never the request's.
+    ...(chosenRecordIds !== undefined ? { chosenRecordIds } : {}),
+    ...(chosenRecordsUnavailable
+      ? { chosenRecordsUnavailable: true as const }
       : {}),
   };
   const releasePinned = (run.requires?.features ?? []).includes(

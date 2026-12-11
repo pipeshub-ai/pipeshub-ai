@@ -12,7 +12,7 @@ import {
   JournalPayloadMissingError,
 } from '../domain/errors';
 import { HarnessRun, RunStatus } from '../domain/execution';
-import { Followup } from '../domain/followups';
+import { Followup, textFollowups } from '../domain/followups';
 import { ActivityPanelSetting } from '../ports/activity-panel';
 import { SessionExecutionScope } from '../ports/chat-session-repository';
 import { JournalStore } from '../ports/journal-store';
@@ -252,7 +252,7 @@ class ActivityStream implements ActivityStreamHandle {
     private readonly authorization?: string,
   ) {
     this.runStatus = run.status;
-    this.followups = run.followups ?? [];
+    this.followups = textFollowups(run.followups);
     this.live = emptyActivity(run.runId);
     this.current = this.live;
     this.fold = new ActivityFold({
@@ -398,7 +398,7 @@ class ActivityStream implements ActivityStreamHandle {
     const now = await this.deps.executions.get(this.run.orgId, this.run.runId);
     if (now !== null) {
       this.runStatus = now.status;
-      this.followups = now.followups ?? [];
+      this.followups = textFollowups(now.followups);
     }
     return true;
   }

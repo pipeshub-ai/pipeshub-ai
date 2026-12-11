@@ -1,3 +1,15 @@
+import { answerChoicesOf } from '../../../libs/utils/answer-choices';
+import {
+  type CardOptionAccess,
+  checkedCardAnswers,
+  idsMayAnswerACard,
+  openCardReply,
+  readableCardReply,
+  readableHistoryToolResults,
+  rowsBefore,
+  storedCardForm,
+  storedCardReply,
+} from '../../../libs/utils/card-options-access';
 import { parseTurnLabel } from '../../agent-harness/domain/turn-labels';
 import {
   couldNotDoOf,
@@ -39,6 +51,7 @@ import {
   AIServiceResponse,
   IAIModel,
   IAppliedFilters,
+  ICardAnswer,
   IChatAttachmentRef,
   IChatSession,
   StoredId,
@@ -193,6 +206,51 @@ export const extractModelInfo = (
 };
 export { conversationTitleFromQuery } from './quoted-selection';
 
+/**
+ * The option ids of a card reply as far as they can be trusted: every one must be an option of a card (or a saved
+ * block) of this conversation, else none is kept and the reply stays its text. Read from the conversation's saved
+ * messages, so an id the client made up is never stored or passed on. With them, the reply's text as it may be stored
+ * (`storedCardReply`): after a card of records it says the picked options by number, never what a client wrote.
+ */
+export const keptCardReply = async (
+  sessionId: string,
+  orgId: string,
+  query: string,
+  answers: ICardAnswer[] | undefined,
+  tx?: Tx | null,
+): Promise<{
+  answers: ICardAnswer[] | undefined;
+  query: string;
+  openCardReply: boolean | undefined;
+}> => {
+  const messages = await getMessages(sessionId, { orgId }, tx);
+  const open = openCardReply(
+    rowsBefore(messages, messages.length).rows,
+    query,
+    Date.now(),
+  );
+  const kept =
+    answers === undefined ||
+    answers.length === 0 ||
+    !idsMayAnswerACard(query, open)
+      ? undefined
+      : checkedCardAnswers(messages, answers);
+  return {
+    answers: kept,
+    query: storedCardReply(messages, query, kept),
+    openCardReply: open,
+  };
+};
+
+/** Puts the checked option ids on the request body, or removes them when none is kept. */
+export const setCardAnswers = (
+  body: Record<string, unknown>,
+  kept: ICardAnswer[] | undefined,
+): void => {
+  if (kept === undefined) Reflect.deleteProperty(body, 'answers');
+  else body.answers = kept;
+};
+
 /** Who wrote a `user_query` row, and any other fields it is stored with. */
 export type UserQueryAuthorship = Partial<IMessage>;
 
@@ -205,6 +263,7 @@ export const buildUserQueryMessage = (
   attachments?: IChatAttachmentRef[],
   command?: RunCommand,
   authorship?: UserQueryAuthorship,
+  answers?: ICardAnswer[],
   // A question carries no citations, so the row suits both the conversation's and the repository's message types.
 ): Omit<IMessage, 'citations'> => ({
   messageType: 'user_query',
@@ -215,6 +274,7 @@ export const buildUserQueryMessage = (
   ...(attachments && attachments.length > 0 ? { attachments } : {}),
   ...(command !== undefined ? { command } : {}),
   ...definedFields(authorship),
+  ...(answers && answers.length > 0 ? { answers } : {}),
   createdAt: new Date(),
   updatedAt: new Date(),
 });
@@ -1243,6 +1303,7 @@ export const buildAIResponseMessage = (
     ...cutShortBy(data),
     ...(data.runOutcome !== undefined ? { runOutcome: data.runOutcome } : {}),
     ...notFoundOf(data as unknown as Record<string, unknown>),
+    ...answerChoicesOf(data as unknown as Record<string, unknown>),
     ...couldNotDoOf(data as unknown as Record<string, unknown>),
     followUpQuestions:
       data.followUpQuestions?.map((q) => ({
@@ -1320,12 +1381,14 @@ export const buildAIResponseMessage = (
 };
 
 /**
- * Stamp the questions payload onto the regenerated bot row itself.
+ * Stamp the questions payload onto the bot row of the turn that asked it.
  *
  * Regeneration replaces the bot message wholesale (see updateMessageById), so
  * the `tool_call` row saved alongside it is the only other copy — carrying it
  * here as well means a reload restores the card even if that sibling row is
- * missing (older conversations, a failed append).
+ * missing (older conversations, a failed append). Every other card turn stamps
+ * it too, so history read one message at a time (a durable run's import) still
+ * has the whole saved card, with its expiry, however long it is.
  */
 export const attachAskUserQuestionToMessage = (
   message: IMessage,
@@ -1339,10 +1402,34 @@ export const attachAskUserQuestionToMessage = (
     ...existingTools.filter(
       (tool) => !tool.toolName?.includes('ask_user_question'),
     ),
-    { toolName: 'ask_user_question', toolResult: payload },
+    // Stored with no text taken from a record (`storedCardForm`).
+    { toolName: 'ask_user_question', toolResult: storedCardForm(payload) },
   ];
   return message;
 };
+
+/** The card a turn's saved `tool_call` rows hold: the last one, as the turn's current question. */
+export const turnCardOf = (
+  rows: ReadonlyArray<Pick<IMessage, 'tools'>>,
+): unknown => {
+  let card: unknown;
+  for (const row of rows) {
+    for (const tool of row.tools ?? []) {
+      if (tool.toolName.includes('ask_user_question') && tool.toolResult)
+        card = tool.toolResult;
+    }
+  }
+  return card;
+};
+
+/** `message` with the turn's card on it when it is an answer (an error answer carries none). */
+export const withTurnCard = <M extends IMessage>(
+  message: M,
+  card: unknown,
+): M =>
+  message.messageType === 'bot_response'
+    ? (attachAskUserQuestionToMessage(message, card) as M)
+    : message;
 
 // Reconstructs a bot turn's tool activity for `previousConversations[i].
 // tool_results`, in the exact shape `_convert_conversation_turn`
@@ -1353,6 +1440,27 @@ export const attachAskUserQuestionToMessage = (
 // full-payload tool-results field: resending untruncated external tool
 // output over the wire is exactly what `_tool_names_from_state` (Python,
 // agent_loop/respond.py) deliberately stopped doing.
+const isAskToolName = (name: string | undefined): boolean =>
+  name?.includes('ask_user_question') === true;
+
+/**
+ * The card a question call's part holds, as JSON text: its result preview when that parses as a card
+ * (`{questions: [...]}`, not cut short), else undefined.
+ */
+const askCardText = (part: IMessagePart): string | undefined => {
+  if (!isAskToolName(part.toolName) || !part.resultPreview) return undefined;
+  try {
+    const value: unknown = JSON.parse(part.resultPreview);
+    return typeof value === 'object' &&
+      value !== null &&
+      Array.isArray((value as { questions?: unknown }).questions)
+      ? part.resultPreview
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 const toolResultsFromParts = (parts?: IMessagePart[]): PreviousToolResult[] => {
   if (!parts || parts.length === 0) {
     return [];
@@ -1382,7 +1490,8 @@ const toolResultsFromParts = (parts?: IMessagePart[]): PreviousToolResult[] => {
         tool_id: part.toolCallId,
         tool_name: part.toolName,
         ...(args && { args }),
-        result: part.resultSummary || part.resultPreview || '',
+        result:
+          askCardText(part) ?? (part.resultSummary || part.resultPreview || ''),
         ...(part.resultSummary && { result_summary: part.resultSummary }),
         // A blocked call, or one still waiting for approval, never ran: replaying it as a
         // success would tell the next turn it had.
@@ -1445,22 +1554,35 @@ const askResultsForTurn = (
     : [];
 };
 
-/**
- * The questions a bot turn asked that its own `parts` do not already carry
- * (#3592: the questions row is a sibling of the answer; a resume needs it on
- * this turn).
- */
+/** The questions a bot turn asked, as saved beside it (#3592: the questions row is a sibling of the answer). */
 const turnAskToolResults = (
   messages: IMessage[],
   botIndex: number,
+): PreviousToolResult[] =>
+  messages[botIndex]?.messageType === 'bot_response'
+    ? askResultsForTurn(messages, botIndex)
+    : [];
+
+/**
+ * A turn's tool rows with its saved card. When the turn's own `parts` hold the question call, that call's row carries
+ * the saved card as its result (the part keeps only a summary, and the saved copy has the card's expiry), so a later
+ * turn can match a reply to the card by question and option ids. Otherwise the saved card is added as a row of its
+ * own.
+ */
+const withSavedCard = (
+  own: PreviousToolResult[],
+  saved: PreviousToolResult[],
 ): PreviousToolResult[] => {
-  const msg = messages[botIndex];
-  if (msg?.messageType !== 'bot_response') return [];
-  const own = toolResultsFromParts(msg.parts);
-  if (own.some((row) => row.tool_name?.includes('ask_user_question'))) {
-    return [];
-  }
-  return askResultsForTurn(messages, botIndex);
+  const card = saved[saved.length - 1];
+  if (card === undefined) return own;
+  let last = -1;
+  own.forEach((row, index) => {
+    if (isAskToolName(row.tool_name)) last = index;
+  });
+  if (last < 0) return [...own, ...saved];
+  return own.map((row, index) =>
+    index === last ? { ...row, result: card.result } : row,
+  );
 };
 
 /** Why a history turn is not a whole answer: the user stopped it, or the turn failed before one. */
@@ -1473,6 +1595,8 @@ export type HistoryTurn = {
   sender?: string;
   attachments?: NonNullable<IMessage['attachments']>;
   referenceData?: NonNullable<IMessage['referenceData']>;
+  answers?: NonNullable<IMessage['answers']>;
+  openCardReply?: boolean;
   tool_results?: PreviousToolResult[];
   status?: HistoryTurnStatus;
   modelKey?: string;
@@ -1484,11 +1608,16 @@ export type HistoryTurn = {
 const historyTurn = (
   msg: IMessage,
   parts: IMessagePart[] | undefined,
+  access: CardOptionAccess,
   askResults: PreviousToolResult[] = [],
 ): HistoryTurn => {
+  // Every card a turn carries, from its parts or saved beside it, shows the model only what the reader may read.
   const toolResults =
     msg.messageType === 'bot_response'
-      ? [...toolResultsFromParts(parts), ...askResults]
+      ? readableHistoryToolResults(
+          withSavedCard(toolResultsFromParts(parts), askResults),
+          access,
+        )
       : [];
   return {
     content: msg.content,
@@ -1502,6 +1631,15 @@ const historyTurn = (
     ...(msg.attachments &&
       msg.attachments.length > 0 && {
         attachments: msg.attachments,
+      }),
+    // A card reply's option ids, so a later turn matches it to its card by question, not by label.
+    ...(msg.messageType === 'user_query' &&
+      msg.answers &&
+      msg.answers.length > 0 && { answers: msg.answers }),
+    // Whether text typed after a card answered it, as decided when the message was stored (`openCardReply`).
+    ...(msg.messageType === 'user_query' &&
+      typeof msg.openCardReply === 'boolean' && {
+        openCardReply: msg.openCardReply,
       }),
     // Include referenceData for follow-up queries (IDs from tool responses)
     ...(msg.referenceData &&
@@ -1562,18 +1700,22 @@ const segmentAnswer = (segment: IMessagePart[]): string => {
  * One message's `previousConversations` entries (none for the types history
  * leaves out). A durable answer that took steering messages is split where it
  * took them, so a later model sees each one after the tool calls before it,
- * as the run's own model did.
+ * as the run's own model did. `access` says which card options that name a
+ * record the reader may see; there is no default, so no history is built
+ * without saying where that answer came from.
  */
 export const historyTurns = (
   msg: IMessage,
-  askResults: PreviousToolResult[] = [],
+  access: CardOptionAccess,
+  // Read alone (a durable import), a message's own saved card is its turn's.
+  askResults: PreviousToolResult[] = askToolResults(msg),
 ): HistoryTurn[] => {
   if (msg.messageType === 'error' || msg.messageType === 'tool_call') {
     return [];
   }
   const parts = msg.parts;
   if (msg.messageType !== 'bot_response' || !parts?.some(isTakenInput)) {
-    return [historyTurn(msg, parts, askResults)];
+    return [historyTurn(msg, parts, access, askResults)];
   }
   const turns: HistoryTurn[] = [];
   let segment: IMessagePart[] = [];
@@ -1588,13 +1730,14 @@ export const historyTurns = (
         historyTurn(
           { messageType: 'bot_response', content: answered },
           segment,
+          access,
         ),
       );
     }
     turns.push({ content: part.content ?? '', role: 'user_query' });
     segment = [];
   }
-  turns.push(historyTurn(msg, segment, askResults));
+  turns.push(historyTurn(msg, segment, access, askResults));
   return turns;
 };
 
@@ -1660,9 +1803,10 @@ const sealOf = (
  */
 export const sealedHistoryTurns = (
   msg: IMessage,
-  askResults: PreviousToolResult[] = [],
+  access: CardOptionAccess,
+  askResults: PreviousToolResult[] = askToolResults(msg),
 ): HistoryTurn[] =>
-  historyTurns(msg, askResults).map((turn) => ({
+  historyTurns(msg, access, askResults).map((turn) => ({
     ...turn,
     // The row and the version of its text: the new answer's label names the earlier answers it was given by them.
     ...sealOf(
@@ -1688,21 +1832,48 @@ const checkedHistoryTurns = (
   messages: IMessage[],
   index: number,
   annotations: Record<string, unknown>,
+  access: CardOptionAccess,
+  // The row as this reader is given it (a reply to a card of records read from its ids).
+  msg: IMessage = messages[index] as IMessage,
 ): HistoryTurn[] => {
-  const msg = messages[index] as IMessage;
   if (isWithheld(msg)) {
     const { attachments: _files, referenceData: _refs, ...rest } = msg;
     return [
       {
-        ...historyTurn({ ...rest, content: '' }, undefined),
+        ...historyTurn({ ...rest, content: '' }, undefined, access),
         ...sealOf(msg, false),
         ...annotations,
       },
     ];
   }
-  return sealedHistoryTurns(msg, turnAskToolResults(messages, index)).map(
-    (turn) => ({ ...turn, ...annotations }),
+  return sealedHistoryTurns(
+    msg,
+    access,
+    turnAskToolResults(messages, index),
+  ).map((turn) => ({ ...turn, ...annotations }));
+};
+
+/**
+ * The history without the picks from answer-choices blocks: a block never reaches the model, and neither does a
+ * reply's `answers` naming one (the reply's own text is all the model reads of it).
+ */
+const withoutChoiceAnswers = (
+  turns: HistoryTurn[],
+  messages: IMessage[],
+): HistoryTurn[] => {
+  const blockIds = new Set(
+    messages.flatMap((m) =>
+      m.answerChoices?.id !== undefined ? [m.answerChoices.id] : [],
+    ),
   );
+  if (blockIds.size === 0) return turns;
+  return turns.map((turn) => {
+    if (!turn.answers) return turn;
+    const kept = turn.answers.filter((a) => !blockIds.has(a.questionUuid));
+    if (kept.length === turn.answers.length) return turn;
+    const { answers: _picked, ...rest } = turn;
+    return kept.length > 0 ? { ...rest, answers: kept } : rest;
+  });
 };
 
 /**
@@ -1714,9 +1885,13 @@ const checkedHistoryTurns = (
  * replayed as still open, and providers that merge consecutive user turns
  * joined it to the current question. An answer the user stopped carries
  * `status: 'stopped'`. The AI service renders both as short markers.
+ *
+ * `access`: the card options the reader may see, from the check `historyForModel`
+ * ran for them (`historyCardAccess`).
  */
 export const formatPreviousConversations = (
   messages: IMessage[],
+  access: CardOptionAccess,
   annotate?: PreviousTurnAnnotator,
 ): HistoryTurn[] => {
   const turns: HistoryTurn[] = [];
@@ -1724,7 +1899,8 @@ export const formatPreviousConversations = (
   // which can sit between a question and its error.
   let openQuestion: IMessage | undefined;
   for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i];
+    // A reply to a card of records is read from its ids, for this reader: never from the text a client sent.
+    const msg = readableCardReply(messages, i, access.readable);
     if (!msg || msg.messageType === 'tool_call') {
       continue;
     }
@@ -1748,9 +1924,11 @@ export const formatPreviousConversations = (
     }
     if (msg.messageType === 'user_query') openQuestion = msg;
     if (msg.messageType === 'bot_response') openQuestion = undefined;
-    turns.push(...checkedHistoryTurns(messages, i, annotations));
+    turns.push(...checkedHistoryTurns(messages, i, annotations, access, msg));
   }
-  return ownerHistoryTurns(turns) as HistoryTurn[];
+  return ownerHistoryTurns(
+    withoutChoiceAnswers(turns, messages),
+  ) as HistoryTurn[];
 };
 
 export const getPaginationParams = (req: AuthenticatedUserRequest) => {
@@ -2755,6 +2933,8 @@ export interface CompletedTurnOptions {
   /** Called once the answer's write committed, before the response is built. */
   onSaved?: (answer: Record<string, unknown>, citations: CitationDto[]) => void;
   answer?: TurnAnswerHooks;
+  /** The card the turn asked (saved as its own `tool_call` row too), stamped on the answer. */
+  card?: unknown;
 }
 
 /** Inserts a turn's citations in the write's unit, under the ids its answer names; a no-op for none. */
@@ -2791,10 +2971,13 @@ export const saveCompletedTurn = async (
     ).map((citation: ICitation) => savedCitationOf(citation, orgId));
 
     const built = stampTurnRow(
-      buildAIResponseMessage(
-        { data: completeData, statusCode: 200 },
-        citations,
-        modelInfo,
+      withTurnCard(
+        buildAIResponseMessage(
+          { data: completeData, statusCode: 200 },
+          citations,
+          modelInfo,
+        ),
+        options.card,
       ),
       run,
     );

@@ -33,7 +33,7 @@ import {
   appendMessages,
   buildUserQueryMessage,
   markConversationFailed,
-  saveCompleteConversation,
+  saveCompletedTurn,
 } from '../../../src/modules/enterprise_search/utils/utils';
 import { sealedHistoryTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import { EMPTY_LEDGER, extendLedger, HistoryLedger } from '../../../src/modules/agent-harness/domain/session-import';
@@ -48,6 +48,7 @@ import {
   IMessagePart,
 } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
 import { connectHarnessMongo, disconnectHarnessMongo, resetHarnessMongo } from './support/harness-mongo';
+import { NO_RECORD_OPTIONS } from '../../../src/libs/utils/card-options-access';
 
 const ORG = new Types.ObjectId().toString();
 const OWNER = new Types.ObjectId().toString();
@@ -81,7 +82,7 @@ class LegacyWriter {
         plain,
         written.map((message) => ({
           seq: message.seq,
-          turns: JSON.parse(JSON.stringify(sealedHistoryTurns(message))) as Array<Record<string, unknown>>,
+          turns: JSON.parse(JSON.stringify(sealedHistoryTurns(message, NO_RECORD_OPTIONS))) as Array<Record<string, unknown>>,
           provenance: null,
         })),
         lastSeq,
@@ -139,13 +140,13 @@ class LegacyWriter {
       );
       if (questions.length > 0) await appendMessages(run.sessionId, run.orgId, questions, mongoTx(tx));
       const reread = (await this.session(run, tx))!;
-      await saveCompleteConversation(
-        reread,
-        transcript.completion as unknown as IAIResponse,
-        run.orgId,
-        mongoTx(tx),
-        run.input?.model as IAIModel | undefined,
-      );
+      await saveCompletedTurn(reread, transcript.completion as unknown as IAIResponse, run.orgId, {
+        session: mongoTx(tx),
+        modelInfo: run.input?.model as IAIModel | undefined,
+        assignModelInfo: true,
+        // The legacy stream stamps the turn's card on its answer too.
+        card: transcript.questions[transcript.questions.length - 1]?.toolData,
+      });
       await ChatSessionMessage.findOneAndUpdate(
         // LC2FIX: the answer this transaction wrote, an error answer included.
         { sessionId: run.sessionId, messageType: { $in: ['bot_response', 'error'] } },
@@ -210,7 +211,7 @@ const ownLedger = async (sessionId: string, seq: number): Promise<HistoryLedger>
     EMPTY_LEDGER,
     rows.map((message) => ({
       seq: message.seq,
-      turns: JSON.parse(JSON.stringify(sealedHistoryTurns(message))) as Array<Record<string, unknown>>,
+      turns: JSON.parse(JSON.stringify(sealedHistoryTurns(message, NO_RECORD_OPTIONS))) as Array<Record<string, unknown>>,
     })),
     seq,
   );
@@ -349,6 +350,27 @@ describe('PERFE2: the lean conversation writer stores what the legacy writer sto
       history.lastSeq,
     );
     expect(history.ledger).to.deep.equal(recomputed);
+  });
+
+  it('a question turn\'s answer carries the whole saved card, and the next import reads it from that answer alone', async () => {
+    const sessionId = await newSession();
+    runs = 0;
+    const card = {
+      name: 'ask_user_question',
+      questions: [{ uuid: 'q-long', question: 'Which report?', options: Array.from({ length: 6 }, (_, i) => ({ id: `opt_${i}`, label: `${'Report '.repeat(60)}${i}` })) }],
+      expiresAt: '2030-01-01T00:00:00.000Z',
+    };
+    expect(JSON.stringify(card).length).to.be.greaterThan(2000);
+    await inMongoTransaction((tx) =>
+      lean.saveRunTranscript(runOf(sessionId), { ...answer('Which one?'), questions: [{ toolData: card }] } as RunTranscript, tx),
+    );
+    const stored = (await ChatSessionMessage.find({ sessionId }).sort({ seq: 1 }).lean()) as unknown as IMessage[];
+    const reply = stored.find((m) => m.messageType === 'bot_response');
+    expect(reply?.tools?.map((t) => t.toolResult)).to.deep.equal([card]);
+    const history = await inMongoTransaction((tx) => new HarnessHistorySource().read({ orgId: ORG, sessionId }, tx));
+    const rows = history.messages.flatMap((m) => m.turns).flatMap((t) => (t['tool_results'] as Array<Record<string, unknown>> | undefined) ?? []);
+    const asks = rows.filter((r) => String(r['tool_name']).includes('ask_user_question'));
+    expect(asks.map((r) => JSON.parse(String(r['result'])))).to.deep.equal([card]);
   });
 
   const newLedger = async (): Promise<HistoryLedger> => {

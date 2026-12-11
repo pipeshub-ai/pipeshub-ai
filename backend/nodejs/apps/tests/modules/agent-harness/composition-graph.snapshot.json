@@ -123,6 +123,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -254,6 +255,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -328,6 +330,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -518,6 +521,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -611,6 +615,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -754,6 +759,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -1089,6 +1095,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -1366,6 +1373,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -1754,6 +1762,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -2022,6 +2031,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -2186,6 +2196,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -2267,6 +2278,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -2853,6 +2865,7 @@
     "string",
     "string",
     "string",
+    "string",
     "string"
    ],
    "history": {
@@ -3295,6 +3308,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -3470,6 +3484,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -3829,6 +3844,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -4094,6 +4110,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -4187,6 +4204,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -4662,6 +4680,46 @@
       }
      },
      {
+      "class": "CardAnswersStep",
+      "name": "string",
+      "workerFeatures": {
+       "class": "WorkerFeatureAvailability",
+       "cached": "Map",
+       "clock": "Object",
+       "known": "Map",
+       "logger": "Object",
+       "metrics": "Object",
+       "sightings": "MongoWorkerFeatureSightings",
+       "windowMs": "number",
+       "writeFailed": "boolean",
+       "written": "Map"
+      }
+     },
+     {
+      "class": "ChosenRecordsStep",
+      "logger": {
+       "class": "Object",
+       "debug": "function",
+       "error": "function",
+       "info": "function",
+       "warn": "function"
+      },
+      "name": "string",
+      "source": "undefined",
+      "workerFeatures": {
+       "class": "WorkerFeatureAvailability",
+       "cached": "Map",
+       "clock": "Object",
+       "known": "Map",
+       "logger": "Object",
+       "metrics": "Object",
+       "sightings": "MongoWorkerFeatureSightings",
+       "windowMs": "number",
+       "writeFailed": "boolean",
+       "written": "Map"
+      }
+     },
+     {
       "class": "Object",
       "name": "string",
       "run": "function"
@@ -4979,6 +5037,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -5278,6 +5337,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -5434,6 +5494,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -5529,6 +5590,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -5817,6 +5879,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -5988,6 +6051,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -6121,6 +6185,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -6359,6 +6424,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -6621,6 +6687,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -6746,6 +6813,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -6888,6 +6956,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -7329,6 +7398,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -7589,6 +7659,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -7727,6 +7798,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -8081,6 +8153,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -8483,6 +8556,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -8612,6 +8686,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -8687,6 +8762,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -8864,6 +8940,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -8958,6 +9035,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -9133,6 +9211,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -9453,6 +9532,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -9796,6 +9876,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -10297,6 +10378,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -10607,6 +10689,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -10855,6 +10938,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -11487,6 +11571,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -11586,6 +11671,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -12172,6 +12258,7 @@
     "string",
     "string",
     "string",
+    "string",
     "string"
    ],
    "history": {
@@ -12729,6 +12816,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -13085,6 +13173,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -13258,6 +13347,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -13539,6 +13629,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -13974,6 +14065,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -14236,6 +14328,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -14330,6 +14423,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -14596,6 +14690,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -14694,6 +14789,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -14880,6 +14976,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -15828,6 +15925,40 @@
       }
      },
      {
+      "class": "CardAnswersStep",
+      "name": "string",
+      "workerFeatures": {
+       "class": "WorkerFeatureAvailability",
+       "cached": "Map",
+       "clock": "Object",
+       "known": "Map",
+       "logger": "fake:logger",
+       "metrics": "Object",
+       "sightings": "MongoWorkerFeatureSightings",
+       "windowMs": "number",
+       "writeFailed": "boolean",
+       "written": "Map"
+      }
+     },
+     {
+      "class": "ChosenRecordsStep",
+      "logger": "fake:logger",
+      "name": "string",
+      "source": "undefined",
+      "workerFeatures": {
+       "class": "WorkerFeatureAvailability",
+       "cached": "Map",
+       "clock": "Object",
+       "known": "Map",
+       "logger": "fake:logger",
+       "metrics": "Object",
+       "sightings": "MongoWorkerFeatureSightings",
+       "windowMs": "number",
+       "writeFailed": "boolean",
+       "written": "Map"
+      }
+     },
+     {
       "class": "Object",
       "name": "string",
       "run": "function"
@@ -16169,6 +16300,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -16456,6 +16588,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -16558,6 +16691,7 @@
      ]
     },
     "logger": "fake:logger",
+    "recordAccess": "fake:recordAccess",
     "runs": {
      "class": "SessionRunService",
      "clock": "function",
@@ -16604,6 +16738,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -16706,6 +16841,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -17152,6 +17288,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -17321,6 +17458,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -17460,6 +17598,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -17953,6 +18092,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -18200,6 +18340,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -18323,6 +18464,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -18466,6 +18608,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -18874,6 +19017,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -19143,6 +19287,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -19556,6 +19701,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -19700,6 +19846,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -20041,6 +20188,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",

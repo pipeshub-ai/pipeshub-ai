@@ -347,12 +347,20 @@ export class FakeQuery<T> implements PromiseLike<T> {
     return this
   }
   /**
-   * Honours a string projection on `lean()` results as Mongoose does: `-field` drops the field; named fields keep only
-   * those (a nested path, its top-level field), `_id` and any `+field` beside them. A `+field` alone adds a hidden field
-   * to the whole row, which every row here already holds. Object projections are ignored.
+   * Honours a projection on `lean()` results as Mongoose does: `-field` (or `field: 0`) drops the field; named fields
+   * (`field` or `field: 1`) keep only those (a nested path, its top-level field), `_id` unless it is dropped, and any
+   * `+field` beside them. A `+field` alone adds a hidden field to the whole row, which every row here already holds. A
+   * dropped nested path keeps its top-level field: rows here are never read that way.
    */
   select(projection?: unknown): this {
-    if (typeof projection === 'string') {
+    if (projection !== null && typeof projection === 'object' && !Array.isArray(projection)) {
+      const entries = Object.entries(projection as Doc)
+      const off = (value: unknown): boolean => value === 0 || value === false
+      const excluded = entries.filter(([field, value]) => off(value) && !field.includes('.')).map(([field]) => field)
+      const named = entries.filter(([, value]) => !off(value)).map(([field]) => field.split('.')[0] as string)
+      this.state.exclude = [...(this.state.exclude ?? []), ...excluded]
+      if (named.length > 0) this.state.include = [...(this.state.include ?? []), ...named]
+    } else if (typeof projection === 'string') {
       const tokens = projection.split(/\s+/).filter((token) => token !== '')
       const top = (token: string): string => token.split('.')[0] as string
       const excluded = tokens.filter((token) => token.startsWith('-')).map((token) => token.slice(1))
@@ -428,7 +436,7 @@ export const shape = (docs: StoredDoc[], state: QueryState, copies = false): unk
     const object = row.toObject() as Doc
     for (const field of state.exclude ?? []) delete object[field]
     if (state.include) {
-      const kept = new Set(['_id', ...state.include])
+      const kept = new Set([...((state.exclude ?? []).includes('_id') ? [] : ['_id']), ...state.include])
       for (const field of Object.keys(object)) if (!kept.has(field)) delete object[field]
     }
     return object
@@ -920,20 +928,21 @@ export class InMemoryChatStore {
       store.writes.push('message.insert')
       return Promise.resolve(inserted)
     }) as never)
-    sinon.stub(ChatSessionMessage, 'find').callsFake(((filter: Filter, _projection?: unknown, options?: SessionOption) => {
+    // The projection is honoured, as MongoDB does: a read that leaves a field out must not see it here either.
+    sinon.stub(ChatSessionMessage, 'find').callsFake(((filter: Filter, projection?: unknown, options?: SessionOption) => {
       assertSessionUsable(options)
       return withSession(
-        new FakeQuery((state) => store.populated(shape(store.findMessages(filter), state, copies), state)),
+        new FakeQuery((state) => store.populated(shape(store.findMessages(filter), state, copies), state)).select(projection),
         options,
       )
     }) as never)
     sinon.stub(ChatSessionMessage, 'countDocuments').callsFake(((filter: Filter) =>
       new FakeQuery(() => store.findMessages(filter).length)) as never)
-    sinon.stub(ChatSessionMessage, 'findOne').callsFake(((filter: Filter, _projection?: unknown, options?: SessionOption) => {
+    sinon.stub(ChatSessionMessage, 'findOne').callsFake(((filter: Filter, projection?: unknown, options?: SessionOption) => {
       assertSessionUsable(options)
       // `findOne(...).sort(...)` returns the first row in that order, as MongoDB does.
       return withSession(
-        new FakeQuery((state) => shape(store.findMessages(filter), { ...state, limit: 1 }, copies)[0] ?? null),
+        new FakeQuery((state) => shape(store.findMessages(filter), { ...state, limit: 1 }, copies)[0] ?? null).select(projection),
         options,
       )
     }) as never)

@@ -4130,6 +4130,7 @@
         "on": "an",
         "off": "aus"
       },
+      "documentChoiceNotice": "Das Erkennen von Versionen und Kopien desselben Dokuments und die Frage, welche davon verwendet werden soll, ist Teil der Enterprise Edition.",
       "durableNotice": {
         "title": "Der Agent-Harness (Beta) ist verfügbar",
         "body": "Dieser Server kann Agent-Chats auf dem Agent-Harness ausführen. Er ist in der Beta und standardmäßig aus: Alle in Ihrer Organisation nutzen den klassischen Chat, bis ein Administrator in Labs „Agent harness“ einschaltet. Das Einschalten ändert, was Personen sehen:",
@@ -9725,6 +9726,7 @@
       "modelSwitched": "Das übliche KI-Modell hat nicht geantwortet, daher wurde diese Antwort mit {{model}} geschrieben.",
       "engineSwitched": "{{off}} ist für Ihre Organisation ausgeschaltet, daher hat diese Aufgabe für die Programmierarbeit {{engine}} verwendet.",
       "sandboxQueued": "Diese Aufgabe hat in einer Warteschlange auf eine freie Sandbox gewartet, bevor sie lief.",
+      "chosenRecordsUnavailable": "Eine frühere Auswahl konnte für diese Antwort nicht geladen werden.",
       "mcpUnused": {
         "signIn_one": "{{names}} wurde für diese Antwort nicht verwendet: Melden Sie sich zuerst dort an.",
         "signIn_other": "{{names}} wurden für diese Antwort nicht verwendet: Melden Sie sich zuerst dort an.",
@@ -11487,6 +11489,9 @@
     "deniedTitle": "Nichts wurde verknüpft",
     "deniedLine": "Der Link ist storniert. Du kannst diese Seite schließen.",
     "otherOrg": "Dieser Link gehört zu einer anderen Organisation. Melden Sie sich mit dem PipesHub-Konto der Organisation an, deren Slack-Bot ihn gesendet hat."
+  },
+  "answerChoices": {
+    "option": "Option {{number}}"
   },
   "search": {
     "provenance": {

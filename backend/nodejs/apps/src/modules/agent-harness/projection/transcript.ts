@@ -23,6 +23,7 @@ import {
   savedArgs,
   Timeline,
 } from './timeline';
+import { storedCardForm } from '../../../libs/utils/card-options-access';
 
 /**
  * The legacy transcript shapes (REPORT 8) from a folded timeline:
@@ -999,7 +1000,10 @@ export function runTranscript(
       completion,
       questions: timeline.questions
         .filter((question) => question.status === 'success')
-        .map((question) => ({ toolData: question.toolData })),
+        .map((question) => ({
+          // Saved with no text taken from a record.
+          toolData: storedCardForm(question.toolData),
+        })),
     };
   }
   const inputs = failureParts(timeline);

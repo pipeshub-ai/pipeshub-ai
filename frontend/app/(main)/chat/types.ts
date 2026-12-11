@@ -641,6 +641,8 @@ export interface AskUserQuestionOption {
   isUserInput: boolean;
   /** What happens if this option is picked. */
   description?: string;
+  /** Set when the option is a record (a card the server built): its reply names it by number, never by its label. */
+  recordId?: string;
 }
 
 export interface AskUserQuestionItem {
@@ -867,6 +869,14 @@ export interface AskUserQuestionAnswer {
   selectedOptionIds: string[];
   /** Free-text values keyed by option id when isUserInput is true. */
   userInputs: Record<string, string>;
+}
+
+/** One answered question of a card reply, by the card's own ids (the `answers` of the chat message request). */
+export interface CardAnswerChoice {
+  questionUuid: string;
+  optionIds: string[];
+  /** The person's own words for an option that takes them, or for something else. */
+  text?: string;
 }
 
 export interface PendingAskUserQuestion {
@@ -1847,6 +1857,8 @@ export interface ConversationMessage {
   notFound?: unknown;
   /** R32REPO-FU-1: what the run tried and could not do; read by `couldNotDoOf`. */
   limits?: unknown;
+  /** Choices under this answer as the server saved them, resolved for this reader; read by `answerChoicesOf`. */
+  answerChoices?: unknown;
   /**
    * The server withheld this answer: it used a record the reader can no longer access, or access could not be confirmed.
    * In a shared chat, someone else's answer says one class of reason: what the reader can't open (`no_access`), its
@@ -2014,6 +2026,8 @@ export interface StreamChatRequest {
   temporary?: boolean;
   /** The person's answer to a tool approval card; the call itself is saved server-side. */
   toolApproval?: ToolApprovalAnswer;
+  /** A question card's reply only: the choices in `query` by the card's question uuids and option ids. */
+  answers?: CardAnswerChoice[];
   /** Compare mode only: asks the server for a `turn_started` event once the question is saved. */
   compareTurn?: true;
 }

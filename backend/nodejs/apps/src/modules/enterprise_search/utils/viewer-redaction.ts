@@ -58,11 +58,28 @@ import {
   readerView,
   rowAuthorOf,
   unlabelledAnswers,
+  withheldCardAnswer,
   withoutAbsent,
   withoutWaitingLine,
   type ReaderRow,
   type ReaderSession,
 } from '../services/conversation/privacy/visibility';
+import {
+  answerChoiceRecordIds,
+  withReadableAnswerChoices,
+  withoutAnswerChoices,
+} from '../../../libs/utils/answer-choices';
+import {
+  answersACard,
+  type CardOptionAccess,
+  cardOptionRecordIds,
+  hiddenCardReply,
+  isCardReply,
+  recordOptionsReadableBy,
+  rowsBefore,
+  readableCardReply,
+  withReadableCardOptions,
+} from '../../../libs/utils/card-options-access';
 
 const logger = Logger.getInstance({ service: 'Viewer Redaction' });
 
@@ -761,6 +778,7 @@ export interface ViewerMessage {
   attachments?: Array<AttachmentEntry | null>;
   referenceData?: Array<RefEntry | null>;
   appliedFilters?: object;
+  answerChoices?: unknown;
 }
 /** Whose turn a message is: its sender's, or the conversation's owner's when it names none. */
 export const messageActor = (message: unknown, owner: string): string => {
@@ -865,6 +883,13 @@ export interface RedactOptions<M> {
   citationsDecided?: (message: M) => boolean;
   /** The harness's check could not be made: another person's answers are unconfirmed, as when this one's cannot. */
   checkFailed?: boolean;
+  /** Show no record's name on a card (model history): every option keeps its neutral name. */
+  noNames?: boolean;
+  /**
+   * Only each reader's own options of every card and block of answer choices (and the owner's reply to a card of
+   * records): for rows whose text another rule decided, which still must not show an option the reader cannot open.
+   */
+  cardsOnly?: boolean;
   /**
    * Add display provenance to each shown citation of a record the viewer can read, in the response only (a
    * conversation being read). Never for the history sent to the model.
@@ -1047,7 +1072,7 @@ const hiddenAnswer = (
   m: object,
   marker: typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED,
 ): Record<string, unknown> => ({
-  ...m,
+  ...withoutAnswerChoices(m as { answerChoices?: unknown }),
   content: marker === ANSWER_LOST ? ANSWER_LOST_TEXT : ANSWER_UNCONFIRMED_TEXT,
   citations: [],
   attachments: [],
@@ -1086,10 +1111,31 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     isOthers(m) && opts.citationsDecided?.(m) === true;
   // The user's own files and filters (the question's, and a card reply's) are used by the turn's
   // answer too; a stopped answer stores none.
-  const checked = messages.filter(
-    (m) => isOthers(m) || isAnswer(m) || m.messageType === 'user_query',
+  const checked =
+    opts.cardsOnly === true
+      ? []
+      : messages.filter(
+          (m) => isOthers(m) || isAnswer(m) || m.messageType === 'user_query',
+        );
+  // Card options that name a record, on any row: each reader sees only the ones they can read.
+  const cardRecordIds = [
+    ...messages.flatMap(cardOptionRecordIds),
+    ...messages.flatMap(answerChoiceRecordIds),
+  ];
+  // Another person's block of answer choices is dropped whether or not its options name a record.
+  const othersChoices = messages.some(
+    (m) => isOthers(m) && 'answerChoices' in (m as { answerChoices?: unknown }),
   );
-  if (checked.length === 0 && !opts.leadUnknown && !opts.trailUnknown)
+  // Another person's answer to a card is withheld below even when nothing is asked of the access service.
+  const othersReplies = messages.some((m) => isOthers(m) && answersACard(m));
+  if (
+    checked.length === 0 &&
+    cardRecordIds.length === 0 &&
+    !othersChoices &&
+    !othersReplies &&
+    !opts.leadUnknown &&
+    !opts.trailUnknown
+  )
     return messages;
 
   // Citations stored as bare ids (archives) are resolved to their record here.
@@ -1160,21 +1206,33 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     };
   };
 
+  // Card and answer-choice options whose record a memo settled before this render: that answer may predate a revocation, so this
+  // render asks them again and shows and names them only from that answer. Model history (`noNames`) does not.
+  const staleCardIds =
+    opts.noNames === true || known === undefined
+      ? []
+      : [...new Set(cardRecordIds)].filter(
+          (id) =>
+            known.asked.has(`i:${id}`) &&
+            known.pending?.has(`i:${id}`) !== true,
+        );
   // One batched check for every record the viewer is shown a reference to. It never asks for provenance: the
   // verdicts take the time they take without it, and `withShownProvenance` adds it after them.
   const readable = await readableRecordIds(
     appConfig,
     viewer,
-    checked.flatMap((m) => [
-      ...readOf(m).ids,
-      ...(decided(m) ? [] : (m.citations ?? []).map(recordIdOf)),
-      ...(m.attachments ?? []).map((a) => a?.recordId),
-      ...(m.referenceData ?? []).flatMap((e) => {
-        const id = e?.recordId ?? (e ? refMeta(e) : undefined);
-        return id === undefined || id === '' ? [] : [id];
-      }),
-      ...filterLists(m.appliedFilters).flatMap(([, l]) => l.flatMap(refIds)),
-    ]) as string[],
+    checked
+      .flatMap((m) => [
+        ...readOf(m).ids,
+        ...(decided(m) ? [] : (m.citations ?? []).map(recordIdOf)),
+        ...(m.attachments ?? []).map((a) => a?.recordId),
+        ...(m.referenceData ?? []).flatMap((e) => {
+          const id = e?.recordId ?? (e ? refMeta(e) : undefined);
+          return id === undefined || id === '' ? [] : [id];
+        }),
+        ...filterLists(m.appliedFilters).flatMap(([, l]) => l.flatMap(refIds)),
+      ])
+      .concat(cardRecordIds) as string[],
     checked.flatMap((m) => [
       ...(m.referenceData ?? []).map((e) => e?.webUrl ?? ''),
       ...(m.citations ?? []).map((c) => webUrlOf(c) ?? ''),
@@ -1183,6 +1241,33 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     timeoutMs,
   );
   const ok = (id?: string): boolean => id !== undefined && readable.ids.has(id);
+  // A failed call leaves them unreadable here, and the rest of the card follows this render's own answer.
+  const recheck =
+    staleCardIds.length === 0
+      ? undefined
+      : await readableRecordIds(
+          appConfig,
+          viewer,
+          staleCardIds,
+          [],
+          {
+            ...newReadable(),
+            // Within the read's own bounds: its one deadline, and no one asked when its reader is no one.
+            ...(known?.askNoOne === true && { askNoOne: true as const }),
+            ...(known?.deadline !== undefined && { deadline: known.deadline }),
+          },
+          timeoutMs,
+        );
+  const answerOf = (id: string): Readable =>
+    recheck !== undefined && staleCardIds.includes(id) ? recheck : readable;
+  const cardOk = (id?: string): boolean =>
+    id !== undefined && answerOf(id).ids.has(id);
+  // A card option shows its record's current name, read by this reader's check; blank or model history: none.
+  const nameOf = (id: string): string | undefined => {
+    if (opts.noNames === true || !cardOk(id)) return undefined;
+    const name = answerOf(id).names.get(id)?.trim();
+    return name === undefined || name === '' ? undefined : name;
+  };
   const shownProvenance =
     opts.provenance === true && viewer.connectionLimit !== undefined
       ? readable.provenance
@@ -1323,7 +1408,22 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // Another person's row, hidden or shown, names none of their runs.
   const hiddenFor = (m: M, v: HiddenMarker): M =>
     (isOthers(m) ? withoutRunIds(hiddenAnswer(m, v)) : hiddenAnswer(m, v)) as M;
-  return messages.map((m, i) => {
+  return messages.map((stored, i) => {
+    // Choices under an answer: each reader sees only the options whose record they can read, and a reader
+    // who does not own the message's turn sees no block (and no field).
+    const cards = withReadableCardOptions(stored, cardOk, nameOf);
+    const m: M = isOthers(stored)
+      ? withoutAnswerChoices(cards)
+      : withReadableAnswerChoices(cards, cardOk);
+    if (opts.cardsOnly === true) {
+      // Another reader's answer to a card or a block, in any stored form, reads only as answered: no picks, no ids.
+      if (isOthers(m)) return answersACard(m) ? withheldCardAnswer(m) : m;
+      if (m.messageType !== 'user_query') return m;
+      const reply = readableCardReply(messages, i, cardOk);
+      return reply === undefined || reply.content === m.content
+        ? m
+        : { ...m, content: reply.content };
+    }
     if (isAnswer(m)) {
       const v = answerVerdict[i] ?? null;
       if (v !== null) return hiddenFor(m, v);
@@ -1331,11 +1431,33 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       const v = turnVerdict.get(turnOf[i] ?? 0);
       if (v !== undefined) return hiddenFor(m, v);
     }
+    // The owner's own reply to a card of records reads as its ids say, for this reader.
     if (!isOthers(m)) {
-      if (!m.citations) return m;
-      return Object.assign({}, m, { citations: addProvenance(m.citations) });
+      const reply =
+        m.messageType === 'user_query'
+          ? readableCardReply(messages, i, cardOk)
+          : undefined;
+      const own =
+        reply === undefined || reply.content === m.content
+          ? m
+          : { ...m, content: reply.content };
+      if (!own.citations) return own;
+      return Object.assign({}, own, {
+        citations: addProvenance(own.citations),
+      });
     }
-    const view: Record<string, unknown> = { ...(m as object) };
+    // A card reply, known by the turn it follows, loses its text and ids. A question whose turn begins off the page
+    // and could not be read may be one, and goes the same way. Either way, the records it names are redacted below
+    // like any other message's.
+    const before = rowsBefore(messages, i);
+    const cardReply =
+      isCardReply(m, before.rows) ||
+      (m.messageType === 'user_query' &&
+        before.reachedStart &&
+        opts.leadUnknown === true);
+    const view: Record<string, unknown> = {
+      ...((cardReply ? hiddenCardReply(m) : m) as object),
+    };
     if (m.citations)
       view.citations = m.citations.map((c, index) => {
         if (alreadyWithheld(c)) return c;
@@ -1930,12 +2052,20 @@ export const historyForModel = async <M extends ViewerMessage>(
     await redactMessagesFor(appConfig, viewer, messages, () => viewer.userId, {
       known,
       timeoutMs: HISTORY_CHECK_TIMEOUT_MS,
+      noNames: true,
     })
   ).map((m) =>
     (m as { answerHidden?: unknown }).answerHidden !== undefined
       ? { ...m, content: '' }
       : m,
   );
+
+/**
+ * The card options a reader may see in model history, from the access check `historyForModel` ran for them with
+ * `known`: only records that check found readable. A record it did not ask about, or could not decide, is not.
+ */
+export const historyCardAccess = (known: Readable): CardOptionAccess =>
+  recordOptionsReadableBy((recordId) => known.ids.has(recordId));
 
 /**
  * A conversation about to leave in a response or an event (the final conversation

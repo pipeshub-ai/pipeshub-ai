@@ -4,12 +4,16 @@
  * behaviour: ordering and ties, soft deletes, write-member checks, populate,
  * the run lease, seq allocation, and the inputs the archive/redaction views use.
  */
+import { EventEmitter } from 'node:events';
 import { expect } from 'chai';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS } from '../../../src/libs/repositories/conversation';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
 import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/context/orgContext';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
+import { setConversationRepository } from '../../../src/libs/repositories/conversation';
+import { ConflictError } from '../../../src/libs/errors/http.errors';
+import { ANSWER_CHOICE_FIELD, answerChoiceTurn } from '../../../src/modules/enterprise_search/utils/answer-choice-turn';
 
 export interface ConversationFixture {
   repo: ConversationRepository;
@@ -1291,6 +1295,24 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listMessageLabels(fx.newId(), [a._id])).to.have.property('size', 0);
     });
 
+    it('listMessageLabels reads a card reply\'s option ids and whether it was typed while its card was open, and a plain question has neither', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const answers = [{ questionUuid: 'q-1', optionIds: ['o-2'] }];
+      const [picked, typed, plain] = written(
+        await repo.appendMessages(s._id, org, [
+          { messageType: 'user_query', content: 'Option 2', answers } as NewMessage,
+          { messageType: 'user_query', content: 'Europe', openCardReply: true } as NewMessage,
+          { messageType: 'user_query', content: 'And the budget?' } as NewMessage,
+        ]),
+        3,
+      ) as [MessageDto, MessageDto, MessageDto];
+      const rows = await repo.listMessageLabels(org, [picked._id, typed._id, plain._id]);
+      expect(rows.get(picked._id)!.answers).to.deep.equal(answers);
+      expect(rows.get(typed._id)!.openCardReply).to.equal(true);
+      expect(rows.get(plain._id)).to.not.have.any.keys('answers', 'openCardReply');
+    });
+
     it('listMessagesOfRuns finds nothing for a run no message of the chats carries, and reads only the org asked for', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
@@ -2547,6 +2569,46 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listCarriedAttachments(org, ['r1'], s._id)).to.deep.equal([]);
       expect(await repo.listCarriedAttachments(fx.newId(), ['r1'])).to.deep.equal([]);
       expect(await repo.listSessionAttachmentRefs(fx.newId(), s._id)).to.deep.equal([]);
+    });
+  });
+
+  describe('a pick from a block of answer choices, read through this store', () => {
+    /** The add-message step on this repository, as the user the token binds. */
+    const step = async (org: string, user: string, sessionId: string, answers: unknown) => {
+      setConversationRepository(repo);
+      const req = { body: { query: 'Use the other copy', answers }, params: { conversationId: sessionId }, user: { userId: user, orgId: org } };
+      let error: unknown;
+      // The response the request answers: it finishes once the step is done, which releases a claim the step made.
+      const res = new EventEmitter();
+      try {
+        await runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt', requestId: 'r1' }), () =>
+          answerChoiceTurn(() => CHAT)(req as never, res as never, ((e?: unknown) => { error = e; }) as never),
+        );
+      } finally {
+        res.emit('finish');
+        setConversationRepository();
+      }
+      return { body: req.body as Record<string, unknown>, error };
+    };
+    const BLOCK = { id: 'blk-1', label: 'Other copies', options: [{ id: 'o1', recordId: 'rec-a' }, { id: 'o2' }] };
+    const PICK = [{ questionUuid: 'blk-1', optionIds: ['o1'] }];
+
+    it('re-answers the saved question with the picked option, and refuses the block once a later turn used it', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, {}, userMsg('What is the leave policy?'));
+      await repo.appendMessages(s._id, org, [botMsg('It is 20 days.', { answerChoices: BLOCK })]);
+      const first = await step(org, user, s._id, PICK);
+      expect(first.error).to.equal(undefined);
+      expect(first.body[ANSWER_CHOICE_FIELD]).to.deep.equal({
+        blockId: 'blk-1',
+        options: [{ id: 'o1', recordId: 'rec-a' }],
+        question: 'What is the leave policy?',
+      });
+      await repo.appendMessages(s._id, org, [{ ...userMsg('Use the other copy'), answers: PICK }, botMsg('It is 25 days.')]);
+      const again = await step(org, user, s._id, PICK);
+      // Refused from the saved messages, not by an earlier request still holding the block.
+      expect(again.error).to.be.instanceOf(ConflictError);
+      expect((again.error as Error).message).to.equal('This choice was already used');
     });
   });
 

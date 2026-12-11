@@ -10,8 +10,10 @@ LLM-visible change; the resolution logic is identical.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
+import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -94,6 +96,22 @@ from app.modules.retrieval.result_merging import (
     ReciprocalRankFusionMerger,
     search_hit_identity,
 )
+from app.modules.retrieval.retrieved_review import (
+    CallReview,
+    RetrievedResults,
+    ReviewAdmission,
+    ReviewDeadline,
+    dropped_result,
+    keep_items,
+    merge_requeried,
+    record_id_of,
+    requery_chosen,
+    review_call,
+    review_deadline,
+    reviewing,
+    vrids_of,
+    with_cited_docs,
+)
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.modules.retrieval.title_hits import (
     TitleScope,
@@ -137,6 +155,8 @@ from app.utils.pattern_match import (
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.agent_loop_lib.core.messages import Part
     from app.modules.agents.qna.chat_state import ChatState
     from app.modules.agents.record_escalation.models import FetchPlan
@@ -732,6 +752,73 @@ def with_json_preamble(result: str | list[Part], preamble: str) -> str | list[Pa
     return json.dumps({"entities": preamble.strip(), **payload})
 
 
+@dataclass
+class _Reviewed:
+    """What a call found, after the review of ``edition_services.review_retrieved`` (the same, with no review)."""
+
+    results: list[dict[str, Any]]
+    records: dict[str, Any]
+    keyword: list[dict[str, Any]]
+    outside_dates: list[OutsideDatesRecord]
+    unindexed: list[UnindexedMatch]
+    notice: str | None = None
+    dropped: str | None = None
+
+
+async def _review_found(
+    state: "ChatState",
+    call_id: str,
+    admissions: list[Any],
+    found: _Reviewed,
+    deadline: ReviewDeadline,
+    *,
+    narrowing: list[str] | None,
+    requery: Callable[[list[str]], Awaitable[tuple[list[dict[str, Any]], dict[str, Any]]]],
+) -> _Reviewed:
+    """``found`` after the review, before anything of it is rendered or remembered: the records the review keeps,
+    in every channel that names a record, the copy it chose to cite, and the hits of the narrowed second search
+    it asked for. ``deadline`` was taken when the last of those channels was known. ``dropped`` is the notice that
+    stands for the whole call when a strict request's review failed."""
+    cited = {vrid: rid for vrid, record in found.records.items() if (rid := record_id_of(record))}
+    review = await review_call(
+        state, call_id,
+        RetrievedResults(
+            ranked=vrids_of(found.results),
+            keyword=vrids_of(found.keyword, key=lambda raw: raw.get("virtual_record_id")),
+            outside_dates=vrids_of(found.outside_dates, key=lambda o: o.virtual_record_id),
+            unindexed=vrids_of(found.unindexed, key=lambda m: m.virtual_record_id),
+            admission=ReviewAdmission(admissions, cited), cited=cited,
+        ),
+        deadline,
+        records=found.records,
+    )
+    if review.dropped:
+        return dataclasses.replace(found, dropped=dropped_result(review))
+    if review.keep is None and not review.cite_docs and not review.requery_vrids:
+        return found
+    results = keep_items(review, found.results)
+    records = with_cited_docs(review, found.records)
+    again = await requery_chosen(state, call_id, review, requery, narrowing=narrowing)
+    results, records = merge_requeried(results, records, again)
+    return _Reviewed(
+        results=results,
+        records=records,
+        keyword=keep_items(review, found.keyword, key=lambda raw: raw.get("virtual_record_id")),
+        outside_dates=[
+            _with_cited_record(o, review) for o in keep_items(review, found.outside_dates, key=lambda o: o.virtual_record_id)
+        ],
+        unindexed=keep_items(review, found.unindexed, key=lambda m: m.virtual_record_id),
+        notice=again.notice,
+    )
+
+
+def _with_cited_record(item: OutsideDatesRecord, review: CallReview) -> OutsideDatesRecord:
+    doc = review.cite_docs.get(item.virtual_record_id)
+    if doc is None:
+        return item
+    return dataclasses.replace(item, record=doc, record_id=record_id_of(doc) or item.record_id)
+
+
 async def _execute_search(
     state: "ChatState",
     query: str | None,
@@ -1056,6 +1143,9 @@ async def _execute_search(
                 logger_instance,
             ))
 
+        # Each search of this call hands over its admission, for the review of what the call found.
+        review_call_id = uuid.uuid4().hex
+        review_admissions: list[Any] | None = [] if reviewing(state) else None
         is_service_account = bool(state.get("is_service_account", False))
         fan_out_sources = explicit_ids and (len(resolved_apps) > 1 or len(resolved_kbs) > 1)
         per_source_fan_out = fan_out_sources
@@ -1092,6 +1182,7 @@ async def _execute_search(
                 people_self_user_id=token_user_id_of(state),
                 **({"scope_flights": scope_flights} if scope_flights is not None else {}),
                 **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
+                **({} if review_admissions is None else {"admission_sink": review_admissions}),
                 evidence_for=query,
             )
             if isinstance(result, dict) and result.get("evidencePlan") is not None:
@@ -1288,6 +1379,33 @@ async def _execute_search(
             title_lookup_failed = found_by_name is None
             unindexed = found_by_name or []
 
+        review_notice_text: str | None = None
+        if review_admissions is not None:
+            # Everything the call found is known now: the review answers by this moment plus its budget.
+            deadline = review_deadline(state)
+
+            async def _requery(vrids: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                again, again_map, again_error = await _attempt(
+                    {} if entity_filter_dropped else entity_filter_groups, vrids, record_gaps=False,
+                )
+                if again_error is not None:
+                    raise RuntimeError("the narrowed search failed")
+                return again, again_map
+
+            reviewed = await _review_found(
+                state, review_call_id, review_admissions,
+                _Reviewed(search_results, virtual_to_record_map, raw_pattern_records, outside_dates, unindexed),
+                deadline,
+                narrowing=virtual_record_ids_from_tool, requery=_requery,
+            )
+            if reviewed.dropped is not None:
+                return reviewed.dropped
+            search_results, virtual_to_record_map = reviewed.results, reviewed.records
+            raw_pattern_records, outside_dates, unindexed = reviewed.keyword, reviewed.outside_dates, reviewed.unindexed
+            review_notice_text = reviewed.notice
+            if review_notice_text and not (search_results or raw_pattern_records or unindexed):
+                return dropped_result(CallReview(notice=review_notice_text))
+
         if not search_results and not raw_pattern_records:
             return await _no_content_result()
 
@@ -1440,6 +1558,8 @@ async def _execute_search(
             scope_truncated=entity_scope_truncated,
             entities_skipped=entities_skipped,
         )
+        if review_notice_text:
+            entity_notes += f"{review_notice_text}\n\n"
         # Closes the result; a line at the top points there.
         outside_dates_text = _outside_dates_text()
         if outside_dates_text:

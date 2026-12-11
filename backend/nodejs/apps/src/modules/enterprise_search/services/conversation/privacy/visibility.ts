@@ -83,6 +83,7 @@ import { splitQuotedSelection } from '../../../utils/quoted-selection';
 import { getConversationRepository } from '../../../../../libs/repositories/conversation';
 import { Logger } from '../../../../../libs/services/logger.service';
 import { appliedFiltersFor } from '../../../../../libs/utils/applied-filters';
+import { answersACard } from '../../../../../libs/utils/card-options-access';
 
 const logger = Logger.getInstance({ service: 'Reader Check' });
 
@@ -709,37 +710,11 @@ const answeredCardOf = (row: ReaderRow): string | undefined =>
   row.messageType === 'user_query' ? idOf(row.answersCard) : undefined;
 
 /**
- * A question in the form the app answers a card with, stored before the card was recorded with it. Read as Python
- * reads it (`SELECTIONS_TEXT`): picks that open with a control character Python strips are still picks.
+ * Whether a row answers a card (`card-options-access`), in any form it is stored in. Its words and picks are the card's,
+ * which only those who may read the card read, so nothing quotes them: no reply, which every member reads, and no
+ * quote to a model.
  */
-const isUnboundCardAnswer = (row: ReaderRow): boolean =>
-  row.messageType === 'user_query' &&
-  row.answersCard == null &&
-  typeof row.content === 'string' &&
-  SELECTIONS_TEXT.test(row.content);
-
-/**
- * The words the app answers a card with: a question card's picks (`User selections:`), or an approval card's decision
- * (`Tool approval: allow` or `deny`, `APPROVAL_ANSWER_TEXT`). Python reads them after `str.lstrip()`, whose
- * whitespace also covers \x1c-\x1f and \x85.
- */
-const CARD_ANSWER_TEXT =
-  // eslint-disable-next-line no-control-regex -- matching those characters is the point
-  /^[\s\x1c-\x1f\x85]*(?:User selections:|Tool approval:[\s\x1c-\x1f\x85]*(?:allow|deny)[\s\x1c-\x1f\x85]*$)/u;
-
-/**
- * Whether a row answers a card: a question bound to the card it answers, or one in the words the app answers a card
- * with. Its words are the card's, which only those who may read the card read (a question card's are model text made
- * from its run's inputs), so nothing quotes them: no reply, which every member reads, and no quote to a model.
- */
-export const answersACard = (row: {
-  messageType?: unknown;
-  answersCard?: unknown;
-  content?: unknown;
-}): boolean =>
-  row.messageType === 'user_query' &&
-  (row.answersCard != null ||
-    (typeof row.content === 'string' && CARD_ANSWER_TEXT.test(row.content)));
+export { answersACard };
 
 /** What anyone but its author gets of a question that answers a card: that it was answered, never with what. */
 export const CARD_ANSWER_WITHHELD = 'Answered a question from the assistant.';
@@ -799,13 +774,16 @@ export const withheldCardAnswer = <T extends object>(row: T): T => {
     : SELECTIONS_TEXT.test(text)
       ? CARD_PICKS_WITHHELD
       : CARD_ANSWER_WITHHELD;
-  const view: Plain = { ...r, content };
+  // The structured reply (option ids, typed words) is what its author said too.
+  const { answers: _answers, ...rest } = r;
+  const view: Plain = { ...rest, content };
   return view as T;
 };
 
 /** What every other person's model gets of an answer to a card: that it was answered, never with what. */
 const cardAnswerForModel = <T extends object>(row: T): T => {
-  const view: Plain = { ...(row as Plain), content: CARD_ANSWER_WITHHELD };
+  const { answers: _answers, ...rest } = row as Plain;
+  const view: Plain = { ...rest, content: CARD_ANSWER_WITHHELD };
   return view as T;
 };
 
@@ -824,10 +802,7 @@ const readByTheRoom = (row: ReaderRow, room: string | undefined): boolean =>
   row.removedAt == null &&
   typeof row.content === 'string' &&
   !splitQuotedSelection(row.content).quoted &&
-  !(
-    row.messageType === 'user_query' &&
-    (row.answersCard != null || CARD_ANSWER_TEXT.test(row.content))
-  );
+  !answersACard(row);
 
 const versionOf = (row: ReaderRow): string =>
   typeof row.labelVer === 'string' && row.labelVer !== ''
@@ -4064,10 +4039,7 @@ const perRecordJudged = (
     if (id === undefined) continue;
     // A collaborator's turn the harness stored names them by `senderId` alone: theirs, not the owner's.
     const own = rowAuthorOf(row, turnOwnerOf(row, ownerId)) === reader.userId;
-    const card =
-      answeredCardOf(row) !== undefined ||
-      isApprovalAnswer(row) ||
-      isUnboundCardAnswer(row);
+    const card = answersACard(row);
     verdicts.set(id, {
       verdict: 'visible',
       basis: own ? 'asker' : 'before_labels',
@@ -4823,11 +4795,7 @@ async function judgeRows(
     const id = idOf(row._id);
     const named = answeredCardOf(row);
     const approval = isApprovalAnswer(row);
-    if (
-      id === undefined ||
-      (named === undefined && !approval && !isUnboundCardAnswer(row))
-    )
-      return;
+    if (id === undefined || !answersACard(row)) return;
     if (rowAuthorOf(row, rowsOwnerId) === reader.userId) return;
     // An approval's answer holds no word of its card, only the decision, which nobody else is given: it follows no card.
     if (approval) {
@@ -6663,6 +6631,23 @@ export async function readerView<M extends object>(
     );
     through.forEach(({ i }, n) => {
       viewed[i] = out[n];
+    });
+  }
+  // A row whose text its label decides still shows each reader only the card and answer-choice options they can open,
+  // and someone else's answer no block: read over the whole page, so a reply finds the card it answers.
+  if (through.length < rows.length) {
+    const present = rows
+      .map((m, i) => ({ m, i }))
+      .filter(({ m }) => !isAbsentFor(m as unknown as ReaderRow));
+    const carded = (await redactMessagesFor(
+      appConfig as AppConfig,
+      viewer,
+      present.map(({ m }) => m) as unknown as ViewerMessage[],
+      (m) => rowAuthorOf(m as ReaderRow, turnOwnerOf(m as ReaderRow, ownerId)),
+      { known, cardsOnly: true },
+    )) as unknown as M[];
+    present.forEach(({ i }, n) => {
+      viewed[i] ??= carded[n];
     });
   }
   const replies = await replyVerdicts(viewer, session, asRows, verdicts, {

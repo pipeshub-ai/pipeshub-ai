@@ -4244,6 +4244,7 @@
         "on": "on",
         "off": "off"
       },
+      "documentChoiceNotice": "Recognising versions and copies of the same document, and asking which one to use, is part of the Enterprise Edition.",
       "durableNotice": {
         "title": "The agent harness (Beta) is available",
         "body": "This server can run agent chats on the agent harness. It is in beta and off by default, so everyone in your organization uses the classic chat until an admin turns on Agent harness in Labs. Turning it on changes what people see:",
@@ -9789,6 +9790,7 @@
       "modelSwitched": "The usual AI model wasn't responding, so this answer was written with {{model}}.",
       "engineSwitched": "{{off}} is turned off for your organization, so this task's coding work used {{engine}}.",
       "sandboxQueued": "This task waited in a queue for a free sandbox before it ran.",
+      "chosenRecordsUnavailable": "An earlier choice could not be loaded for this answer.",
       "mcpUnused": {
         "signIn_one": "{{names}} wasn't used for this answer: sign in to it first.",
         "signIn_other": "{{names}} weren't used for this answer: sign in to them first.",
@@ -11487,6 +11489,9 @@
     "deniedTitle": "Nothing was linked",
     "deniedLine": "The link is cancelled. You can close this page.",
     "otherOrg": "This link is for another organization. Sign in to the PipesHub account of the organization whose Slack bot sent it."
+  },
+  "answerChoices": {
+    "option": "Option {{number}}"
   },
   "search": {
     "provenance": {

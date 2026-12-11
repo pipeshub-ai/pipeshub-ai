@@ -36,10 +36,19 @@ import {
   OPAQUE_ID,
 } from '../../domain/run-spec';
 import { OUTPUT_LOCALE_FEATURE } from '../../domain/output-locale';
-import { KEYWORD_SEARCH_BUDGET_FEATURE } from '../../domain/worker-input';
+import {
+  CARD_ANSWERS_FEATURE,
+  KEYWORD_SEARCH_BUDGET_FEATURE,
+} from '../../domain/worker-input';
+import {
+  CHOSEN_RECORDS_UNAVAILABLE_NOTICE,
+  type ChosenRecordIdsSource,
+} from '../../domain/chosen-records';
+import { readChosenRecords } from '../chosen-records';
 import { OWNER_ONLY_EXECUTORS, SessionRole } from '../../domain/session-roles';
 import {
   AGENT_CODE_FEATURE,
+  CHOSEN_RECORDS_FEATURE,
   DELIVERABLE_PIN_FEATURE,
   ENGINE_FEATURE,
   MCP_FIRST_USE_FEATURE,
@@ -1249,6 +1258,91 @@ export class KeywordSearchBudgetStep implements PolicyStep {
 }
 
 /**
+ * A card reply's option ids (`cardAnswers`) stay in the run's input while a live worker reads them (`card_answers`);
+ * otherwise the run is admitted without them and the worker reads the reply's text, as before. With no availability
+ * wired they are off.
+ */
+export class CardAnswersStep implements PolicyStep {
+  readonly name = 'card_answers';
+
+  constructor(
+    private readonly workerFeatures?: Pick<
+      WorkerFeatureAvailability,
+      'live' | 'metrics'
+    >,
+  ) {}
+
+  async run(context: PolicyContext): Promise<void> {
+    if (
+      this.workerFeatures === undefined ||
+      context.request.input.cardAnswers === undefined
+    ) {
+      return;
+    }
+    if (await servedOrUnknown(this.workerFeatures, CARD_ANSWERS_FEATURE)) {
+      context.cardAnswers = true;
+    } else {
+      this.workerFeatures.metrics.withheld(CARD_ANSWERS_FEATURE);
+    }
+  }
+}
+
+/**
+ * The conversation has chosen records (the configured source, from the verified org, actor and conversation) and a
+ * live worker reads them: the run requires `chosen_records`, keeps the set this step read in its input, and its claim
+ * pins that set, which its durable child runs carry; the source is never read again at the claim. Without a source (this build's default), a set, or a live worker that reads the field, the run is admitted
+ * exactly as before. A source that fails or answers something refused is not "no set": the run requires the same
+ * feature and its claim pins a marker that the set could not be derived (`readChosenRecords`).
+ */
+export class ChosenRecordsStep implements PolicyStep {
+  readonly name = 'chosen_records';
+
+  constructor(
+    private readonly logger: HarnessLogger,
+    private readonly source?: ChosenRecordIdsSource,
+    private readonly workerFeatures?: Pick<
+      WorkerFeatureAvailability,
+      'live' | 'metrics'
+    >,
+  ) {}
+
+  async run(context: PolicyContext): Promise<void> {
+    context.chosenRecords = undefined;
+    context.notices = context.notices?.filter(
+      (notice) => notice !== CHOSEN_RECORDS_UNAVAILABLE_NOTICE,
+    );
+    if (this.source === undefined || this.workerFeatures === undefined) return;
+    const { request } = context;
+    const chosen = await readChosenRecords(
+      this.source,
+      {
+        orgId: request.orgId,
+        actorId: request.actorId,
+        ...(request.sessionId !== undefined
+          ? { sessionId: request.sessionId }
+          : {}),
+      },
+      this.logger,
+      'run.chosen_records_unavailable',
+    );
+    if (chosen.kind === 'none') return;
+    if (await this.workerFeatures.live(CHOSEN_RECORDS_FEATURE)) {
+      context.chosenRecords = chosen;
+    } else {
+      this.workerFeatures.metrics.withheld(CHOSEN_RECORDS_FEATURE);
+      // No worker reads the choice, so nothing in the spec can say the answer lacks it: Node tells the person itself
+      // (a run notice journaled with run.admitted), never silently.
+      context.notices = [
+        ...(context.notices ?? []).filter(
+          (notice) => notice !== CHOSEN_RECORDS_UNAVAILABLE_NOTICE,
+        ),
+        CHOSEN_RECORDS_UNAVAILABLE_NOTICE,
+      ];
+    }
+  }
+}
+
+/**
  * G-48: a loop run of an agent that grants more than one model pins its others as alternates while a live worker
  * moves a run whose provider is down (`model_fallback`, P4.7); otherwise one route, as before. With no availability
  * wired it is off.
@@ -1470,6 +1564,8 @@ export interface PolicyStepsOptions {
   modelAccess?: Pick<ModelAccessService, 'decide'>;
   capabilities?: CapabilitySource;
   workerFeatures?: Pick<WorkerFeatureAvailability, 'live' | 'metrics'>;
+  /** The configured source of the records chosen for a conversation; absent: none, as in this build. */
+  chosenRecordIds?: ChosenRecordIdsSource;
   roles?: SessionRoleLookup;
   memory?: Pick<MemoryService, 'admission'>;
   /** The default chat's coding engine (ENGPICK); absent: its Agent mode offers no engine. */
@@ -1529,6 +1625,12 @@ export function policyPipeline(
     new ModelFallbackStep(options.workerFeatures),
     new OutputLocaleStep(options.workerFeatures),
     new KeywordSearchBudgetStep(options.workerFeatures),
+    new CardAnswersStep(options.workerFeatures),
+    new ChosenRecordsStep(
+      options.logger,
+      options.chosenRecordIds,
+      options.workerFeatures,
+    ),
     concurrently('participants', [
       new OwnerOnlyStep(options.roles),
       new MemoryStep(options.memory, options.logger),

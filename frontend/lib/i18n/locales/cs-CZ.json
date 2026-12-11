@@ -4370,6 +4370,7 @@
         "on": "zapnuto",
         "off": "vypnuto"
       },
+      "documentChoiceNotice": "Rozpoznávání verzí a kopií téhož dokumentu a dotazování, kterou z nich použít, je součástí Enterprise Edition.",
       "durableNotice": {
         "title": "Agent harness (beta) je k dispozici",
         "body": "Tento server umí spouštět chaty s agenty na agent harness. Je ve verzi beta a ve výchozím stavu vypnutý: všichni ve vaší organizaci používají klasický chat, dokud správce v Labs nezapne Agent harness. Zapnutí změní, co lidé uvidí:",
@@ -9951,6 +9952,7 @@
       "modelSwitched": "Obvyklý model AI neodpovídal, proto tuto odpověď napsal {{model}}.",
       "engineSwitched": "{{off}} je pro vaši organizaci vypnutý, proto tato úloha pro programování použila {{engine}}.",
       "sandboxQueued": "Tato úloha před spuštěním čekala ve frontě na volný sandbox.",
+      "chosenRecordsUnavailable": "Dřívější výběr se pro tuto odpověď nepodařilo načíst.",
       "mcpUnused": {
         "signIn_one": "{{names}} nebyl v této odpovědi použit: nejdřív se k němu přihlaste.",
         "signIn_few": "{{names}} nebyly v této odpovědi použity: nejdřív se k nim přihlaste.",
@@ -11871,6 +11873,9 @@
     "deniedTitle": "Nic nebylo propojeno",
     "deniedLine": "Odkaz je zrušen. Tuto stránku můžete zavřít.",
     "otherOrg": "Tento odkaz je určen pro jinou organizaci. Přihlaste se k účtu PipesHub té organizace, jejíž bot ve Slacku odkaz poslal."
+  },
+  "answerChoices": {
+    "option": "Možnost {{number}}"
   },
   "search": {
     "provenance": {

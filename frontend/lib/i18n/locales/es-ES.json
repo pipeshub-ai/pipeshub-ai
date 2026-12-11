@@ -4181,6 +4181,7 @@
         "on": "activado",
         "off": "desactivado"
       },
+      "documentChoiceNotice": "Reconocer versiones y copias del mismo documento, y preguntar cuál usar, forma parte de la Enterprise Edition.",
       "durableNotice": {
         "title": "El arnés de agentes (beta) está disponible",
         "body": "Este servidor puede ejecutar los chats de agentes en el arnés de agentes. Está en beta y desactivado de forma predeterminada: todos en su organización usan el chat clásico hasta que un administrador active Agent harness en Labs. Activarlo cambia lo que ven las personas:",
@@ -9838,6 +9839,7 @@
       "modelSwitched": "El modelo de IA habitual no respondía, así que esta respuesta se escribió con {{model}}.",
       "engineSwitched": "{{off}} está desactivado en tu organización, así que el trabajo de programación de esta tarea usó {{engine}}.",
       "sandboxQueued": "Esta tarea esperó en una cola a que hubiera un entorno aislado libre antes de ejecutarse.",
+      "chosenRecordsUnavailable": "No se pudo cargar una elección anterior para esta respuesta.",
       "mcpUnused": {
         "signIn_one": "{{names}} no se usó en esta respuesta: inicia sesión en él primero.",
         "signIn_other": "{{names}} no se usaron en esta respuesta: inicia sesión en ellos primero.",
@@ -11679,6 +11681,9 @@
     "deniedTitle": "No se vinculó nada",
     "deniedLine": "El enlace está cancelado. Puedes cerrar esta página.",
     "otherOrg": "Este enlace es de otra organización. Inicia sesión con la cuenta de PipesHub de la organización cuyo bot de Slack lo envió."
+  },
+  "answerChoices": {
+    "option": "Opción {{number}}"
   },
   "search": {
     "provenance": {

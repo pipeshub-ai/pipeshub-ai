@@ -70,6 +70,7 @@ import {
 } from './unknown-effects';
 import { HeldAsks } from './held-asks';
 import { withLineSkills } from './skill-use';
+import { storedCardForm } from '../../../libs/utils/card-options-access';
 
 export { HELD_ASK_GRACE_MS } from './held-asks';
 
@@ -1037,7 +1038,11 @@ export class RunProjector {
         this.emit(out, 'j', {
           type: AGUI.CUSTOM,
           name: AGUI_CUSTOM.ASK_USER_QUESTION,
-          value: { status: question.status, toolData: question.toolData },
+          value: {
+            status: question.status,
+            // A card of records is shown with no text taken from a record.
+            toolData: storedCardForm(question.toolData),
+          },
           runId: this.context.runId,
         });
       }
@@ -1352,7 +1357,11 @@ export class RunProjector {
       this.emit(out, 'j', {
         type: AGUI.CUSTOM,
         name: AGUI_CUSTOM.ASK_USER_QUESTION,
-        value: { status: question.status, toolData: question.toolData },
+        value: {
+          status: question.status,
+          // A card of records is shown with no text taken from a record.
+          toolData: storedCardForm(question.toolData),
+        },
         runId: this.context.runId,
       });
     }

@@ -125,6 +125,40 @@
       "citations": [],
       "confidence": null,
       "followUpQuestions": [],
+      "tools": [
+        {
+          "toolName": "ask_user_question",
+          "toolResult": {
+            "name": "ask_user_question",
+            "userIntent": "The user wants a report but gave no topic.",
+            "questions": [
+              {
+                "uuid": "uuid-1",
+                "question": "Which report do you need?",
+                "options": [
+                  {
+                    "id": "opt_sales",
+                    "label": "Sales",
+                    "isUserInput": false
+                  },
+                  {
+                    "id": "opt_support",
+                    "label": "Support",
+                    "isUserInput": false
+                  },
+                  {
+                    "id": "opt_finance",
+                    "label": "Finance",
+                    "isUserInput": false
+                  }
+                ],
+                "multiSelect": false
+              }
+            ],
+            "expiresAt": "<timestamp>"
+          }
+        }
+      ],
       "parts": [],
       "labelVer": "oid-6",
       "_id": "oid-7",
@@ -133,7 +167,6 @@
       "feedback": [],
       "attachments": [],
       "referenceData": [],
-      "tools": [],
       "reasoning": []
     }
   ]

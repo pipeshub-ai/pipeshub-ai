@@ -33,7 +33,11 @@ from app.harness.approvals import flow_guarded, layer_ask_answers
 from app.harness.artifacts.events import presented_names
 from app.harness.assembly.bindings import durable_bindings
 from app.harness.assembly.call_effects import call_effects_for
-from app.harness.assembly.code_task import offers_code_task, with_code_task
+from app.harness.assembly.code_task import (
+    offers_code_task,
+    read_only_for_a_pick,
+    with_code_task,
+)
 from app.harness.assembly.context import RunContext
 from app.harness.assembly.context_compiler import (
     auto_compact_enabled,
@@ -92,6 +96,10 @@ from app.harness.assembly.model_policy import (
     compaction_model,
 )
 from app.harness.assembly.plan import PlanRoutes, plan_tool, step_asks
+from app.harness.assembly.pre_run_questions import (
+    gate_with_questions,
+    pre_run_questions_step,
+)
 from app.harness.assembly.skill_learning import skill_learning_steps
 from app.harness.assembly.steering import PipesHubInputRenderer
 from app.harness.assembly.teardown import close_environment
@@ -844,7 +852,7 @@ class PipesHubRuntimeAssembler:
                 pre_run=() if command else built.pre_run,
                 post_run=() if command else built.post_run,
                 after_run=() if command else built.after_run,
-                pre_run_gate=None if command else ClarificationGate(),
+                pre_run_gate=None if command else gate_with_questions(ClarificationGate(), built.pre_run),
                 shaper=_viewed(
                     MemoryContextShaper(built.shaper) if memory is not None and memory.recalled else built.shaper,
                     tools.workspace,
@@ -872,7 +880,7 @@ class PipesHubRuntimeAssembler:
                 answers_only_history=run.history_answers_only,
                 delegation=None
                 if command
-                else with_code_task(
+                else read_only_for_a_pick(run, with_code_task(
                     built.deep_mode.delegation,
                     offered=offers_code_task(run),
                     remember=RememberTool(memory.source, memory.write_scopes)
@@ -889,7 +897,7 @@ class PipesHubRuntimeAssembler:
                     ),
                     log=log,
                     preloaded_skills=built.shaper.preloaded_skills,
-                ),
+                )),
                 director=command or built.deep_mode.director,
                 child_result=built.deep_mode.child_result,
                 context=build_context_compiler(
@@ -1043,6 +1051,7 @@ class PipesHubRuntimeAssembler:
             bus=self._activity,
             sink=claim.followups,
             log=log,
+            offer=_answer_choice_offer(run, registry, env.context.tool_state, log),
         )
         post_run = skill_learning_steps(
             skill_manager,  # type: ignore[arg-type]
@@ -1081,6 +1090,12 @@ class PipesHubRuntimeAssembler:
         )
         if env.unavailable:
             pre_run.append(UnavailableItemsStep(env.unavailable))
+        goal_step = next((step for step in pre_run if isinstance(step, GoalStep)), None)
+        questions = pre_run_questions_step(
+            claim, run, env, (lambda: goal_step.prefetched) if goal_step is not None else (lambda: None),
+        )
+        if questions is not None:
+            pre_run.append(questions)
         return _BuiltParts(
             catalog=composed.catalog,
             hooks=sandbox.hooks,
@@ -1471,6 +1486,8 @@ def _shape(
         report_confidence=run.chat is None,
         max_turns=claim.spec.budgets.max_turns,
         model=run.model.model_name,
+        # A child run's answer goes to its parent, not to the person: only the root run's answer carries the notice.
+        chosen_records_unavailable=run.chosen_records_unavailable and claim.spec.run_kind != "child",
     )
     lazy = lazy_servers(tools.sources)
     disclosure = Disclosure(
@@ -2087,3 +2104,10 @@ def _transport_provider() -> str:
 
 
 __all__ = ["Catalog", "PipesHubRuntimeAssembler", "RunContainer", "build_catalog", "late_effect", "late_rule", "run_org_context"]
+
+
+def _answer_choice_offer(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 - as ``answer_choice_offer.answer_choice_offer`` takes them
+    # Imported here: the idle worker loads no agent-loop stack (its import graph is pinned).
+    from app.harness.assembly.answer_choice_offer import answer_choice_offer
+
+    return answer_choice_offer(*args, **kwargs)

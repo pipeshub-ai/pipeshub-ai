@@ -52,6 +52,9 @@ import { ChildPinning } from '../../../../src/modules/agent-harness/application/
 import { PolicyPinning } from '../../../../src/modules/agent-harness/application/admission/policy-pinning';
 import { aPin, pinnerOf } from './a-pin';
 import { ENGINE_HOLDER, engineOffService, heldEngineChild } from './engine-child';
+import { InMemoryWorkerFeatureSightings } from '../../../../src/modules/agent-harness/adapters/in-memory-worker-feature-sightings';
+import { WorkerFeatureAvailability } from '../../../../src/modules/agent-harness/application/worker-feature-availability';
+import type { ChosenRecordIdsSource } from '../../../../src/modules/agent-harness/domain/chosen-records';
 import { ExecutionService } from '../../../../src/modules/agent-harness/application/execution-service';
 
 const V2 = { ...HARNESS_ENABLED, harnessMajor: 2 as const };
@@ -121,6 +124,270 @@ export function describeChildRunContract(
       });
       return { h, children, service, parent };
     };
+
+    describe('the records chosen for the conversation reach a durable child run', () => {
+      const CHOSEN = ['rec-b', 'rec-a'];
+      const SORTED = ['rec-a', 'rec-b'];
+      const SILENT_LOG = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
+
+      /** A root run admitted, claimed and ready to spawn; `reads`: the live workers read the field; `source`: the configured set. */
+      const chosenRunTree = async (reads: boolean, source?: ChosenRecordIdsSource, input: Record<string, unknown> = {}) => {
+        const clock = contractClock();
+        const backend = createBackend(clock);
+        await backend.reset?.();
+        const h = createContractHarness(backend, clock);
+        const children = backend.childRuns;
+        if (children === undefined) expect.fail('backend has no child store');
+        h.setRollout(V2);
+        h.setAgentDefinition((agentKey) => agentDefinition({ agentKey, maxChildren: 2 }));
+        const withheld: string[] = [];
+        const availability = new WorkerFeatureAvailability({
+          sightings: new InMemoryWorkerFeatureSightings({ now: () => clock.now() }),
+          clock: { now: () => clock.now() },
+          logger: SILENT_LOG,
+          metrics: { live: () => undefined, stranded: () => undefined, withheld: (feature) => { withheld.push(feature); } },
+        });
+        await availability.observe(reads ? ['chat', 'chosen_records'] : ['chat']);
+        h.setWorkerFeatures(availability);
+        h.setChosenRecordIds(source);
+        const { run } = await h.admit({
+          agentKey: 'agent-1',
+          authorization: 'Bearer user',
+          input: {
+            query: 'contract query',
+            recordIds: [],
+            filters: {},
+            attachments: [],
+            model: { chatMode: 'auto' },
+            ...input,
+          } as never,
+        });
+        const parent = await h.claim(run, 'worker-p', LEASE_MS);
+        const service = (live: boolean) =>
+          new ChildRunService({
+            runs: backend.executionStore,
+            // A store that seals run inputs is opened with its key, as the service is built in production.
+            inputs: backend.inputs,
+            children,
+            journals: new JournalService(backend.payloads, testCipher()),
+            workerFeatures: live
+              ? availability
+              : { live: async () => false, metrics: { live: () => undefined, withheld: (feature) => { withheld.push(feature); }, stranded: () => undefined } },
+          });
+        const specOf = async (runId: string): Promise<Record<string, unknown>> =>
+          ((await backend.executionStore.readClaimSubject(parent.orgId, runId))?.pinned?.spec as { extensions: Record<string, Record<string, unknown>> })
+            .extensions['x.pipeshub'] as Record<string, unknown>;
+        const spawn = async (live: boolean, invocationId: string) => {
+          const spawned = await service(live).spawn(
+            { orgId: parent.orgId, runId: parent.runId, workerId: parent.workerId as string, attemptId: parent.attemptId as string, fence: parent.fence },
+            { invocationId, goal: 'look into it', grants: {} },
+          );
+          const child = await backend.executionStore.get(parent.orgId, spawned.childRunId);
+          return { child: child as HarnessRun, spec: await specOf(spawned.childRunId) };
+        };
+        // What the person is told beside the run's steps: the run's own stream (a child's spawn is told there too).
+        const notices = async (): Promise<unknown[]> =>
+          (await backend.journal.readStream(parent.orgId, parent.sessionId, 0, 500))
+            .filter((event) => event.type === 'x.pipeshub.run.notice')
+            .map((event) => event.data);
+        return { h, backend, parent, spawn, withheld, notices, rootSpec: await specOf(parent.runId), rootRun: (await backend.executionStore.get(parent.orgId, parent.runId)) as HarnessRun };
+      };
+      const NOTICE = { code: 'chosen_records_unavailable' };
+
+      it('the set the configured source names is pinned on the root run and copied into the child run, which needs the feature', async () => {
+        const scopes: unknown[] = [];
+        const { parent, rootRun, rootSpec, spawn } = await chosenRunTree(true, async (scope) => {
+          scopes.push(scope);
+          return CHOSEN;
+        });
+        expect(rootRun.requires?.features).to.include('chosen_records');
+        expect(rootSpec['chosenRecordIds']).to.deep.equal(SORTED);
+        const { child, spec } = await spawn(true, 't1.cr');
+        expect(child.requires?.features).to.include('chosen_records');
+        expect(spec['chosenRecordIds']).to.deep.equal(SORTED);
+        // Read for the run's own org, actor and conversation only.
+        expect(scopes.every((scope) => (scope as { orgId: string }).orgId === parent.orgId)).to.equal(true);
+        expect(scopes.every((scope) => (scope as { actorId: string }).actorId === parent.actorId)).to.equal(true);
+      });
+
+      it('the set pinned at the claim is the one admission read: a source that changed or answers nothing by then is not read again', async () => {
+        for (const later of [['rec-z'], null]) {
+          let reads = 0;
+          const { rootSpec, parent } = await chosenRunTree(true, async () => (reads++ === 0 ? CHOSEN : later));
+          expect(reads).to.equal(1);
+          expect(rootSpec['chosenRecordIds']).to.deep.equal(SORTED);
+          expect(rootSpec).to.not.have.property('chosenRecordsUnavailable');
+          // Node's own record of it never reaches the worker's input, which refuses fields it does not know.
+          expect((parent as unknown as { input?: Record<string, unknown> }).input ?? {}).to.not.have.property('chosenRecords');
+        }
+      });
+
+      it('a source that failed at admission pins the marker at the claim, though it would answer by then', async () => {
+        let reads = 0;
+        const { rootRun, rootSpec } = await chosenRunTree(true, async () => {
+          if (reads++ === 0) throw new Error('down');
+          return CHOSEN;
+        });
+        expect(rootRun.requires?.features).to.include('chosen_records');
+        expect(rootSpec['chosenRecordsUnavailable']).to.equal(true);
+        expect(rootSpec).to.not.have.property('chosenRecordIds');
+      });
+
+      it("a request's input that names the admission's own record of the set is ignored", async () => {
+        const forged = { chosenRecords: { ids: ['rec-evil'] } };
+        const none = await chosenRunTree(true, undefined, forged);
+        expect(none.rootRun.requires?.features).to.not.include('chosen_records');
+        expect(none.rootSpec).to.not.have.property('chosenRecordIds');
+        expect(none.rootRun.input ?? {}).to.not.have.property('chosenRecords');
+        const configured = await chosenRunTree(true, async () => CHOSEN, forged);
+        expect(configured.rootSpec['chosenRecordIds']).to.deep.equal(SORTED);
+      });
+
+      it('the default (no source): no field, no requirement, on the root and on its child', async () => {
+        const { rootRun, rootSpec, spawn } = await chosenRunTree(true);
+        expect(rootRun.requires?.features).to.not.include('chosen_records');
+        expect(rootSpec).to.not.have.property('chosenRecordIds');
+        const { child, spec } = await spawn(true, 't1.cr0');
+        expect(child.requires?.features).to.not.include('chosen_records');
+        expect(spec).to.not.have.property('chosenRecordIds');
+      });
+
+      it('a request that names a set is ignored: only the configured source decides', async () => {
+        const { rootRun, rootSpec, spawn } = await chosenRunTree(true, undefined, { chosenRecordIds: ['rec-evil'] });
+        expect(rootRun.requires?.features).to.not.include('chosen_records');
+        expect(rootSpec).to.not.have.property('chosenRecordIds');
+        expect((await spawn(true, 't1.cr1')).spec).to.not.have.property('chosenRecordIds');
+      });
+
+      it('no live worker reads the field: the run is admitted as before and its child carries nothing', async () => {
+        const { rootRun, rootSpec, spawn, withheld } = await chosenRunTree(false, async () => CHOSEN);
+        expect(rootRun.requires?.features).to.not.include('chosen_records');
+        expect(rootSpec).to.not.have.property('chosenRecordIds');
+        expect((await spawn(true, 't1.cr2')).spec).to.not.have.property('chosenRecordIds');
+        expect(withheld).to.include('chosen_records');
+      });
+
+      it('no live worker reads the field: the run says an earlier choice could not be loaded, once, however many children it starts', async () => {
+        const { notices, spawn } = await chosenRunTree(false, async () => CHOSEN);
+        expect(await notices()).to.deep.equal([NOTICE]);
+        await spawn(true, 't1.cr2a');
+        await spawn(true, 't1.cr2b');
+        expect((await notices()).filter((notice) => (notice as { code: string }).code === NOTICE.code)).to.have.length(1);
+      });
+
+      it('the set carried by a live worker says nothing, and the default (no source, or none chosen) is as it was', async () => {
+        const carried = await chosenRunTree(true, async () => CHOSEN);
+        expect(await carried.notices()).to.deep.equal([]);
+        await carried.spawn(true, 't1.cr2c');
+        expect(await carried.notices()).to.deep.equal([]);
+        for (const source of [undefined, async () => [], async () => null] as Array<ChosenRecordIdsSource | undefined>) {
+          const plain = await chosenRunTree(false, source);
+          expect(await plain.notices()).to.deep.equal([]);
+          await plain.spawn(true, 't1.cr2d');
+          expect(await plain.notices()).to.deep.equal([]);
+        }
+      });
+
+      it('a worker that stopped reading the set by the time a child is spawned: the run says so beside the child', async () => {
+        const { notices, spawn } = await chosenRunTree(true, async () => CHOSEN);
+        expect(await notices()).to.deep.equal([]);
+        await spawn(false, 't1.cr3a');
+        expect(await notices()).to.deep.equal([NOTICE]);
+        await spawn(false, 't1.cr3b');
+        expect(await notices()).to.deep.equal([NOTICE, NOTICE]);
+      });
+
+      it('a worker that stopped reading the marker by the time a child is spawned: the run says so beside the child', async () => {
+        const { notices, spawn } = await chosenRunTree(true, async () => {
+          throw new Error('store down');
+        });
+        expect(await notices()).to.deep.equal([]);
+        await spawn(false, 't1.cr3c');
+        expect(await notices()).to.deep.equal([NOTICE]);
+      });
+
+      it('a request cannot ask for the notice, or hide it: only the configured source decides', async () => {
+        const named = await chosenRunTree(false, undefined, { chosenRecordsUnavailable: true, notices: ['chosen_records_unavailable'] });
+        expect(await named.notices()).to.deep.equal([]);
+        const hidden = await chosenRunTree(false, async () => CHOSEN, { chosenRecordIds: [], notices: [] });
+        expect(await hidden.notices()).to.deep.equal([NOTICE]);
+      });
+
+      it('a worker that stopped reading it by the time a child is spawned: the child carries nothing and needs nothing', async () => {
+        const { rootSpec, spawn, withheld } = await chosenRunTree(true, async () => CHOSEN);
+        expect(rootSpec['chosenRecordIds']).to.deep.equal(SORTED);
+        const { child, spec } = await spawn(false, 't1.cr3');
+        expect(spec).to.not.have.property('chosenRecordIds');
+        expect(child.requires?.features).to.not.include('chosen_records');
+        expect(withheld).to.include('chosen_records');
+      });
+
+      it('a source that answers none, or an empty list, pins nothing and says nothing', async () => {
+        for (const source of [async () => [], async () => null, async () => undefined] as ChosenRecordIdsSource[]) {
+          const { rootRun, rootSpec, spawn } = await chosenRunTree(true, source);
+          expect(rootSpec).to.not.have.property('chosenRecordIds');
+          expect(rootSpec).to.not.have.property('chosenRecordsUnavailable');
+          expect(rootRun.requires?.features ?? []).to.not.include('chosen_records');
+          const { child, spec } = await spawn(true, 't1.cr4');
+          expect(spec).to.not.have.property('chosenRecordsUnavailable');
+          expect(child.requires?.features ?? []).to.not.include('chosen_records');
+        }
+      });
+
+      it('a source that fails or answers something refused pins no set and the marker, on the root run and on its child', async () => {
+        for (const source of [
+          async () => {
+            throw new Error('store down');
+          },
+          async () => ['not valid!'],
+          async () => 'rec-a' as never,
+        ] as ChosenRecordIdsSource[]) {
+          const { rootRun, rootSpec, spawn } = await chosenRunTree(true, source);
+          expect(rootRun.requires?.features).to.include('chosen_records');
+          expect(rootSpec).to.not.have.property('chosenRecordIds');
+          expect(rootSpec['chosenRecordsUnavailable']).to.equal(true);
+          const { child, spec } = await spawn(true, 't1.cr5');
+          expect(child.requires?.features).to.include('chosen_records');
+          expect(spec).to.not.have.property('chosenRecordIds');
+          expect(spec['chosenRecordsUnavailable']).to.equal(true);
+        }
+      });
+
+      it('a failed source with no live worker that reads the field: no marker, no requirement, and it is counted', async () => {
+        const { rootRun, rootSpec, spawn, withheld } = await chosenRunTree(false, async () => {
+          throw new Error('store down');
+        });
+        expect(rootRun.requires?.features ?? []).to.not.include('chosen_records');
+        expect(rootSpec).to.not.have.property('chosenRecordsUnavailable');
+        expect((await spawn(true, 't1.cr6')).spec).to.not.have.property('chosenRecordsUnavailable');
+        expect(withheld).to.include('chosen_records');
+      });
+
+      it('a failed source with no live worker that reads the field: the run says an earlier choice could not be loaded', async () => {
+        const { notices } = await chosenRunTree(false, async () => {
+          throw new Error('store down');
+        });
+        expect(await notices()).to.deep.equal([NOTICE]);
+      });
+
+      it('a worker that stopped reading the field by the time a child is spawned: the child carries no marker and needs nothing', async () => {
+        const { rootSpec, spawn, withheld } = await chosenRunTree(true, async () => {
+          throw new Error('store down');
+        });
+        expect(rootSpec['chosenRecordsUnavailable']).to.equal(true);
+        const { child, spec } = await spawn(false, 't1.cr7');
+        expect(spec).to.not.have.property('chosenRecordsUnavailable');
+        expect(child.requires?.features ?? []).to.not.include('chosen_records');
+        expect(withheld).to.include('chosen_records');
+      });
+
+      it('a request that names the marker is ignored: only the configured source decides', async () => {
+        const { rootRun, rootSpec, spawn } = await chosenRunTree(true, undefined, { chosenRecordsUnavailable: true });
+        expect(rootRun.requires?.features ?? []).to.not.include('chosen_records');
+        expect(rootSpec).to.not.have.property('chosenRecordsUnavailable');
+        expect((await spawn(true, 't1.cr8')).spec).to.not.have.property('chosenRecordsUnavailable');
+      });
+    });
 
     describe('a child of a filtered turn (turn_filters)', () => {
       const PEOPLE = [{ roles: ['author'], self: true }];

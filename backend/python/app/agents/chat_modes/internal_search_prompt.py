@@ -8,8 +8,13 @@ switches and on whether the entity tools are granted, never on the question.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
 from app.modules.agents.record_escalation.policy import FULL_READ_SKIP
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 _GROUNDING = (
     "Answer ONLY from the organization's internal knowledge base / provided context and "
@@ -138,12 +143,28 @@ _SECOND_VALUE = (
 )
 
 
-def internal_search_instructions(*, composition: bool, thorough: bool, entity_tools: bool) -> str:
+# The paragraphs a caller may replace (``sections``), by name. An empty replacement leaves the paragraph out.
+OTHER_SOURCES_SECTION = "other_sources"
+CONFLICTS_SECTION = "conflicts"
+SECOND_VALUE_SECTION = "second_value"
+REPLACEABLE_SECTIONS = frozenset({OTHER_SOURCES_SECTION, CONFLICTS_SECTION, SECOND_VALUE_SECTION})
+
+
+def internal_search_instructions(
+    *, composition: bool, thorough: bool, entity_tools: bool, sections: Mapping[str, str] | None = None,
+) -> str:
     """The `internal_search` addendum for these switches.
 
     `entity_tools` is whether `knowledgegraph__search_entities` is granted to
-    this chat; it only matters under `thorough`.
+    this chat; it only matters under `thorough`. `sections` replaces the named
+    paragraphs of `REPLACEABLE_SECTIONS` (other names are ignored); without it
+    the text depends only on the switches.
     """
+    chosen = {name: text for name, text in (sections or {}).items() if name in REPLACEABLE_SECTIONS}
+
+    def section(name: str, default: str) -> str:
+        return chosen.get(name, default)
+
     paragraphs = [_GROUNDING, _READ_IN_FULL if thorough else _FETCH_WHEN_NEEDED]
     if thorough:
         or_entity = " or entity" if entity_tools else ""
@@ -153,9 +174,9 @@ def internal_search_instructions(*, composition: bool, thorough: bool, entity_to
             + _LIST_THE_SET.format(or_entity=or_entity)
         )
     if composition:
-        versions = _SEEK_OTHER_VERSIONS if thorough else _REPORT_VERSIONS
-        paragraphs.append(f"{_COMPOSE} {versions} {_RESOLVE_CONFLICTS}")
-        paragraphs.append(_SECOND_VALUE)
+        others = section(OTHER_SOURCES_SECTION, _SEEK_OTHER_VERSIONS if thorough else _REPORT_VERSIONS)
+        paragraphs.append(" ".join(p for p in (_COMPOSE, others, section(CONFLICTS_SECTION, _RESOLVE_CONFLICTS)) if p))
+        paragraphs.append(section(SECOND_VALUE_SECTION, _SECOND_VALUE))
     elif thorough:
-        paragraphs.append(_SEEK_OTHER_VERSIONS)
-    return "\n\n".join(paragraphs)
+        paragraphs.append(section(OTHER_SOURCES_SECTION, _SEEK_OTHER_VERSIONS))
+    return "\n\n".join(p for p in paragraphs if p)

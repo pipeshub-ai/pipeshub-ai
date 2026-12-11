@@ -270,6 +270,63 @@ def question_payload(
     }
 
 
+# A card the server builds (not the model) may name its options' ids and kinds, and offer a few more choices.
+SUPPLIED_MAX_OPTIONS = 6
+_MAX_OPTION_ID_CHARS = 128
+_OPTION_KIND = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+
+
+def supplied_question_payload(user_intent: str, questions: list[dict[str, Any]]) -> dict[str, Any]:
+    """A question card the server builds, in ``question_payload``'s shape, with the option ids and kinds it
+    supplies (each answer then names the option it picked, whatever the labels say). At most
+    ``SUPPLIED_MAX_OPTIONS`` options per question and ``ASK_USER_QUESTION_MAX_QUESTIONS`` questions; an id
+    must be unique within its question. Raises ``ValueError`` for a card that breaks any of these."""
+    if not questions or len(questions) > ASK_USER_QUESTION_MAX_QUESTIONS:
+        raise ValueError(f"a card asks 1 to {ASK_USER_QUESTION_MAX_QUESTIONS} questions")
+    normalized_questions: list[dict[str, Any]] = []
+    for raw in questions:
+        text = _question_text(raw).strip()
+        options = raw.get("options") if isinstance(raw, dict) else None
+        if not text or len(text) > _MAX_QUESTION_CHARS:
+            raise ValueError("each question needs a text of at most %d characters" % _MAX_QUESTION_CHARS)
+        if not isinstance(options, list) or not 1 <= len(options) <= SUPPLIED_MAX_OPTIONS:
+            raise ValueError(f"each question offers 1 to {SUPPLIED_MAX_OPTIONS} options")
+        normalized_options: list[dict[str, Any]] = []
+        for option in options:
+            option_id, label = option.get("id"), option.get("label")
+            kind = option.get("kind")
+            if not isinstance(option_id, str) or not 0 < len(option_id) <= _MAX_OPTION_ID_CHARS:
+                raise ValueError("each option needs an id")
+            if not isinstance(label, str) or not 0 < len(label.strip()) <= _MAX_LABEL_CHARS:
+                raise ValueError("each option needs a label")
+            if kind is not None and not (isinstance(kind, str) and _OPTION_KIND.match(kind)):
+                raise ValueError("an option kind is a short lower-case name")
+            normalized: dict[str, Any] = {"id": option_id, "label": label.strip(), "isUserInput": False}
+            if kind is not None:
+                normalized["kind"] = kind
+            # A choice that is a record names it, so a reader who cannot read that record is never shown the choice.
+            record_id = option.get("recordId")
+            if record_id is not None:
+                if not isinstance(record_id, str) or not 0 < len(record_id) <= _MAX_OPTION_ID_CHARS:
+                    raise ValueError("an option's record id is a short string")
+                normalized["recordId"] = record_id
+            description = option.get("description")
+            if isinstance(description, str) and description.strip():
+                normalized["description"] = description.strip()[:_MAX_DESCRIPTION_CHARS]
+            normalized_options.append(normalized)
+        if len({o["id"] for o in normalized_options}) != len(normalized_options):
+            raise ValueError("option ids must differ within a question")
+        normalized_question: dict[str, Any] = {
+            "uuid": str(uuid.uuid4()), "question": text, "options": normalized_options,
+            "multiSelect": bool(raw.get("multiSelect", False)),
+        }
+        header = raw.get("header")
+        if isinstance(header, str) and header.strip():
+            normalized_question["header"] = header.strip()[:_MAX_HEADER_CHARS]
+        normalized_questions.append(normalized_question)
+    return {"name": "ask_user_question", "userIntent": user_intent, "questions": normalized_questions}
+
+
 @ToolsetBuilder("InternalTools", provider=ToolProvider.PLATFORM)\
     .in_group("Internal Tools")\
     .with_description("Interim interactive question tool - always available, no authentication required")\

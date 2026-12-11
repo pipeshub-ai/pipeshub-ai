@@ -827,11 +827,12 @@ describe('Enterprise Search Routes', () => {
       // an existing conversation also passes the role guard (SS0). The streaming twin also has the durable
       // surface-run layer and the legacy turn metrics before its handler (C-5, DUR3), and the /command expansion (SLASH1).
       // The conversation guards add caller() to a create, and authorize() and runLease() to a follow-up.
-      for (const [path, guard, historyGuard, conversationGuards] of [['/:agentKey/conversations', 0, 1, 1], ['/:agentKey/conversations/:conversationId/messages', 1, 0, 2]] as const) {
+      // A message in an existing conversation also passes the answer-choice step, which turns a pick from a saved block into a re-answer.
+      for (const [path, guard, historyGuard, conversationGuards, pickStep] of [['/:agentKey/conversations', 0, 1, 1, 0], ['/:agentKey/conversations/:conversationId/messages', 1, 0, 2, 1]] as const) {
         const nonStreaming = routes.find((r: any) => r.path === path && r.methods.post)
         const streaming = routes.find((r: any) => r.path === `${path}/stream` && r.methods.post)
-        expect(nonStreaming?.stack.length, path).to.equal(4 + guard + historyGuard + conversationGuards)
-        expect(streaming?.stack.length, path).to.equal(7 + guard + historyGuard + conversationGuards)
+        expect(nonStreaming?.stack.length, path).to.equal(4 + guard + historyGuard + conversationGuards + pickStep)
+        expect(streaming?.stack.length, path).to.equal(7 + guard + historyGuard + conversationGuards + pickStep)
       }
     })
 
@@ -888,6 +889,34 @@ describe('Enterprise Search Routes', () => {
       const clearRoute = routes.find((r: any) => r.path === '/' && r.methods.delete)
       expect(clearRoute).to.exist
     })
+  })
+
+  describe('the answer-choice pick step on the add-message routes', () => {
+    const stackOf = (router: any, path: string): any[] =>
+      router.stack.find((l: any) => l.route?.path === path && l.route.methods.post)?.route.stack
+    const isPick = (l: any) => String(l.handle).includes('ANSWER_CHOICE_FIELD')
+    const isValidate = (l: any) => String(l.handle).includes('findArrayLengthViolation')
+
+    for (const [kind, path] of [
+      ['chat', '/:conversationId/messages'],
+      ['chat', '/:conversationId/messages/stream'],
+      ['agent', '/:agentKey/conversations/:conversationId/messages'],
+      ['agent', '/:agentKey/conversations/:conversationId/messages/stream'],
+    ] as const) {
+      it(`${kind} ${path}: runs right after validation, before the role guard and the turn handlers`, () => {
+        const router = kind === 'chat' ? createConversationalRouter(container) : createAgentConversationalRouter(container)
+        const stack = stackOf(router, path)
+        expect(stack, path).to.be.an('array')
+        const picks = stack.flatMap((l, i) => (isPick(l) ? [i] : []))
+        const validates = stack.flatMap((l, i) => (isValidate(l) ? [i] : []))
+        const roleGuard = stack.findIndex((l) => l.name === 'refuseNonOwnerTurn')
+        expect(picks, 'one pick step').to.have.length(1)
+        expect(validates, 'one validation step').to.have.length(1)
+        expect(roleGuard, 'a role guard').to.be.greaterThan(-1)
+        expect(picks[0], 'right after validation').to.equal(validates[0]! + 1)
+        expect(picks[0], 'before the role guard').to.be.lessThan(roleGuard)
+      })
+    }
   })
 })
 

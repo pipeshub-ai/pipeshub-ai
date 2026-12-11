@@ -90,6 +90,7 @@ import {
 import {
   Followup,
   FollowupsWrite,
+  storedFollowups,
 } from '../../../../modules/agent-harness/domain/followups';
 import {
   PreparedJournalAppend,
@@ -2300,7 +2301,7 @@ export class MongoExecutionStore
     runId: string,
     followups: readonly Followup[],
   ): Promise<FollowupsWrite | null> {
-    const stored = followups.map(({ text }) => ({ text }));
+    const stored = storedFollowups(followups);
     const written = await AgentRunModel.updateOne(
       { orgId, runId, status: 'completed', followups: { $exists: false } },
       { $set: { followups: stored } },
@@ -2323,6 +2324,24 @@ export class MongoExecutionStore
     };
     if (status !== 'completed') return { outcome: 'not_completed' };
     return { outcome: 'kept', followups: kept ?? [] };
+  }
+
+  async findAnswerChoices(
+    orgId: string,
+    sessionId: string,
+    blockId: string,
+  ): Promise<{ run: HarnessRun; picked: boolean } | null> {
+    const document = await AgentRunModel.findOne({
+      orgId: eq(orgId),
+      sessionId: eq(sessionId),
+      status: 'completed',
+      followups: { $elemMatch: { kind: 'answer_choices', id: blockId } },
+    })
+      .read('primary')
+      .lean();
+    if (document === null) return null;
+    const run = this.toRun(document);
+    return { run, picked: run.answerChoicePicked === blockId };
   }
 
   async readEnding(orgId: string, runId: string): Promise<RunEnding | null> {

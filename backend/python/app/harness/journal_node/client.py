@@ -57,7 +57,7 @@ from harness_core.priority import PriorityClass, parse_class
 from harness_core.region import UNSET_REGION
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     import httpx
 
@@ -161,10 +161,13 @@ class AttemptFollowups:
     def __init__(self, route: AttemptRoute) -> None:
         self._route = route
 
-    async def deliver(self, items: Sequence[str]) -> bool:
-        response = await self._route.post(
-            "/followups", body={"items": [{"text": item} for item in items]}, operation="followups"
-        )
+    async def deliver(self, items: Sequence[str], choices: Mapping[str, JsonValue] | None = None) -> bool:
+        """The suggestions and, when the run offers one, its block of answer choices (an item of kind
+        ``answer_choices``: ids and a label only), which a Node that names ``followups_answer_choices`` keeps."""
+        body: list[dict[str, JsonValue]] = [{"text": item} for item in items]
+        if choices is not None:
+            body.append({"kind": "answer_choices", **choices})
+        response = await self._route.post("/followups", body={"items": body}, operation="followups")
         return response.status_code == 200
 
 
@@ -444,7 +447,7 @@ class NodeJournal:
             lease_ms=self._lease_ms,
             last_seq=head,
             spec=pinned.run_spec(),
-            input_text=run.input.query if run.input is not None else "",
+            input_text=_input_text(run),
             checkpoint_ref=run.checkpoint_ref,
             capabilities=cast("dict[str, JsonValue]", pinned.capabilities),
             input_artifacts=tuple(
@@ -909,3 +912,12 @@ def _skipped_connects(raw: object) -> frozenset[str]:
 def _tree_depth(raw: object) -> int:
     """How far below its root the run is, as Node names it (ADR-RUN-01 D4); an older Node names none: a root."""
     return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
+
+
+def _input_text(run: HarnessRun) -> str:
+    """What the run is asked: its message, or, for a pick from a block of answer choices, the question the block's
+    answer was for, which Node read from that run's own input (the pick's own text is the client's, never asked)."""
+    if run.input is None:
+        return ""
+    pick = run.input.answer_choice
+    return pick.question if pick is not None else run.input.query

@@ -280,6 +280,8 @@ SKIPPED_INPUTS: Final = "skipped_inputs"
 ATTACHMENT_TOO_LARGE: Final = "attachment_too_large"
 # could-not-do limits counting the files handed to a job it may not name, one item with count (R46FIX-FU-2)
 ATTACHMENT_COUNT: Final = "attachment_count"
+# followups items of kind answer_choices: a block of choices under the answer, ids only (the node keeps them with the run)
+FOLLOWUPS_ANSWER_CHOICES: Final = "followups_answer_choices"
 
 
 @dataclass(frozen=True)
@@ -478,6 +480,7 @@ __all__ = [
     "CONTEXT_COMPACTED",
     "CONTEXT_COMPACTED_AUTO",
     "FOLLOWUPS",
+    "FOLLOWUPS_ANSWER_CHOICES",
     "CHILD_GRANTS",
     "CHILD_MCP_PINS",
     "CHILD_TASKS",

@@ -10,6 +10,7 @@ import type { Tx } from '../../uow';
 import type { IMessage } from '../../../../modules/enterprise_search/types/conversation.interfaces';
 import type { ConversationRef } from '../../../../modules/agent-harness/ports/conversation-writer';
 import type { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
+import type { CardOptionAccess } from '../../../utils/card-options-access';
 import type {
   AccountedConversation,
   ConversationHistory,
@@ -96,6 +97,7 @@ export class PgHarnessHistorySource implements HistorySource<Tx> {
     ref: ConversationRef,
     tx: Tx,
     accounted?: AccountedConversation,
+    access?: CardOptionAccess,
   ): Promise<ConversationHistory> {
     const repo = getConversationRepository();
     const known =
@@ -111,7 +113,7 @@ export class PgHarnessHistorySource implements HistorySource<Tx> {
     );
     return {
       messages: rows.map((row) =>
-        asHistory(row.dto as unknown as IMessage & { seq: number }),
+        asHistory(row.dto as unknown as IMessage & { seq: number }, access),
       ),
       ...known,
     };

@@ -125,6 +125,7 @@ import {
   conversationForViewer,
 } from '../utils/utils';
 import {
+  historyCardAccess,
   historyForModel,
   newReadable,
   messageActor,
@@ -734,7 +735,14 @@ const turnEdgesOf = async <M extends ViewerMessage>(
     })) as M[];
   let lead: M[] = [];
   let leadUnknown = false;
-  if (skip > 0 && messages.length > 0 && !startsTurn(messages[0] as M)) {
+  // A page that starts with a question still reads the turn before it: that turn says whether the question replies
+  // to a card.
+  if (
+    skip > 0 &&
+    messages.length > 0 &&
+    (!startsTurn(messages[0] as M) ||
+      (messages[0] as M).messageType === 'user_query')
+  ) {
     let end = skip;
     for (let steps = 0; end > 0; steps += 1) {
       if (steps >= TURN_READ_STEPS) {
@@ -3141,6 +3149,7 @@ async function regenerateAnswersInternal(
         },
       ),
       storedHistory: regenHistory,
+      access: historyCardAccess(accessMemo),
       gate,
     });
     const previousConversations = regenContext.previousConversations;

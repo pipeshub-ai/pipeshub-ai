@@ -423,10 +423,10 @@ class Deliverable1(BaseModel):
 
 
 class WorkerFeature(
-    RootModel[Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'region_aware', 'release_pin', 'resolved_config', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_filters', 'turn_labels', 'vendor_signin', 'workspace_forks']]
+    RootModel[Literal['agent_code', 'answer_choices', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'card_answers', 'chat', 'child_asks', 'child_models', 'child_runs', 'chosen_records', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'region_aware', 'release_pin', 'resolved_config', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_filters', 'turn_labels', 'vendor_signin', 'workspace_forks']]
 ):
     root: Annotated[
-        Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'region_aware', 'release_pin', 'resolved_config', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_filters', 'turn_labels', 'vendor_signin', 'workspace_forks'],
+        Literal['agent_code', 'answer_choices', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'card_answers', 'chat', 'child_asks', 'child_models', 'child_runs', 'chosen_records', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'region_aware', 'release_pin', 'resolved_config', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_filters', 'turn_labels', 'vendor_signin', 'workspace_forks'],
         Field(
             description="Every worker feature Node knows (worker-capabilities features): the harness core's run shapes (approval_edits, child_runs, steering, steering_by, steering_references) and PipesHub's. A feature is added here once workers advertise it."
         ),
@@ -681,6 +681,22 @@ class PipeshubRunSpecExtension(BaseModel):
             description="ANSWER-CONTRACT-FU-3 (ADR-RUN-03 D2): a child run's parent can put a question to a person, pinned by Node at the child's admission: true when the parent is a person's run (runKind interactive) or a child whose own pin says true; false under a schedule's or a webhook's firing, where nobody watches. The worker offers the child the gateway's ask_user only when it is true; otherwise nothing waits on an answer, and the run's answer says what was not found and its closest matches instead. Pinned only on a run that requires the worker feature child_asks, which admission requires only while a live worker advertises it. Absent for every root run, and on a child pinned without it, which is not offered ask_user.",
         ),
     ] = None
+    chosen_record_ids: Annotated[
+        list[common.Id] | None,
+        Field(
+            alias='chosenRecordIds',
+            description="The records a person chose for this conversation, derived by Node from the conversation's own server-side record, never from a request, once when a run is admitted and carried unchanged into the spec of every child run it starts, as inheritedGrants is. The run's worker reads them as the records the answer is to be built from. Absent when there are none, when they could not be derived (see chosenRecordsUnavailable) or when no live worker reads the field. The run requires the worker feature chosen_records exactly when its spec carries this field or chosenRecordsUnavailable.",
+            max_length=200,
+            min_length=1,
+        ),
+    ] = None
+    chosen_records_unavailable: Annotated[
+        Literal[True] | None,
+        Field(
+            alias='chosenRecordsUnavailable',
+            description="The records a person chose for this conversation could not be derived for this run: the source failed or answered something this contract refuses. The spec then carries no chosenRecordIds, the run's worker filters nothing by them, and the run's answer says that an earlier choice could not be loaded. Pinned by Node where chosenRecordIds would be, once when a run is admitted, and carried unchanged into the spec of every child run it starts. Absent when the records were derived, when there are none, and when no live worker reads the field; never present together with chosenRecordIds. The run requires the worker feature chosen_records exactly when its spec carries it.",
+        ),
+    ] = None
     workspace: Annotated[
         Workspace | None,
         Field(
@@ -740,7 +756,7 @@ class PipeshubRunSpecExtension(BaseModel):
     environment: Annotated[
         Environment | None,
         Field(
-            description="C20.18 / G-17: the environment the agent's editor defined for its engine runs (agent builder: a setup script, non-secret variables, the folders outside the workspace the setup fills; or a repository's devcontainer.json imported into the agent), resolved from the agent definition at admission and never re-read. Pinned on an engine run and a code_task parent (whose engine child inherits it), only on a run that requires the worker feature environment_pin. The worker sets it up (or restores its post-setup snapshot, kept by organisation, definition digest and engine image digest) in each fresh sandbox before the person's workspace is materialised."
+            description="The environment the agent's editor defined for its engine runs (agent builder: a setup script, non-secret variables, the folders outside the workspace the setup fills; or a repository's devcontainer.json imported into the agent), resolved from the agent definition at admission and never re-read. Pinned on an engine run and a code_task parent (whose engine child inherits it), only on a run that requires the worker feature environment_pin. The worker sets it up (or restores its post-setup snapshot, kept by organisation, definition digest and engine image digest) in each fresh sandbox before the person's workspace is materialised."
         ),
     ] = None
     deliverable: Annotated[
