@@ -166,6 +166,9 @@ COMPOSE_FILES=("${BASE_COMPOSE_FILES[@]}")
 # The same files, as the hints print them for an operator to paste.
 COMPOSE_FILES_SHOWN="${BASE_COMPOSE_FILES[*]}"
 APP_IMAGE_REPO="${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}"
+# Written by --ca-cert and kept, so later runs and upgrades still trust the CA.
+CA_DIR="${SCRIPT_DIR}/certs"
+CA_COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.ca.yml"
 DEFAULT_PROJECT="pipeshub-ai"
 PROJECT_NAME="$DEFAULT_PROJECT"
 INSTALL_SEPARATE=false
@@ -189,6 +192,7 @@ FLAG_BUILD=false
 FLAG_NO_PULL=false
 OFFLINE_BUNDLE="${PIPESHUB_OFFLINE_BUNDLE:-}"
 FLAG_ROTATE_SIGNING_SECRETS=false
+FLAG_REMOVE_CA_CERTS=false
 FLAG_SKIP_GVISOR=false
 FLAG_INSTALL_GVISOR=false
 FLAG_ENABLE_ENGINES=false
@@ -205,6 +209,7 @@ ENGINES_ENV_CHANGED=false
 ENGINES_BUILT=""
 ENGINES_PULLED=""
 CLI_VERSION=""
+CLI_CA_CERTS=()
 CLI_AI_MODE=""
 CLI_MODEL_URL=""
 CLI_MODEL_KEY_FILE=""
@@ -236,6 +241,12 @@ Options:
                        in-flight service token stops working. Requires an
                        existing .env. Combine with --upgrade to rotate during
                        an image refresh. Pass --yes to skip the confirm prompt.
+      --ca-cert FILE   Trust an internal CA (PEM or DER) for outbound HTTPS, e.g.
+                       to a self-hosted wiki. Repeat for several CAs (root and
+                       intermediates). Replaces any CAs set by an earlier run
+                       and stays in effect for later runs and upgrades.
+      --remove-ca-certs
+                       Stop trusting the CAs added with --ca-cert
       --skip-gvisor    Do not install gVisor (runsc); sandboxes use hardened runc
       --install-gvisor Install gVisor without asking, also under --yes (it edits
                        /etc/docker/daemon.json and reloads Docker; --yes alone never does)
@@ -355,6 +366,8 @@ while [[ $# -gt 0 ]]; do
     --model-key-file)    [[ $# -lt 2 ]] && die "--model-key-file requires a file"; CLI_MODEL_KEY_FILE="$2"; shift ;;
     --stop)              FLAG_STOP=true ;;
     --uninstall)         FLAG_UNINSTALL=true ;;
+    --ca-cert)           [[ $# -lt 2 ]] && die "--ca-cert requires a FILE argument (e.g. --ca-cert ./internal-ca.pem)"; CLI_CA_CERTS+=("$2"); shift ;;
+    --remove-ca-certs)   FLAG_REMOVE_CA_CERTS=true ;;
     --delete-postgres)   FLAG_DELETE_POSTGRES=true ;;
     -h|--help)           usage; exit 0 ;;
     *) die "Unknown option: $1. Use --help for usage." ;;
@@ -388,6 +401,18 @@ if $FLAG_ROTATE_SIGNING_SECRETS && $FLAG_STOP; then
 fi
 if $FLAG_ROTATE_SIGNING_SECRETS && $FLAG_UNINSTALL; then
   die "--rotate-signing-secrets cannot be combined with --uninstall."
+fi
+if [[ ${#CLI_CA_CERTS[@]} -gt 0 ]] && $FLAG_REMOVE_CA_CERTS; then
+  die "--ca-cert cannot be combined with --remove-ca-certs."
+fi
+if { [[ ${#CLI_CA_CERTS[@]} -gt 0 ]] || $FLAG_REMOVE_CA_CERTS; } && { $FLAG_STOP || $FLAG_UNINSTALL || $FLAG_DOCTOR || $FLAG_ADD_CLAUDE_CODE; }; then
+  die "--ca-cert and --remove-ca-certs cannot be combined with --stop, --uninstall, --doctor or --add-claude-code."
+fi
+# On an existing install these two flags run only the engine steps, which neither build the CA bundle nor recreate
+# the app for new CAs; an app restarted there would point SSL_CERT_FILE at a bundle that was never built.
+if { [[ ${#CLI_CA_CERTS[@]} -gt 0 ]] || $FLAG_REMOVE_CA_CERTS; } && { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } \
+    && [[ -f "$ENV_FILE" ]] && ! $FLAG_UPGRADE && ! $FLAG_RECONFIGURE; then
+  die "--ca-cert and --remove-ca-certs run on their own on an existing install; run --enable-engines / --disable-engines separately."
 fi
 if $FLAG_ENABLE_ENGINES && $FLAG_DISABLE_ENGINES; then
   die "--enable-engines and --disable-engines cannot be combined."
@@ -1763,6 +1788,12 @@ engines_compose_files() {
     for entry in "${entries[@]}"; do [[ "$entry" == "$f" ]] && have=true; done
     $have || files+=(-f "$f")
   done
+  # The CA override is not in BASE_COMPOSE_FILES; without it an engine restart recreates the app with no custom CAs.
+  if (( ${#files[@]} > 0 )) && [[ -f "$CA_COMPOSE_FILE" ]]; then
+    have=false
+    for entry in "${entries[@]}"; do [[ "$entry" -ef "$CA_COMPOSE_FILE" ]] && have=true; done
+    $have || files+=(-f "$CA_COMPOSE_FILE")
+  fi
   (( ${#files[@]} > 0 )) || return 0
   COMPOSE_FILES=("${files[@]}")
   COMPOSE_FILES_SHOWN="${files[*]}"
@@ -2657,6 +2688,113 @@ compose_app_exec() {
   docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" exec -T pipeshub-ai "$@"
 }
 
+# True when every CERTIFICATE block in the file parses. Without openssl on the
+# host this cannot be told here; the bundle build checks again inside the image.
+pem_certs_parse() { # args: file
+  command -v openssl >/dev/null 2>&1 || return 0
+  local want got
+  want="$(grep -c -- '-----BEGIN CERTIFICATE-----' "$1")"
+  got="$(openssl crl2pkcs7 -nocrl -certfile "$1" 2>/dev/null \
+    | openssl pkcs7 -print_certs -noout 2>/dev/null | grep -c '^subject=' || true)"
+  [[ "$want" == "$got" ]]
+}
+
+# Write the certificates from each file to out_file as PEM. Only CERTIFICATE
+# blocks are copied, so a key that shares the file never reaches the container.
+collect_ca_certs() { # args: out_file cert_file...
+  local out="$1"; shift
+  local f
+  : >"$out"
+  for f in "$@"; do
+    [[ -f "$f" && -r "$f" ]] || { error "CA certificate not found or not readable: $f"; return 1; }
+    if grep -q -- '-----BEGIN CERTIFICATE-----' "$f"; then
+      if ! pem_certs_parse "$f"; then
+        error "$f has a CERTIFICATE block that is not a valid certificate."
+        return 1
+      fi
+      awk '{sub(/\r$/, "")} /-----BEGIN CERTIFICATE-----/{p=1} p{print} /-----END CERTIFICATE-----/{p=0}' "$f" >>"$out"
+    elif command -v openssl >/dev/null 2>&1 && openssl x509 -inform der -in "$f" -outform pem >>"$out" 2>/dev/null; then
+      :
+    else
+      error "$f is not a PEM or DER certificate. A PEM file contains -----BEGIN CERTIFICATE-----."
+      return 1
+    fi
+  done
+}
+
+write_ca_compose_file() { # args: path
+  cat >"$1" <<'EOF'
+# Generated by install.sh --ca-cert; remove with ./install.sh --remove-ca-certs.
+# Do not edit: the next --ca-cert run overwrites it.
+services:
+  pipeshub-ai:
+    environment:
+      # Python TLS clients (httpx, aiohttp, requests) use this bundle instead of
+      # their own list, so it holds the public CAs as well as the custom ones.
+      - SSL_CERT_FILE=/etc/pipeshub/certs/ca-bundle.pem
+      - REQUESTS_CA_BUNDLE=/etc/pipeshub/certs/ca-bundle.pem
+      # Node adds these to its built-in list.
+      - NODE_EXTRA_CA_CERTS=/etc/pipeshub/certs/custom-ca.pem
+    volumes:
+      - ./certs:/etc/pipeshub/certs:ro
+EOF
+}
+
+# Reads the custom CAs on stdin, refuses any the image's TLS stack cannot load,
+# and prints the image's public CA list followed by them.
+CA_BUNDLE_PY='import certifi, ssl, sys; custom = sys.stdin.read(); ssl.create_default_context().load_verify_locations(cadata=custom); sys.stdout.write(open(certifi.where()).read() + "\n" + custom)'
+
+# Rebuild ca_dir/ca-bundle.pem from the image's public CA list plus
+# ca_dir/custom-ca.pem, so an upgraded image's CA list is picked up too.
+build_ca_bundle() { # args: image ca_dir
+  local image="$1" dir="$2"
+  local tmp="$dir/ca-bundle.pem.tmp"
+  if ! docker run --rm -i --network none --entrypoint python3 "$image" -c "$CA_BUNDLE_PY" \
+      <"$dir/custom-ca.pem" >"$tmp" 2>/dev/null \
+      || ! grep -q -- '-----BEGIN CERTIFICATE-----' "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod 644 "$tmp"
+  mv "$tmp" "$dir/ca-bundle.pem"
+  cp "$dir/custom-ca.pem" "$dir/ca-bundle.src.pem"
+}
+
+# True when ca_dir/ca-bundle.pem was built from the current custom-ca.pem.
+# Compared against a copy taken at build time, not the bundle's tail: dropping
+# the first of two CAs leaves a file the old bundle still ends with.
+ca_bundle_is_current() { # args: ca_dir
+  local dir="$1"
+  [[ -f "$dir/ca-bundle.pem" && -f "$dir/custom-ca.pem" ]] || return 1
+  cmp -s "$dir/custom-ca.pem" "$dir/ca-bundle.src.pem"
+}
+
+remove_ca_files() {
+  rm -f "$CA_DIR/custom-ca.pem" "$CA_DIR/ca-bundle.pem" "$CA_DIR/ca-bundle.src.pem"
+  rmdir "$CA_DIR" 2>/dev/null || true
+}
+
+# Make sure the bundle the CA compose file points at exists before the app starts:
+# SSL_CERT_FILE naming a missing file breaks every HTTPS call the app makes.
+ensure_ca_bundle() { # args: image
+  [[ -f "$CA_COMPOSE_FILE" ]] || return 0
+  local stale=false
+  # An existing bundle built from other CAs is what the running app loaded, so new CAs need it recreated. Checked
+  # here, not only where --ca-cert writes the file, so a retry after a failed build still recreates it.
+  [[ -f "$CA_DIR/ca-bundle.pem" ]] && ! ca_bundle_is_current "$CA_DIR" && stale=true
+  info "Building the CA bundle from $1 and the custom CAs in ${CA_DIR}..."
+  if build_ca_bundle "$1" "$CA_DIR"; then
+    $stale && _CA_CHANGED=true
+    success "CA bundle ready (${CA_DIR}/ca-bundle.pem)"
+  elif ca_bundle_is_current "$CA_DIR"; then
+    warn "Could not rebuild the CA bundle; keeping the existing ${CA_DIR}/ca-bundle.pem."
+  elif [[ -f "$CA_DIR/ca-bundle.pem" ]]; then
+    die "Could not rebuild the CA bundle for the changed CA certificates, and the existing bundle holds the previous ones. Re-run once $1 is available, or run ./install.sh --remove-ca-certs."
+  else
+    die "Could not build the CA bundle: $1 is not available locally. Re-run once the image can be pulled, or run ./install.sh --remove-ca-certs."
+  fi
+}
+
 app_service_is_running() {
   docker ps \
     --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
@@ -2858,6 +2996,39 @@ require_valid_project_name "$PROJECT_NAME"
 if [[ "$PROJECT_NAME" != "$DEFAULT_PROJECT" && -z "${PIPESHUB_PORT:-}" ]]; then
   DEFAULT_APP_PORT=3200
 fi
+
+# ==============================================================================
+# 2a. CUSTOM CA CERTIFICATES (--ca-cert, --remove-ca-certs)
+# The app container trusts the CAs through docker-compose.ca.yml, which every
+# compose call below includes while it exists.
+# ==============================================================================
+_CA_CHANGED=false
+if [[ ${#CLI_CA_CERTS[@]} -gt 0 ]]; then
+  mkdir -p "$CA_DIR"
+  chmod 755 "$CA_DIR"
+  _old_ca="$(cat "$CA_DIR/custom-ca.pem" 2>/dev/null || true)"
+  if ! collect_ca_certs "$CA_DIR/custom-ca.pem.tmp" "${CLI_CA_CERTS[@]}"; then
+    rm -f "$CA_DIR/custom-ca.pem.tmp"
+    die "No CA settings were changed."
+  fi
+  chmod 644 "$CA_DIR/custom-ca.pem.tmp"
+  mv "$CA_DIR/custom-ca.pem.tmp" "$CA_DIR/custom-ca.pem"
+  # A new compose file changes the container config, so `up` recreates the app
+  # by itself; only a changed CA under an existing file needs a forced recreate.
+  if [[ -f "$CA_COMPOSE_FILE" && "$_old_ca" != "$(cat "$CA_DIR/custom-ca.pem")" ]]; then
+    _CA_CHANGED=true
+  fi
+  write_ca_compose_file "$CA_COMPOSE_FILE"
+  success "Trusting $(grep -c -- '-----BEGIN CERTIFICATE-----' "$CA_DIR/custom-ca.pem") custom CA certificate(s) (${CA_DIR}/custom-ca.pem)"
+elif $FLAG_REMOVE_CA_CERTS; then
+  # The running app still has the certificates mounted; they are deleted once
+  # it has been recreated without the override (remove_ca_files).
+  rm -f "$CA_COMPOSE_FILE"
+  success "Removed the custom CA certificates from the configuration; the app will use the default CA list."
+fi
+
+[[ -f "$CA_COMPOSE_FILE" ]] && COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")
+COMPOSE_FILES_SHOWN="${COMPOSE_FILES[*]}"
 
 # ==============================================================================
 # 2b. EARLY-EXIT COMMANDS (--doctor, --stop, --uninstall)
@@ -4619,9 +4790,24 @@ fi
 # --print-env-only: show the compose command and exit
 if $FLAG_PRINT_ENV_ONLY; then
   persist_requested_image_source
+  _ca_image="${APP_IMAGE_REPO}:${IMAGE_TAG:-latest}"
+  _ca_bundle_step=""
+  if [[ -f "$CA_COMPOSE_FILE" ]] && ! ca_bundle_is_current "$CA_DIR"; then
+    if docker image inspect "$_ca_image" >/dev/null 2>&1; then
+      ensure_ca_bundle "$_ca_image"
+    else
+      # This mode starts nothing, so it does not pull either; the bundle is
+      # built by the printed command once the image is on this host.
+      _ca_bundle_step="docker run --rm -i --network none --entrypoint python3 ${_ca_image} -c '${CA_BUNDLE_PY}' <${CA_DIR}/custom-ca.pem >${CA_DIR}/ca-bundle.pem.tmp && chmod 644 ${CA_DIR}/ca-bundle.pem.tmp && mv ${CA_DIR}/ca-bundle.pem.tmp ${CA_DIR}/ca-bundle.pem && cp ${CA_DIR}/custom-ca.pem ${CA_DIR}/ca-bundle.src.pem || rm -f ${CA_DIR}/ca-bundle.pem.tmp"
+    fi
+  fi
   _build_flag=""
   [[ "${IMAGE_SOURCE:-prebuilt}" == "local" ]] && _build_flag=" --build"
   printf "\n"
+  if [[ -n "$_ca_bundle_step" ]]; then
+    warn "${_ca_image} is not on this host, so the CA bundle is not built yet. Once the image is pulled or loaded, build it first:"
+    printf "\n  ${BOLD}%s${RESET}\n\n" "$_ca_bundle_step"
+  fi
   _pf_mode="$(ai_mode_floor)"
   if [[ -n "$_pf_mode" && "$_pf_mode" != cloud ]]; then
     # process_monitor.sh holds the hub clients offline in a Private mode: without its models in the volume, the first embed fails.
@@ -6050,10 +6236,11 @@ if $_USE_BUILD; then
   # build with the service's image, and a pinned digest there is a tag Docker refuses. Written to .env only below,
   # once the run can no longer be declined.
   export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
-  if [[ "$SANDBOX_PLAN" == "migrate" ]]; then
-    # The broker runs from the app image, so it is built before the switch.
+  # The broker runs from the app image, and the CA bundle is cut from it, so build it before anything starts.
+  if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \
       || die "Fix the build error above and re-run install.sh."
+    ensure_ca_bundle "$_APP_IMAGE"
   fi
   # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded. Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
@@ -6109,6 +6296,8 @@ else
     fi
   fi
   pin_release_images "$_DO_PULL" "$([[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && echo true || echo false)"
+  # After the signature check, so the bundle is never cut from an image that failed it.
+  ensure_ca_bundle "$_APP_IMAGE"
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
   # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
@@ -6141,6 +6330,19 @@ if $FLAG_ROTATE_SIGNING_SECRETS; then
       up -d --force-recreate --no-deps pipeshub-ai; then
     die "Failed to recreate pipeshub-ai after writing ROTATE_SIGNING_SECRETS. Signing secrets may not have rotated."
   fi
+elif $_CA_CHANGED; then
+  # aiohttp loads the CA list once at import, so a running app keeps the old CAs.
+  info "Recreating the app container so it loads the new CA certificates..."
+  if ! docker compose "${_PROGRESS[@]}" \
+      "${COMPOSE_FILES[@]}" \
+      -p "$PROJECT_NAME" \
+      --env-file "$ENV_FILE" \
+      up -d --force-recreate --no-deps pipeshub-ai; then
+    die "Failed to recreate pipeshub-ai with the new CA certificates."
+  fi
+fi
+if $FLAG_REMOVE_CA_CERTS; then
+  remove_ca_files
 fi
 record_qdrant_storage_version
 
