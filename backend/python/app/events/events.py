@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from bs4 import BeautifulSoup
 
+from app.ai_mode.resolver import AiModeResolver
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
@@ -41,6 +42,7 @@ from app.exceptions.indexing_exceptions import (
     RecordDeletedError,
 )
 from app.models.entities import Record
+from app.modules.code_graph.connectors import is_repo_file_without_points
 from app.modules.indexing import keep_old_copy, replay_set
 from app.modules.indexing.connector_off_events import (
     SAME_BYTES_SKIP_RETRY_DELAY_S,
@@ -88,6 +90,13 @@ from app.modules.indexing.record_diagnostics import (
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.indexing.record_progress import carried_counters, current_progress
 from app.modules.indexing.vrid_guard import guard_virtual_record
+from app.modules.ocr import images as ocr_images
+from app.modules.ocr import limits as ocr_limits
+from app.modules.ocr import pipeline as ocr_pipeline
+from app.modules.ocr import provider as ocr_provider
+from app.modules.ocr import selection as ocr_selection
+from app.modules.ocr import viewing as ocr_viewing
+from app.modules.ocr.pipeline import OcrOutcome
 from app.modules.parse_engine.inspection import (
     InspectedFacts,
     inspect_facts,
@@ -108,6 +117,7 @@ from app.modules.parsers.code_parser.secret_scan import (
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_file
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
+from app.modules.parsers.plain_table_layout import is_row_cap_note, row_cap_note
 from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.text.source_text import (
     is_document_name,
@@ -118,6 +128,7 @@ from app.modules.parsers.text.source_text import (
 from app.modules.parsers.text_decoding import decode_text
 from app.modules.parsers.worker_verdict import worker_gave_up_on
 from app.modules.pipeline import parser_identity
+from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
 from app.modules.pipeline.connector_gate import connector_gone
 from app.modules.pipeline.fingerprint import content_revision, content_revision_of_file
 from app.modules.pipeline.ingress import StageIngress
@@ -186,6 +197,7 @@ from app.services.resource_governor import reader_tier
 from app.services.resource_governor.shape_estimate import is_text_reader
 from app.services.resource_governor.shape_scan import scan_spool
 from app.services.resource_governor.shape_scan import wanted as shape_scan_wanted
+from app.services.vector_db import membership_seq
 from app.services.vector_db.filters import OrgRequired, org_for_filter
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import (
@@ -295,6 +307,11 @@ def _is_meaningful_block_data(data: Any) -> bool:  # noqa: ANN401 - a block's da
     return data is not None
 
 
+def _gets_no_points(record: Mapping[str, Any]) -> bool:
+    return is_repo_file_without_points(
+        record.get("connectorName"), record.get("recordType"), record.get("recordName"), record.get("externalRecordId"))
+
+
 def _is_code_file(mime_type: str | None, code_ext: str | None) -> bool:
     """Whether this record should be parsed as source and projected into the code graph.
 
@@ -392,6 +409,7 @@ class EventProcessor:
         sink_orchestrator: SinkOrchestrator | None = None,
         collection_strategy: CollectionStrategy | None = None,
         stage_ingress: StageIngress | None = None,
+        ai_mode_resolver: AiModeResolver | None = None,
         settle_owed_copy: SettleOwedCopy | None = None,
     ) -> None:
         self.logger = logger
@@ -413,6 +431,8 @@ class EventProcessor:
         # Pure/synchronous — only used to compare "does this duplicate resolve
         # to the same collection as the record being processed", never for I/O.
         self.collection_strategy = collection_strategy or SingleCollectionStrategy()
+        # Decides which OCR route a scanned page takes. Without one (a processor built for a test), today's route.
+        self.ai_mode_resolver = ai_mode_resolver
         # Counts the hand-backs of parses the parsing service cut by stopping (an ``IRetryTracker``). Assigned by the
         # indexing service once its retry tracker exists; until then, and whenever it is None, such a cut is counted.
         self.drain_requeue_tracker: "IRetryTracker | None" = None
@@ -457,6 +477,7 @@ class EventProcessor:
         provider: ParserProvider,
         file_path: str | None,
         content_rev: str | None,
+        skip_table_enrichment: bool = False,
     ) -> ParseResult:
         """Parse through the parsing service. A parse the service cut by stopping, which the client could not send again,
         is handed back without an attempt while the revision's limit allows (``_drained_handback``); any other error, and
@@ -470,6 +491,8 @@ class EventProcessor:
                 org_id=org_id,
                 provider=provider,
                 file_path=file_path,
+                # Only a plain-tables parse names the flag, so every other request stays exactly as it was.
+                **({"skip_table_enrichment": True} if skip_table_enrichment else {}),
             )
         except Exception as exc:
             if is_drained(exc) and not isinstance(exc, RequeueWithoutAttempt):
@@ -725,7 +748,10 @@ class EventProcessor:
 
         Judged only while the identity is written. A known twin identity is compared with the record's graph type; an
         unknown or in-flight twin by its own graph type. A graph read that fails raises (the event is retried).
+        A repository file indexed to no points (a catalog, anything under ``locale/``) never shares with one that gets points.
         """
+        if _gets_no_points(doc) != _gets_no_points(twin):
+            return False
         if not parser_identity.identity_write_enabled():
             # Only a repository file read as its own lines is judged: a twin is shared when its copy is labelled as built so.
             if not await self._reads_as_source_text_now(doc, _record_key(doc)):
@@ -984,10 +1010,11 @@ class EventProcessor:
         before, without a count. ``content_rev`` is the revision of the bytes that were parsed, never the one of the record read
         afterwards: a record that moved to another revision while the service parsed matches nothing."""
         fields: dict[str, Any] = {"parsingStatus": ProgressStatus.COMPLETED.value}
-        # A file read as plain text, or with pages not read whole, says so; a later revision read cleanly drops the note.
+        # A file read as plain text, with pages not read whole, or with a table cut by the row cap, says so; a later
+        # revision that needs none of these drops the note it left.
         if note is not None:
             fields[INDEXING_NOTE_FIELD] = note
-        elif is_clearable_parse_note(record_doc.get(INDEXING_NOTE_FIELD)):
+        elif is_clearable_parse_note(record_doc.get(INDEXING_NOTE_FIELD)) or is_row_cap_note(record_doc.get(INDEXING_NOTE_FIELD)):
             fields[INDEXING_NOTE_FIELD] = None
         count = page_count_of(pages)
         record_id = _record_key(record_doc)
@@ -1013,6 +1040,49 @@ class EventProcessor:
             fields.pop(INDEXING_NOTE_FIELD, None)
         await self.update_record_fields(record_doc, fields)
 
+    async def _text_layer_from_ocr(
+        self, org_id: str, record_id: str, pdf_binary: bytes, *, needs_ocr: bool
+    ) -> OcrOutcome | None:
+        """The generic OCR route's outcome for this PDF, or None when the org's AI mode keeps today's route."""
+        if self.config_service is None or self.ai_mode_resolver is None:
+            return None
+        try:
+            route = await ocr_selection.route_for_org(
+                self.ai_mode_resolver, self.config_service, org_id, needs_ocr=needs_ocr, logger=self.logger
+            )
+            if route is None or not route.generic:
+                return None
+            limits = ocr_limits.limits_from_env()
+            provider = ocr_selection.build_provider(
+                route, limits=limits, config=self.config_service, logger=self.logger
+            )
+            return await ocr_pipeline.add_text_layer(pdf_binary, provider, limits, self.logger)
+        except ocr_provider.OcrModelNotLocalError as exc:
+            exc.doc_id = exc.record_id = record_id
+            raise
+
+    async def _image_ocr(
+        self, org_id: str, record_id: str, image_type: object,
+    ) -> tuple[ocr_provider.OcrProvider, ocr_limits.OcrLimits] | None:
+        """The local OCR provider and caps that read a picture of ``image_type``, or None for today's image route
+        (cloud, no mode gate, or a picture type the OCR route does not read)."""
+        if (
+            self.config_service is None or self.ai_mode_resolver is None
+            or str(image_type or "").lower() not in ocr_images.OCR_IMAGE_TYPES
+        ):
+            return None
+        try:
+            route = await ocr_selection.route_for_org(
+                self.ai_mode_resolver, self.config_service, org_id, needs_ocr=True, logger=self.logger
+            )
+            if route is None or not route.generic:
+                return None
+            limits = ocr_limits.limits_from_env()
+            return ocr_selection.build_provider(route, limits=limits, config=self.config_service, logger=self.logger), limits
+        except ocr_provider.OcrModelNotLocalError as exc:
+            exc.doc_id = exc.record_id = record_id
+            raise
+
     async def _dispatch_pdf_binary(
         self,
         record_name: str,
@@ -1029,6 +1099,7 @@ class EventProcessor:
         inspected: InspectedPdf | None = None,
         leave_old_copy: Callable[[], Awaitable[None]] | None = None,
         spool: SpoolHandle | None = None,
+        stored_layer: str | None = None,
     ) -> AsyncGenerator[PipelineEvent, None]:
         """Route PDF bytes to OCR, pdfplumber+OpenCV, or Docling — whichever the
         existing PDF pipeline would pick for a native PDF.
@@ -1041,6 +1112,7 @@ class EventProcessor:
         ``after_inspection`` receives the inspected PDF and returns True when it refused the file (the page limit).
         ``inspected`` is an inspection the caller already took of these bytes: it is used as is, and ``after_inspection``
         is not run on it (the caller decided on it).
+        ``stored_layer`` is the layered copy the record names for viewing when the run began (``ocr_viewing``).
         """
         self.logger.debug("Checking if PDF needs OCR processing")
         already_decided = inspected is not None and isinstance(inspected.page_count, int)
@@ -1067,6 +1139,24 @@ class EventProcessor:
         pdf_size = len(pdf_binary)
         # The layout parser reads the file itself when the bytes that passed inspection are the file's own.
         from_file = spool is not None and not inspected.repaired
+        ocr = await self._text_layer_from_ocr(org_id, record_id, pdf_binary, needs_ocr=needs_ocr)
+        if (ocr is not None and ocr.layered) or stored_layer:
+            await ocr_viewing.keep_layer(
+                self.graph_provider,
+                getattr(getattr(self.processor, "sink_orchestrator", None), "blob_storage", None),
+                self.logger, org_id=org_id, record_id=record_id, virtual_record_id=virtual_record_id,
+                content_rev=content_rev, outcome=ocr, stored=stored_layer,
+            )
+        if ocr is not None:
+            # The generic OCR route decided per page and, where pages needed it, wrote a text layer into a copy:
+            # that copy is parsed like any text PDF. The original bytes and the spool file stay as they were.
+            needs_ocr = False
+            if ocr.skipped:
+                # The pages it could not read are said on the record, as a fresh note the end of the run keeps.
+                await self.processor._note_unreadable_pages(record_id, sorted(ocr.skipped))
+            if ocr.layered:
+                pdf_binary, from_file = ocr.content, False
+                pdf_size = len(pdf_binary)
         self.logger.debug("OCR requirement: %s", 'YES - Using OCR handler' if needs_ocr else 'NO - Using layout parser')
 
         if needs_ocr:
@@ -1321,6 +1411,9 @@ class EventProcessor:
         provider = ParserProvider(os.getenv("PARSER_BACKEND") or ParserProvider.DEFAULT.value)
         # What the paid calls of this revision use is listed in its manifest, for retention by reference.
         paid_run = start_run(content_revision(bytes(file_content)), "index")
+        # An org whose AI mode turns table summaries off gets plain tables from the parsing service; any other request
+        # stays exactly as it was.
+        plain_tables = not await indexing_allows(TABLE_LLM, org_id)
         try:
             parse_result = await self._parse_or_hand_back(
                 record_id=record_id,
@@ -1332,6 +1425,7 @@ class EventProcessor:
                 provider=provider,
                 file_path=file_path,
                 content_rev=content_rev,
+                skip_table_enrichment=plain_tables,
             )
         except BaseException:
             # Only wait for a pending wait-reason write: the failure path writes the record's reason next, and a late
@@ -1398,7 +1492,8 @@ class EventProcessor:
 
         # The count the page limit decided on (the parser's, else pdfium's), so the record carries it for the growth check.
         await self._persist_parsing_completed(
-            record_doc, parsed_pages, content_rev, (parse_result.metadata or {}).get(INDEXING_NOTE_KEY),
+            record_doc, parsed_pages, content_rev,
+            (parse_result.metadata or {}).get(INDEXING_NOTE_KEY) or row_cap_note(block_container.block_groups),
         )
 
         yield PipelineEvent(
@@ -2443,7 +2538,7 @@ class EventProcessor:
         current_collection: str | None,
     ) -> bool:
         return (
-            # A twin moved to the trash meanwhile is losing its vectors.
+            # A twin moved to the trash meanwhile is headed for the purge, which takes its vectors.
             is_live_record(twin)
             and twin.get("md5Checksum") == md5_checksum
             and (twin.get("orgId") or "") == (doc.get("orgId") or "")
@@ -3369,6 +3464,11 @@ class EventProcessor:
             leave_old_copy: Callable[[], Awaitable[None]] | None = None
             route_is_pdf_for_limit = dispatch is not None and dispatch.route is Route.PDF and not reads_as_code_file
             swap_new = False
+            # The page count is not known yet for a PDF the late check will measure: the record keeps the copy it names until then.
+            defer_isolation = _DEFER_ISOLATION and late_page_limit is not None and checkpoint is None and route_is_pdf_for_limit
+            # A first index may skip the membership resync after its write if no membership operation touches the vrid meanwhile: the
+            # token and the refused mark are taken here, before the first write that names the vrid. A deferred run opens nothing.
+            fresh_token = await membership_seq.open_first_index_token(virtual_record_id, deferred=defer_isolation) if first_index_vrid else None
             if swap_old_vrid and checkpoint is None and not rebuild_shared_vrid:
                 if virtual_record_id == swap_old_vrid and event_type in (
                     EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value
@@ -3415,7 +3515,7 @@ class EventProcessor:
                     if abandoned and abandoned != new_vrid:
                         await self._release_abandoned_vrid(org_id, abandoned)
 
-                if _DEFER_ISOLATION and late_page_limit is not None and checkpoint is None and route_is_pdf_for_limit:
+                if defer_isolation:
                     # The page count is not known yet: the record stays on the copy it names, untouched, until the late check lets the
                     # file through. A keep or a refusal then decides on the record exactly as the event found it, on any delivery.
                     leave_old_copy = _leave_old_copy
@@ -3450,7 +3550,11 @@ class EventProcessor:
                         "Failed to clear the embedding marker of record",
                         doc,
                     )
-            mark_fresh_vrid(virtual_record_id if first_index_vrid else None)
+            mark_fresh_vrid(
+                virtual_record_id if first_index_vrid else None,
+                token=fresh_token[0] if fresh_token else None,
+                mark=fresh_token[1] if fresh_token else None,
+            )
             stored_vrid = record.get("virtualRecordId")
             if keeps_stored_row_text(event_type, event_data, stored_vrid, org_id, store_only=store_only):
                 # Read only if a table asks.
@@ -3583,8 +3687,12 @@ class EventProcessor:
                     yield event
                 return
 
+            image_type = dispatch.file_type.key if dispatch is not None and dispatch.file_type else extension
+            # A Private AI mode reads a picture with its local OCR here; the parsing service has no OCR step for it.
+            local_image_ocr = await self._image_ocr(org_id, record_id, image_type) if route is Route.IMAGE else None
+
             # ── New service pipeline (opt-in via USE_PARSING_SERVICE=true) ──
-            if self._use_service_pipeline():
+            if self._use_service_pipeline() and local_image_ocr is None:
                 if isinstance(file_content, str):
                     content_bytes = file_content.encode("utf-8")
                 else:
@@ -3829,6 +3937,7 @@ class EventProcessor:
                     after_inspection=late_page_limit,
                     inspected=page_gate.inspected,
                     leave_old_copy=leave_old_copy,
+                    stored_layer=doc.get(ocr_viewing.OCR_LAYER_DOCUMENT_ID),
                     **({} if spool is None else {"spool": spool}),
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
@@ -4066,14 +4175,23 @@ class EventProcessor:
                     yield event
 
             elif route is Route.IMAGE:
-                # Route image files to the image processor
-                async for event in self.processor.process_image(
-                    record_id,
-                    file_content,
-                    virtual_record_id,
-                    event_type=event_type,
-                    prev_virtual_record_id=prev_virtual_record_id,
-                ):
+                local_ocr = local_image_ocr
+                if local_ocr is not None:
+                    # A Private AI mode reads the picture's text with its local OCR, as it reads scanned pages.
+                    provider, limits = local_ocr
+                    image_events = self.processor.process_image_with_ocr(
+                        record_id, file_content, virtual_record_id, provider=provider, limits=limits,
+                        extension=str(image_type), event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+                    )
+                else:
+                    image_events = self.processor.process_image(
+                        record_id,
+                        file_content,
+                        virtual_record_id,
+                        event_type=event_type,
+                        prev_virtual_record_id=prev_virtual_record_id,
+                    )
+                async for event in image_events:
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None
                     yield event

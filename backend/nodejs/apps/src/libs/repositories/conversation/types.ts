@@ -162,6 +162,7 @@ export interface MessageDto {
   copied?: boolean;
   runId?: string;
   errorCode?: string;
+  errorDetail?: string;
   errorServers?: string[];
   errorStop?: IMessage['errorStop'];
   truncatedBy?: IMessage['truncatedBy'];
@@ -697,6 +698,12 @@ export interface ErasureRequestDto {
 }
 
 /** A session's deletion fields and how many messages and citation links it holds (the erasure backfill). */
+/** What one `redactRecordText` call changed. */
+export interface RecordRedactionDto {
+  citations: number;
+  messages: number;
+}
+
 export interface SessionDeletionDto {
   orgId: string;
   sessionId: string;
@@ -1164,14 +1171,15 @@ export interface ConversationRepository {
     tx?: Tx,
   ): Promise<ChatSessionDto | null>;
   /**
-   * Soft-deletes every live session of an agent in the org, whoever started it. Returns how many changed. A null
-   * `deletedBy` (a background job) leaves the field as it was.
+   * Soft-deletes every live session of an agent in the org, whoever started it, but those whose ids are in `keep`.
+   * Returns how many changed. A null `deletedBy` (a background job) leaves the field as it was.
    */
   softDeleteByAgent(
     orgId: string,
     agentKey: string,
     deletedBy: string | null,
     tx?: Tx,
+    keep?: readonly string[],
   ): Promise<number>;
   /** The ids of the live sessions linked to a project, private ones of every member included. */
   liveSessionIdsOfProject(orgId: string, projectId: string): Promise<string[]>;
@@ -1447,6 +1455,11 @@ export interface ConversationRepository {
       by?: readonly string[];
       /** A membership (`ShareRequestDto.memberSince`), or null for one no row dates: an ask with no membership stays. */
       notSince?: string | null;
+      /**
+       * Write no change stamp: neither the row's `changeRev` nor the chat's `rev` moves, so no reader's feed or live
+       * update hears of it. For a close its sender must not be able to tell from an ask still open.
+       */
+      quiet?: boolean;
     },
     tx?: Tx,
   ): Promise<string[]>;
@@ -1572,6 +1585,34 @@ export interface ConversationRepository {
     exceptSessionId: string,
     recordIds: readonly string[],
   ): Promise<number>;
+  /**
+   * Deleted records' text leaves the org's conversations (`record-redaction.ts`): the tool results of the rows that
+   * cite or read them, then their citations' text. Idempotent; a second call changes nothing. How many citations and
+   * rows it changed.
+   */
+  redactRecordText(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<RecordRedactionDto>;
+  /**
+   * The record ids that unredacted citations of the org name, those of graph records only (`namesGraphRecord`), in
+   * order after `after`, from at most `limit` citations; `next` is where the following page starts, null at the end.
+   */
+  listCitedRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }>;
+  /**
+   * The record ids the org's answers say their tools read (`sourcesRead`, live items left out), from at most `limit`
+   * rows in id order after the row `after`; `next` is the row the following page starts after, null at the end. An
+   * answer can read a record it never cites, so a sweep that only follows citations misses its tool results.
+   */
+  listReadRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }>;
   /** For each record id some message of the org attaches, one session whose message does. */
   findAttachmentCarriers(
     orgId: string,

@@ -164,6 +164,7 @@ import {
   toRun,
   type RunDoc,
 } from '../execution/pg-rows';
+import { appliedScopeOf } from '../../../../modules/enterprise_search/utils/stored-scope';
 
 const RECEIPT_KEY = 'admission_receipts_pkey';
 const RUN_KEY = 'runs_pkey';
@@ -485,9 +486,7 @@ export class PgRunAdmissionStore
     let input = command.input;
     let turn: UserTurn = {
       query: command.input.query,
-      ...(command.input.appliedFilters !== undefined
-        ? { appliedFilters: command.input.appliedFilters }
-        : {}),
+      ...appliedScopeOf(command.input),
       chatMode: command.input.model.chatMode,
       attachments: command.input.attachments,
       ...(command.input.command !== undefined

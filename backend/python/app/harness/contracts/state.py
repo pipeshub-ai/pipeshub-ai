@@ -173,6 +173,13 @@ class RunInputSnapshot(WireModel):
     card_answers: tuple[RunCardAnswer, ...] | None = Field(default=None, alias="cardAnswers", max_length=12)
     # A pick from a block of answer choices (``answer_choices``): a run that carries it requires that feature.
     answer_choice: RunAnswerChoice | None = Field(default=None, alias="answerChoice")
+    # The chat turn's date bounds ("YYYY-MM-DD" or an ISO 8601 datetime with an offset) and ``strictDates``: every
+    # knowledge search of the run stays inside them. Sent only in a run that requires ``turn_filters``.
+    created_after: str | None = Field(default=None, alias="createdAfter", max_length=64)
+    created_before: str | None = Field(default=None, alias="createdBefore", max_length=64)
+    modified_after: str | None = Field(default=None, alias="modifiedAfter", max_length=64)
+    modified_before: str | None = Field(default=None, alias="modifiedBefore", max_length=64)
+    strict_dates: bool = Field(default=False, alias="strictDates")
 
 
 class HarnessRun(WireModel):

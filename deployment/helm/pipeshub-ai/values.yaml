@@ -312,8 +312,11 @@ spreadAcrossNodes: false
 # Pod Disruption Budget for High Availability
 podDisruptionBudget:
   enabled: true
-  minAvailable: 1
-  # maxUnavailable: 1  # Alternative: allow max 1 pod to be unavailable
+  # One pod may be unavailable at a time. This also holds at replicaCount: 1 (a node drain then
+  # restarts the pod). Set minAvailable (a number or N%) instead to keep that many pods up; the chart
+  # refuses a budget that would allow no disruption at the lowest replica count.
+  maxUnavailable: 1
+  minAvailable: null
 
 # Network isolation (ADR-OPS-04, SEC-D-09). With `hardened` (or enabled: true): a
 # default-deny policy, then one allow per component pair. The app reaches its stores on their client
@@ -731,6 +734,12 @@ config:
   # and cloud metadata addresses are refused either way; OLLAMA_API_URL stays allowed.
   # Model traffic sent through HTTP(S)_PROXY is not address-checked: filter it on the proxy.
   blockPrivateAddresses: ""
+  # "true" sends untrusted web fetches (pages the assistant reads, the Web and RSS connectors)
+  # through HTTP(S)_PROXY too, honouring NO_PROXY; empty: they connect to the checked address
+  # directly. Addresses PipesHub can resolve are still checked; a name only the proxy resolves
+  # is left to the proxy. Set the proxy variables, and for a TLS-inspecting proxy SSL_CERT_FILE
+  # (a bundle with the public CAs and the proxy's), on the pod, and set WEB_FETCH_RENDER_JS=off.
+  webFetchViaProxy: ""
   # Private AI modes (Settings → AI Models → Mode): lets an admin choose a Private mode, which saves
   # the mode and its settings and moves model defaults and roles to models marked local after a health
   # check; in a Private mode every model call stays on models marked local. Off by default; a mode

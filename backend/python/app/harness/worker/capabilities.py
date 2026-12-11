@@ -92,6 +92,9 @@ if TYPE_CHECKING:
 # `chosen_records`: a spec (a run's, or a durable child run's) carrying the records chosen for its conversation
 # (`x.pipeshub.chosenRecordIds`), which this worker exposes on the run's context as `chosen_record_ids`. Every worker
 # of this build reads it.
+# `turn_filters`: a run whose input carries the chat turn's `filters.people` / `filters.types` or its date bounds, which
+# every knowledge search of this worker's runs holds to. Never guarded: run without them its searches would widen.
+# Every worker of this build.
 # Each is a name of the contract's `WorkerFeature`, which Node reads too.
 PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "agent_code",
@@ -131,6 +134,7 @@ PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "session_roles",
     "trace_content",
     "trigger_context",
+    "turn_filters",
     "turn_labels",
     "vendor_signin",
     "workspace_forks",

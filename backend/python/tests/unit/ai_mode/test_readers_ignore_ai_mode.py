@@ -56,6 +56,7 @@ READERS = {
     "embedding_main.py",
     "events/processor.py",
     "harness/credentials/sources.py",
+    "modules/ocr/selection.py",
     "modules/parsers/pdf/page_ocr.py",
     "modules/retrieval/retrieval_service.py",
     "modules/transformers/entity_vectorstore.py",

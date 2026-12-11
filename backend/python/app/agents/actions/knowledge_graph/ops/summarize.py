@@ -74,6 +74,7 @@ async def execute_summarize(
     source_ids: list[str] | None = None,
     modified_after: str | None = None,
     modified_before: str | None = None,
+    people: list[dict[str, Any]] | None = None,
 ) -> str:
     from app.harness.knowledge.knowledge_service import (
         KnowledgeCall,
@@ -99,6 +100,7 @@ async def execute_summarize(
             modified_after=modified_after,
             modified_before=modified_before,
             response_format="detailed",
+            people=people,
         ),
     )
     # The agent was shown none of these passages: a later search of its own shows them again.

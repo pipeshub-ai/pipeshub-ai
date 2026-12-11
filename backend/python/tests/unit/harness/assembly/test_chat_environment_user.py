@@ -55,7 +55,7 @@ async def test_the_run_reads_the_users_record_in_the_runs_organization() -> None
         actor_id="person", org_id="org-here", chat=SimpleNamespace(policy=lambda: SimpleNamespace(name="quick")),
         attachments=[], previous_conversations=[], knowledge=None, query="q", chat_mode="quick", timezone=None,
         prompt_time=None, locale=None, session_id="s", run_id="r", include_retrieval_context=False,
-        keyword_search_budget=None, model=SimpleNamespace(model_name="m", model_key="k"), answer_choice=None,
+        keyword_search_budget=None, model=SimpleNamespace(model_name="m", model_key="k"), answer_choice=None, turn_filters={}, turn_time_range=None,
     )
     model = SimpleNamespace(chat_model=lambda: None, is_multimodal=False, provider="p", context_length=None)
 

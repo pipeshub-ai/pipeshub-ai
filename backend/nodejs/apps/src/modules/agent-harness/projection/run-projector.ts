@@ -11,6 +11,7 @@ import { shapedForViewer } from '../domain/token-redaction';
 import { ArtifactAccess } from './artifact-access';
 import type { ChildRef } from './child-interactions';
 import { CitationAccess } from './citation-access';
+import type { OwnerRecords } from './owner-records';
 import {
   AguiFrame,
   AGUI,
@@ -103,6 +104,8 @@ export interface ProjectorContext {
   artifacts?: () => ArtifactAccess;
   /** Whether a shared viewer may read the run's answer. Absent: never. */
   answer?: () => AnswerAccess;
+  /** The owner's access to what an ended run's tools read (`owner-records.ts`); absent or null: shown as it is. */
+  owner?: () => OwnerRecords | null;
   /** A child run's parent (P6.1): its snapshots nest under it. */
   parentRunId?: string;
   /**
@@ -547,7 +550,8 @@ export class RunProjector {
 
   private forAudience(frame: AguiFrame): AguiFrame | null {
     const audience = this.context.audience;
-    if (audience === 'owner') return frame;
+    if (audience === 'owner')
+      return this.context.owner?.()?.frame(frame) ?? frame;
     const shown = frameFor(audience, frame, {
       checkedCitations: () =>
         this.context.citations?.() ?? CitationAccess.denyRecords(),

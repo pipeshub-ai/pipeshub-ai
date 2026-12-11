@@ -81,6 +81,7 @@ import {
   priorityClassOf,
   priorityFields,
   priorityRank,
+  unrankedIsAbove,
   type ClaimOrder,
 } from '../../../../modules/agent-harness/domain/priority-class';
 import {
@@ -458,9 +459,10 @@ export class PgExecutionStore
         const now = `${p.add(await this.time.now(k))}::double precision`;
         const macros = {
           DUE: this.dueFor(role),
+          // A run admitted before classes (no rank) reads as interactive: above every lower class only.
           ABOVE:
             order.above !== undefined
-              ? `AND (priority_rank IS NULL OR priority_rank < ${p.add(priorityRank(order.above))})`
+              ? `AND (${unrankedIsAbove(order.above) ? 'priority_rank IS NULL OR ' : ''}priority_rank < ${p.add(priorityRank(order.above))})`
               : '',
           WAITED: this.waitedFor(role, tClaimMs, now, p),
           NOW: now,

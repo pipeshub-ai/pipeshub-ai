@@ -235,6 +235,9 @@ async def test_a_collection_listing_that_fails_fails_the_pass(sweep: Sweep) -> N
     ("mid-swap", {"pendingVirtualRecordId": "v-new"}),
     ("in the trash", {"isDeleted": True}),
     ("no indexed copy", {"hasIndexedCopy": False}),
+    ("a repo's translation catalog, given no points", {
+        "connectorName": "LOCAL REPOSITORY", "recordType": "FILE", "recordName": "django.po",
+        "externalRecordId": "django/conf/locale/de/LC_MESSAGES/django.po"}),
 ])
 async def test_skips_recent_placeholder_pending_and_deleting_connector(sweep: Sweep, label: str, over: dict[str, Any]) -> None:
     sweep.graph.records["r1"] = record("r1", "v1", **over)
@@ -416,6 +419,48 @@ async def test_the_recovery_pass_skips_listed_deleted_orgs_without_a_read(monkey
 
     assert calls == [ORG] and requeued == 1
     assert graph.mock_calls == [] and kv.mock_calls == [] and rebuild_check.await_count == 0
+
+
+async def _pass_over(monkeypatch: pytest.MonkeyPatch, org_ids: list[str], rebuild_check: AsyncMock) -> list[str]:
+    """One recovery pass in which every org is due and asks whether a rebuild is running; returns the orgs that failed."""
+    import app.indexing_main as indexing_main
+
+    container = type("Container", (), {"config_service": staticmethod(AsyncMock)})()
+    failed: list[str] = []
+
+    async def repair(*, rebuild_running: Any, **_k: object) -> RepairResult:  # noqa: ANN401
+        await rebuild_running()
+        return RepairResult()
+
+    monkeypatch.setattr(indexing_main, "repair_completed_without_points", repair)
+    monkeypatch.setattr(indexing_main, "vector_rebuild_running", rebuild_check)
+    monkeypatch.setattr(indexing_main, "_org_pass_failed", lambda _l, _j, org_id, _e: failed.append(org_id))
+    await indexing_main._repair_records_without_points(
+        app_container=container, graph_provider=AsyncMock(), pipeline=AsyncMock(), producer=AsyncMock(),
+        run_coordination=AsyncMock(), org_ids=org_ids, deleted_orgs=set(), logger=logging.getLogger("repair"),
+    )
+    return failed
+
+
+async def test_the_recovery_pass_checks_for_a_rebuild_once_for_every_org(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each check builds a TLS cluster client; one per org exhausted the service's memory on an install with thousands of orgs.
+    rebuild_check = AsyncMock(return_value=False)
+
+    assert await _pass_over(monkeypatch, [f"org-{n}" for n in range(50)], rebuild_check) == []
+    assert rebuild_check.await_count == 1
+
+
+async def test_a_failed_rebuild_check_is_tried_again_for_the_next_org(monkeypatch: pytest.MonkeyPatch) -> None:
+    rebuild_check = AsyncMock(side_effect=[ConnectionError("store down"), False])
+
+    assert await _pass_over(monkeypatch, ["org-a", "org-b", "org-c"], rebuild_check) == ["org-a"]
+    assert rebuild_check.await_count == 2
+
+
+def test_the_default_interval_is_a_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("POINTS_REPAIR_INTERVAL_SECONDS", raising=False)
+
+    assert RepairSettings.from_env().interval_s == RepairSettings().interval_s == 86_400.0
 
 
 async def test_a_record_changed_since_the_page_was_read_is_left_alone(sweep: Sweep) -> None:

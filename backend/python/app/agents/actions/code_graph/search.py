@@ -15,6 +15,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import Connectors
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.code_graph.version import EMBED_UNITS_VERSION
@@ -123,22 +124,37 @@ async def search_code_impl(
     ``mode="external"`` to one name of the module ``pattern`` names."""
     pattern = (pattern or "").strip()
     if not pattern:
-        return {"error": "pattern is required"}
+        return public_error("pattern is required")
     if mode not in SEARCH_MODES:
-        return {"error": f"mode must be one of {', '.join(SEARCH_MODES)}"}
+        return public_error(f"mode must be one of {', '.join(SEARCH_MODES)}")
     limit = max(1, min(int(limit or DEFAULT_SEARCH_LIMIT), max_limit))
     access = RecordAccess(graph_provider, org_id, user_id)
     if mode == "identifier":
-        return await _by_identifier(graph_provider, org_id, connector_id, pattern, path, repo,
-                                    limit, include_tests=include_tests, access=access)
+        out = await _by_identifier(graph_provider, org_id, connector_id, pattern, path, repo,
+                                   limit, include_tests=include_tests, access=access)
+        if out["matches"] or blob_store is None or len(pattern) > _MAX_PATTERN:
+            return out
+        # Models send grep lines (`foo(x)`, `self.foo = 1`) as names; their text matches beat an empty answer.
+        matcher = re.compile(re.escape(pattern))
+        if path:
+            text = await _by_text(graph_provider, blob_store, org_id, connector_id, matcher, "text", path,
+                                  repo, limit, include_tests=include_tests, access=access)
+        else:
+            text = await _by_index(graph_provider, retrieval_service, blob_store, org_id, user_id, connector_id,
+                                   matcher, "text", repo, limit, include_tests=include_tests, access=access)
+        if not text.get("matches"):
+            return out
+        text["note"] = " ".join(filter(None, (
+            "No definition has that name; these are text matches for the pattern.", text.get("note"))))
+        return text
     if mode == "external":
         return await _by_external(graph_provider, org_id, connector_id, pattern, (name or "").strip() or None,
                                   path, repo, limit, include_tests=include_tests, access=access)
     if len(pattern) > _MAX_PATTERN:
-        return {"error": f"pattern is longer than {_MAX_PATTERN} characters"}
+        return public_error(f"pattern is longer than {_MAX_PATTERN} characters")
     if mode == "regex":
         if _NESTED_QUANTIFIER.search(pattern):
-            return {"error": "nested quantifiers like (a+)+ are not allowed; simplify the regex"}
+            return public_error("nested quantifiers like (a+)+ are not allowed; simplify the regex")
         try:
             matcher = re.compile(pattern)
         except re.error as exc:
@@ -159,7 +175,7 @@ async def _by_identifier(
     repo: str | None, limit: int, *, include_tests: bool, access: RecordAccess,
 ) -> dict[str, Any]:
     """Every definition named ``name`` (case-insensitive), exactly, from the index."""
-    bare = name.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+    bare = _identifier_name(name)
     folded = {"orgId": org_id, "connectorId": connector_id, "nameFolded": bare.lower()}
     # The name as typed is read on its own first: the case-insensitive read stops at _IDENTIFIER_ROWS, and
     # ``Disposable`` must not be lost past hundreds of ``disposable`` fields. Same index, one more filter.
@@ -198,6 +214,18 @@ async def _by_identifier(
         out["hint"] = ("No definition has that name. For text inside bodies (a string, a "
                        "call site), use mode='text'.")
     return out
+
+
+_GREP_KEYWORD = re.compile(r"^(?:async\s+def|def|class)\s+")
+# Up to the call's ``(``; C++ ``operator()`` keeps its own parentheses, being stored under that name.
+_UP_TO_CALL = re.compile(r"(?:operator\(\)|[^(])*")
+
+
+def _identifier_name(pattern: str) -> str:
+    """The name in a grep-style pattern: ``def foo(x):``, ``class Foo:``, ``self.foo(``, ``mod:Foo``, ``a.b.foo``."""
+    name = _UP_TO_CALL.match(_GREP_KEYWORD.sub("", pattern)).group().strip().rstrip(":").strip()
+    # The last dotted part, so ``self.`` / ``cls.`` and module prefixes go too.
+    return name.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
 
 
 async def _in_scope(
@@ -314,11 +342,11 @@ async def _by_index(
 ) -> dict[str, Any]:
     """Lines matching ``matcher`` in the files the lexical index proposes, with whether any can be missing."""
     if retrieval_service is None:
-        return {"error": _NEEDS_PATH}
+        return public_error(_NEEDS_PATH)
     lookup = _lookup_word(matcher.pattern)
     if lookup is None:
-        return {"error": ("The pattern has no whole word to look up in the keyword index, so it "
-                          "needs `path`: a directory ('src/'), a file or a glob ('src/**/*.py').")}
+        return public_error("The pattern has no whole word to look up in the keyword index, so it "
+                            "needs `path`: a directory ('src/'), a file or a glob ('src/**/*.py').")
     word, whole = lookup
     groups = None
     if repo:
@@ -328,7 +356,7 @@ async def _by_index(
     try:
         vrids, partial = await _lexical_candidates(retrieval_service, word, user_id, org_id, connector_id)
     except LexicalSearchUnavailableError:
-        return {"error": _NEEDS_PATH}
+        return public_error(_NEEDS_PATH)
     paths, records, commits = await _records_holding(graph_provider, org_id, connector_id, vrids, groups, access)
     grep = await _grep(graph_provider, blob_store, org_id, matcher, paths, records, include_tests=include_tests)
     await grep.note_shown(graph_provider, org_id, limit, commits)
@@ -628,7 +656,7 @@ async def _in_repo(
     ) if ids else []
     records = _in_connector(rows, org_id, connector_id)
     if repo:
-        names = await repo_names(graph_provider, org_id, (r.get("recordGroupId") for r in records.values()))
+        names = await repo_names(graph_provider, org_id, {repo, *(r.get("recordGroupId") for r in records.values())})
         records = {k: r for k, r in records.items() if _repo_matches(repo, r.get("recordGroupId"), names)}
     return records
 

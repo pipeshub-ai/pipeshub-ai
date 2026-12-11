@@ -55,6 +55,7 @@ if TYPE_CHECKING:
 
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.utils.chat_helpers import AdmitIds
     from app.utils.image_admission import ImageAdmission
 
 __all__ = [
@@ -84,6 +85,8 @@ _SEARCH_FAILED_STATUSES = frozenset({
     Status.EMBEDDING_RATE_LIMITED.value,
     Status.PERMISSION_CHECK_UNAVAILABLE.value,
     Status.VECTOR_DB_NOT_READY.value,
+    # A record filter that ran out of time: what it found so far is not the answer.
+    Status.SEARCH_TIMED_OUT.value,
 })
 # The raised exception's text describes our infrastructure, not the search.
 _SEARCH_RAISED_NOTICE = "The search could not run."
@@ -151,8 +154,10 @@ async def prefetch_retrieval(
     caller_user_id: str | None = None,
     read_in_full: bool = False,
     can_fetch: bool = True,
+    time_range: dict[str, int] | None = None,
     code_vector_scope: str | None = None,
     review_context: Mapping[str, Any] | None = None,
+    admit_ids: "AdmitIds | None" = None,
 ) -> PrefetchResult | None:
     """Runs upfront retrieval for the current query.
 
@@ -184,6 +189,11 @@ async def prefetch_retrieval(
     passages and how to read them. `read_in_full` (THOROUGH_RETRIEVAL's
     full-read policy, where the fetch tool takes no `query`) asks for a whole
     read instead; `can_fetch=False` (a turn with no tools) leaves the note out.
+
+    `time_range` is the turn's dates (``turn_filters``). The prefetch searches inside them and runs no search
+    without them: whatever ``strictDates`` says, nothing from outside a turn's dates is added to its context.
+
+    `admit_ids` is the turn's people scope: the graph context added to the hits names only records it admits.
     """
     if not force and _is_followup(previous_conversations):
         return None
@@ -200,6 +210,7 @@ async def prefetch_retrieval(
             user_id=user_id,
             limit=limit,
             filter_groups=filters,
+            time_range=time_range,
             caller_user_id=caller_user_id,
             # Only when set, so a turn without the option makes the call it always made.
             **({"code_vector_scope": code_vector_scope} if code_vector_scope else {}),
@@ -308,6 +319,7 @@ async def prefetch_retrieval(
         user_id=user_id,
         config_service=getattr(blob_store, "config_service", None),
         connection_sources=connection_sources_of(filters),
+        admit_ids=admit_ids,
     ).build(
         search_results,
         virtual_to_record_map,

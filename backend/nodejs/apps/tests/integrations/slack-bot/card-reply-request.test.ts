@@ -68,7 +68,7 @@ describe('Slack bot: the chat request for a reply to a question card', () => {
       'const botResponse = newestBotResponse(conversationData.messages);',
     );
     expect(branch).to.match(
-      /^if \(finalRow\?\.messageType === 'error'\) \{\s*\/\/[^\n]*\n\s*await deleteStreamMessages\(\);\s*await sendOrUpdateNonStreamMessage\(\s*resolveSlackErrorMessage\(finalRow\.content\),?\s*\);\s*return;\s*\}/,
+      /^if \(finalRow\?\.messageType === 'error'\) \{\s*\/\/[^\n]*\n\s*await deleteStreamMessages\(\);\s*await sendOrUpdateNonStreamMessage\(\s*slackFailureText\(finalRow\),?\s*\);\s*return;\s*\}/,
     );
     expect(
       count(/^ {4}const finalRow = finalTurnRow\(conversationData\.messages\);$/gm),

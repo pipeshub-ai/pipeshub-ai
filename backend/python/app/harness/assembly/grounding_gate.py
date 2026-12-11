@@ -334,9 +334,13 @@ class GroundingGate:
     async def _probe(self, subject: str) -> PrefetchResult | None:
         """One search for the subject alone, within the turn's own knowledge filters. Its results are read here and
         not added to the run's citation state: the model never saw them."""
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            ids_by_turn_people,
+        )
         from app.agents.chat_modes.prefetch import prefetch_retrieval
         from app.harness.knowledge.caller import caller_user_id_of
         from app.modules.retrieval.retrieved_review import mark_review_notice_due
+        from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
 
         chat = self._chat
         assert chat is not None
@@ -360,11 +364,15 @@ class GroundingGate:
                 # Reviewed like the model's own search, since what it finds names the records offered as options.
                 # A copy: what the review notes on the request's state is not the run's (the model never saw this).
                 review_context=dict(self._context.tool_state),
+                time_range=query_info.get(TURN_TIME_RANGE_KEY),
+                admit_ids=lambda ids: ids_by_turn_people(
+                    self._context.tool_state, chat.graph_provider, self._context.org_id, ids,
+                ),
             )
         except Exception as exc:
             self._log.warning("grounding.probe_failed", error=type(exc).__name__)
             return None
-        if _failed(found) and found.review_notice is not None:
+        if found is not None and _failed(found) and found.review_notice is not None:
             # The review's failure is the run's to tell, as for the model's own search; its citations stay apart.
             mark_review_notice_due(self._context.tool_state)
         return found

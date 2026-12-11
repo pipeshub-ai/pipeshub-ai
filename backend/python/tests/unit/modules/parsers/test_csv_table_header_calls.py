@@ -196,7 +196,9 @@ async def test_a_repeated_header_whose_names_collide_keeps_every_column() -> Non
 
 
 def test_header_names_made_unique_never_collide() -> None:
-    headers = CSVParser(config_service=AsyncMock())._deduplicate_headers(["Name", "Name", "Name_2"])
+    from app.utils.indexing_helpers import deduplicate_headers
+
+    headers = deduplicate_headers(["Name", "Name", "Name_2"])
     assert len(headers) == 3 and len(set(headers)) == 3
 
 

@@ -26,6 +26,7 @@ import numpy as np
 import pdfplumber
 from PIL import Image
 
+from app.modules.parsers.pdf.pdfium_lock import PDFIUM_LOCK
 from app.services.resource_governor.lanes import (
     RASTER_WORKERS_ENV,
     explicit_setting,
@@ -235,8 +236,6 @@ LANE_WORKER_ENV = "PIPESHUB_LANE_WORKER"
 # instead of in its nested one-child executor. Honoured only under PARSE_LANES=on.
 LANE_RASTER_INPROC_ENV = "PIPESHUB_LANE_RASTER_INPROC"
 
-# pdfium is not thread-safe: lane threads that render in this process take turns.
-_inproc_lock = threading.Lock()
 _raster_jobs = [0]  # a list so the counter needs no global statement
 _raster_jobs_lock = threading.Lock()
 # Set by a caller that may be cancelled while its render waits for a lane.
@@ -290,7 +289,8 @@ def _lane_route() -> str | None:
 
 def _run_on_route(route: str, fn: Callable[..., T], *args: object) -> T:
     if route == "inproc":
-        with _inproc_lock:
+        # pdfium is not thread-safe: lane threads that render in this process take turns with every other pdfium job.
+        with PDFIUM_LOCK:
             return fn(*args)
     from app.modules.parsers import parse_pool
     from app.services.resource_governor.kinds import ParseKind

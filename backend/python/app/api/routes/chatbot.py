@@ -91,6 +91,7 @@ from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
 from app.modules.retrieval.filter_schema import validate_request_filters
+from app.modules.retrieval.result_provenance import read_provenance
 from app.modules.retrieval.retrieval_service import RetrievalService
 from app.modules.retrieval.selection_scope import (
     SelectionTooLargeError,
@@ -181,7 +182,7 @@ from app.utils.entity_vector_store import (  # noqa: F401 - warm_up is imported 
     load_entity_vector_store,
     warm_up_entity_vector_store,
 )
-from app.utils.error_class import mark_error
+from app.utils.error_class import log_failure, mark_error
 from app.utils.image_utils import downscale_to_limits
 from app.utils.llm import (
     LLM_MISSING_FOR_CHAT,
@@ -190,6 +191,7 @@ from app.utils.llm import (
     ModelNotAllowedError,
     build_chat_model,
 )
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_sse_event
 from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
 from app.utils.time_ordered_id import new_time_ordered_id
@@ -428,17 +430,32 @@ async def _build_text_blocks(file_content: bytes) -> BlocksContainer:
     return await parser.parse_to_blocks(decode_text(file_content).strip())
 
 
+async def _private_ai_mode(config_service: ConfigurationService, org_id: str | None) -> bool:
+    """Whether ``org_id`` runs a Private AI mode, for how a spreadsheet attachment is read. A mode that cannot be
+    read reads the attachment as before: nothing is sent anywhere on either path."""
+    from app.ai_mode.runtime import shared_resolver
+
+    try:
+        return (await shared_resolver(config_service).resolve_for_chat(org_id or "")).private
+    except Exception:  # the cloud reading is the safe default here
+        logger.info("chat.attachment.ai_mode_unread")
+        return False
+
+
 async def _build_excel_blocks(
     file_content: bytes,
     file_name: str,
     config_service: ConfigurationService,
+    *,
+    private: bool = False,
 ) -> BlocksContainer:
-    """Parse an XLSX file into blocks without LLM enrichment (chat upload path)."""
+    """Parse an XLSX file into blocks without LLM enrichment (chat upload path). ``private``: a Private AI mode
+    reads each sheet by its layout and its cells as shown, as indexing does."""
     from app.modules.parsers.excel.excel_parser import ExcelParser
 
     parser = ExcelParser(logger=logger, config_service=config_service)
     await asyncio.to_thread(parser.load_workbook_from_binary, file_content)
-    return await parser.create_blocks_lightweight(max_rows=_CHAT_ATTACHMENT_MAX_TABLE_ROWS)
+    return await parser.create_blocks_lightweight(max_rows=_CHAT_ATTACHMENT_MAX_TABLE_ROWS, private=private)
 
 
 async def _build_csv_blocks(
@@ -446,6 +463,8 @@ async def _build_csv_blocks(
     file_name: str,
     config_service: ConfigurationService,
     mime_type: str,
+    *,
+    private: bool = False,
 ) -> BlocksContainer:
     """Parse a CSV/TSV file into blocks without LLM enrichment, capped at max rows."""
     from app.modules.parsers.csv.csv_parser import CSVParser
@@ -456,7 +475,7 @@ async def _build_csv_blocks(
         delimiter = "\t"
     parser = CSVParser(config_service=config_service, delimiter=delimiter)
     return await parser.parse_to_blocks_lightweight(
-        file_content, max_rows=_CHAT_ATTACHMENT_MAX_TABLE_ROWS
+        file_content, max_rows=_CHAT_ATTACHMENT_MAX_TABLE_ROWS, private=private,
     )
 
 
@@ -1262,7 +1281,10 @@ async def _upload_chat_attachments(
                 parse_mode = "docling"
             elif is_spreadsheet:
                 try:
-                    block_containers = await _build_excel_blocks(file_binary, item.fileName, config_service)
+                    block_containers = await _build_excel_blocks(
+                        file_binary, item.fileName, config_service,
+                        private=await _private_ai_mode(config_service, org_id),
+                    )
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "excel_lightweight"
                 except (ParseWorkerError, TimeoutError, BrokenProcessPool, MemoryError) as e:
@@ -1292,7 +1314,8 @@ async def _upload_chat_attachments(
             elif is_delimited:
                 try:
                     block_containers = await _build_csv_blocks(
-                        file_binary, item.fileName, config_service, item.mimeType
+                        file_binary, item.fileName, config_service, item.mimeType,
+                        private=await _private_ai_mode(config_service, org_id),
                     )
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "csv_lightweight"
@@ -1801,6 +1824,9 @@ _RECORDS_PER_URL_LIMIT = 50
 # work a slow graph is still doing; this also ends the wait on one that stopped answering at all
 # (a paused server, a dead connection), so abandoned checks don't pile up behind the readers.
 RECORD_ACCESS_BUDGET_SECONDS = 5.0
+# The longest provenance may add to an answer when the caller sets no answer time: well inside the caller's own
+# read deadline, so display data never decides whether the answer arrives.
+PROVENANCE_DEFAULT_SECONDS = 0.5
 
 # One request carries every record id one read of a reader needs, up to this many: the reader and their grants are
 # resolved once, and the ids are checked a chunk at a time, a few chunks at once.
@@ -1822,6 +1848,12 @@ class KnowledgeLimitBody(BaseModel):
     records: list[str] = Field(default_factory=list, max_length=50)
 
 
+class ConnectionLimitBody(BaseModel):
+    apps: list[str] = Field(default_factory=list, max_length=500)
+    recordGroups: list[str] = Field(default_factory=list, max_length=500)
+    records: list[str] = Field(default_factory=list, max_length=500)
+
+
 class RecordAccessRequest(BaseModel):
     recordIds: list[str] = Field(default_factory=list, max_length=RECORD_ACCESS_MAX_IDS)
     # Addresses of records known only by link (a tool's reference data): readable
@@ -1830,6 +1862,14 @@ class RecordAccessRequest(BaseModel):
     # The reader's own request came with a token limited to these sources (a connected app or a personal access
     # token): what lies outside them is unreadable for this read, as for every other read by that token.
     knowledgeLimit: KnowledgeLimitBody | None = None
+    # "provenance": source dates, folder trail, Author and Last modified by of the readable records, for this viewer.
+    include: list[Literal["provenance"]] = Field(default_factory=list, max_length=1)
+    # The limit of the connected app the viewer reads through (Node's authenticated request). It only narrows the
+    # folder trails provenance shows; it never widens what is readable.
+    connectionLimit: ConnectionLimitBody | None = None
+    # With "provenance": answer within this many ms of receipt (the caller's deadline less a margin), without
+    # provenance when that is all the time allows. Without it provenance gets PROVENANCE_DEFAULT_SECONDS at most.
+    answerWithinMs: int | None = Field(default=None, ge=0, le=int(RECORD_ACCESS_BUDGET_SECONDS * 1000))
 
 
 class InactiveReaderError(Exception):
@@ -1957,6 +1997,49 @@ async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str], org_id
     return deleted | set(rest)
 
 
+async def _viewer_provenance(
+    graph_provider: IGraphDBProvider, record_ids: list[str], org_id: str, viewer_id: str,
+    connection_limit: ConnectionLimitBody | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Display data for records the viewer was just found to read; it fails open to none."""
+    if not record_ids:
+        return {}
+    try:
+        from app.edition_config import user_lookup_scope
+
+        # The viewer's user in this org: a person in two orgs has a user in each, with that org's grants.
+        viewer = await get_caller_user(graph_provider, viewer_id, raise_on_error=True, **user_lookup_scope(org_id))
+    except Exception as exc:
+        log_failure(logger, "provenance.read_failed", exc, include_error_text=False, record_count=len(record_ids))
+        return {}
+    viewer_key = (viewer or {}).get("_key") or (viewer or {}).get("id")
+    if not viewer_key:
+        return {}
+    return await read_provenance(
+        record_ids, graph_provider=graph_provider, org_id=org_id, viewer_user_key=viewer_key, logger=logger,
+        connection_limit=None if connection_limit is None else connection_limit.model_dump(),
+    )
+
+
+async def _provenance_within(
+    seconds: float, graph_provider: IGraphDBProvider, record_ids: list[str], org_id: str, viewer_id: str,
+    connection_limit: ConnectionLimitBody | None,
+) -> dict[str, dict[str, Any]]:
+    """``_viewer_provenance`` within ``seconds`` (what is left of the caller's answer time). Past it the answer goes out
+    without provenance: a slow display read must not hold the access answer until Node gives up and hides it."""
+    if not record_ids:
+        return {}
+    if seconds <= 0:
+        log_event(logger, "provenance.skipped_out_of_budget", record_count=len(record_ids))
+        return {}
+    try:
+        async with asyncio.timeout(seconds):
+            return await _viewer_provenance(graph_provider, record_ids, org_id, viewer_id, connection_limit)
+    except TimeoutError:
+        log_event(logger, "provenance.skipped_out_of_budget", record_count=len(record_ids))
+        return {}
+
+
 @router.post("/chat/records/access")
 @inject
 async def check_viewer_record_access(
@@ -1977,6 +2060,8 @@ async def check_viewer_record_access(
     ids = list(dict.fromkeys(r for r in payload.recordIds if r))
     urls = list(dict.fromkeys(u for u in payload.webUrls if u))
     by_url: dict[str, list[str]] = {}
+    received = asyncio.get_running_loop().time()
+    budget_ends = received + RECORD_ACCESS_BUDGET_SECONDS
     try:
         async with asyncio.timeout(RECORD_ACCESS_BUDGET_SECONDS):
             if urls:
@@ -2009,8 +2094,26 @@ async def check_viewer_record_access(
         raise HTTPException(status_code=403, detail="The reader's account is not active") from exc
     except (TimeoutError, PermissionVerificationUnavailableError, SelectionTooLargeError) as exc:
         raise HTTPException(status_code=503, detail="Access check unavailable") from exc
+    accessible = [r for r in ids if r in readable]
+    now = asyncio.get_running_loop().time()
+    provenance_ends = min(budget_ends, (
+        received + payload.answerWithinMs / 1000 if payload.answerWithinMs is not None
+        else now + PROVENANCE_DEFAULT_SECONDS
+    ))
+    provenance = (
+        {"provenance": await _provenance_within(
+            provenance_ends - now,
+            graph_provider, accessible, org_id, viewer_id,
+            # The token's own limit narrows the folder trails too when Node named no connected app.
+            payload.connectionLimit if payload.connectionLimit is not None else (
+                None if payload.knowledgeLimit is None else ConnectionLimitBody(**payload.knowledgeLimit.model_dump())
+            ),
+        )}
+        if "provenance" in payload.include else {}
+    )
     return {
-        "accessible": [r for r in ids if r in readable],
+        **provenance,
+        "accessible": accessible,
         # Current names, only of the asked nodes the viewer may open, so a shared chat names them as they are now.
         "names": {r: readable[r] for r in ids if r in readable},
         "accessibleUrls": [

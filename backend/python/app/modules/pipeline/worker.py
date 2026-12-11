@@ -19,9 +19,13 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from app.ai_mode.errors import AiModeNotUnderstoodError
 from app.config.constants.arangodb import ProgressStatus
 from app.core.org_context import for_org
-from app.exceptions.indexing_exceptions import ProcessingError
+from app.exceptions.indexing_exceptions import (
+    AISettingsUnavailableError,
+    ProcessingError,
+)
 from app.modules.pipeline.connector_gate import ConnectorBeingDeleted
 from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.followers import FOLLOWER_STAGES, FollowerPublisher
@@ -44,6 +48,7 @@ from app.modules.pipeline.pause_budget import (
 )
 from app.modules.pipeline.pause_judge import PauseJudge
 from app.modules.pipeline.pause_store import BackoffNotElapsed, PauseStoreUnavailable
+from app.modules.pipeline.policy import PipelinePolicy
 from app.modules.pipeline.registry import StageRegistry
 from app.modules.pipeline.stage import (
     Deadline,
@@ -183,10 +188,14 @@ class StageJobHandler:
         on_headline_settled: HeadlineSettled | None = None,
         pause_judge: PauseJudge | None = None,
         stage_enabled: Callable[[str, str], bool] | None = None,
+        policy_for: Callable[[str], Awaitable[PipelinePolicy]] | None = None,
         followers: FollowerPublisher | None = None,
     ) -> None:
         super().__init__()
         self._stage_enabled = stage_enabled or (lambda _stage, _org: True)
+        # The org's policy now (its AI mode), read before each run: a job queued before the org went Private must not
+        # reach the model. None runs every stage, as before.
+        self._policy_for = policy_for
         # Publishes the follower job when a classify or entities state becomes terminal (None: no hook).
         self._followers = followers
         # The pause budget (``pause_budget``). None runs without one: a paused job then waits without bound.
@@ -364,10 +373,12 @@ class StageJobHandler:
         budget: asyncio.Timeout | None = None
         try:
             if refusal is not None:
-                # The budget of this revision is spent: an automatic re-dispatch must not send anything.
+                # The budget of this revision is spent: an automatic re-dispatch must not send anything. A stage the
+                # org's AI mode turns off is skipped for that, as an unspent one is, not failed for its budget.
+                mode_refusal = await self._refused_by_ai_mode(job)
                 last = f" Last status: {state.reason}" if state.reason else ""
                 # A record that never ran here is refused for the content's sake (the budget is shared by identical content).
-                result = StageResult(
+                result = mode_refusal or StageResult(
                     outcome=StageOutcome.FAILED, reason=shared_refusal_reason() if state.attempt == 0 else f"{refusal[1]}{last}"
                 )
             else:
@@ -426,6 +437,9 @@ class StageJobHandler:
     ) -> StageResult:
         """The stage's run, or its ``resume_paused`` from the output its last pause kept for this fingerprint. A forced
         run starts over; a stage that cannot use the kept output (it returns None) runs from the start."""
+        refused = await self._refused_by_ai_mode(job)
+        if refused is not None:
+            return refused
         kept = prior.kept_for(fingerprint) if prior is not None and not job.force else None
         resume = getattr(stage, "resume_paused", None)
         if kept is not None and resume is not None:
@@ -434,6 +448,22 @@ class StageJobHandler:
                 note(stage_resumed=True)
                 return result
         return await stage.run(job, io)
+
+    async def _refused_by_ai_mode(self, job: StageJob) -> StageResult | None:
+        """The run's result when the org's AI mode stops it before any model call; None lets it run."""
+        if self._policy_for is None:
+            return None
+        try:
+            policy = await self._policy_for(job.org_id)
+        except AISettingsUnavailableError as exc:
+            # Nothing was sent: the job waits for the settings like for any dependency, without spending an attempt.
+            return StageResult(outcome=StageOutcome.PAUSED, reason=str(exc), sent=False, waited_for="AI settings")
+        except AiModeNotUnderstoodError as exc:
+            return StageResult(outcome=StageOutcome.FAILED, reason=str(exc))
+        if policy.off_by_ai_mode(job.stage):
+            note(ai_mode_skipped=job.stage)
+            return StageResult(outcome=StageOutcome.SKIPPED, reason=policy.skip_reason(job.stage), record_view=job.view)
+        return None
 
     async def _budget_before_run(
         self, job: StageJob, state: StageState

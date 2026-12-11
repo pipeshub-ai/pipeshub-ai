@@ -88,6 +88,37 @@ class TestOneDriveSaveRule:
         assert "client certificate" in refused.value.detail
 
 
+class TestJiraCloudSiteUrl:
+    """An email and API token go to the Jira Cloud site URL itself, so the connector refuses at init
+    any site that is not Atlassian. A save refuses it the same way, instead of the sync failing later."""
+
+    MESSAGE = "The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net"
+    TOKEN = {"authType": "API_TOKEN", "email": "me@acme.com", "apiToken": "t"}
+
+    @pytest.mark.parametrize("site", ["https://jira.example.com", "http://10.0.0.5:8080"])
+    def test_a_site_that_is_not_atlassian_is_refused(self, site: str) -> None:
+        assert _auth_save_problem("Jira", {**self.TOKEN, "baseUrl": site}, None) == self.MESSAGE
+
+    def test_an_edit_that_keeps_a_bad_stored_site_is_refused(self) -> None:
+        stored = {**self.TOKEN, "baseUrl": "https://jira.example.com"}
+        assert _auth_save_problem("Jira", {"apiToken": "new"}, stored) == self.MESSAGE
+
+    def test_an_atlassian_site_is_accepted(self) -> None:
+        assert _auth_save_problem("Jira", {**self.TOKEN, "baseUrl": "https://acme.atlassian.net/jira/your-work"}, None) is None
+
+    def test_an_operator_allowed_host_is_accepted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PIPESHUB_ATLASSIAN_ALLOWED_SITE_HOSTS", "jira-sim.test")
+        assert _auth_save_problem("Jira", {**self.TOKEN, "baseUrl": "http://jira-sim.test:8080"}, None) is None
+
+    def test_oauth_is_left_to_the_token_match(self) -> None:
+        assert _auth_save_problem("Jira", {"authType": "OAUTH", "baseUrl": "https://jira.example.com"}, None) is None
+
+    def test_an_update_is_checked_by_the_instance_auth_type_not_the_request(self) -> None:
+        forged = {"authType": "OAUTH", "baseUrl": "https://jira.example.com"}
+        assert _auth_save_problem("Jira", forged, {"apiToken": "t"}, "API_TOKEN") == self.MESSAGE
+        assert _auth_save_problem("Jira", {"baseUrl": "https://jira.example.com"}, {}, "OAUTH") is None
+
+
 def check_request(body: dict, saved_config: dict | None = None) -> tuple[MagicMock, AsyncMock]:
     user = {"userId": "u1", "orgId": "o1", "role": "admin"}
     request = MagicMock()
@@ -162,6 +193,31 @@ class TestCreateAppliesTheRule:
             await create_connector_instance(request, graph_provider=graph_provider)
 
         assert refused.value.status_code == HttpStatusCode.BAD_REQUEST.value
+        registry.create_connector_instance_on_configuration.assert_not_awaited()
+
+    async def test_a_new_jira_with_a_site_that_is_not_atlassian_is_refused_before_it_exists(self) -> None:
+        """The auth type is the body's own `authType`, not a field of the auth section."""
+        registry = AsyncMock()
+        registry.get_connector_metadata = AsyncMock(return_value={
+            "config": {"auth": {"schemas": {}}}, "scope": ["team"], "supportedAuthTypes": ["OAUTH", "API_TOKEN"],
+        })
+        registry._normalize_connector_name = MagicMock(return_value="jira")
+        registry._get_beta_connector_names = MagicMock(return_value=set())
+        registry.create_connector_instance_on_configuration = AsyncMock(return_value={"_key": "c1"})
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("test"))
+        request, _ = check_request({
+            "connectorType": "Jira", "instanceName": "Jira", "scope": "team", "authType": "API_TOKEN",
+            "config": {"auth": {"baseUrl": "https://jira.example.com", "email": "me@acme.com", "apiToken": "t"}},
+        })
+        request.app.container = container
+        request.app.state.connector_registry = registry
+
+        with patch(f"{_ROUTER}.check_beta_connector_access", AsyncMock()), pytest.raises(HTTPException) as refused:
+            await create_connector_instance(request, graph_provider=AsyncMock())
+
+        assert refused.value.status_code == HttpStatusCode.BAD_REQUEST.value
+        assert refused.value.detail == TestJiraCloudSiteUrl.MESSAGE
         registry.create_connector_instance_on_configuration.assert_not_awaited()
 
 

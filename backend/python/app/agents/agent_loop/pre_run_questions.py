@@ -122,6 +122,7 @@ class PreRunSearch:
         )
         from app.core.org_context import bound_org_id
         from app.harness.knowledge.caller import caller_user_id_of
+        from app.modules.retrieval.turn_filters import token_user_id_of
         from app.utils.record_access import knowledge_user_id_of
 
         state = self._state
@@ -151,6 +152,7 @@ class PreRunSearch:
             time_range=None,
             virtual_record_ids_from_tool=None,
             caller_user_id=caller_user_id_of(state.get("user_info")),
+            people_self_user_id=token_user_id_of(state),
             evidence_for=question,
         )
         self.admitted |= record_ids_in_search(response)

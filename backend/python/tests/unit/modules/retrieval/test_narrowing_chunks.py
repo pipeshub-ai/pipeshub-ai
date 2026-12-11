@@ -292,7 +292,8 @@ class TestChunksRunOneSearchEach:
         for _, a, k in seen:
             assert a == (["q"], "u1", "o1", {"projectApps": ["a"]}, 7, ["v9"])
             assert k == {
-                "knowledge_search": True, "time_range": {"from": 1}, "caller_user_id": "creator-1", "code_vector_scope": "summary",
+                "knowledge_search": True, "time_range": {"from": 1}, "caller_user_id": "creator-1",
+                "people_self_user_id": None, "scope_flights": None, "code_vector_scope": "summary",
                 # One call: every chunk is admitted under the same call id and reports to the same sink.
                 "cache_pin": "pin-1", "call_id": "call-1", "admission_sink": sink,
             }

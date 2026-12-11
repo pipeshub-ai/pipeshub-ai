@@ -33,9 +33,10 @@ PLATFORM_SETTINGS_KEY = "/services/platform/settings"
 PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.ENABLE_ACTIONS: True,
     CONFIG.ENABLE_SKILLS: True,
-    CONFIG.ENABLE_SOFT_DELETE: False,
+    CONFIG.ENABLE_SOFT_DELETE: True,
     CONFIG.ENABLE_USER_CONTEXT: True,
     CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS: False,
+    CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW: False,
     CONFIG.ENABLE_AGENT_HARNESS: False,
     CONFIG.ENABLE_SCHEDULED_RUNS: False,
     CONFIG.ENABLE_MCP: True,
@@ -507,7 +508,8 @@ async def is_classify_on_first_use_enabled(config_service: ConfigurationService 
 async def is_soft_delete_enabled(config_service: ConfigurationService | None = None) -> bool:
     """Whether a record delete moves the record to the trash instead of removing it.
 
-    Read live on every delete. Defaults to DISABLED: off means today's hard delete.
+    Read live on every delete. Defaults to ENABLED (``PLATFORM_FLAG_DEFAULTS``, since #7620): a deleted record goes
+    to the trash. An admin who turns it off gets the hard delete.
     """
     return await _platform_flag(config_service, CONFIG.ENABLE_SOFT_DELETE)
 
@@ -528,6 +530,11 @@ async def is_knowledge_publications_enabled(config_service: "ConfigurationServic
     """Org-level gate for knowledge publications (P2.13, D21). Defaults to DISABLED; an unreadable setting
     reads as off, which is today's retrieval: no publication is read or created."""
     return await _platform_flag(config_service, CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS)
+
+
+async def is_knowledge_graph_view_enabled(config_service: "ConfigurationService | None" = None) -> bool:
+    """Org-level gate for the knowledge graph page. Defaults to DISABLED, and an unreadable setting reads as off."""
+    return await _platform_flag(config_service, CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW)
 
 
 async def is_agent_harness_on(config_service: ConfigurationService | None) -> bool:

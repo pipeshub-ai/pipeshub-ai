@@ -81,6 +81,7 @@ import type { AppConfig } from '../../../../tokens_manager/config/config';
 import { splitQuotedSelection } from '../../../utils/quoted-selection';
 import { getConversationRepository } from '../../../../../libs/repositories/conversation';
 import { Logger } from '../../../../../libs/services/logger.service';
+import { appliedFiltersFor } from '../../../../../libs/utils/applied-filters';
 
 const logger = Logger.getInstance({ service: 'Reader Check' });
 
@@ -147,6 +148,13 @@ export interface RowVerdict {
    */
   basis?: 'label' | 'asker' | 'before_labels';
   /**
+   * The reader's own answer, shown to them only by that rule while its label hides it for something it was built on
+   * that they no longer reach (`parent`: a share it built on was stopped, say). Their model reads it only when they
+   * reply to it, as an answer someone else in the chat can't see (`includableRows`). Set on a verdict judged now;
+   * never stored.
+   */
+  askerOnly?: true;
+  /**
    * A question that answers a card, read by anyone but its author: the question shows, in the form its author's words
    * have, and the card's words in it do not (`withheldCardAnswer`).
    */
@@ -176,6 +184,8 @@ export interface Reader {
   member?: boolean;
   /** When the reader's current membership began, in `memberSinceOf`'s form; a share with them names it. */
   memberSince?: string;
+  /** The chat's team rows now (`teamWaysOf`): a share with them as a team member needs one it recorded still there. */
+  teamWays?: readonly string[];
   /**
    * What the agent check calls out as: the inbound request's identity, or `ON_BEHALF_OF_READER`; without one an agent
    * rule cannot be settled.
@@ -291,8 +301,15 @@ export interface VisibilityDeps {
     sessionIds: readonly string[],
     runIds: readonly string[],
   ): Promise<readonly ReaderRow[]>;
-  /** Whether the reader may use an agent; undefined when it cannot be said now. */
-  canUseAgent(reader: Reader, agentKey: string): Promise<boolean | undefined>;
+  /**
+   * Whether the reader may use an agent; undefined when it cannot be said now. `chats`: the chats the read happens in,
+   * when it knows them, for an answer that depends on where the agent's work is read.
+   */
+  canUseAgent(
+    reader: Reader,
+    agentKey: string,
+    chats?: ReadonlySet<string>,
+  ): Promise<boolean | undefined>;
   /** Whether the reader may read a chat; undefined when it cannot be said now. */
   canReadConversation(
     reader: Reader,
@@ -337,6 +354,15 @@ export interface VisibilityDeps {
    * view a shared chat has always had.
    */
   labelRule(orgId: string): Promise<boolean>;
+  /**
+   * Of a chat's answers its sender's model would be given, the ids everyone who reads the chat sees; undefined where it
+   * can't be told (a chat nobody else reads). Left out, every such answer goes as before.
+   */
+  seenByAll?(
+    sender: Reader,
+    session: ReaderSession | undefined,
+    rows: ReadonlyArray<ReaderRow & Plain>,
+  ): Promise<ReadonlySet<string> | undefined>;
   /** Where the permission epochs are; none means verdicts are never stored. */
   epochs?: EpochSource;
   /** Where closures are kept; none means every read makes the closures it needs from the labels. */
@@ -360,6 +386,14 @@ export interface VisibilityDeps {
     orgId: string,
     ids: readonly string[],
   ): Promise<ReadonlyMap<string, ReaderSession>>;
+  /**
+   * Where `reader`'s view of `session` starts, when they were added to read it only from then on (`JoinCut`); none when
+   * they read the whole chat. Unset, as by default: everyone reads the whole chat.
+   */
+  joinCut?(
+    reader: Reader,
+    session: ReaderSession,
+  ): Promise<JoinCut | undefined>;
   /** A chat's rows up to place `seq`, newest first, at most `limit`, with their sources: an earlier answer's turn. */
   rowsUpTo(
     orgId: string,
@@ -379,6 +413,15 @@ export interface VisibilityDeps {
       appConfig?: AppConfig;
     },
   ): Promise<ReaderRow[]>;
+}
+
+/**
+ * Where a reader's view of a chat starts: `from` (epoch ms), before which no row is theirs (`markBeforeJoin`) but their
+ * own, the line that added them, and `keep`: rows shared with them since, and their turns' questions, by id.
+ */
+export interface JoinCut {
+  from: number;
+  keep: ReadonlySet<string>;
 }
 
 // ---- configuration -------------------------------------------------------------------------------------
@@ -917,10 +960,56 @@ export function memberSinceOf(
   return `direct:${at === undefined ? '' : new Date(at).toISOString()}`;
 }
 
+/**
+ * A share with someone in the chat through a team (or its project) alone, who has no row of their own to name
+ * (`memberSinceOf` says none): it covers them while they read the chat that way, and no longer once they are added by
+ * name (another membership). Shares since record which team rows they were in through (`teamMembershipOf`).
+ */
+export const TEAM_MEMBERSHIP = 'team';
+
+/** The chat's team rows (only `teamIds`' when given), each as `<teamId>@<when it was added>`. */
+export function teamWaysOf(
+  session: ReaderSession | undefined,
+  teamIds?: readonly string[],
+): string[] {
+  return shareRowsOf(session).flatMap((r) => {
+    const team = idOf(r.teamId);
+    if (team === undefined || (teamIds && !teamIds.includes(team))) return [];
+    const at = timeOf(r.addedAt);
+    return [`${team}@${at === undefined ? '' : new Date(at).toISOString()}`];
+  });
+}
+
+/**
+ * What a share with a member through `teamIds` alone records: `team:` and the rows of those teams then, so it ends once
+ * none of those rows is left, and losing the chat and coming back another way (a team added again, another team)
+ * starts a new membership. Bare `team` when no such row is found.
+ */
+export function teamMembershipOf(
+  session: ReaderSession | undefined,
+  teamIds: readonly string[],
+): string {
+  const ways = teamWaysOf(session, teamIds).sort();
+  return ways.length > 0
+    ? `${TEAM_MEMBERSHIP}:${ways.join(' ')}`
+    : TEAM_MEMBERSHIP;
+}
+
 const sameMembership = (
   stored: unknown,
   current: string | undefined,
+  ways: readonly string[] | undefined,
 ): boolean => {
+  if (stored === TEAM_MEMBERSHIP) return current === undefined;
+  if (typeof stored === 'string' && stored.startsWith(`${TEAM_MEMBERSHIP}:`))
+    return (
+      current === undefined &&
+      ways !== undefined &&
+      stored
+        .slice(TEAM_MEMBERSHIP.length + 1)
+        .split(' ')
+        .some((way) => ways.includes(way))
+    );
   if (current === undefined) return false;
   if (typeof stored === 'string' && stored === current) return true;
   // A share that recorded the membership's start as a time names the reader's own share row.
@@ -931,6 +1020,7 @@ const sameMembership = (
 
 interface ConsentRecord {
   ver?: unknown;
+  at?: unknown;
   scope?: unknown;
   by?: unknown;
   /** The agents it stays with, and the earlier shares it counts on (`AnswerConsent`). */
@@ -1089,7 +1179,25 @@ export function consentCovers(
     (entry) =>
       isPlain(entry) &&
       idOf(entry.userId) === viewer.userId &&
-      sameMembership(entry.memberSince, viewer.memberSince),
+      sameMembership(entry.memberSince, viewer.memberSince, viewer.teamWays),
+  );
+}
+
+/**
+ * Whether `row`'s share of `ver` (its current version unless said) reaches a reader whose view of the chat starts at
+ * `from` (`JoinCut`): one that covers them, made with everyone at or after `from`, or with people (it names them in
+ * the membership that began then).
+ */
+export function sharedSince(
+  row: ReaderRow,
+  reader: Reader,
+  from: number,
+  ver: string = versionOf(row),
+): boolean {
+  const consent = consentAt(row, ver);
+  if (!consent || !consentCovers(row, ver, reader)) return false;
+  return (
+    consent.scope === 'people' || (timeOf(consent.at) ?? -Infinity) >= from
   );
 }
 
@@ -1105,6 +1213,7 @@ const asMember = (
     ...reader,
     member: reader.member ?? (since !== undefined || member === true),
     memberSince: reader.memberSince ?? since,
+    teamWays: reader.teamWays ?? teamWaysOf(session),
   };
 };
 
@@ -1779,7 +1888,13 @@ class Judge {
           ? this.agentUse.set(key, true)
           : this.agentUse.set(
               key,
-              await quietly(this.deps.canUseAgent(this.reader, key)),
+              await quietly(
+                this.deps.canUseAgent(
+                  this.reader,
+                  key,
+                  this.sessionIds.size > 0 ? this.sessionIds : undefined,
+                ),
+              ),
             ),
       ),
       ...[...chats].map(async (cid) =>
@@ -3637,6 +3752,7 @@ const epochDigestFor = async (
     Number(session?.audienceEpoch ?? 0),
     reader.member === true,
     reader.memberSince ?? '',
+    (reader.teamWays ?? []).join(' '),
   ]);
 };
 
@@ -3930,9 +4046,12 @@ const depsFor = (reader: Reader, deps: VisibilityDeps): VisibilityDeps =>
 
 /**
  * The rows kept to the users of some agents (`agentUsersOnlyOf`) that `reader` can't use one of now, or can't be told:
- * not theirs at all (`absent`), whatever else was judged of them. Never a row the reader wrote or asked. A row of the turn
- * of an absent row (`inReplyTo` it, in the same read: a card written before its answer, the answer, a failure) goes with
- * it. Who may use an agent is asked once per agent per read; an answer that can't be had counts as no.
+ * not theirs at all (`absent`), whatever else was judged of them. Never a row the reader wrote or asked, nor an answer
+ * whose share covers them, whose text they are given. A share covers them here as `Judge.covered` says, by `judge` when
+ * the read has one: shared with them (`consentCovers`), they can use every agent it stays with, and every earlier share
+ * it counts on holds for them. Without a judge, a share that counts on an earlier one covers nobody here. A row of the
+ * turn of an absent row (`inReplyTo` it, in the same read: a card written before its answer, the answer, a failure) goes
+ * with it. Who may use an agent is asked once per agent per read; an answer that can't be had counts as no.
  */
 async function markAbsent(
   reader: Reader,
@@ -3942,29 +4061,75 @@ async function markAbsent(
   out: Map<string, RowVerdict>,
   ownerId: string | undefined,
   usable: readonly string[] = [],
+  judge?: Pick<Judge, 'covered'>,
 ): Promise<void> {
-  const own = (row: ReaderRow): boolean =>
+  const storedOf = (row: ReaderRow): ReaderRow =>
+    stored.get(idOf(row._id) ?? '') ?? row;
+  const theirs = (row: ReaderRow): boolean =>
     rowAuthorOf(row, ownerId) === reader.userId;
-  const marked = rows.flatMap((row) => {
+  const candidates = rows.flatMap((row) => {
     const id = idOf(row._id);
-    if (id === undefined || own(row)) return [];
-    const keys = agentUsersOnlyOf(stored.get(id) ?? row);
-    return keys.length === 0 ? [] : [{ id, keys }];
+    if (id === undefined || theirs(row)) return [];
+    const keys = agentUsersOnlyOf(storedOf(row));
+    return keys.length === 0 ? [] : [{ id, row, keys }];
   });
-  if (marked.length === 0) return;
+  if (candidates.length === 0) return;
+  // The share a row's text may reach the reader by, as it stands without its agents: none, or the agents it stays with
+  // (undefined when what it names can't be read, so it covers nobody).
+  const shareOf = (
+    row: ReaderRow,
+  ): { agents: readonly string[] | undefined } | undefined => {
+    const at = storedOf(row);
+    const ver = versionOf(at);
+    if (!consentCovers(at, ver, reader)) return undefined;
+    const consent = consentAt(at, ver);
+    const on = consent && countedOn(consent.on);
+    if (!consent || on === undefined || on.length > 0)
+      return { agents: undefined };
+    return { agents: agentsOfShare(consent) };
+  };
   const use = new Map<string, boolean | undefined>(
     usable.map((key) => [key, true]),
   );
-  const asked = [...new Set(marked.flatMap((m) => m.keys))].filter(
-    (key) => !use.has(key),
+  const asked = [
+    ...new Set([
+      ...candidates.flatMap((m) => m.keys),
+      ...(judge
+        ? []
+        : rows.flatMap((row) =>
+            theirs(row) ? [] : (shareOf(row)?.agents ?? []),
+          )),
+    ]),
+  ].filter((key) => !use.has(key));
+  // The chats of the rows read: where their agents' work is read.
+  const chats = new Set(
+    rows.flatMap((row) => {
+      const where = idOf(row.sessionId);
+      return where === undefined ? [] : [where];
+    }),
   );
   const answers = await Promise.all(
-    asked.map((key) => deps.canUseAgent(reader, key).catch(() => undefined)),
+    asked.map((key) =>
+      deps
+        .canUseAgent(reader, key, chats.size > 0 ? chats : undefined)
+        .catch(() => undefined),
+    ),
   );
   asked.forEach((key, i) => use.set(key, answers[i]));
+  const sharedWith = (row: ReaderRow): boolean => {
+    if (judge) {
+      const at = storedOf(row);
+      return judge.covered(at, versionOf(at));
+    }
+    return shareOf(row)?.agents?.every((key) => use.get(key) === true) === true;
+  };
+  const own = (row: ReaderRow): boolean => theirs(row) || sharedWith(row);
   const absent = new Set(
-    marked
-      .filter(({ keys }) => keys.some((key) => use.get(key) !== true))
+    candidates
+      .filter(
+        ({ row, keys }) =>
+          keys.some((key) => use.get(key) !== true) && !sharedWith(row),
+      )
       .map(({ id }) => id),
   );
   if (absent.size === 0) return;
@@ -3982,6 +4147,316 @@ async function markAbsent(
       absent: true,
       validUntil,
     });
+}
+
+/** A line that added people, naming `userId` among them. */
+const addsReader = (
+  row: ReaderRow & { systemEvent?: unknown },
+  userId: string,
+): boolean => {
+  const event = row.messageType === 'system' ? row.systemEvent : undefined;
+  return (
+    isPlain(event) &&
+    event.kind === 'member_added' &&
+    listOf<unknown>(event.principals).some((p) => idOf(p) === userId)
+  );
+};
+
+/** A parent that could not be read, or lies past what one read follows: it counts as from before the start. */
+const UNREAD_PARENT = '';
+
+/**
+ * Of `later` (answers from after the reader's view of the chat starts), those built, at any depth, on a row from before
+ * it (`from`): an earlier answer, a question or note, or a file whose writer is, that is not `clear` for them (their
+ * own, or shared with them since). A row from after the start passes on what it was built on; a question, note or copy
+ * from after it, nothing. What can't be read, or lies past `MAX_PARENT_DEPTH` or `MAX_JUDGED_ROWS`, counts as before.
+ * Every version is followed whichever way it was judged (its label, or a closure that folded its parents away).
+ */
+async function builtBeforeCut(
+  reader: Reader,
+  deps: VisibilityDeps,
+  session: ReaderSession,
+  from: number,
+  later: readonly ReaderRow[],
+  known: ReadonlyMap<string, ReaderRow>,
+  clear: (row: ReaderRow, ver: string) => boolean,
+): Promise<Set<string>> {
+  const rows = new Map(known);
+  for (const row of later) {
+    const id = idOf(row._id);
+    if (id !== undefined && row.provenance !== undefined) rows.set(id, row);
+  }
+  const read = async (ids: readonly string[]): Promise<void> => {
+    const unread = [...new Set(ids)].filter((id) => !rows.has(id));
+    if (unread.length === 0) return;
+    const loaded = await deps
+      .labels(reader.orgId, unread)
+      .catch(() => new Map<string, ReaderRow>());
+    for (const [id, row] of loaded) rows.set(id, row);
+  };
+  await read(
+    later.flatMap((row) => {
+      const id = idOf(row._id);
+      return id !== undefined && row.provenance === undefined ? [id] : [];
+    }),
+  );
+  const chats = [
+    ...new Set(
+      [
+        idOf(session._id),
+        idOf(session.parentId),
+        idOf(session.agentRoomId),
+        ...later.map((row) => idOf(row.sessionId)),
+      ].filter((id): id is string => id !== undefined),
+    ),
+  ];
+  // By `id@ver`: whether it is (or is built on) a row from before the start, once settled; else what it was given.
+  const before = new Map<string, boolean>();
+  const parentsOf = new Map<string, string[]>();
+  const keyOf = (id: string, ver: string): string => `${id}@${ver}`;
+  let frontier = later.flatMap((row) => {
+    const id = idOf(row._id);
+    return id === undefined
+      ? []
+      : [{ id, ver: versionOf(rows.get(id) ?? row), own: true }];
+  });
+  const seen = new Set<string>();
+  for (let depth = 0; frontier.length > 0; depth += 1) {
+    await read(frontier.map((node) => node.id));
+    const next: Array<{ id: string; ver: string; own: boolean }> = [];
+    const runs = new Map<string, string[]>();
+    for (const node of frontier) {
+      const key = keyOf(node.id, node.ver);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const row = rows.get(node.id);
+      if (!row) {
+        before.set(key, true);
+        continue;
+      }
+      if (!node.own) {
+        // Cleared as the version it was built on: a share of a newer one says nothing of what that one said.
+        if (clear(row, node.ver)) {
+          before.set(key, false);
+          continue;
+        }
+        const at = timeOf(row.createdAt);
+        if (at === undefined || at < from) {
+          before.set(key, true);
+          continue;
+        }
+        if (!isLabelledType(row)) {
+          before.set(key, false);
+          continue;
+        }
+      }
+      const deep =
+        depth + 1 < MAX_PARENT_DEPTH &&
+        seen.size + next.length < MAX_JUDGED_ROWS;
+      const given: string[] = [];
+      for (const parent of listOf<LabelParent>(
+        versionAt(row, node.ver, node.own).label?.parents,
+      )) {
+        const runId = isPlain(parent) ? writingRunOf(parent) : undefined;
+        if (!deep || !isPlain(parent) || typeof parent.id !== 'string') {
+          given.push(UNREAD_PARENT);
+        } else if (parent.id !== '') {
+          const ver = typeof parent.ver === 'string' ? parent.ver : '';
+          given.push(keyOf(parent.id, ver));
+          next.push({ id: parent.id, ver, own: false });
+        } else if (runId === undefined) {
+          given.push(UNREAD_PARENT);
+        } else {
+          // A file the run read: what the run that wrote it was given, settled below once its writers are read.
+          given.push(`run:${runId}`);
+          runs.set(runId, []);
+        }
+      }
+      parentsOf.set(key, given);
+    }
+    if (runs.size > 0) {
+      const writers = await deps
+        .runs(reader.orgId, chats, [...runs.keys()])
+        .catch((): readonly ReaderRow[] => []);
+      for (const writer of writers) {
+        const id = idOf(writer._id);
+        if (id === undefined) continue;
+        // Each version a run asked about wrote, as `Judge.loadWriters` reads them: the current one, or one archived
+        // on a regenerate or an edit.
+        const wrote: Array<{ runId: string; ver: string }> = [];
+        const runId = runOf(writer);
+        if (runId !== undefined && runs.has(runId))
+          wrote.push({ runId, ver: versionOf(writer) });
+        for (const entry of listOf<unknown>(writer.labelHistory)) {
+          if (
+            isPlain(entry) &&
+            typeof entry.runId === 'string' &&
+            runs.has(entry.runId) &&
+            typeof entry.ver === 'string' &&
+            entry.ver !== ''
+          )
+            wrote.push({ runId: entry.runId, ver: entry.ver });
+        }
+        if (wrote.length === 0) continue;
+        if (!rows.has(id)) rows.set(id, writer);
+        for (const { runId: run, ver } of wrote) {
+          runs.get(run)?.push(keyOf(id, ver));
+          next.push({ id, ver, own: false });
+        }
+      }
+      for (const [runId, list] of runs)
+        parentsOf.set(`run:${runId}`, list.length > 0 ? list : [UNREAD_PARENT]);
+    }
+    frontier = next;
+  }
+  const settle = (key: string, path: Set<string>): boolean => {
+    if (key === UNREAD_PARENT) return true;
+    const settled = before.get(key);
+    if (settled !== undefined) return settled;
+    // Labels name only earlier versions; a loop read back is no row from before the start.
+    if (path.has(key)) return false;
+    const given = parentsOf.get(key);
+    if (given === undefined) return true;
+    path.add(key);
+    const is = given.some((parent) => settle(parent, path));
+    path.delete(key);
+    before.set(key, is);
+    return is;
+  };
+  const out = new Set<string>();
+  for (const row of later) {
+    const id = idOf(row._id);
+    if (
+      id !== undefined &&
+      settle(keyOf(id, versionOf(rows.get(id) ?? row)), new Set())
+    )
+      out.add(id);
+  }
+  return out;
+}
+
+/**
+ * The rows from before the reader's view of the chat starts (`VisibilityDeps.joinCut`): not theirs at all (`absent`).
+ * Never a row the reader wrote or asked, nor the line that added them, nor an answer shared with them since that start
+ * (`sharedSince`), or one the cut keeps, with its turn's question; a share with everyone made before they came is for
+ * the people who were there. A row of the turn of an absent row goes with it; so does one that says not when it was
+ * written. The one that stands for every member is cut where the newest member's view starts. A cut that can't be read
+ * hides every row but the reader's own. An answer from after the start built on a row from before it (`builtBeforeCut`) is there, its question theirs,
+ * but hidden as built on something they can't see, with its cards, unless it was shared with them.
+ */
+async function markBeforeJoin(
+  reader: Reader,
+  deps: VisibilityDeps,
+  session: ReaderSession | undefined,
+  rows: readonly ReaderRow[],
+  stored: ReadonlyMap<string, ReaderRow>,
+  out: Map<string, RowVerdict>,
+  ownerId: string | undefined,
+  known: ReadonlyMap<string, ReaderRow> = stored,
+): Promise<void> {
+  if (session === undefined || deps.joinCut === undefined || rows.length === 0)
+    return;
+  const cut = await deps
+    .joinCut(reader, session)
+    .catch((): JoinCut => ({ from: Infinity, keep: new Set() }));
+  if (!cut) return;
+  const own = (row: ReaderRow): boolean =>
+    rowAuthorOf(row, ownerId) === reader.userId;
+  const keep = new Set(cut.keep);
+  for (const row of rows) {
+    const id = idOf(row._id);
+    if (id === undefined) continue;
+    if (sharedSince(stored.get(id) ?? row, reader, cut.from)) {
+      keep.add(id);
+      const question = idOf(row.inReplyTo);
+      if (question !== undefined) keep.add(question);
+    }
+  }
+  const absent = new Set<string>();
+  for (const row of rows) {
+    const id = idOf(row._id);
+    const createdAt =
+      timeOf(row.createdAt) ?? timeOf(stored.get(id ?? '')?.createdAt);
+    if (
+      id === undefined ||
+      keep.has(id) ||
+      own(row) ||
+      addsReader(row, reader.userId) ||
+      (createdAt !== undefined && createdAt >= cut.from)
+    )
+      continue;
+    absent.add(id);
+  }
+  for (const row of rows) {
+    const id = idOf(row._id);
+    const turn = idOf(row.inReplyTo);
+    if (
+      id !== undefined &&
+      turn !== undefined &&
+      absent.has(turn) &&
+      !keep.has(id) &&
+      !own(row)
+    )
+      absent.add(id);
+  }
+  const validUntil = deps.now() + VERDICT_TTL_MS;
+  for (const id of absent)
+    out.set(id, {
+      verdict: 'hidden',
+      reason: 'sources',
+      absent: true,
+      validUntil,
+    });
+  const later = rows.filter((row) => {
+    const id = idOf(row._id);
+    return (
+      id !== undefined &&
+      isLabelledType(row) &&
+      !absent.has(id) &&
+      !keep.has(id) &&
+      !own(row) &&
+      out.get(id)?.verdict === 'visible'
+    );
+  });
+  if (later.length === 0) return;
+  const built = await builtBeforeCut(
+    reader,
+    deps,
+    session,
+    cut.from,
+    later.map((row) => stored.get(idOf(row._id) ?? '') ?? row),
+    known,
+    // An answer is cleared by a share of the version followed: `keep` names it by id, from a share of its current one.
+    (row, ver) =>
+      own(row) ||
+      (isLabelledType(row)
+        ? sharedSince(row, reader, cut.from, ver)
+        : keep.has(idOf(row._id) ?? '')),
+  );
+  if (built.size === 0) return;
+  const hidden: RowVerdict = {
+    verdict: 'hidden',
+    reason: 'parent',
+    validUntil,
+  };
+  const turns = turnsOf(rows);
+  const runs = new Set<string>();
+  const turnsHidden = new Set<number>();
+  rows.forEach((row, i) => {
+    if (!built.has(idOf(row._id) ?? '')) return;
+    out.set(idOf(row._id) as string, hidden);
+    const runId = runOf(row);
+    if (runId !== undefined) runs.add(runId);
+    turnsHidden.add(turns[i] ?? 0);
+  });
+  // A card goes with its run's answer, or with its turn's when it names no run.
+  rows.forEach((row, i) => {
+    const id = idOf(row._id);
+    if (id === undefined || row.messageType !== 'tool_call' || own(row)) return;
+    const runId = runOf(row);
+    if (runId !== undefined ? runs.has(runId) : turnsHidden.has(turns[i] ?? 0))
+      out.set(id, hidden);
+  });
 }
 
 async function judgeRows(
@@ -4009,6 +4484,15 @@ async function judgeRows(
       judged.verdicts,
       opts.ownerId ?? idOf(session?.userId),
       opts.usableAgents,
+    );
+    await markBeforeJoin(
+      reader,
+      deps,
+      session,
+      rows,
+      new Map(),
+      judged.verdicts,
+      opts.ownerId ?? idOf(session?.userId),
     );
     return judged;
   }
@@ -4094,10 +4578,14 @@ async function judgeRows(
             labelled.map(keyOf).filter((k): k is string => k !== undefined),
           )
           .catch(() => new Map<string, StoredVerdict>());
+  // The reader's own answer, read in its own chat: a fork deciding what to copy (`chatsRead`) still goes by the label.
+  // A verdict stored before such an answer was always theirs to read is judged again.
+  const askersOwn = (row: ReaderRow): boolean =>
+    opts.chatsRead === undefined && judge.askerOf(row) === reader.userId;
   const toJudge = labelled.filter((row) => {
     const key = keyOf(row);
     const hit = key === undefined ? undefined : stored.get(key);
-    if (!hit) return true;
+    if (!hit || (hit.v !== 'visible' && askersOwn(row))) return true;
     out.set(idOf(row._id) as string, {
       verdict: hit.v,
       ...(hit.reason !== undefined && { reason: hit.reason as HiddenReason }),
@@ -4121,21 +4609,22 @@ async function judgeRows(
         judge.validUntil,
         now,
       );
-      // A check that could not settle does not hide an answer from its own asker, as nothing did before labels: its
-      // label names what her own run read. The run's new answer stays as the label decided it (retrieval checked its
-      // access); any other goes on through the per-record view (`basis: 'asker'`). A check that settled a denial still
-      // hides it.
-      if (
-        verdict.verdict === 'unchecked' &&
-        judge.askerOf(row) === reader.userId
-      ) {
-        verdict = fresh.has(id)
-          ? { verdict: 'visible', validUntil: now + UNCHECKED_TTL_MS }
-          : {
-              verdict: 'visible',
-              basis: 'asker',
-              validUntil: now + UNCHECKED_TTL_MS,
-            };
+      // No label hides an answer from its own asker, whatever it built on: they read it when it was written. It goes on
+      // as the asker's (`basis: 'asker'`), through the per-record view, as before labels; a run's new answer whose
+      // check could not settle stays as the label decided it (retrieval checked its access). Other readers, and a
+      // share's checks, still go by the label.
+      if (verdict.verdict !== 'visible' && askersOwn(row)) {
+        verdict =
+          fresh.has(id) && verdict.verdict === 'unchecked'
+            ? { verdict: 'visible', validUntil: now + UNCHECKED_TTL_MS }
+            : {
+                verdict: 'visible',
+                basis: 'asker',
+                ...(verdict.reason === 'parent' && {
+                  askerOnly: true as const,
+                }),
+                validUntil: now + UNCHECKED_TTL_MS,
+              };
       }
       // An answer shared with the reader at the version it shows: its text, when they cannot see it whole.
       if (verdict.verdict === 'hidden' && judge.covered(row, versionOf(row))) {
@@ -4217,7 +4706,15 @@ async function judgeRows(
         id,
         copy !== undefined && judge.copyShows(copy)
           ? { verdict: 'consented', validUntil: forever }
-          : { verdict: 'hidden', reason: 'parent', validUntil: forever },
+          : {
+              verdict: 'hidden',
+              reason: 'parent',
+              validUntil: forever,
+              // A copy that shows the reader nothing is not theirs at all: not even a locked row. Its sharer keeps it.
+              ...(rowAuthorOf(row, rowsOwnerId) !== reader.userId && {
+                absent: true as const,
+              }),
+            },
       );
       return;
     }
@@ -4278,21 +4775,33 @@ async function judgeRows(
       validUntil: shown?.validUntil ?? forever,
     });
   });
-  // Last: a row kept to an agent's users is no one else's, whatever its label says. Its mark as stored, for the rows
-  // whose stored fields were read.
+  // Last: a row kept to an agent's users is no one else's, whatever its label says, and nor is a row from before the
+  // reader's view of the chat starts. Its fields as stored, for the rows whose stored fields were read.
+  const storedRows = new Map(
+    [...given, ...copies.values()].map((row) => [
+      idOf(row._id) as string,
+      judge.rows.get(idOf(row._id) as string) ?? row,
+    ]),
+  );
   await markAbsent(
     reader,
     deps,
     rows,
-    new Map(
-      [...given, ...copies.values()].map((row) => [
-        idOf(row._id) as string,
-        judge.rows.get(idOf(row._id) as string) ?? row,
-      ]),
-    ),
+    storedRows,
     out,
     rowsOwnerId,
     opts.usableAgents,
+    judge,
+  );
+  await markBeforeJoin(
+    reader,
+    deps,
+    session,
+    rows,
+    storedRows,
+    out,
+    rowsOwnerId,
+    judge.rows,
   );
   return {
     verdicts: out,
@@ -4651,7 +5160,10 @@ const CANNOT_OPEN: WidenReason = { ok: false, code: 'SHARE_NOT_WIDENABLE' };
  * any depth. The answer itself stopped before its label came is SHARE_STOPPED_UNCHECKED, not one made before the
  * checks. A question or a note behind it is none of these: one every reader of the room reads stops no share, and any
  * other (one taken out, a thread's, one that answers a card) has no reason of its own to tell. It is asked only after
- * the refusal and never makes a share: what it can't tell is SHARE_NOT_CHECKED.
+ * the refusal and never makes a share: what it can't tell is SHARE_NOT_CHECKED. With `othersOnly`, it asks only whether
+ * the answer is built on someone else's answer the asker can't pass by their own access, at any depth: they had it
+ * through a share, held now or stopped since (SHARE_BUILT_ON_SHARED), so even its text may not go further; any other
+ * reason reads as SHARE_NOT_CHECKED.
  */
 export async function whyNotWidenable(
   row: ReaderRow,
@@ -4660,10 +5172,11 @@ export async function whyNotWidenable(
     session?: ReaderSession;
     deps?: Partial<VisibilityDeps>;
     audience?: WidenAudience;
+    othersOnly?: boolean;
   } = {},
 ): Promise<WidenReason> {
   const deps: VisibilityDeps = { ...configured, ...opts.deps };
-  const { session } = opts;
+  const { session, othersOnly = false } = opts;
   const sharer = idOf(row.requestedBy);
   const orgId = idOf(row.orgId) ?? idOf(session?.orgId);
   // The previous release wrote no asker on an answer, so an answer without one was made before the checks.
@@ -4716,15 +5229,21 @@ export async function whyNotWidenable(
         ? !judge.readsOriginalOf(via)
         : consentAt(behind, at) !== undefined &&
           consentCovers(behind, at, reader));
+    // Someone else's answer they can't open themselves reached them only through a share, held now or stopped since.
+    // One that names no asker (the previous release wrote none) is its chat owner's, as the chat read says.
+    const askedBy = judge.askerOf(behind);
+    const someoneElses =
+      othersOnly && !first && isLabelledType(behind) && askedBy !== sharer;
     first = false;
-    if (mine && outcome !== 'pass' && sharedWithThem) {
-      const by = idOf(behind.requestedBy);
+    if (mine && outcome !== 'pass' && (sharedWithThem || someoneElses)) {
+      const by = askedBy;
       return {
         ok: false,
         code: 'SHARE_BUILT_ON_SHARED',
         ...(by !== undefined && { by }),
       };
     }
+    if (othersOnly) continue;
     // A question or a note never carries a label (it is a person's words): it is no answer from before the checks, and
     // the asker can read it. The share passes one that every reader of the room reads; with any other in the way and
     // nothing else, the reason is what this can't tell (below).
@@ -5212,7 +5731,11 @@ const consentTakesIn = (
         (entry) =>
           isPlain(entry) &&
           idOf(entry.userId) === userId &&
-          sameMembership(entry.memberSince, memberSinceOf(session, userId)),
+          sameMembership(
+            entry.memberSince,
+            memberSinceOf(session, userId),
+            teamWaysOf(session),
+          ),
       ),
   );
 };
@@ -5514,7 +6037,8 @@ const HIDDEN_UNCHECKED =
  * earlier answer it was. Every reason with no words of its own here reads as `no_access`.
  */
 const NOT_THEIRS = {
-  no_access: "You can't see this answer. It used sources you can't open.",
+  no_access:
+    "You can't see this answer. It used content you don't have access to.",
   // Read with the asker's own sign-in, tools or skills, or by a service agent on them: whose access, never what.
   personal:
     "You can't see this answer. It was made with the access of the person who asked.",
@@ -5545,8 +6069,8 @@ const notTheirsReason = (
 
 /**
  * A hidden row as a reader gets it: its fixed fields (`hiddenView`), the fixed text and the marker the app shows a
- * hidden answer by. An answer's asker, who had what it used when it was written, lost it (`no_longer_accessible`), as
- * did the readers of a copy its share showed; anyone else is told one class of reason (`NOT_THEIRS`): what they can't
+ * hidden answer by. The readers of a copy whose share ended lost it (`no_longer_accessible`); an answer never hides from
+ * its own asker (`judgeRows`), and anyone else is told one class of reason (`NOT_THEIRS`): what they can't
  * open (`no_access`), its asker's own access (`personal`), an agent they can't use (`agent`), a deleted source
  * (`deleted`), or its asker's stop (`stopped`); a check that could not run says so, as it is worth trying again. A card
  * hides the same way. With no reader named, as lost.
@@ -5558,10 +6082,8 @@ export function hiddenRowFor(
 ): Record<string, unknown> {
   const unchecked =
     verdict.verdict === 'unchecked' || verdict.reason === 'check_failed';
-  const lost =
-    reader === undefined ||
-    isCopy(row) ||
-    rowAuthorOf(row, reader.ownerId) === reader.userId;
+  // An asker's own answer never hides from them (`judgeRows`): "lost" is a copy's whose share ended, or no reader's.
+  const lost = reader === undefined || isCopy(row);
   const why = notTheirsReason(row, verdict.reason);
   return {
     ...hiddenView(row),
@@ -5637,6 +6159,8 @@ export function consentedView(
     ...hiddenView(row),
     content: text,
     sharedWithYou: true,
+    // How sure the model was is said of the text the reader is given, as a shared copy keeps it.
+    ...(typeof row.confidence === 'string' && { confidence: row.confidence }),
     ...(FILE_MADE.test(stored) && { filesKept: true }),
   };
 }
@@ -5958,6 +6482,14 @@ export async function readerView<M extends object>(
       )) as unknown as R[]);
   if (judged.perRecord) {
     const deps = { ...configured, ...opts.deps };
+    // An answer the join cut hides as built on a row from before the reader's view starts (`markBeforeJoin`), with its
+    // cards: hidden as on the label path, whatever the per-record view shows of it.
+    const beforeJoin = new Map(
+      [...verdicts].filter(
+        ([, v]) =>
+          v.verdict === 'hidden' && v.reason === 'parent' && v.absent !== true,
+      ),
+    );
     // Whether an answer before the rows is hidden from the reader is read beside the rows' own view.
     const [shown, before] = await Promise.all([
       perRecord(rows, known, appConfig),
@@ -5985,27 +6517,49 @@ export async function readerView<M extends object>(
       agentThread: session?.agentRoomId != null,
       now,
     });
+    for (const [id, verdict] of beforeJoin) verdicts.set(id, verdict);
+    // A reply to a row that is not this reader's at all quotes nothing, as under the label rule.
+    const replies = await replyVerdicts(viewer, session, asRows, verdicts, {
+      ...opts,
+      known,
+    });
     return {
       rows: viewedRows.map((view, i) => {
         const row = asRows[i] ?? {};
         if (isAbsentFor(row)) return absentRow(row) as M;
+        const id = idOf(row._id);
+        const cut = id === undefined ? undefined : beforeJoin.get(id);
+        if (cut !== undefined)
+          return withoutSourcesRead(
+            othersWithoutRunIds(
+              hiddenRowFor(row, cut, {
+                userId: viewer.userId,
+                ownerId: turnOwnerOf(row, ownerId),
+              }) as M,
+              rows[i] as M,
+              viewer.userId,
+              ownerId,
+            ),
+          );
         // Someone else's answer to a card reads only as answered, as under the label rule. A row read with no id has no
         // verdict, so its own words tell whether it answers a card.
-        const id = idOf(row._id);
         const withheld =
           id === undefined
             ? rowAuthorOf(row, turnOwnerOf(row, ownerId)) !== viewer.userId &&
               answersACard(row)
             : verdicts.get(id)?.cardWithheld === true;
-        return withoutSourcesRead(
-          othersWithoutRunIds(
-            withheld
-              ? withheldCardAnswer({ ...view, content: row.content })
-              : view,
-            rows[i] as M,
-            viewer.userId,
-            ownerId,
+        return withoutAbsentReply(
+          withoutSourcesRead(
+            othersWithoutRunIds(
+              withheld
+                ? withheldCardAnswer({ ...view, content: row.content })
+                : view,
+              rows[i] as M,
+              viewer.userId,
+              ownerId,
+            ),
           ),
+          replies,
         );
       }),
       verdicts,
@@ -6142,17 +6696,25 @@ export async function readerView<M extends object>(
   return { rows: out, verdicts };
 }
 
-/** Another person's row names none of their runs: a reader follows no run of anyone else's. */
+/**
+ * Another person's row names none of their runs (a reader follows no run of anyone else's) and holds none of the
+ * people they filtered by: those are the asker's alone (`appliedFiltersFor`).
+ */
 const othersWithoutRunIds = <M extends object>(
   view: M,
   row: M,
   viewerId: string,
   ownerId: string | undefined,
-): M =>
+): M => {
   // A row that names nobody is its sender's turn, as the per-record view reads it.
-  rowAuthorOf(row, turnOwnerOf(row, ownerId)) === viewerId
-    ? view
-    : (withoutRunIds(view as unknown as Plain) as unknown as M);
+  const author = rowAuthorOf(row, turnOwnerOf(row, ownerId));
+  if (author === viewerId) return view;
+  const bare = withoutRunIds(view as unknown as Plain) as unknown as M;
+  const filters = (bare as { appliedFilters?: unknown }).appliedFilters;
+  if (typeof filters !== 'object' || filters === null) return bare;
+  const shown = appliedFiltersFor(filters, author ?? '', viewerId);
+  return shown === filters ? bare : { ...bare, appliedFilters: shown };
+};
 
 /** `value` without `keys`, when it is a plain object; anything else as it is. */
 const withoutKeys = (value: unknown, keys: readonly string[]): unknown =>
@@ -6397,6 +6959,8 @@ function withoutLabels<M extends object>(
           verdict: 'hidden',
           reason: 'sources',
           validUntil: ctx.now + UNCHECKED_TTL_MS,
+          // A row that is not the reader's at all stays so: a reply to it must not learn of it.
+          ...(verdicts.get(id)?.absent === true && { absent: true as const }),
         });
     } else if (another && before !== undefined) {
       hidden = before;
@@ -6410,6 +6974,7 @@ function withoutLabels<M extends object>(
           verdict: before,
           reason: 'parent',
           validUntil: ctx.now + UNCHECKED_TTL_MS,
+          ...(verdicts.get(id)?.absent === true && { absent: true as const }),
         });
     }
     // Why someone else's run failed is theirs alone, however its row would read.
@@ -6457,17 +7022,31 @@ const replyTargetOf = (row: Plain): string | undefined => {
   return idOf(reply.messageId);
 };
 
-/** Any row a reply holds words of (a message, an answer or a copy): the quote is checked against it. */
+/**
+ * Any row a reply points at (a message, an answer or a copy), whether or not it holds words of it: one that is not the
+ * reader's at all is not even named to them.
+ */
 const quotedRowOf = (row: Plain): string | undefined => {
+  const reply = row.replyTo;
+  if (!isPlain(reply) || reply.removed === true) return undefined;
+  return idOf(reply.messageId);
+};
+
+/** The answer or copy a reply points at, with or without words of it. */
+const repliedAnswerOf = (row: Plain): string | undefined => {
   const reply = row.replyTo;
   if (
     !isPlain(reply) ||
-    typeof reply.excerpt !== 'string' ||
-    reply.excerpt === ''
+    typeof reply.kind !== 'string' ||
+    !QUOTES_AN_ANSWER.has(reply.kind)
   )
     return undefined;
-  return idOf(reply.messageId);
+  return quotedRowOf(row);
 };
+
+/** The row a reply names, whether or not it quotes any of its words. */
+const namedRowOf = (row: Plain): string | undefined =>
+  isPlain(row.replyTo) ? idOf(row.replyTo.messageId) : undefined;
 
 /** An answer a reply quotes, as the reader is judged against it: their verdict now, and the version it is for. */
 interface QuotedAnswer {
@@ -6476,8 +7055,6 @@ interface QuotedAnswer {
   ver: string | undefined;
   /** How many versions it has had: 1 when it was never written again. */
   versions: number;
-  /** For a reply that names the agent behind the answer: whether the reader may use it now. */
-  agentUse?: boolean;
   /** The quoted row, of any kind, is not the reader's at all (`RowVerdict.absent`), or could not be read. */
   absent?: true;
 }
@@ -6518,11 +7095,11 @@ async function replyVerdicts(
       }),
     ),
   ];
-  // Every row a reply quotes words of, of any kind: one that is not the reader's at all is quoted to them by no word.
+  // Every row a reply names, of any kind: one that is not the reader's at all is quoted to them by no word, nor named.
   const quoted = [
     ...new Set(
       rows.flatMap((row) => {
-        const target = quotedRowOf(row);
+        const target = namedRowOf(row);
         return target === undefined ? [] : [target];
       }),
     ),
@@ -6538,24 +7115,72 @@ async function replyVerdicts(
     return out;
   }
   const absent = new Map<string, RowVerdict>();
+  const unpaged = quoted.flatMap((id) => {
+    const target = targets.get(id);
+    return page.has(id) || target === undefined ? [] : [target];
+  });
+  const member = asMember(viewer, session, opts.member);
   await markAbsent(
-    asMember(viewer, session, opts.member),
+    member,
     depsFor(viewer, deps),
-    quoted.flatMap((id) => {
-      const target = targets.get(id);
-      return page.has(id) || target === undefined ? [] : [target];
-    }),
+    unpaged,
     new Map(),
     absent,
     opts.ownerId ?? idOf(session?.userId),
     opts.usableAgents,
   );
+  // A row from before the reader's view of the chat starts is quoted to them by no word either.
+  await markBeforeJoin(
+    member,
+    depsFor(viewer, deps),
+    session,
+    unpaged,
+    new Map(),
+    absent,
+    opts.ownerId ?? idOf(session?.userId),
+  );
   for (const id of quoted) {
     if (page.get(id)?.absent === true || absent.has(id))
       out.set(id, { ...UNREAD_QUOTE, absent: true });
   }
-  if (ids.length === 0) return out;
-  const missing = ids.flatMap((id) => {
+  // An answer of an agent's thread, replied to in its room, is read there only by who may use the agent (the reply names
+  // it): its label need not say so, as the thread's own reads keep it to them. Whoever may not is told nothing of it.
+  const here = idOf(session?._id);
+  const agentOf = new Map<string, string>();
+  for (const row of rows) {
+    const target = repliedAnswerOf(row);
+    const agent = replyAgentOf(row);
+    const replied = target === undefined ? undefined : targets.get(target);
+    if (target === undefined || agent === undefined || replied === undefined)
+      continue;
+    if (idOf(replied.sessionId) !== here) agentOf.set(target, agent);
+  }
+  const uses = new Map<string, boolean | undefined>();
+  // An agent the read was already granted (as `markAbsent` takes it) is usable without asking again.
+  const granted = new Set(opts.usableAgents ?? []);
+  for (const agent of new Set(agentOf.values())) {
+    if (granted.has(agent)) {
+      uses.set(agent, true);
+      continue;
+    }
+    uses.set(
+      agent,
+      await deps
+        .canUseAgent(
+          viewer,
+          agent,
+          here === undefined ? undefined : new Set([here]),
+        )
+        .catch(() => undefined),
+    );
+  }
+  for (const [id, agent] of agentOf) {
+    if (uses.get(agent) !== true)
+      out.set(id, { ...UNREAD_QUOTE, absent: true });
+  }
+  const judging = ids.filter((id) => out.get(id)?.absent !== true);
+  if (judging.length === 0) return out;
+  const missing = judging.flatMap((id) => {
     const target = targets.get(id);
     return page.has(id) || target === undefined ? [] : [target];
   });
@@ -6566,29 +7191,8 @@ async function replyVerdicts(
           ...opts,
           labelsLoaded: true,
         });
-  // An answer of an agent's thread, quoted in its room, is read there only by who may use the agent (the reply names
-  // it): its label need not say so, as the thread's own reads keep it to them.
-  const here = idOf(session?._id);
-  const agentOf = new Map<string, string>();
-  for (const row of rows) {
-    const target = replyTargetOf(row);
-    const agent = replyAgentOf(row);
-    const quoted = target === undefined ? undefined : targets.get(target);
-    if (target === undefined || agent === undefined || quoted === undefined)
-      continue;
-    if (idOf(quoted.sessionId) !== here) agentOf.set(target, agent);
-  }
-  const uses = new Map<string, boolean | undefined>();
-  for (const agent of new Set(agentOf.values())) {
-    uses.set(
-      agent,
-      await deps.canUseAgent(viewer, agent).catch(() => undefined),
-    );
-  }
-  for (const id of ids) {
-    if (out.get(id)?.absent === true) continue;
+  for (const id of judging) {
     const target = targets.get(id);
-    const agent = agentOf.get(id);
     const verdict = page.get(id) ?? judged.get(id);
     out.set(id, {
       verdict,
@@ -6597,12 +7201,28 @@ async function replyVerdicts(
         target === undefined
           ? 0
           : 1 + listOf<unknown>(target.labelHistory).length,
-      ...(agent !== undefined && { agentUse: uses.get(agent) === true }),
       ...(verdict?.absent === true && { absent: true }),
     });
   }
   return out;
 }
+
+/**
+ * A reply to a row that is not the reader's at all (kept to the users of an agent they can't use, or an agent thread's
+ * answer whose agent they can't use) stays, its own words, as a reply to nothing: a line saying "you can't see the
+ * quoted answer" would tell them it is there. Any other row is returned as it is.
+ */
+const withoutAbsentReply = <M>(
+  row: M,
+  replies: ReadonlyMap<string, QuotedAnswer>,
+): M => {
+  const r = row as unknown as Plain;
+  const quotedRow = quotedRowOf(r);
+  if (quotedRow === undefined || replies.get(quotedRow)?.absent !== true)
+    return row;
+  const { replyTo: _reply, ...unquoted } = r;
+  return unquoted as unknown as M;
+};
 
 /**
  * A reply keeps the words it quotes only for a reader who may see the answer they come from (S-1.8), and only as text
@@ -6613,6 +7233,9 @@ const withCheckedReply = <M>(
   row: M,
   replies: ReadonlyMap<string, QuotedAnswer>,
 ): M => {
+  // Checked first: no other rule may leave a trace of a row that is not the reader's at all.
+  const unquoted = withoutAbsentReply(row, replies);
+  if (unquoted !== row) return unquoted;
   const r = row as unknown as Plain;
   const reply = r.replyTo;
   // The version the excerpt was copied from is for this check alone.
@@ -6638,11 +7261,19 @@ const withCheckedReply = <M>(
       .startsWith(QUOTE_HEADER.replace(/\s+/gu, ' ').trim())
   )
     return withheld();
-  // A row that is not the reader's at all: none of its words, nor the agent behind it. The reply stays, its own words.
-  const quotedRow = quotedRowOf(r);
-  if (quotedRow !== undefined && replies.get(quotedRow)?.absent === true) {
-    const { agentKey: _agent, ...unnamed } = given;
-    return withheld(false, unnamed);
+  // A row that is not the reader's at all: none of its words, nor the agent behind it, nor its id or author, which
+  // would let them ask about it. The reply stays, its own words.
+  const namedRow = namedRowOf(r);
+  if (namedRow !== undefined && replies.get(namedRow)?.absent === true) {
+    const {
+      agentKey: _agent,
+      messageId: _id,
+      authorUserId: _author,
+      ...unnamed
+    } = given;
+    return quotedRowOf(r) === undefined
+      ? ({ ...r, replyTo: unnamed } as unknown as M)
+      : withheld(false, unnamed);
   }
   const target = replyTargetOf(r);
   if (target === undefined)
@@ -6650,11 +7281,6 @@ const withCheckedReply = <M>(
       ? row
       : ({ ...r, replyTo: given } as unknown as M);
   const quoted = replies.get(target);
-  // Nor does a reader who may not use its agent learn which agent it was: only that one answered.
-  if (quoted?.agentUse === false) {
-    const { agentKey: _agent, ...unnamed } = given;
-    return withheld(false, { ...unnamed, byAgent: true });
-  }
   // The excerpt is a copy of one version: a verdict on any other says nothing of it, and a share of a later version
   // never brings it back. A copy stored with no version is taken as of the only version there has been.
   const sameVersion =
@@ -6969,7 +7595,8 @@ export const sealedRef = <R extends object>(row: R, pub = false): R => {
  * (`_ref`, `_ver`) and whether that version restricts nobody (`_pub`, which an outbound send's check reads), and one
  * they read only through someone else's share with `VIA_SHARE`, which that check reads too.
  * Questions and notes go as they are, another person's without a quoted excerpt. The sender's
- * own answers go while they can still see them, whether or not they reply to them. Where others read the chat, an
+ * own answers go while they can still see them, whether or not they reply to them; where others read the chat and
+ * `seenByAll` is configured, only while everyone who reads it sees them too, or when the question replies to them. Where others read the chat, an
  * answer from before the rules, whoever asked it, goes as text, and only while every member could read it then or the
  * question replies to it. Another person's answer goes
  * as text only when the sender can see it and either replied to it, or it was shared with them, or it restricts
@@ -7110,6 +7737,52 @@ export async function includableRows<R extends object>(
     ownerId,
     opts,
   );
+  // Where others read the chat, an answer one of them can't see goes to the model only when the question replies to it,
+  // so a later answer isn't kept from them for what it was never asked about. Its card goes with it. One that restricts
+  // nobody is seen by all; the others are asked about as stored, with their labels and shares.
+  const leftOut = othersReadIt
+    ? await hiddenFromSome(
+        reader,
+        session,
+        kept,
+        deps,
+        (row) => {
+          const id = idOf(row._id);
+          if (
+            id === undefined ||
+            id === opts.replyTargetId ||
+            !isLabelledType(row) ||
+            versionOf(row) === LEGACY_LABEL_VER ||
+            pubOf(row)
+          )
+            return false;
+          const verdict = verdicts.get(id);
+          return rowAuthorOf(row, ownerId) === reader.userId
+            ? verdict?.verdict === 'visible'
+            : verdict?.verdict === 'consented' || sharedWithSender(row);
+        },
+        (row) =>
+          (judged.rows.get(idOf(row._id) ?? '') as typeof row | undefined) ??
+          row,
+      )
+    : { ids: new Set<string>(), runs: new Set<string>() };
+  // The sender's own answer their label no longer lets them read goes to their model only when the question replies to
+  // it, as one someone else can't see does; its card goes with it.
+  const askerOnly = (row: ReaderRow): boolean => {
+    const id = idOf(row._id);
+    return (
+      id !== undefined &&
+      id !== opts.replyTargetId &&
+      verdicts.get(id)?.askerOnly === true
+    );
+  };
+  const askerOnlyRuns = new Set(
+    kept
+      .map((m) => m as unknown as ReaderRow)
+      .filter((row) => isLabelledType(row) && askerOnly(row))
+      .map((row) => runOf(row))
+      .filter((run): run is string => run !== undefined),
+  );
   return kept.map((passed) => {
     // The row as stored, where the history filter emptied it only for sources a service agent's run read as itself.
     const m = unemptied.get(passed) ?? passed;
@@ -7136,6 +7809,12 @@ export async function includableRows<R extends object>(
     }
     if (type === 'tool_call') {
       if (!own || verdict?.verdict !== 'visible') return blank(m);
+      const run = runOf(row);
+      if (
+        run !== undefined &&
+        (leftOut.runs.has(run) || askerOnlyRuns.has(run))
+      )
+        return blank(m);
       // A card from before labels, where others read the chat, goes with its turn's answer. Any other card goes: its
       // questions go to the model on its run's answer, whose seal makes that answer a parent of the new one.
       return oldCards.has(row) && !everyMemberSaw.has(row) ? blank(m) : m;
@@ -7146,6 +7825,8 @@ export async function includableRows<R extends object>(
       verdict.verdict === 'unchecked'
     )
       return blank(m);
+    if (id !== undefined && leftOut.ids.has(id)) return blank(m);
+    if (askerOnly(row)) return blank(m);
     if (own) {
       if (verdict.verdict !== 'visible') return blank(m);
       if (!othersReadIt || versionOf(row) !== LEGACY_LABEL_VER)
@@ -7196,6 +7877,38 @@ export async function includableRows<R extends object>(
     // Another person's answer that restricts nobody, or the one the sender replied to.
     return replied || pubOf(row) ? sealed(othersText(m)) : blank(m);
   });
+}
+
+/**
+ * Of `rows`, those `candidate` picks that someone who reads the chat can't see, as `deps.seenByAll` says of each as
+ * `stored`, with their runs. None when it can't say: they go as before, and the new answer is kept from whoever can't
+ * see them.
+ */
+async function hiddenFromSome(
+  sender: Reader,
+  session: ReaderSession | undefined,
+  rows: readonly object[],
+  deps: VisibilityDeps,
+  candidate: (row: ReaderRow & Plain) => boolean,
+  stored: (row: ReaderRow & Plain) => ReaderRow & Plain,
+): Promise<{ ids: Set<string>; runs: Set<string> }> {
+  const out = { ids: new Set<string>(), runs: new Set<string>() };
+  const picked = (rows as unknown as Array<ReaderRow & Plain>).filter(
+    candidate,
+  );
+  if (picked.length === 0 || !deps.seenByAll) return out;
+  const seen = await deps
+    .seenByAll(sender, session, picked.map(stored))
+    .catch(() => undefined);
+  if (seen === undefined) return out;
+  for (const row of picked) {
+    const id = idOf(row._id);
+    if (id === undefined || seen.has(id)) continue;
+    out.ids.add(id);
+    const run = runOf(row);
+    if (run !== undefined) out.runs.add(run);
+  }
+  return out;
 }
 
 /**

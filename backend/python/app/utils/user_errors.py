@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
@@ -50,6 +51,10 @@ RETRIES_EXHAUSTED = (
     "Indexing kept failing after several tries. Try Reindex; if it keeps failing, "
     "ask your admin for help."
 )
+SERVER_TOO_BUSY = (
+    "PipesHub was too busy to read this file: it waited for a free slot several times and gave up. Nothing is "
+    "wrong with the file. Try Reindex when fewer files are being indexed."
+)
 TEMPORARY_PROBLEM = (
     "PipesHub had a temporary problem while indexing this file. Try Reindex in a few minutes."
 )
@@ -63,6 +68,10 @@ PASSWORD_PROTECTED = (
     "then upload it again."
 )
 FILE_TOO_LARGE = "This file is too large to index. Split it into smaller files and upload them."
+# A connector refused to send the file for its size and gave no reason of its own: the file stays at its source.
+SOURCE_FILE_TOO_LARGE = (
+    "This file is over its connector's size limit, so its content is not indexed. It can still be found by its name."
+)
 PROCESSING_TIMED_OUT = (
     "This file took too long to process. Try Reindex; if it keeps failing, split it "
     "into smaller files and upload them."
@@ -178,6 +187,20 @@ def _queued_reason_of(exc: BaseException | None) -> str | None:
             return reason
         exc = exc.__cause__
     return None
+
+
+def _waits_for_capacity(exc: BaseException | None) -> bool:
+    """Whether ``exc``, or an exception it was explicitly raised from, is a wait for capacity: a parse slot or a share
+    of the memory budget (``waits_for_capacity``). By attribute, as ``_queued_reason_of``: those classes live in
+    modules that import this one. Only ``__cause__`` is followed: an error raised while a wait was being handled is
+    its own verdict."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if getattr(exc, "waits_for_capacity", False) is True:
+            return True
+        exc = exc.__cause__
+    return False
 
 
 def retry_reason(exc: BaseException | None) -> str:
@@ -296,6 +319,93 @@ def partly_indexed_text() -> str:
     return (
         "Only the first and last part of this file is indexed "
         f"(file is larger than {_size_label(TEXT_LOG_MAX_BYTES)})."
+    )
+
+
+_STORAGE_LIMIT = re.compile(r"larger than (?:the )?(\d[\d,]*(?:\.\d+)?\s?(?:[KMGTP]i?B|bytes|B)\b)", re.IGNORECASE)
+
+
+def storage_limit(detail: str | None) -> str | None:
+    """The size limit the storage service named in its refusal ("46 MiB"), or None."""
+    match = _STORAGE_LIMIT.search(detail or "")
+    return match.group(1) if match else None
+
+
+def stored_content_too_large(limit: str | None) -> str:
+    """The reason for a file whose indexed content (its rows, pages or text) is more than storage takes for one
+    record: the file itself was accepted, so the reason names the limit that refused it."""
+    what = f"the {limit} limit" if limit else "the limit"
+    return (
+        f"This file's indexed content (its text, rows or pages) is larger than {what} PipesHub can store for "
+        "one file, so it couldn't be saved. Split it into smaller files and upload them."
+    )
+
+
+# A picture read by the local OCR route (a Private AI mode) that has nothing to index. Not failures: the record ends
+# EMPTY with one of these as its reason.
+IMAGE_HAS_NO_TEXT = "This image contains no text, so there is nothing in it to search."
+IMAGE_TEXT_NOT_READ = (
+    "The text in this image could not be read: it may be in a script PipesHub can't read yet, or reading it took "
+    "too long. Try Reindex; if it keeps happening, convert the image to a PDF with text."
+)
+IMAGE_TOO_WIDE = (
+    "This image is too wide or too tall to read its text (more than 65 thousand pixels on a side). "
+    "Split it into smaller images, or save it as a PDF, and upload it again."
+)
+IMAGE_TOO_LARGE_FOR_MEMORY = (
+    "This image is too large for the configured memory to read its text. Save a smaller copy and upload it again, "
+    "or ask your admin to raise the memory limit for reading images."
+)
+_UNREAD_FRAME_REASONS = {
+    "pixel_budget": "over the pixel limit for one picture",
+    "image_too_large": "over the pixel limit for one picture",
+    "page_cap": "past the page limit",
+    "image_too_wide": "wider or taller than 65 thousand pixels",
+    "memory_limit": "over the memory limit for reading pictures",
+}
+
+
+def is_image_partly_read_note(value: object) -> bool:
+    return isinstance(value, str) and value.startswith("Read the text of ") and " pages of this image;" in value
+
+
+def image_partly_read(read: int, frames: int, reasons: object, max_megapixels: float) -> str:
+    """The note on a picture whose text was read on some pages only: how many, and why the rest were not."""
+    why = sorted({_UNREAD_FRAME_REASONS.get(str(r), "unreadable") for r in reasons})  # type: ignore[attr-defined]
+    limit = f" ({max_megapixels:g} megapixels)" if "over the pixel limit for one picture" in why else ""
+    return f"Read the text of {read} of {frames} pages of this image; the others were {' or '.join(why)}{limit}."
+
+
+def image_too_large_to_read(max_megapixels: float) -> str:
+    return (
+        f"This image is too large to read its text (more than {max_megapixels:g} megapixels a page). "
+        "Save a smaller copy and upload it again."
+    )
+
+
+def image_over_its_caps(reasons: object, max_megapixels: float, max_pages: int) -> str:
+    """The reason for a picture of which no page was read because of the caps, naming the cap that stopped it: one
+    page over the pixel limit, the pixels of all its pages together, or the number of pages."""
+    found = {str(r) for r in reasons}  # type: ignore[attr-defined]
+    if "image_too_large" in found:
+        return image_too_large_to_read(max_megapixels)
+    if "pixel_budget" in found:
+        return (
+            f"This image is too large to read its text (its pages together are more than {max_megapixels:g} "
+            "megapixels). Save a smaller copy, or fewer pages, and upload it again."
+        )
+    return (
+        f"This image has more pages than are read (the limit is {max_pages}), and none of the pages read had text. "
+        "Split it into smaller files and upload them."
+    )
+
+
+def text_encoding_not_read(extension: str | None) -> str:
+    ext = (extension or "").strip().lstrip(".").lower()
+    what = f".{ext} file" if ext and ext not in {"unknown", "none"} else "file"
+    return (
+        f"This {what} is UTF-16 text with no byte-order mark, an encoding PipesHub can't read here. "
+        "Save it as UTF-8 (or as UTF-16 with a byte-order mark) and upload it again."
     )
 
 
@@ -817,16 +927,20 @@ def to_user_reason(
     name) instead, see ``for_synced_item``.
     """
     reason = _reason(exc)
+    # Storage refused the file's indexed content for its size: the reason names the limit it gave.
+    refusal = too_large_refusal(exc) if reason == FILE_TOO_LARGE else None
+    limit = storage_limit(refusal.detail or str(refusal)) if refusal is not None else None
     if record is not None and record.get("origin") == OriginTypes.CONNECTOR.value:
         record_type = record.get("recordType")
         connector = record.get("connectorName")
-        return for_synced_item(
+        synced = for_synced_item(
             reason,
             record_type if isinstance(record_type, str) else None,
             source,
             connector if isinstance(connector, str) else None,
         )
-    return reason
+        return f"{synced} PipesHub stores at most {limit} of indexed content for one item." if limit else synced
+    return stored_content_too_large(limit) if refusal is not None else reason
 
 
 def is_password_protected(exc: BaseException | None) -> bool:
@@ -855,6 +969,10 @@ def _reason(exc: BaseException | None) -> str:
     # is the second death (or the last attempt) and the advice is to make the file smaller.
     if is_retrying_death(exc):
         return PARSE_WORKER_OUT_OF_MEMORY
+
+    # A wait for capacity, however it was wrapped, is not a fact about the file.
+    if _waits_for_capacity(exc):
+        return SERVER_TOO_BUSY
 
     for e in chain:
         # The source refused the item, and the connector said why in its own words.

@@ -255,6 +255,9 @@ EXTERNAL_POLICY_ASKS: Final = "external_policy_asks"
 KNOWLEDGE_EXPORTS: Final = "knowledge_exports"
 # A claim-next naming aboveClass, and run.yielded with reason preempted (G-45)
 PRIORITY_PREEMPTION: Final = "priority_preemption"
+# A claim-next naming aboveClass interactive takes no run (one admitted before classes reads as interactive): a full
+# worker announces what its claims now advertise with it
+CAPABILITY_ANNOUNCEMENTS: Final = "capability_announcements"
 # x.pipeshub.repository.fetched: a public repository the worker fetched for an engine run (WP-63 part A)
 REPOSITORY_FETCHES: Final = "repository_fetches"
 # interaction.explained with rule site_upload: the upload card for a read-write website held after a private read

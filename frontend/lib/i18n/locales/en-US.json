@@ -14,74 +14,6 @@
       "retryClassificationError": "Failed to retry classification",
       "retryEntitiesStart": "Entity extraction retry queued",
       "retryEntitiesError": "Failed to retry entity extraction"
-    },
-    "trash": {
-      "menuLabel": "Recently deleted",
-      "title": "Recently deleted",
-      "back": "Back to the collection",
-      "retentionNote": "Deleted items stay here for at least {{days}} days. After that, a scheduled cleanup removes them for good, and they can't be restored.",
-      "columns": {
-        "name": "Name",
-        "type": "Type",
-        "location": "Location",
-        "deletedAt": "Deleted",
-        "deletedBy": "Deleted by",
-        "removedAfter": "Removed for good"
-      },
-      "typeFolder": "Folder",
-      "typeFile": "File",
-      "folderWithItems_one": "Folder with {{count}} item",
-      "folderWithItems_other": "Folder with {{count}} items",
-      "fileWithAttachments_one": "File with {{count}} attachment",
-      "fileWithAttachments_other": "File with {{count}} attachments",
-      "topLevel": "Top level",
-      "unknownUser": "Unknown",
-      "untitled": "Untitled",
-      "removedAfterDate": "After {{date}}",
-      "removedAfterDays": "After {{days}} days",
-      "parentInTrash": "The folder '{{folder}}' is deleted too. Restore it first.",
-      "restore": "Restore",
-      "restoreSelected_one": "Restore {{count}} item",
-      "restoreSelected_other": "Restore {{count}} items",
-      "selected_one": "{{count}} selected",
-      "selected_other": "{{count}} selected",
-      "clearSelection": "Clear selection",
-      "selectAll": "Select all on this page",
-      "selectItem": "Select {{name}}",
-      "restoring": "Restoring…",
-      "emptyTitle": "Nothing was deleted recently",
-      "empty": "Files and folders deleted from this collection appear here, so you can restore them.",
-      "loadFailed": "We couldn't load the recently deleted items. Check your connection, then try again.",
-      "noPermission": "You don't have permission to restore this item. Ask the collection's owner for edit access.",
-      "gone": "This item is no longer in the trash. It may have been restored or removed for good. Refresh the list.",
-      "changed": "This item changed while it was being restored. Refresh the list and try again.",
-      "restoreFailed": "We couldn't restore this item. Try again in a moment.",
-      "failureLine": "'{{name}}': {{reason}}",
-      "moreFailures_one": "…and {{count}} more",
-      "moreFailures_other": "…and {{count}} more",
-      "restoreFailedTitle": "Couldn't restore '{{name}}'",
-      "noneRestored_one": "{{count}} item couldn't be restored",
-      "noneRestored_other": "None of the {{count}} items could be restored",
-      "reindexPending": "Restored, but some files aren't searchable yet because they couldn't be queued for indexing. PipesHub queues them again on its own within about an hour. To do it sooner, open each file's menu and choose {{action}}.",
-      "searchableAfterIndexing": "Restored items are back where they were, and show up in search again once indexing finishes.",
-      "renamed": "'{{from}}' came back as '{{to}}', because another item there already has that name.",
-      "partiallyRestored": "Restored {{restored}} of {{total}} items",
-      "restoredOne": "Restored '{{name}}'",
-      "restoredMany_one": "Restored {{count}} item",
-      "restoredMany_other": "Restored {{count}} items",
-      "showing": "Showing {{from}}–{{to}} of {{total}}",
-      "showingAtLeast": "Showing {{from}}–{{to}} of {{total, number}}+",
-      "previous": "Previous",
-      "next": "Next",
-      "nameAndMore_one": "{{name}} and {{count}} more",
-      "nameAndMore_other": "{{name}} and {{count}} more",
-      "deletedTogether_one": "{{count}} item deleted together",
-      "deletedTogether_other": "{{count}} items deleted together",
-      "withOthers": "With {{names}}",
-      "withOthersAndMore_one": "With {{names}} and {{count}} more",
-      "withOthersAndMore_other": "With {{names}} and {{count}} more",
-      "restoredOneAndMore_one": "Restored '{{name}}' and {{count}} more",
-      "restoredOneAndMore_other": "Restored '{{name}}' and {{count}} more"
     }
   },
   "resetPassword": {
@@ -269,6 +201,7 @@
       "modelBusyCpu": "The local AI model is busy answering other questions and couldn't take this one in time. Try again in a minute. If this happens often, ask your admin about a GPU deployment.",
       "modelUnreachable": "PipesHub couldn't connect to the AI model. Try again in a minute; if it keeps happening, ask your admin to check that the model's server is running."
     },
+    "errorDetail": "The provider said: {{detail}}",
     "providerWait": "Waiting for the AI model (busy or too many requests), retrying in {{seconds}} s…",
     "providerWaitNow": "Waiting for the AI model (busy or too many requests), retrying…",
     "sandboxWait": "Waiting for a free sandbox…",
@@ -617,6 +550,14 @@
     "source": "Source",
     "connector": "Connector",
     "connectors": "Connectors",
+    "author": "Author",
+    "authors": "Authors",
+    "authorYou": "{{name}} (you)",
+    "authorUnlisted": "Person not in this list",
+    "authorsMinChars": "Type at least 2 letters to find people.",
+    "authorsNone": "No authors match. Type more of the name.",
+    "authorsError": "Couldn't load people. Try again.",
+    "authorsLimit": "You can filter by up to {{max}} authors. Only the first {{max}} are used.",
     "createdAt": "Created at",
     "folder": "Folder",
     "file": "File",
@@ -707,7 +648,9 @@
     "size": "Size",
     "created": "Created",
     "updated": "Updated",
+    "lastModifiedBy": "Last modified by {{name}}",
     "source": "Source",
+    "author": "Author",
     "actions": "Actions",
     "noData": "No data available",
     "loading": "Loading data...",
@@ -802,7 +745,9 @@
     "docs": "Docs",
     "enterprise": {
       "label": "Available in Enterprise",
+      "labelBusiness": "Available in Business and Enterprise",
       "tooltip": "Included in PipesHub Enterprise Edition",
+      "tooltipBusiness": "Included in Business and in PipesHub Enterprise Edition",
       "short": "EE"
     },
     "errorBoundary": {
@@ -1038,6 +983,7 @@
     "record": "record"
   },
   "chat": {
+    "waitingForUpload": "Waiting for the upload to finish…",
     "promptLibrary": {
       "title": "Prompt library",
       "newTitle": "New prompt",
@@ -1080,8 +1026,6 @@
       "open": "Open {{source}}",
       "openIn": "Open in {{source}}",
       "openInCollections": "Open in Collections",
-      "syncedJustNow": "Synced just now",
-      "syncedAgo": "Synced {{age}} ago",
       "relevance": "Relevance: {{percent}}%"
     },
     "results": "Results",
@@ -1168,6 +1112,8 @@
     "recents": "Recents",
     "sharedChats": "Shared chats",
     "sharedBy": "Shared by {{name}}",
+    "sharedReadOnly": "This chat was shared with you. You can read it, but not reply.",
+    "sharedReadOnlyBy": "{{name}} shared this chat with you. You can read it, but not reply.",
     "noSharedChats": "No shared chats",
     "yourChats": "Your chats",
     "noChatsFound": "No chats found",
@@ -2298,6 +2244,7 @@
       "sources_one": "It read {{count}} source.",
       "sources_other": "It read {{count}} sources.",
       "nothingGathered": "It stopped before it gathered anything.",
+      "answeredAbove": "The answer is above; the file wasn't written. Ask for the file again to get it.",
       "kept": "What it gathered is saved in this conversation's files.",
       "lost": "What it gathered could not be saved, so trying again starts over.",
       "writtenByEngine": "{{name}} holds what the task had written when it stopped; its last part may be missing.",
@@ -2341,6 +2288,37 @@
       "startedBy": "Started by the schedule",
       "startedByUnnamed": "Started by a schedule",
       "manage": "Manage schedules"
+    },
+    "composerFilters": {
+      "button": "Filters",
+      "buttonWithCount_one": "Filters, {{count}} set",
+      "buttonWithCount_other": "Filters, {{count}} set",
+      "tooltip": "Filters: answer only from the authors you choose",
+      "title": "Answer only from",
+      "helper": "Applies to your next question and stays until you remove it.",
+      "author": "Author",
+      "authors": "Authors",
+      "lastModifiedBy": "Last modified by",
+      "noAuthorNote": "Sources that don't record an author are left out while Author is set.",
+      "you": "{{name}} (you)",
+      "people_one": "{{count}} person",
+      "people_other": "{{count}} people",
+      "setCount_one": "{{count}} set",
+      "setCount_other": "{{count}} set",
+      "peopleMinChars": "Type at least 2 letters to find people.",
+      "peopleNone": "No authors match",
+      "peopleError": "Couldn't load people. Try again.",
+      "unnamedPerson": "Unnamed person",
+      "otherPeople": "People",
+      "peopleLimit_one": "You can choose up to {{count}} authors.",
+      "peopleLimit_other": "You can choose up to {{count}} authors.",
+      "searchPeople": "Search people",
+      "groupPeople": "People",
+      "cleared": "Filters cleared",
+      "clearedDescription": "Your next question is no longer limited by author.",
+      "removeChip": "Remove {{name}}",
+      "selectedCount_one": "{{count}} selected",
+      "selectedCount_other": "{{count}} selected"
     },
     "quickFilters": {
       "tab": "Quick filters",
@@ -2769,12 +2747,13 @@
           "included": "Included",
           "notIncluded": "Not included",
           "communityHas": {
-            "permissionSync": "Limited to each connector's creator once license keys are required",
+            "permissionSync": "Limited to each connector's creator after a 21-day grace, once license keys are required",
             "samlSso": "Password, email one-time code, Google and Microsoft",
             "scim": "Manual user management",
             "collaborativeChat": "Share a chat to read",
             "groups": "Teams",
-            "oidc": "Google and Microsoft"
+            "oidc": "Google and Microsoft",
+            "personalConnectors": "Up to 5 people per app after a 21-day grace, once license keys are required"
           }
         },
         "faq": {
@@ -2785,7 +2764,7 @@
           },
           "proVsEnterprise": {
             "question": "What's the difference between Business and Enterprise Edition?",
-            "answer": "Business is a license key you buy online for this installation. It turns on permission sync and SAML sign-in. Enterprise Edition is a separate build our team sets up with you: everything in Business, plus the rest of this page."
+            "answer": "Business is a license key you buy online for this installation. It turns on permission sync and SAML sign-in, and lifts the limit on personal connectors. Enterprise Edition is a separate build our team sets up with you: everything in Business, plus the rest of this page."
           },
           "getPro": {
             "question": "How do I get Business?",
@@ -2862,6 +2841,22 @@
           "oidc": {
             "name": "OpenID Connect (OIDC) sign-in",
             "description": "Sign in through any OpenID Connect provider."
+          },
+          "personalConnectors": {
+            "name": "Personal connectors for everyone",
+            "description": "Everyone can connect their own account of an app whose connector brings in what others shared with them, such as a mailbox or a drive."
+          },
+          "quickFilters": {
+            "name": "Quick filters",
+            "description": "Save a set of sources, actions and MCP tools under a name, use it in any chat, and share it with people and teams."
+          },
+          "serviceAccountScopes": {
+            "name": "Granular permissions for service accounts",
+            "description": "Limit an application that uses client credentials to the sources, spaces, folders and files you pick."
+          },
+          "semanticCache": {
+            "name": "Semantic caching",
+            "description": "Reuse the results of an earlier, similar search for consistent answers and faster repeat searches. Every reuse is checked against what the person may see."
           }
         }
       },
@@ -4256,10 +4251,10 @@
         "dismiss": "Dismiss",
         "failed": "Your choice could not be saved. Try again.",
         "changes": {
-          "asks": "Before sending company content outside your organization (a Slack post, an email, a new issue), the agent asks the user first.",
+          "asks": "Once the agent has read your organization's data in a chat, it asks the person for approval before anything leaves your organization, such as a Slack post, an email or a new issue.",
           "steering": "A message sent while the agent works joins the running task, and Stop keeps the answer written so far.",
           "screens": "New settings pages: Approvals and Memories, and for admins Unknown effects.",
-          "legacy": "Plan-and-execute, Universal Agent Mode and project chats run as before; there the agent does not send company content outside after reading it, and says so."
+          "legacy": "Plan-and-execute, Universal Agent Mode and project chats stay on the classic chat. They can't ask for approval, so once the agent has read your organization's data there, it doesn't send anything outside your organization, and it tells the person why."
         }
       },
       "conflict": {
@@ -4337,9 +4332,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML single sign-on and OpenID Connect",
-        "description": "Sign people in through Okta, OneLogin or any other SAML 2.0 or OpenID Connect identity provider."
+      "lockedSaml": {
+        "title": "SAML single sign-on",
+        "description": "Sign people in through Okta, OneLogin or any other SAML 2.0 identity provider."
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect sign-in",
+        "description": "Sign people in through any OpenID Connect identity provider."
       }
     },
     "connectors": {
@@ -6292,6 +6291,13 @@
         "title": "Demo data",
         "useDefault": "Use the default",
         "yourChoice": "Your own choice."
+      },
+      "chatPanel": {
+        "description": "Open the panel with each answer's sources, citations and outputs beside every chat. You can still open or close it in any chat.",
+        "failed": "Couldn't save this setting. Try again.",
+        "label": "Show the Context panel by default",
+        "loadFailed": "Couldn't load this setting.",
+        "title": "Chat"
       }
     },
     "services": {
@@ -6635,6 +6641,7 @@
         "revokeSuccessTitle": "Token revoked",
         "revokeErrorTitle": "The token could not be revoked",
         "mintErrorTitle": "The token could not be created",
+        "closeWhileMinting": "The token is being created. You can close this once it is shown.",
         "loadErrorTitle": "The tokens could not be loaded",
         "copyNowTitle": "Copy this token now",
         "copyNowBody": "This is the only time the token is shown. PipesHub stores only a hash of it, so it cannot be retrieved later.",
@@ -6900,7 +6907,7 @@
       },
       "on": "On",
       "off": "Off",
-      "notEnforced": "This version doesn't require a license key yet, so every feature stays on.",
+      "notEnforced": "This version doesn't require a license key yet, so permission sync stays on. SAML sign-in needs a key that includes it.",
       "installTitle": "Install a license key",
       "installDescription": "Paste the contents of your license key file, or upload the file. The status on this page shows which key is in use.",
       "keyLabel": "License key",
@@ -6939,6 +6946,11 @@
         "buyDescription": "Business turns on permission sync and SAML sign-in. Billed monthly or yearly by card, through Stripe. We email you a code to confirm your address first. The key is installed here when you come back from paying, and renewed automatically while the subscription runs.",
         "buy": "Buy",
         "seatsLabel": "Number of users",
+        "totalYearly": "{{price}} per user a year × {{users}} = {{total}} a year",
+        "totalMonthly": "{{price}} per user a month × {{users}} = {{total}} a month",
+        "launchOffer": "Launch offer: {{percent}}% off the first 12 months of a first purchase, until {{date}}.",
+        "launchOfferYearly": "Your first year: {{total}}.",
+        "launchOfferMonthly": "Each of your first 12 months: {{total}}.",
         "billingEmailLabel": "Email for the receipt and the key",
         "continueToPayment": "Continue to payment",
         "claiming": "Installing the key you bought…",
@@ -6949,9 +6961,8 @@
         "planLabel": "Billing",
         "planAnnual": "Yearly",
         "planMonthly": "Monthly",
-        "continue": "Continue",
         "devTitle": "Free Business development key",
-        "devDescription": "For development and testing: up to 10 users for a year, not for production use. We email you a code to confirm your address. Get it again from the same address to renew it for another year.",
+        "devDescription": "For development and testing: up to 10 users for six months, not for production use. We email you a code to confirm your address. It is a one-time key and is not renewed: to keep using Business after it ends, buy a license.",
         "getDevKey": "Get a free development key",
         "devInstalled": "Development key installed",
         "processing": "Your bank payment is being processed. We'll email your key when it clears; select Check again then.",
@@ -6963,7 +6974,7 @@
         "renewsOn": "Renews on {{date}}",
         "cancelledEndsOn": "Cancelled, ends on {{date}}",
         "pastDue": "The last payment failed. Update your card in Manage subscription to keep your license.",
-        "revoked": "This subscription was revoked. The key here keeps working until it ends, then for a 14-day grace period.",
+        "revoked": "This subscription was revoked. The key here keeps working until it ends, then for its grace period.",
         "changeSeats": "Change seats",
         "seatsChanged": "Seats changed. The new key is installed.",
         "manageSubscription": "Manage subscription",
@@ -6982,7 +6993,8 @@
           "code_expired": "This code has expired. Send a new one.",
           "not_found": "That code request wasn't found. Send a new code.",
           "already_licensed": "This installation or email already has a paid license.",
-          "development_used": "A development key already belongs to this email on another installation, or to another email on this one.",
+          "development_used": "This email or this installation has already had a development key. Development keys are one-time and are not renewed.",
+          "paid_install": "This installation has had a paid subscription, so it counts as a production installation and can't get a development key. Buy Business to keep using it, or get a development key on a separate test installation.",
           "email_not_verified": "Confirm your email again. The check lasts an hour.",
           "seats_in_use": "More people already hold a seat than that. Choose a larger number, or remove people first.",
           "payment_failed": "The card was declined, so nothing changed. Update it in Manage subscription.",
@@ -7262,8 +7274,8 @@
     "svcAcctAckKnowledge": "I understand which knowledge applies, that search uses my permissions as the person who saved this agent, and that users in my organization may see answers drawn from content I could access in those sources.",
     "svcAcctAckToolsets": "I understand that toolsets use credentials stored for this agent (the palette key icon), and that people who use the agent do not run toolsets with their own personal sign-in.",
     "svcAcctAckOrg": "I understand that this agent is available to everyone in my organization.",
-    "svcAcctCheckboxHintConvert": "Select all three checkboxes to convert.",
-    "svcAcctCheckboxHintCreate": "Select all three checkboxes to create.",
+    "svcAcctCheckboxHintConvert": "Select every checkbox to convert.",
+    "svcAcctCheckboxHintCreate": "Select every checkbox to create.",
     "toolsetCredentialsTitle": "Agent toolset credentials",
     "toolsetCredentialsBadge": "Service agent",
     "toolsetCredentialsDesc": "Stored for this agent only. Runs use these credentials for everyone.",
@@ -7780,7 +7792,15 @@
       "thisApp": "this app",
       "help": "Users who connect this app can search and read only what you pick here, and never more than they can see themselves.",
       "everything": "Everything each user can see",
-      "everythingHint": "Includes sources added later."
+      "everythingHint": "Includes sources added later.",
+      "clientCredentials": {
+        "title": "Granular permissions for service accounts",
+        "description": "Limit an application that uses client_credentials to the sources, spaces, folders and files you pick.",
+        "kept_one": "This application has a limit from before: it can see {{count}} picked item. It gets no client_credentials tokens until you remove the limit.",
+        "kept_other": "This application has a limit from before: it can see {{count}} picked items. It gets no client_credentials tokens until you remove the limit.",
+        "remove": "Remove the limit",
+        "removeToSave": "Remove the knowledge limit on the Granular permissions tab to use client_credentials."
+      }
     },
     "appLimited_one": "{{appName}} can see only {{count}} item its creator picked, and only if you can see it.",
     "appLimited_other": "{{appName}} can see only {{count}} items its creator picked, and only the ones you can see."
@@ -8041,7 +8061,7 @@
       "titleTo": "{{action}} to {{destination}}?",
       "titleIn": "{{action}} in {{app}}?",
       "titleAction": "{{action}}?",
-      "whyPrivate": "Earlier in this conversation the agent read private content, so it asks before it sends anything outside your organization, such as a message, an email or a file written to another app. Nothing is sent until you decide.",
+      "whyPrivate": "Earlier in this conversation the agent read your organization's data, so it asks before it sends anything outside your organization, such as a message, an email or a file written to another app. Nothing is sent until you decide.",
       "whyUnknown": "Earlier in this conversation the agent used a result from a connected app or an outside tool whose origin cannot be checked, so it asks before it sends anything outside your organization, such as a message, an email or a file written to another app. Nothing is sent until you decide.",
       "willSend": "What will be sent",
       "nothingToSend": "No content, only the action itself.",
@@ -8484,6 +8504,7 @@
       "partial": "Some link groups couldn't load. Try again."
     },
     "title": "Code graph",
+    "knowledgeTitle": "Knowledge graph",
     "ui": {
       "back": "Back",
       "forward": "Forward",
@@ -8553,8 +8574,21 @@
       "relationshipsHint": "Click one to show only those links.",
       "familiesLabel": "Links shown",
       "moreRow": "Show more",
+      "loadMore": "Load more",
+      "moreCount": "+{{n}} more",
+      "help": "About this view",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "Graph",
+      "hideDetails": "Hide details",
+      "showDetails": "Show details",
+      "backHint": "The node you opened before this one",
+      "forwardHint": "The node you opened after this one",
+      "collapse": "Collapse",
+      "includeTestsShort": "Tests",
+      "nodeMenu": "node menu",
+      "rightClick": "Right click",
+      "zoomTo": "Zoom to node"
     },
     "capped": "The picture shows only part of this view. The table lists everything.",
     "crowded": "This view is getting crowded. Narrow it with filters.",
@@ -8642,6 +8676,58 @@
       "CONTAINS": {
         "out": "contains",
         "in": "inside"
+      },
+      "PARENT_CHILD": {
+        "out": "contains",
+        "in": "inside"
+      },
+      "userAppRelation": {
+        "out": "has access to",
+        "in": "accessed by"
+      },
+      "memberOf": {
+        "out": "member of",
+        "in": "has member"
+      },
+      "mentionsEntity": {
+        "out": "mentions",
+        "in": "mentioned by"
+      },
+      "belongsToTopic": {
+        "out": "belongs to topic",
+        "in": "topic of"
+      },
+      "belongsToCategory": {
+        "out": "belongs to category",
+        "in": "category of"
+      },
+      "belongsToLanguage": {
+        "out": "belongs to language",
+        "in": "language of"
+      },
+      "belongsToDepartment": {
+        "out": "belongs to department",
+        "in": "department of"
+      },
+      "ATTACHMENT": {
+        "out": "has attachment",
+        "in": "attached to"
+      },
+      "SIBLING": {
+        "out": "sibling of",
+        "in": "sibling of"
+      },
+      "LINKED_TO": {
+        "out": "linked to",
+        "in": "linked from"
+      },
+      "CREATED_BY": {
+        "out": "created by",
+        "in": "creator of"
+      },
+      "AUTHORED_BY": {
+        "out": "authored by",
+        "in": "author of"
       }
     },
     "code": {
@@ -8649,7 +8735,15 @@
       "loading": "Loading the code…",
       "failed": "The code couldn't be loaded.",
       "open": "Open in the repository",
-      "atLine": "The code at line {{n}}"
+      "atLine": "The code at line {{n}}",
+      "lead": "You do not need to know a name. Open a starting point below and the graph is drawn from there.",
+      "noRepos": "No repository is synced yet. Connect a code repository, wait for its sync, then return here.",
+      "finding": "Finding where this repository starts…",
+      "noStart": "Nothing in this repository can be opened yet.",
+      "optionalSearch": "If you already know a name, you can search for it.",
+      "directions": "Both shows what this uses and what uses it. Used by shows only the code that uses it. Uses shows only the code it uses. The browser's Back and Forward return to nodes you have already centred.",
+      "searchTitle": "Find code",
+      "startTitle": "Or start from a repository"
     },
     "path": {
       "start": "Find how it connects",
@@ -8662,6 +8756,51 @@
       "none": "No path of up to 6 steps joins these two in the code you can see.",
       "limited": "The search stopped before it could check every link, and found no path within what it checked. The two may still be joined further out.",
       "back": "Back to the graph"
+    },
+    "knowledge": {
+      "why": "Why can I see this?",
+      "step": "Step",
+      "tab": "Knowledge",
+      "codeTab": "Code",
+      "lead": "Start from yourself or a search. The picture grows one step at a time.",
+      "search": "Search records, people, topics",
+      "finding": "Finding…",
+      "find": "Find",
+      "me": "Me",
+      "apps": "Start from an app",
+      "none": "Nothing you can read matches.",
+      "searchFailed": "Search could not be completed.",
+      "related": "Related",
+      "relatedLoading": "Looking up neighbours…",
+      "relatedFailed": "Neighbours could not be loaded.",
+      "relatedEmpty": "Nothing else you can read is one step away.",
+      "open": "Open in graph",
+      "group": {
+        "in": "Links in",
+        "out": "Links out"
+      },
+      "links": "Links",
+      "folder": "folder",
+      "file": "file",
+      "emptyNode": "Nothing inside this yet.",
+      "connector": {
+        "KB": "collection"
+      },
+      "kind": {
+        "record_group": "group",
+        "topic": "topic",
+        "category": "category",
+        "subcategory": "subcategory",
+        "department": "department",
+        "language": "language",
+        "named_entity": "named entity",
+        "user": "person",
+        "person": "person",
+        "team": "team",
+        "group": "group",
+        "role": "role"
+      },
+      "retry": "Try again"
     }
   },
   "accessNotice": {
@@ -10231,8 +10370,8 @@
     "why": {
       "flowReadUnknown_one": "This sends words to {{destination}}. An earlier step used a result from a connected app or an outside tool whose origin cannot be checked, so we ask before anything leaves your organization.",
       "flowReadUnknown_other": "These send words to {{destination}}. An earlier step used a result from a connected app or an outside tool whose origin cannot be checked, so we ask before anything leaves your organization.",
-      "flowReadPrivate_one": "This sends words to {{destination}}. Earlier in this conversation the agent read private content, so we ask before anything leaves your organization.",
-      "flowReadPrivate_other": "These send words to {{destination}}. Earlier in this conversation the agent read private content, so we ask before anything leaves your organization.",
+      "flowReadPrivate_one": "This sends words to {{destination}}. Earlier in this conversation the agent read your organization's data, so we ask before anything leaves your organization.",
+      "flowReadPrivate_other": "These send words to {{destination}}. Earlier in this conversation the agent read your organization's data, so we ask before anything leaves your organization.",
       "siteUpload": "This conversation read private data, so requests to {{destination}} wait for you: a link or an upload can carry what it read. Package installs keep working meanwhile."
     },
     "paused": "Paused, waiting for you",
@@ -10265,6 +10404,7 @@
       "decided": "Decided by you",
       "answered": "You answered: {{answer}}",
       "skipped": "Skipped (you sent a new message)",
+      "answeredWithheld": "Answered",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "Denied by you, because “{{reason}}”",
       "approvedWithChanges": "Approved with your changes"
@@ -11346,6 +11486,67 @@
   "answerChoices": {
     "option": "Option {{number}}"
   },
+  "search": {
+    "provenance": {
+      "author": "Author",
+      "created": "Created {{date}}",
+      "modified": "Last modified {{date}}",
+      "by": "by",
+      "lastModifiedBy": "Last modified by",
+      "filterByAuthor": "Show only items by {{name}}",
+      "filterByModifier": "Show only items {{name}} last changed",
+      "modifiedTip": "Modified in {{source}} on {{date}}. Synced to PipesHub {{age}}.",
+      "modifiedTipNoSync": "Modified in {{source}} on {{date}}.",
+      "syncedTip": "Synced to PipesHub {{age}}."
+    },
+    "filters": {
+      "rowLabel": "Narrow these results",
+      "author": "Author",
+      "lastModifiedBy": "Last modified by",
+      "you": "{{name}} (you)",
+      "authorsPlural_one": "Author",
+      "authorsPlural_other": "Authors",
+      "peoplePlural_one": "Person",
+      "peoplePlural_other": "People",
+      "sourcesPlural_one": "Source",
+      "sourcesPlural_other": "Sources",
+      "noAuthors": "No author is recorded for these results",
+      "noModifiers": "No one is recorded as changing these results",
+      "clearAll": "Clear all",
+      "showing_one": "Showing {{shown}} of {{count}} result",
+      "showing_other": "Showing {{shown}} of {{count}} results",
+      "hiddenNoAuthor_one": "{{count}} result doesn't record an author, so it's hidden",
+      "hiddenNoAuthor_other": "{{count}} results don't record an author, so they're hidden",
+      "hiddenNoModifier_one": "{{count}} result doesn't record who last changed it, so it's hidden",
+      "hiddenNoModifier_other": "{{count}} results don't record who last changed them, so they're hidden",
+      "hiddenNoPerson_one": "{{count}} result doesn't record an author or who last changed it, so it's hidden",
+      "hiddenNoPerson_other": "{{count}} results don't record an author or who last changed them, so they're hidden",
+      "hiddenTip": "Sources that leave this out: {{sources}}",
+      "noneTitle": "No results match these filters",
+      "noneBody": "Remove a filter, or search everything with these filters.",
+      "noneBodySearchedEverything": "Searching everything found nothing either. Remove a filter to see more results.",
+      "narrowNote": "Filters narrow the results above. They don't search again.",
+      "searchEverything": "Search everything with these filters",
+      "searchedEverything_one": "{{count}} result from searching everything with these filters",
+      "searchedEverything_other": "{{count}} results from searching everything with these filters",
+      "searchFailed": "Couldn't search with these filters. Try again.",
+      "showMore": "Show more",
+      "peopleLimit_one": "You can choose up to {{count}} person.",
+      "peopleLimit_other": "You can choose up to {{count}} people."
+    },
+    "sources": {
+      "showing_one": "Showing {{shown}} of {{count}} source.",
+      "showing_other": "Showing {{shown}} of {{count}} sources.",
+      "answerUnchanged": "Filtering this list doesn't change the answer. To answer again from only these sources, add the filters to your next question.",
+      "noneTitle": "No sources match these filters",
+      "hiddenNoAuthor_one": "{{count}} source doesn't record an author, so it's hidden",
+      "hiddenNoAuthor_other": "{{count}} sources don't record an author, so they're hidden",
+      "hiddenNoModifier_one": "{{count}} source doesn't record who last changed it, so it's hidden",
+      "hiddenNoModifier_other": "{{count}} sources don't record who last changed them, so they're hidden",
+      "hiddenNoPerson_one": "{{count}} source doesn't record an author or who last changed it, so it's hidden",
+      "hiddenNoPerson_other": "{{count}} sources don't record an author or who last changed them, so they're hidden"
+    }
+  },
   "licenseNotices": {
     "dismiss": "Dismiss",
     "developmentKey": "This installation runs on a development license key. It is not for production use.",
@@ -11379,7 +11580,9 @@
     "graceKeyEnded": "Your license key ended on {{ended}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "openLicensePage": "Open license settings",
     "seatsOver": "Your install has {{used}} active users; your license covers {{seats}}. New users can be added until {{date}}.",
-    "seatsRefusing": "Your install is over its licensed users. New users can't be added until you remove users or install a key with more users."
+    "seatsRefusing": "Your install is over its licensed users. New users can't be added until you remove users or install a key with more users.",
+    "syncEndingKeyEnded": "Your license key ended on {{ended}}. Its grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
+    "syncEndingKeyEnds": "Your license key ends on {{ended}}. With its grace, company-wide connectors keep copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted."
   },
   "apiError": {
     "cancelled": "Request was cancelled.",

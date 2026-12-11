@@ -167,6 +167,7 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
       'feature:steering_by',
       'feature:steering_references',
       'feature:trigger_context',
+      'feature:turn_filters',
       'feature:turn_labels',
       'feature:workspace_forks',
     ]);

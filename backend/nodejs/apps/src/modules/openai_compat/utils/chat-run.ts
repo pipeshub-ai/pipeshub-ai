@@ -117,18 +117,42 @@ function answerFromConversation(
   conversation: Json,
   conversationId: string | null,
   frontendUrl: string,
+  runId: string,
 ): ChatAnswer {
   const messages = Array.isArray(conversation.messages)
     ? conversation.messages.filter(isJson)
     : [];
-  const bot = [...messages]
-    .reverse()
-    .find((m) => m.messageType === 'bot_response');
-  const text = asString(bot?.content);
+  // A failed turn stores an `error` row, so the `bot_response` before it belongs to an earlier turn. The frame
+  // carries the whole conversation: the row stamped with this run's id is its answer, and when no row names the
+  // run (a run id the rows do not carry), the newest answer row is.
+  const answers = messages
+    .filter(
+      (m) => m.messageType === 'bot_response' || m.messageType === 'error',
+    )
+    .reverse();
+  const bot =
+    (runId !== ''
+      ? answers.find((m) => asString(m.runId) === runId)
+      : undefined) ?? answers[0];
+  if (bot === undefined) {
+    throw new ChatRunError(
+      'The chat stream ended without an answer',
+      502,
+      'server_error',
+    );
+  }
+  if (bot.messageType === 'error') {
+    throw new ChatRunError(
+      asString(bot.content) || 'The chat run failed',
+      502,
+      asString(bot.errorCode) || 'server_error',
+    );
+  }
+  const text = asString(bot.content);
   return {
     conversationId: conversationId ?? asString(conversation._id),
     text,
-    annotations: citationsToAnnotations(bot?.citations, text, frontendUrl),
+    annotations: citationsToAnnotations(bot.citations, text, frontendUrl),
   };
 }
 
@@ -141,6 +165,7 @@ export async function answerFromFrames(
   onFrame?: () => void,
 ): Promise<ChatAnswer> {
   let conversationId = knownConversationId;
+  let runId = '';
   if (conversationId !== null) onConversation?.(conversationId);
   for await (const frame of frames) {
     onFrame?.();
@@ -148,7 +173,9 @@ export async function answerFromFrames(
     // Sub-agent runs carry `parentRunId`; only the root run's frames end the turn.
     if (!isJson(data) || asString(data.parentRunId) !== '') continue;
     const type = asString(data.type) || frame.event;
-    if (
+    if (type === 'RUN_STARTED' && runId === '') {
+      runId = asString(data.runId);
+    } else if (
       type === 'CUSTOM' &&
       data.name === 'conversation_created' &&
       conversationId === null
@@ -173,6 +200,7 @@ export async function answerFromFrames(
         data.result.conversation,
         conversationId,
         frontendUrl,
+        runId,
       );
     }
   }

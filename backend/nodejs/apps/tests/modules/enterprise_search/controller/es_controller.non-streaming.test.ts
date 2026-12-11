@@ -113,6 +113,17 @@ async function run(
   setup: (ai: FakeAIBackend, store: InMemoryChatStore) => void,
   overrides: { body?: Record<string, unknown>; req?: Record<string, unknown> } = {},
 ): Promise<Run> {
+  const started = start(flow, setup, overrides)
+  await started.done
+  return started
+}
+
+/** `run` without waiting for the handler, so a test can act while the AI call is in flight. */
+function start(
+  flow: Flow,
+  setup: (ai: FakeAIBackend, store: InMemoryChatStore) => void,
+  overrides: { body?: Record<string, unknown>; req?: Record<string, unknown> } = {},
+): Run & { done: Promise<unknown> } {
   const store = new InMemoryChatStore()
   const ai = new FakeAIBackend()
   store.install()
@@ -130,13 +141,14 @@ async function run(
     context: { requestId: 'req-non-stream' },
     ...overrides.req,
   }
-  await flow.handler()(req as never, res as never, next as never)
+  const done = flow.handler()(req as never, res as never, next as never)
   const conversation = (): SessionDoc => {
     const doc = existing ?? store.sessions[0]
     if (!doc) throw new Error('no conversation was created')
     return doc
   }
   return {
+    done,
     store,
     ai,
     res,
@@ -480,6 +492,37 @@ describe('es_controller non-streaming chat routes', () => {
         expect(r.error()?.message).to.equal(SERVICE_UNAVAILABLE_MESSAGE)
         expect(r.conversation().status).to.equal('Failed')
         expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.unavailable)
+      })
+
+      it('aborts the AI call when its client disconnects before the answer', async () => {
+        const r = start(flow, (ai) => ai.stall(exactPath(flow.aiPath)))
+        while (r.ai.calls.length === 0) await new Promise((resolve) => setImmediate(resolve))
+        expect(r.ai.signals[0]?.aborted).to.equal(false)
+
+        r.res.disconnect()
+        await r.done
+
+        expect(r.ai.calls).to.have.length(1)
+        expect(r.ai.signals[0]?.aborted, 'the Python run must not outlive its caller').to.equal(true)
+        expect(r.conversation().status).to.equal('Failed')
+      })
+
+      it('makes no AI call when its client disconnected while the turn was set up', async () => {
+        const r = start(flow, (ai) => ai.reply(exactPath(flow.aiPath), 200, answer('Done.')))
+        r.res.disconnect()
+        await r.done
+
+        expect(r.ai.calls, 'nobody is left to read the answer').to.have.length(0)
+        expect(r.conversation().status).to.equal('Failed')
+      })
+
+      it('leaves the AI call alone when the answer is sent normally', async () => {
+        const r = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 200, answer('Done.')))
+
+        expect(r.next.called, String(r.error()?.message)).to.be.false
+        expect(r.res.writableFinished).to.equal(true)
+        expect(r.ai.signals[0]).to.not.equal(undefined)
+        expect(r.ai.signals[0]?.aborted).to.equal(false)
       })
 
       it('ends a run that outlasts its deadline with a JSON 504 and saves the turn as failed', async () => {

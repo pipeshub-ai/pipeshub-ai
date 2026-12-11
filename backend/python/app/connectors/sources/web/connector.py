@@ -726,6 +726,7 @@ class WebConnector(BaseConnector):
 
             timeout = aiohttp.ClientTimeout(total=30)
             self.session = create_guarded_session(
+                via_proxy=True,
                 timeout=timeout,
                 headers=self._session_headers(),
             )

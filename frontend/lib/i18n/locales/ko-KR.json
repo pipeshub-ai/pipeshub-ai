@@ -14,74 +14,6 @@
       "retryClassificationError": "분류 재시도에 실패했습니다",
       "retryEntitiesStart": "개체 추출 재시도가 대기열에 추가되었습니다",
       "retryEntitiesError": "개체 추출 재시도에 실패했습니다"
-    },
-    "trash": {
-      "menuLabel": "최근 삭제한 항목",
-      "title": "최근 삭제한 항목",
-      "back": "컬렉션으로 돌아가기",
-      "retentionNote": "삭제한 항목은 최소 {{days}}일 동안 여기에 보관됩니다. 그 후 예약된 정리 작업이 항목을 영구적으로 삭제하며, 이후에는 복원할 수 없습니다.",
-      "columns": {
-        "name": "이름",
-        "type": "유형",
-        "location": "위치",
-        "deletedAt": "삭제한 날짜",
-        "deletedBy": "삭제한 사람",
-        "removedAfter": "영구 삭제"
-      },
-      "typeFolder": "폴더",
-      "typeFile": "파일",
-      "folderWithItems_one": "항목 {{count}}개가 있는 폴더",
-      "folderWithItems_other": "항목 {{count}}개가 있는 폴더",
-      "fileWithAttachments_one": "첨부 파일 {{count}}개가 있는 파일",
-      "fileWithAttachments_other": "첨부 파일 {{count}}개가 있는 파일",
-      "topLevel": "최상위",
-      "unknownUser": "알 수 없음",
-      "untitled": "제목 없음",
-      "removedAfterDate": "{{date}} 이후",
-      "removedAfterDays": "{{days}}일 후",
-      "parentInTrash": "폴더 '{{folder}}'도 삭제되었습니다. 먼저 해당 폴더를 복원하세요.",
-      "restore": "복원",
-      "restoreSelected_one": "항목 {{count}}개 복원",
-      "restoreSelected_other": "항목 {{count}}개 복원",
-      "selected_one": "{{count}}개 선택됨",
-      "selected_other": "{{count}}개 선택됨",
-      "clearSelection": "선택 해제",
-      "selectAll": "이 페이지의 모든 항목 선택",
-      "selectItem": "{{name}} 선택",
-      "restoring": "복원 중…",
-      "emptyTitle": "최근에 삭제한 항목이 없습니다",
-      "empty": "이 컬렉션에서 삭제한 파일과 폴더가 여기에 표시되므로 복원할 수 있습니다.",
-      "loadFailed": "최근 삭제한 항목을 불러오지 못했습니다. 연결을 확인한 후 다시 시도하세요.",
-      "noPermission": "이 항목을 복원할 권한이 없습니다. 컬렉션 소유자에게 편집 권한을 요청하세요.",
-      "gone": "이 항목은 더 이상 휴지통에 없습니다. 이미 복원되었거나 영구 삭제되었을 수 있습니다. 목록을 새로고침하세요.",
-      "changed": "복원하는 동안 이 항목이 변경되었습니다. 목록을 새로고침한 후 다시 시도하세요.",
-      "restoreFailed": "이 항목을 복원하지 못했습니다. 잠시 후 다시 시도하세요.",
-      "failureLine": "'{{name}}': {{reason}}",
-      "moreFailures_one": "…외 {{count}}개",
-      "moreFailures_other": "…외 {{count}}개",
-      "restoreFailedTitle": "'{{name}}'을(를) 복원하지 못했습니다",
-      "noneRestored_one": "항목 {{count}}개를 복원하지 못했습니다",
-      "noneRestored_other": "항목 {{count}}개를 복원하지 못했습니다",
-      "reindexPending": "복원되었지만 일부 파일은 인덱싱 대기열에 추가하지 못해 아직 검색되지 않습니다. PipesHub가 약 1시간 안에 자동으로 다시 대기열에 추가합니다. 더 빨리 하려면 각 파일의 메뉴를 열고 {{action}}을(를) 선택하세요.",
-      "searchableAfterIndexing": "복원된 항목은 원래 위치로 돌아갔으며, 인덱싱이 끝나면 다시 검색에 표시됩니다.",
-      "renamed": "같은 위치에 이미 같은 이름의 항목이 있어 '{{from}}'이(가) '{{to}}'(으)로 복원되었습니다.",
-      "partiallyRestored": "항목 {{total}}개 중 {{restored}}개를 복원했습니다",
-      "restoredOne": "'{{name}}'을(를) 복원했습니다",
-      "restoredMany_one": "항목 {{count}}개를 복원했습니다",
-      "restoredMany_other": "항목 {{count}}개를 복원했습니다",
-      "showing": "{{total}}개 중 {{from}}–{{to}}",
-      "showingAtLeast": "{{total, number}}+개 중 {{from}}–{{to}}",
-      "previous": "이전",
-      "next": "다음",
-      "nameAndMore_one": "{{name}} 외 {{count}}개",
-      "nameAndMore_other": "{{name}} 외 {{count}}개",
-      "deletedTogether_one": "함께 삭제된 항목 {{count}}개",
-      "deletedTogether_other": "함께 삭제된 항목 {{count}}개",
-      "withOthers": "{{names}}와(과) 함께",
-      "withOthersAndMore_one": "{{names}} 외 {{count}}개와 함께",
-      "withOthersAndMore_other": "{{names}} 외 {{count}}개와 함께",
-      "restoredOneAndMore_one": "'{{name}}' 외 {{count}}개를 복원했습니다",
-      "restoredOneAndMore_other": "'{{name}}' 외 {{count}}개를 복원했습니다"
     }
   },
   "resetPassword": {
@@ -269,6 +201,7 @@
       "modelBusyCpu": "로컬 AI 모델이 다른 질문에 답하느라 바빠서 이 질문을 제때 처리하지 못했습니다. 1분 후에 다시 시도하세요. 자주 발생하면 관리자에게 GPU 배포에 대해 문의하세요.",
       "modelUnreachable": "PipesHub가 AI 모델에 연결하지 못했습니다. 1분 후에 다시 시도하세요. 계속 발생하면 관리자에게 모델 서버가 실행 중인지 확인해 달라고 요청하세요."
     },
+    "errorDetail": "제공업체 메시지: {{detail}}",
     "providerWait": "AI 모델을 기다리는 중(사용량이 많거나 요청이 너무 많음), {{seconds}}초 후 다시 시도합니다…",
     "providerWaitNow": "AI 모델을 기다리는 중(사용량이 많거나 요청이 너무 많음), 다시 시도하고 있습니다…",
     "sandboxWait": "사용 가능한 샌드박스를 기다리는 중…",
@@ -616,6 +549,14 @@
     "source": "소스",
     "connector": "커넥터",
     "connectors": "커넥터",
+    "author": "작성자",
+    "authors": "작성자",
+    "authorYou": "{{name}} (나)",
+    "authorUnlisted": "이 목록에 없는 사람",
+    "authorsMinChars": "사람을 찾으려면 2글자 이상 입력하세요.",
+    "authorsNone": "일치하는 작성자가 없습니다. 이름을 더 입력하세요.",
+    "authorsError": "사람을 불러오지 못했습니다. 다시 시도하세요.",
+    "authorsLimit": "작성자는 최대 {{max}}명까지 필터링할 수 있습니다. 처음 {{max}}명만 사용됩니다.",
     "createdAt": "생성 일시",
     "folder": "폴더",
     "file": "파일",
@@ -704,7 +645,9 @@
     "size": "크기",
     "created": "생성일",
     "updated": "업데이트일",
+    "lastModifiedBy": "마지막 수정: {{name}}",
     "source": "소스",
+    "author": "작성자",
     "actions": "작업",
     "noData": "데이터가 없습니다",
     "loading": "데이터 로드 중...",
@@ -799,7 +742,9 @@
     "docs": "문서",
     "enterprise": {
       "label": "Enterprise에서 제공",
+      "labelBusiness": "Business 및 Enterprise에서 제공",
       "tooltip": "PipesHub Enterprise Edition에 포함",
+      "tooltipBusiness": "Business 플랜과 PipesHub Enterprise Edition에 포함",
       "short": "EE"
     },
     "errorBoundary": {
@@ -1034,6 +979,7 @@
     "record": "레코드"
   },
   "chat": {
+    "waitingForUpload": "업로드가 끝나기를 기다리는 중…",
     "promptLibrary": {
       "title": "프롬프트 라이브러리",
       "newTitle": "새 프롬프트",
@@ -1076,8 +1022,6 @@
       "open": "{{source}} 열기",
       "openIn": "{{source}}에서 열기",
       "openInCollections": "컬렉션에서 열기",
-      "syncedJustNow": "방금 동기화됨",
-      "syncedAgo": "{{age}} 전 동기화됨",
       "relevance": "관련도: {{percent}}%"
     },
     "results": "결과",
@@ -1165,6 +1109,8 @@
     "recents": "최근 항목",
     "sharedChats": "공유된 채팅",
     "sharedBy": "{{name}}님이 공유함",
+    "sharedReadOnly": "공유받은 채팅입니다. 읽을 수는 있지만 답장할 수는 없습니다.",
+    "sharedReadOnlyBy": "{{name}}님이 이 채팅을 공유했습니다. 읽을 수는 있지만 답장할 수는 없습니다.",
     "noSharedChats": "공유된 채팅이 없습니다",
     "yourChats": "내 채팅",
     "noChatsFound": "채팅을 찾을 수 없습니다",
@@ -2286,6 +2232,7 @@
       "sources_one": "출처 {{count}}개를 읽었습니다.",
       "sources_other": "출처 {{count}}개를 읽었습니다.",
       "nothingGathered": "아무것도 모으기 전에 멈췄습니다.",
+      "answeredAbove": "답변은 위에 있습니다. 파일은 작성되지 않았습니다. 파일이 필요하면 다시 요청하세요.",
       "kept": "모은 내용은 이 대화의 파일에 저장되어 있습니다.",
       "lost": "모은 내용을 저장하지 못해 다시 시도하면 처음부터 시작합니다.",
       "writtenByEngine": "{{name}}에는 작업이 멈출 때까지 쓴 내용이 들어 있습니다. 마지막 부분이 빠졌을 수 있습니다.",
@@ -2325,6 +2272,32 @@
       "startedBy": "다음 예약으로 시작됨",
       "startedByUnnamed": "예약으로 시작됨",
       "manage": "예약 관리"
+    },
+    "composerFilters": {
+      "button": "필터",
+      "buttonWithCount_other": "필터, {{count}}개 설정됨",
+      "tooltip": "필터: 선택한 작성자에게서만 답변",
+      "title": "다음에서만 답변",
+      "helper": "다음 질문에 적용되며 제거할 때까지 유지됩니다.",
+      "author": "작성자",
+      "authors": "작성자",
+      "lastModifiedBy": "마지막 수정자",
+      "noAuthorNote": "작성자가 설정된 동안 작성자를 기록하지 않는 소스는 제외됩니다.",
+      "you": "{{name}} (나)",
+      "people_other": "{{count}}명",
+      "setCount_other": "{{count}}개 설정됨",
+      "peopleMinChars": "사람을 찾으려면 2글자 이상 입력하세요.",
+      "peopleNone": "일치하는 작성자가 없습니다",
+      "peopleError": "사람을 불러오지 못했습니다. 다시 시도하세요.",
+      "unnamedPerson": "이름 없는 사용자",
+      "otherPeople": "사용자",
+      "peopleLimit_other": "작성자는 최대 {{count}}명까지 선택할 수 있습니다.",
+      "searchPeople": "사람 검색",
+      "groupPeople": "사람",
+      "cleared": "필터를 지웠습니다",
+      "clearedDescription": "다음 질문은 더 이상 작성자로 제한되지 않습니다.",
+      "removeChip": "{{name}} 제거",
+      "selectedCount_other": "{{count}}개 선택됨"
     },
     "quickFilters": {
       "tab": "빠른 필터",
@@ -2740,12 +2713,13 @@
           "included": "포함",
           "notIncluded": "포함되지 않음",
           "communityHas": {
-            "permissionSync": "라이선스 키가 필요해지면 각 커넥터를 만든 사람으로 제한",
+            "permissionSync": "라이선스 키가 필요해지면 21일의 유예 기간 후 각 커넥터를 만든 사람으로 제한",
             "samlSso": "비밀번호, 이메일 일회용 코드, Google, Microsoft",
             "scim": "수동 사용자 관리",
             "collaborativeChat": "읽기용 채팅 공유",
             "groups": "팀",
-            "oidc": "Google, Microsoft"
+            "oidc": "Google, Microsoft",
+            "personalConnectors": "라이선스 키가 필요해지면 21일의 유예 기간 후 앱당 최대 5명"
           }
         },
         "faq": {
@@ -2756,7 +2730,7 @@
           },
           "proVsEnterprise": {
             "question": "Business와 Enterprise Edition의 차이는 무엇인가요?",
-            "answer": "Business는 온라인으로 구매하는 이 설치용 라이선스 키로, 권한 동기화와 SAML 로그인을 켭니다. Enterprise Edition은 저희 팀이 함께 설정하는 별도 빌드로, Business의 모든 기능에 이 페이지의 나머지 기능이 더해집니다."
+            "answer": "Business는 온라인으로 구매하는 이 설치용 라이선스 키로, 권한 동기화와 SAML 로그인을 켜고 개인 커넥터 제한을 없앱니다. Enterprise Edition은 저희 팀이 함께 설정하는 별도 빌드로, Business의 모든 기능에 이 페이지의 나머지 기능이 더해집니다."
           },
           "getPro": {
             "question": "Business는 어떻게 받나요?",
@@ -2833,6 +2807,22 @@
           "oidc": {
             "name": "OpenID Connect(OIDC) 로그인",
             "description": "모든 OpenID Connect 공급자로 로그인합니다."
+          },
+          "personalConnectors": {
+            "name": "모두를 위한 개인 커넥터",
+            "description": "다른 사람이 공유한 항목까지 가져오는 커넥터의 앱(예: 메일함, 드라이브)에 누구나 자신의 계정을 연결할 수 있습니다."
+          },
+          "quickFilters": {
+            "name": "빠른 필터",
+            "description": "소스, 작업, MCP 도구 묶음을 이름으로 저장해 어떤 채팅에서든 사용하고, 사용자 및 팀과 공유하세요."
+          },
+          "serviceAccountScopes": {
+            "name": "서비스 계정의 세부 권한",
+            "description": "client credentials를 사용하는 애플리케이션을 선택한 소스, 공간, 폴더, 파일로 제한합니다."
+          },
+          "semanticCache": {
+            "name": "시맨틱 캐싱",
+            "description": "이전의 유사한 검색 결과를 재사용해 일관된 답변과 더 빠른 반복 검색을 제공합니다. 재사용할 때마다 해당 사용자가 볼 수 있는 항목인지 확인합니다."
           }
         }
       },
@@ -4224,10 +4214,10 @@
         "dismiss": "닫기",
         "failed": "선택을 저장하지 못했습니다. 다시 시도하세요.",
         "changes": {
-          "asks": "회사 콘텐츠를 조직 외부로 보내기 전에(Slack 게시물, 이메일, 새 이슈) 에이전트가 먼저 사용자에게 확인합니다.",
+          "asks": "에이전트가 채팅에서 조직의 데이터를 읽은 뒤에는 Slack 게시물, 이메일, 새 이슈처럼 무언가가 조직 밖으로 나가기 전에 사용자에게 승인을 요청합니다.",
           "steering": "에이전트가 작업하는 동안 보낸 메시지는 실행 중인 작업에 추가되며, 중지하면 지금까지 작성된 답변이 유지됩니다.",
           "screens": "새 설정 페이지: 승인, 기억, 그리고 관리자용 알 수 없는 결과.",
-          "legacy": "계획 후 실행, 유니버설 에이전트 모드, 프로젝트 채팅은 이전과 같이 실행됩니다. 이 모드에서는 에이전트가 회사 콘텐츠를 읽은 후 외부로 보내지 않으며 그 사실을 알려 줍니다."
+          "legacy": "계획 후 실행, 유니버설 에이전트 모드, 프로젝트 채팅은 기존 채팅 방식을 유지합니다. 이 채팅에서는 승인을 요청할 수 없으므로, 에이전트가 조직의 데이터를 읽은 뒤에는 조직 밖으로 아무것도 보내지 않고 사용자에게 그 이유를 알려 줍니다."
         }
       },
       "conflict": {
@@ -4304,9 +4294,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML 싱글 사인온 및 OpenID Connect",
-        "description": "Okta, OneLogin 또는 기타 SAML 2.0·OpenID Connect ID 공급자로 로그인하도록 합니다."
+      "lockedSaml": {
+        "title": "SAML 싱글 사인온",
+        "description": "Okta, OneLogin 또는 기타 SAML 2.0 ID 공급자로 로그인하도록 합니다."
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect 로그인",
+        "description": "모든 OpenID Connect ID 공급자로 로그인하도록 합니다."
       }
     },
     "connectors": {
@@ -6252,6 +6246,13 @@
         "offForEveryone": "관리자가 모든 사용자에 대해 껐습니다.",
         "everyoneLabel": "모두에게 데모 제공",
         "everyoneDescription": "끄면 모든 사용자의 답변, 검색, 레코드에서 데모가 숨겨지고 샘플 계정은 로그인할 수 없습니다. 삭제되는 것은 없습니다."
+      },
+      "chatPanel": {
+        "description": "모든 채팅 옆에 각 답변의 출처, 인용 및 결과물을 보여 주는 패널을 엽니다. 어느 채팅에서든 계속 직접 열거나 닫을 수 있습니다.",
+        "failed": "이 설정을 저장하지 못했습니다. 다시 시도하세요.",
+        "label": "기본적으로 컨텍스트 패널 표시",
+        "loadFailed": "이 설정을 불러오지 못했습니다.",
+        "title": "채팅"
       }
     },
     "services": {
@@ -6604,6 +6605,7 @@
         "revokeSuccessTitle": "토큰을 취소했습니다",
         "revokeErrorTitle": "토큰을 취소하지 못했습니다",
         "mintErrorTitle": "토큰을 만들지 못했습니다",
+        "closeWhileMinting": "토큰을 만드는 중입니다. 토큰이 표시되면 닫을 수 있습니다.",
         "loadErrorTitle": "토큰을 불러오지 못했습니다",
         "copyNowTitle": "지금 이 토큰을 복사하세요",
         "copyNowBody": "이번 한 번만 표시됩니다. 해시만 저장되므로 다시 확인할 수 없습니다.",
@@ -6853,7 +6855,7 @@
       },
       "on": "켜짐",
       "off": "꺼짐",
-      "notEnforced": "이 버전은 아직 라이선스 키가 필요하지 않으므로 모든 기능이 계속 켜져 있습니다.",
+      "notEnforced": "이 버전은 아직 라이선스 키가 필요하지 않으므로 권한 동기화가 계속 켜져 있습니다. SAML 로그인에는 이를 포함하는 키가 필요합니다.",
       "installTitle": "라이선스 키 설치",
       "installDescription": "라이선스 키 파일의 내용을 붙여넣거나 파일을 업로드하세요. 현재 사용 중인 키는 이 페이지의 상태에 표시됩니다.",
       "keyLabel": "라이선스 키",
@@ -6892,6 +6894,11 @@
         "buyDescription": "Business는 권한 동기화와 SAML 로그인을 켭니다. Stripe를 통해 카드로 월간 또는 연간 결제합니다. 먼저 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 결제 후 돌아오면 키가 여기에 설치되고, 구독이 유지되는 동안 자동으로 갱신됩니다.",
         "buy": "구매",
         "seatsLabel": "사용자 수",
+        "totalYearly": "사용자당 연 {{price}} × {{users}} = 연 {{total}}",
+        "totalMonthly": "사용자당 월 {{price}} × {{users}} = 월 {{total}}",
+        "launchOffer": "출시 기념 혜택: {{date}}까지 첫 구매의 처음 12개월 {{percent}}% 할인.",
+        "launchOfferYearly": "첫해: {{total}}.",
+        "launchOfferMonthly": "처음 12개월 동안 매월: {{total}}.",
         "billingEmailLabel": "영수증과 키를 받을 이메일",
         "continueToPayment": "결제 계속하기",
         "claiming": "구매한 키를 설치하는 중…",
@@ -6902,9 +6909,8 @@
         "planLabel": "결제 주기",
         "planAnnual": "연간",
         "planMonthly": "월간",
-        "continue": "계속",
         "devTitle": "무료 Business 개발 키",
-        "devDescription": "개발 및 테스트용: 1년 동안 최대 10명, 운영 환경에서는 사용할 수 없습니다. 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 같은 주소로 다시 받으면 1년 더 갱신됩니다.",
+        "devDescription": "개발 및 테스트용: 6개월 동안 최대 10명, 운영 환경에서는 사용할 수 없습니다. 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 한 번만 발급되며 갱신되지 않습니다. 만료 후에도 Business를 계속 사용하려면 라이선스를 구매하세요.",
         "getDevKey": "무료 개발 키 받기",
         "devInstalled": "개발 키가 설치되었습니다",
         "processing": "은행 결제를 처리하고 있습니다. 결제가 완료되면 키를 이메일로 보내 드립니다. 그때 다시 확인을 선택하세요.",
@@ -6916,7 +6922,7 @@
         "renewsOn": "{{date}}에 갱신",
         "cancelledEndsOn": "취소됨, {{date}}에 종료",
         "pastDue": "마지막 결제가 실패했습니다. 라이선스를 유지하려면 구독 관리에서 카드를 업데이트하세요.",
-        "revoked": "이 구독은 취소되었습니다. 여기 있는 키는 종료일까지, 그 후 14일의 유예 기간 동안 작동합니다.",
+        "revoked": "이 구독은 취소되었습니다. 여기 있는 키는 종료일까지, 그 후 유예 기간 동안 작동합니다.",
         "changeSeats": "좌석 변경",
         "seatsChanged": "좌석이 변경되었습니다. 새 키가 설치되었습니다.",
         "manageSubscription": "구독 관리",
@@ -6935,7 +6941,8 @@
           "code_expired": "이 코드는 만료되었습니다. 새 코드를 보내세요.",
           "not_found": "해당 코드 요청을 찾을 수 없습니다. 새 코드를 보내세요.",
           "already_licensed": "이 설치 또는 이메일에는 이미 유료 라이선스가 있습니다.",
-          "development_used": "개발 키가 이미 다른 설치에서 이 이메일에, 또는 이 설치에서 다른 이메일에 발급되어 있습니다.",
+          "development_used": "이 이메일 또는 이 설치는 이미 개발 키를 받은 적이 있습니다. 개발 키는 한 번만 발급되며 갱신되지 않습니다.",
+          "paid_install": "이 설치는 유료 구독을 사용한 적이 있어 운영 설치로 간주되므로 개발 키를 받을 수 없습니다. 계속 사용하려면 Business를 구매하거나, 별도의 테스트 설치에서 개발 키를 받으세요.",
           "email_not_verified": "이메일을 다시 확인하세요. 확인은 1시간 동안 유효합니다.",
           "seats_in_use": "이미 그보다 많은 사람이 좌석을 사용 중입니다. 더 큰 수를 선택하거나 먼저 사람을 제거하세요.",
           "payment_failed": "카드가 거절되어 아무것도 변경되지 않았습니다. 구독 관리에서 카드를 업데이트하세요.",
@@ -7215,8 +7222,8 @@
     "svcAcctAckKnowledge": "어떤 지식이 적용되는지, 검색에 이 에이전트를 저장한 사람인 본인의 권한이 사용된다는 점, 그리고 조직의 사용자가 해당 소스에서 본인이 접근할 수 있는 콘텐츠를 기반으로 한 답변을 볼 수 있다는 점을 이해합니다.",
     "svcAcctAckToolsets": "툴셋이 이 에이전트에 저장된 자격 증명(팔레트의 열쇠 아이콘)을 사용하며, 에이전트를 사용하는 사람들이 자신의 개인 로그인으로 툴셋을 실행하지 않는다는 점을 이해합니다.",
     "svcAcctAckOrg": "이 에이전트를 조직의 모든 구성원이 사용할 수 있다는 점을 이해합니다.",
-    "svcAcctCheckboxHintConvert": "전환하려면 세 개의 체크박스를 모두 선택하세요.",
-    "svcAcctCheckboxHintCreate": "생성하려면 세 개의 체크박스를 모두 선택하세요.",
+    "svcAcctCheckboxHintConvert": "전환하려면 모든 체크박스를 선택하세요.",
+    "svcAcctCheckboxHintCreate": "생성하려면 모든 체크박스를 선택하세요.",
     "toolsetCredentialsTitle": "에이전트 툴셋 자격 증명",
     "toolsetCredentialsBadge": "서비스 에이전트",
     "toolsetCredentialsDesc": "이 에이전트에만 저장됩니다. 모든 사용자의 실행에 이 자격 증명이 사용됩니다.",
@@ -7927,7 +7934,7 @@
       "titleTo": "{{destination}}(으)로 {{action}}할까요?",
       "titleIn": "{{app}}에서 {{action}}할까요?",
       "titleAction": "{{action}}할까요?",
-      "whyPrivate": "이 대화에서 에이전트가 앞서 비공개 콘텐츠를 읽었으며, 이 작업은 조직 외부로 무언가를 보냅니다. 결정하기 전에는 아무것도 보내지 않습니다.",
+      "whyPrivate": "이 대화에서 에이전트가 앞서 조직의 데이터를 읽었으며, 이 작업은 조직 외부로 무언가를 보냅니다. 결정하기 전에는 아무것도 보내지 않습니다.",
       "whyUnknown": "이 대화에서 에이전트가 앞서 출처를 확인할 수 없는 연결된 앱이나 도구의 콘텐츠를 사용했으며, 이 작업은 조직 외부로 무언가를 보냅니다. 결정하기 전에는 아무것도 보내지 않습니다.",
       "willSend": "보낼 내용",
       "nothingToSend": "콘텐츠 없이 작업만 수행합니다.",
@@ -8121,7 +8128,14 @@
       "thisApp": "이 앱",
       "help": "이 앱을 연결한 사용자는 여기에서 선택한 항목만 검색하고 읽을 수 있으며, 본인이 볼 수 있는 범위를 넘지 않습니다.",
       "everything": "각 사용자가 볼 수 있는 모든 항목",
-      "everythingHint": "나중에 추가되는 소스도 포함됩니다."
+      "everythingHint": "나중에 추가되는 소스도 포함됩니다.",
+      "clientCredentials": {
+        "title": "서비스 계정의 세부 권한",
+        "description": "client_credentials를 사용하는 애플리케이션을 선택한 소스, 스페이스, 폴더, 파일로 제한합니다.",
+        "kept_other": "이 애플리케이션에는 이전에 설정된 제한이 있습니다: 선택한 항목 {{count}}개를 볼 수 있습니다. 제한을 제거할 때까지 client_credentials 토큰을 받을 수 없습니다.",
+        "remove": "제한 제거",
+        "removeToSave": "client_credentials를 사용하려면 세부 권한 탭에서 지식 제한을 제거하세요."
+      }
     },
     "appLimited_other": "{{appName}}은(는) 작성자가 선택한 {{count}}개 항목 중 회원님이 볼 수 있는 항목만 볼 수 있습니다."
   },
@@ -8366,6 +8380,7 @@
       "partial": "일부 연결 그룹을 불러오지 못했습니다. 다시 시도하세요."
     },
     "title": "코드 그래프",
+    "knowledgeTitle": "지식 그래프",
     "ui": {
       "back": "뒤로",
       "forward": "앞으로",
@@ -8435,8 +8450,21 @@
       "relationshipsHint": "하나를 클릭하면 해당 연결만 표시합니다.",
       "familiesLabel": "표시된 연결",
       "moreRow": "더 보기",
+      "moreCount": "+{{n}}개 더",
+      "help": "이 보기에 대해",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "그래프",
+      "hideDetails": "세부 정보 숨기기",
+      "showDetails": "세부 정보 표시",
+      "backHint": "이 노드 전에 연 노드",
+      "forwardHint": "이 노드 다음에 연 노드",
+      "collapse": "접기",
+      "includeTestsShort": "테스트",
+      "nodeMenu": "노드 메뉴",
+      "rightClick": "마우스 오른쪽 클릭",
+      "zoomTo": "노드로 확대",
+      "loadMore": "더 불러오기"
     },
     "capped": "그림에는 이 보기의 일부만 표시됩니다. 표에는 모두 나열됩니다.",
     "crowded": "이 보기가 복잡해지고 있습니다. 필터로 좁히세요.",
@@ -8524,6 +8552,58 @@
       "CONTAINS": {
         "out": "포함",
         "in": "포함됨"
+      },
+      "PARENT_CHILD": {
+        "out": "포함함",
+        "in": "내부에 있음"
+      },
+      "userAppRelation": {
+        "out": "접근 권한 있음",
+        "in": "접근하는 사용자"
+      },
+      "memberOf": {
+        "out": "소속",
+        "in": "구성원"
+      },
+      "mentionsEntity": {
+        "out": "언급함",
+        "in": "언급됨"
+      },
+      "belongsToTopic": {
+        "out": "주제에 속함",
+        "in": "의 주제"
+      },
+      "belongsToCategory": {
+        "out": "카테고리에 속함",
+        "in": "의 카테고리"
+      },
+      "belongsToLanguage": {
+        "out": "언어에 속함",
+        "in": "의 언어"
+      },
+      "belongsToDepartment": {
+        "out": "부서에 속함",
+        "in": "의 부서"
+      },
+      "ATTACHMENT": {
+        "out": "첨부 파일 있음",
+        "in": "첨부된 대상"
+      },
+      "SIBLING": {
+        "out": "형제 항목",
+        "in": "형제 항목"
+      },
+      "LINKED_TO": {
+        "out": "연결됨",
+        "in": "연결한 항목"
+      },
+      "CREATED_BY": {
+        "out": "작성자",
+        "in": "작성한 항목"
+      },
+      "AUTHORED_BY": {
+        "out": "저자",
+        "in": "작성한 항목"
       }
     },
     "code": {
@@ -8531,7 +8611,15 @@
       "loading": "코드를 불러오는 중…",
       "failed": "코드를 불러오지 못했습니다.",
       "open": "저장소에서 열기",
-      "atLine": "{{n}}행의 코드"
+      "atLine": "{{n}}행의 코드",
+      "lead": "이름을 알 필요가 없습니다. 아래에서 시작점을 열면 그 지점부터 그래프가 그려집니다.",
+      "noRepos": "아직 동기화된 저장소가 없습니다. 코드 저장소를 연결하고 동기화가 끝나면 여기로 돌아오세요.",
+      "finding": "이 저장소의 시작점을 찾는 중…",
+      "noStart": "이 저장소에서는 아직 열 수 있는 항목이 없습니다.",
+      "optionalSearch": "이름을 이미 알고 있다면 검색할 수 있습니다.",
+      "directions": "둘 다는 양쪽을 모두 보여 줍니다. 사용하는 곳은 이것을 사용하는 코드만, 사용하는 대상은 이것이 사용하는 코드만 보여 줍니다. 뒤로와 앞으로는 이미 연 노드를 차례로 이동합니다.",
+      "searchTitle": "코드 찾기",
+      "startTitle": "또는 저장소에서 시작하기"
     },
     "path": {
       "start": "연결 방식 찾기",
@@ -8544,6 +8632,51 @@
       "none": "볼 수 있는 코드에서 최대 6단계 안에 두 심볼을 잇는 경로가 없습니다.",
       "limited": "모든 연결을 확인하기 전에 검색이 멈췄고, 확인한 범위에서는 경로를 찾지 못했습니다. 더 먼 곳에서 두 심볼이 이어져 있을 수 있습니다.",
       "back": "그래프로 돌아가기"
+    },
+    "knowledge": {
+      "why": "이 항목이 왜 보이나요?",
+      "step": "단계",
+      "tab": "지식",
+      "codeTab": "코드",
+      "lead": "자신 또는 검색에서 시작하세요. 그림은 한 단계씩 확장됩니다.",
+      "search": "레코드, 사람, 주제 검색",
+      "finding": "찾는 중…",
+      "find": "찾기",
+      "me": "나",
+      "apps": "앱에서 시작",
+      "none": "읽을 수 있는 항목 중 일치하는 것이 없습니다.",
+      "searchFailed": "검색을 완료하지 못했습니다.",
+      "related": "관련 항목",
+      "relatedLoading": "이웃 항목을 찾는 중…",
+      "relatedFailed": "이웃 항목을 불러오지 못했습니다.",
+      "relatedEmpty": "한 단계 거리에 읽을 수 있는 다른 항목이 없습니다.",
+      "open": "그래프에서 열기",
+      "group": {
+        "in": "들어오는 링크",
+        "out": "나가는 링크"
+      },
+      "links": "링크",
+      "folder": "폴더",
+      "file": "파일",
+      "emptyNode": "아직 이 안에 아무것도 없습니다.",
+      "connector": {
+        "KB": "컬렉션"
+      },
+      "kind": {
+        "record_group": "그룹",
+        "topic": "주제",
+        "category": "카테고리",
+        "subcategory": "하위 카테고리",
+        "department": "부서",
+        "language": "언어",
+        "named_entity": "개체명",
+        "user": "사람",
+        "person": "사람",
+        "team": "팀",
+        "group": "그룹",
+        "role": "역할"
+      },
+      "retry": "다시 시도"
     }
   },
   "accessNotice": {
@@ -10108,8 +10241,8 @@
     "why": {
       "flowReadUnknown_one": "이 작업은 {{destination}}에 단어를 보냅니다. 이전 단계에서 확인할 수 없는 콘텐츠를 가져왔으므로 조직 밖으로 나가기 전에 묻습니다.",
       "flowReadUnknown_other": "이 작업들은 {{destination}}에 단어를 보냅니다. 이전 단계에서 확인할 수 없는 콘텐츠를 가져왔으므로 조직 밖으로 나가기 전에 묻습니다.",
-      "flowReadPrivate_one": "이 작업은 {{destination}}에 단어를 보냅니다. 이 대화에서 에이전트가 앞서 비공개 콘텐츠를 읽었으므로 조직 밖으로 나가기 전에 묻습니다.",
-      "flowReadPrivate_other": "이 작업들은 {{destination}}에 단어를 보냅니다. 이 대화에서 에이전트가 앞서 비공개 콘텐츠를 읽었으므로 조직 밖으로 나가기 전에 묻습니다.",
+      "flowReadPrivate_one": "이 작업은 {{destination}}에 단어를 보냅니다. 이 대화에서 에이전트가 앞서 조직의 데이터를 읽었으므로 조직 밖으로 나가기 전에 묻습니다.",
+      "flowReadPrivate_other": "이 작업들은 {{destination}}에 단어를 보냅니다. 이 대화에서 에이전트가 앞서 조직의 데이터를 읽었으므로 조직 밖으로 나가기 전에 묻습니다.",
       "siteUpload": "이 대화가 비공개 데이터를 읽었으므로 {{destination}}(으)로의 요청은 승인을 기다립니다. 링크나 업로드에 읽은 내용이 담길 수 있습니다. 그동안 패키지 설치는 계속 작동합니다."
     },
     "paused": "일시 중지됨, 결정을 기다리는 중",
@@ -10142,6 +10275,7 @@
       "decided": "내가 결정함",
       "answered": "내 답변: {{answer}}",
       "skipped": "건너뜀 (새 메시지를 보냄)",
+      "answeredWithheld": "답변됨",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "내가 거부함, 사유: “{{reason}}”",
       "approvedWithChanges": "변경 사항으로 승인됨"
@@ -11253,6 +11387,54 @@
   "answerChoices": {
     "option": "옵션 {{number}}"
   },
+  "search": {
+    "provenance": {
+      "author": "작성자",
+      "created": "생성 {{date}}",
+      "modified": "마지막 수정 {{date}}",
+      "by": "수정자",
+      "lastModifiedBy": "마지막 수정자",
+      "filterByAuthor": "{{name}}님이 작성한 항목만 표시",
+      "filterByModifier": "{{name}}님이 마지막으로 수정한 항목만 표시",
+      "modifiedTip": "{{date}}에 {{source}}에서 수정됨. PipesHub에 {{age}} 동기화됨.",
+      "modifiedTipNoSync": "{{date}}에 {{source}}에서 수정됨.",
+      "syncedTip": "PipesHub에 {{age}} 동기화됨."
+    },
+    "filters": {
+      "rowLabel": "이 결과 좁히기",
+      "author": "작성자",
+      "lastModifiedBy": "마지막 수정자",
+      "you": "{{name}} (나)",
+      "authorsPlural_other": "작성자",
+      "peoplePlural_other": "사람",
+      "sourcesPlural_other": "소스",
+      "noAuthors": "이 결과에 기록된 작성자가 없습니다",
+      "noModifiers": "이 결과를 수정한 사람이 기록되어 있지 않습니다",
+      "clearAll": "모두 지우기",
+      "showing_other": "결과 {{count}}개 중 {{shown}}개 표시",
+      "hiddenNoAuthor_other": "결과 {{count}}개에 작성자가 기록되어 있지 않아 숨겨졌습니다",
+      "hiddenNoModifier_other": "결과 {{count}}개에 마지막 수정자가 기록되어 있지 않아 숨겨졌습니다",
+      "hiddenNoPerson_other": "결과 {{count}}개에 작성자나 마지막 수정자가 기록되어 있지 않아 숨겨졌습니다",
+      "hiddenTip": "이 정보를 기록하지 않는 소스: {{sources}}",
+      "noneTitle": "이 필터와 일치하는 결과가 없습니다",
+      "noneBody": "필터를 제거하거나 이 필터로 전체를 검색하세요.",
+      "noneBodySearchedEverything": "전체 검색에서도 찾은 결과가 없습니다. 필터를 제거하면 더 많은 결과를 볼 수 있습니다.",
+      "narrowNote": "필터는 위 결과를 좁힐 뿐 다시 검색하지 않습니다.",
+      "searchEverything": "이 필터로 전체 검색",
+      "searchedEverything_other": "이 필터로 전체 검색한 결과 {{count}}개",
+      "searchFailed": "이 필터로 검색하지 못했습니다. 다시 시도하세요.",
+      "showMore": "더 보기",
+      "peopleLimit_other": "최대 {{count}}명까지 선택할 수 있습니다."
+    },
+    "sources": {
+      "showing_other": "소스 {{count}}개 중 {{shown}}개 표시.",
+      "answerUnchanged": "이 목록을 필터링해도 답변은 바뀌지 않습니다. 이 소스로만 다시 답변을 받으려면 다음 질문에 필터를 추가하세요.",
+      "noneTitle": "이 필터와 일치하는 소스가 없습니다",
+      "hiddenNoAuthor_other": "소스 {{count}}개에 작성자가 기록되어 있지 않아 숨겨졌습니다",
+      "hiddenNoModifier_other": "소스 {{count}}개에 마지막 수정자가 기록되어 있지 않아 숨겨졌습니다",
+      "hiddenNoPerson_other": "소스 {{count}}개에 작성자나 마지막 수정자가 기록되어 있지 않아 숨겨졌습니다"
+    }
+  },
   "licenseNotices": {
     "dismiss": "닫기",
     "developmentKey": "이 설치는 개발용 라이선스 키로 실행 중입니다. 프로덕션용이 아닙니다.",
@@ -11283,7 +11465,9 @@
     "graceKeyEnded": "라이선스 키가 {{ended}}에 종료되었습니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터는 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후 새 키가 없으면 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
     "openLicensePage": "라이선스 설정 열기",
     "seatsOver": "설치에 활성 사용자가 {{used}}명 있으며, 라이선스는 {{seats}}명까지 허용합니다. 새 사용자는 {{date}}까지 추가할 수 있습니다.",
-    "seatsRefusing": "설치의 사용자 수가 라이선스 한도를 초과했습니다. 사용자를 제거하거나 더 많은 사용자를 허용하는 키를 설치할 때까지 새 사용자를 추가할 수 없습니다."
+    "seatsRefusing": "설치의 사용자 수가 라이선스 한도를 초과했습니다. 사용자를 제거하거나 더 많은 사용자를 허용하는 키를 설치할 때까지 새 사용자를 추가할 수 없습니다.",
+    "syncEndingKeyEnded": "라이선스 키가 {{ended}}에 종료되었습니다. 키의 유예 기간 덕분에 회사 전체 커넥터는 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후 새 키가 없으면 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
+    "syncEndingKeyEnds": "라이선스 키가 {{ended}}에 종료됩니다. 키의 유예 기간까지 회사 전체 커넥터는 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후 새 키가 없으면 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다."
   },
   "apiError": {
     "cancelled": "요청이 취소되었습니다.",

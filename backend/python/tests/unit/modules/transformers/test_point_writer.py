@@ -839,3 +839,75 @@ async def test_a_failed_flush_is_left_to_the_record_to_log_and_names_its_flush(g
                 await w.drain()
     assert raised.value.details["flush_index"] == 1
     assert [r.getMessage() for r in caplog.records if r.name == pw.logger.name] == [], "the writer logged a failure it raises"
+
+
+async def test_a_write_cancelled_in_flight_when_the_record_leaves_is_noted_as_unconfirmed(gates) -> None:
+    # The record fails (here: raises) while a flush of its is inside the store's write: the writer's exit cancels that flush, and the
+    # store may still apply it, so its points must be noted as unconfirmed, as for a write the store stopped waiting for.
+    in_write, never = asyncio.Event(), asyncio.Event()
+
+    class Store(FakeStore):
+        async def upsert_points(self, **kw) -> None:
+            in_write.set()
+            await never.wait()
+
+    noted: list[tuple[PrecisionKey, list]] = []
+
+    async def on_unconfirmed(key, docs) -> None:
+        noted.append((key, list(docs)))
+
+    key = PrecisionKey("fp32", "e1", False)
+    docs = ["d0", "d1", "d2"]
+    with pytest.raises(RuntimeError, match="record failed"):
+        async with writer(Store(), gates, batch_points=3, on_unconfirmed=on_unconfirmed) as w:
+            await w.push(points(3), docs, await gates[0].reserve(charge(points(3))), key)
+            assert await until(in_write.is_set)
+            raise RuntimeError("record failed")
+    assert noted == [(key, docs)]
+
+
+async def test_a_write_cancelled_in_flight_without_a_precision_notes_nothing(gates) -> None:
+    in_write, never = asyncio.Event(), asyncio.Event()
+
+    class Store(FakeStore):
+        async def upsert_points(self, **kw) -> None:
+            in_write.set()
+            await never.wait()
+
+    noted: list = []
+
+    async def on_unconfirmed(key, docs) -> None:
+        noted.append(key)
+
+    with pytest.raises(RuntimeError):
+        async with writer(Store(), gates, batch_points=3, on_unconfirmed=on_unconfirmed) as w:
+            await w.push(points(3), [None] * 3, await gates[0].reserve(charge(points(3))), KEY)
+            assert await until(in_write.is_set)
+            raise RuntimeError("record failed")
+    assert noted == []
+
+
+async def test_a_flush_that_waited_for_its_wire_bytes_writes_nothing_after_a_sibling_failed(gates) -> None:
+    # Two slots, wire bytes for one flush: flush 2 holds its slot and waits for the bytes flush 1 holds. Flush 1 fails; when its bytes
+    # come back, flush 2 must not write (the record has failed: nothing more is written for it).
+    budget, _ = gates
+    pts = points(20)
+    wire = WireSlots(vb.wire_take(FakeStore(), DIMS, points(10), None))
+    in_write, fail_now = asyncio.Event(), asyncio.Event()
+
+    class Store(FakeStore):
+        async def upsert_points(self, **kw) -> None:
+            self.sizes.append(len(kw["points"]))
+            in_write.set()
+            await fail_now.wait()
+            raise ConnectionError("store down")
+
+    store = Store()
+    with pytest.raises(VectorStoreError):
+        async with PointWriter(store, "c", dims=DIMS, budget=budget, wire=wire, batch_points=10, inflight=2, linger_s=30.0) as w:
+            await w.push(pts, [None] * 20, await budget.reserve(charge(pts)), KEY)
+            assert await until(in_write.is_set)
+            assert await until(lambda: wire.waiting == 1)  # flush 2 holds its slot and waits for the wire bytes
+            fail_now.set()
+            await w.drain()
+    assert store.sizes == [10], "only the first flush reached the store"

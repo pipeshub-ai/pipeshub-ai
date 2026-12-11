@@ -736,12 +736,43 @@ class TestRateLimitedSource:
 class TestStorageRefusal:
     """A record the storage service refuses is reported for what it is, not as a temporary problem."""
 
-    def test_a_record_refused_as_too_large_says_the_file_is_too_large(self) -> None:
+    def test_a_record_refused_as_too_large_names_the_limit_storage_gave(self) -> None:
         from app.exceptions.storage_exceptions import StorageRequestRejectedError
-        from app.utils.user_errors import FILE_TOO_LARGE, to_user_reason
+        from app.utils.user_errors import stored_content_too_large, to_user_reason
 
         error = StorageRequestRejectedError("refused (HTTP 400): larger than the 30 MB limit", 400, too_large=True)
-        assert to_user_reason(error) == FILE_TOO_LARGE
+        assert to_user_reason(error) == stored_content_too_large("30 MB")
+        assert "30 MB" in to_user_reason(error)
+
+    def test_the_limit_comes_from_the_storage_service_s_own_answer(self) -> None:
+        from app.exceptions.storage_exceptions import StorageRequestRejectedError
+        from app.utils.user_errors import to_user_reason
+
+        error = StorageRequestRejectedError(
+            "Failed to upload record: the storage service refused it (HTTP 413)", 413, too_large=True,
+            detail="The upload is larger than 46 MiB. Send fewer or smaller files.",
+        )
+        wrapped = RuntimeError("Failed to save record")
+        wrapped.__cause__ = error
+        assert "larger than the 46 MiB limit" in to_user_reason(wrapped)
+        synced = to_user_reason(
+            wrapped, record={"origin": "CONNECTOR", "recordType": "FILE", "connectorName": "DRIVE"}, source="Drive",
+        )
+        assert synced.startswith("This file from Drive is too large to index")
+        assert synced.endswith("PipesHub stores at most 46 MiB of indexed content for one item.")
+
+    def test_a_refusal_with_no_size_in_it_still_says_what_was_too_large(self) -> None:
+        from app.exceptions.storage_exceptions import StorageRequestRejectedError
+        from app.utils.user_errors import stored_content_too_large, to_user_reason
+
+        assert to_user_reason(StorageRequestRejectedError("refused (HTTP 413)", 413, too_large=True)) == (
+            stored_content_too_large(None)
+        )
+
+    def test_other_too_large_reasons_keep_their_words(self) -> None:
+        from app.utils.user_errors import FILE_TOO_LARGE, to_user_reason
+
+        assert to_user_reason(MemoryError()) == FILE_TOO_LARGE
 
     def test_another_refusal_is_a_plain_failure_not_a_temporary_one(self) -> None:
         from app.exceptions.storage_exceptions import StorageRequestRejectedError
@@ -844,3 +875,13 @@ class TestPasswordIsOnlyEverATypedVerdict:
     def test_the_same_words_in_a_plain_error_do_not(self) -> None:
         exc = _wrapped(DocumentProcessingError("Failed to process document"), ValueError("File has not been decrypted"))
         assert ue.to_user_reason(exc) != ue.PASSWORD_PROTECTED
+
+
+@pytest.mark.parametrize(
+    ("detail", "limit"),
+    [("The upload is larger than 46 MiB.", "46 MiB"), ("larger than 1,024 MiB", "1,024 MiB"),
+     ("larger than the 30 MB limit", "30 MB"), ("larger than 500 bytes", "500 bytes"), ("larger than 1.5 GB", "1.5 GB"),
+     ("larger than 2 KB", "2 KB"), ("no size here", None)],
+)
+def test_the_storage_limit_is_named_in_every_unit(detail: str, limit: str | None) -> None:
+    assert ue.storage_limit(detail) == limit

@@ -109,6 +109,7 @@ import {
   resolveSlackBotForEvent,
   resolveThreadId,
   slackClientMessageId,
+  slackMessageTime,
   sendUserFacingSlackErrorMessage,
   slackCallerDisplayName,
   isIgnoredSlackMessage,
@@ -627,7 +628,7 @@ async function processSlackMessage(
         // The default assistant's Agent mode asks for the agent harness as the web app's does (ASSIST1); the server
         // decides from the org's rollout, and a thread that began on the classic loop stays there.
         ...(currentAgentId ? {} : { harness: "durable" }),
-        currentTime: new Date().toISOString(),
+        currentTime: slackMessageTime(typedMessage),
         ...(userTimezone ? { timezone: userTimezone } : {}),
         ...(callerDisplayName ? { callerDisplayName } : {}),
         ...(caller.linked ? { callerEmail: email } : {}),

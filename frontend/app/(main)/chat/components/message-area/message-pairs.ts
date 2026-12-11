@@ -49,6 +49,8 @@ export interface MessagePair {
   /** Persisted ask_user_question payload from a historical tool_call (read-only display) */
   persistedAskUserQuestion?: AskUserQuestionPayload;
   persistedAskUserQuestionAnswers?: Record<string, AskUserQuestionAnswer>;
+  /** The card was answered, but none of what was picked is readable here (it is withheld from this reader). */
+  persistedAskUserQuestionAnswerWithheld?: boolean;
   /** Persisted agent-activity transcript (absent for older / legacy-protocol messages) */
   persistedParts?: MessagePart[];
   /** The durable run that wrote this answer, when it is known. */
@@ -94,6 +96,7 @@ type AssistantCustom = {
   feedbackInfo?: { value?: 'like' | 'dislike' };
   persistedAskUserQuestion?: AskUserQuestionPayload;
   persistedAskUserQuestionAnswers?: Record<string, AskUserQuestionAnswer>;
+  persistedAskUserQuestionAnswerWithheld?: boolean;
   persistedParts?: MessagePart[];
   /** Its question card was answered and the server is still running the reply (the page was reloaded meanwhile). */
   resumesOnServer?: boolean;
@@ -282,6 +285,7 @@ export function buildMessagePairs(
         command: userMsgCustom?.command,
         persistedAskUserQuestion: metadata?.persistedAskUserQuestion,
         persistedAskUserQuestionAnswers: metadata?.persistedAskUserQuestionAnswers,
+        persistedAskUserQuestionAnswerWithheld: metadata?.persistedAskUserQuestionAnswerWithheld,
         persistedParts: metadata?.persistedParts,
         runId: messageRunId(msg.metadata?.custom) ?? undefined,
         ...(metadata?.copied === true ? { copied: true } : {}),

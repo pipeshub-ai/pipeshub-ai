@@ -21,6 +21,15 @@ if TYPE_CHECKING:
     from app.core.db import Tx
 
 MAX_HOPS = 50  # ACCESS_WALK_MAX_DEPTH of the interface
+
+
+class ReachOverflow(Exception):
+    """A bounded read (``record_filter_readable``) reached more than its cap: the caller answers incomplete."""
+
+
+def over_cap(cap: int | None, n: int) -> None:
+    if cap is not None and n > cap:
+        raise ReachOverflow()
 PAG = "PARENT_AND_GRANT"
 # The nodes a PERMISSION edge can come from and grant to a user: Neo4j matches a grantee by these labels, so an edge out of any other node is not one.
 # A SourceAccount's edge grants only through a link, so it is read by collection and id (``Grants``' linked holders), never by a bare id.
@@ -75,6 +84,7 @@ _TARGETS_SQL = """/* pipeshub:graph.access_targets */ SELECT t.coll, t.id, t.doc
     FROM graph.nodes t
     WHERE t.org_id = $1 AND t.doc->>'orgId' = $1 AND NOT coalesce((t.doc->>'isDeleted')::boolean, false)
       AND (NOT coalesce((t.doc->>'isPlaceholder')::boolean, false) OR t.id = ANY($2::text[]))
+      AND NOT coalesce((t.doc->>'isDeletedAtSource')::boolean, false)
       AND t.coll IN ('records', 'recordGroups', 'apps') AND t.id = ANY($2::text[])"""
 _HIER_TYPES = ["PARENT_CHILD", "ATTACHMENT"]
 _CHUNK = 10_000
@@ -100,7 +110,8 @@ SELECT n.c, n.i, x.cid, x.deleted, x.rule, x.model,
     CASE WHEN $5::text[] IS NOT NULL THEN (SELECT coalesce(json_agg(json_build_array(e.from_coll, e.from_id, e.to_coll, e.to_id, e.doc->>'type')), '[]')::text FROM graph.edges e
        WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_id = n.i AND e.from_id = ANY($5::text[]) AND e.from_coll = ANY($6::text[])
          AND e.to_coll IN ('records', 'recordGroups')) END AS grants
-FROM n LEFT JOIN LATERAL (SELECT t.doc->>'connectorId' AS cid, coalesce((t.doc->>'isDeleted')::boolean, false) AS deleted, coalesce(t.doc->>'accessRule', 'OPEN') AS rule,
+FROM n LEFT JOIN LATERAL (SELECT t.doc->>'connectorId' AS cid,
+    coalesce((t.doc->>'isDeleted')::boolean, false) OR coalesce((t.doc->>'isDeletedAtSource')::boolean, false) AS deleted, coalesce(t.doc->>'accessRule', 'OPEN') AS rule,
     t.doc->>'permissionModel' AS model FROM graph.nodes t WHERE t.org_id = $1 AND t.coll = n.c AND t.id = n.i OFFSET 0) x ON true"""
 
 
@@ -141,7 +152,8 @@ async def _prefetch(tx: Tx, org: str, starts: list[Node], holders: list[str] | N
 
 # connectorId, deletion and access rule of nodes, every collection in one statement: each node by its primary key (LATERAL ... OFFSET 0), read under kg.reader.seeks: on a leaf
 # whose statistics do not know the org, the planner otherwise scans the whole leaf once per node.
-NODE_INFO = """/* pipeshub:graph.access_node_info */ SELECT k.c AS coll, n.id, n.doc->>'connectorId' AS cid, coalesce((n.doc->>'isDeleted')::boolean, false) AS deleted,
+NODE_INFO = """/* pipeshub:graph.access_node_info */ SELECT k.c AS coll, n.id, n.doc->>'connectorId' AS cid,
+    coalesce((n.doc->>'isDeleted')::boolean, false) OR coalesce((n.doc->>'isDeletedAtSource')::boolean, false) AS deleted,
     coalesce(n.doc->>'accessRule', 'OPEN') AS rule, n.doc->>'permissionModel' AS model
     FROM unnest($2::text[], $3::text[]) AS k(c, i) CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = k.c AND n.id = k.i OFFSET 0) n"""
 
@@ -286,7 +298,7 @@ Node = tuple[str, str]
 # The hierarchy parents of nodes ``$2``, each with its node info as ``NODE_INFO`` reads it (the parent by its primary key; ``found`` false: not in the graph), so a walk
 # learns the nodes of its next level with the edges that lead there instead of in a statement of their own.
 PARENTS = """/* pipeshub:graph.access_parents */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, p.id IS NOT NULL AS found, p.doc->>'connectorId' AS cid,
-    coalesce((p.doc->>'isDeleted')::boolean, false) AS deleted, coalesce(p.doc->>'accessRule', 'OPEN') AS rule, p.doc->>'permissionModel' AS model
+    coalesce((p.doc->>'isDeleted')::boolean, false) OR coalesce((p.doc->>'isDeletedAtSource')::boolean, false) AS deleted, coalesce(p.doc->>'accessRule', 'OPEN') AS rule, p.doc->>'permissionModel' AS model
     FROM graph.edges e LEFT JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.from_coll AND n.id = e.from_id OFFSET 0) p ON true
     WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.to_id = ANY($2::text[]) AND e.doc->>'relationshipType' = ANY($3::text[])"""
 
@@ -439,7 +451,8 @@ CHILDREN_OPEN = """/* pipeshub:graph.access_children_open */ SELECT e.from_coll,
         AND e.from_id COLLATE "C" = k.i COLLATE "C" AND e.doc->>'relationshipType' = ANY($4::text[])
       ORDER BY e.from_coll, e.from_id COLLATE "C", e.to_coll COLLATE "C", e.to_id COLLATE "C" OFFSET 0) e
     CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.to_coll AND n.id = e.to_id OFFSET 0) n
-    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false)"""
+    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false)
+    LIMIT $5"""
 # The hop rule of ``$5`` on the child's rule, whether it inherits from this parent and whether it is granted (``$6``), so a child the walk cannot take is
 # never read back.
 CHILDREN = """/* pipeshub:graph.access_children */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, n.doc->>'permissionModel' AS model, n.doc->>'connectorId' AS cid
@@ -456,10 +469,12 @@ CHILDREN = """/* pipeshub:graph.access_children */ SELECT e.from_coll, e.from_id
                                                      OR coalesce(n.doc->>'accessRule', 'OPEN') IN ('STRICT', 'OPEN')))
                   WHEN 'seed' THEN (coalesce(n.doc->>'accessRule', 'OPEN') = 'OPEN' AND (i.hit IS NOT NULL OR n.id = ANY($6::text[])))
                     OR (n.doc->>'accessRule' = 'PARENT_AND_GRANT' AND i.hit IS NOT NULL AND n.id = ANY($6::text[]))
-                  ELSE e.to_coll = 'recordGroups' END"""
+                  ELSE e.to_coll = 'recordGroups' END
+    LIMIT $7"""
 
 
-async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list[str], app_id: str = "") -> set[Node]:
+async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list[str], app_id: str = "", *,
+                cap: int | None = None) -> set[Node]:
     """The nodes below ``starts`` over hierarchy edges, a level at a time (``MAX_HOPS``, as the walks up). The statement holds the whole hop rule of
     ``mode`` (the child's rule, whether it inherits from its parent, whether it is granted), so a child the walk cannot take is never read back:
     ``app`` is ``_walk_app`` (not opened by the app), ``open`` is ``_walk_app`` of an app that opens everything (every live node),
@@ -471,14 +486,28 @@ async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list
         if not frontier:
             break
         found: list[tuple[Node, Node, str | None, str | None]] = []
+        new: set[Node] = set()
         for k in range(0, len(frontier), _CHUNK):
             pairs = frontier[k:k + _CHUNK]
+            # Bounded: a statement reads at most twice the nodes the cap leaves, so a parent with a million children is never
+            # read whole. Rows count edges (a child reached twice, or already seen, is a row more), so the cap is held to the
+            # new nodes and the statement gets room for repeats; a statement cut at its limit answers incomplete (only ever early).
+            left = None if cap is None else cap + 1 - len(reached) - len(new)
+            if left is not None and left <= 0:
+                raise ReachOverflow
+            limit = None if left is None else 2 * left
+            # LIMIT NULL reads every row.
             async with seeks(tx):
                 if mode == "open":
-                    rows = await tx.fetch(CHILDREN_OPEN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES)
+                    rows = await tx.fetch(CHILDREN_OPEN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, limit)
                 else:
-                    rows = await tx.fetch(CHILDREN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l)
+                    rows = await tx.fetch(CHILDREN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l, limit)
             found += [((r["from_coll"], r["from_id"]), (r["to_coll"], r["to_id"]), r["model"], r["cid"]) for r in rows]
+            if cap is not None:
+                new.update(c for _, c, _, _ in found[len(found) - len(rows):] if c not in seen)
+                if limit is not None and len(rows) >= limit:
+                    raise ReachOverflow
+                over_cap(cap, len(reached) + len(new))
         frontier = []
         for p, c, model, cid in found:
             if p in seen and c not in seen:
@@ -486,20 +515,23 @@ async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list
                 reached.add(c)
                 if not (model == "RECORD_GROUP_LEVEL" and cid == app_id):
                     frontier.append(c)
+        over_cap(cap, len(reached))      # a bounded walk stops a hop past its cap (groups count too: it only answers sooner)
     return reached
 
 
-async def records_below_app(tx: Tx, org: str, app_id: str, granted: set[str], *, opens: bool) -> set[str]:
+async def records_below_app(tx: Tx, org: str, app_id: str, granted: set[str], *, opens: bool, cap: int | None = None) -> set[str]:
     """Ids of the records ``from_app`` would take up to ``app_id`` (so ``accessible_rows`` admits them): the walk down from the app, with the hop rule
     of an app that opens everything (``opens``) or of one that does not. A record of another connector below it is only this app's to the caller to drop."""
-    return {i for c, i in await _down(tx, org, [("apps", app_id)], "open" if opens else "app", sorted(granted), app_id) if c == "records"}
+    return {i for c, i in await _down(tx, org, [("apps", app_id)], "open" if opens else "app", sorted(granted), app_id, cap=cap) if c == "records"}
 
 
-async def reachable_records(tx: Tx, org: str, access: dict[str, Any], app_ids: list[str]) -> tuple[set[str], dict[str, set[str]]]:
+async def reachable_records(tx: Tx, org: str, access: dict[str, Any], app_ids: list[str], *,
+                            cap: int | None = None) -> tuple[set[str], dict[str, set[str]]]:
     """Ids of the records of the record-level apps ``app_ids`` that an arm of ``accessible_rows`` could admit, found by walking down from what the
     user reaches: the app itself, the records and groups granted to them, and the groups that declare a scope. Never more than the arms: the final decision
     stays with ``accessible_rows``; this only keeps the candidates to what the user can reach, not to everything in the app. Also, per app, the part
-    that ``from_app`` itself reaches (``records_below_app``), which needs no further check."""
+    that ``from_app`` itself reaches (``records_below_app``), which needs no further check. With ``cap``, raises ``ReachOverflow`` once more than
+    ``cap`` nodes are reached (``record_filter_readable``)."""
     granted = Grants(g for ids in access["by_connector"].values() for g in ids)
     out: set[str] = set()
     sure: dict[str, set[str]] = {}
@@ -510,19 +542,22 @@ async def reachable_records(tx: Tx, org: str, access: dict[str, Any], app_ids: l
         info = await _info(tx, org, seeds)
         open_seeds = [n for n in seeds if (v := info.get(n)) and v["cid"] == app_id and not v["deleted"] and v["rule"] == "OPEN"]
         declared = await _declared_groups(tx, org, app_id)
-        sure[app_id] = await records_below_app(tx, org, app_id, granted, opens=False)
-        reached = {*open_seeds, *(("records", i) for i in sure[app_id]), *await _down(tx, org, open_seeds, "seed", sorted(granted))}
+        sure[app_id] = await records_below_app(tx, org, app_id, granted, opens=False, cap=cap)
+        reached = {*open_seeds, *(("records", i) for i in sure[app_id]), *await _down(tx, org, open_seeds, "seed", sorted(granted), cap=cap)}
         if declared:     # a declared group that is granted, or that the app reaches, opens the groups below it and what belongs to them
             ok = {g for g in declared if g in granted}
             rest = [g for g in declared if g not in ok]
             if rest:
                 ok |= {r["sid"] for r in await from_app(tx, org, rest, ["recordGroups"] * len(rest), [app_id] * len(rest), [False] * len(rest), granted)}
-            below = await _down(tx, org, [("recordGroups", g) for g in sorted(ok)], "group", [])
+            below = await _down(tx, org, [("recordGroups", g) for g in sorted(ok)], "group", [], cap=cap)
             groups = sorted({*ok, *(i for _, i in below)})
-            for r in await tx.fetch("""/* pipeshub:graph.access_group_members */ SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
-                AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' AND e.to_id = ANY($2::text[])""", org, groups):
+            members = await tx.fetch("""/* pipeshub:graph.access_group_members */ SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
+                AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' AND e.to_id = ANY($2::text[]) LIMIT $3""", org, groups, None if cap is None else cap + 1)
+            over_cap(cap, len(members))      # a cut list (rows, not records) answers incomplete
+            for r in members:
                 reached.add(("records", r["from_id"]))
         out |= {i for c, i in reached if c == "records"}
+        over_cap(cap, len(out))
     return out, sure
 
 

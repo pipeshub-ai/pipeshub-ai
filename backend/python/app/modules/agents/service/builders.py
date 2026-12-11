@@ -1651,12 +1651,12 @@ async def _assert_service_account_knowledge(
         is_licensed = await licensed()
     except Exception as e:
         raise AgentError(
-            "The licence couldn't be checked, so this agent can't be saved right now. Please try again in a moment.",
+            "The license couldn't be checked, so this agent can't be saved right now. Please try again in a moment.",
             status_code=503,
         ) from e
     if not is_licensed:
         raise InvalidRequestError(
-            f"Without a licence key, an agent that isn't bound to a service account searches as its creator, so it "
+            f"Without a license key, an agent that isn't bound to a service account searches as its creator, so it "
             f"can use only sources everyone in the organization can see. Remove {', '.join(gated)}, or bind the "
             "agent to a service account."
         )

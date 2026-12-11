@@ -97,6 +97,14 @@ class TestBuildCommentBlocks:
         assert len(blocks) == 1
         assert "alice" in blocks[0].name
 
+    async def test_system_note_on_an_issue_is_dropped(self) -> None:
+        c, helper = self._make_comments_helper()
+        notes = [_make_note("mentioned in issue secret/vault#3", "gitlab", system=True), _make_note("real", "bob")]
+        c.runtime.ds_call = AsyncMock(return_value=_ok_res(notes))
+
+        blocks, _ = await helper.build_comment_blocks("https://gitlab.com/ns/proj/-/issues/7", 0, _make_record())
+        assert [b.name for b in blocks] == ["Comment by bob on issue 7"]
+
     async def test_api_failure_raises_exception(self) -> None:
         c, helper = self._make_comments_helper()
         c.runtime.ds_call = AsyncMock(
@@ -173,20 +181,17 @@ class TestBuildMergeRequestCommentBlocks:
             )
         assert exc_info.value.status_code == HttpStatusCode.CONFLICT.value
 
-    async def test_system_comment_includes_system_label(self) -> None:
+    async def test_system_note_is_dropped_and_comment_kept(self) -> None:
         c, helper = self._make_mr_helper()
-        sys_note = _make_note("merged", "gitlab", system=True)
-        file_changes_res = _ok_res({"changes": []})
-
-        c.runtime.ds_call = AsyncMock(
-            side_effect=[_ok_res([sys_note]), file_changes_res]
-        )
-        record = _make_record()
+        sys_note = _make_note("mentioned in issue secret/vault#3", "gitlab", system=True)
+        comment = _make_note("looks good", "bob")
+        c.runtime.ds_call = AsyncMock(side_effect=[_ok_res([sys_note, comment]), _ok_res({"changes": []})])
 
         blocks, _ = await helper.build_merge_request_comment_blocks(
-            "https://gitlab.com/ns/proj/-/merge_requests/1", 0, record
+            "https://gitlab.com/ns/proj/-/merge_requests/1", 0, _make_record()
         )
-        assert any("System" in b.name for b in blocks)
+        assert [b.name for b in blocks] == ["Comment by bob on merge request 1"]
+        assert "secret/vault" not in blocks[0].data
 
     async def test_file_change_block_created_for_each_file(self) -> None:
         c, helper = self._make_mr_helper()
@@ -289,26 +294,6 @@ class TestMrCommentAdditionalPaths:
                 "https://gitlab.com/ns/proj/-/merge_requests/1", 0, record
             )
         assert exc_info.value.status_code == HttpStatusCode.FORBIDDEN.value
-
-    async def test_non_review_comment_no_username_system_naming(self) -> None:
-        """System comment without username uses 'System Comment on merge request' name."""
-        c, helper = self._make_mr_helper()
-        sys_note = MagicMock()
-        sys_note.body = "auto merged"
-        sys_note.system = True
-        sys_note.position = None
-        sys_note.author = {}  # no username
-        sys_note.updated_at = "2024-01-01T00:00:00Z"
-        sys_note.created_at = "2024-01-01T00:00:00Z"
-
-        file_changes_res = _ok_res({"changes": []})
-        c.runtime.ds_call = AsyncMock(side_effect=[_ok_res([sys_note]), file_changes_res])
-        record = _make_record()
-
-        blocks, _ = await helper.build_merge_request_comment_blocks(
-            "https://gitlab.com/ns/proj/-/merge_requests/1", 0, record
-        )
-        assert any("System Comment on merge request" in b.name for b in blocks)
 
     async def test_file_with_a_diff_is_built_without_a_content_fetch(self) -> None:
         """A file with a diff is never fetched, so a broken contents API cannot drop it."""

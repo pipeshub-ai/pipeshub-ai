@@ -46,6 +46,8 @@ def parse_id(nid: str) -> tuple[str, str] | None:
 
 
 class VisibilityPolicy:
+    allowed_edge_types = ALLOWED_EDGE_TYPES
+
     def __init__(
         self, graph_provider: IGraphDBProvider, org_id: str, access: RecordAccess, *,
         include_tests: bool = False,
@@ -72,7 +74,7 @@ class VisibilityPolicy:
         anchors = [a for a in c.anchors if a in shown]
         start = set(anchors)
         edges = [e for e in c.edges
-                 if e.type in ALLOWED_EDGE_TYPES and e.from_ in shown and e.to in shown
+                 if e.type in self.allowed_edge_types and e.from_ in shown and e.to in shown
                  and (e.from_ in start or e.to in start)]
         keep = start | {end for e in edges for end in (e.from_, e.to)}
         return replace(c, anchors=anchors, edges=edges, nodes=[n for n in c.nodes if n.id in keep])

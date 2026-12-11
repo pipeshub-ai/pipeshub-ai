@@ -45,7 +45,7 @@ def _store():
     store = MagicMock()
 
     @asynccontextmanager
-    async def transaction():
+    async def transaction(explicit=None):
         yield tx
 
     store.transaction = transaction

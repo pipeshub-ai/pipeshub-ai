@@ -379,6 +379,29 @@ def split_record_continuation(
     return None
 
 
+async def shared_connector_instances(graph_provider: "IGraphDBProvider", user_id: str, org_id: str) -> list[dict]:
+    """Personal connector instances other users shared with ``user_id``, which a chat may query read-only on their
+    owner's credentials (``app.utils.connector_instances.fetch_shared_connector_instances``). OSS: none; a personal
+    connector is its owner's alone."""
+    return []
+
+
+async def skill_offer_store(
+    graph: "IGraphDBProvider", org_id: str, viewers: tuple[str | None, ...], assigned: frozenset[str],
+    agent_key: str | None,
+) -> "GraphSkillStore":
+    """The store a run's skill offer reads (``skills.offer.offered_skills``): what a run of the agent ``agent_key``,
+    which assigns ``assigned``, by the person stamped under ``viewers`` may be offered. OSS: the person's own skills
+    and every skill the agent assigns."""
+    from app.agents.agent_loop.skills.graph_store import (
+        GraphSkillStore,
+        SkillVisibility,
+    )
+    from app.agents.agent_loop.skills.offer import OFFER_READER_IDENTITY
+
+    return GraphSkillStore(graph, org_id, OFFER_READER_IDENTITY, visibility=SkillVisibility.of(viewers, shared=assigned))
+
+
 def configure_app(app: "FastAPI", service: str) -> None:
     """Edition setup on a freshly built FastAPI app. `service` names the process. OSS: no-op."""
     pass

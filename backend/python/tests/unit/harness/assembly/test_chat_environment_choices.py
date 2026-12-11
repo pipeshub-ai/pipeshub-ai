@@ -51,7 +51,7 @@ async def _built(**run_fields: Any) -> _Stop:  # noqa: ANN401
         attachments=[], previous_conversations=[], knowledge=KnowledgeScope(), query="q", chat_mode="quick", timezone=None,
         prompt_time=None, locale=None, session_id="s", run_id="r", include_retrieval_context=False,
         keyword_search_budget=None, model=SimpleNamespace(model_name="m", model_key="k"),
-        answer_choice=None, chosen_record_ids=(), chosen_records_unavailable=False,
+        answer_choice=None, chosen_record_ids=(), chosen_records_unavailable=False, turn_filters={}, turn_time_range=None,
     )
     for name, value in run_fields.items():
         setattr(run, name, value)

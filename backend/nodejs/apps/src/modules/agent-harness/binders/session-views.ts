@@ -308,6 +308,9 @@ export const bindRunViews: HarnessBinder = ({
             content: context.container.get<RunContentService>(
               AGENT_HARNESS_RUN_CONTENT,
             ),
+            citations: context.container.get<SharedCitationService>(
+              AGENT_HARNESS_SHARED_CITATIONS,
+            ),
             logger,
           }),
       )

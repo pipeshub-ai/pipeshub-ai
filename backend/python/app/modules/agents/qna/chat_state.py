@@ -13,6 +13,10 @@ from app.modules.agents.context.told_files import PICKED_FILES_KEY
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.code_graph.connectors import agent_knowledge_has_code_connector
 from app.modules.retrieval.retrieval_service import RetrievalService
+from app.modules.retrieval.turn_filters import (
+    TURN_TIME_RANGE_KEY,
+    TURN_TIME_RANGE_STATE_KEY,
+)
 from app.modules.transformers.blob_storage import BlobStorage
 from app.services.graph_db.interface.graph_db_provider import (
     SELECTION_FILTER_KEYS,
@@ -237,6 +241,7 @@ class ChatState(TypedDict):
     # the keyword (grep) pattern match after its semantic results; None or
     # "full" waits for all of it. See `pattern_match_wait_budget`.
     keyword_search_budget: str | None
+    turn_time_range: dict[str, int] | None
     # `ChatQuery.codeVectorScope`: "summary" searches a code file by its record-summary point alone. None or "units": every point.
     code_vector_scope: str | None
     # Set by whatever sets up the request, before any tool runs: when True and the review of a knowledge call's
@@ -811,6 +816,8 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
             chat_query.get("keyword_search_budget")
             or chat_query.get("keywordSearchBudget")
         ),
+        # The turn's dates (``turn_filters``): every knowledge search of the turn stays inside them.
+        TURN_TIME_RANGE_STATE_KEY: chat_query.get(TURN_TIME_RANGE_KEY),
         "code_vector_scope": (
             chat_query.get("code_vector_scope")
             or chat_query.get("codeVectorScope")

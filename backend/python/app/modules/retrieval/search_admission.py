@@ -87,6 +87,9 @@ class SearchAdmission:
     #: A search on a caller's behalf: the caller (``caller_user_id``) bounds what the principal's access admits.
     caller_user_id: str | None = None
     caller_bound: bool = False
+    #: Under people the enumerated scope is the reader-checked map: a hit counts only through the very record it
+    #: names, never through another copy of its content (``RetrievalService._keep_permitted_hits``).
+    record_exact: bool = False
     #: The record-id path: the enumerated ``{vrid: recordId}`` scope and what of it publications disclose.
     #: None on the container path.
     enumerated: Mapping[str, str] | None = None
@@ -145,9 +148,12 @@ class SearchAdmission:
             self.user_key, self.org_id,
             scope_connector_ids=self.connector_ids,
             scopes=self.scopes,
+            record_exact=self.record_exact,
         )
         if self.caller_bound:
-            records = await service._within_caller_access(records, self.caller_user_id, self.org_id)
+            records = await service._within_caller_access(
+                records, self.caller_user_id, self.org_id, record_exact=self.record_exact,
+            )
         published = await service._published_hits(
             hits, enumerated, self.published_via, self.scopes, self.org_id,
         )

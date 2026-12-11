@@ -165,7 +165,7 @@ class TestEveryRecordNamingChannel:
             UnindexedMatch("r-u_ok", "Plan", 0.9, "QUEUED", virtual_record_id="u_ok"),
         ]
         with Rendering(), patch(f"{SEARCH}.load_entity_access_context", AsyncMock(return_value=MagicMock())), \
-                patch(f"{SEARCH}.find_unindexed_matches", AsyncMock(return_value=titles)):
+                patch(f"{SEARCH}.find_title_matches", AsyncMock(return_value=titles)):
             text = await execute_search(state, "q")
         assert seen[0].unindexed == ("u_old", "u_ok")
         assert "r-u_ok" in text
@@ -201,7 +201,7 @@ class TestEveryRecordNamingChannel:
         state = search_state(world(), entity_vector_store=object())
         titles = [UnindexedMatch("r-bare", "Bare record", 0.9, "QUEUED")]
         with Rendering(), patch(f"{SEARCH}.load_entity_access_context", AsyncMock(return_value=MagicMock())), \
-                patch(f"{SEARCH}.find_unindexed_matches", AsyncMock(return_value=titles)):
+                patch(f"{SEARCH}.find_title_matches", AsyncMock(return_value=titles)):
             text = await execute_search(state, "q")
         assert seen[0].unindexed == ()
         assert "r-bare" in text

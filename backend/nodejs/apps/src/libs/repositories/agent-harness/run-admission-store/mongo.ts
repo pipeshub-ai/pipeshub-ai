@@ -155,6 +155,7 @@ import {
 import { envFlag } from '../../../utils/env-flags';
 import { RunKeyDigest } from '../../../../modules/agent-harness/domain/run-key-digest';
 import { platformRunKeyDigest } from '../../../../modules/agent-harness/adapters/crypto/platform-run-key-digest';
+import { appliedScopeOf } from '../../../../modules/enterprise_search/utils/stored-scope';
 
 const activeSessionKey = (orgId: string, sessionId: string): string =>
   JSON.stringify([orgId, sessionId]);
@@ -450,9 +451,7 @@ export class MongoRunAdmissionStore
         let input = command.input;
         let turn: UserTurn = {
           query: command.input.query,
-          ...(command.input.appliedFilters !== undefined
-            ? { appliedFilters: command.input.appliedFilters }
-            : {}),
+          ...appliedScopeOf(command.input),
           chatMode: command.input.model.chatMode,
           attachments: command.input.attachments,
           ...(command.input.command !== undefined

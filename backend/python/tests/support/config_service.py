@@ -48,6 +48,7 @@ RIG_PLATFORM_FLAGS: dict[str, bool] = {
     CONFIG.ENABLE_KB_PUSH: False,
     # Off, as it ships: a rig's tool list has no schedule_create unless a case turns scheduled runs on.
     CONFIG.ENABLE_SCHEDULED_RUNS: False,
+    CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW: False,
 }
 
 

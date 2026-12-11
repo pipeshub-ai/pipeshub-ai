@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pytest
+from fastapi import HTTPException
 from gitlab_server_fake import FakeGitLab, SeenRequest, parse_time
 from gitlab_world import ALICE, BOB, WEB, build_acme, web_issue_ids, web_mr_ids
 
@@ -261,3 +263,132 @@ async def test_a_merge_request_that_fails_to_save_is_retried_on_the_next_sync(ha
     db.fail_lookup_for = set()
     await harness.sync()
     assert set(db.by_type("PULL_REQUEST")) == web_mr_ids(1, 2, 3)
+
+
+# ---------------------------------------------------------------------------
+# A group or subgroup whose path holds the words issues / merge_requests
+# ---------------------------------------------------------------------------
+
+NS_PROJ = 13
+
+
+def _project_under(gitlab: FakeGitLab, path: str) -> None:
+    build_acme(gitlab)
+    parts = path.split("/")
+    for i in range(2, len(parts)):
+        gitlab.add_group("/".join(parts[:i]))
+    gitlab.add_project(NS_PROJ, path, members={BOB: 10}, files={"a.txt": "x"})
+
+
+async def _stream_text(connector, record) -> str:
+    import json
+
+    raw = b"".join(
+        [c if isinstance(c, bytes) else c.encode() async for c in (await connector.stream_record(record)).body_iterator]
+    )
+    return json.dumps(json.loads(raw)["block_groups"])
+
+
+async def test_an_issue_in_a_namespace_with_issues_and_a_number_streams_its_own_content(harness, gitlab, db) -> None:
+    _project_under(gitlab, "acme/issues/2024/web")
+    gitlab.add_issue(NS_PROJ, 7, "Seven", "2026-09-01T10:00:00Z", author=ALICE, description="SEVEN-BODY")
+    gitlab.add_issue(NS_PROJ, 2024, "Other", "2026-09-02T10:00:00Z", author=ALICE, description="OTHER-BODY",
+                     confidential=True)
+    harness.set_sync_filter("project_ids", "in", ["acme/issues/2024/web"])
+    connector = await harness.sync()
+
+    text = await _stream_text(connector, db.records[str(NS_PROJ * 1000 + 7)])
+    assert "SEVEN-BODY" in text
+    assert "OTHER-BODY" not in text
+
+
+async def test_a_merge_request_in_such_a_namespace_streams_its_own_content(harness, gitlab, db) -> None:
+    _project_under(gitlab, "acme/merge_requests/2024/web")
+    gitlab.add_merge_request(NS_PROJ, 3, "Three", "2026-09-01T10:00:00Z", description="THREE-BODY")
+    gitlab.add_merge_request(NS_PROJ, 2024, "Other", "2026-09-02T10:00:00Z", description="OTHER-BODY")
+    harness.set_sync_filter("project_ids", "in", ["acme/merge_requests/2024/web"])
+    connector = await harness.sync()
+
+    text = await _stream_text(connector, db.records[str(NS_PROJ * 100000 + 3)])
+    assert "THREE-BODY" in text
+    assert "OTHER-BODY" not in text
+
+
+async def test_every_issue_streams_when_a_group_is_simply_named_issues(harness, gitlab, db) -> None:
+    _project_under(gitlab, "acme/issues/web")
+    for iid in (1, 2, 3):
+        gitlab.add_issue(NS_PROJ, iid, f"Issue {iid}", f"2026-09-0{iid}T10:00:00Z", author=ALICE, description=f"BODY-{iid}")
+    harness.set_sync_filter("project_ids", "in", ["acme/issues/web"])
+    connector = await harness.sync()
+
+    assert set(db.by_type("TICKET")) == {str(NS_PROJ * 1000 + i) for i in (1, 2, 3)}
+    for iid in (1, 2, 3):
+        assert f"BODY-{iid}" in await _stream_text(connector, db.records[str(NS_PROJ * 1000 + iid)])
+
+
+async def test_the_deletion_check_removes_nothing_live_in_such_a_namespace(harness, gitlab, db) -> None:
+    _project_under(gitlab, "acme/issues/2024/web")
+    for iid in (7, 8, 2024):
+        gitlab.add_issue(NS_PROJ, iid, f"Issue {iid}", f"2026-09-0{iid % 9 + 1}T10:00:00Z", author=ALICE)
+    harness.set_sync_filter("project_ids", "in", ["acme/issues/2024/web"])
+    await harness.sync()
+    live = {str(NS_PROJ * 1000 + i) for i in (7, 8, 2024)}
+    assert live <= set(db.by_type("TICKET"))
+
+    gitlab.projects[NS_PROJ].issues = [i for i in gitlab.projects[NS_PROJ].issues if i["iid"] != 8]  # 8 deleted
+    await harness.sync()
+    await harness.sync()
+
+    remaining = set(db.by_type("TICKET"))
+    assert str(NS_PROJ * 1000 + 7) in remaining and str(NS_PROJ * 1000 + 2024) in remaining
+    assert str(NS_PROJ * 1000 + 8) not in remaining
+
+
+async def test_the_deletion_check_removes_nothing_live_among_merge_requests_in_such_a_namespace(
+    harness, gitlab, db
+) -> None:
+    _project_under(gitlab, "acme/merge_requests/5/web")
+    for iid in (1, 2, 3):
+        gitlab.add_merge_request(NS_PROJ, iid, f"M{iid}", f"2026-09-0{iid}T10:00:00Z")
+    harness.set_sync_filter("project_ids", "in", ["acme/merge_requests/5/web"])
+    await harness.sync()
+    gitlab.projects[NS_PROJ].merge_requests = [m for m in gitlab.projects[NS_PROJ].merge_requests if m["iid"] != 3]
+    await harness.sync()
+    await harness.sync()
+
+    remaining = set(db.by_type("PULL_REQUEST"))
+    assert {str(NS_PROJ * 100000 + 1), str(NS_PROJ * 100000 + 2)} <= remaining
+    assert str(NS_PROJ * 100000 + 3) not in remaining
+
+
+@pytest.mark.parametrize("kind", ["TICKET", "PULL_REQUEST"])
+async def test_a_record_whose_url_has_no_item_number_streams_a_400(harness, gitlab, db, kind) -> None:
+    build_acme(gitlab)
+    gitlab.add_issue(WEB, 1, "I1", "2026-09-01T10:00:00Z", author=ALICE)
+    gitlab.add_merge_request(WEB, 1, "M1", "2026-09-01T10:00:00Z")
+    connector = await harness.sync()
+    record = next(iter(db.by_type(kind).values()))
+    bad = record.model_copy(update={"weburl": "https://gitlab.example.com/acme/web/-/commits/abc"})
+
+    with pytest.raises(HTTPException) as err:
+        await connector.stream_record(bad)
+    assert err.value.status_code == 400
+    # A 4xx detail reaches the caller: it names no stored path.
+    assert "acme/web" not in str(err.value.detail) and "commits" not in str(err.value.detail)
+    assert isinstance(err.value.__cause__, ValueError)
+
+
+async def test_a_live_issue_is_never_removed_when_the_namespace_number_is_no_issue(harness, gitlab, db) -> None:
+    """No issue 2024 exists; one other issue is deleted. The check removes that one and no live issue."""
+    _project_under(gitlab, "acme/issues/2024/web")
+    for iid in (7, 8, 9):
+        gitlab.add_issue(NS_PROJ, iid, f"Issue {iid}", f"2026-09-0{iid - 6}T10:00:00Z", author=ALICE)
+    harness.set_sync_filter("project_ids", "in", ["acme/issues/2024/web"])
+    await harness.sync()
+    gitlab.projects[NS_PROJ].issues = [i for i in gitlab.projects[NS_PROJ].issues if i["iid"] != 9]
+    await harness.sync()
+    await harness.sync()
+
+    remaining = set(db.by_type("TICKET"))
+    assert {str(NS_PROJ * 1000 + 7), str(NS_PROJ * 1000 + 8)} <= remaining
+    assert str(NS_PROJ * 1000 + 9) not in remaining

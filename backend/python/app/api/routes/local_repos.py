@@ -294,7 +294,7 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
     counts = {"total": total, "notStarted": by.get("NOT_STARTED", 0), "queued": by.get("QUEUED", 0),
               "inProgress": by.get("IN_PROGRESS", 0), "completed": by.get("COMPLETED", 0), "failed": by.get("FAILED", 0)}
     counts["skipped"] = max(0, total - sum(counts[k] for k in ("notStarted", "queued", "inProgress", "completed", "failed")))
-    # One file that cannot be processed (a corrupt image, say) must not fail the repository (it is failed only when nothing was indexed), but it makes it "partial", not "ready".
+    # One file that cannot be processed (a corrupt image, say) must not fail the repository (it is failed only when nothing was indexed).
     state = ("failed" if counts["failed"] and not counts["completed"] and not (counts["notStarted"] + counts["queued"] + counts["inProgress"])
              else "indexing" if counts["notStarted"] + counts["queued"] + counts["inProgress"] else "ready")
     out: dict[str, Any] = {"indexing": counts}
@@ -313,9 +313,11 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
     if state == "ready" and files_pushed and not total:
         state = "indexing"  # records of the synced files are not visible yet: never "ready" with nothing to read
     if state == "ready" and counts["failed"]:
-        # Searchable, but never "ready" while a record is FAILED: it is missing from the index.
-        state = "partial"
-        out["note"] = f"{counts['failed']} file(s) failed to index and cannot be searched; the rest is ready."
+        # FAILED is an outcome (retries happen before it; only "Reindex failed" reopens it), so it cannot hold the
+        # repository short of ready: the note says what is missing.
+        out["note"] = (f"{counts['failed']} file(s) could not be indexed: one never indexed cannot be searched, one indexed before "
+                       "may still serve its earlier copy. "
+                       f"GET /local-repos/{{repoKey}} lists up to {FAILED_FILES_SHOWN} in failedFiles with the reason.")
     if failed_files and counts["failed"]:
         # Only on the one repo's GET: the read is not served by an index on every store, so the list and the PUT answers,
         # which clients poll, do not pay for it. raise_on_error and read_or_503: an unreadable graph is a 503, never "no
