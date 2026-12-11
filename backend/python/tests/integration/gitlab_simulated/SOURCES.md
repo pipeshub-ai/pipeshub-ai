@@ -38,6 +38,7 @@ Only GET requests and one GraphQL read query were sent. The 2026-10-24 rows come
 | Guest reads issues. Planner (15) and up read confidential issues and internal notes. The author and assignees of a confidential issue read it too | GitLab permissions docs; MR 257800 (Planner has `read_internal_note`) | High |
 | Code and merge requests of a private project need Reporter (20) and up. Public and internal projects: any reader | GitLab permissions docs | High |
 | Notes carry `internal` (and the older `confidential`) | GitLab source `lib/api/entities/note.rb`. Live: both keys present | High |
+| Notes lists take `activity_filter`: `only_comments` returns user notes, `only_activity` system notes, `all_notes` (default) both | docs.gitlab.com/api/notes (issue and merge request notes lists) | High |
 | A new comment moves the issue's `updated_at` | Live: in 12 recent gitlab-org/gitlab issues the newest user note was within ~1 s before the issue's `updated_at`. Switch `note_bumps_issue` | High for new comments. Medium for edits and deletions (not observed separately) |
 | `updated_after` / `updated_before` / `created_*` are inclusive ("on or after") | docs/issues.md | High |
 | Offset pages (`page=N`), with `x-next-page`, `x-total`, `Link` headers | docs/rest__index.md. Live headers on gitlab.com | High |
