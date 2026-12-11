@@ -37,6 +37,7 @@ from app.utils.aimodels import (
     ModelSettingsError,
     STTProvider,
     TTSProvider,
+    configured_region,
     get_default_embedding_model,
     get_embedding_model,
     get_generator_model,
@@ -920,7 +921,7 @@ def _unknown_provider_refusal(model_type: str, config: dict) -> JSONResponse | N
     kind = _PROVIDER_KIND.get(model_type, "model")
     return _config_error(
         f"PipesHub doesn't support this {kind} provider. Choose another provider, then try again.",
-        config, model, error_code="invalid_settings",
+        {**config, "provider": None}, model, error_code="invalid_settings",
     )
 
 
@@ -2104,7 +2105,7 @@ async def _probe_image_embedding(
                 api_key=configuration.get("apiKey"),
                 base_url=configured_base_url(provider, configuration),
                 locality=embedding_config.get("locality"),
-                region_name=str(configuration.get("region") or "").strip() or None,
+                region_name=configured_region(provider, configuration),
                 aws_access_key_id=configuration.get("awsAccessKeyId"),
                 aws_secret_access_key=configuration.get("awsAccessSecretKey"),
                 # A request body carries no model entry, so it is unstamped.

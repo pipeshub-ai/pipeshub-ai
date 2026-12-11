@@ -759,6 +759,16 @@ def bedrock_region(configuration: Mapping[str, Any]) -> str | None:
     return str(botocore.session.get_session().get_config_variable("region") or "").strip() or None
 
 
+def configured_region(provider: str | None, configuration: Mapping[str, Any] | None) -> str | None:
+    """The region a model of *provider* is built for: Bedrock's as ``bedrock_region`` resolves it, any other
+    provider's saved region with blanks treated as none."""
+    if not configuration:
+        return None
+    if provider == EmbeddingProvider.AWS_BEDROCK.value:
+        return bedrock_region(configuration)
+    return str(configuration.get("region") or "").strip() or None
+
+
 def _create_bedrock_client(
     configuration: Mapping[str, Any], *, allow_ambient: bool, service_name: str = "bedrock-runtime",
     sdk_retries: int | None = None,

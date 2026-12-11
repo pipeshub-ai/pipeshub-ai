@@ -9,11 +9,15 @@ that read as PipesHub's fault. Clearing the key while editing a model sends "".
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.api.routes import health
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _request() -> MagicMock:
@@ -156,7 +160,7 @@ async def test_the_bulk_routes_refuse_a_missing_endpoint_the_same_way() -> None:
 
 
 @pytest.fixture
-def no_server_region(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # noqa: ANN001
+def no_server_region(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A server whose environment and AWS config file name no region."""
     for name in ("AWS_DEFAULT_REGION", "AWS_REGION", "AWS_PROFILE"):
         monkeypatch.delenv(name, raising=False)
@@ -209,8 +213,9 @@ async def test_a_provider_this_server_does_not_know_is_refused_with_a_400(model_
     body = json.loads(response.body)
     assert body["details"]["error_code"] == "invalid_settings"
     assert body["message"].startswith("PipesHub doesn't support this ")
+    assert body["details"]["provider"] is None
     if isinstance(provider, str) and provider:
-        assert provider not in body["message"]
+        assert provider not in response.body.decode()
 
 
 async def test_the_batch_checks_refuse_an_unknown_provider_too() -> None:
