@@ -46,7 +46,9 @@ const own = { suppressErrorToast: pageHandlesFailure };
 export const GraphApi = {
   async expand(body: ExpandRequest, signal?: AbortSignal): Promise<ExpandResponse> {
     const { data } = await apiClient.post<ExpandResponse>(`${BASE_URL}/expand`, body, { signal, ...own });
-    return { ...data, nodes: (data.nodes ?? []).map(readableNode) };
+    // An answer without its links or its page is not a graph: fail it like any failed read, so the view says so and offers a retry.
+    if (!data || !Array.isArray(data.edges) || !data.page) throw new Error('Malformed graph response');
+    return { ...data, nodes: (data.nodes ?? []).map(readableNode), anchors: data.anchors ?? [] };
   },
 
   async resolve(body: ResolveRequest, signal?: AbortSignal): Promise<ResolveResponse> {
@@ -60,6 +62,30 @@ export const GraphApi = {
   },
 
   /** Identifier search only: its hits carry the address (repo, file, qualified name) that resolve turns into a node. */
+  /** Functions and methods nothing else in the repository calls: the places a graph can start. */
+  async entryPoints(repo: string, signal?: AbortSignal): Promise<{ qualified_name: string; file_path: string; reason?: string }[]> {
+    const { data } = await apiClient.post<{ entry_points?: { qualified_name?: string; file_path?: string; reason?: string }[] }>(
+      `${CODE_URL}/entry-points`,
+      { repo, limit: 12 },
+      { signal, ...own },
+    );
+    return (data?.entry_points ?? []).filter((p): p is { qualified_name: string; file_path: string; reason?: string } =>
+      Boolean(p.file_path && p.qualified_name));
+  },
+
+  /** The files and folders at one path in a repository. `select` is `/` for the root, or `src/` for a folder. */
+  async repoListing(repo: string, select: string, signal?: AbortSignal): Promise<{ files: { path: string }[]; directories: { path: string; select: string; files: number }[] }> {
+    const { data } = await apiClient.post<{ files?: { path?: string }[]; directories?: { path?: string; select?: string; files?: number }[] }>(
+      `${CODE_URL}/query`,
+      { repo, select, limit: 20 },
+      { signal, ...own },
+    );
+    return {
+      files: (data?.files ?? []).filter((f): f is { path: string } => Boolean(f.path)),
+      directories: (data?.directories ?? []).filter((d): d is { path: string; select: string; files: number } => Boolean(d.path && d.select)),
+    };
+  },
+
   async search(body: SearchRequest, signal?: AbortSignal): Promise<SearchMatches> {
     const { data } = await apiClient.post<{ matches?: SearchMatch[]; truncated?: boolean }>(
       `${CODE_URL}/search`,
@@ -85,6 +111,20 @@ export const GraphApi = {
     );
     const block = data?.blocks?.[0];
     return block ? { startLine: block.start_line, code: block.code, webUrl: data.web_url } : null;
+  },
+
+  async knowledgeSearch(query: string, signal?: AbortSignal): Promise<{ id: string; label?: string }[]> {
+    const { data } = await apiClient.post<{ nodes?: { id: string; label?: string }[] }>(
+      `${BASE_URL}/search`, { source: 'knowledge', query, limit: 20 }, { signal, ...own },
+    );
+    return data?.nodes ?? [];
+  },
+
+  async accessPath(nodeId: string, signal?: AbortSignal): Promise<{ nodes: { id: string; label?: string }[] }> {
+    const { data } = await apiClient.post<{ nodes?: { id: string; label?: string }[] }>(
+      `${BASE_URL}/access-path`, { source: 'knowledge', nodeId }, { signal, ...own },
+    );
+    return { nodes: data?.nodes ?? [] };
   },
 
   async revalidate(body: RevalidateRequest, signal?: AbortSignal): Promise<RevalidateResponse> {

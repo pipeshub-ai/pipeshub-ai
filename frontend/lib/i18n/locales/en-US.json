@@ -8503,6 +8503,7 @@
       "partial": "Some link groups couldn't load. Try again."
     },
     "title": "Code graph",
+    "knowledgeTitle": "Knowledge graph",
     "ui": {
       "back": "Back",
       "forward": "Forward",
@@ -8572,8 +8573,21 @@
       "relationshipsHint": "Click one to show only those links.",
       "familiesLabel": "Links shown",
       "moreRow": "Show more",
+      "loadMore": "Load more",
+      "moreCount": "+{{n}} more",
+      "help": "About this view",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "Graph",
+      "hideDetails": "Hide details",
+      "showDetails": "Show details",
+      "backHint": "The node you opened before this one",
+      "forwardHint": "The node you opened after this one",
+      "collapse": "Collapse",
+      "includeTestsShort": "Tests",
+      "nodeMenu": "node menu",
+      "rightClick": "Right click",
+      "zoomTo": "Zoom to node"
     },
     "capped": "The picture shows only part of this view. The table lists everything.",
     "crowded": "This view is getting crowded. Narrow it with filters.",
@@ -8661,6 +8675,58 @@
       "CONTAINS": {
         "out": "contains",
         "in": "inside"
+      },
+      "PARENT_CHILD": {
+        "out": "contains",
+        "in": "inside"
+      },
+      "userAppRelation": {
+        "out": "has access to",
+        "in": "accessed by"
+      },
+      "memberOf": {
+        "out": "member of",
+        "in": "has member"
+      },
+      "mentionsEntity": {
+        "out": "mentions",
+        "in": "mentioned by"
+      },
+      "belongsToTopic": {
+        "out": "belongs to topic",
+        "in": "topic of"
+      },
+      "belongsToCategory": {
+        "out": "belongs to category",
+        "in": "category of"
+      },
+      "belongsToLanguage": {
+        "out": "belongs to language",
+        "in": "language of"
+      },
+      "belongsToDepartment": {
+        "out": "belongs to department",
+        "in": "department of"
+      },
+      "ATTACHMENT": {
+        "out": "has attachment",
+        "in": "attached to"
+      },
+      "SIBLING": {
+        "out": "sibling of",
+        "in": "sibling of"
+      },
+      "LINKED_TO": {
+        "out": "linked to",
+        "in": "linked from"
+      },
+      "CREATED_BY": {
+        "out": "created by",
+        "in": "creator of"
+      },
+      "AUTHORED_BY": {
+        "out": "authored by",
+        "in": "author of"
       }
     },
     "code": {
@@ -8668,7 +8734,15 @@
       "loading": "Loading the code…",
       "failed": "The code couldn't be loaded.",
       "open": "Open in the repository",
-      "atLine": "The code at line {{n}}"
+      "atLine": "The code at line {{n}}",
+      "lead": "You do not need to know a name. Open a starting point below and the graph is drawn from there.",
+      "noRepos": "No repository is synced yet. Connect a code repository, wait for its sync, then return here.",
+      "finding": "Finding where this repository starts…",
+      "noStart": "Nothing in this repository can be opened yet.",
+      "optionalSearch": "If you already know a name, you can search for it.",
+      "directions": "Both shows what this uses and what uses it. Used by shows only the code that uses it. Uses shows only the code it uses. The browser's Back and Forward return to nodes you have already centred.",
+      "searchTitle": "Find code",
+      "startTitle": "Or start from a repository"
     },
     "path": {
       "start": "Find how it connects",
@@ -8681,6 +8755,51 @@
       "none": "No path of up to 6 steps joins these two in the code you can see.",
       "limited": "The search stopped before it could check every link, and found no path within what it checked. The two may still be joined further out.",
       "back": "Back to the graph"
+    },
+    "knowledge": {
+      "why": "Why can I see this?",
+      "step": "Step",
+      "tab": "Knowledge",
+      "codeTab": "Code",
+      "lead": "Start from yourself or a search. The picture grows one step at a time.",
+      "search": "Search records, people, topics",
+      "finding": "Finding…",
+      "find": "Find",
+      "me": "Me",
+      "apps": "Start from an app",
+      "none": "Nothing you can read matches.",
+      "searchFailed": "Search could not be completed.",
+      "related": "Related",
+      "relatedLoading": "Looking up neighbours…",
+      "relatedFailed": "Neighbours could not be loaded.",
+      "relatedEmpty": "Nothing else you can read is one step away.",
+      "open": "Open in graph",
+      "group": {
+        "in": "Links in",
+        "out": "Links out"
+      },
+      "links": "Links",
+      "folder": "folder",
+      "file": "file",
+      "emptyNode": "Nothing inside this yet.",
+      "connector": {
+        "KB": "collection"
+      },
+      "kind": {
+        "record_group": "group",
+        "topic": "topic",
+        "category": "category",
+        "subcategory": "subcategory",
+        "department": "department",
+        "language": "language",
+        "named_entity": "named entity",
+        "user": "person",
+        "person": "person",
+        "team": "team",
+        "group": "group",
+        "role": "role"
+      },
+      "retry": "Try again"
     }
   },
   "accessNotice": {

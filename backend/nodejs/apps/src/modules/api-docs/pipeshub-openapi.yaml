@@ -23726,6 +23726,7 @@ components:
             - ENABLE_ARTIFACT_READ_SHADOW (advanced): Also read those files when a record is read and compare them with the stored record; answers still come from the stored record (default: false)
             - ENABLE_ARTIFACT_READ (advanced): Read those files instead of the stored record, falling back to the stored record (default: false)
             - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
+            - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the permission-aware knowledge graph beside the code graph (default: false)
           example:
             ENABLE_BETA_CONNECTORS: false
             ENABLE_SKILLS: true
@@ -24665,7 +24666,7 @@ components:
             ENABLE_NAMED_ENTITY_EXTRACTION, ENABLE_ARTIFACT_WRITE,
             ENABLE_ARTIFACT_READ_SHADOW, ENABLE_ARTIFACT_READ, ENABLE_USER_CONTEXT, ENABLE_RECORD_PREVIEW_CACHE,
             ENABLE_KH_SCOPE_LISTING, KNOWLEDGE_GRAPH_TOOLS, KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
-            KNOWLEDGE_GRAPH_RECORD_QUERY.
+            KNOWLEDGE_GRAPH_RECORD_QUERY, ENABLE_KNOWLEDGE_GRAPH_VIEW.
             ENABLE_BETA_CONNECTORS is hidden and never listed here.
           example: "ENABLE_MCP"
         label:
@@ -32419,6 +32420,14 @@ components:
         The upload is past one of this route's limits (`HTTP_PAYLOAD_TOO_LARGE`): a file over the size
         limit, more files than allowed, too many form fields or parts, or the whole request over its byte
         cap. Refused while the body is read, before the handler runs (see Uploads in the introduction).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    GraphForbidden:
+      description: >-
+        The bearer token is an OAuth access token without the scope the `source` requires, or `source` is
+        `knowledge` and the Knowledge Graph is turned off in Labs (`ENABLE_KNOWLEDGE_GRAPH_VIEW`).
       content:
         application/json:
           schema:
@@ -88615,6 +88624,7 @@ paths:
         - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: Those tools also find colleagues, companies and extracted named entities (default: true)
         - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
         - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
+        - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the permission-aware knowledge graph beside the code graph (default: false)
 
         `agentHarness` is optional; when omitted the stored value is kept.
 
@@ -99607,7 +99617,7 @@ paths:
         `page.nextCursor`: an opaque offset into the same deterministic walk, so a cursor from another request
         is harmless; a malformed one is `400`. Paging ends about 5,100 rows into one walk: past that `page.truncated`
         stays true with no `page.nextCursor`. `page.incomplete` is true only when the scan budget ran out before
-        every edge was seen. The scope is the source's own: `code:read` for `code`. A failed access check or store
+        every edge was seen. The scope is the source's own: `code:read` for `code`, `kb:read` for `knowledge`. A failed access check or store
         read is `503`, never an empty graph. Large bodies are gzip-compressed when the client accepts it.
         Answers are never cached (`Cache-Control: private, no-store`).
 
@@ -99624,7 +99634,7 @@ paths:
               type: object
               required: [source, nodeIds]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 nodeIds: { type: array, minItems: 1, maxItems: 20, items: { type: string, minLength: 1, maxLength: 200 } }
                 direction: { type: string, enum: [inbound, outbound, any], default: any }
                 edgeTypes:
@@ -99655,7 +99665,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '404':
           description: No anchor is readable. The same answer for hidden and missing anchors.
           content:
@@ -99676,6 +99686,8 @@ paths:
         - Code Graph
       summary: Find the graph node for a code symbol or file
       description: |
+        With `source: knowledge` the scope is `kb:read`; with `source: code` it is `code:read`.
+
         Turns the address a code search hit or a record page has into a node id for `/graph/expand`. Give
         `recordId`, or `repo` and `filePath`. With `qualifiedName` the answer is that symbol; without it, the
         file's first definition. A hit in test code needs `includeTests: true`. Anything the caller cannot read
@@ -99693,11 +99705,12 @@ paths:
               type: object
               required: [source]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 repo: { type: string, maxLength: 300, description: 'owner/name, name, or <connector>:owner/name' }
                 recordId: { type: string, minLength: 1, maxLength: 200 }
                 filePath: { type: string, minLength: 1, maxLength: 2000 }
                 qualifiedName: { type: string, minLength: 1, maxLength: 2000 }
+                virtualRecordId: { type: string, minLength: 1, maxLength: 200, description: "`knowledge` only." }
                 includeTests: { type: boolean, default: false }
       responses:
         '200':
@@ -99721,7 +99734,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '404':
           description: Nothing readable matches. The same answer for hidden and missing.
           content:
@@ -99798,7 +99811,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '404':
           description: An end is not readable. The same answer for hidden and missing.
           content:
@@ -99813,12 +99826,178 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           $ref: '#/components/responses/CodeGraphUnavailable'
+  /code-graph/entry-points:
+    post:
+      tags:
+        - Code Graph
+      summary: List places to start reading a repository
+      description: |
+        Starting points for a repository's code graph.
+      operationId: listCodeGraphEntryPoints
+      security:
+        - bearerAuth: []
+        - oauth2: [code:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                repo: { type: string, maxLength: 300 }
+                include_tests: { type: boolean, default: false }
+                limit: { type: integer, minimum: 1, maximum: 200 }
+      responses:
+        '200':
+          $ref: '#/components/responses/CodeToolResult'
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
+        '404':
+          $ref: '#/components/responses/CodeGraphNotFound'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+  /code-graph/query:
+    post:
+      tags:
+        - Code Graph
+      summary: Query a code graph
+      description: |
+        Selects symbols from a repository with the code query language.
+      operationId: queryCodeGraph
+      security:
+        - bearerAuth: []
+        - oauth2: [code:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [select]
+              properties:
+                repo: { type: string, maxLength: 300 }
+                include_tests: { type: boolean, default: false }
+                select: { type: string, minLength: 1, maxLength: 1000 }
+                limit: { type: integer, minimum: 1, maximum: 500 }
+      responses:
+        '200':
+          $ref: '#/components/responses/CodeToolResult'
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
+        '404':
+          $ref: '#/components/responses/CodeGraphNotFound'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+  /graph/access-path:
+    post:
+      tags:
+        - Code Graph
+      summary: Explain why a knowledge node is visible
+      description: |
+        The caller's own route to a node: their membership, then the grant. Another person's grants are never listed.
+      operationId: explainGraphAccess
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, nodeId]
+              properties:
+                source: { type: string, enum: [knowledge] }
+                nodeId: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        '200':
+          description: The route, from the caller to the node
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes, edges]
+                properties:
+                  nodes: { $ref: '#/components/schemas/GraphExpandResponse/properties/nodes' }
+                  edges: { type: array, items: { type: object } }
+        '400':
+          description: The body fails validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/GraphForbidden'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+        '404':
+          description: Not readable. The same answer for hidden and missing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /graph/search:
+    post:
+      tags:
+        - Code Graph
+      summary: Find knowledge graph nodes by name
+      description: |
+        Teams and the records, folders and apps the caller can open whose name matches.
+      operationId: searchGraph
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, query]
+              properties:
+                source: { type: string, enum: [knowledge] }
+                query: { type: string, minLength: 1, maxLength: 200 }
+                limit: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: The matching nodes the caller may see
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes]
+                properties:
+                  nodes: { $ref: '#/components/schemas/GraphExpandResponse/properties/nodes' }
+        '400':
+          description: The body fails validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/GraphForbidden'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
   /graph/revalidate:
     post:
       tags:
         - Code Graph
       summary: Check which graph nodes are still visible
       description: |
+        With `source: knowledge` the scope is `kb:read`; with `source: code` it is `code:read`.
+
         Of up to 5,000 node ids a client kept from earlier responses, returns those the caller may still see,
         in the order asked. Ids are checked in batches. Missing, malformed and hidden ids are all simply absent.
         Pass `includeTests: true` when the client shows test code. Answers are never cached.
@@ -99834,7 +100013,7 @@ paths:
               type: object
               required: [source, nodeIds]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 nodeIds: { type: array, minItems: 1, maxItems: 5000, items: { type: string, minLength: 1, maxLength: 200 } }
                 includeTests: { type: boolean, default: false }
       responses:
@@ -99860,7 +100039,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '422':
           description: The connected app's knowledge limit is too large to check.
           content:

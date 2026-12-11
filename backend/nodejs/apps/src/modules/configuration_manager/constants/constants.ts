@@ -315,6 +315,14 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
       'Store, for each connector, who can see which of its records and how they sort, refreshed after every sync, and build the All Records page from that instead of working out access on every request. The page shows the same records either way. The page is built the usual way for a connector that is syncing or cannot use the cache (permissions set on whole groups, items in several places), and for a search, a filter other than source or connector, or sorting by size or type. Neo4j only. Disable to always build the page on each request.',
     defaultEnabled: false,
   },
+  {
+    key: 'ENABLE_KNOWLEDGE_GRAPH_VIEW',
+    label: 'Knowledge Graph',
+    description:
+      'Show the Knowledge graph page: explore apps, records, topics, categories, departments, named entities and people as connected nodes, next to the code graph. Each person sees only what they already have permission to open, admins included. While off, neither graph is shown.',
+    defaultEnabled: false,
+    beta: true,
+  },
 ];
 
 /** The Labs flags that exist only with the agent harness switched on (ADR-OPS-06). */
