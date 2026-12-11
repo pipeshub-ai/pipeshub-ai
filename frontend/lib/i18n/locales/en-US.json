@@ -745,7 +745,9 @@
     "docs": "Docs",
     "enterprise": {
       "label": "Available in Enterprise",
+      "labelBusiness": "Available in Business and Enterprise",
       "tooltip": "Included in PipesHub Enterprise Edition",
+      "tooltipBusiness": "Included in Business and in PipesHub Enterprise Edition",
       "short": "EE"
     },
     "errorBoundary": {
@@ -2738,12 +2740,13 @@
           "included": "Included",
           "notIncluded": "Not included",
           "communityHas": {
-            "permissionSync": "Limited to each connector's creator once license keys are required",
+            "permissionSync": "Limited to each connector's creator after a 21-day grace, once license keys are required",
             "samlSso": "Password, email one-time code, Google and Microsoft",
             "scim": "Manual user management",
             "collaborativeChat": "Share a chat to read",
             "groups": "Teams",
-            "oidc": "Google and Microsoft"
+            "oidc": "Google and Microsoft",
+            "personalConnectors": "Up to 5 people per app after a 21-day grace, once license keys are required"
           }
         },
         "faq": {
@@ -2754,7 +2757,7 @@
           },
           "proVsEnterprise": {
             "question": "What's the difference between Business and Enterprise Edition?",
-            "answer": "Business is a license key you buy online for this installation. It turns on permission sync and SAML sign-in. Enterprise Edition is a separate build our team sets up with you: everything in Business, plus the rest of this page."
+            "answer": "Business is a license key you buy online for this installation. It turns on permission sync and SAML sign-in, and lifts the limit on personal connectors. Enterprise Edition is a separate build our team sets up with you: everything in Business, plus the rest of this page."
           },
           "getPro": {
             "question": "How do I get Business?",
@@ -2831,6 +2834,22 @@
           "oidc": {
             "name": "OpenID Connect (OIDC) sign-in",
             "description": "Sign in through any OpenID Connect provider."
+          },
+          "personalConnectors": {
+            "name": "Personal connectors for everyone",
+            "description": "Everyone can connect their own account of an app whose connector brings in what others shared with them, such as a mailbox or a drive."
+          },
+          "quickFilters": {
+            "name": "Quick filters",
+            "description": "Save a set of sources, actions and MCP tools under a name, use it in any chat, and share it with people and teams."
+          },
+          "serviceAccountScopes": {
+            "name": "Granular permissions for service accounts",
+            "description": "Limit an application that uses client credentials to the sources, spaces, folders and files you pick."
+          },
+          "semanticCache": {
+            "name": "Semantic caching",
+            "description": "Reuse the results of an earlier, similar search for consistent answers and faster repeat searches. Every reuse is checked against what the person may see."
           }
         }
       },
@@ -4305,9 +4324,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML single sign-on and OpenID Connect",
-        "description": "Sign people in through Okta, OneLogin or any other SAML 2.0 or OpenID Connect identity provider."
+      "lockedSaml": {
+        "title": "SAML single sign-on",
+        "description": "Sign people in through Okta, OneLogin or any other SAML 2.0 identity provider."
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect sign-in",
+        "description": "Sign people in through any OpenID Connect identity provider."
       }
     },
     "connectors": {
@@ -6876,7 +6899,7 @@
       },
       "on": "On",
       "off": "Off",
-      "notEnforced": "This version doesn't require a license key yet, so every feature stays on.",
+      "notEnforced": "This version doesn't require a license key yet, so permission sync stays on. SAML sign-in needs a key that includes it.",
       "installTitle": "Install a license key",
       "installDescription": "Paste the contents of your license key file, or upload the file. The status on this page shows which key is in use.",
       "keyLabel": "License key",
@@ -6943,7 +6966,7 @@
         "renewsOn": "Renews on {{date}}",
         "cancelledEndsOn": "Cancelled, ends on {{date}}",
         "pastDue": "The last payment failed. Update your card in Manage subscription to keep your license.",
-        "revoked": "This subscription was revoked. The key here keeps working until it ends, then for a 14-day grace period.",
+        "revoked": "This subscription was revoked. The key here keeps working until it ends, then for its grace period.",
         "changeSeats": "Change seats",
         "seatsChanged": "Seats changed. The new key is installed.",
         "manageSubscription": "Manage subscription",

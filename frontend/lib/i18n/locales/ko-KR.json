@@ -742,7 +742,9 @@
     "docs": "문서",
     "enterprise": {
       "label": "Enterprise에서 제공",
+      "labelBusiness": "Business 및 Enterprise에서 제공",
       "tooltip": "PipesHub Enterprise Edition에 포함",
+      "tooltipBusiness": "Business 플랜과 PipesHub Enterprise Edition에 포함",
       "short": "EE"
     },
     "errorBoundary": {
@@ -2705,12 +2707,13 @@
           "included": "포함",
           "notIncluded": "포함되지 않음",
           "communityHas": {
-            "permissionSync": "라이선스 키가 필요해지면 각 커넥터를 만든 사람으로 제한",
+            "permissionSync": "라이선스 키가 필요해지면 21일의 유예 기간 후 각 커넥터를 만든 사람으로 제한",
             "samlSso": "비밀번호, 이메일 일회용 코드, Google, Microsoft",
             "scim": "수동 사용자 관리",
             "collaborativeChat": "읽기용 채팅 공유",
             "groups": "팀",
-            "oidc": "Google, Microsoft"
+            "oidc": "Google, Microsoft",
+            "personalConnectors": "라이선스 키가 필요해지면 21일의 유예 기간 후 앱당 최대 5명"
           }
         },
         "faq": {
@@ -2721,7 +2724,7 @@
           },
           "proVsEnterprise": {
             "question": "Business와 Enterprise Edition의 차이는 무엇인가요?",
-            "answer": "Business는 온라인으로 구매하는 이 설치용 라이선스 키로, 권한 동기화와 SAML 로그인을 켭니다. Enterprise Edition은 저희 팀이 함께 설정하는 별도 빌드로, Business의 모든 기능에 이 페이지의 나머지 기능이 더해집니다."
+            "answer": "Business는 온라인으로 구매하는 이 설치용 라이선스 키로, 권한 동기화와 SAML 로그인을 켜고 개인 커넥터 제한을 없앱니다. Enterprise Edition은 저희 팀이 함께 설정하는 별도 빌드로, Business의 모든 기능에 이 페이지의 나머지 기능이 더해집니다."
           },
           "getPro": {
             "question": "Business는 어떻게 받나요?",
@@ -2798,6 +2801,22 @@
           "oidc": {
             "name": "OpenID Connect(OIDC) 로그인",
             "description": "모든 OpenID Connect 공급자로 로그인합니다."
+          },
+          "personalConnectors": {
+            "name": "모두를 위한 개인 커넥터",
+            "description": "다른 사람이 공유한 항목까지 가져오는 커넥터의 앱(예: 메일함, 드라이브)에 누구나 자신의 계정을 연결할 수 있습니다."
+          },
+          "quickFilters": {
+            "name": "빠른 필터",
+            "description": "소스, 작업, MCP 도구 묶음을 이름으로 저장해 어떤 채팅에서든 사용하고, 사용자 및 팀과 공유하세요."
+          },
+          "serviceAccountScopes": {
+            "name": "서비스 계정의 세부 권한",
+            "description": "client credentials를 사용하는 애플리케이션을 선택한 소스, 공간, 폴더, 파일로 제한합니다."
+          },
+          "semanticCache": {
+            "name": "시맨틱 캐싱",
+            "description": "이전의 유사한 검색 결과를 재사용해 일관된 답변과 더 빠른 반복 검색을 제공합니다. 재사용할 때마다 해당 사용자가 볼 수 있는 항목인지 확인합니다."
           }
         }
       },
@@ -4268,9 +4287,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML 싱글 사인온 및 OpenID Connect",
-        "description": "Okta, OneLogin 또는 기타 SAML 2.0·OpenID Connect ID 공급자로 로그인하도록 합니다."
+      "lockedSaml": {
+        "title": "SAML 싱글 사인온",
+        "description": "Okta, OneLogin 또는 기타 SAML 2.0 ID 공급자로 로그인하도록 합니다."
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect 로그인",
+        "description": "모든 OpenID Connect ID 공급자로 로그인하도록 합니다."
       }
     },
     "connectors": {
@@ -6825,7 +6848,7 @@
       },
       "on": "켜짐",
       "off": "꺼짐",
-      "notEnforced": "이 버전은 아직 라이선스 키가 필요하지 않으므로 모든 기능이 계속 켜져 있습니다.",
+      "notEnforced": "이 버전은 아직 라이선스 키가 필요하지 않으므로 권한 동기화가 계속 켜져 있습니다. SAML 로그인에는 이를 포함하는 키가 필요합니다.",
       "installTitle": "라이선스 키 설치",
       "installDescription": "라이선스 키 파일의 내용을 붙여넣거나 파일을 업로드하세요. 현재 사용 중인 키는 이 페이지의 상태에 표시됩니다.",
       "keyLabel": "라이선스 키",
@@ -6892,7 +6915,7 @@
         "renewsOn": "{{date}}에 갱신",
         "cancelledEndsOn": "취소됨, {{date}}에 종료",
         "pastDue": "마지막 결제가 실패했습니다. 라이선스를 유지하려면 구독 관리에서 카드를 업데이트하세요.",
-        "revoked": "이 구독은 취소되었습니다. 여기 있는 키는 종료일까지, 그 후 14일의 유예 기간 동안 작동합니다.",
+        "revoked": "이 구독은 취소되었습니다. 여기 있는 키는 종료일까지, 그 후 유예 기간 동안 작동합니다.",
         "changeSeats": "좌석 변경",
         "seatsChanged": "좌석이 변경되었습니다. 새 키가 설치되었습니다.",
         "manageSubscription": "구독 관리",

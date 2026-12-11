@@ -740,7 +740,9 @@
     "docs": "Documentación",
     "enterprise": {
       "label": "Disponible en Enterprise",
+      "labelBusiness": "Disponible en Business y Enterprise",
       "tooltip": "Incluido en PipesHub Enterprise Edition",
+      "tooltipBusiness": "Incluido en el plan Business y en PipesHub Enterprise Edition",
       "short": "EE"
     },
     "errorBoundary": {
@@ -2774,12 +2776,13 @@
           "included": "Incluido",
           "notIncluded": "No incluido",
           "communityHas": {
-            "permissionSync": "Limitado a quien creó cada conector cuando las claves de licencia sean obligatorias",
+            "permissionSync": "Limitado a quien creó cada conector tras un periodo de gracia de 21 días, cuando las claves de licencia sean obligatorias",
             "samlSso": "Contraseña, código de un solo uso por correo, Google y Microsoft",
             "scim": "Gestión manual de usuarios",
             "collaborativeChat": "Compartir un chat para leer",
             "groups": "Equipos",
-            "oidc": "Google y Microsoft"
+            "oidc": "Google y Microsoft",
+            "personalConnectors": "Hasta 5 personas por aplicación tras un periodo de gracia de 21 días, cuando las claves de licencia sean obligatorias"
           }
         },
         "faq": {
@@ -2790,7 +2793,7 @@
           },
           "proVsEnterprise": {
             "question": "¿Qué diferencia hay entre Business y Enterprise Edition?",
-            "answer": "Business es una clave de licencia para esta instalación que compras en línea. Activa la sincronización de permisos y el inicio de sesión SAML. Enterprise Edition es una compilación aparte que nuestro equipo configura contigo: todo lo de Business y, además, el resto de esta página."
+            "answer": "Business es una clave de licencia para esta instalación que compras en línea. Activa la sincronización de permisos y el inicio de sesión SAML, y elimina el límite de conectores personales. Enterprise Edition es una compilación aparte que nuestro equipo configura contigo: todo lo de Business y, además, el resto de esta página."
           },
           "getPro": {
             "question": "¿Cómo consigo Business?",
@@ -2867,6 +2870,22 @@
           "oidc": {
             "name": "Inicio de sesión con OpenID Connect (OIDC)",
             "description": "Inicia sesión con cualquier proveedor de OpenID Connect."
+          },
+          "personalConnectors": {
+            "name": "Conectores personales para todos",
+            "description": "Todos pueden conectar su propia cuenta de una aplicación cuyo conector incorpora lo que otros han compartido con ellos, como un buzón o una unidad."
+          },
+          "quickFilters": {
+            "name": "Filtros rápidos",
+            "description": "Guarda un conjunto de fuentes, acciones y herramientas MCP con un nombre, úsalo en cualquier chat y compártelo con personas y equipos."
+          },
+          "serviceAccountScopes": {
+            "name": "Permisos detallados para cuentas de servicio",
+            "description": "Limita una aplicación que usa client credentials a las fuentes, espacios, carpetas y archivos que elijas."
+          },
+          "semanticCache": {
+            "name": "Caché semántica",
+            "description": "Reutiliza los resultados de una búsqueda anterior similar para obtener respuestas coherentes y búsquedas repetidas más rápidas. Cada reutilización se comprueba con lo que la persona puede ver."
           }
         }
       },
@@ -4242,9 +4261,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "Inicio de sesión único SAML y OpenID Connect",
-        "description": "Permite iniciar sesión con Okta, OneLogin o cualquier otro proveedor de identidad SAML 2.0 u OpenID Connect."
+      "lockedSaml": {
+        "title": "Inicio de sesión único SAML",
+        "description": "Permite iniciar sesión con Okta, OneLogin o cualquier otro proveedor de identidad SAML 2.0."
+      },
+      "lockedOidc": {
+        "title": "Inicio de sesión con OpenID Connect",
+        "description": "Permite iniciar sesión con cualquier proveedor de identidad OpenID Connect."
       }
     },
     "connectors": {
@@ -6940,7 +6963,7 @@
       },
       "on": "Activada",
       "off": "Desactivada",
-      "notEnforced": "Esta versión todavía no exige una clave de licencia, así que todas las funciones siguen activas.",
+      "notEnforced": "Esta versión todavía no exige una clave de licencia, así que la sincronización de permisos sigue activa. El inicio de sesión con SAML necesita una clave que lo incluya.",
       "installTitle": "Instalar una clave de licencia",
       "installDescription": "Pega el contenido del archivo de tu clave de licencia o sube el archivo. El estado de esta página muestra qué clave se está usando.",
       "keyLabel": "Clave de licencia",
@@ -7007,7 +7030,7 @@
         "renewsOn": "Se renueva el {{date}}",
         "cancelledEndsOn": "Cancelada, termina el {{date}}",
         "pastDue": "El último pago falló. Actualiza tu tarjeta en Gestionar suscripción para conservar tu licencia.",
-        "revoked": "Esta suscripción se revocó. La clave de aquí sigue funcionando hasta que termine y después durante un periodo de gracia de 14 días.",
+        "revoked": "Esta suscripción se revocó. La clave de aquí sigue funcionando hasta que termine y después durante su periodo de gracia.",
         "changeSeats": "Cambiar plazas",
         "seatsChanged": "Plazas cambiadas. La nueva clave está instalada.",
         "manageSubscription": "Gestionar suscripción",
