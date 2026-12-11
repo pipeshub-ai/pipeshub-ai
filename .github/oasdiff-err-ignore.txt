@@ -70,3 +70,13 @@ POST /conversations/internal/{conversationId}/messages added the new `stopped` e
 # Express matches a path with or without its trailing slash, so the delete documented at
 # /document/internal/{documentId}/ is the same route now documented without the slash.
 DELETE /document/internal/{documentId}/ api path removed without deprecation
+
+# followups: a run may add one block of answer choices (AgentHarnessAnswerChoices) after its
+# suggested questions, so the list holds up to four items and an item is one of two shapes. The
+# change is intended and additive: a client must skip an item kind it does not know.
+POST /agent-harness/internal/runs/{runId}/followups the `followups` response property's maxItems was increased from `3` to `4` for the response status `200`
+POST /agent-harness/internal/runs/{runId}/followups added `#/components/schemas/AgentHarnessFollowup, #/components/schemas/AgentHarnessAnswerChoices` to the `followups/items/` response property `oneOf` list for the response status `200`
+GET /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/followups the `followups` response property's maxItems was increased from `3` to `4` for the response status `200`
+GET /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/followups added `#/components/schemas/AgentHarnessFollowup, #/components/schemas/AgentHarnessAnswerChoices` to the `followups/items/` response property `oneOf` list for the response status `200`
+GET /conversations/{sessionId}/runs/{runId}/followups the `followups` response property's maxItems was increased from `3` to `4` for the response status `200`
+GET /conversations/{sessionId}/runs/{runId}/followups added `#/components/schemas/AgentHarnessFollowup, #/components/schemas/AgentHarnessAnswerChoices` to the `followups/items/` response property `oneOf` list for the response status `200`
