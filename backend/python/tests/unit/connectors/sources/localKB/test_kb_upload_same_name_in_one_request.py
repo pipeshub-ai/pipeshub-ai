@@ -175,3 +175,17 @@ async def test_a_stored_file_conflicts_only_with_its_own_extension() -> None:
 
     assert _created_keys(processor) == ["k-tsx"]
     assert [(s["recordKey"], s["reason"]) for s in result["skippedFiles"]] == [("k-ts", "DUPLICATE_NAME")]
+
+
+@pytest.mark.asyncio
+async def test_a_stored_file_without_an_extension_still_conflicts_on_name_and_type() -> None:
+    svc, processor = _service(parent_folder_id=FOLDER)
+    svc.graph_provider._fetch_existing_file_names_in_parent = AsyncMock(
+        return_value={("pair", "application/typescript", "")},
+    )
+    files, grant = _pair_files("k-ts", "k-c")
+
+    result = await svc.upload_records_to_folder(KB, FOLDER, USER, ORG, files, grant)
+
+    assert _created_keys(processor) == ["k-c"]
+    assert [(s["recordKey"], s["reason"]) for s in result["skippedFiles"]] == [("k-ts", "DUPLICATE_NAME")]

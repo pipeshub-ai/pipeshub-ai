@@ -3338,7 +3338,10 @@ class KnowledgeBaseService:
                 extension = file_extension_key(_upload_extension(granted.extension) if granted else None)
                 key = (file_name.lower(), str(mime_type or ""), extension)
                 variants = gp._normalized_name_variants_lower(file_name)
-                conflict = any((v, str(mime_type or ""), extension) in existing_files for v in variants) or key in seen
+                # A stored file with no extension (uploaded before extensions were stored) keeps the name and type match.
+                conflict = key in seen or any(
+                    (v, str(mime_type or ""), stored) in existing_files for v in variants for stored in {extension, ""}
+                )
                 if conflict:
                     skipped_files.append({
                         "filePath": file_data.get("filePath", ""),
