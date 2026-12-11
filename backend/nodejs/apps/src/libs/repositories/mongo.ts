@@ -39,7 +39,7 @@ export const ambientOrgId = (): string => currentOrgContext().orgId as string;
 /** The ambient org, refusing an org the caller names that differs from it, as PostgreSQL's `assertOrg` does. */
 export function ambientOrgAs(orgId?: string): string {
   const ambient = ambientOrgId();
-  if (orgId !== undefined && String(orgId) !== ambient)
+  if (orgId !== undefined && orgId !== ambient)
     throw new InternalServerError(
       'the organisation of the call differs from the one the unit of work runs as',
     );
