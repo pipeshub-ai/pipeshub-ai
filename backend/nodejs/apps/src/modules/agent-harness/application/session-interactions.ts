@@ -224,10 +224,9 @@ export class SessionInteractionService {
       edit: decider.isRunActor,
     };
     // 8f: the asks approving can't make run, and why, for whoever may otherwise approve them; read afresh each time.
-    const notApprovable =
-      authority.approve
-        ? await this.executions.notApprovableAsks(run)
-        : new Map<string, NotApprovableReason>();
+    const notApprovable = authority.approve
+      ? await this.executions.notApprovableAsks(run)
+      : new Map<string, NotApprovableReason>();
     return notApprovable.size > 0
       ? { ...authority, notApprovable: Object.fromEntries(notApprovable) }
       : authority;
