@@ -24,6 +24,12 @@ vi.mock('react-i18next', () => {
   };
 });
 
+// This build's own slot: the popover as the default build draws it, whatever a build plugs in through `@/config`.
+vi.mock('@/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/config')>()),
+  useComposerFilterGroups: (await import('../filter-groups')).useComposerFilterGroups,
+}));
+
 vi.mock('@/chat/api', () => ({ ChatApi: { searchPeople: vi.fn(async () => []) } }));
 
 vi.mock('@/chat/components/chat-panel/expansion-panels/connectors-collections/collections-tab', () => ({ CollectionsTab: () => null }));

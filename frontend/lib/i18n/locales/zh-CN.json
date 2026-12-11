@@ -2291,7 +2291,13 @@
       "peopleError": "无法加载人员。请重试。",
       "unnamedPerson": "未命名人员",
       "otherPeople": "人员",
-      "peopleLimit_other": "最多可以选择 {{count}} 位作者。"
+      "peopleLimit_other": "最多可以选择 {{count}} 位作者。",
+      "searchPeople": "搜索人员",
+      "groupPeople": "人员",
+      "cleared": "筛选已清除",
+      "clearedDescription": "您的下一个问题不再受作者限制。",
+      "removeChip": "移除 {{name}}",
+      "selectedCount_other": "已选择 {{count}} 项"
     },
     "quickFilters": {
       "tab": "快速筛选",

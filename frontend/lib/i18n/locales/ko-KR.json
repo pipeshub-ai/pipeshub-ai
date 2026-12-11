@@ -2291,7 +2291,13 @@
       "peopleError": "사람을 불러오지 못했습니다. 다시 시도하세요.",
       "unnamedPerson": "이름 없는 사용자",
       "otherPeople": "사용자",
-      "peopleLimit_other": "작성자는 최대 {{count}}명까지 선택할 수 있습니다."
+      "peopleLimit_other": "작성자는 최대 {{count}}명까지 선택할 수 있습니다.",
+      "searchPeople": "사람 검색",
+      "groupPeople": "사람",
+      "cleared": "필터를 지웠습니다",
+      "clearedDescription": "다음 질문은 더 이상 작성자로 제한되지 않습니다.",
+      "removeChip": "{{name}} 제거",
+      "selectedCount_other": "{{count}}개 선택됨"
     },
     "quickFilters": {
       "tab": "빠른 필터",

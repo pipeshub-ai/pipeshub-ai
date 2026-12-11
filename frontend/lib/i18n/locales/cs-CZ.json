@@ -2401,7 +2401,16 @@
       "peopleLimit_one": "Můžete vybrat nejvýše {{count}} autorů.",
       "peopleLimit_few": "Můžete vybrat nejvýše {{count}} autorů.",
       "peopleLimit_many": "Můžete vybrat nejvýše {{count}} autorů.",
-      "peopleLimit_other": "Můžete vybrat nejvýše {{count}} autorů."
+      "peopleLimit_other": "Můžete vybrat nejvýše {{count}} autorů.",
+      "searchPeople": "Hledat lidi",
+      "groupPeople": "Lidé",
+      "cleared": "Filtry vymazány",
+      "clearedDescription": "Vaše další otázka už není omezena autorem.",
+      "removeChip": "Odebrat {{name}}",
+      "selectedCount_one": "{{count}} vybrán",
+      "selectedCount_few": "{{count}} vybráni",
+      "selectedCount_many": "{{count}} vybraných",
+      "selectedCount_other": "{{count}} vybraných"
     },
     "quickFilters": {
       "tab": "Rychlé filtry",

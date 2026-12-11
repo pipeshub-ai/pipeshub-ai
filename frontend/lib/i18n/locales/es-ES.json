@@ -2334,7 +2334,15 @@
       "otherPeople": "Personas",
       "peopleLimit_one": "Puedes elegir hasta {{count}} autores.",
       "peopleLimit_many": "Puedes elegir hasta {{count}} autores.",
-      "peopleLimit_other": "Puedes elegir hasta {{count}} autores."
+      "peopleLimit_other": "Puedes elegir hasta {{count}} autores.",
+      "searchPeople": "Buscar personas",
+      "groupPeople": "Personas",
+      "cleared": "Filtros borrados",
+      "clearedDescription": "La siguiente pregunta ya no está limitada por autor.",
+      "removeChip": "Quitar {{name}}",
+      "selectedCount_one": "{{count}} seleccionado",
+      "selectedCount_many": "{{count}} seleccionados",
+      "selectedCount_other": "{{count}} seleccionados"
     },
     "quickFilters": {
       "tab": "Filtros rápidos",

@@ -2289,7 +2289,14 @@
       "unnamedPerson": "बिना नाम का व्यक्ति",
       "otherPeople": "लोग",
       "peopleLimit_one": "आप अधिकतम {{count}} लेखक चुन सकते हैं।",
-      "peopleLimit_other": "आप अधिकतम {{count}} लेखक चुन सकते हैं।"
+      "peopleLimit_other": "आप अधिकतम {{count}} लेखक चुन सकते हैं।",
+      "searchPeople": "लोगों को खोजें",
+      "groupPeople": "लोग",
+      "cleared": "फ़िल्टर हटाए गए",
+      "clearedDescription": "आपका अगला प्रश्न अब लेखक तक सीमित नहीं है।",
+      "removeChip": "{{name}} हटाएँ",
+      "selectedCount_one": "{{count}} चुना गया",
+      "selectedCount_other": "{{count}} चुने गए"
     },
     "quickFilters": {
       "tab": "क्विक फ़िल्टर",

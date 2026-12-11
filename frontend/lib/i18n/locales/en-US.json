@@ -2311,7 +2311,14 @@
       "unnamedPerson": "Unnamed person",
       "otherPeople": "People",
       "peopleLimit_one": "You can choose up to {{count}} authors.",
-      "peopleLimit_other": "You can choose up to {{count}} authors."
+      "peopleLimit_other": "You can choose up to {{count}} authors.",
+      "searchPeople": "Search people",
+      "groupPeople": "People",
+      "cleared": "Filters cleared",
+      "clearedDescription": "Your next question is no longer limited by author.",
+      "removeChip": "Remove {{name}}",
+      "selectedCount_one": "{{count}} selected",
+      "selectedCount_other": "{{count}} selected"
     },
     "quickFilters": {
       "tab": "Quick filters",

@@ -4,6 +4,7 @@ import {
   NEW_CHAT_KEY,
   composerFilterCount,
   composerFiltersOffered,
+  composerValueCount,
   fromAppliedFilters,
   toApiFilters,
   toAppliedFilters,
@@ -168,5 +169,17 @@ describe('composerFiltersOffered', () => {
   it('offers them to an agent only when it has knowledge to search', () => {
     expect(composerFiltersOffered({ ...assistant, isAgent: true })).toBe(false);
     expect(composerFiltersOffered({ ...assistant, isAgent: true, agentKnowledgeDefaults: { apps: ['a'], kb: [] } })).toBe(true);
+  });
+});
+
+describe('composerValueCount', () => {
+  it('counts every chosen value, whichever control holds it', () => {
+    const f = {
+      people: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }],
+      modifiers: [{ id: 'c', name: 'C' }],
+      others: [{ roles: ['author', 'editor'], ids: ['d', 'd', 'e'], labels: [] }],
+    };
+    expect(composerValueCount(f as never)).toBe(5);
+    expect(composerValueCount({ people: [], modifiers: [] })).toBe(0);
   });
 });

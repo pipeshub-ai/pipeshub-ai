@@ -2291,7 +2291,13 @@
       "peopleError": "無法載入人員。請再試一次。",
       "unnamedPerson": "未命名人員",
       "otherPeople": "人員",
-      "peopleLimit_other": "最多可以選擇 {{count}} 位作者。"
+      "peopleLimit_other": "最多可以選擇 {{count}} 位作者。",
+      "searchPeople": "搜尋人員",
+      "groupPeople": "人員",
+      "cleared": "篩選已清除",
+      "clearedDescription": "您的下一個問題不再受作者限制。",
+      "removeChip": "移除 {{name}}",
+      "selectedCount_other": "已選取 {{count}} 項"
     },
     "quickFilters": {
       "tab": "快速篩選",
