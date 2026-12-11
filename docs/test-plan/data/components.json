@@ -2072,6 +2072,8 @@
         "backend/nodejs/apps/src/libs/repositories/agent-harness/approver-directory/pg.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/conversation-grant-reach.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/conversation-grants.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/not-approvable.ts",
+        "backend/python/app/harness/not_approvable.py",
         "contracts/harness/vectors/flow-grants-recorded.json"
       ],
       "tests": [
@@ -2087,6 +2089,9 @@
         "backend/nodejs/apps/tests/modules/agent-harness/dont-ask-again.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/wp39-followups.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/decide409-session-decisions.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/not-approvable-card.test.ts",
+        "backend/python/tests/unit/harness/test_not_approvable_asks.py",
+        "frontend/app/(main)/chat/components/message-area/__tests__/not-approvable-card.test.tsx",
         "frontend/app/(main)/chat/__tests__/decide409-batch-decisions.test.ts",
         "frontend/tests/e2e/chat/chat-allow-all-batch.spec.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/turn-labels.test.ts",
