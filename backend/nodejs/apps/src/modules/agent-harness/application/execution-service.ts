@@ -100,7 +100,11 @@ import {
   TurnLabel,
 } from '../domain/turn-labels';
 import { leftInputs } from '../domain/steering';
-import { SourcesRead, sourcesReadOfRun } from '../domain/sources-read';
+import {
+  MAX_SOURCES_READ,
+  SourcesRead,
+  sourcesReadOfRun,
+} from '../domain/sources-read';
 import {
   CheckedSource,
   LIVE_RECORD_ID_PREFIX,
@@ -1657,14 +1661,22 @@ export class ExecutionService {
    * it, and the visible runs). A live item its own tools read is named only by its temporary id (`live:`), read with
    * its actor's own sign-in: it is left out, as the conversation's own view never checks its asker's own sign-in
    * results. `complete` says whether everything was named (false: an earlier run with no label or an incomplete one,
-   * or a read that named no record); what is named is checked either way. Rejects when the journal or the labels cannot
-   * be read, so the caller fails closed.
+   * or a read that named no record); what is named is checked either way. `truncated`: the tools read more records
+   * than are kept, so some are never named. Rejects when the journal or the labels cannot be read, so the caller fails
+   * closed.
    */
-  async sourcesUsed(
-    run: HarnessRun,
-  ): Promise<{ sources: CheckedSource[]; complete: boolean }> {
+  async sourcesUsed(run: HarnessRun): Promise<{
+    sources: CheckedSource[];
+    complete: boolean;
+    truncated: boolean;
+  }> {
     const events = await this.runEvents(run.orgId, run.runId);
     const read = await this.sourcesReadOf(run.orgId, events, run.runId, 0);
+    // Past `MAX_SOURCES_READ` the tools' reads are cut: the ids past it are never checked, so the caller refuses.
+    const truncated =
+      read !== undefined &&
+      !read.complete &&
+      read.recordIds.length >= MAX_SOURCES_READ;
     const used = new Map<string, CheckedSource>();
     const add = (source: CheckedSource): void => {
       used.set(sourceKey(source), source);
@@ -1680,7 +1692,7 @@ export class ExecutionService {
       // An incomplete label still names what it knows.
       for (const source of label?.sources ?? []) add(source);
     }
-    return { sources: [...used.values()], complete };
+    return { sources: [...used.values()], complete, truncated };
   }
 
   /**

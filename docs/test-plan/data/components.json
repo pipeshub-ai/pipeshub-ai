@@ -2087,6 +2087,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/dont-ask-again.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/wp39-followups.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/decide409-session-decisions.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/w04-approval-sources.test.ts",
         "frontend/app/(main)/chat/__tests__/decide409-batch-decisions.test.ts",
         "frontend/tests/e2e/chat/chat-allow-all-batch.spec.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/turn-labels.test.ts",

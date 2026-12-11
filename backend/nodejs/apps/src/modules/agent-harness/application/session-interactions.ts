@@ -348,7 +348,13 @@ export class SessionInteractionService {
     }
     // W-04: what the held call was built on is checked now, as its actor; an approval never carries a lost source on.
     if (command.decision === 'approved') {
-      await this.sourcesStillReadable(command, subject, decider, role);
+      await this.sourcesStillReadable(
+        command,
+        commandId,
+        subject,
+        decider,
+        role,
+      );
     }
     const fenceFor = (ids: readonly string[]): CommitFence | undefined =>
       this.decisionFence(command, decider, participant, rules, ids);
@@ -509,14 +515,25 @@ export class SessionInteractionService {
   /**
    * W-04: refuses an approval when the run actor can no longer open a source the run used, or it cannot be confirmed
    * (`ApprovalSourceCheck`). The decider's credential checks it when they are the actor; anyone else's is never used.
+   * A retry of a decision that already committed (`commandId` left a receipt) gets its receipt back: nothing runs again.
    */
   private async sourcesStillReadable(
     command: DecideInteractions,
+    commandId: string,
     run: HarnessRun,
     decider: Decider,
     role: SessionRole | null,
   ): Promise<void> {
     if (this.sources === undefined) return;
+    if (
+      (await this.executions.controlReceipt(
+        command.orgId,
+        command.runId,
+        commandId,
+      )) !== null
+    ) {
+      return;
+    }
     const lost = await this.sources.lost(
       run,
       decider.isRunActor ? command.authorization : undefined,

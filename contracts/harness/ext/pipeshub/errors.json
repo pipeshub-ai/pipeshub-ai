@@ -890,7 +890,7 @@
       "meaning": "An approval is checked against what the run used, with its actor's access now (W-04): a record its tools read, or one an earlier answer its model saw was built on, that the actor can no longer open or that no longer exists, a live item they can no longer open, or a check that cannot be made means the held call never runs.",
       "nextAction": {
         "kind": "change_request",
-        "text": "You no longer have access to something this action used, so it can't run. Deny it, or ask again in a new message."
+        "text": "You no longer have access to something this action used, so it can't run. Deny it, or ask without it in a new message."
       }
     },
     {
