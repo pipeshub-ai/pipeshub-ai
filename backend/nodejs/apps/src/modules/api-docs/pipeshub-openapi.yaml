@@ -31718,8 +31718,8 @@ components:
           description: |
             False for a member of the caller's organization listed after the people linked to readable records
             (only with `members=true`). It says what the lookup checked, not what a filter on them will find:
-            with a name in `q`, no readable record in this scope links anyone the name matched; with an empty `q`,
-            none of the recent records the lookup read links them. A filter on them can still match an older
+            with a name in `q`, none of the people the lookup found on readable records in this scope is this
+            member (by id or email); with an empty `q`, none of the recent records the lookup read links them. A filter on them can still match an older
             record, or a record linked to another person with their email. The caller's own row on an empty `q`
             is always true.
     EntityCapabilities:
