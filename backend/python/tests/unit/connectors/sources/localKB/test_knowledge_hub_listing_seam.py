@@ -1,0 +1,587 @@
+"""The Knowledge Hub listing extension point (``kh_listing_ext``): a no-op by default, driven here by a stub listing.
+
+T-OSS0: with no hook every listing answer, kwarg and deadline is what it was. T-OSS2: the response models accept extra
+fields without changing the JSON, or the types ``model_dump`` gives. The cursor tests pin that only ``ext`` travels in a
+cursor, that it ages out and that it cannot be swapped for another.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import json
+import logging
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+
+from app import edition_services
+from app.connectors.sources.localKB.api import knowledge_hub_router
+from app.connectors.sources.localKB.api.knowledge_hub_models import (
+    AppliedFilters,
+    FiltersInfo,
+    KnowledgeHubNodesResponse,
+    NodeItem,
+    NodeType,
+    OriginType,
+)
+from app.connectors.sources.localKB.api.knowledge_hub_router import (
+    _admits,
+    _handle_get_nodes,
+)
+from app.connectors.sources.localKB.handlers import kh_bounded
+from app.connectors.sources.localKB.handlers.kh_bounded import (
+    CARRIED_TEXT,
+    decode_bounded_cursor,
+    encode_bounded_cursor,
+)
+from app.connectors.sources.localKB.handlers.kh_listing_ext import (
+    EXT_CURSOR_MAX_AGE,
+    LISTING_UNAVAILABLE_DETAIL,
+    NO_LISTING,
+    KnowledgeHubListing,
+    listing_unavailable,
+)
+from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+    KnowledgeHubService,
+    _reconcile_ext,
+)
+from app.utils.kh_cursor import decode, derive_cursor_secret, encode
+from app.utils.request_deadline import knowledge_hub_deadline_seconds
+
+SECRET = derive_cursor_secret("test-secret")
+DIFFERENT_LISTING = "Invalid cursor: issued for a different listing"
+
+BASE_ARGS: dict[str, Any] = {
+    "parent_id": None, "parent_type": None, "only_containers": False, "page": 1, "limit": 50,
+    "sort_by": "name", "sort_order": "asc", "q": None, "node_types": None, "record_types": None,
+    "origins": None, "connector_ids": None, "indexing_status": None, "created_at": None,
+    "updated_at": None, "size": None, "flattened": None, "include": None, "cursor": None,
+}
+
+
+class StubListing:
+    """A listing hook that records what the request does with it."""
+
+    def __init__(self, *, ext: str | None = "k=1", active: bool = True, deadline: float | None = 50.0) -> None:
+        self.active = active
+        self.ext = ext
+        self.deadline = deadline
+        self.events: list[str] = []
+        self.deadline_read = 0
+        self.prepared_with: list[str] = []
+        self.scope_open = False
+        self.prepare_raises: BaseException | None = None
+
+    def canonical(self, params: Any) -> str | None:  # noqa: ANN401
+        value = params.get("k") if hasattr(params, "get") and not isinstance(params, MagicMock) else None
+        if value == "bad":
+            raise HTTPException(status_code=400, detail="Invalid filter")
+        return value
+
+    async def prepare(self, ext: str) -> object:
+        self.events.append("prepare")
+        self.prepared_with.append(ext)
+        if self.prepare_raises is not None:
+            raise self.prepare_raises
+        return {"secret": "restriction"}
+
+    @contextlib.contextmanager
+    def boundary(self):  # noqa: ANN201
+        self.events.append("boundary+")
+        try:
+            yield
+        finally:
+            self.events.append("boundary-")
+
+    @contextlib.asynccontextmanager
+    async def scope(self, prepared: object):  # noqa: ANN201
+        self.events.append("scope+")
+        self.scope_open = True
+        try:
+            yield
+        finally:
+            self.scope_open = False
+            self.events.append("scope-")
+
+    def deadline_seconds(self) -> float | None:
+        self.deadline_read += 1
+        return self.deadline
+
+    async def admits(self, items: Any) -> frozenset[str]:  # noqa: ANN401
+        return frozenset(item.id for item in items if item.name.startswith("ok"))
+
+    def unavailable(self) -> HTTPException:
+        return listing_unavailable()
+
+
+def _request(query_params: dict[str, str] | None = None) -> MagicMock:
+    request = MagicMock()
+    request.state.user = {"userId": "user-1", "orgId": "org-1", "role": "member"}
+    request.app.state.graph_provider = MagicMock()
+    request.query_params = query_params or {}
+    return request
+
+
+def _ok_service(items: list | None = None) -> AsyncMock:
+    service = AsyncMock()
+    result = MagicMock()
+    result.success = True
+    result.items = items or []
+    result.breadcrumbs = None
+    result.parentNode = None
+    result.typed_records = None
+    service.get_nodes.return_value = result
+    service.cursor_ext.return_value = None
+    return service
+
+
+def _with_listing(listing: Any) -> Any:  # noqa: ANN401
+    return patch.object(edition_services, "knowledge_hub_listing", AsyncMock(return_value=listing))
+
+
+async def _call(service: AsyncMock, request: MagicMock | None = None, **over: Any) -> Any:  # noqa: ANN401
+    return await _handle_get_nodes(request=request or _request(), knowledge_hub_service=service, **{**BASE_ARGS, **over})
+
+
+@pytest.fixture(autouse=True)
+def _no_outside_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(knowledge_hub_router, "ids_outside_connection", AsyncMock(return_value=set()))
+
+
+# ---------------------------------------------------------------- T-OSS0: no hook, nothing changes
+
+class TestNoListingChangesNothing:
+    def test_the_default_listing_is_inert(self) -> None:
+        assert edition_services.knowledge_hub_listing.__name__ == "knowledge_hub_listing"
+        assert NO_LISTING.active is False
+        assert NO_LISTING.canonical({"k": "1"}) is None
+        assert NO_LISTING.deadline_seconds() is None
+        assert isinstance(NO_LISTING, KnowledgeHubListing)
+
+    async def test_the_edition_factory_returns_it_without_reading_anything(self) -> None:
+        listing = await edition_services.knowledge_hub_listing(MagicMock(), "u", "o", MagicMock(), MagicMock(), cursor_ext="x")
+        assert listing is NO_LISTING
+
+    async def test_the_service_gets_exactly_the_kwargs_it_got_before(self) -> None:
+        service = _ok_service()
+        await _call(service, author_ids="a1")
+        kwargs = service.get_nodes.await_args.kwargs
+        assert not {"listing", "ext", "outer_ext"} & set(kwargs)
+        service.cursor_ext.assert_not_awaited()
+
+    async def test_the_deadline_is_the_plain_one(self) -> None:
+        service = _ok_service()
+        seen: list[Any] = []
+        real = knowledge_hub_router.deadline_after
+
+        def spy(seconds: Any) -> Any:  # noqa: ANN401
+            seen.append(seconds)
+            return real(seconds)
+
+        with patch.object(knowledge_hub_router, "deadline_after", spy):
+            await _call(service)
+        assert seen == [knowledge_hub_deadline_seconds()]
+
+    async def test_a_failure_keeps_its_own_answer(self) -> None:
+        service = _ok_service()
+        service.get_nodes.side_effect = RuntimeError("boom")
+        with pytest.raises(HTTPException) as failed:
+            await _call(service)
+        assert failed.value.status_code == 500
+        assert failed.value.detail != LISTING_UNAVAILABLE_DETAIL
+
+    async def test_a_bounded_cursor_carries_no_listing_key(self) -> None:
+        token = encode_bounded_cursor("browse", 3, params={"q": "ab", "listing_ext": None})
+        assert "listing_ext" not in decode_bounded_cursor(token).params
+
+
+# ---------------------------------------------------------------- the seam, driven by a stub
+
+class TestAnActiveListing:
+    async def test_prepare_runs_once_and_every_read_runs_in_its_scope(self) -> None:
+        service = _ok_service()
+        listing = StubListing()
+        scopes_seen: list[bool] = []
+
+        async def get_nodes(**kwargs: Any) -> Any:  # noqa: ANN401
+            scopes_seen.append(listing.scope_open)
+            return service.get_nodes.return_value
+
+        service.get_nodes.side_effect = get_nodes
+        with _with_listing(listing):
+            await _call(service, request=_request({"k": "1"}))
+        assert listing.events == ["boundary+", "prepare", "scope+", "scope-", "boundary-"]
+        assert listing.prepared_with == ["1"]
+        assert scopes_seen == [True]
+        kwargs = service.get_nodes.await_args.kwargs
+        assert kwargs["listing"] is listing and kwargs["ext"] == "1" and kwargs["outer_ext"] is None
+
+    async def test_the_prepared_scope_never_reaches_the_service(self) -> None:
+        service = _ok_service()
+        with _with_listing(StubListing()):
+            await _call(service, request=_request({"k": "1"}))
+        assert "restriction" not in json.dumps(service.get_nodes.await_args.kwargs, default=str)
+
+    async def test_the_deadline_is_the_listings_while_active(self) -> None:
+        service = _ok_service()
+        listing = StubListing(deadline=17.0)
+        seen: list[Any] = []
+        real = knowledge_hub_router.deadline_after
+        with patch.object(knowledge_hub_router, "deadline_after", lambda s: (seen.append(s), real(s))[1]), _with_listing(listing):
+            await _call(service, request=_request({"k": "1"}))
+        assert seen == [17.0]
+
+    async def test_an_inactive_stub_is_not_asked_for_its_deadline(self) -> None:
+        service = _ok_service()
+        listing = StubListing(ext=None, active=False)
+        with _with_listing(listing):
+            await _call(service, request=_request())
+        assert listing.deadline_read == 0 and listing.events == []
+        assert "listing" not in service.get_nodes.await_args.kwargs
+
+    async def test_a_cursor_alone_runs_under_its_ext(self) -> None:
+        service = _ok_service()
+        service.cursor_ext.return_value = "9"
+        listing = StubListing()
+        with _with_listing(listing) as factory:
+            await _call(service, request=_request(), cursor="signed.cursor")
+        assert listing.prepared_with == ["9"]
+        assert factory.await_args_list[-1].kwargs["cursor_ext"] == "9"
+        assert service.get_nodes.await_args.kwargs["ext"] is None
+
+    async def test_the_request_and_its_cursor_naming_two_exts_is_a_400(self) -> None:
+        service = _ok_service()
+        service.cursor_ext.return_value = "9"
+        with _with_listing(StubListing()), pytest.raises(HTTPException) as refused:
+            await _call(service, request=_request({"k": "1"}), cursor="signed.cursor")
+        assert refused.value.status_code == 400 and refused.value.detail == DIFFERENT_LISTING
+        service.get_nodes.assert_not_awaited()
+
+    async def test_a_malformed_value_is_a_400_before_any_read(self) -> None:
+        service = _ok_service()
+        listing = StubListing()
+        with _with_listing(listing), pytest.raises(HTTPException) as refused:
+            await _call(service, request=_request({"k": "bad"}))
+        assert refused.value.status_code == 400 and "prepare" not in listing.events
+        service.get_nodes.assert_not_awaited()
+
+    async def test_a_bounded_cursor_carries_ext_and_returns_it_as_outer_ext(self) -> None:
+        token = encode_bounded_cursor("browse", 5, params={"q": "ab", "listing_ext": "7"}, bound=kh_bounded.bound_key(None))
+        assert decode_bounded_cursor(token).params["listing_ext"] == "7"
+        service = _ok_service()
+        listing = StubListing()
+        with _with_listing(listing) as factory:
+            await _call(service, request=_request(), cursor=token)
+        assert factory.await_args.kwargs["cursor_ext"] == "7"
+        assert service.get_nodes.await_args.kwargs["outer_ext"] == "7"
+        service.cursor_ext.assert_not_awaited()
+
+    async def test_a_forced_search_below_an_app_limit_and_the_cursor_it_issues(self) -> None:
+        listing = StubListing()
+        seen: dict[str, Any] = {}
+
+        async def spy_root(request: Any, service: Any, query: dict, *, bounded: Any, params: dict) -> Any:  # noqa: ANN401
+            seen.update(query=query, params=params)
+            return _ok_service().get_nodes.return_value
+
+        request = _request({"k": "1"})
+        request.state.user = {"userId": "user-1", "orgId": "org-1", "connectionLimit": {"apps": ["a"]}}
+        with _with_listing(listing), patch.object(knowledge_hub_router, "connection_limit", lambda user: {"apps": ["a"]}), \
+                patch.object(knowledge_hub_router, "_root_inside_connection", spy_root), \
+                patch.object(knowledge_hub_router, "_offer_whole_apps_only", lambda *a: None):
+            await _call(_ok_service(), request=request)
+        assert seen["params"]["listing_ext"] == "1" and "listing" in seen["query"]
+
+    def test_a_row_outside_the_scope_is_not_listed(self) -> None:
+        query = {"author_ids": None, "q": None, "node_types": None, "record_types": None, "origins": None,
+                 "indexing_status": None, "connector_ids": None, "only_containers": False,
+                 "created_at": None, "updated_at": None, "size": None}
+        item = NodeItem(id="i", name="n", nodeType=NodeType.RECORD, origin=OriginType.COLLECTION, createdAt=1, updatedAt=1, hasChildren=False)
+        assert _admits(item, query) is True
+        assert _admits(item, query, admitted=frozenset()) is False
+        assert _admits(item, query, admitted=frozenset({"i"})) is True
+
+
+class TestOneAnswerForEveryFailure:
+    """While active every failure but a deliberate 4xx is the same 503, in status, headers and body."""
+
+    def _is_the_constant(self, failure: HTTPException) -> None:
+        assert failure.status_code == 503
+        assert failure.detail == LISTING_UNAVAILABLE_DETAIL
+        assert failure.headers == {"Retry-After": "5"}
+
+    @pytest.mark.parametrize("raised", [
+        RuntimeError("driver said: password=hunter2"), TimeoutError("slow"), HTTPException(500, "x"),
+        HTTPException(503, "The listing is busy"), ValueError("v"),
+    ])
+    async def test_prepare_or_read_failures(self, raised: BaseException) -> None:
+        for where in ("prepare", "get_nodes"):
+            service = _ok_service()
+            listing = StubListing()
+            if where == "prepare":
+                listing.prepare_raises = raised
+            else:
+                service.get_nodes.side_effect = raised
+            with _with_listing(listing), pytest.raises(HTTPException) as failed:
+                await _call(service, request=_request({"k": "1"}))
+            self._is_the_constant(failed.value)
+            assert "hunter2" not in repr(failed.value.detail)
+
+    @pytest.mark.parametrize(("code", "said"), [(500, "db text"), (503, "The listing took too long"), (None, None)])
+    async def test_a_failed_result_is_the_same_answer(self, code: int | None, said: str | None) -> None:
+        service = _ok_service()
+        service.get_nodes.return_value.success = False
+        service.get_nodes.return_value.error = said
+        service.get_nodes.return_value.errorCode = code
+        with _with_listing(StubListing()), pytest.raises(HTTPException) as failed:
+            await _call(service, request=_request({"k": "1"}))
+        self._is_the_constant(failed.value)
+
+    async def test_the_checks_after_the_read_are_covered_too(self) -> None:
+        service = _ok_service()
+        refuse = HTTPException(503, "PERMISSION_CHECK_UNAVAILABLE")
+        with _with_listing(StubListing()), patch.object(knowledge_hub_router, "ids_outside_connection", AsyncMock(side_effect=refuse)), \
+                pytest.raises(HTTPException) as failed:
+            await _call(service, request=_request({"k": "1"}))
+        self._is_the_constant(failed.value)
+
+    @pytest.mark.parametrize("code", [400, 403, 404, 409, 422])
+    async def test_a_deliberate_4xx_passes_through(self, code: int) -> None:
+        service = _ok_service()
+        service.get_nodes.side_effect = HTTPException(code, "meant")
+        with _with_listing(StubListing()), pytest.raises(HTTPException) as failed:
+            await _call(service, request=_request({"k": "1"}))
+        assert failed.value.status_code == code and failed.value.detail == "meant"
+
+    async def test_a_result_4xx_passes_through(self) -> None:
+        service = _ok_service()
+        service.get_nodes.return_value.success = False
+        service.get_nodes.return_value.error = "Node not found"
+        service.get_nodes.return_value.errorCode = 404
+        with _with_listing(StubListing()), pytest.raises(HTTPException) as failed:
+            await _call(service, request=_request({"k": "1"}))
+        assert failed.value.status_code == 404
+
+
+# ---------------------------------------------------------------- the service: ext in cursors
+
+@pytest.fixture
+def service() -> KnowledgeHubService:
+    log = logging.getLogger("test_kh_listing_seam")
+    log.setLevel(logging.CRITICAL)
+    graph = AsyncMock()
+    graph.get_user_by_user_id.return_value = {"_key": "uk1"}
+    graph.get_knowledge_hub_access_context_v2.return_value = {"grantee_ids": ["uk1"], "gated_app_ids": ["app1"]}
+    graph.get_hidden_app_ids.return_value = []
+    scope = {
+        "admitted": True, "nodeId": "p1",
+        "currentNode": {"id": "p1", "name": "Current", "nodeType": "recordGroup"},
+        "parentNode": None, "breadcrumbs": [],
+    }
+    rows = [{"id": f"r{i}", "name": f"n{i}", "nodeType": "record", "sortKey": f"n{i}", "nullRank": 0, "origin": "COLLECTION",
+             "createdAt": 1, "updatedAt": 2, "hasChildren": False} for i in range(2)]
+    graph.get_knowledge_hub_connector_page_v3.return_value = {"rows": rows, "hasMore": True, "total": 9, "counts": None, "scope": scope}
+    config = AsyncMock()
+    config.get_config.return_value = {"scopedJwtSecret": "test-secret"}
+    return KnowledgeHubService(logger=log, graph_provider=graph, config_service=config)
+
+
+async def _page(service: KnowledgeHubService, **over: Any) -> Any:  # noqa: ANN401
+    return await service.get_nodes(user_id="u1", org_id="o1", parent_id="p1", parent_type="recordGroup", limit=2, **over)
+
+
+class TestExtInTheServiceCursor:
+    async def test_ext_is_the_only_extra_key_in_a_cursor_and_forces_search(self, service: KnowledgeHubService) -> None:
+        result = await _page(service, listing=StubListing(), ext="e1")
+        assert result.success
+        issued = decode(result.pagination.nextCursor, SECRET, expected_user_id="u1", expected_org_id="o1")
+        assert issued.filters["ext"] == "e1"
+        assert set(issued.filters) <= {
+            "search_query", "node_types", "record_types", "indexing_status", "created_at", "updated_at", "size", "origins",
+            "connector_ids", "author_ids", "record_group_ids", "only_containers", "ext",
+        }
+        call = service.graph_provider.get_knowledge_hub_connector_page_v3.await_args.kwargs
+        assert call["flatten"] is True
+
+    async def test_no_ext_means_no_key_in_a_cursor(self, service: KnowledgeHubService) -> None:
+        result = await _page(service)
+        issued = decode(result.pagination.nextCursor, SECRET, expected_user_id="u1", expected_org_id="o1")
+        assert "ext" not in issued.filters
+
+    async def test_the_next_page_by_cursor_alone_keeps_its_ext(self, service: KnowledgeHubService) -> None:
+        first = await _page(service, listing=StubListing(), ext="e1")
+        second = await _page(service, listing=StubListing(), cursor=first.pagination.nextCursor)
+        assert second.success
+        again = decode(second.pagination.nextCursor, SECRET, expected_user_id="u1", expected_org_id="o1")
+        assert again.filters["ext"] == "e1"
+
+    async def test_the_same_ext_again_is_accepted_and_another_is_a_400(self, service: KnowledgeHubService) -> None:
+        first = await _page(service, listing=StubListing(), ext="e1")
+        same = await _page(service, listing=StubListing(), ext="e1", cursor=first.pagination.nextCursor)
+        assert same.success
+        other = await _page(service, listing=StubListing(), ext="e2", cursor=first.pagination.nextCursor)
+        assert (other.success, other.errorCode, other.error) == (False, 400, DIFFERENT_LISTING)
+
+    async def test_a_cursor_with_ext_and_no_listing_is_a_400_that_echoes_nothing(self, service: KnowledgeHubService) -> None:
+        first = await _page(service, listing=StubListing(), ext="secret-ext-value")
+        refused = await _page(service, cursor=first.pagination.nextCursor)
+        assert (refused.success, refused.errorCode, refused.error) == (False, 400, DIFFERENT_LISTING)
+        assert "secret-ext-value" not in refused.model_dump_json()
+
+    async def test_a_plain_cursor_resumed_under_an_ext_is_a_400(self, service: KnowledgeHubService) -> None:
+        first = await _page(service)
+        refused = await _page(service, listing=StubListing(), ext="e1", cursor=first.pagination.nextCursor)
+        assert (refused.errorCode, refused.error) == (400, DIFFERENT_LISTING)
+
+    async def test_an_ext_cursor_older_than_the_limit_is_refused(self, service: KnowledgeHubService) -> None:
+        first = await _page(service, listing=StubListing(), ext="e1")
+        issued = decode(first.pagination.nextCursor, SECRET)
+        old = encode(dataclasses.replace(issued, issued_at_ms=issued.issued_at_ms - (EXT_CURSOR_MAX_AGE + 5) * 1000), SECRET)
+        refused = await _page(service, listing=StubListing(), cursor=old)
+        assert (refused.success, refused.errorCode) == (False, 400)
+        fresh = encode(dataclasses.replace(issued, issued_at_ms=issued.issued_at_ms - (EXT_CURSOR_MAX_AGE - 60) * 1000), SECRET)
+        assert (await _page(service, listing=StubListing(), cursor=fresh)).success
+
+    async def test_a_plain_cursor_never_ages_out_by_this_rule(self, service: KnowledgeHubService) -> None:
+        first = await _page(service)
+        issued = decode(first.pagination.nextCursor, SECRET)
+        old = encode(dataclasses.replace(issued, issued_at_ms=1), SECRET)
+        assert (await _page(service, cursor=old)).success
+
+    async def test_a_root_browse_strips_ext_before_the_provider(self, service: KnowledgeHubService) -> None:
+        # An active listing forces search, so a root browse is reached only by a cursor an older listing issued.
+        service.graph_provider.get_knowledge_hub_root_nodes_v2.return_value = {
+            "partitions": [{"rows": [], "hasMore": False, "total": 0, "ids": [], "countsByType": None}], "scope": None}
+        original = service._v2_nodes
+
+        async def as_browse(**kw: Any) -> Any:  # noqa: ANN401
+            assert kw["ext"] == "e1"                     # the root path really carries an ext here (it joins the filters inside)
+            return await original(**{**kw, "flatten": False})
+
+        with patch.object(service, "_v2_nodes", as_browse):
+            await service.get_nodes(user_id="u1", org_id="o1", listing=StubListing(), ext="e1")
+        # The page itself is not the point (this mock answers search's shape); the root provider has no **kwargs, so an ext reaching it is a TypeError.
+        root = service.graph_provider.get_knowledge_hub_root_nodes_v2
+        assert root.await_count == 1 and "ext" not in root.await_args.kwargs
+
+    async def test_a_foreign_key_in_an_active_cursor_filter_fails_closed(self, service: KnowledgeHubService) -> None:
+        original = service._page_from_partition
+
+        def leaking(*a: Any, **kw: Any) -> Any:  # noqa: ANN401
+            kw["filters"] = {**kw["filters"], "restrict": ["x"]}
+            return original(*a, **kw)
+
+        with patch.object(service, "_page_from_partition", leaking):
+            result = await _page(service, listing=StubListing(), ext="e1")
+        assert result.success is False and result.errorCode == 503
+        assert result.error == LISTING_UNAVAILABLE_DETAIL
+
+    async def test_every_failure_of_an_active_listing_is_the_constant_result(self, service: KnowledgeHubService) -> None:
+        service.graph_provider.get_knowledge_hub_connector_page_v3.side_effect = RuntimeError("neo4j says: bolt://secret-host")
+        result = await _page(service, listing=StubListing(), ext="e1")
+        assert (result.success, result.errorCode, result.error) == (False, 503, LISTING_UNAVAILABLE_DETAIL)
+        assert "secret-host" not in result.model_dump_json()
+        plain = await _page(service)
+        assert plain.errorCode == 500 and plain.error != LISTING_UNAVAILABLE_DETAIL
+
+
+class TestReconcile:
+    def _cursor(self, ext: str | None) -> Any:  # noqa: ANN401
+        return MagicMock(filters={"ext": ext} if ext is not None else {})
+
+    @pytest.mark.parametrize(("url", "outer", "cursor", "active", "expect"), [
+        (None, None, None, False, None), (None, None, None, True, None), ("a", None, None, True, "a"),
+        (None, "a", None, True, "a"), ("a", "a", "a", True, "a"), (None, None, "a", True, "a"), (None, "a", "a", True, "a"),
+    ])
+    def test_agreeing_sources(self, url: Any, outer: Any, cursor: Any, active: bool, expect: Any) -> None:  # noqa: ANN401
+        got = _reconcile_ext(url_ext=url, outer_ext=outer, cursor=self._cursor(cursor) if cursor else None, active=active)
+        assert got == expect
+
+    @pytest.mark.parametrize(("url", "outer", "cursor", "active"), [
+        ("a", None, "b", True), (None, "a", "b", True), ("a", "b", None, True), (None, None, "a", False),
+        ("a", None, None, False), (None, "a", None, False),
+    ])
+    def test_disagreement_or_no_listing_is_a_400(self, url: Any, outer: Any, cursor: Any, active: bool) -> None:  # noqa: ANN401
+        from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+            BrowseRequestError,
+        )
+
+        with pytest.raises(BrowseRequestError) as refused:
+            _reconcile_ext(url_ext=url, outer_ext=outer, cursor=self._cursor(cursor) if cursor else None, active=active)
+        assert refused.value.status_code == 400 and refused.value.message == DIFFERENT_LISTING
+
+    def test_a_cursor_without_ext_under_an_ext_is_a_400(self) -> None:
+        from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+            BrowseRequestError,
+        )
+
+        with pytest.raises(BrowseRequestError):
+            _reconcile_ext(url_ext="a", outer_ext=None, cursor=self._cursor(None), active=True)
+
+
+class TestBoundedCursorKey:
+    def test_listing_ext_is_a_carried_text_key(self) -> None:
+        assert "listing_ext" in CARRIED_TEXT and "author_ids" in CARRIED_TEXT
+
+    def test_a_non_text_listing_ext_is_unreadable(self) -> None:
+        import base64
+
+        raw = json.dumps({"m": "browse", "n": 0, "f": {"listing_ext": 5}}).encode()
+        token = "lim1." + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+        with pytest.raises(ValueError):
+            decode_bounded_cursor(token)
+        assert kh_bounded.is_bounded_cursor(token)
+
+
+# ---------------------------------------------------------------- T-OSS2: the models
+
+def _node(**over: Any) -> NodeItem:  # noqa: ANN401
+    return NodeItem(id="r1", name="n", nodeType=NodeType.RECORD, origin=OriginType.CONNECTOR, createdAt=1, updatedAt=2, hasChildren=False, **over)
+
+
+class TestModelsAcceptExtraFields:
+    def test_json_with_no_extras_is_what_it_was(self) -> None:
+        page = KnowledgeHubNodesResponse(success=True, items=[_node()], filters=FiltersInfo(applied=AppliedFilters()))
+        body = json.loads(page.model_dump_json(by_alias=True))
+        assert set(body["items"][0]) >= {"id", "nodeType", "origin"} and body["items"][0]["nodeType"] == "record"
+        assert "authorIds" not in body["filters"]["applied"]
+        assert not [k for k in body if k.startswith("x")]
+
+    def test_model_dump_keeps_the_enum_values_as_text(self) -> None:
+        dumped = _node().model_dump()
+        assert dumped["nodeType"] == "record" and type(dumped["nodeType"]) is str
+        assert type(dumped["origin"]) is str
+
+    def test_the_type_check_catches_extra_allow_without_enum_values(self) -> None:
+        """Control: the two-key config keeps the dump's types; ``extra="allow"`` alone turns them into enums."""
+        from pydantic import BaseModel, ConfigDict
+
+        class Alone(BaseModel):
+            model_config = ConfigDict(extra="allow")
+            nodeType: NodeType
+
+        assert Alone(nodeType="record").model_dump()["nodeType"] is NodeType.RECORD
+        assert json.loads(Alone(nodeType="record").model_dump_json())["nodeType"] == "record"
+        assert _node().model_dump()["nodeType"] == "record"
+
+    def test_extras_ride_through_every_level(self) -> None:
+        item = _node(extraField={"k": 1})
+        applied = AppliedFilters(extraApplied=["a"])
+        page = KnowledgeHubNodesResponse(success=True, items=[item], filters=FiltersInfo(applied=applied), extraPage=7)
+        body = json.loads(page.model_dump_json())
+        assert body["items"][0]["extraField"] == {"k": 1}
+        assert body["filters"]["applied"]["extraApplied"] == ["a"]
+        assert body["extraPage"] == 7
+
+    def test_an_unset_extra_is_absent_and_a_none_extra_is_null(self) -> None:
+        assert "extraField" not in json.loads(_node().model_dump_json())
+        assert json.loads(_node(extraField=None).model_dump_json())["extraField"] is None
+
+    def test_the_schema_differs_only_in_additional_properties(self) -> None:
+        for model in (NodeItem, AppliedFilters, KnowledgeHubNodesResponse):
+            schema = model.model_json_schema()
+            schema.pop("additionalProperties", None)
+            assert "extra" not in json.dumps(schema)

@@ -39,6 +39,11 @@ from app.connectors.sources.localKB.api.knowledge_hub_models import (
     SortField,
     SortOrder,
 )
+from app.connectors.sources.localKB.handlers.kh_listing_ext import (
+    EXT_CURSOR_MAX_AGE,
+    NO_LISTING,
+    KnowledgeHubListing,
+)
 from app.connectors.sources.localKB.handlers.kh_search import (
     SearchPage,
     at_least_shown,
@@ -73,6 +78,41 @@ from app.utils.user_lookup import get_caller_user
 from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 
 _T = TypeVar("_T")
+HTTP_SERVER_ERROR = 500
+
+
+#: What a cursor of an active listing may carry in ``filters``: the listing's own keys and its ``ext``. Nothing else, so a
+#: scope built for the request cannot reach a cursor.
+_ACTIVE_CURSOR_FILTER_KEYS = frozenset({
+    "search_query", "node_types", "record_types", "indexing_status", "created_at", "updated_at", "size", "origins",
+    "connector_ids", "author_ids", "record_group_ids", "only_containers", "ext",
+})
+_DIFFERENT_LISTING = "Invalid cursor: issued for a different listing"
+
+
+def _cursor_safe(filters: dict[str, Any]) -> None:
+    """Raises when ``filters`` holds a key an active listing's cursor may not carry."""
+    if "ext" in filters and not set(filters) <= _ACTIVE_CURSOR_FILTER_KEYS:
+        raise RuntimeError("a cursor filter outside the listing's keys")
+
+
+def _reconcile_ext(*, url_ext: str | None, outer_ext: str | None, cursor: Any, active: bool) -> str | None:  # noqa: ANN401
+    """The one ``ext`` of a request, from the request's own, a bounded cursor's and the signed cursor's.
+
+    Raises ``BrowseRequestError`` (400, the existing text, no value echoed) when two of them differ, when a cursor carries
+    an ``ext`` that this request's listing is not active for, or when an ``ext`` is given to an inactive listing."""
+    cursor_ext = (cursor.filters or {}).get("ext") if cursor is not None else None
+    given = [value for value in (url_ext, outer_ext, cursor_ext) if value is not None]
+    if not active:
+        if given:
+            raise BrowseRequestError(_DIFFERENT_LISTING, 400)
+        return None
+    if len(set(given)) > 1:
+        raise BrowseRequestError(_DIFFERENT_LISTING, 400)
+    if cursor is not None and given and cursor_ext is None:
+        # A cursor issued without the extension, resumed under it.
+        raise BrowseRequestError(_DIFFERENT_LISTING, 400)
+    return given[0] if given else None
 
 
 SCAN_BUDGET_S = 1.0     # how long one request keeps going on from an empty page whose scan stopped at a bound
@@ -239,6 +279,21 @@ class KnowledgeHubService:
                 (secret_keys or {}).get("scopedJwtSecret")
             )
         return self._cursor_secret
+
+    async def cursor_ext(self, cursor: str | None, user_id: str, org_id: str) -> str | None:
+        """The ``ext`` a presented cursor carries, or None: no cursor, one that does not verify (the listing refuses it
+        itself, with its own answer), or one that carries none."""
+        if not cursor:
+            return None
+        try:
+            secret = await self._get_cursor_secret()
+            if secret is None:
+                return None
+            issued = decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id)
+        except CursorError:
+            return None
+        value = (issued.filters or {}).get("ext")
+        return value if isinstance(value, str) else None
 
     def _sort_field(self, sort_by: str) -> str:
         return self._SORT_FIELDS.get(sort_by, "name")
@@ -447,6 +502,8 @@ class KnowledgeHubService:
         has_prev = (cursor is not None) if direction == "next" else part["hasMore"]
         total, total_capped = at_least_shown(total, seen_before + len(rows), capped=total_capped)
 
+        _cursor_safe(filters)
+
         def issue(row: dict[str, Any], next_direction: str, items_seen: int) -> str:
             return encode(
                 KnowledgeHubCursor(
@@ -511,6 +568,9 @@ class KnowledgeHubService:
         excluded: frozenset[str] = frozenset(),
         within: frozenset[str] | None = None,
         limit_apps: list[str] | None = None,
+        listing: KnowledgeHubListing = NO_LISTING,
+        ext: str | None = None,
+        outer_ext: str | None = None,
     ) -> tuple[SearchPage, dict[str, Any] | None]:
         """One page of a listing or search, plus the `scope` a scoped request carries.
 
@@ -542,6 +602,18 @@ class KnowledgeHubService:
             if issued.limit_apps != limit_apps:
                 raise BrowseRequestError("Invalid cursor: issued for a different listing", 400)
             flatten = _flatten_for_cursor(issued.mode, request_flatten=flatten)
+            if (issued_filters.get("ext") is not None):
+                try:
+                    # A cursor of an extended listing is short-lived: its scope is read again on every page.
+                    decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id, max_age_seconds=EXT_CURSOR_MAX_AGE)
+                except CursorError as exc:
+                    raise BrowseRequestError(f"Invalid cursor: {exc}", 400) from exc
+            ext = _reconcile_ext(url_ext=ext, outer_ext=outer_ext, cursor=issued, active=listing.active)
+        else:
+            ext = _reconcile_ext(url_ext=ext, outer_ext=outer_ext, cursor=None, active=listing.active)
+        if ext is not None:
+            filters = {**filters, "ext": ext}
+            _cursor_safe(filters)
         sort_field = self._sort_field(sort_by)
         sort_dir = "ASC" if sort_order.lower() == "asc" else "DESC"
         mode = _listing_mode(parent_id, flatten)
@@ -609,7 +681,7 @@ class KnowledgeHubService:
                         user_app_ids=access["gated_app_ids"],
                         # Apps are in no record group, and this filter only narrows
                         # collection-origin groups.
-                        **{k: v for k, v in active.items() if k != "record_group_ids"},
+                        **{k: v for k, v in active.items() if k not in ("record_group_ids", "ext")},
                         user_key=user_key, org_id=org_id, limit=rows, sort_field=field, sort_dir=order,
                         after=after, direction=going, include_ids=want_counts and counting,
                     )
@@ -810,9 +882,16 @@ class KnowledgeHubService:
         is_org_admin: bool | None = None,
         within_app_ids: Iterable[str] | None = None,
         author_ids: list[str] | None = None,
+        listing: KnowledgeHubListing = NO_LISTING,
+        ext: str | None = None,
+        outer_ext: str | None = None,
     ) -> KnowledgeHubNodesResponse:
         """
         Get nodes for the Knowledge Hub unified browse API
+
+        ``listing``, ``ext`` and ``outer_ext`` belong to an edition's listing extension (``kh_listing_ext``): ``ext`` is the
+        request's own, ``outer_ext`` the one a limited root's cursor carried; the page's ``ext`` is them reconciled with the
+        cursor's. Without an active listing none of them is used.
 
         `is_org_admin` is the caller's org role from the auth token; the root
         permissions block needs it because graph User nodes carry no role.
@@ -859,7 +938,7 @@ class KnowledgeHubService:
             # createdAt/updatedAt/size triggers the flattened/recursive search).
             # An Author filter lists records only, from the whole subtree: a browse of one level would decide its rows under the
             # browse's scan bounds, before the access check, and a filter must not depend on what the reader cannot read.
-            if author_ids:
+            if author_ids or listing.active:
                 use_search_mode = True
             elif flattened is not None:
                 use_search_mode = flattened
@@ -943,6 +1022,7 @@ class KnowledgeHubService:
                     max_depth=max(1, depth) if depth else 50,
                     within=within,
                     limit_apps=limit_apps,
+                    **({"listing": listing, "ext": ext, "outer_ext": outer_ext} if listing.active or ext or outer_ext else {}),
                 )
             except KnowledgeHubListingTooLarge as too_large:
                 # 422: the request is fine, the view is too wide; the message says to open a folder.
@@ -1108,9 +1188,16 @@ class KnowledgeHubService:
             return response
 
         except BrowseRequestError as request_error:
+            if listing.active and request_error.status_code >= HTTP_SERVER_ERROR:
+                self.logger.warning("Knowledge hub listing: an extended listing is unavailable")
+                return self._refusal(parent_id, page, limit, str(listing.unavailable().detail), 503)
             self.logger.warning("⚠️ Browse request refused: %s", request_error.message)
             return self._refusal(parent_id, page, limit, request_error.message, request_error.status_code)
         except Exception as e:
+            if listing.active:
+                # Whatever the cause, an extended listing answers one way, so the answer tells nothing of why.
+                self.logger.warning("Knowledge hub listing: an extended listing failed (%s)", error_class.innermost_type(e))
+                return self._refusal(parent_id, page, limit, str(listing.unavailable().detail), 503)
             busy = listing_busy(e)
             if busy is not None or is_out_of_memory(e):
                 # Some other statement of this request found the transaction pool spent, or the deadline passed inside the batch check:
