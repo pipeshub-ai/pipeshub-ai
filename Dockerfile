@@ -21,13 +21,17 @@ COPY backend/python/requirements/ ./requirements/
 ENV PIP_ROOT_USER_ACTION=ignore
 # A base image published before the fork was excluded still carries unclecode-litellm, which installs into the
 # same litellm/ directory as the real package. Both leave together so the locked litellm is installed whole.
+# pip reaches PyPI with Groups limited to classic curves: OpenSSL 3.5 also offers ML-KEM, which makes the
+# ClientHello span two packets, and some networks drop that handshake to PyPI's CDN so pip times out.
 RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    printf 'openssl_conf=c\n[c]\nssl_conf=s\n[s]\nsystem_default=d\n[d]\nGroups=X25519:secp256r1:secp384r1\n' > /tmp/no-mlkem.cnf && export OPENSSL_CONF=/tmp/no-mlkem.cnf && \
     if python3 -m pip show -q unclecode-litellm 2>/dev/null; then \
       python3 -m pip uninstall -y --disable-pip-version-check unclecode-litellm litellm; \
     fi && \
     sh requirements/install.sh runtime --project . --editable && \
     crawl4ai-setup && \
-    playwright install chromium
+    playwright install chromium && \
+    rm /tmp/no-mlkem.cnf
 
 
 FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node-runtime
