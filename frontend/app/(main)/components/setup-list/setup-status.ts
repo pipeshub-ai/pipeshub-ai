@@ -1,0 +1,78 @@
+import useSWR from 'swr';
+import { apiClient } from '@/lib/api';
+import { isProcessedError } from '@/lib/api/api-error';
+import { SWR_POLICY } from '@/lib/api/swr-cache';
+
+export type SetupStepId = 'model' | 'embeddings' | 'storage' | 'app' | 'mail' | 'invite';
+
+export interface SetupStepSpec {
+  id: SetupStepId;
+  /** The Settings page that sets it up. */
+  route: string;
+  /** A step that cannot be finished before another one. */
+  after?: SetupStepId;
+}
+
+export const SETUP_STEPS: readonly SetupStepSpec[] = [
+  { id: 'model', route: '/workspace/ai-models' },
+  { id: 'embeddings', route: '/workspace/ai-models' },
+  { id: 'storage', route: '/workspace/storage' },
+  { id: 'app', route: '/workspace/connectors/team' },
+  { id: 'mail', route: '/workspace/mail' },
+  { id: 'invite', route: '/workspace/users', after: 'mail' },
+];
+
+export type SetupDone = Record<SetupStepId, boolean>;
+
+const QUIET = { suppressErrorToast: true } as const;
+const CM = '/api/v1/configurationManager';
+
+const nonEmpty = (v: unknown): boolean => Array.isArray(v) && v.length > 0;
+
+// OSS answers 400 while no storage settings are saved; that is "not chosen yet", not an outage.
+async function readStorageType(): Promise<string | undefined> {
+  try {
+    const { data } = await apiClient.get<{ storageType?: string }>(`${CM}/storageConfig`, QUIET);
+    return data?.storageType;
+  } catch (error) {
+    if (isProcessedError(error) && error.statusCode === 400) return undefined;
+    throw error;
+  }
+}
+
+/** What is set up, read from the server each time: the list never trusts a flag of its own. */
+export async function readSetupDone(): Promise<SetupDone> {
+  const [models, storageType, smtp, apps, users] = await Promise.all([
+    apiClient.get<{ models?: { llm?: unknown; embedding?: unknown } }>(`${CM}/ai-models`, QUIET).then((r) => r.data),
+    readStorageType(),
+    apiClient.get<{ configured?: boolean }>(`${CM}/smtpConfig/status`, QUIET).then((r) => r.data),
+    apiClient
+      .get<{ connectors?: unknown[] }>('/api/v1/connectors', { ...QUIET, params: { scope: 'team', page: 1, limit: 1 } })
+      .then((r) => r.data),
+    apiClient
+      .get<{ users?: unknown[]; pagination?: { totalCount?: number } }>('/api/v1/users', { ...QUIET, params: { page: 1, limit: 2 } })
+      .then((r) => r.data),
+  ]);
+  return {
+    model: nonEmpty(models?.models?.llm),
+    embeddings: nonEmpty(models?.models?.embedding),
+    storage: Boolean(storageType),
+    app: nonEmpty(apps?.connectors),
+    mail: smtp?.configured === true,
+    // The admin is the first user; anyone else means someone was invited.
+    invite: (users?.pagination?.totalCount ?? users?.users?.length ?? 0) > 1,
+  };
+}
+
+export const SETUP_STATUS_KEY = 'setup-list/status';
+
+/** The setup steps with whether each is done, for the list and the setup chat; null steps for anyone but an admin. */
+export function useSetupProgress(isAdmin: boolean) {
+  const { data, isLoading, error, mutate } = useSWR(isAdmin ? SETUP_STATUS_KEY : null, readSetupDone, SWR_POLICY.list30s);
+  return {
+    steps: data ? SETUP_STEPS.map((spec) => ({ ...spec, done: data[spec.id] })) : null,
+    isLoading,
+    failed: Boolean(error),
+    refresh: () => mutate(),
+  };
+}

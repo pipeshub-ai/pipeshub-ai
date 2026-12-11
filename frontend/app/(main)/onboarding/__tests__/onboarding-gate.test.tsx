@@ -8,7 +8,6 @@ import { useAuthStore } from '@/config';
 import { useUserStore, type UserProfile } from '@/lib/store/user-store';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useOnboardingStore } from '../store';
-import { useOnboardingRedirect } from '../use-onboarding-redirect';
 import OnboardingPage from '../onboardingPage';
 
 const replace = vi.fn();
@@ -49,11 +48,6 @@ function setRole(isAdmin: boolean | null) {
   useUserStore.setState({ profile: { userId: 'u1', fullName: 'U', isAdmin } as UserProfile });
 }
 
-function Gate() {
-  useOnboardingRedirect();
-  return null;
-}
-
 beforeEach(() => {
   replace.mockReset();
   push.mockReset();
@@ -65,22 +59,6 @@ beforeEach(() => {
   useToastStore.setState({ toasts: [] });
 });
 afterEach(() => cleanup());
-
-describe('useOnboardingRedirect', () => {
-  it('sends an admin to onboarding while the org is not configured', async () => {
-    setRole(true);
-    render(<Gate />);
-    await waitFor(() => expect(replace).toHaveBeenCalledWith('/onboarding'));
-  });
-
-  it.each([false, null])('keeps a user whose admin flag is %s in the app', async (isAdmin) => {
-    setRole(isAdmin);
-    render(<Gate />);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(getOnboardingStatus).not.toHaveBeenCalled();
-    expect(replace).not.toHaveBeenCalled();
-  });
-});
 
 describe('OnboardingPage', () => {
   it('sends a member who opens /onboarding back to the app', async () => {

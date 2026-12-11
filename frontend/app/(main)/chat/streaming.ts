@@ -35,6 +35,7 @@ import {
   prependOlderRows,
   reconcilePendingAfterPrepend,
   threadMatchesRows,
+  ATTACHMENT_ONLY_STREAM_QUERY,
 } from './runtime';
 import {
   answersFor,
@@ -44,7 +45,8 @@ import {
 import { i18n } from '@/lib/i18n';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toast } from '@/lib/store/toast-store';
-import { showNoModelToast } from './utils/no-model-toast';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
+import { missingSetupOf } from '@/lib/api/setup-required';
 import {
   useFeatureFlagsStore,
   selectAgentHarnessEnabled,
@@ -2156,6 +2158,32 @@ export async function streamMessageForSlot(
         }
         if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
         cancelPendingStatus();
+        // Refused for missing setup before the answer began: the setup card holds the question, the thread stays as it was.
+        const missing = !resumeAskUserQuestion && !reuseRowId ? missingSetupOf(error) : null;
+        if (missing) {
+          useSetupRequiredStore.getState().show(
+            missing,
+            query === ATTACHMENT_ONLY_STREAM_QUERY ? null : { slotId, question: query },
+          );
+          useChatStore.getState().updateSlot(slotId, {
+            isStreaming: false,
+            streamingContent: '',
+            streamingQuestion: '',
+            currentStatusMessage: null,
+            streamingCitationMaps: null,
+            streamingParts: [],
+            pendingCollections: [],
+            abortController: null,
+            runId: null,
+            stopping: false,
+            durableRun: null,
+            routePending: false,
+            messages: messagesWithPreviousCard,
+          });
+          if (isNewConversation) useChatStore.getState().clearPendingConversation(slotId);
+          debugLog.flush('stream-setup-required', { slotId });
+          return;
+        }
         if (
           !resumeAskUserQuestion &&
           !reuseRowId &&
@@ -2421,10 +2449,7 @@ export async function streamRegenerateForSlot(
       console.warn('[streaming] Failed to fetch models for context, proceeding with defaults:', error);
     }
   }
-  if (!resolvedModel) {
-    showNoModelToast();
-    resolvedModel = { modelKey: '', modelName: '', modelFriendlyName: '' };
-  }
+  resolvedModel ??= { modelKey: '', modelName: '', modelFriendlyName: '' };
 
   const abortController = new AbortController();
   const runId = generateRunId();

@@ -1,5 +1,11 @@
 {
   "resetPassword": {
+    "join": {
+      "title": "Join your team",
+      "subtitle": "Choose a password to finish setting up your account.",
+      "doneTitle": "You're in",
+      "doneBody": "Your account is ready. Sign in and ask anything: answers come with their sources, from what you already have access to."
+    },
     "failure": {
       "missingTokenMessage": "This page is only accessible from a password-reset email link. Please use the Forgot password option on the sign-in page.",
       "inviteExpiredMessage": "This invite link has expired. Please ask your organization admin to send you a new invite.",
@@ -11774,6 +11780,160 @@
       "showCollections": "Show collections",
       "hideDetails": "Hide details",
       "showDetails": "Show details"
+    }
+  },
+  "setupRequired": {
+    "emailOff": {
+        "title": "Email isn't set up",
+        "body": "This server can't send email yet, so no link or code can go out. Ask your PipesHub admin to turn on email."
+      },
+    "llm": {
+      "title": "Connect an AI model to continue",
+      "body": "PipesHub needs an AI model before it can answer or run an agent.",
+      "action": "Connect a model"
+    },
+    "embedding": {
+      "title": "Confirm the embedding model to continue",
+      "body": "It makes your files searchable. The built-in model needs no key, and it is hard to change once files are indexed.",
+      "action": "Review embeddings"
+    },
+    "storage": {
+      "title": "Choose file storage to continue",
+      "body": "Uploaded and synced files need a place to be kept.",
+      "action": "Choose storage"
+    },
+    "smtp": {
+      "title": "Turn on email to continue",
+      "body": "Invites go out through your own mail server.",
+      "action": "Turn on email"
+    },
+    "held": "Your question is saved: “{{question}}”",
+    "askAdmin": "Only a workspace admin can set this up.",
+    "askAgain": "Ask it now",
+    "dismiss": "Dismiss"
+  },
+  "storageSettings": {
+    "nav": "Storage",
+    "title": "Storage",
+    "subtitle": "Where uploaded files are kept. This server's own disk works out of the box; point it at your cloud if you'd rather.",
+    "keysSaved": "Keys are saved but never shown. Enter them again to save a change."
+  },
+  "setupList": {
+    "title": "Set up PipesHub",
+    "subtitle": "{{done}} of {{total}} done. Most steps take a minute.",
+    "completeTitle": "You're all set",
+    "completeSubtitle": "Everything here can be changed in Settings.",
+    "progress": "Setup progress",
+    "collapse": "Collapse setup steps",
+    "expand": "Show setup steps",
+    "hide": "Hide setup list",
+    "doneSuffix": "(done)",
+    "needsEmail": "Needs email",
+    "steps": {
+      "model": {
+        "label": "Connect an AI model",
+        "hint": "Nothing can answer until one is connected."
+      },
+      "embeddings": {
+        "label": "Choose embeddings",
+        "hint": "What makes your records searchable."
+      },
+      "storage": {
+        "label": "Choose file storage",
+        "hint": "Where uploaded files are kept."
+      },
+      "app": {
+        "label": "Connect your first app",
+        "hint": "So answers come from your own company's work."
+      },
+      "mail": {
+        "label": "Turn on email",
+        "hint": "Invites and password resets are sent by email."
+      },
+      "invite": {
+        "label": "Invite your team",
+        "hint": "PipesHub gets better the more of your team uses it."
+      }
+    },
+    "spotlight": {
+      "title": "Finish setting up first",
+      "body": "A few steps and PipesHub can answer from your team’s own knowledge. This list keeps your place.",
+      "start": "Let’s start",
+      "later": "Look around first"
+    }
+  },
+  "setupChat": {
+    "memberWelcome": "Ask about your team's docs, tickets and conversations. Answers come with their sources, and you only see what you already have access to.",
+    "title": "Set up PipesHub",
+    "close": "Close setup",
+    "closeFailed": "Couldn't close the setup chat",
+    "notNow": "Not now",
+    "modelSaved": "{{name}} is connected",
+    "lines": {
+      "hello": "Welcome to PipesHub. I'll set up the rest with you here, one step at a time. It takes about five minutes, and the list on the left keeps your place if you leave.",
+      "model": {
+        "ask": "First, the AI model that answers. PipesHub runs on your own server, so it uses a provider and key you bring, or a model you host yourself. Nothing can answer until one is connected.",
+        "done": "Your AI model is connected and will answer from now on."
+      },
+      "embeddings": {
+        "ask": "Next, the embedding model. It lets me search your documents by meaning, not just by matching words. The system-provided one runs on this server and needs no key.",
+        "done": "Done. Search is set up."
+      },
+      "storage": {
+        "ask": "Then storage: where the files I index are kept. This server's own disk works out of the box, or point me at your S3 bucket.",
+        "done": "Storage is set."
+      },
+      "app": {
+        "ask": "Now your first app. That's where answers come from, so pick the place your team actually works.",
+        "done": "Your app is connected, and I'm reading it now. Anything indexed turns up in answers as it lands.",
+        "skip": "Fine. Until an app is connected I can only answer from files you upload. It stays on the list for when you're ready."
+      },
+      "mail": {
+        "ask": "Then email. Invites and password resets go out through your own mail server, so it needs one before anyone else can join.",
+        "done": "Email is on.",
+        "skip": "Email can wait, but invites can't go out without it."
+      },
+      "invite": {
+        "ask": "Last, your team. Invite them and they'll get an email to join.",
+        "askNoMail": "Last, your team. Email isn't on yet, so you can add people now, but their invites can't be sent until it is.",
+        "done": "Your team is invited. They'll show as pending in Settings, Users until they join.",
+        "skip": "No problem. You can invite people any time from Settings, Users."
+      },
+      "end": "That's the setup. Anything you put off is still on the list on the left. Ask me anything below, and I'll answer from what you connected, with every source cited."
+    },
+    "card": {
+      "eyebrow": "Setting up",
+      "model": {
+        "question": "Which AI model should answer?",
+        "hint": "You'll paste a key next, or the address of a model you host."
+      },
+      "embeddings": {
+        "question": "Which embedding model should search use?",
+        "hint": "The default needs no key. A provider's asks for one.",
+        "default": "Default (system provided)"
+      },
+      "storage": {
+        "question": "Where should files be kept?",
+        "hint": "You can move to your cloud later in Settings, Storage.",
+        "local": "This server (local)",
+        "s3": "Amazon S3"
+      },
+      "app": {
+        "question": "Which app should I read first?",
+        "hint": "You can connect more any time from Connectors.",
+        "action": "Choose an app"
+      },
+      "mail": {
+        "question": "Set up your mail server?",
+        "hint": "You'll need the SMTP server, its port and a sender address.",
+        "action": "Set up email"
+      },
+      "invite": {
+        "question": "Bring in your team?",
+        "hint": "They get an email with a link to join.",
+        "hintNoMail": "Email isn't on yet, so invites can't be sent until it is.",
+        "action": "Invite people"
+      }
     }
   }
 }

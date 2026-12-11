@@ -8,6 +8,8 @@ import { Theme } from '@radix-ui/themes';
 
 const h = vi.hoisted(() => ({ getOrg: vi.fn(), getLogoUrl: vi.fn() }));
 
+// The setup list has its own tests; here only the org button is under test.
+vi.mock('@/app/(main)/components/setup-list/setup-list', () => ({ SetupList: () => null }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({

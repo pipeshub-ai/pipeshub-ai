@@ -30,6 +30,9 @@ import type { ComposerSendExtra } from '../../chat-extension';
 import { queueSend, shouldQueueSend } from '../../utils/queued-send';
 import { QueueList } from './queue-list';
 import { SEARCH_FETCH_LIMIT } from '../search-results/narrowing';
+import { SetupRequiredCard } from '@/app/(main)/components/setup-required-card';
+import { useSetupCardComposer } from '@/lib/store/setup-required-store';
+import { sendAgain } from '../message-area/error-next-step';
 
 // Module-level abort controller for cancelling in-flight searches
 let currentSearchAbort: AbortController | null = null;
@@ -48,6 +51,7 @@ export function ChatInputWrapper() {
     if (prefill) useComposerPrefill.setState({ prefill: null });
   }, [prefill]);
   const aui = useAui();
+  useSetupCardComposer();
   const effectiveAgentId = useEffectiveAgentId();
   const isAgentChat = Boolean(effectiveAgentId);
   const composerSend = chatSlots.useComposerSend({ isAgentChat, agentId: effectiveAgentId ?? null });
@@ -238,6 +242,7 @@ export function ChatInputWrapper() {
       <InteractionWaitingBar />
       {composerSend.accessories}
       <QueueList slotId={openSlotId} />
+      <SetupRequiredCard onAskAgain={(question, slotId) => sendAgain(question, slotId)} />
       <ChatInput
         onSend={handleSend}
         placeholder={composerSend.placeholder ?? (isTemporaryChat ? i18n.t('chat.temporaryChatPlaceholder') : undefined)}

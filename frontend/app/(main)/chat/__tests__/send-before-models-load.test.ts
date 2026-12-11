@@ -78,13 +78,14 @@ describe('sending before the model list has loaded', () => {
     expect(streamMessageForSlot.mock.calls[0][2]).toMatchObject(MODEL);
   });
 
-  it('still warns when the workspace really has no model', async () => {
+  it('sends anyway when the workspace has no model, so the server picks one or says what to set up', async () => {
     fetchModelsForContext.mockResolvedValue([]);
     const slotId = useChatStore.getState().createSlot(null);
     useChatStore.setState({ activeSlotId: slotId });
 
     await send(slotId);
 
-    expect(toastWarning).toHaveBeenCalledWith('No AI model configured', expect.anything());
+    expect(toastWarning).not.toHaveBeenCalled();
+    expect(streamMessageForSlot.mock.calls[0][2]).toMatchObject({ modelKey: '', modelName: '' });
   });
 });

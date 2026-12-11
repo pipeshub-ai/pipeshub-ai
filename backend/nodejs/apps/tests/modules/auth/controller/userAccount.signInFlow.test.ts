@@ -244,6 +244,8 @@ describe('UserAccountController sign-in flow', () => {
   }
 
   beforeEach(() => {
+    // Email is set up here; its own tests cover the refusal when it is not.
+    sinon.stub(UserAccountController.prototype as unknown as { assertSignInEmailReady: () => Promise<void> }, 'assertSignInEmailReady').resolves()
     redisStore = new Map();
     const redis = createMockRedisService();
     redis.set.callsFake(async (key: string, value: unknown) => {

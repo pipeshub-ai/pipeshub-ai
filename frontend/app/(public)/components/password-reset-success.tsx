@@ -4,6 +4,7 @@ import React from 'react';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { Box, Flex, Text, Button } from '@radix-ui/themes';
+import { useTranslation } from 'react-i18next';
 import { BrandMark } from '@/config';
 import { useBrand } from '@/lib/branding';
 
@@ -11,7 +12,8 @@ import { useBrand } from '@/lib/branding';
  * PasswordResetSuccess — shown after the user successfully sets a new password.
  * Prompts them to sign in with the new credentials.
  */
-export default function PasswordResetSuccess() {
+export default function PasswordResetSuccess({ joining = false }: { joining?: boolean }) {
+  const { t } = useTranslation();
   const router = useRouter();
   const brand = useBrand();
 
@@ -41,11 +43,17 @@ export default function PasswordResetSuccess() {
             lineHeight: '30px',
           }}
         >
-          Your password has been changed!
+          {joining ? t('resetPassword.join.doneTitle') : 'Your password has been changed!'}
         </Text>
         <Text style={{ color: 'var(--gray-11)', fontSize: '14px', lineHeight: '20px' }}>
-          Your password has been successfully updated. You can now sign in to your {brand.productName}{' '}
-          workspace with your new password.
+          {joining ? (
+            t('resetPassword.join.doneBody')
+          ) : (
+            <>
+              Your password has been successfully updated. You can now sign in to your {brand.productName}{' '}
+              workspace with your new password.
+            </>
+          )}
         </Text>
       </Flex>
 

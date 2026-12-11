@@ -260,7 +260,10 @@ function requireTurnDeps(container: Container): ConversationTurnDeps {
     CONVERSATION_TYPES.ConversationTurnDeps,
   );
 }
-import { fillDefaultChatModel } from '../utils/default-chat-model';
+import {
+  fillDefaultChatModel,
+  requireChatModel,
+} from '../utils/default-chat-model';
 import {
   expandChatCommand,
   expandViaSkillsService,
@@ -1288,6 +1291,7 @@ export function createAgentConversationalRouter(container: Container): Router {
   const keyValueStoreService = container.isBound('KeyValueStoreService')
     ? container.get<KeyValueStoreService>('KeyValueStoreService')
     : undefined;
+  const agentModel = requireChatModel(keyValueStoreService);
 
   const agentAttachmentUpload = createMulter({
     storage: multer.memoryStorage(),
@@ -1351,6 +1355,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('firstSend'),
       ),
     ),
+    agentModel,
     ...firstSend,
     guards.caller(),
     createAgentConversation(appConfig, turnDeps),
@@ -1368,6 +1373,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('firstSend'),
       ),
     ),
+    agentModel,
     ...firstSend,
     guards.caller(),
     agentTurn,
@@ -1385,6 +1391,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('followUp'),
       ),
     ),
+    agentModel,
     turnRoleGuard,
     guards.authorize('send', 'agent'),
     guards.runLease('agent'),
@@ -1402,6 +1409,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('followUp'),
       ),
     ),
+    agentModel,
     turnRoleGuard,
     agentTurn,
     legacyAgentTurn,
@@ -1423,6 +1431,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('followUp'),
       ),
     ),
+    agentModel,
     slackAgentRun,
     legacyAgentTurn,
     guards.authorize('send', 'agent'),
@@ -1446,6 +1455,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('firstSend'),
       ),
     ),
+    agentModel,
     ...firstSend,
     guards.caller(),
     slackAgentRun,
@@ -1943,6 +1953,11 @@ export function createScheduledTurnPipelines(
       ...extensions.firstSend(container),
       guards.caller(),
       legacyTurnMetrics('agent', prometheusChatPathMetrics),
+      requireChatModel(
+        container.isBound('KeyValueStoreService')
+          ? container.get<KeyValueStoreService>('KeyValueStoreService')
+          : undefined,
+      ),
       streamAgentConversation(appConfig, turnDeps),
     ] as RequestHandler[],
   };

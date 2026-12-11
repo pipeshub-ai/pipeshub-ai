@@ -28,7 +28,7 @@ vi.mock('../../components/form-panel', () => ({
   default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 vi.mock('../../components/password-reset-success', () => ({
-  default: () => <div>reset-success</div>,
+  default: ({ joining }: { joining?: boolean }) => <div>reset-success{joining ? ':joining' : ''}</div>,
 }));
 vi.mock('../../components/password-reset-failure', () => ({
   default: ({ variant }: { variant: string }) => <div>reset-failure:{variant}</div>,
@@ -38,13 +38,16 @@ vi.mock('../../forms/change-password', () => ({
     token,
     onSuccess,
     onInvalidToken,
+    joining,
   }: {
     token: string;
     onSuccess: () => void;
     onInvalidToken?: () => void;
+    joining?: boolean;
   }) => (
     <div>
       <span>reset-form:{token}</span>
+      {joining && <span>joining</span>}
       <button type="button" onClick={onSuccess}>
         submit-ok
       </button>
@@ -74,6 +77,8 @@ const expiredResetToken = () =>
     iat: nowSeconds() - 3600,
     exp: nowSeconds() - 60,
   });
+const validInviteToken = () =>
+  makeToken({ userEmail: 'a@example.com', iat: nowSeconds(), exp: nowSeconds() + 48 * 3600 });
 const expiredInviteToken = () =>
   makeToken({
     userEmail: 'a@example.com',
@@ -198,6 +203,26 @@ describe('ResetPasswordPage', () => {
 
       expect(screen.getByText('reset-failure:reset-expired')).toBeTruthy();
       expect(replace).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('invite links', () => {
+    it('asks an invited person to join, and welcomes them once the password is set', () => {
+      openLink(validInviteToken());
+      render(<ResetPasswordPage />);
+      expect(screen.getByText('joining')).toBeTruthy();
+
+      fireEvent.click(screen.getByText('submit-ok'));
+      expect(screen.getByText('reset-success:joining')).toBeTruthy();
+    });
+
+    it('keeps the change-password wording for a reset link', () => {
+      openLink(validResetToken());
+      render(<ResetPasswordPage />);
+      expect(screen.queryByText('joining')).toBeNull();
+
+      fireEvent.click(screen.getByText('submit-ok'));
+      expect(screen.getByText('reset-success')).toBeTruthy();
     });
   });
 

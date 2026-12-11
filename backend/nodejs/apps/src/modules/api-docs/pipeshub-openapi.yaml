@@ -32200,6 +32200,15 @@ components:
                 maxUserBytes:
                   type: integer
   responses:
+    SetupRequired:
+      description: |
+        The organization has no chat model yet, so nothing was sent and no conversation was made. `code` is
+        `SETUP_REQUIRED` and `details.missing` names what an admin has to set up first (`llm`). Ask again once
+        a model is added under AI models.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     LicenseUnauthorized:
       description: Unauthorized - Valid bearer token required
       content:
@@ -38079,6 +38088,8 @@ paths:
           description: |
             The body fails validation — `email` missing, empty, malformed or not a string, `cf-turnstile-response` not a string, or no JSON object body at all
 
+            Also returned, for every address alike, when this install cannot send the email: `reasonCode` `smtp_not_configured` (email is not set up) or `email_turned_off` (an admin turned sending off). Nothing is looked up or sent; ask an admin to set up email.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -38139,6 +38150,8 @@ paths:
         '400':
           description: |
             `email` is missing or empty, or there is no JSON object body. A malformed address is not refused: it gets the generic `200`.
+
+            Also returned, for every address alike, when this install cannot send the email: `reasonCode` `smtp_not_configured` (email is not set up) or `email_turned_off` (an admin turned sending off). Nothing is looked up or sent; ask an admin to set up email.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -55692,6 +55705,8 @@ paths:
             No usable LLM — none is configured for the organization, the
             selected one could not start, or its provider rejected the API
             key or could not find the model. The message says what to fix.
+            The code is `SETUP_REQUIRED`, with `details.missing: [llm]`, when
+            the organization has no chat model at all: nothing was sent.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -55812,6 +55827,8 @@ paths:
           description: Invalid request body.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: The turn failed after the conversation was saved; it is marked failed.
 
@@ -55934,6 +55951,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             Internal error before the SSE stream is established (for
@@ -55993,6 +56012,8 @@ paths:
           description: Invalid request body or path parameter.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
+        '424':
+          $ref: '#/components/responses/SetupRequired'
 
   /conversations/attachments/upload:
     post:
@@ -58447,6 +58468,8 @@ paths:
             No usable LLM — none is configured for the organization, the
             selected one could not start, or its provider rejected the API
             key or could not find the model. The message says what to fix.
+            The code is `SETUP_REQUIRED`, with `details.missing: [llm]`, when
+            the organization has no chat model at all: nothing was sent.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -58577,6 +58600,8 @@ paths:
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
         '404':
           description: The conversation was not found for this user.
+        '424':
+          $ref: '#/components/responses/SetupRequired'
 
   /conversations/{conversationId}/messages/stream:
     post:
@@ -58678,6 +58703,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             Internal error before the SSE stream is established (for
@@ -58747,6 +58774,8 @@ paths:
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
         '404':
           description: The conversation was not found for this user.
+        '424':
+          $ref: '#/components/responses/SetupRequired'
 
   /conversations/{conversationId}/share:
     post:
@@ -59960,6 +59989,8 @@ paths:
             byte (`error.code`): `HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST`
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: |
             The server is shutting down and starts no new answers. Retry after the
@@ -65611,6 +65642,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: |
             The server is shutting down and starts no new answers. Retry after the
@@ -65675,6 +65708,8 @@ paths:
           description: Invalid request body or path parameter.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
+        '424':
+          $ref: '#/components/responses/SetupRequired'
 
   /agents/{agentKey}/conversations/{conversationId}/messages/stream:
     post:
@@ -65764,6 +65799,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: |
             The server is shutting down and starts no new answers. Retry after the
@@ -65838,6 +65875,8 @@ paths:
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
         '404':
           description: The conversation was not found for this user.
+        '424':
+          $ref: '#/components/responses/SetupRequired'
 
   /agents/{agentKey}/conversations/{conversationId}/message/{messageId}/regenerate:
     post:
@@ -66493,6 +66532,8 @@ paths:
             No usable LLM — none is configured for the organization, the
             selected one could not start, or its provider rejected the API
             key or could not find the model. The message says what to fix.
+            The code is `SETUP_REQUIRED`, with `details.missing: [llm]`, when
+            the organization has no chat model at all: nothing was sent.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -67873,6 +67914,8 @@ paths:
             No usable LLM — none is configured for the organization, the
             selected one could not start, or its provider rejected the API
             key or could not find the model. The message says what to fix.
+            The code is `SETUP_REQUIRED`, with `details.missing: [llm]`, when
+            the organization has no chat model at all: nothing was sent.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -84759,11 +84802,10 @@ paths:
         - Storage Configuration
       summary: Get current storage configuration
       description: |
-        Meant to return the current storage backend configuration, but for every caller of
-        this route the answer is an empty object, whichever storage type is active (Local, S3
-        or Azure Blob): the handler returns the stored fields only to a caller that has no
-        user id, and every bearer or OAuth token accepted here carries one. The stored values
-        cannot be read back through the public API.
+        Where the organization keeps uploaded files, for the admin's Storage settings page:
+        the storage type and the settings that name the place (an S3 bucket and region, an
+        Azure account and container, the local mount). Keys and secrets are never returned;
+        to change them, save the storage settings again.
 
         The request carries no parameters: the query string is not read.
       operationId: getStorageConfig
@@ -84772,14 +84814,49 @@ paths:
         - oauth2: [config:read]
       responses:
         '200':
-          description: A storage configuration is stored. The body is always an empty object.
+          description: The stored storage settings, without keys or secrets.
           content:
             application/json:
               schema:
                 type: object
                 additionalProperties: false
-                description: Always empty; no field of the stored configuration is returned.
-              example: {}
+                required: [storageType]
+                properties:
+                  storageType:
+                    type: string
+                    enum: [local, s3, azureBlob]
+                  useIamRole:
+                    type: boolean
+                    description: S3 only. True when no access key is stored and the server's IAM role is used.
+                  region:
+                    type: string
+                    description: S3 only.
+                  bucketName:
+                    type: string
+                    description: S3 only.
+                  endpointProtocol:
+                    type: string
+                    description: Azure Blob only.
+                  accountName:
+                    type: string
+                    description: Azure Blob only.
+                  endpointSuffix:
+                    type: string
+                    description: Azure Blob only.
+                  containerName:
+                    type: string
+                    description: Azure Blob only.
+                  mountName:
+                    type: string
+                    description: Local only.
+                  baseUrl:
+                    type: string
+                    description: Local only.
+              example:
+                storageType: s3
+                useIamRole: false
+                region: us-east-1
+                bucketName: pipeshub-files
         '400':
           description: |
             The stored configuration has no storage type or lacks the settings for its type

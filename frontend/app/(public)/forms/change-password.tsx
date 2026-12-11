@@ -37,6 +37,8 @@ export interface ChangePasswordProps {
   onInvalidToken?: () => void;
   /** Disable all inputs (e.g. when token is missing/invalid). */
   disabled?: boolean;
+  /** The link is an invite: the person is choosing their first password, not changing one. */
+  joining?: boolean;
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
@@ -55,6 +57,7 @@ export default function ChangePassword({
   onSuccess,
   onInvalidToken,
   disabled = false,
+  joining = false,
 }: ChangePasswordProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -137,7 +140,10 @@ export default function ChangePassword({
         </Box>
       )}
 
-      <AuthTitleSection title={t('resetPassword.form.title')} subtitle="" />
+      <AuthTitleSection
+        title={joining ? t('resetPassword.join.title') : t('resetPassword.form.title')}
+        subtitle={joining ? t('resetPassword.join.subtitle') : ''}
+      />
 
       {/* ── Form ─────────────────────────────────────────────── */}
       <form onSubmit={handleSave}>

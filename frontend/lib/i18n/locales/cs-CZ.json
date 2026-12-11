@@ -17,6 +17,12 @@
     }
   },
   "resetPassword": {
+    "join": {
+      "title": "Připojte se ke svému týmu",
+      "subtitle": "Zvolte heslo a dokončete nastavení účtu.",
+      "doneTitle": "Jste uvnitř",
+      "doneBody": "Váš účet je připraven. Přihlaste se a ptejte se na cokoli: odpovědi přicházejí se zdroji, z toho, k čemu už máte přístup."
+    },
     "failure": {
       "missingTokenMessage": "Tato stránka je přístupná pouze z odkazu v e-mailu pro obnovení hesla. Použijte prosím možnost Zapomenuté heslo na přihlašovací stránce.",
       "inviteExpiredMessage": "Platnost tohoto odkazu s pozvánkou vypršela. Požádejte prosím správce své organizace o zaslání nové pozvánky.",
@@ -12192,6 +12198,160 @@
       "showCollections": "Zobrazit kolekce",
       "hideDetails": "Skrýt podrobnosti",
       "showDetails": "Zobrazit podrobnosti"
+    }
+  },
+  "setupRequired": {
+    "emailOff": {
+        "title": "E-mail není nastaven",
+        "body": "Tento server zatím neumí odesílat e-maily, takže nelze poslat žádný odkaz ani kód. Požádejte správce PipesHub, aby zapnul e-mail."
+      },
+    "llm": {
+      "title": "Pro pokračování připojte model AI",
+      "body": "PipesHub potřebuje model AI, než může odpovídat nebo spustit agenta.",
+      "action": "Připojit model"
+    },
+    "embedding": {
+      "title": "Pro pokračování potvrďte model embeddingů",
+      "body": "Umožňuje vyhledávání ve vašich souborech. Vestavěný model nepotřebuje klíč a po indexaci souborů se těžko mění.",
+      "action": "Zkontrolovat embeddingy"
+    },
+    "storage": {
+      "title": "Pro pokračování vyberte úložiště souborů",
+      "body": "Nahrané a synchronizované soubory potřebují místo, kde budou uloženy.",
+      "action": "Vybrat úložiště"
+    },
+    "smtp": {
+      "title": "Pro pokračování zapněte e-mail",
+      "body": "Pozvánky se odesílají přes váš vlastní poštovní server.",
+      "action": "Zapnout e-mail"
+    },
+    "held": "Vaše otázka je uložena: „{{question}}“",
+    "askAdmin": "Nastavit to může jen správce pracovního prostoru.",
+    "askAgain": "Zeptat se teď",
+    "dismiss": "Zavřít"
+  },
+  "storageSettings": {
+    "nav": "Úložiště",
+    "title": "Úložiště",
+    "subtitle": "Kde jsou uloženy nahrané soubory. Disk tohoto serveru funguje hned; pokud chcete, nastavte svůj cloud.",
+    "keysSaved": "Klíče jsou uložené, ale nikdy se nezobrazují. Pro uložení změny je zadejte znovu."
+  },
+  "setupList": {
+    "title": "Nastavte PipesHub",
+    "subtitle": "Hotovo {{done}} z {{total}}. Většina kroků zabere minutu.",
+    "completeTitle": "Vše je nastaveno",
+    "completeSubtitle": "Vše zde lze změnit v Nastavení.",
+    "progress": "Průběh nastavení",
+    "collapse": "Sbalit kroky nastavení",
+    "expand": "Zobrazit kroky nastavení",
+    "hide": "Skrýt seznam nastavení",
+    "doneSuffix": "(hotovo)",
+    "needsEmail": "Vyžaduje e-mail",
+    "steps": {
+      "model": {
+        "label": "Připojte model AI",
+        "hint": "Dokud není připojen, nic nemůže odpovídat."
+      },
+      "embeddings": {
+        "label": "Vyberte embeddingy",
+        "hint": "Díky nim jsou vaše záznamy vyhledatelné."
+      },
+      "storage": {
+        "label": "Vyberte úložiště souborů",
+        "hint": "Kde jsou uloženy nahrané soubory."
+      },
+      "app": {
+        "label": "Připojte první aplikaci",
+        "hint": "Aby odpovědi vycházely z práce vaší firmy."
+      },
+      "mail": {
+        "label": "Zapněte e-mail",
+        "hint": "Pozvánky a obnovení hesla se odesílají e-mailem."
+      },
+      "invite": {
+        "label": "Pozvěte svůj tým",
+        "hint": "PipesHub je tím lepší, čím víc ho tým používá."
+      }
+    },
+    "spotlight": {
+      "title": "Nejprve dokončete nastavení",
+      "body": "Pár kroků a PipesHub bude odpovídat ze znalostí vašeho týmu. Tento seznam si pamatuje, kde jste skončili.",
+      "start": "Začít",
+      "later": "Nejdřív se rozhlédnout"
+    }
+  },
+  "setupChat": {
+    "memberWelcome": "Ptejte se na dokumenty, tikety a konverzace svého týmu. Odpovědi přicházejí se zdroji a vidíte jen to, k čemu už máte přístup.",
+    "title": "Nastavte PipesHub",
+    "close": "Zavřít nastavení",
+    "closeFailed": "Chat nastavení se nepodařilo zavřít",
+    "notNow": "Teď ne",
+    "modelSaved": "{{name}} je připojen",
+    "lines": {
+      "hello": "Vítejte v PipesHubu. Zbytek nastavíme spolu tady, krok za krokem. Zabere to asi pět minut a seznam vlevo si pamatuje, kde jste skončili, kdybyste odešli.",
+      "model": {
+        "ask": "Nejprve model AI, který odpovídá. PipesHub běží na vašem vlastním serveru, takže používá poskytovatele a klíč, které přinesete, nebo model, který hostujete sami. Dokud není žádný připojen, nic nemůže odpovídat.",
+        "done": "Váš model AI je připojen a od teď bude odpovídat."
+      },
+      "embeddings": {
+        "ask": "Dále embeddingový model. Díky němu mohu vaše dokumenty prohledávat podle významu, nejen podle shodných slov. Ten od systému běží na tomto serveru a nepotřebuje klíč.",
+        "done": "Hotovo. Vyhledávání je nastavené."
+      },
+      "storage": {
+        "ask": "Pak úložiště: kde jsou uloženy soubory, které indexuji. Disk tohoto serveru funguje hned, nebo mi zadejte svůj bucket S3.",
+        "done": "Úložiště je nastavené."
+      },
+      "app": {
+        "ask": "Teď vaše první aplikace. Odtud přicházejí odpovědi, takže vyberte místo, kde váš tým skutečně pracuje.",
+        "done": "Vaše aplikace je připojená a právě ji čtu. Vše zaindexované se v odpovědích objeví, jakmile dorazí.",
+        "skip": "Dobře. Dokud není připojená aplikace, mohu odpovídat jen z nahraných souborů. Zůstává na seznamu, až budete připraveni."
+      },
+      "mail": {
+        "ask": "Pak e-mail. Pozvánky a obnovení hesla odcházejí přes váš vlastní poštovní server, takže je potřeba, než se připojí kdokoli další.",
+        "done": "E-mail je zapnutý.",
+        "skip": "E-mail může počkat, ale bez něj nelze odeslat pozvánky."
+      },
+      "invite": {
+        "ask": "Nakonec váš tým. Pozvěte ho a všichni dostanou e-mail s pozvánkou.",
+        "askNoMail": "Nakonec váš tým. E-mail ještě není zapnutý: lidi můžete přidat hned, ale pozvánky se odešlou až po jeho zapnutí.",
+        "done": "Váš tým je pozván. Dokud se nepřipojí, uvidíte je v Nastavení, Uživatelé jako čekající.",
+        "skip": "Nevadí. Lidi můžete kdykoli pozvat v Nastavení, Uživatelé."
+      },
+      "end": "Nastavení je hotové. Vše odložené zůstává na seznamu vlevo. Zeptejte se mě dole na cokoli a odpovím z toho, co jste připojili, s citací každého zdroje."
+    },
+    "card": {
+      "eyebrow": "Nastavení",
+      "model": {
+        "question": "Který model AI má odpovídat?",
+        "hint": "Dále vložíte klíč nebo adresu modelu, který hostujete."
+      },
+      "embeddings": {
+        "question": "Jaký embeddingový model má používat vyhledávání?",
+        "hint": "Výchozí nepotřebuje klíč. Model poskytovatele ano.",
+        "default": "Výchozí (od systému)"
+      },
+      "storage": {
+        "question": "Kde mají být soubory uloženy?",
+        "hint": "Později můžete v Nastavení, Úložiště přejít do svého cloudu.",
+        "local": "Tento server (místní)",
+        "s3": "Amazon S3"
+      },
+      "app": {
+        "question": "Kterou aplikaci mám číst jako první?",
+        "hint": "Další můžete kdykoli připojit v Konektorech.",
+        "action": "Vybrat aplikaci"
+      },
+      "mail": {
+        "question": "Nastavit poštovní server?",
+        "hint": "Budete potřebovat server SMTP, jeho port a adresu odesílatele.",
+        "action": "Nastavit e-mail"
+      },
+      "invite": {
+        "question": "Přizvat váš tým?",
+        "hint": "Dostanou e-mail s odkazem k připojení.",
+        "hintNoMail": "E-mail ještě není zapnutý, takže pozvánky nelze odeslat, dokud nebude.",
+        "action": "Pozvat lidi"
+      }
     }
   }
 }

@@ -551,21 +551,43 @@ describe('ConfigurationManager Controller', () => {
       })
     })
 
-    it('should omit storage credentials when the caller is an authenticated user', async () => {
+    it("shows an admin where files go but never the storage keys", async () => {
       const s3Data = JSON.stringify({ accessKeyId: 'AK', secretAccessKey: 'SK', region: 'us-east-1', bucketName: 'b' })
       mockEncService.decrypt.returns(s3Data)
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves(JSON.stringify({ storageType: 's3', s3: 'encrypted:data' })),
       })
-      const handler = getStorageConfig(kvs)
-      const req = createMockRequest()
       const res = createMockResponse()
-      const next = createMockNext()
 
-      await handler(req, res, next)
+      await getStorageConfig(kvs)(createMockRequest(), res, createMockNext())
 
       expect(res.status.calledWith(200)).to.be.true
-      expect(res.json.firstCall.args[0]).to.deep.equal({})
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 's3',
+        useIamRole: false,
+        region: 'us-east-1',
+        bucketName: 'b',
+      })
+    })
+
+    it('shows an admin the Azure account and container but never the account key', async () => {
+      mockEncService.decrypt.returns(JSON.stringify({
+        endpointProtocol: 'https', accountName: 'acct', accountKey: 'KEY', endpointSuffix: 'core.windows.net', containerName: 'files',
+      }))
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ storageType: 'azureBlob', azureBlob: 'encrypted:data' })),
+      })
+      const res = createMockResponse()
+
+      await getStorageConfig(kvs)(createMockRequest(), res, createMockNext())
+
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 'azureBlob',
+        endpointProtocol: 'https',
+        accountName: 'acct',
+        endpointSuffix: 'core.windows.net',
+        containerName: 'files',
+      })
     })
 
     it('should call next with error when storageType is missing', async () => {
