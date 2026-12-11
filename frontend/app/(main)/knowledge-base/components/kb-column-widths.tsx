@@ -18,18 +18,19 @@ const DEFAULT_WIDTHS: Record<KbColumn, number> = {
   status: 56,
   source: 64,
   author: 136,
-  size: 80,
+  size: 84,
   created: 112,
-  updated: 112,
+  updated: 116,
 };
-// Narrowest each column can be without its header or a value ("29 Oct 2026") wrapping.
+// Narrowest each column can be without its header or a value ("29 Oct 2026") wrapping or losing letters;
+// Size and Updated hold their longest sortable header ("Tamaño", "Aktualizováno") with the sort icon.
 const MIN_WIDTHS: Record<KbColumn, number> = {
   status: 56,
   source: 56,
   author: 80,
-  size: 72,
+  size: 82,
   created: 104,
-  updated: 104,
+  updated: 114,
 };
 const MAX_WIDTH = 480;
 // v2 keeps only the widths a user set. The old key held every column, old defaults included, so it is not read.

@@ -41,27 +41,27 @@ describe('records table column widths', () => {
     render(<Harness left="size" right="created" />);
     drag(30);
     // Size grows by the drag; Created keeps its width and File name gives up the room
-    expect(screen.getByTestId('w').textContent).toBe('110px 112px 112px');
-    expect(JSON.parse(window.localStorage.getItem('pipeshub.kb.columnWidths.v2')!)).toEqual({ size: 110 });
+    expect(screen.getByTestId('w').textContent).toBe('114px 112px 116px');
+    expect(JSON.parse(window.localStorage.getItem('pipeshub.kb.columnWidths.v2')!)).toEqual({ size: 114 });
 
     cleanup();
     render(<Harness left="size" right="created" />);
-    expect(screen.getByTestId('w').textContent).toBe('110px 112px 112px');
+    expect(screen.getByTestId('w').textContent).toBe('114px 112px 116px');
   });
 
   it('ignores widths saved under the old key, which held every column including the old defaults', () => {
     window.localStorage.setItem('pipeshub.kb.columnWidths', JSON.stringify({ size: 96, created: 147, updated: 146 }));
     render(<Harness left="size" right="created" />);
-    expect(screen.getByTestId('w').textContent).toBe('80px 112px 112px');
+    expect(screen.getByTestId('w').textContent).toBe('84px 112px 116px');
   });
 
   it("keeps each column above its own minimum, and double-click restores the defaults", () => {
     render(<Harness left="updated" right={null} />);
     drag(-500);
-    // Updated stops at its 104px minimum, wide enough for "29 Oct 2026"
-    expect(screen.getByTestId('w').textContent).toBe('80px 112px 104px');
+    // Updated stops at its 114px minimum, wide enough for its header
+    expect(screen.getByTestId('w').textContent).toBe('84px 112px 114px');
     fireEvent.doubleClick(screen.getByRole('separator', { name: 'handle', hidden: true }));
-    expect(screen.getByTestId('w').textContent).toBe('80px 112px 112px');
+    expect(screen.getByTestId('w').textContent).toBe('84px 112px 116px');
   });
 
   it('gives Author its own width, between Source and Size', () => {

@@ -179,9 +179,9 @@ describe('records list on a narrow table', () => {
     );
   afterEach(() => vi.restoreAllMocks());
 
-  // Without Author, Size and Created: selection 36 + name min(160, 15%) + status 56 + updated 104 + Owner 90 + actions 104;
-  // those three need 256px more. At 806px name needs 121 (all fit, 767); at 700px 105 (details drop, 495 + 256 > 700);
-  // at 400px 60 (450 > 400: Owner drops too).
+  // Without Author, Size and Created: selection 36 + name min(160, 15%) + status 56 + updated 114 + Owner 90 + actions 104;
+  // those three need 266px more. At 806px name needs 121 (all fit, 787); at 700px 105 (details drop, 505 + 266 > 700);
+  // at 400px 60 (460 > 400: Owner drops too).
   it('keeps every column when they fit', () => {
     withTableWidth(806);
     renderNarrow();
