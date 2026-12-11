@@ -24,7 +24,7 @@ const DEFAULT_WIDTHS: Record<KbColumn, number> = {
 };
 // Narrowest each column can be without its header or a value ("29 Oct 2026") wrapping.
 const MIN_WIDTHS: Record<KbColumn, number> = {
-  status: 52,
+  status: 56,
   source: 56,
   author: 80,
   size: 72,
