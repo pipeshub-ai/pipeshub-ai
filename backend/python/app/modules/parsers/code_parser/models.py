@@ -61,6 +61,10 @@ RETURNS = "returns:"
 CONSTRUCT = "construct"
 # The context of a CALLS fact from a C++ constructor's `: Name(..)` initializer: a base (constructed) or a member.
 INITIALIZER = "initializer"
+# The contexts of a Python CALLS fact for an attribute read (`obj.name`) or assignment (`obj.name = v`) on `self` or
+# a typed receiver: it runs a `@property` getter or setter, so it binds to an accessor only.
+READ = "read"
+WRITE = "write"
 # The modifier prefix of an explicit interface implementation (`explicit:IHandler` on C#'s
 # `Task IHandler.Handle(..)`): it implements IHandler.Handle and is no member of its own type by that name.
 EXPLICIT = "explicit:"
@@ -149,7 +153,8 @@ class PendingEdgeFact:
     # in `import * as ns`. Calls are written against this name.
     local_name: str | None = None
     # CALLS: "construct" for a C++ construction (`new Conn(..)`, `Conn c(..)`), which names a type, never a
-    # function; "initializer" for a constructor's `: Name(..)`, which names a base or a member. IMPORTS:
+    # function; "initializer" for a constructor's `: Name(..)`, which names a base or a member; "read"/"write" for a Python
+    # attribute read or assignment (READ, WRITE). IMPORTS:
     # "default" for a JS default import, whose local name is the importer's choice, not the module's.
     # INDIRECT_CALL: the value position ("argument", "collection", "assignment", "return", "prop" for a JSX
     # prop handler `onClick={f}`, "dispatch" for each value of a table called as `TABLE[k]()`).

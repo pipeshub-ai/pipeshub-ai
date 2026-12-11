@@ -42,7 +42,8 @@ __all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "PARSER_VERSION"]
 # or a property setter).
 # 2026.12.12: a span ends on its own last line, not the next definition's first (its indentation is the next
 # span's); a Python parse with errors re-reads Cython statements masked (.pyx/.pxd).
-PARSER_VERSION = "2026.12.12"
+# 2026.12.13: Python attribute reads and assignments on `self` or a typed receiver are CALLS facts (read/write).
+PARSER_VERSION = "2026.12.13"
 
 # 2026.10.20: EXTENDS merged into INHERITS (an interface extending one stays
 # INHERITS); the full rebuild this forces replaces stored EXTENDS edges.
@@ -58,6 +59,7 @@ PARSER_VERSION = "2026.12.12"
 # are no targets.
 # 2026.12.11: a Python bare call is never a method (a module function of a method's own name).
 # A qualified base through a module's aliased re-export (`pkg.B` for `from .x import A as B`).
+# A Python property read or assignment calls its getter or setter.
 EDGE_RULES_VERSION = "2026.12.11"
 
 # What a code record embeds besides its blocks (class header units, the residue unit). It is folded into code
