@@ -353,6 +353,24 @@
   },
   "definition_fixes": {
     "_comment": "Grape documents these fields wrongly. The live API (gitlab.com, 2026-10-23, read-only) and the docs pages are the truth.",
+    "API_Entities_Group": {
+      "parent_id": {
+        "type": "integer",
+        "x-source": "docs/groups.md examples (\"parent_id\": 123); live GET /groups/:id on gitlab.com returned an integer"
+      }
+    },
+    "API_Entities_GroupDetail": {
+      "parent_id": {
+        "type": "integer",
+        "x-source": "docs/groups.md examples (\"parent_id\": 123); live GET /groups/:id on gitlab.com returned an integer"
+      }
+    },
+    "API_Entities_NamespaceBasic": {
+      "parent_id": {
+        "type": "integer",
+        "x-source": "docs/groups.md examples (\"parent_id\": 123); live GET /groups/:id on gitlab.com returned an integer"
+      }
+    },
     "API_Entities_Issue": {
       "assignees": {
         "type": "array",

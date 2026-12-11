@@ -307,3 +307,28 @@ async def test_milestones_and_iterations_are_records_and_one_gitlab_deletes_is_w
     assert await world.names("RELEASE") == ["Q3 plan", "v2.0"]
     diff = await world.diff()
     assert diff.clean(), diff
+
+
+async def test_issues_in_a_namespace_with_an_issues_and_number_segment_keep_their_own_content(world, org) -> None:
+    """The group path holds ``issues/2024``; each item is still read by its own number."""
+    gl, dev = world.gl, org["dev"]
+    issues_group = gl.add_group("issues", parent=org["group"])
+    year = gl.add_group("2024", parent=issues_group)
+    p = gl.add_project(year, "web", members={dev: 30})
+    assert p.path_with_namespace.split("/")[1:3] == ["issues", "2024"]
+    first = gl.add_issue(p, "First", author=dev, description="FIRST-BODY")
+    for n in range(2, 8):
+        gl.add_issue(p, f"Issue {n}", author=dev, description=f"BODY-{n}")
+    world.configure(p)
+    await world.sync()
+    assert len(await world.names("TICKET")) == 7
+    assert "FIRST-BODY" in await world.stream_text(str(first.id))
+
+    gone = gl.add_issue(p, "Doomed", author=dev)
+    await world.sync()
+    gone.deleted = True
+    await world.sync()
+    names = await world.names("TICKET")
+    assert "Doomed" not in names and len(names) == 7
+    diff = await world.diff()
+    assert diff.clean(), diff
