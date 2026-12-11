@@ -932,6 +932,18 @@ describe('StorageController', () => {
       expect(serveStub.calledOnce).to.be.true
     })
 
+    it('serves a local document on local storage when no storage type is saved', async () => {
+      const doc = makeDocument({ storageVendor: StorageVendor.Local })
+      sinon.stub(storageUtils, 'getDocumentInfo').resolves({ document: doc })
+      mockKvs.get.resolves('{}')
+      const serveStub = sinon.stub(storageUtils, 'serveFileFromLocalStorage')
+      const next = sinon.stub()
+
+      await controller.downloadDocument(makeReq({ params: { documentId: doc._id.toString() }, query: {} }), makeRes(), next)
+      expect(next.called).to.be.false
+      expect(serveStub.calledOnce).to.be.true
+    })
+
     it('should throw NotFoundError when document not found', async () => {
       sinon.stub(storageUtils, 'getDocumentInfo').resolves(undefined)
 
