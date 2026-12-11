@@ -179,8 +179,9 @@ describe('records list on a narrow table', () => {
     );
   afterEach(() => vi.restoreAllMocks());
 
-  // Without Author, Size and Created: selection 36 + name 160 + status 52 + updated 104 + Owner 90 + actions 104 = 546px;
-  // those three need 256px more.
+  // Without Author, Size and Created: selection 36 + name min(160, 15%) + status 52 + updated 104 + Owner 90 + actions 104;
+  // those three need 256px more. At 806px name needs 121 (all fit, 763); at 700px 105 (details drop, 491 + 256 > 700);
+  // at 400px 60 (446 > 400: Owner drops too).
   it('keeps every column when they fit', () => {
     withTableWidth(806);
     renderNarrow();
@@ -193,7 +194,7 @@ describe('records list on a narrow table', () => {
     expect(['File name', 'Author', 'Size', 'Created', 'Owner', 'Actions'].filter(shown)).toEqual(['File name', 'Owner', 'Actions']);
 
     cleanup();
-    withTableWidth(500);
+    withTableWidth(400);
     renderNarrow();
     expect(['File name', 'Owner', 'Actions'].filter(shown)).toEqual(['File name', 'Actions']);
   });

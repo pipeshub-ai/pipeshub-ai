@@ -1056,8 +1056,10 @@ export function KbListView({
     return () => observer.disconnect();
   }, []);
   const fits = (px: number) => tableWidth === null || tableWidth >= px;
+  // File name's floor as rendered: min(160px, 15%) of the table
+  const nameMin = Math.min(KB_NAME_MIN_PX, (tableWidth ?? Infinity) * 0.15);
   const coreMin =
-    36 + KB_NAME_MIN_PX + parseInt(actionsWidth(isMobile, !!onGoToParent), 10) +
+    36 + nameMin + parseInt(actionsWidth(isMobile, !!onGoToParent), 10) +
     kbColsMin(showSourceColumn ? ['status', 'source', 'updated'] : ['status', 'updated']) +
     (extraColumns?.columns ?? []).reduce((n, c) => n + c.minWidth, 0);
   const hideExtras = belowDesktop || !fits(coreMin);
