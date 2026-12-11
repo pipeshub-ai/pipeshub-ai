@@ -181,6 +181,16 @@ describe('Data Collection settings routes', function () {
       expect(read.body).to.deep.equal(stored(kv))
     })
 
+    it('never answers the install secret the usage sender stored', async () => {
+      kv.values.set(
+        configPaths.metricsCollection,
+        cipher().encrypt(JSON.stringify({ enableMetricCollection: 'true', installSecret: 's3cr3t-value' })),
+      )
+      const read = await served!.send('GET', '/metricsCollection')
+      expect(read.status).to.equal(200)
+      expect(read.body).to.deep.equal({ enableMetricCollection: 'true' })
+    })
+
     it('lets a service switch collection off through the internal route', async () => {
       const r = await served!.send('POST', '/internal/metricsCollection/toggle', { enableMetricCollection: false })
       expect(r.status).to.equal(200)
