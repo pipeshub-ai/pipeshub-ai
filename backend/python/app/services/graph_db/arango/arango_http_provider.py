@@ -25339,7 +25339,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
     async def get_records_people_summary(
         self, record_ids: Sequence[str], org_id: str, *,
-        author_edges: Sequence[str], modifier_edges: Sequence[str],
+        author_edges: Sequence[str], modifier_edges: Sequence[str], name_from_email: bool = False,
     ) -> dict[str, dict[str, dict[str, Any] | None]]:
         """See :meth:`IGraphDBProvider.get_records_people_summary`."""
         ids, edges = check_people_summary_args(record_ids, org_id, author_edges, modifier_edges)
@@ -25357,11 +25357,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     RETURN {{recordId: rec._key, edgeType: e.edgeType, id: p._key,
                              collection: IS_SAME_COLLECTION("{users}", p) ? "{users}" : "{people}",
                              fullName: p.fullName, firstName: p.firstName, lastName: p.lastName,
-                             sourceTimestamp: e.sourceTimestamp}}
+                             email: p.email, sourceTimestamp: e.sourceTimestamp}}
             """,
             bind_vars={"ids": ids, "org_id": org_id, "edges": edges},
         )
-        return pick_people_summary((dict(r) for r in rows or [] if r), author_edges, modifier_edges)
+        return pick_people_summary(
+            (dict(r) for r in rows or [] if r), author_edges, modifier_edges, name_from_email=name_from_email)
 
     async def get_record_organizations(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_record_organizations`."""

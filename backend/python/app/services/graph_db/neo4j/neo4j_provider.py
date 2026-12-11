@@ -28162,7 +28162,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
     async def get_records_people_summary(
         self, record_ids: Sequence[str], org_id: str, *,
-        author_edges: Sequence[str], modifier_edges: Sequence[str],
+        author_edges: Sequence[str], modifier_edges: Sequence[str], name_from_email: bool = False,
     ) -> dict[str, dict[str, dict[str, Any] | None]]:
         """See :meth:`IGraphDBProvider.get_records_people_summary`."""
         ids, edges = check_people_summary_args(record_ids, org_id, author_edges, modifier_edges)
@@ -28180,11 +28180,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             RETURN rec.id AS recordId, e.edgeType AS edgeType, p.id AS id,
                    CASE WHEN p:{user} THEN $users ELSE $people END AS collection,
                    p.fullName AS fullName, p.firstName AS firstName, p.lastName AS lastName,
-                   e.sourceTimestamp AS sourceTimestamp""",
+                   p.email AS email, e.sourceTimestamp AS sourceTimestamp""",
             parameters={"ids": ids, "org_id": org_id, "edges": edges,
                         "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value},
         )
-        return pick_people_summary((dict(r) for r in rows or []), author_edges, modifier_edges)
+        return pick_people_summary(
+            (dict(r) for r in rows or []), author_edges, modifier_edges, name_from_email=name_from_email)
 
     async def get_record_organizations(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_record_organizations`."""

@@ -10373,14 +10373,15 @@ class IGraphDBProvider(ABC):
     @abstractmethod
     async def get_records_people_summary(
         self, record_ids: Sequence[str], org_id: str, *,
-        author_edges: Sequence[str], modifier_edges: Sequence[str],
+        author_edges: Sequence[str], modifier_edges: Sequence[str], name_from_email: bool = False,
     ) -> dict[str, dict[str, dict[str, Any] | None]]:
         """The Author and Last modified by of each record of ``org_id`` in ``record_ids``, in one query:
         ``{record_id: {"author": {"id", "collection", "name"} | None, "lastModifiedBy": {...} | None}}``.
 
         A role's person is a ``users`` or ``person`` node of ``org_id`` the record points at by an ``entityRelations``
         edge whose ``edgeType`` is in ``author_edges`` (``modifier_edges`` for Last modified by). The pick and the
-        name are ``common.record_people_summary.pick_people_summary``'s: nameless nodes are left out, the earliest
+        name are ``common.record_people_summary.pick_people_summary``'s: nameless nodes are left out (with
+        ``name_from_email``, a ``users`` node with an email is kept and named by it), the earliest
         edge ``sourceTimestamp`` wins, then the node id. A record with no named person is absent. The caller decides
         which records the reader may see; this read checks no access.
 

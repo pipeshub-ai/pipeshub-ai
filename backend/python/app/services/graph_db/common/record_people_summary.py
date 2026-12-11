@@ -50,12 +50,15 @@ def _timestamp(value: object) -> float | None:
 
 def pick_people_summary(
     rows: Iterable[dict[str, Any]], author_edges: Sequence[str], modifier_edges: Sequence[str],
+    *, name_from_email: bool = False,
 ) -> dict[str, dict[str, dict[str, Any] | None]]:
     """``{record_id: {"author": person | None, "lastModifiedBy": person | None}}``, a person being
     ``{"id", "collection", "name"}``. Rows are ``{"recordId", "edgeType", "id", "collection", "fullName", "firstName",
-    "lastName", "sourceTimestamp"}``.
+    "lastName", "email", "sourceTimestamp"}``.
 
-    A node with no name is left out. Of a role's people the earliest edge ``sourceTimestamp`` wins (an edge without
+    A node with no name is left out, unless ``name_from_email`` is set: then a ``users`` node (an org member) with an
+    email is named by that email, as the people lookup names a member. A ``person`` node (an outsider) is never named
+    by its email. Of a role's people the earliest edge ``sourceTimestamp`` wins (an edge without
     one comes after every dated one), then the node id, then its collection: the answer does not depend on row order.
     A record none of whose people has a name is absent.
     """
@@ -66,6 +69,9 @@ def pick_people_summary(
         if not rid or not node_id or coll not in PEOPLE_SUMMARY_NODE_COLLECTIONS:
             continue
         name = display_name(row.get("fullName"), row.get("firstName"), row.get("lastName"))
+        if name is None and name_from_email and coll == CollectionNames.USERS.value:
+            email = row.get("email")
+            name = email.strip() if isinstance(email, str) and email.strip() else None
         if name is None:
             continue
         ts = _timestamp(row.get("sourceTimestamp"))

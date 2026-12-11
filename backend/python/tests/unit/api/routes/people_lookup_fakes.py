@@ -153,18 +153,22 @@ def graph_of(world: World, *, fail: str | None = None, me: dict[str, Any] | None
                        and ((-world.record_ts.get(k, 0), k) > (-after[0], after[1]))]
         return [SimpleNamespace(id=k, sort_ts=world.record_ts.get(k, 0)) for k in ordered[:limit]]
 
-    async def people_summary(record_ids: Any, org_id: str, *, author_edges: Any, modifier_edges: Any) -> dict:  # noqa: ANN401
+    async def people_summary(record_ids: Any, org_id: str, *, author_edges: Any, modifier_edges: Any,  # noqa: ANN401
+                             name_from_email: bool = False) -> dict:
         # The earliest-listed author node of each asked record, as the stores pick it (by node id here).
         assert len(set(record_ids)) <= 500
         out: dict[str, dict] = {}
         if org_id != ORG:
             return out
         for rid in record_ids:
-            hits = sorted((n_id, coll) for coll, n in nodes for n_id in [n["id"]] if (n.get("fullName") or "").strip()
+            hits = sorted((n_id, coll) for coll, n in nodes for n_id in [n["id"]]
+                          if ((n.get("fullName") or "").strip()
+                              or (name_from_email and coll == "users" and (n.get("email") or "").strip()))
                           and any(k == rid and e in set(author_edges) for k, e in world.links.get(n_id, ())))
             if hits:
                 n_id, coll = hits[0]
-                name = next(n for c, n in nodes if c == coll and n["id"] == n_id)["fullName"]
+                n = next(n for c, n in nodes if c == coll and n["id"] == n_id)
+                name = (n.get("fullName") or "").strip() or n["email"]
                 out[rid] = {"author": {"id": n_id, "collection": coll, "name": name}, "lastModifiedBy": None}
         return out
 

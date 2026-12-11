@@ -167,7 +167,7 @@ async def lookup_recent_people(
     if not stamp:
         return head
     summary = await _within_deadline(graph_provider.get_records_people_summary(
-        list(stamp), org, author_edges=edge_types, modifier_edges=[]), deadline)
+        list(stamp), org, author_edges=edge_types, modifier_edges=[], name_from_email=True), deadline)
     newest: dict[tuple[str, str], int] = {}
     for record_id, roles_of in summary.items():
         person = (roles_of or {}).get("author")

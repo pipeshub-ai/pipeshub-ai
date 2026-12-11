@@ -14,9 +14,8 @@ import random
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 import app.edition_config  # noqa: F401  (the route modules load cleanly only after this)
+import pytest
 from app.api.routes import entity_tools as et
 from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
@@ -578,3 +577,34 @@ async def test_a_repeated_record_counts_once_toward_the_bound(monkeypatch: pytes
     got = _ids(await _recent(world, graph=graph))
     assert got == [ME_KEY, *[f"u-{i}" for i in range(5)]]
     assert graph.get_recent_record_keys.await_count <= math.ceil(state["returned"] / 3) + 1
+
+
+EMAIL_ONLY = node("u-mail", "", "mail.only@acme.test")
+
+
+async def test_a_member_with_an_email_and_no_name_is_listed_by_the_email() -> None:
+    world = World(users=[ADA, PRIYA, EMAIL_ONLY], links={"u-priya": authored("a1"), "u-mail": authored("b1")},
+                  readable={"a1", "b1"}, record_ts={"a1": 5, "b1": 9})
+    got = await _recent(world)
+    assert [(p["id"], p["name"]) for p in got] == [
+        (ME_KEY, "Ada Lovelace"), ("u-mail", "mail.only@acme.test"), ("u-priya", "Priya Shah")]
+
+
+async def test_an_email_only_member_on_a_record_the_caller_cannot_read_is_not_listed() -> None:
+    world = World(users=[ADA, PRIYA, EMAIL_ONLY], links={"u-priya": authored("a1"), "u-mail": authored("b1")},
+                  readable={"a1"}, record_ts={"a1": 5, "b1": 9})
+    assert _ids(await _recent(world)) == [ME_KEY, "u-priya"]
+    assert await _recent(world) == await _recent(world.pruned())
+
+
+async def test_an_outsider_with_an_email_and_no_name_is_not_listed() -> None:
+    outsider = node("p-out", "", "out@elsewhere.test")
+    world = World(users=[ADA], people=[outsider], links={"p-out": authored("b1")}, readable={"b1"}, record_ts={"b1": 9})
+    assert _ids(await _recent(world)) == [ME_KEY]
+
+
+async def test_the_recent_list_asks_for_email_names_and_no_other_reader_does() -> None:
+    world = World(users=[ADA, PRIYA], links={"u-priya": authored("a1")}, readable={"a1"}, record_ts={"a1": 5})
+    graph = graph_of(world)
+    await _recent(world, graph=graph)
+    assert graph.get_records_people_summary.await_args.kwargs["name_from_email"] is True
