@@ -181,10 +181,26 @@ describe('FilterBar', () => {
     for (let i = 1; i < labels.length; i++) {
       expect(labels[i - 1]!.compareDocumentPosition(labels[i]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
-    expect(screen.getByText('Nothing by them is in what you can access here.')).toBeTruthy();
+    expect(screen.getByText('Nothing recent by them is in what you can access here.')).toBeTruthy();
     fireEvent.click(screen.getByText('Bo Chen'));
     fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
     expect(useKnowledgeBaseStore.getState().allRecordsFilter.authorIds).toEqual(['u-bo']);
+  });
+
+  it('keeps a chosen member under Other members after the authors', async () => {
+    lookup([{ id: 'u-bo', name: 'Bo Chen', isCurrentUser: false, linked: false }, ...ME_AND_PRIYA]);
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    await openAuthor();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Bo Chen' }));
+    expect(screen.getByRole('checkbox', { name: 'Bo Chen' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getAllByText('Other members')).toHaveLength(1);
+    const [priya, head, bo] = [
+      screen.getByRole('checkbox', { name: 'Priya Shah' }),
+      screen.getByText('Other members'),
+      screen.getByRole('checkbox', { name: 'Bo Chen' }),
+    ];
+    expect(priya.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(head.compareDocumentPosition(bo) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('shows no Other members heading when every person is linked', async () => {

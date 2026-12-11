@@ -315,30 +315,26 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
     const label = (person: KnowledgeHubPerson) =>
       person.isCurrentUser ? t('filter.authorYou', { name: person.name }) : (person.name as string);
     const chosen = [...new Set([...(draftAuthorIds ?? []), ...(appliedAuthorIds ?? [])])];
-    const seen = new Set<string>();
-    const options: FilterOption[] = [];
-    // Chosen people stay listed (and named) whatever the current lookup returns.
-    for (const id of chosen) {
-      seen.add(id);
-      const person = namedAuthors[id] ?? listedAuthors[id];
-      options.push(person?.name?.trim()
-        ? { value: id, label: label(person), customIcon: <PersonMark name={person.name} size={16} /> }
-        : { value: id, label: t('filter.authorUnlisted') });
-    }
+    const seen = new Set<string>(chosen);
+    const option = (id: string, person: KnowledgeHubPerson | undefined): FilterOption =>
+      person?.name?.trim()
+        ? {
+            value: id,
+            label: label(person),
+            customIcon: <PersonMark name={person.name} size={16} />,
+            ...(person.linked === false
+              ? { group: t('filter.otherMembers'), groupNote: t('filter.otherMembersNote') }
+              : {}),
+          }
+        : { value: id, label: t('filter.authorUnlisted') };
+    // Chosen people stay listed (and named) whatever the current lookup returns, first in their group.
+    const chosenOptions = chosen.map((id) => option(id, namedAuthors[id] ?? listedAuthors[id]));
+    const listed = authorPeople
+      .filter((person) => !seen.has(person.id) && person.name?.trim())
+      .map((person) => option(person.id, person));
+    const options = [...chosenOptions, ...listed];
     // Members with nothing you can read here come after the authors, under their own heading.
-    const listed = authorPeople.filter((person) => !seen.has(person.id) && person.name?.trim());
-    for (const person of [...listed.filter((p) => p.linked !== false), ...listed.filter((p) => p.linked === false)]) {
-      seen.add(person.id);
-      options.push({
-        value: person.id,
-        label: label(person),
-        customIcon: <PersonMark name={person.name as string} size={16} />,
-        ...(person.linked === false
-          ? { group: t('filter.otherMembers'), groupNote: t('filter.otherMembersNote') }
-          : {}),
-      });
-    }
-    return options;
+    return [...options.filter((o) => !o.group), ...options.filter((o) => o.group)];
   }, [authorPeople, namedAuthors, listedAuthors, draftAuthorIds, appliedAuthorIds, t]);
 
   // A link that names more authors than the filter keeps: say that only the first ones apply.

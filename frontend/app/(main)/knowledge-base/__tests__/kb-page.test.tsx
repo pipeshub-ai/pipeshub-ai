@@ -2171,7 +2171,7 @@ describe('Knowledge base page — All Records', () => {
     api.hub.getAllRootItems.mockResolvedValue(emptyPage(null));
     openAt('/knowledge-base?view=all-records&authorIds=u-bo');
     expect(await screen.findByText(
-      'Nothing by the chosen authors is in what you can access. Choose other authors or clear the filters.')).toBeTruthy();
+      'Nothing by the chosen authors matches these filters. Choose other authors or clear the filters.')).toBeTruthy();
     cleanup();
     openAt('/knowledge-base?view=all-records&recordTypes=FILE');
     expect(await screen.findByText('Select a different source or adjust your filters')).toBeTruthy();

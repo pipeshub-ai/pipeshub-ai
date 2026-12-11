@@ -542,8 +542,9 @@ async def add_org_members(
     other members by name, marked ``linked`` false, until ``limit``. A member here is a live (``is_live_identity``)
     active user of ``org_id``, never a service account, never someone ``listed`` already names (by id, or by an email
     one of the listed nodes holds). A typed ``q`` keeps the members the people filter's name rules name (exact or
-    prefix). Nothing the caller can read in this scope links an added member, so picking one matches nothing. Only
-    members are added: a non-member is listed only through a readable record.
+    prefix). ``linked`` false says only that ``listed`` does not name them: with a typed ``q`` no readable record in
+    scope links them, with an empty ``q`` none of the recent records ``lookup_recent_people`` read does. Only members
+    are added: a non-member is listed only through a readable record.
 
     shortcut: reads every active member of the org per lookup, under ``DEADLINE_SECONDS``; move to a paged, searched
     member read (one that raises on failure) past ~10k members.
@@ -578,10 +579,11 @@ async def add_org_members(
         raise PermissionVerificationUnavailableError() from exc
     mine = set(caller_nodes)
     wanted = " ".join(q.split()).lower()
-    members = [m for m in members if m["id"] and (not wanted or _user_exact(m, wanted) or _user_prefix(m, wanted))]
     taken_ids = {str(p["id"]) for p in listed}
+    # Read before the name narrows the members: a listed member's other account need not match the name.
     taken_emails = ({_email(m) for m in members if m["id"] in taken_ids}
                     | {_email(n) for n in nodes if str(n.get("id")) in taken_ids}) - {""}
+    members = [m for m in members if m["id"] and (not wanted or _user_exact(m, wanted) or _user_prefix(m, wanted))]
     by_person: dict[str, dict[str, Any]] = {}
     for m in sorted(members, key=lambda m: ((_USERS, m["id"]) not in mine, m["id"])):
         if m["id"] in taken_ids or (_email(m) and _email(m) in taken_emails):

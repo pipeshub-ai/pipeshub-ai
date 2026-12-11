@@ -137,7 +137,7 @@ describe('People search', () => {
     expect(Array.from(people.querySelectorAll('[role="option"]')).map((o) => o.textContent)).toEqual([
       'AKAlex Kim (you)', 'PSPriya Shah']);
     expect(Array.from(members.querySelectorAll('[role="option"]')).map((o) => o.textContent)).toEqual(['BCBo Chen']);
-    expect(members.textContent).toContain('Nothing by them is in what you can access here.');
+    expect(members.textContent).toContain('Nothing recent by them is in what you can access here.');
     // Keys follow what is drawn: you, Priya, then Bo.
     fireEvent.keyDown(search(), { key: 'ArrowDown' });
     fireEvent.keyDown(search(), { key: 'ArrowDown' });
@@ -153,7 +153,7 @@ describe('People search', () => {
     expect(within(members).getByText('Bo Chen')).toBeTruthy();
     expect(members.getAttribute('aria-describedby')).toBeTruthy();
     expect(document.getElementById(members.getAttribute('aria-describedby')!)?.textContent).toBe(
-      'Nothing by them is in what you can access here.');
+      'Nothing recent by them is in what you can access here.');
     expect(screen.queryByText('No authors match')).toBeNull();
     expect(screen.queryByRole('group', { name: 'People' })).toBeNull();
   });

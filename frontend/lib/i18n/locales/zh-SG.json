@@ -588,7 +588,7 @@
     "sortAscending": "升序",
     "sortDescending": "降序",
     "otherMembers": "其他成员",
-    "otherMembersNote": "你在此可访问的内容中没有他们的内容。"
+    "otherMembersNote": "你在此可访问的近期内容中没有他们的内容。"
   },
   "form": {
     "leaveBlankToKeep": "留空则保留现有值。",
@@ -960,7 +960,7 @@
     "uploadExtrasNotice": "优先索引这些文件",
     "uploadExtrasNoticeEnterprise": "选择先为哪些上传文件建立索引属于企业版。",
     "replaceFileWrongType": "请选择一个 .{{extension}} 文件来替换此文件。",
-    "authorFilterEmptyHint": "你可访问的内容中没有所选作者的内容。请选择其他作者或清除筛选条件。"
+    "authorFilterEmptyHint": "所选作者的内容中没有符合这些筛选条件的。请选择其他作者或清除筛选条件。"
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2303,7 +2303,7 @@
       "removeChip": "移除 {{name}}",
       "selectedCount_other": "已选择 {{count}} 项",
       "groupOtherMembers": "其他成员",
-      "otherMembersNote": "你在此可访问的内容中没有他们的内容。"
+      "otherMembersNote": "你在此可访问的近期内容中没有他们的内容。"
     },
     "quickFilters": {
       "tab": "快速筛选",

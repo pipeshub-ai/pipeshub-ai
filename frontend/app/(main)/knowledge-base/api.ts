@@ -251,7 +251,7 @@ export const KnowledgeHubApi = {
    * The Author filter's options: people whose name starts with `q` who authored a record the caller can read in
    * `connectorIds` (the open collection or app; every source when omitted). Asked only when the filter is opened or
    * typed into, never with the listing. An empty `q` returns the caller, then the authors of the caller's most recent readable records.
-   * Other members of the org follow, marked `linked: false`: none of their records is readable here.
+   * With `members`, other members of the org follow, marked `linked: false`: no record the lookup read links them.
    */
   async searchAuthors(
     params: { q: string; connectorIds?: string[] },

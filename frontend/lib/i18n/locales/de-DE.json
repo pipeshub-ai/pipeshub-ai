@@ -572,7 +572,7 @@
     "sortAscending": "Aufsteigend",
     "sortDescending": "Absteigend",
     "otherMembers": "Weitere Mitglieder",
-    "otherMembersNote": "In dem, worauf du hier Zugriff hast, ist nichts von ihnen."
+    "otherMembersNote": "Unter den neueren Inhalten, auf die Sie hier Zugriff haben, ist nichts von ihnen."
   },
   "form": {
     "leaveBlankToKeep": "Leer lassen, um den vorhandenen Wert zu behalten.",
@@ -942,7 +942,7 @@
     "uploadExtrasNotice": "Diese Dateien zuerst indexieren",
     "uploadExtrasNoticeEnterprise": "Auszuwählen, welche Uploads zuerst indexiert werden, ist Teil der Enterprise Edition.",
     "replaceFileWrongType": "Wählen Sie eine .{{extension}}-Datei, um diese zu ersetzen.",
-    "authorFilterEmptyHint": "In dem, worauf du Zugriff hast, ist nichts von den gewählten Autoren. Wähle andere Autoren oder setze die Filter zurück."
+    "authorFilterEmptyHint": "Nichts von den gewählten Autoren passt zu diesen Filtern. Wählen Sie andere Autoren oder setzen Sie die Filter zurück."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2302,7 +2302,7 @@
       "selectedCount_one": "{{count}} ausgewählt",
       "selectedCount_other": "{{count}} ausgewählt",
       "groupOtherMembers": "Weitere Mitglieder",
-      "otherMembersNote": "In dem, worauf du hier Zugriff hast, ist nichts von ihnen."
+      "otherMembersNote": "Unter den neueren Inhalten, auf die Sie hier Zugriff haben, ist nichts von ihnen."
     },
     "quickFilters": {
       "tab": "Schnellfilter",
