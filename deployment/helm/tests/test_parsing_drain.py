@@ -349,47 +349,80 @@ class ParsingDrain(unittest.TestCase):
                 self.assertNotIn("are refused", notes(*args))
 
     def test_the_routing_note_advice_renders_the_full_window_when_followed(self) -> None:
-        # Whatever the note tells the operator to change must render and give a delay of at least the window: an extraEnv
-        # entry that is removed leaves parsing.drain.delaySeconds behind it, and a grace period too short for the window
-        # makes an empty delay shrink and a set one be refused.
+        # An operator who does what the drain notes say, render after render, reaches the full window and no note. Each
+        # step is taken only when a note asks for it, so advice that is wrong or missing fails here: an extraEnv entry
+        # removed leaves parsing.drain.delaySeconds behind it, a grace period too short for the window shrinks an empty
+        # delay, and a value the chart cannot read (valueFrom) is only sized once it is a plain value.
         import json
         import re
 
-        def render_values(values: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        def render(parsing: dict[str, Any]) -> tuple[dict[str, str], str]:
             with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as handle:
-                json.dump(values, handle)
-            return parsing_pod("-f", handle.name), notes_from_file(handle.name)
+                json.dump({"parsing": parsing}, handle)
+            return parsing_pod("-f", handle.name)[1], notes("-f", handle.name)
 
-        def notes_from_file(path: str) -> str:
-            return notes("-f", path)
+        def follow(parsing: dict[str, Any], text: str, pod_reads: dict[str, str]) -> None:
+            if "remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv" in text:
+                parsing["extraEnv"] = [e for e in parsing["extraEnv"] if e["name"] != "PARSING_DRAIN_DELAY_SECONDS"]
+            if "leave parsing.drain.delaySeconds empty" in text:
+                parsing["drain"]["delaySeconds"] = ""
+            if "replace each PARSING_DRAIN_* entry of parsing.extraEnv that uses valueFrom" in text:
+                parsing["extraEnv"] = [
+                    {"name": e["name"], "value": pod_reads[e["name"]]} if "valueFrom" in e else e for e in parsing["extraEnv"]
+                ]
+            grace = re.search(r"raise parsing.terminationGracePeriodSeconds to (\d+) s", text)
+            if grace:
+                parsing["terminationGracePeriodSeconds"] = int(grace.group(1))
 
-        delay_entry = lambda v: {"name": "PARSING_DRAIN_DELAY_SECONDS", "value": v}  # noqa: E731
+        def delay_entry(value: str) -> dict[str, Any]:
+            return {"name": "PARSING_DRAIN_DELAY_SECONDS", "value": value}
+
+        def hidden(name: str) -> dict[str, Any]:
+            return {"name": name, "valueFrom": {"configMapKeyRef": {"name": "drain", "key": name}}}
+
+        answer, inflight = "PARSING_DRAIN_ANSWER_SECONDS", "PARSING_DRAIN_INFLIGHT_SECONDS"
         cases = (
-            {"drain": {"delaySeconds": 0}},
-            {"drain": {"delaySeconds": 10}},
-            {"drain": {"delaySeconds": 0}, "extraEnv": [delay_entry("5")]},
-            {"terminationGracePeriodSeconds": 60, "drain": {"delaySeconds": 0}},
-            {"terminationGracePeriodSeconds": 60, "drain": {"delaySeconds": 10}, "extraEnv": [delay_entry("5")]},
-            {"drain": {"delaySeconds": 10, "inflightSeconds": 80}},
-            {"drain": {"delaySeconds": 10, "answerSeconds": 70}},
+            ({"drain": {"delaySeconds": 0}}, {}),
+            ({"drain": {"delaySeconds": 10}}, {}),
+            ({"drain": {"delaySeconds": 0}, "extraEnv": [delay_entry("5")]}, {}),
+            ({"terminationGracePeriodSeconds": 60, "drain": {"delaySeconds": 0}}, {}),
+            ({"terminationGracePeriodSeconds": 60, "drain": {"delaySeconds": 10}, "extraEnv": [delay_entry("5")]}, {}),
+            ({"terminationGracePeriodSeconds": 60, "drain": {"delaySeconds": 10}}, {}),
+            ({"terminationGracePeriodSeconds": 60, "drain": {"delaySeconds": 10, "inflightSeconds": 20}}, {}),
+            ({"drain": {"delaySeconds": 10, "inflightSeconds": 80}}, {}),
+            ({"drain": {"delaySeconds": 10, "answerSeconds": 70}}, {}),
+            ({"drain": {"delaySeconds": 10}, "extraEnv": [hidden(answer)]}, {answer: "70"}),
+            ({"drain": {"delaySeconds": 10}, "extraEnv": [hidden(inflight)]}, {inflight: "80"}),
+            ({"drain": {"delaySeconds": ""}, "extraEnv": [hidden(answer)]}, {answer: "70"}),
         )
-        for case in cases:
+        for case, pod_reads in cases:
             with self.subTest(case=case):
                 parsing = {"enabled": True, **json.loads(json.dumps(case))}
-                (_, _), text = render_values({"parsing": parsing})
-                self.assertIn("are refused", text)
-                if "extraEnv" in parsing:
-                    self.assertIn("remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv", text)
-                    parsing["extraEnv"] = [e for e in parsing["extraEnv"] if e["name"] != "PARSING_DRAIN_DELAY_SECONDS"]
-                self.assertIn("leave parsing.drain.delaySeconds empty", text)
-                parsing["drain"]["delaySeconds"] = ""
-                grace = re.search(r"raise parsing.terminationGracePeriodSeconds to (\d+) s", text)
-                if grace:
-                    parsing["terminationGracePeriodSeconds"] = int(grace.group(1))
-                (spec, env), after = render_values({"parsing": parsing})
-                self.assertEqual(int(env["PARSING_DRAIN_DELAY_SECONDS"]), WINDOW)
-                self.assertNotIn("NOTE: parsing pods stop accepting too early", after)
-                self.assertNotIn("are refused", after)
+                env, text = render(parsing)
+                for _ in range(3):
+                    if "NOTE: parsing pods stop accepting too early" not in text and "are refused" not in text \
+                            and "takes its value from valueFrom" not in text:
+                        break
+                    follow(parsing, text, pod_reads)
+                    env, text = render(parsing)
+                self.assertEqual(int(env["PARSING_DRAIN_DELAY_SECONDS"]), WINDOW, text)
+                self.assertNotIn("NOTE: parsing pods stop accepting too early", text)
+                self.assertNotIn("are refused", text)
+                self.assertNotIn("takes its value from valueFrom", text)
+
+    def test_a_note_names_no_grace_period_while_a_drain_value_is_unread(self) -> None:
+        # The grace the window needs depends on the in-flight bound, which a valueFrom entry hides: a figure named then
+        # could be too short once the value is known.
+        args = (
+            "--set", "parsing.drain.delaySeconds=10", "--set", "parsing.terminationGracePeriodSeconds=70",
+            "--set", "parsing.extraEnv[0].name=PARSING_DRAIN_ANSWER_SECONDS",
+            "--set", "parsing.extraEnv[0].valueFrom.configMapKeyRef.name=drain",
+            "--set", "parsing.extraEnv[0].valueFrom.configMapKeyRef.key=seconds",
+        )
+        text = notes(*args)
+        self.assertIn("are refused", text)
+        self.assertIn("render again", text)
+        self.assertNotIn("terminationGracePeriodSeconds to", text)
 
     def test_values_you_set_that_do_not_fit_are_refused_not_shortened(self) -> None:
         for pairs in (

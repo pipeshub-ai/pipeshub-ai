@@ -299,18 +299,22 @@ pods can run). Set sandbox.capacity.maxTotal to override.
 {{- $drainDelay := include "pipeshub-ai.parsingDrainSettings" . | fromJson }}
 {{- $window := int $drainDelay.window }}
 {{- $delaySet := $drainDelay.delay }}
+{{- /* While a value is unread (valueFrom) the in-flight bound, and so the grace period the window needs, is unknown: the
+advice is to make the values readable and render again, and only a render with readable values names a grace period. */}}
 {{- if and (eq $delaySet "") $drainDelay.unread (lt (int $drainDelay.default) $window) }}
 
   NOTE: a PARSING_DRAIN_* entry of parsing.extraEnv takes its value from valueFrom, which the chart cannot read, so it sizes
   the parsing stop sequence with the earlier {{ int $drainDelay.default }} s delay, shorter than the {{ $window }} s that lets the Service stop
-  routing to a parsing pod before it stops accepting. Set the PARSING_DRAIN_* values directly to let the chart size and check the delay.
+  routing to a parsing pod before it stops accepting. To fix it,
+  replace each PARSING_DRAIN_* entry of parsing.extraEnv that uses valueFrom with the number the pod reads, and render again:
+  the next notes say whether the grace period has to grow.
 {{- else if and (eq $delaySet "") (lt (int $drainDelay.default) $window) }}
 
   NOTE: parsing pods stop accepting too early: the delay was shortened to {{ int $drainDelay.default }} s, because parsing.terminationGracePeriodSeconds ({{ .Values.parsing.terminationGracePeriodSeconds }}) does not hold
   the {{ $window }} s that lets the Service stop routing to a parsing pod before it stops accepting (the readiness probe's
   failureThreshold x max(periodSeconds, timeoutSeconds), plus 10 s) together with the in-flight bound
   {{- if or $drainDelay.inflight $drainDelay.answer }} that parsing.drain.inflightSeconds or answerSeconds (or its PARSING_DRAIN_* extraEnv entry) sets{{ end }}.
-  Raise the grace period to {{ int $drainDelay.graceForWindow }} s or more for the full delay.
+  For the full delay, raise parsing.terminationGracePeriodSeconds to {{ int $drainDelay.graceForWindow }} s or more.
 {{- else if and (regexMatch "^[0-9]+$" $delaySet) (lt (int $delaySet) $window) }}
 
   NOTE: the parsing stop delay ({{ $delaySet }} s) ends before the readiness probe takes a parsing pod out of the Service
@@ -319,9 +323,12 @@ pods can run). Set sandbox.capacity.maxTotal to override.
   there after the pod stops accepting are refused. For the full window,
   {{- if has "PARSING_DRAIN_DELAY_SECONDS" ($drainDelay.overridden | default list) }} remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv (it wins
   over parsing.drain.delaySeconds),{{ end }} leave parsing.drain.delaySeconds empty
-  {{- if $drainDelay.unread }}, give each PARSING_DRAIN_* entry of parsing.extraEnv that uses valueFrom a plain value{{ end }}
-  {{- if lt (int .Values.parsing.terminationGracePeriodSeconds) (int $drainDelay.graceForWindow) }} and raise parsing.terminationGracePeriodSeconds to {{ int $drainDelay.graceForWindow }} s or more
-  (the window plus the in-flight bound and the 30 s after it){{ end }}.
+  {{- if $drainDelay.unread }}, replace each PARSING_DRAIN_* entry of parsing.extraEnv that uses valueFrom with the number the
+  pod reads, and render again: the next notes say whether the grace period has to grow.
+  {{- else if lt (int .Values.parsing.terminationGracePeriodSeconds) (int $drainDelay.graceForWindow) }} and raise parsing.terminationGracePeriodSeconds to {{ int $drainDelay.graceForWindow }} s or more
+  (the window plus the in-flight bound and the 30 s after it).
+  {{- else }}.
+  {{- end }}
 {{- end }}
 {{- end }}
 
