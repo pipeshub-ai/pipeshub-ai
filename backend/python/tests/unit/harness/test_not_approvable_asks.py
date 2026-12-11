@@ -1,6 +1,6 @@
 """8f: a durable run's approval card says when approving can't make the call run (``notApprovable``).
 
-The host's own checks (an edition's egress hooks) still judge an approved call when it runs, and some refuse it
+The host's own checks (the egress hooks) still judge an approved call when it runs, and some refuse it
 whatever the person answered. ``NotApprovableAsks`` reads them before the call is asked about: the card's reason names
 why (one of the contract's NOT_APPROVABLE_REASONS, never a source or a person), offers no edit, no "allow for this
 conversation" and no "Don't ask again", and a conversation grant given elsewhere answers nothing. It changes no

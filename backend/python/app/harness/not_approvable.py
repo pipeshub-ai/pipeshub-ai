@@ -1,6 +1,6 @@
 """An approval card that offers Allow only where approving can make the call run (8f).
 
-A durable run asks its person through the kernel's card. The host's own checks on the call (the edition's egress hooks,
+A durable run asks its person through the kernel's card. The host's own checks on the call (the egress hooks,
 ``ChatExtension.not_approvable``) still run when the approved call executes, and some of them refuse whatever the person
 answered: in a shared chat, nothing a run read that not everyone in it can open may leave from here, and no card of
 the run's own can change that. ``NotApprovableAsks`` reads those checks before the call is asked about, and its reason
@@ -109,7 +109,7 @@ class NotApprovableAsks:
 
 
 def egress_judge(context: AgentContext, registry: ToolRegistry) -> Callable[[ToolCall], Awaitable[str | None]]:
-    """The edition's egress hooks on ``call`` as the run's executor would run it: the same resolved name, path, tags and
+    """The egress hooks on ``call`` as the run's executor would run it: the same resolved name, path, tags and
     registered tool the hooks' ``ToolCallContext`` gets (``ToolExecutor._dispatch``)."""
     from app.modules.agents.chat_extension import get_chat_extension
 
