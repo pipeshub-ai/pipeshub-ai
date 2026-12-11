@@ -1,7 +1,8 @@
 """The GitLab ids a connector's token signed in as, kept with their addresses in the KV config.
 
-The config is the real in-memory key-value store behind the ``ConfigurationService`` calls the module makes, so the
-compare-and-set is the store's own.
+The config is the real in-memory key-value store behind the ``ConfigurationService`` calls the module makes. The fake
+compares the stored value itself, as ``compare_and_set_config`` does, so it does not depend on what a store's own
+compare-and-set takes as its expected value.
 """
 
 from __future__ import annotations
@@ -45,7 +46,9 @@ class StoreConfig:
         self.swaps += 1
         if self.rival:
             await self.store.create_key(key, self.rival.pop(0))
-        return await self.store.compare_and_set(key, expected, new)
+        if await self.store.get_key(key) != expected:
+            return False
+        return await self.store.create_key(key, new)
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return await self.store.list_keys_in_directory(directory)
