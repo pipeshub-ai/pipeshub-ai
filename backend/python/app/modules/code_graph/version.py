@@ -54,7 +54,8 @@ PARSER_VERSION = "2026.12.9"
 # 2026.11.25: INDIRECT_CALL edges to functions and methods passed as values (never to an accessor).
 # 2026.12.9: Python bases through a bound module's re-exports (`models.Model`); a name's shadowed definitions
 # are no targets.
-EDGE_RULES_VERSION = "2026.12.9"
+# 2026.12.11: ties go the same way every build: overloads to the first declared, a file's blocks in source order.
+EDGE_RULES_VERSION = "2026.12.11"
 
 # What a code record embeds besides its blocks (class header units, the residue unit). It is folded into code
 # groups' content hashes only, so a bump re-indexes each class while unchanged blocks keep their vectors.

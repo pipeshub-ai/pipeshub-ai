@@ -337,6 +337,7 @@ async def _index_blocks(graph_provider: IGraphDBProvider, org_id: str,
         after_key = page[-1].get("_key")
         if not after_key:
             break
+    await asyncio.to_thread(index.sort)
     return index
 
 
