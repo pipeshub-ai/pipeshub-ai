@@ -2852,16 +2852,8 @@ class Jira:
                 logger.info(f"Returning success result - JSON length: {len(result_json)} chars")
                 return True, result_json
             else:
-                # Log detailed error information before handling
-                try:
-                    error_text = response.text()
-                except Exception:
-                    error_text = "Unable to extract error text"
-                logger.error(
-                    f"JIRA search_issues failed - Status: {response.status}, "
-                    f"JQL: {fixed_jql}, "
-                    f"Response: {error_text}"
-                )
+                # The body is logged once, cut down, by _handle_response.
+                logger.error(f"JIRA search_issues failed - Status: {response.status}, JQL: {fixed_jql}")
                 # Include JQL information in error response
                 error_result = self._handle_response(
                     response,
