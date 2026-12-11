@@ -101,6 +101,10 @@ def test_the_harness_listing_keeps_lossy_decoding() -> None:
         ("fatal: unable to create thread: Cannot allocate memory", 128, "memory", None),
         ("remote: refused\nfatal: unable to access 'x': The requested URL returned error: 429", 128, "http_status", "429"),
         ("", -9, "stopped", "9"),
+        ("fatal: unable to access 'https://x/': Could not resolve host: github.com", 128, "transport", None),
+        ("fatal: unable to access 'https://x/': Failed to connect to x port 443 after 3 ms: Couldn't connect to server", 128, "transport", None),
+        ("fatal: unable to access 'https://x/': Recv failure: Connection reset by peer", 128, "transport", None),
+        ("remote: Connection refused\nfatal: early EOF", 128, "other", None),
         ("something else", 1, "other", None),
     ],
 )

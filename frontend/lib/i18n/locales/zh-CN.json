@@ -742,7 +742,9 @@
     "docs": "文档",
     "enterprise": {
       "label": "企业版提供",
+      "labelBusiness": "Business 和企业版提供",
       "tooltip": "PipesHub 企业版包含此功能",
+      "tooltipBusiness": "Business 方案和 PipesHub 企业版包含此功能",
       "short": "EE"
     },
     "errorBoundary": {
@@ -2230,6 +2232,7 @@
       "sources_one": "已读取 {{count}} 个来源。",
       "sources_other": "已读取 {{count}} 个来源。",
       "nothingGathered": "它在收集到任何内容之前就停止了。",
+      "answeredAbove": "答案在上方；文件未写好。如需该文件，请再次提出请求。",
       "kept": "收集到的内容已保存在此对话的文件中。",
       "lost": "收集到的内容无法保存，因此重试会从头开始。",
       "writtenByEngine": "{{name}} 包含任务停止时已写的内容；最后一部分可能缺失。",
@@ -2288,7 +2291,13 @@
       "peopleError": "无法加载人员。请重试。",
       "unnamedPerson": "未命名人员",
       "otherPeople": "人员",
-      "peopleLimit_other": "最多可以选择 {{count}} 位作者。"
+      "peopleLimit_other": "最多可以选择 {{count}} 位作者。",
+      "searchPeople": "搜索人员",
+      "groupPeople": "人员",
+      "cleared": "筛选已清除",
+      "clearedDescription": "您的下一个问题不再受作者限制。",
+      "removeChip": "移除 {{name}}",
+      "selectedCount_other": "已选择 {{count}} 项"
     },
     "quickFilters": {
       "tab": "快速筛选",
@@ -2704,12 +2713,13 @@
           "included": "包含",
           "notIncluded": "不包含",
           "communityHas": {
-            "permissionSync": "需要许可证密钥后，仅限各连接器的创建者使用",
+            "permissionSync": "需要许可证密钥后，经过 21 天宽限期，仅限各连接器的创建者使用",
             "samlSso": "密码、邮件一次性验证码、Google 和 Microsoft",
             "scim": "手动管理用户",
             "collaborativeChat": "共享聊天供阅读",
             "groups": "团队",
-            "oidc": "Google 和 Microsoft"
+            "oidc": "Google 和 Microsoft",
+            "personalConnectors": "需要许可证密钥后，经过 21 天宽限期，每个应用最多 5 人"
           }
         },
         "faq": {
@@ -2720,7 +2730,7 @@
           },
           "proVsEnterprise": {
             "question": "Business 和企业版有什么区别？",
-            "answer": "Business 是您为此安装在线购买的许可证密钥，用于开启权限同步和 SAML 登录。企业版是由我们的团队与您一起部署的独立版本：包含 Business 的全部功能，以及本页的其余功能。"
+            "answer": "Business 是您为此安装在线购买的许可证密钥，用于开启权限同步和 SAML 登录，并取消个人连接器的数量限制。企业版是由我们的团队与您一起部署的独立版本：包含 Business 的全部功能，以及本页的其余功能。"
           },
           "getPro": {
             "question": "如何获得 Business？",
@@ -2797,6 +2807,22 @@
           "oidc": {
             "name": "OpenID Connect (OIDC) 登录",
             "description": "通过任何 OpenID Connect 提供商登录。"
+          },
+          "personalConnectors": {
+            "name": "人人可用的个人连接器",
+            "description": "每个人都可以连接自己的应用账户，即使该连接器会带入他人与其共享的内容，例如邮箱或网盘。"
+          },
+          "quickFilters": {
+            "name": "快速筛选",
+            "description": "将一组来源、操作和 MCP 工具以名称保存，在任何聊天中使用，并与人员和团队共享。"
+          },
+          "serviceAccountScopes": {
+            "name": "服务账户的精细权限",
+            "description": "将使用 client credentials 的应用限制在您选择的来源、空间、文件夹和文件内。"
+          },
+          "semanticCache": {
+            "name": "语义缓存",
+            "description": "复用之前相似搜索的结果，让回答更一致、重复搜索更快。每次复用都会按此人可查看的内容进行检查。"
           }
         }
       },
@@ -4267,9 +4293,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML 单点登录和 OpenID Connect",
-        "description": "让成员通过 Okta、OneLogin 或其他 SAML 2.0 或 OpenID Connect 身份提供商登录。"
+      "lockedSaml": {
+        "title": "SAML 单点登录",
+        "description": "让成员通过 Okta、OneLogin 或其他 SAML 2.0 身份提供商登录。"
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect 登录",
+        "description": "让成员通过任意 OpenID Connect 身份提供商登录。"
       }
     },
     "connectors": {
@@ -6824,7 +6854,7 @@
       },
       "on": "开启",
       "off": "关闭",
-      "notEnforced": "此版本暂不要求许可证密钥，因此所有功能保持开启。",
+      "notEnforced": "此版本暂不要求许可证密钥，因此权限同步保持开启。SAML 登录需要包含该功能的密钥。",
       "installTitle": "安装许可证密钥",
       "installDescription": "粘贴许可证密钥文件的内容，或上传该文件。当前使用的密钥显示在本页的状态中。",
       "keyLabel": "许可证密钥",
@@ -6863,6 +6893,11 @@
         "buyDescription": "Business 会开启权限同步和 SAML 登录。通过 Stripe 用银行卡按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
         "buy": "购买",
         "seatsLabel": "用户数",
+        "totalYearly": "每位用户每年 {{price}} × {{users}} = 每年 {{total}}",
+        "totalMonthly": "每位用户每月 {{price}} × {{users}} = 每月 {{total}}",
+        "launchOffer": "首发优惠：{{date}} 前首次购买，前 12 个月享 {{percent}}% 折扣。",
+        "launchOfferYearly": "第一年：{{total}}。",
+        "launchOfferMonthly": "前 12 个月每月：{{total}}。",
         "billingEmailLabel": "接收收据和密钥的邮箱",
         "continueToPayment": "继续付款",
         "claiming": "正在安装您购买的密钥…",
@@ -6873,7 +6908,6 @@
         "planLabel": "计费周期",
         "planAnnual": "按年",
         "planMonthly": "按月",
-        "continue": "继续",
         "devTitle": "免费 Business 开发密钥",
         "devDescription": "用于开发和测试：最多 10 位用户，有效期六个月，不可用于生产环境。我们会发送验证码到您的邮箱以确认地址。此密钥仅发放一次，不可续期：到期后如需继续使用 Business，请购买许可证。",
         "getDevKey": "获取免费开发密钥",
@@ -6887,7 +6921,7 @@
         "renewsOn": "将于 {{date}} 续订",
         "cancelledEndsOn": "已取消，将于 {{date}} 结束",
         "pastDue": "上次付款失败。请在“管理订阅”中更新银行卡以保留许可证。",
-        "revoked": "此订阅已被撤销。这里的密钥在到期前仍可使用，之后还有 14 天宽限期。",
+        "revoked": "此订阅已被撤销。这里的密钥在到期前仍可使用，之后在其宽限期内仍可使用。",
         "changeSeats": "更改席位",
         "seatsChanged": "席位已更改。新密钥已安装。",
         "manageSubscription": "管理订阅",
@@ -6907,6 +6941,7 @@
           "not_found": "找不到该验证码请求。请重新发送验证码。",
           "already_licensed": "此安装或此邮箱已有付费许可证。",
           "development_used": "此邮箱或此安装已获取过开发密钥。开发密钥仅发放一次，不可续期。",
+          "paid_install": "此安装曾有付费订阅，因此被视为生产环境安装，无法获取开发密钥。如需继续使用，请购买 Business，或在单独的测试安装上获取开发密钥。",
           "email_not_verified": "请重新验证邮箱。验证有效期为一小时。",
           "seats_in_use": "已占用席位的人数超过该数量。请选择更大的数字，或先移除部分人员。",
           "payment_failed": "银行卡被拒，因此没有任何更改。请在“管理订阅”中更新银行卡。",

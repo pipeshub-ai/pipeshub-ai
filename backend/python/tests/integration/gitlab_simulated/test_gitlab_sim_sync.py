@@ -3,6 +3,8 @@ listing is being read; resuming after an interruption."""
 
 import contextlib
 
+import pytest
+
 from app.utils.logger import log_record_fields
 from tests.integration.gitlab_simulated.helpers import ends, fail, hook, pid
 from tests.integration.gitlab_simulated.world import World
@@ -42,6 +44,8 @@ def _end_counts(world: World) -> dict[str, object]:
             if k.startswith(("records_", "skipped_", "backoff_wait"))}
 
 
+# The counts of a delete are checked against rows gone from the graph, not rows in the trash (the trash is the default, #7620).
+@pytest.mark.usefixtures("hard_delete_by_default")
 async def test_sync_run_end_counts_agree_with_the_graph(world, org) -> None:
     """The counts are checked against the graph and the edits made on GitLab, not the processor.
     No backoff_wait_ms: python-gitlab retries by itself, outside ResiliencePolicy."""
@@ -301,5 +305,30 @@ async def test_milestones_and_iterations_are_records_and_one_gitlab_deletes_is_w
     gl.delete_milestone(p, own)
     await world.sync()
     assert await world.names("RELEASE") == ["Q3 plan", "v2.0"]
+    diff = await world.diff()
+    assert diff.clean(), diff
+
+
+async def test_issues_in_a_namespace_with_an_issues_and_number_segment_keep_their_own_content(world, org) -> None:
+    """The group path holds ``issues/2024``; each item is still read by its own number."""
+    gl, dev = world.gl, org["dev"]
+    issues_group = gl.add_group("issues", parent=org["group"])
+    year = gl.add_group("2024", parent=issues_group)
+    p = gl.add_project(year, "web", members={dev: 30})
+    assert p.path_with_namespace.split("/")[1:3] == ["issues", "2024"]
+    first = gl.add_issue(p, "First", author=dev, description="FIRST-BODY")
+    for n in range(2, 8):
+        gl.add_issue(p, f"Issue {n}", author=dev, description=f"BODY-{n}")
+    world.configure(p)
+    await world.sync()
+    assert len(await world.names("TICKET")) == 7
+    assert "FIRST-BODY" in await world.stream_text(str(first.id))
+
+    gone = gl.add_issue(p, "Doomed", author=dev)
+    await world.sync()
+    gone.deleted = True
+    await world.sync()
+    names = await world.names("TICKET")
+    assert "Doomed" not in names and len(names) == 7
     diff = await world.diff()
     assert diff.clean(), diff

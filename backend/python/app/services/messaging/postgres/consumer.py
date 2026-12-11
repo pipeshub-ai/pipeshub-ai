@@ -60,6 +60,7 @@ from app.services.messaging.config import (
 )
 from app.services.messaging.consumer_concurrency import (
     RELEASE_TIMEOUT_S,
+    ParseAdmissionTimeout,
     ProgressRequeue,
     RequeueWithoutAttempt,
     backstop_give_up_reason,
@@ -593,9 +594,10 @@ class PgMessagingConsumer(IMessagingConsumer):
             if self.stage_admission is not None and e.pauses_consumer and not isinstance(e, ProgressRequeue):
                 self._paused_until = max(self._paused_until, time.monotonic() + delay)     # stop claiming until the stage can run
             if e.counts_toward_backstop and n > _handback_limit():
-                if e.give_up_label:
-                    # A hand-back that names itself (a same-bytes update whose skip cannot finish) is given up on here,
-                    # with the reason the other brokers use, so what handles an abandoned message can tell it apart.
+                if e.give_up_label or isinstance(e, ParseAdmissionTimeout):
+                    # A hand-back that names itself (a same-bytes update whose skip cannot finish), or a record that never got
+                    # a parse slot, is given up on here with the reason the other brokers use, so what handles an abandoned
+                    # message can tell it apart (a busy server, not a failing file).
                     self._handbacks.pop(key, None)
                     timing.note(reason="backstop")
                     await self._abandon(d, await self._parse_for_sink(d), backstop_give_up_reason(e, n, _handback_limit()))

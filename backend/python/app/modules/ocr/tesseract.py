@@ -3,6 +3,9 @@
 Each page is rendered at up to 300 DPI (capped by ``max_ocr_mpixels``) and read with ``tesseract ... tsv`` in a
 process of its own with a time-out and an address-space limit. A page that times out is listed in ``failed_pages``
 and the others are kept. Nothing here needs Ghostscript.
+
+``devanagari_pages`` is the CPU chain's Hindi reader: the same, with the pinned Hindi model and English
+(``hin+eng``), so a bilingual line reads whole.
 """
 
 from __future__ import annotations
@@ -15,10 +18,12 @@ import subprocess
 import tempfile
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from dataclasses import replace
 from functools import cache
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from app.modules.ocr.limits import OcrLimits, with_memory_limit
+from app.modules.ocr.models import tesseract_env
 from app.modules.ocr.provider import OcrBackendError
 from app.modules.ocr.result import (
     OcrIdentity,
@@ -28,11 +33,14 @@ from app.modules.ocr.result import (
     line_of,
     normalized_box,
 )
+from app.modules.parsers.pdf.pdfium_lock import PDFIUM_LOCK
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
 TESSERACT: Final = "tesseract"
+# Hindi first: Tesseract takes the first language as the page's; English so the English words of a line read too.
+HINDI_LANGUAGES: Final = "hin+eng"
 RENDER_DPI: Final = 300
 MIN_DPI: Final = 150
 MAX_DPI: Final = 400
@@ -109,7 +117,7 @@ def _read_page(png: str, page_number: int, size: tuple[int, int], limits: OcrLim
     try:
         done = subprocess.run(
             command, capture_output=True, text=True, timeout=limits.page_timeout_s, check=False,
-            env={"PATH": os.environ.get("PATH", ""), "OMP_THREAD_LIMIT": "1", "LC_ALL": "C"},
+            env=tesseract_env(),
         )
     except subprocess.TimeoutExpired:
         return None
@@ -132,7 +140,8 @@ def tesseract_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, 
     identity = tesseract_identity(version, limits)
     started = time.monotonic()
     try:
-        document = pypdfium2.PdfDocument(pdf)
+        with PDFIUM_LOCK:
+            document = pypdfium2.PdfDocument(pdf)
     except Exception as exc:
         raise OcrBackendError("pdfium could not open the PDF for OCR") from exc
     pages: list[OcrPage] = []
@@ -141,18 +150,20 @@ def tesseract_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, 
     with tempfile.TemporaryDirectory(prefix="ocr-") as workdir, ThreadPoolExecutor(limits.jobs) as pool:
         try:
             for number in page_numbers:
-                if time.monotonic() - started > deadline_s or not 1 <= number <= len(document):
-                    failed.append(number)
-                    continue
-                # pdfium is not thread safe: pages are rendered here, one at a time, and only Tesseract runs in the pool.
-                page = document[number - 1]
-                try:
-                    width_pt, height_pt = page.get_size()
-                    scale = render_scale(width_pt, height_pt, limits.max_ocr_mpixels, image_dpi(page))
-                    image = page.render(scale=scale, grayscale=True)
-                    pil = image.to_pil()
-                finally:
-                    page.close()
+                # pdfium is not thread safe: pages are rendered here, one at a time under the process-wide lock, and
+                # only Tesseract runs in the pool.
+                with PDFIUM_LOCK:
+                    if time.monotonic() - started > deadline_s or not 1 <= number <= len(document):
+                        failed.append(number)
+                        continue
+                    page = document[number - 1]
+                    try:
+                        width_pt, height_pt = page.get_size()
+                        scale = render_scale(width_pt, height_pt, limits.max_ocr_mpixels, image_dpi(page))
+                        # One expression: the bitmap is freed (a pdfium call) here, under the lock.
+                        pil = page.render(scale=scale, grayscale=True).to_pil()
+                    finally:
+                        page.close()
                 png = os.path.join(workdir, f"{number}.png")
                 with io.open(png, "wb") as fh:
                     pil.save(fh, format="PNG", dpi=(round(scale * 72), round(scale * 72)))
@@ -160,14 +171,15 @@ def tesseract_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, 
                     failed.append(number)
                     continue
                 pending.append((number, pool.submit(_read_page, png, number, pil.size, limits)))
-                del pil, image
+                del pil
         except BaseException:
             # The call raises: the pool does not wait on the way out for pages still queued.
             for _, queued in pending:
                 queued.cancel()
             raise
         finally:
-            document.close()
+            with PDFIUM_LOCK:
+                document.close()
         for index, (number, future) in enumerate(pending):
             wait([future], timeout=max(0.0, deadline_s - (time.monotonic() - started)))
             if time.monotonic() - started >= deadline_s:
@@ -187,6 +199,219 @@ def tesseract_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, 
             else:
                 pages.append(result)
     return OcrResult(identity, tuple(sorted(pages, key=lambda p: p.page_number)), tuple(sorted(failed)))
+
+
+def _hindi_problem() -> str | None:
+    """Why Tesseract cannot read Hindi here, or None. Only a model found is kept: a probe that failed (``tesseract
+    --list-langs`` timing out once) is tried again by the next job."""
+    if _hindi_found:
+        return None
+    from app.modules.ocr.models import hindi_problem
+
+    problem = hindi_problem()
+    if problem is None:
+        _hindi_found.append(True)
+    return problem
+
+
+_hindi_found: list[bool] = []
+
+
+def devanagari_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, deadline_s: float) -> OcrResult:
+    """Read ``page_numbers`` of ``pdf`` with Tesseract in Hindi and English. Module level: it runs in a parse worker.
+
+    Raises ``OcrBackendError`` when Tesseract or its pinned Hindi model is not installed."""
+    if tesseract_version() is not None and (problem := _hindi_problem()):
+        raise OcrBackendError(problem)
+    return tesseract_pages(pdf, page_numbers, replace(limits, languages=HINDI_LANGUAGES), deadline_s)
+
+
+# Which unsure pages get the Hindi read is decided by Tesseract itself, never by the letters of OnnxTR's misreads:
+# up to CHECK_LINES of a page's unsure lines (the largest) are cropped, scaled to CHECK_LINE_PX high and cut to
+# CHECK_WIDTH_PX, stacked with the other pages' into one image per CHECK_BATCH_PAGES pages (about 3 Mpx at most) and
+# read by one Tesseract run with the Hindi model alone (a third of the time of Hindi and English). A page is sent when its crops hold CHECK_MIN_LETTERS Devanagari
+# letters read at CHECK_CONFIDENCE or more. Measured on 615 scans: OnnxTR was unsure of 197 of 508 Latin and CJK pages
+# (degraded, f-rich, illegible), whose crops read 0 such letters, and of all 68 Hindi and bilingual pages, whose crops
+# read at least 3 (a one-word page) and mostly over 10.
+CHECK_LINES: Final = 3
+CHECK_BATCH_PAGES: Final = 16
+CHECK_LINE_PX: Final = 36
+CHECK_MIN_LINE_PX: Final = 16
+CHECK_WIDTH_PX: Final = 720
+CHECK_LANGUAGES: Final = "hin"
+CHECK_CONFIDENCE: Final = 80.0
+CHECK_MIN_LETTERS: Final = 3
+
+
+def _devanagari_letters(text: str) -> int:
+    return sum(c.isalpha() and "\u0900" <= c <= "\u097f" for c in text)
+
+
+def pages_with_devanagari(tsv: str, spans: Sequence[tuple[int, int, int]]) -> list[int]:
+    """The pages whose crops hold Devanagari in Tesseract's TSV of the stacked crops. ``spans``: each crop's top and
+    bottom row in the image and its page."""
+    devanagari: dict[int, int] = {}
+    for row in tsv.splitlines()[1:]:
+        cells = row.split("\t")
+        if len(cells) < _TSV_COLUMNS or cells[0] != _WORD_LEVEL or not cells[11].strip():
+            continue
+        middle = int(cells[7]) + int(cells[9]) / 2
+        page = next((number for top, bottom, number in spans if top <= middle <= bottom), None)
+        if page is None:
+            continue
+        if float(cells[10]) >= CHECK_CONFIDENCE:
+            devanagari[page] = devanagari.get(page, 0) + _devanagari_letters(cells[11])
+    return sorted(page for page, found in devanagari.items() if found >= CHECK_MIN_LETTERS)
+
+
+class _TooLarge(Exception):
+    """The crop cannot be rendered under the page pixel cap with its line still readable."""
+
+
+def _line_crop(page: object, box: tuple[float, float, float, float], max_mpixels: float) -> object:
+    """``box`` (normalized, top-left origin) of ``page`` rendered so the line is about ``CHECK_LINE_PX`` high, within
+    ``max_mpixels`` (the cap pre-flight puts on a page). Raises ``_TooLarge`` when the cap would leave the line under
+    ``CHECK_MIN_LINE_PX``: a huge rotated page is never rendered whole for one line."""
+    width, height = page.get_size()  # type: ignore[attr-defined]
+    x0, y0, x1, y1 = box
+    line_pt = max(1.0, (y1 - y0) * height)
+    scale = min(CHECK_LINE_PX / line_pt, MAX_DPI / 72.0)
+    pad = 0.2 * line_pt
+    rotated = bool(page.get_rotation())  # type: ignore[attr-defined]
+    # A rotated page is rendered whole (margins are in the unrotated page's units); otherwise only the box is.
+    area_pt = width * height if rotated else max(1.0, (x1 - x0) * width + 2 * pad) * (line_pt + 2 * pad)
+    scale = min(scale, math.sqrt(max_mpixels * 1_000_000 / max(area_pt, 1.0)))
+    if line_pt * scale < CHECK_MIN_LINE_PX:
+        raise _TooLarge
+    if rotated:
+        image = page.render(scale=scale, grayscale=True).to_pil()  # type: ignore[attr-defined]
+        return image.crop((
+            max(0, int((x0 * width - pad) * scale)), max(0, int((y0 * height - pad) * scale)),
+            int((x1 * width + pad) * scale), int((y1 * height + pad) * scale),
+        ))
+    crop = (max(0.0, x0 * width - pad), max(0.0, (1 - y1) * height - pad),
+            max(0.0, (1 - x1) * width - pad), max(0.0, y0 * height - pad))
+    return page.render(scale=scale, crop=crop, grayscale=True).to_pil()  # type: ignore[attr-defined]
+
+
+class DevanagariCheck(NamedTuple):
+    """What ``devanagari_found`` saw: the pages to send to the Hindi read, and those among them sent unchecked
+    (``reason``: ``timeout``, ``tesseract_failed``, ``deadline`` or ``page_too_large``)."""
+
+    found: list[int]
+    unchecked: list[int]
+    reason: str | None
+
+
+def devanagari_found(
+    pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, deadline_s: float,
+    lines: dict[int, list[tuple[float, float, float, float]]],
+) -> DevanagariCheck:
+    """The pages of ``page_numbers`` whose ``lines`` (normalized boxes, the largest unsure lines) Tesseract reads as
+    Devanagari (see ``CHECK_LINES``), ``CHECK_BATCH_PAGES`` pages per Tesseract run so the image stays small on a long
+    scan. Module level: it runs in a parse worker. Pages the check cannot read (a time-out, Tesseract failing, the
+    deadline) are found too, and listed as unchecked: the Hindi read then decides, so no Hindi page is left unread.
+
+    Raises ``OcrBackendError`` when Tesseract or its pinned Hindi model is not installed."""
+    import pypdfium2
+
+    if tesseract_version() is None:
+        raise OcrBackendError("Tesseract is not installed")
+    if problem := _hindi_problem():
+        raise OcrBackendError(problem)
+    started = time.monotonic()
+    try:
+        with PDFIUM_LOCK:
+            document = pypdfium2.PdfDocument(pdf)
+            total = len(document)
+    except Exception as exc:
+        raise OcrBackendError("pdfium could not open the PDF for OCR") from exc
+    numbers = [n for n in page_numbers if 1 <= n <= total and lines.get(n)]
+    found: list[int] = []
+    unchecked: list[int] = []
+    reason: str | None = None
+    try:
+        for at in range(0, len(numbers), CHECK_BATCH_PAGES):
+            batch = numbers[at:at + CHECK_BATCH_PAGES]
+            left = deadline_s - (time.monotonic() - started)
+            result = _check_batch(document, batch, lines, limits, started + deadline_s) if left > 0 else "deadline"
+            if isinstance(result, str):
+                unchecked += batch
+                reason = reason or result
+            else:
+                found += result[0]
+                if result[1]:
+                    unchecked += result[1]
+                    reason = reason or "page_too_large"
+    finally:
+        with PDFIUM_LOCK:
+            document.close()
+    return DevanagariCheck(sorted({*found, *unchecked}), unchecked, reason)
+
+
+def _check_batch(
+    document: object, numbers: Sequence[int], lines: dict[int, list[tuple[float, float, float, float]]],
+    limits: OcrLimits, ends_at: float,
+) -> tuple[list[int], list[int]] | str:
+    """The pages of ``numbers`` whose crops hold Devanagari, from one Tesseract run, and the pages too large to crop
+    (``_TooLarge``); or why the run gave nothing (``deadline`` when the crops took the time left, ``ends_at`` on the
+    monotonic clock: no page is cropped and Tesseract is not started past it)."""
+    from PIL import Image
+
+    crops: list[tuple[int, Image.Image]] = []
+    too_large: list[int] = []
+    for number in numbers:
+        if time.monotonic() >= ends_at:
+            return "deadline"
+        # pdfium is not thread safe: each page is cropped under the process-wide lock, and Tesseract runs without it.
+        with PDFIUM_LOCK:
+            if time.monotonic() >= ends_at:  # the lock was held by another job until past the deadline
+                return "deadline"
+            page = document[number - 1]  # type: ignore[index]
+            try:
+                page_crops = [_line_crop(page, box, limits.max_ocr_mpixels) for box in lines[number][:CHECK_LINES]]
+            except _TooLarge:
+                too_large.append(number)
+                continue
+            finally:
+                page.close()
+        crops += [(number, c.crop((0, 0, min(c.width, CHECK_WIDTH_PX), c.height))) for c in page_crops]
+    if not crops:
+        return [], too_large
+    if time.monotonic() >= ends_at:
+        return "deadline"
+    gap = CHECK_LINE_PX // 2
+    sheet = Image.new("L", (max(c.width for _, c in crops) + 2 * gap, sum(c.height + gap for _, c in crops) + gap), 255)
+    spans: list[tuple[int, int, int]] = []
+    top = gap
+    for number, crop in crops:
+        sheet.paste(crop, (gap, top))
+        spans.append((top, top + crop.height, number))
+        top += crop.height + gap
+    with tempfile.TemporaryDirectory(prefix="ocr-") as workdir:
+        png = os.path.join(workdir, "lines.png")
+        try:
+            sheet.save(png, format="PNG", dpi=(300, 300))
+        except OSError:
+            return "tesseract_failed"  # a full disk: the pages go on unchecked, OnnxTR's read is kept
+        command = with_memory_limit(
+            [TESSERACT, png, "stdout", "-l", CHECK_LANGUAGES, "--psm", "6", "tsv"], limits.memory_bytes
+        )
+        try:
+            done = subprocess.run(
+                command, capture_output=True, text=True,
+                timeout=max(1.0, min(limits.page_timeout_s, ends_at - time.monotonic())),
+                check=False, env=tesseract_env(),
+            )
+        except subprocess.TimeoutExpired:
+            return "timeout"
+    if done.returncode != 0 or not done.stdout.startswith("level\tpage_num"):
+        return "tesseract_failed"  # an exit 0 with something other than a TSV is a failure too, never "no Devanagari"
+    return pages_with_devanagari(done.stdout, spans), too_large
+
+
+def devanagari_identity(limits: OcrLimits) -> OcrIdentity:
+    return tesseract_identity(tesseract_version() or "unknown", replace(limits, languages=HINDI_LANGUAGES))
 
 
 def tesseract_identity(version: str, limits: OcrLimits) -> OcrIdentity:

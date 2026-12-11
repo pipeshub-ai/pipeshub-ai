@@ -24,6 +24,17 @@ SAVED_BGE_M3 = {"embedding": [
 ]}
 
 
+REAL_OCR_GAPS = prefetch.ocr_gaps
+
+
+@pytest.fixture(autouse=True)
+def ocr_models(monkeypatch) -> list[str]:
+    """The OCR model files ``ocr_gaps`` reports missing: none unless a test says otherwise."""
+    gaps: list[str] = []
+    monkeypatch.setattr(prefetch, "ocr_gaps", lambda: list(gaps))
+    return gaps
+
+
 @pytest.fixture(autouse=True)
 def saved_settings(monkeypatch) -> dict:
     """The install's saved AI model settings as the prefetch reads them; bge-m3 saved unless a test says otherwise."""
@@ -485,3 +496,100 @@ def test_the_logged_fetch_command_is_not_held_offline_by_the_containers_settings
     command = command.replace("cd /app/python && ", "")
     env = {"PATH": "/usr/bin:/bin", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
     assert subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True, check=True).stdout == "[|]\n"
+
+
+def test_the_check_fails_and_names_the_fix_for_a_missing_or_altered_ocr_model(hub, ocr_models, capsys) -> None:
+    _fill(hub)
+    ocr_models.append("crnn_mobilenet_v3_small-bded4d49.onnx")
+
+    assert prefetch.main(["--check"]) == 1
+    err = capsys.readouterr().err
+    assert "crnn_mobilenet_v3_small-bded4d49.onnx" in err and "app.modules.ocr.models fetch" in err
+
+
+def test_the_fetch_fetches_missing_ocr_models_into_the_ocr_folder(hub, ocr_models, monkeypatch) -> None:
+    ocr_models.append("crnn_mobilenet_v3_small-bded4d49.onnx")
+    fetched: list[object] = []
+
+    def fetch_ocr(directory: object) -> list[object]:
+        fetched.append(directory)
+        ocr_models.clear()
+        return []
+
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setenv("OCR_MODEL_DIR", str(hub / "ocr"))
+    monkeypatch.setattr("app.modules.ocr.models.fetch", fetch_ocr)
+    monkeypatch.setattr(prefetch, "fetch", lambda extra: _fill(hub))
+
+    assert prefetch.main([]) == 0
+    assert [str(d) for d in fetched] == [str(hub / "ocr")]
+
+
+def test_without_ocr_model_dir_the_fetch_writes_under_the_user_s_cache_root(hub, tmp_path, monkeypatch) -> None:
+    """The CPU models CI job runs the prefetch as a user who is not root, with no OCR_MODEL_DIR: the OCR models go
+    to that user's cache root (XDG_CACHE_HOME, else ~/.cache), never to /root, and the app looks there too."""
+    from app.modules.ocr import models
+
+    monkeypatch.setattr(prefetch, "ocr_gaps", REAL_OCR_GAPS)
+    monkeypatch.delenv("OCR_MODEL_DIR", raising=False)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(prefetch, "fetch", lambda extra: _fill(hub))
+    written: list[Path] = []
+
+    def fetch_ocr(directory: Path) -> list[Path]:
+        directory.mkdir(parents=True)  # as the real fetch does: fails where the user cannot write
+        for model in models.SHIPPED:
+            (directory / model.name).write_bytes(b"x")
+            written.append(directory / model.name)
+        return written
+
+    def checked_path(model: models.ModelFile, directory: Path | None = None) -> Path:
+        path = (directory or models.model_dir()) / model.name
+        if not path.is_file():
+            raise models.ModelUnavailable(model.name)
+        return path
+
+    monkeypatch.setattr(models, "fetch", fetch_ocr)
+    monkeypatch.setattr(models, "checked_path", checked_path)
+
+    assert models.model_dir() == tmp_path / "cache" / "pipeshub-ocr"
+    assert prefetch.main([]) == 0
+    assert written and all(path.parent == tmp_path / "cache" / "pipeshub-ocr" for path in written)
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert models.model_dir() == tmp_path / "home" / ".cache" / "pipeshub-ocr"
+
+
+@pytest.mark.parametrize("args", [[], ["--check"]], ids=["fetch", "check"])
+def test_a_host_without_tesseract_or_its_hindi_model_passes(hub, monkeypatch, capsys, args) -> None:
+    """The CPU models CI job runs the prefetch where Tesseract is not installed: the Hindi model is the image's to
+    provide and is checked with the image, not by the prefetch, which owns only what it can fetch."""
+    from app.modules.ocr import models
+
+    monkeypatch.setattr(prefetch, "ocr_gaps", REAL_OCR_GAPS)
+    monkeypatch.setattr(models, "SHIPPED", ())  # OnnxTR's files present: only Tesseract is missing here
+    monkeypatch.setattr(models.shutil, "which", lambda name: None)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setattr(prefetch, "fetch", lambda extra: _fill(hub))
+    _fill(hub)
+
+    assert prefetch.main(args) == 0, capsys.readouterr().err
+
+
+def test_ocr_gaps_checks_every_pinned_ocr_model_by_its_hash(tmp_path, monkeypatch) -> None:
+    """The real check, not the fixture: OnnxTR's files by hash in OCR_MODEL_DIR; never Tesseract's Hindi model."""
+    import hashlib
+
+    from app.modules.ocr import models
+
+    monkeypatch.undo()
+    monkeypatch.setenv("OCR_MODEL_DIR", str(tmp_path))
+    monkeypatch.setattr(models, "hindi_problem", lambda: "missing")
+    assert set(prefetch.ocr_gaps()) == {m.name for m in models.SHIPPED}
+
+    good = models.ModelFile("m.onnx", "https://example.invalid/m.onnx", hashlib.sha256(b"m").hexdigest())
+    (tmp_path / "m.onnx").write_bytes(b"m")
+    (tmp_path / "bad.onnx").write_bytes(b"x")
+    monkeypatch.setattr(models, "SHIPPED", (good, models.ModelFile("bad.onnx", "https://example.invalid/b", "0" * 64)))
+    assert prefetch.ocr_gaps() == ["bad.onnx"]

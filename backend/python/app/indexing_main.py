@@ -220,6 +220,7 @@ from app.utils.user_errors import (
     RECOVERY_RETRY,
 )
 from harness_core.logs import HarnessLog
+from harness_core.models.transports.prompt_cache import check_prompt_cache_settings
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -237,6 +238,7 @@ class CoordinationRunner(Protocol):
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
+check_prompt_cache_settings()
 
 container = IndexingAppContainer.init("indexing_service")
 container_lock = asyncio.Lock()
@@ -1565,6 +1567,16 @@ async def _repair_records_without_points(
             topic=topic, event_type=event["eventType"], payload=payload, key=str(payload.get("recordId") or ""),
         ))
 
+    rebuilding: bool | None = None
+
+    async def rebuild_running() -> bool:
+        # Once per pass, and only once an org is due: each check builds a TLS cluster client that holds megabytes until the
+        # garbage collector frees it, and one per org exhausted the indexing service's memory on an install with thousands.
+        nonlocal rebuilding
+        if rebuilding is None:
+            rebuilding = await vector_rebuild_running(config_service)
+        return rebuilding
+
     requeued = 0
     for org_id in org_ids:
         if org_id in deleted_orgs:
@@ -1579,7 +1591,7 @@ async def _repair_records_without_points(
                     config_service=config_service,
                     logger=logger,
                     settings=settings,
-                    rebuild_running=partial(vector_rebuild_running, config_service),
+                    rebuild_running=rebuild_running,
                 )
             requeued += result.requeued if result is not None else 0
         except Exception as exc:

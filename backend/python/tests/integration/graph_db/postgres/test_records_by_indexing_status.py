@@ -78,7 +78,7 @@ async def test_the_gauge_loop_publishes_every_orgs_counts_from_a_detached_task(o
     before = await unbound(count_in_system(pg_provider))
     await _seed(orgs, org_ctx)
     published: list[dict] = []
-    monkeypatch.setattr(record_status_metrics, "set_record_status_counts", published.append)
+    monkeypatch.setattr(record_status_metrics, "set_record_status_counts", lambda counts, **_deadline: published.append(counts))
 
     async def stop(_s: float) -> None:
         raise asyncio.CancelledError      # one refresh, then leave the loop

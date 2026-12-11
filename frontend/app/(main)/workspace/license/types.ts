@@ -24,6 +24,8 @@ export interface LicenseStatusView {
   ignored: number;
   /** Any installed key here, ended or upcoming included, is a development key: billing issues one only once. */
   hadDevelopmentKey: boolean;
+  /** Any installed key here, ended included, was bought: billing gives a paid install no development key. */
+  hadPurchasedKey: boolean;
   /** Null until enforcement is on; `endsAt` null for an install that needs no grace. */
   upgradeGrace: { endsAt: string | null; affected: boolean | null } | null;
 }
@@ -49,7 +51,7 @@ export type CheckoutPoll =
 export interface SubscriptionView {
   /** Stripe's status: `active`, `past_due`, `canceled`, ... */
   status: string;
-  plan: 'enterprise_monthly' | 'enterprise_annual' | string;
+  plan: 'business_monthly' | 'business_annual' | string;
   seats: number;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
@@ -64,4 +66,10 @@ export interface SubscriptionAnswer {
   keyUpdated: boolean;
 }
 
-export type Plan = 'enterprise_monthly' | 'enterprise_annual';
+export type Plan = 'business_monthly' | 'business_annual';
+
+/** Prices per seat in the currency's smallest unit, and the launch offer while it runs. */
+export interface PlansView {
+  plans: { id: Plan; unitAmount: number; currency: string }[];
+  launchOffer: { percentOff: number; endsAt: string } | null;
+}

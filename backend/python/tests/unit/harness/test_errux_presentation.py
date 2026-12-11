@@ -53,3 +53,18 @@ async def test_a_call_a_hook_refused_is_presented_blocked_with_its_reason() -> N
     shown = next(e for e in events if e.type == "x.pipeshub.tool.result_presented")
     assert (shown.data["status"], shown.data["content"]) == ("blocked", reason)
     assert "resultSummary" not in shown.data
+
+
+async def test_a_failure_the_tool_worded_for_the_caller_is_presented_with_those_words() -> None:
+    reason = "lines must look like '40-80' (or [40, 80]), got 'top'"
+    call = ToolCall(id="t1.0", name="web_search", arguments={"query": "status"})
+    failed = ToolResult(
+        tool_call_id="t1.0", name="web_search", content=f"{reason} {DETAIL}", is_error=True,
+        error_code="invalid_call", public_reason=reason,
+    )
+
+    events = await _presenter().result(call, failed)
+
+    shown = next(e for e in events if e.type == "x.pipeshub.tool.result_presented")
+    assert (shown.data["status"], shown.data["content"]) == ("failed", reason)
+    assert DETAIL not in repr(shown.data)

@@ -187,6 +187,8 @@ class ClassifyStage:
             )
         except (RevisionSuperseded, RecordBusy, StoredRecordMissing, ValueError):
             return False
+        # An IndexingError (the summary point was not stored, even after its re-send) is left to reach the consumer, which retries the delivery:
+        # the kept output is still in the state, so the retry restores again. Returning False instead would run the stage and call the model.
         return True
 
     async def run(self, job: StageJob, io: ClassifyIO) -> StageResult:

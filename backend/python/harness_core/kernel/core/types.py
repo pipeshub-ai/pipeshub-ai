@@ -89,6 +89,8 @@ class ToolResult(BaseModel):
     artifact_meta: ToolMessageMeta | None = None
     # A failure's ``ToolErrorCode`` (ERR-UX): what the person reads instead of ``content``.
     error_code: str | None = None
+    # A failure's caller-facing words (``ToolOutput.public_reason``): shown with the code; ``content`` never is.
+    public_reason: str | None = None
     # A ``rate_limited`` failure's wait; never stored or replayed (``exclude``): it is only true for a while.
     retry_after_s: float | None = Field(default=None, exclude=True)
     # For the executor's `tool_call.end` only (as `ToolOutput.cause`/`end_fields`): a special route's
