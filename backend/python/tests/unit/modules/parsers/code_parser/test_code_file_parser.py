@@ -409,3 +409,24 @@ def test_cython_masking_keeps_every_offset() -> None:
     assert masked.index(b"dist(") == CYTHON_PYX.index(b"dist(")
     assert cython.mask(b"def f(x):\n    return x\n") == b"def f(x):\n    return x\n"
 
+
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [
+        pytest.param(b"class A:\n    def m(self):\n        pass\n    def n(self):\n        pass\ndef f():\n    pass\n",
+                     "a.py", id="python-methods"),
+        pytest.param(b"class A {\n  m() {\n    return 1;\n  }\n  n() {\n    return 2;\n  }\n}\n", "a.js", id="js-methods"),
+        pytest.param(b"# c\n  # indented comment\ndef f():\n    pass\n", "a.py", id="indented-gap"),
+    ],
+)
+def test_a_block_ends_on_its_own_last_line_not_the_next_definitions_first(source: bytes, name: str) -> None:
+    """A member's span ran to the next member's first byte, past that line's indentation, so its endLine was the
+    next definition's start line and its text ended with the indentation."""
+    container = CodeFileParser().parse_to_blocks(source, name, name)
+    spans = [b for b in container.blocks if b.data.get("start_line")]
+    for block in spans:
+        assert block.data["text"].endswith("\n"), (block.name, block.data["text"])
+        assert block.data["end_line"] - block.data["start_line"] + 1 == block.data["text"].count("\n")
+    for before, after in zip(spans, spans[1:]):
+        if before.parent_index == after.parent_index and before.parent_block_index == after.parent_block_index:
+            assert before.data["end_line"] < after.data["start_line"], (before.name, after.name)

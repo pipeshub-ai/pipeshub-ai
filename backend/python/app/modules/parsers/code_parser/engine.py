@@ -2506,7 +2506,17 @@ class _Walker:
         # Whitespace attaches backward: each span runs to the start of the next,
         # so blank lines never become blocks of their own.
         for i in range(len(tiled) - 1):
-            tiled[i].end = tiled[i + 1].start
+            # A member starts after its line's indentation; that indentation is the next span's, or the
+            # span before would end on the next definition's first line.
+            start = tiled[i + 1].start
+            line_start = self.src.rfind(b"\n", 0, start) + 1
+            line_end = self.src.find(b"\n", start)
+            if line_start > tiled[i].start and not self.src[line_start:start].strip():
+                tiled[i + 1].start = start = line_start
+            elif 0 <= line_end < tiled[i + 1].end - 1 and not self.src[start:line_end].strip():
+                # A gap span opens on the rest of the line the span before ends on.
+                tiled[i + 1].start = start = line_end + 1
+            tiled[i].end = start
         tiled[0].start = scope_start
         tiled[-1].end = scope_end
         return tiled
