@@ -16,13 +16,15 @@ import re
 
 __all__ = ["mask"]
 
+# An identifier, UTF-8 ones (`Café`) too: a bytes pattern's `\w` is ASCII only.
+_ID = rb"(?<![\w\x80-\xff])[A-Za-z_\x80-\xff][\w\x80-\xff]*"
 _STATEMENT = re.compile(
     rb"[ \t]*(?:cimport\b|from[ \t]+[\w.]+[ \t]+cimport\b|cp?def\b|ctypedef\b|include[ \t]+['\"]|DEF\b)")
 # `[object AObj, type AType]` names the C structs of a public extension type.
-_CLASS = re.compile(rb"cdef[ \t]+(?:(?:public|api|readonly|final)[ \t]+)*class\b[ \t]*\w+[ \t]*(?:\([^)]*\)[ \t]*)?(?P<c_names>\[[^\]]*\])?")
+_CLASS = re.compile(rb"cdef[ \t]+(?:(?:public|api|readonly|final)[ \t]+)*class\b[ \t]*" + _ID + rb"[ \t]*(?:\([^)]*\)[ \t]*)?(?P<c_names>\[[^\]]*\])?")
 # The return type may hold brackets: `cdef int[:] f(`, `cdef np.ndarray[double, ndim=2] f(`.
-_FUNCTION = re.compile(rb"cp?def\b(?:[^(\n#:=\[]|\[[^\]\n]*\])*?\b(?P<name>[A-Za-z_]\w*)[ \t]*\(")
-_DEF = re.compile(rb"(?:async[ \t]+)?def[ \t]+\w+[ \t]*\(")
+_FUNCTION = re.compile(rb"cp?def\b(?:[^(\n#:=\[]|\[[^\]\n]*\])*?(?P<name>" + _ID + rb")[ \t]*\(")
+_DEF = re.compile(rb"(?:async[ \t]+)?def[ \t]+" + _ID + rb"[ \t]*\(")
 _FOR_FROM = re.compile(rb"for[ \t]+\w+[ \t]+(?P<clause>from\b[^:\n]*?)[ \t]*:")
 _COMPILE_TIME = re.compile(rb"(?:IF|ELIF|ELSE)\b")
 _PROPERTY = re.compile(rb"property[ \t]+\w+[ \t]*:")
@@ -32,16 +34,17 @@ _CAST = re.compile(
 # Words after which an operand starts, so a `<` there opens a cast.
 _OPERAND_FOLLOWS = re.compile(
     rb"(?:^|\W)(?:if|elif|while|return|yield|and|or|not|in|is|else|assert|await|lambda|print)$")
-# The parameter's name: the last identifier, before an optional `not None` / `or None`.
-_PARAM_NAME = re.compile(rb"([A-Za-z_]\w*)\s*(?:(?:not|or)\s+None\s*)?$")
+# The parameter's name: the last identifier, before an optional `not None` / `or None`. Tried only where an
+# identifier starts, not at every byte of a long type before it.
+_PARAM_NAME = re.compile(rb"(" + _ID + rb")\s*(?:(?:not|or)\s+None\s*)?$")
 _OPEN, _CLOSE = frozenset(b"([{"), frozenset(b")]}")
 # A backslash continuation outside strings and comments, with the next line's indentation.
 _CONTINUATION = re.compile(rb"\\(\r?\n)[ \t]*")
 
 
 def _skeleton(src: bytes) -> bytes:
-    """*src* with comments and string contents blanked (quotes and newlines kept), so brackets, colons and
-    keywords are read from code only."""
+    """*src* with comments and string contents blanked (quotes kept), so brackets, colons and keywords are read
+    from code only. A newline inside a string is blanked too, so a statement runs to its literal's closing quote."""
     out = bytearray(src)
     pos, size = 0, len(src)
     while pos < size:
@@ -57,12 +60,13 @@ def _skeleton(src: bytes) -> bytes:
             while i < size and not src.startswith(quote, i):
                 if src[i] == 0x0A and len(quote) == 1:
                     break  # an unterminated one-line string ends with its line
-                if src[i] != 0x0A:
-                    out[i] = 0x20
+                out[i] = 0x20
                 if src[i] == 0x5C and i + 1 < size:  # backslash escape; an escaped newline continues the string
-                    if src[i + 1] not in (0x0A, 0x0D):
-                        out[i + 1] = 0x20
-                    i += 2 if src.startswith(b"\r\n", i + 1) else 1
+                    out[i + 1] = 0x20
+                    if src.startswith(b"\r\n", i + 1):
+                        out[i + 2] = 0x20
+                        i += 1
+                    i += 1
                 i += 1
             pos = min(size, i + len(quote)) if src.startswith(quote, i) else i
         else:

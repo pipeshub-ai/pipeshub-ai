@@ -615,3 +615,44 @@ def test_a_cython_class_continued_right_after_cdef_keeps_its_class() -> None:
     assert len(masked) == len(source) and masked.count(b"\n") == source.count(b"\n")
     assert [(s.kind, s.name) for s in parse_code(source, "python", cython_source=True).symbols if s.name] == [
         ("class", "C"), ("method", "f")]
+
+
+def test_a_ruby_empty_regex_after_a_definition_keeps_its_call() -> None:
+    """`//` opens a comment in C-family languages, not in Ruby, where it is an empty regex."""
+    source = b"def a; end; //.match(s)\ndef b\n  work()\nend\n"
+    assert "match" in {f.to_name for f in parse_code(source, "ruby").pending}
+
+
+@pytest.mark.parametrize(("source", "names"), [
+    pytest.param("cdef class Café:\n    def m(self):\n        pass\n".encode(), {"Café", "m"}, id="class"),
+    pytest.param("cdef int café(int n, ñame not None):\n    return n\n\ndef m():\n    pass\n".encode(),
+                 {"café", "m"}, id="function"),
+])
+def test_cython_headers_with_utf8_names_are_definitions(source: bytes, names: set[str]) -> None:
+    assert len(cython.mask(source)) == len(source)
+    assert names <= {s.name for s in parse_code(source, "python", cython_source=True).symbols if s.name}
+
+
+def test_a_long_cython_parameter_type_is_read_in_linear_time() -> None:
+    """Four times the type bytes take about four times as long, where retrying at every byte took sixteen."""
+    def header(size: int) -> bytes:
+        return b"def f(" + b"A" * size + b" x):\n    return x\n"
+
+    def fastest(source: bytes) -> float:
+        took = []
+        for _ in range(3):
+            started = time.perf_counter()
+            cython.mask(source)
+            took.append(time.perf_counter() - started)
+        return min(took)
+
+    small, large = header(4000), header(16000)
+    assert fastest(large) < 8 * fastest(small)
+    assert cython.mask(large).endswith(b" x):\n    return x\n") and cython.mask(large)[6:16006].strip() == b""
+
+
+def test_a_multiline_string_stays_inside_its_cython_declaration() -> None:
+    source = b'cdef str s = """\ndef ghost():\n    pass\n"""\ndef real(): pass\n'
+    masked = cython.mask(source)
+    assert len(masked) == len(source) and masked.count(b"\n") == source.count(b"\n")
+    assert {s.name for s in parse_code(source, "python", cython_source=True).symbols if s.name} == {"real"}

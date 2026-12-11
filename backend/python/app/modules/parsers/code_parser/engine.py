@@ -3230,6 +3230,8 @@ class _Walker:
             # `#[Attr]`.
             return self.cfg.name in _HASH_COMMENTS and not (
                 self.cfg.name == "php" and self.src[found.end():found.end() + 1] == b"[")
+        if (found.group("line") or found.group("block")) and self.cfg.name in _NO_SLASH_COMMENTS:
+            return False  # Ruby's `//` is an empty regex, Python's and Lua's divides
         if found.group("block"):
             # One block comment only: `/*a*/ int x = f(); /*b*/` has code between two.
             close = self.src.find(b"*/", found.end(), end)
@@ -3240,6 +3242,7 @@ class _Walker:
 _TRAILER = re.compile(rb"\s*[;,]*\s*(?:(?P<line>//)|(?P<hash>#)|(?P<block>/\*))?")
 _BLANK = re.compile(rb"\s*")
 _HASH_COMMENTS = frozenset({"python", "ruby", "php"})
+_NO_SLASH_COMMENTS = frozenset({"python", "ruby", "lua"})
 
 
 def _line_spans(source: bytes, language: str) -> ParsedFile:

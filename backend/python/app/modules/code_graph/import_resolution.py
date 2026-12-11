@@ -171,11 +171,11 @@ class ImportResolution:
             self._is_package("/".join(parts[:i])) for i in range(1, len(parts)))
 
     def _python_candidates(self, base: str) -> str | None:
-        for ext in _PY_EXTENSIONS:
-            candidate = f"{base}{ext}"
-            if candidate in self._files:
-                return candidate
-        return next((f"{base}/{init}" for init in _PY_INITS if f"{base}/{init}" in self._files), None)
+        # A package before a same-named Cython module, as Python's finder puts a package before an extension module;
+        # `.py`/`.pyi` keep their place before it.
+        candidates = (*(f"{base}{ext}" for ext in _PY_EXTENSIONS[:2]), *(f"{base}/{init}" for init in _PY_INITS),
+                      *(f"{base}{ext}" for ext in _PY_EXTENSIONS[2:]))
+        return next((candidate for candidate in candidates if candidate in self._files), None)
 
     # -- javascript / typescript ----------------------------------------
 
