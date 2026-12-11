@@ -55,6 +55,7 @@ from app.edition import KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
 from app.models.entities import RecordType
 from app.modules.retrieval.selection_scope import names_below_apps
 from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS, author_people
+from app.utils import error_class
 from app.utils.request_deadline import deadline_after, knowledge_hub_deadline_seconds
 from app.utils.user_lookup import raise_if_unavailable
 from app.utils.user_messages import action_failed
@@ -692,8 +693,11 @@ def _constant_unavailable(listing: KnowledgeHubListing) -> Iterator[None]:
     except HTTPException as exc:
         if exc.status_code < HTTP_SERVER_ERROR_MIN:
             raise
+        error_class.log_failure(_log, "knowledge_hub.listing.failed", exc, include_error_text=False)
         raise listing.unavailable() from None
-    except Exception:
+    except Exception as exc:
+        # Logged here, once, because the constant answer below replaces it (`from None` keeps its text out of the answer).
+        error_class.log_failure(_log, "knowledge_hub.listing.failed", exc, include_error_text=False)
         raise listing.unavailable() from None
 
 

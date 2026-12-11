@@ -589,9 +589,12 @@ class TestModelsAcceptExtraFields:
 
 # ---------------------------------------------------------------- review fixes
 
+_HOST_IN_ERROR = "config read failed at bolt://" + "secret-host"   # built, so a printed stack line cannot carry it
+
+
 class _RaisingListing(StubListing):
     def canonical(self, params: Any) -> str | None:  # noqa: ANN401
-        raise RuntimeError("config read failed at bolt://secret-host")
+        raise RuntimeError(_HOST_IN_ERROR)
 
 
 class TestResolvingAnActiveListing:
@@ -661,14 +664,30 @@ class TestExtReachesNoProvider:
 
 
 class TestActiveListingFailuresAreClassified:
-    async def test_a_failure_is_logged_once_by_log_failure_without_its_text(self, service: KnowledgeHubService) -> None:
+    async def test_a_service_failure_is_one_text_free_failure_line(
+        self, service: KnowledgeHubService, caplog: pytest.LogCaptureFixture,
+    ) -> None:
         from app.utils import error_class
+        from tests.support.log_capture import failure_line
 
-        service.graph_provider.get_knowledge_hub_connector_page_v3.side_effect = RuntimeError("bolt://secret-host")
-        with patch.object(error_class, "log_failure") as logged:
-            result = await _page(service, listing=StubListing(), ext="e1")
+        exc = RuntimeError("bolt://secret-host")
+        service.graph_provider.get_knowledge_hub_connector_page_v3.side_effect = exc
+        caplog.set_level(logging.DEBUG, logger=service.logger.name)
+        service.logger.setLevel(logging.DEBUG)
+        result = await _page(service, listing=StubListing(), ext="e1")
         assert result.errorCode == 503
-        assert logged.call_count == 1
-        args, kwargs = logged.call_args
-        assert args[1] == "knowledge_hub.listing.failed" and isinstance(args[2], RuntimeError)
-        assert kwargs["include_error_text"] is False
+        cls = error_class.classify_error(exc)
+        failure_line(caplog.records, "knowledge_hub.listing.failed", cls, error_class.level_for(cls), "secret-host",
+                     handler="get_nodes")
+
+    async def test_a_router_failure_is_logged_once_before_the_constant_503(self, caplog: pytest.LogCaptureFixture) -> None:
+        from app.utils import error_class
+        from tests.support.log_capture import failure_line
+
+        caplog.set_level(logging.DEBUG)
+        with _with_listing(_RaisingListing()), pytest.raises(HTTPException) as refused:
+            await _call(_ok_service(), request=_request({"k": "1"}))
+        assert refused.value.status_code == 503
+        cls = error_class.classify_error(RuntimeError("x"))
+        failure_line(caplog.records, "knowledge_hub.listing.failed", cls, error_class.level_for(cls), "secret-host",
+                     handler="_constant_unavailable")
