@@ -1010,9 +1010,9 @@ class PermissionsMixin(PgBase):
                 .replace("{limit}", "" if cap is None else f" LIMIT {int(cap) + 1}"), org, wide, kbs, *scope)) if wide or kbs else []
             access_sql.over_cap(cap, len(rows))
             have = {r["id"] for r in rows}
-            async def walked_rows(tx: Tx, ids: list[str]) -> list[Any]:
+            async def walked_rows(tx: Tx, ids: list[str], cols: str = _CANDIDATE_COLUMNS) -> list[Any]:
                 """The walked records the search reads: the same gate, connectors, metadata filters and dates as the app-wide read."""
-                return list(await tx.fetch("""/* pipeshub:graph.accessible_candidates */ SELECT r.id, {cols} FROM graph.nodes r
+                return list(await tx.fetch("""/* pipeshub:graph.accessible_candidates */ SELECT r.id{cols} FROM graph.nodes r
                 WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $1
                   AND r.doc->>'connectorId' = ANY($3::text[])
                   AND {gate} AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
@@ -1020,15 +1020,15 @@ class PermissionsMixin(PgBase):
                       SELECT 1 FROM graph.edges e JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = f.coll AND m.id = e.to_id
                       WHERE e.org_id = $1 AND e.coll = f.edge AND e.from_coll = 'records' AND e.from_id = r.id AND m.doc->f.field IN (SELECT jsonb_array_elements(f.vals))))
                   {dates}
-                ORDER BY r.id""".replace("{cols}", _CANDIDATE_COLUMNS).replace("{gate}", gate).replace("{dates}", _DATE_FILTER), org, ids, sorted(level), *scope))
+                ORDER BY r.id""".replace("{cols}", f", {cols}" if cols else "").replace("{gate}", gate).replace("{dates}", _DATE_FILTER), org, ids, sorted(level), *scope))
 
             async def read_by_search(ids: set[str]) -> set[str]:
                 """Of the records the walk reached, those the search's filters keep, so the read budget counts what the search reads (as the
                 other graph stores, which filter in the walk) and not the whole reach."""
                 rest = sorted(ids - have)
-                return (ids & have) | {r["id"] for i in range(0, len(rest), _CHECK_CHUNK * 5) for r in await walked_rows(tx, rest[i:i + _CHECK_CHUNK * 5])}
+                return (ids & have) | {r["id"] for i in range(0, len(rest), _CHECK_CHUNK * 5) for r in await walked_rows(tx, rest[i:i + _CHECK_CHUNK * 5], "")}
 
-            by_class, walked_apps = await _kg_admitted(tx, org, sorted(level), access, cap=cap)
+            by_class, walked_apps = await _kg_admitted(tx, org, sorted(level), access, cap=access_sql.walk_bound(cap))
             reached, below = await access_sql.reachable_records(tx, org, access, walked_apps, cap=cap, keep=read_by_search) if walked_apps else (set(), {})
             for a, (sure, undecided) in by_class.items():
                 below[a] = sure      # admitted by its class in this snapshot: what the access check answers for it
@@ -1045,7 +1045,7 @@ class PermissionsMixin(PgBase):
             whole = [a for a in (*kbs, *wide) if a in sizes and 2 * found[a] >= sizes[a]]
             for a in whole:
                 if a in wide:
-                    below[a] = await access_sql.records_below_app(tx, org, a, granted, opens=True, cap=None if cap is None else 2 * int(cap) + 2)
+                    below[a] = await access_sql.records_below_app(tx, org, a, granted, opens=True, cap=None if cap is None else 2 * int(access_sql.walk_bound(cap)) + 2)
             walked = [i for i in sorted(reached) if i not in have]
             for i in range(0, len(walked), _CHECK_CHUNK * 5):
                 rows += await walked_rows(tx, walked[i:i + _CHECK_CHUNK * 5])

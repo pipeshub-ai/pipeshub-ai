@@ -33,6 +33,11 @@ class ReachOverflow(Exception):
 WALK_NODE_BOUND = 100_000
 
 
+def walk_bound(cap: int | None) -> int | None:
+    """What a bounded walk may reach: its memory bound, or the answer's budget when that is larger (None: unbounded)."""
+    return None if cap is None else max(cap, WALK_NODE_BOUND)
+
+
 def over_cap(cap: int | None, n: int) -> None:
     if cap is not None and n > cap:
         raise ReachOverflow()
@@ -540,8 +545,10 @@ async def reachable_records(tx: Tx, org: str, access: dict[str, Any], app_ids: l
     ``cap`` nodes are reached (``record_filter_readable``). ``keep`` narrows a bounded walk's reached records to those the search reads (its filters and
     dates), and the cap on the records then counts those, as the other graph stores count the rows their filtered walks return."""
     granted = Grants(g for ids in access["by_connector"].values() for g in ids)
-    walk = cap if cap is None or keep is None else max(cap, WALK_NODE_BOUND)     # what the walk may reach; ``cap`` bounds what the search reads
+    walk = cap if keep is None else walk_bound(cap)     # what the walk may reach; ``cap`` bounds what the search reads, after its filters
     out: set[str] = set()
+    kept: set[str] = set()         # the reached records ``keep`` has decided: those the search reads, and those it does not (a later app's walk
+    dropped: set[str] = set()      # does not read either again)
     sure: dict[str, set[str]] = {}
     for app_id in app_ids:
         gids = access["by_connector"].get(app_id) or []
@@ -567,7 +574,11 @@ async def reachable_records(tx: Tx, org: str, access: dict[str, Any], app_ids: l
         out |= {i for c, i in reached if c == "records"}
         over_cap(walk, len(out))
         if cap is not None and keep is not None and len(out) > cap:
-            out = await keep(out)
+            fresh = out - kept - dropped
+            good = await keep(fresh)
+            kept |= good
+            dropped |= fresh - good
+            out = out & kept
         over_cap(cap, len(out))
     return out, sure
 
