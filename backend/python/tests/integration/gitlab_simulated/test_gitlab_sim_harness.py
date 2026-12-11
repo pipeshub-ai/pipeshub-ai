@@ -93,6 +93,15 @@ def test_the_schema_check_takes_an_integer_group_parent_id_and_rejects_a_string(
     assert spec.validate(schema, {**base, "parent_id": "1"})
 
 
+def test_the_spec_supplement_gives_no_key_twice() -> None:
+    """A second entry for a key would silently replace the first override."""
+    from tests.integration.gitlab_simulated.glsim import spec
+
+    json.loads((spec.ROOT / "supplement.json").read_text(), object_pairs_hook=spec._unique_keys)
+    with pytest.raises(ValueError, match="twice"):
+        json.loads('{"a": {"b": 1}, "a": {"b": 2}}', object_pairs_hook=spec._unique_keys)
+
+
 def _workflow() -> dict:
     return yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
 
@@ -268,18 +277,34 @@ def test_latency_and_budgets_scale_together(monkeypatch: pytest.MonkeyPatch, sca
         assert time.monotonic() - started >= 0.06
         assert all(c.served_s >= 0.006 for c in gl.calls[-10:])
         # The simulator's own work counts toward the page time: 20 ms of work in a 50 ms page is a 50 ms page.
+        # On the server's own clock (only its sleeps and the work below move it), so a late thread cannot fail it.
+        from tests.integration.gitlab_simulated.glsim import server as server_module
+
+        class Clock:
+            now, slept = 0.0, []
+
+            def monotonic(self) -> float:
+                return self.now
+
+            def sleep(self, seconds: float) -> None:
+                self.slept.append(seconds)
+                self.now += seconds
+
+        clock = Clock()
+        monkeypatch.setattr(server_module, "time", clock)
         gl.behaviour.latency_s = {r"/members/all$": 0.05}
         dispatch = server._dispatch
 
         def slow(*args: object) -> object:
-            time.sleep(0.02)
+            clock.now += 0.02
             return dispatch(*args)
 
         monkeypatch.setattr(server, "_dispatch", slow)
         for _ in range(3):
             session.get(f"{gl.base_url}/api/v4/projects/{project.id}/members/all",
                         headers={"PRIVATE-TOKEN": token.value}, timeout=10)
-        assert all(0.05 <= c.served_s < 0.065 for c in gl.calls[-3:]), [c.served_s for c in gl.calls[-3:]]
+        assert [c.served_s for c in gl.calls[-3:]] == pytest.approx([0.05] * 3)
+        assert clock.slept == pytest.approx([0.03] * 3)
     finally:
         server.stop()
 

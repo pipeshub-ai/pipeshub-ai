@@ -94,5 +94,3 @@ async def org(world) -> dict[str, Any]:
 def pytest_configure(config) -> None:
     config.addinivalue_line("markers", "behaviour(**fields): simulator behaviour switches for this test")
     config.addinivalue_line("markers", "personal: run the GitLab Personal connector")
-    for size in ("s", "m", "l"):
-        config.addinivalue_line("markers", f"gitlab_scale_{size}: the {size.upper()} scale world (test_gitlab_sim_scale.py)")

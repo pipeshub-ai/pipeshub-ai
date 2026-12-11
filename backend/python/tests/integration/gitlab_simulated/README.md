@@ -16,7 +16,7 @@ Run (needs the integration graph stack, see `tests/integration/real_graph.py`):
 ```bash
 docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml up -d
 cd backend/python && pytest tests/integration/gitlab_simulated -m "integration and not gitlab_scale_m and not gitlab_scale_l"
-GITLAB_SIM_TRASH=1 pytest tests/integration/gitlab_simulated -m "integration and not gitlab_scale_m and not gitlab_scale_l"   # every world with the trash on (the product's default; a world's own is off)
+GITLAB_SIM_TRASH=1 pytest tests/integration/gitlab_simulated -m "integration and not gitlab_scale_m and not gitlab_scale_l"   # trash on (the product's default) in every test that sets no trash mode of its own
 ```
 
 A module with `BOTH_TRASH_MODES = True` (deletion, sync counts) runs each test with the trash off and on; a
@@ -31,8 +31,8 @@ Scale (Neo4j only): `scale.py` builds a deterministic world at S, M or L (`scale
 Neo4j leg (`gitlab · neo4j`). The `gitlab-scale` leg runs M every night and L on Sundays
 (or the size given to `workflow_dispatch`); the Sunday run starts no other leg. M is a full sync plus an unchanged
 incremental run; L is read by listings only (100,000 issues, an 11,000-commit merge request, 50,000 members).
-GitLab's page time is scaled with `Behaviour.latency_s` (a request takes that long, the simulator's own work
-included, so the simulator never adds to it); the L member read also shortens the connector's operation budget to 120 s
+GitLab's page time is scaled with `Behaviour.latency_s` (a minimum: the simulator's own work
+is inside it, and only work longer than it makes the request slower and enters the measurement); the L member read also shortens the connector's operation budget to 120 s
 (300 s on the same 0.4 clock). Each case writes `gitlab-scale-<size>.jsonl` (calls per route, wall time,
 the simulator's time and the connector's own, longest operation, process peak RSS) to the job summary, and the
 Neo4j and scale legs upload it as an artifact.
