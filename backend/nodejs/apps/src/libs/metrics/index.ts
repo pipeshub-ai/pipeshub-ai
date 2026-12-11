@@ -18,6 +18,10 @@ type Counter = ReturnType<MetricsCapability['createCounter']>;
 type Gauge = ReturnType<MetricsCapability['createGauge']>;
 type Histogram = ReturnType<MetricsCapability['createHistogram']>;
 
+// Every declared instrument, so serialize() can create the ones not used yet:
+// a counter's zero series must be scraped before its first increment.
+const declared: Array<() => unknown> = [];
+
 function lazily<T>(
   create: (registry: MetricsCapability) => T,
 ): () => T | undefined {
@@ -34,6 +38,7 @@ function lazily<T>(
 export const opsMetrics = {
   createCounter(def: MetricDefinition): Counter {
     const real = lazily((r) => r.createCounter(def));
+    declared.push(real);
     return {
       inc: (labels?: MetricLabels, value?: number) =>
         real()?.inc(labels, value),
@@ -41,6 +46,7 @@ export const opsMetrics = {
   },
   createGauge(def: MetricDefinition): Gauge {
     const real = lazily((r) => r.createGauge(def));
+    declared.push(real);
     return {
       set: (labels: MetricLabels, value: number) => real()?.set(labels, value),
       reset: () => real()?.reset(),
@@ -48,6 +54,7 @@ export const opsMetrics = {
   },
   createHistogram(def: HistogramDefinition): Histogram {
     const real = lazily((r) => r.createHistogram(def));
+    declared.push(real);
     return {
       observe: (labels: MetricLabels, value: number) =>
         real()?.observe(labels, value),
@@ -55,7 +62,10 @@ export const opsMetrics = {
   },
   /** The provided registry in the Prometheus text format; empty without one. */
   serialize(): Promise<string> {
-    return getCapability('metrics')?.serialize() ?? Promise.resolve('');
+    const registry = getCapability('metrics');
+    if (registry === undefined) return Promise.resolve('');
+    for (const create of declared) create();
+    return registry.serialize();
   },
 };
 
