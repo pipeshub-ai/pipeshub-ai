@@ -402,6 +402,24 @@ describe('usage telemetry v3: sender', () => {
       ).to.deep.equal([1, 1, 2]);
     });
 
+    it('sends nothing gathered before an opt-out, even a batch still pending', async () => {
+      const p = new Process(collector, install);
+      await p.tick(); // registers
+      p.count(5);
+      p.event('search.performed');
+      collector.failNext({ status: 502, contract: '3' });
+      expect(await p.tick()).to.equal('none');
+      p.sender.discard();
+      p.sdkRequests.clear(); // the opt-out resets the registry
+      p.buffer.splice(0);
+      p.count(2);
+      p.advance(BACKOFF_BASE_MS);
+      expect(await p.tick()).to.equal('v3');
+      expect(sdkTotal(collector)).to.equal(2);
+      const afterOptOut = collector.requests.slice(-2);
+      expect(JSON.stringify(afterOptOut)).to.not.include('search.performed');
+    });
+
     it('is not counted twice when the collector stored the batch and the answer was lost', async () => {
       const p = new Process(collector, install);
       await p.tick();
