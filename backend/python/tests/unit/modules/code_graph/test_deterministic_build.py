@@ -38,8 +38,9 @@ FILES = {
     # Python: a package re-exports `helper` twice; its last import is what `from py.reexp import helper` gets.
     "py/reexp/__init__.py": "from py.a import helper\n\n\ndef between():\n    return 0\n\n\nfrom py.b import helper\n",
     "py/use_reexp.py": "from py.reexp import helper\n\n\ndef go():\n    return helper()\n",
-    # Python: a function's own import of `helper` is no package binding.
-    "py/lazy/__init__.py": "from py.a import helper\n\n\ndef _lazy():\n    from py.b import helper\n    return helper()\n",
+    # Python: a function's or a class's own import of `helper` is no package binding.
+    "py/lazy/__init__.py": ("from py.a import helper\n\n\ndef _lazy():\n    from py.b import helper\n    return helper()\n"
+                            "\n\nclass C:\n    from py.b import helper\n"),
     "py/use_lazy.py": "from py.lazy import helper\n\n\ndef go():\n    return helper()\n",
     # Python: a star re-export of two same-named definitions, overload stubs, a test-file twin.
     "py/pkg/__init__.py": "from py.pkg.x import *\nfrom py.pkg.y import *\n",

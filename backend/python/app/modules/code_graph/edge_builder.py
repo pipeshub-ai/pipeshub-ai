@@ -2511,8 +2511,10 @@ class _Builder:
         # Last first: of two named imports of the name, the later is the package's binding.
         for block_id in reversed(self.index.blocks_by_record.get(record, ())):
             row = self.index.rows.get(block_id)
-            # A function's own import (`def _lazy(): from .b import helper`) never binds the package's name.
-            for fact in reversed(row.pending_edges) if row and row.kind not in CALLABLE_KINDS else ():
+            # Only a module-level import binds the package's name: not a function's (`def _lazy(): from .b import
+            # helper`), nor one in a class body (an imports block under the class). Module-level `if`/`try` count.
+            module_level = row and row.kind not in CALLABLE_KINDS and not row.parent_block_id
+            for fact in reversed(row.pending_edges) if module_level else ():
                 if fact.get("relation") != RecordRelations.IMPORTS.value:
                     continue
                 star = fact.get("toName") == _STAR
