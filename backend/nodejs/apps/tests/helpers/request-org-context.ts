@@ -58,3 +58,32 @@ export function withRequestOrg<T extends object>(controller: T): T {
     },
   })
 }
+
+/**
+ * Mocha's `it` with each test body run as a request of `orgId` does: for files that call services directly, which act for
+ * the org the request runs as. A file shadows the global with it: `const it = itAsOrg(ORG_ID)`.
+ */
+export function itAsOrg(orgId: string): (title: string, fn: Mocha.AsyncFunc) => Mocha.Test {
+  return (title, fn) =>
+    globalThis.it(title, function (this: Mocha.Context) {
+      return asRequestUser({ orgId }, () => fn.call(this))
+    })
+}
+
+/**
+ * A controller whose handler methods are called directly with a service-token request: each runs in the org of
+ * `req.tokenPayload` (or `req.user`), as the token middleware runs it.
+ */
+export function withTokenOrg<T extends object>(controller: T): T {
+  return new Proxy(controller, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver)
+      if (typeof value !== 'function') return value
+      return (...args: any[]) => {
+        const org = args[0]?.tokenPayload?.orgId ?? args[0]?.user?.orgId
+        const call = () => (value as (...a: unknown[]) => unknown).apply(target, args)
+        return org ? asRequestUser({ orgId: String(org) }, call) : call()
+      }
+    },
+  })
+}

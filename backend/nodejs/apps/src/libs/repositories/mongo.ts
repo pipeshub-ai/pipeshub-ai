@@ -14,9 +14,11 @@ import {
 } from './fence';
 import {
   GatewayTimeoutError,
+  InternalServerError,
   ServiceUnavailableError,
 } from '../errors/http.errors';
 import { withCause } from '../errors/base.error';
+import { currentOrgContext } from '../context/orgContext';
 import type { Tx, UnitOfWork } from './uow';
 
 export class MongoTx implements Tx {
@@ -27,6 +29,22 @@ export class MongoTx implements Tx {
 /** The session behind a `Tx`, for Mongo repositories only. Undefined outside a transaction. */
 export const sessionOf = (tx?: Tx): ClientSession | undefined =>
   (tx as MongoTx | undefined)?.session;
+
+/**
+ * The org the call acts for, as PostgreSQL's unit of work takes it (`inUnit`): throws when no org or a system context
+ * is bound. A method that names no org filters by this one, so another org's id matches nothing.
+ */
+export const ambientOrgId = (): string => currentOrgContext().orgId as string;
+
+/** The ambient org, refusing an org the caller names that differs from it, as PostgreSQL's `assertOrg` does. */
+export function ambientOrgAs(orgId?: string): string {
+  const ambient = ambientOrgId();
+  if (orgId !== undefined && String(orgId) !== ambient)
+    throw new InternalServerError(
+      'the organisation of the call differs from the one the unit of work runs as',
+    );
+  return ambient;
+}
 
 /** MaxTimeMSExpired, and WriteConcernTimeout (WriteConcernFailed before MongoDB 8.1). A write concern error carries its code as `.code`. */
 const MONGO_TIMEOUT_CODES: ReadonlySet<number> = new Set([50, 64]);
