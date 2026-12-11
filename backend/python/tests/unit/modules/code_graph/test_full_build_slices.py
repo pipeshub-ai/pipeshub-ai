@@ -145,17 +145,30 @@ async def test_an_incremental_build_past_a_slice_is_built_whole_in_slices(case, 
     for path, text in edited.items():
         await project_c(graph, parser, path, text)
 
-    resolve = edge_builder._resolve
+    resolve, resolve_calls = edge_builder._resolve, edge_builder._resolve_calls
+    sliced: list[set[str]] = []
 
     def one_slice_at_most(builder, index, records) -> list[tuple]:
         assert len(records) <= 1, "an incremental build past a slice resolved its files' calls at once"
         return resolve(builder, index, records)
 
+    def one_slice_held(builder, index, records) -> None:
+        held = {row.record_id for row in index.rows.values()
+                if any(fact.get("relation") in _CALLS for fact in row.pending_edges)}
+        assert held <= records
+        sliced.append(set(records))
+        resolve_calls(builder, index, records)
+
     with monkeypatch.context() as patched:
         patched.setattr(edge_builder, "_resolve", one_slice_at_most)
+        patched.setattr(edge_builder, "_resolve_calls", one_slice_held)
         result = await _build(graph, 1, patched, touched_record_ids={c_rid(p) for p in edited},
                               deleted_names=deleted_names)
-    assert result.files_reresolved in (1, len(graph.blobs))
+    if result.built_whole:
+        assert result.files_reresolved == len(graph.blobs)
+        assert set().union(*sliced) == set(graph.blobs) and all(len(part) == 1 for part in sliced)
+    else:
+        assert result.files_reresolved == 1 and not sliced
     after = {path: text for path, text in {**C_BASE, **C_EDITS[case]}.items() if text is not None}
     assert code_edges(graph) == code_edges(await full_c_graph(parser, after))
 
@@ -245,3 +258,28 @@ async def test_a_file_emptied_in_a_change_past_a_slice_loses_its_own_edges(graph
     result = await _build(graph, 1, monkeypatch, touched_record_ids={"r1"}, deleted_names=deleted)
     assert result.built_whole
     assert not [e for e in graph.code_edges() if e["_from"].endswith("/r1")]
+
+
+# T's base is bound by t.py's imports (two classes are named Base): with t.py unreadable, every caller that reaches ping through T's bases
+# read them, the one that found its base list cached as much as the one that worked it out.
+_BASES_FROM_AN_UNREADABLE_FILE = {
+    "pkg/base.py": b"class Base:\n    def ping(self):\n        return 1\n",
+    "pkg/elsewhere.py": b"class Base:\n    def ping(self):\n        return 3\n",
+    "pkg/other.py": b"class Other:\n    def ping(self):\n        return 2\n",
+    "pkg/t.py": b"from pkg.base import Base\n\n\nclass T(Base):\n    pass\n",
+    "pkg/a1.py": b"from pkg.t import T\n\n\ndef first(t: T):\n    return t.ping()\n",
+    "pkg/a2.py": b"from pkg.t import T\n\n\ndef second(t: T):\n    return t.ping()\n",
+}
+
+
+async def test_every_caller_of_a_cached_base_list_keeps_its_edges(graph, index_file, monkeypatch) -> None:
+    for i, (path, src) in enumerate(_BASES_FROM_AN_UNREADABLE_FILE.items()):
+        await index_file(f"r{i}", path, src, "python")
+    await _build(graph, 1, monkeypatch)
+    before = {(e["_from"], e["_to"]) for e in graph.code_edges(RecordRelations.CALLS.value)}
+    callers = {graph.blocks[f.partition("/")[2]].get("recordId") for f, _ in before}
+    assert {"r4", "r5"} <= callers, callers
+    del graph.blobs["r3"]
+    result = await _build(graph, 1, monkeypatch)
+    assert result.facts_missing == 1
+    assert {(e["_from"], e["_to"]) for e in graph.code_edges(RecordRelations.CALLS.value)} >= before

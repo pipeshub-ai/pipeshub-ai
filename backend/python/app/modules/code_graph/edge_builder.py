@@ -461,20 +461,16 @@ def _receiver_segments(expr: str) -> list[tuple[str, bool, str]] | None:
 
 class _BindingMap(dict[str, Any]):
     """File -> what its imports bind. In an incremental build, notes the files it is
-    asked about whose imports this build did not bind (``bound`` is None: all are),
-    and which record was being resolved when it was asked."""
+    asked about whose imports this build did not bind (``bound`` is None: all are)."""
 
-    def __init__(self, misses: dict[str, set[str]], reader: Callable[[], str | None]) -> None:
+    def __init__(self, note: Callable[[str], None]) -> None:
         super().__init__()
         self.bound: set[str] | None = None
-        self._misses = misses
-        self._reader = reader
+        self._note = note
 
     def get(self, key: str, default: Any = None) -> Any:  # noqa: ANN401 -- a dict's own get
         if self.bound is not None and key not in self.bound:
-            readers = self._misses.setdefault(key, set())
-            if (reader := self._reader()) is not None:
-                readers.add(reader)
+            self._note(key)
         return super().get(key, default)
 
 
@@ -503,15 +499,18 @@ class _Builder:
         self.bindings_missing: dict[str, set[str]] = {}
         # The record whose facts are being resolved: what it reads, it depends on.
         self.resolving: str | None = None
+        # One set per memoized computation running: the misses it noted, (is a binding, key), kept with its
+        # value so a later reader of the cached value is noted too.
+        self._capturing: list[set[tuple[bool, str]]] = []
+        self._bases_misses: dict[str, set[tuple[bool, str]]] = {}
+        self._named_misses: dict[tuple, set[tuple[bool, str]]] = {}
         # file -> imported module files, the evidence a module-level reference uses
-        self.module_imports: dict[str, set[str]] = _BindingMap(self.bindings_missing, lambda: self.resolving)
+        self.module_imports: dict[str, set[str]] = _BindingMap(self._note_binding_miss)
         # file -> local name -> what the file's imports bind it to: a block for
         # `from m import f`, a file for `import m` / `import * as m`, or
         # an ExternalRef. Calls resolve through these before any name matching.
-        self.symbol_bindings: dict[str, dict[str, str | ExternalRef]] = _BindingMap(
-            self.bindings_missing, lambda: self.resolving)
-        self.module_bindings: dict[str, dict[str, str | ExternalRef]] = _BindingMap(
-            self.bindings_missing, lambda: self.resolving)
+        self.symbol_bindings: dict[str, dict[str, str | ExternalRef]] = _BindingMap(self._note_binding_miss)
+        self.module_bindings: dict[str, dict[str, str | ExternalRef]] = _BindingMap(self._note_binding_miss)
         # block -> the library names its calls reach (`requests:get`), written as Block.externalRefs.
         self.external_refs_by_block: dict[str, set[str]] = {}
         # file -> local name -> every (block holding the import, its line) a binding was made at: one at module
@@ -524,7 +523,7 @@ class _Builder:
         self.star_imports: dict[str, set[str]] = {}
         # Python: file -> local name -> (file, name) of a module-level value it imports
         # (`from django.apps import apps`), whose type that file's assignment gives.
-        self.value_imports: dict[str, dict[str, tuple[str, str]]] = _BindingMap(self.bindings_missing, lambda: self.resolving)
+        self.value_imports: dict[str, dict[str, tuple[str, str]]] = _BindingMap(self._note_binding_miss)
         self._outside_imports: dict[str, dict[str, str]] = {}
         self._impl_names: _ImplNames | None = None
         self._impl_owners: dict[str, str | None] = {}
@@ -592,10 +591,31 @@ class _Builder:
     def _types(self, record_id: str | None) -> dict[str, str]:
         """A file's type table, noting it when this build has not loaded it."""
         if record_id and self.types_loaded is not None and record_id not in self.types_loaded:
-            readers = self.types_missing.setdefault(record_id, set())
-            if self.resolving is not None:
-                readers.add(self.resolving)
+            self._note_miss(False, record_id)
         return self.index.type_table_by_record.get(record_id, {}) if record_id else {}
+
+    def _note_binding_miss(self, file_path: str) -> None:
+        self._note_miss(True, file_path)
+
+    def _note_miss(self, binding: bool, key: str) -> None:
+        """The record being resolved read a file this build did not load (its bindings or its type table)."""
+        readers = (self.bindings_missing if binding else self.types_missing).setdefault(key, set())
+        if self.resolving is not None:
+            readers.add(self.resolving)
+        for captured in self._capturing:
+            captured.add((binding, key))
+
+    def _replay_misses(self, misses: set[tuple[bool, str]] | None) -> None:
+        """A cached value read now: its reader read what computing it read."""
+        for binding, key in misses or ():
+            self._note_miss(binding, key)
+
+    def _captured[T](self, compute: Callable[[], T]) -> tuple[T, set[tuple[bool, str]]]:
+        self._capturing.append(set())
+        try:
+            return compute(), self._capturing[-1]
+        finally:
+            self._capturing.pop()
 
     def readers_of(self, record_ids: set[str]) -> set[str]:
         """The records whose resolution read these records' bindings or type tables."""
@@ -2035,8 +2055,21 @@ class _Builder:
                 row = self.index.rows.get(cid)
                 if row is not None and row.name and self._family_of(cid) == "py":
                     self._py_classes.setdefault(row.name.replace("_", "").lower(), []).append(cid)
+        seen_from = (name, method, call_file)
+        if seen_from in self._named_from_memo:
+            self._replay_misses(self._named_misses.get(seen_from))
+            return self._named_from_memo[seen_from]
+        guess, misses = self._captured(lambda: self._named_guess(name, method, call_file))
+        self._named_from_memo[seen_from] = guess
+        if misses:
+            self._named_misses[seen_from] = misses
+        return guess
+
+    def _named_guess(self, name: str, method: str | None, call_file: str | None) -> str | None:
+        """The one class *call_file* can see that *name* (and *method*) point at; see the caller."""
         memo_key = (name, method)
-        if memo_key not in self._named_memo:
+
+        def guess_roots() -> list[str]:
             words = [w for w in name.lower().split("_") if w]
             tries = [("".join(words), True)] + ([("".join(words), False), (words[-1], True)] if len(words) > 1 else [])
             roots: list[str] = []
@@ -2050,19 +2083,23 @@ class _Builder:
                 roots = self._py_roots(hits)
                 if roots:
                     break
+            return roots
+
+        if memo_key in self._named_memo:
+            self._replay_misses(self._named_misses.get(memo_key))
+            roots = self._named_memo[memo_key]
+        else:
+            roots, misses = self._captured(guess_roots)
             self._named_memo[memo_key] = roots
-        seen_from = (name, method, call_file)
-        if seen_from in self._named_from_memo:
-            return self._named_from_memo[seen_from]
-        roots = self._named_memo[memo_key]
+            if misses:
+                self._named_misses[memo_key] = misses
         if call_file and not is_test_path(call_file):
             # App code never resolves into a test file, even when one class matches.
             roots = [cid for cid in roots if not is_test_path(self.index.file_by_block.get(cid) or "")]
         if len(roots) > 1 and call_file:
             roots = [cid for cid in roots if self._py_reachable(call_file, cid)]
         # Several unrelated classes the caller can all see: a guess would be a coin toss.
-        self._named_from_memo[seen_from] = roots[0] if len(roots) == 1 else None
-        return self._named_from_memo[seen_from]
+        return roots[0] if len(roots) == 1 else None
 
     def _py_reachable(self, call_file: str, target: str) -> bool:
         """Whether a guessed *target* is code *call_file* can see: its own file, a file it
@@ -2734,10 +2771,14 @@ class _Builder:
         """
         cached = self._bases_memo.get(type_block)
         if cached is not None:
+            self._replay_misses(self._bases_misses.get(type_block))
             return cached
 
-        bases = [base for part in self._type_parts(type_block) for base in self._declared_bases(part)]
+        bases, misses = self._captured(
+            lambda: [base for part in self._type_parts(type_block) for base in self._declared_bases(part)])
         self._bases_memo[type_block] = bases
+        if misses:
+            self._bases_misses[type_block] = misses
         return bases
 
     def _declared_bases(self, block_id: str) -> list[str]:

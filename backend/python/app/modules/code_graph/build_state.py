@@ -105,6 +105,8 @@ class BuildState(NamedTuple):
     last_full_build: int | None = None
     # EDGE_RULES_VERSION of the last full build; another means rebuild in full.
     build_version: str | None = None
+    # The request a build refused as too large was counting: another one since is served without the daily wait.
+    counted_request_id: str | None = None
 
 
 class PendingBuild(NamedTuple):
@@ -212,10 +214,10 @@ def is_due(state: BuildState, now_ms: int) -> bool:
     """
     if not request_is_stale(state, now_ms) or state.outcome == BuildOutcome.FAILED.value:
         return False
-    if state.outcome == BuildOutcome.TOO_LARGE.value and state.requested_at is not None \
-            and state.next_attempt_at is not None \
-            and state.requested_at > state.next_attempt_at - _TOO_LARGE_RECHECK_MS:
-        # Asked again after it was counted (a deletion may have shrunk it): not held to the daily recheck.
+    if state.outcome == BuildOutcome.TOO_LARGE.value and state.counted_request_id is not None \
+            and state.request_id != state.counted_request_id:
+        # Asked again since it was counted (a deletion may have shrunk it): not held to the daily recheck.
+        # By request id, not time: the request's clock is the indexing service's.
         return True
     return state.next_attempt_at is None or state.next_attempt_at <= now_ms
 
@@ -243,6 +245,7 @@ _STATE_FIELDS = (
     "lastEdgeBuildAt", "edgeBuildPending", "edgeBuildRequestedAt", "edgeBuildRequestId",
     "edgeBuildFullRequestId", "edgeBuildStatus", "edgeBuildAttempts", "edgeBuildNextAttemptAt",
     "edgeBuildLastError", "edgeBuildLeaseToken", "lastFullEdgeBuildAt", "edgeBuildVersion",
+    "edgeBuildCountedRequestId",
 )
 
 
@@ -268,6 +271,7 @@ def _state_from_row(row: dict[str, Any]) -> BuildState:
         _str_or_none(row.get("edgeBuildLeaseToken")),
         _ms_or_none(row.get("lastFullEdgeBuildAt")),
         _str_or_none(row.get("edgeBuildVersion")),
+        _str_or_none(row.get("edgeBuildCountedRequestId")),
     )
 
 
@@ -417,6 +421,7 @@ class BuildStateStore:
             "edgeBuildNextAttemptAt": None if still_owed(now, started_at_ms, start.request_id)
             else started_at_ms + _TOO_LARGE_RECHECK_MS,
             "edgeBuildLastError": reason[:500],
+            "edgeBuildCountedRequestId": start.request_id,
         })
 
     # -- internals ---------------------------------------------------------
