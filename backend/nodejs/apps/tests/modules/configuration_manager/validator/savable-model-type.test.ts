@@ -61,8 +61,8 @@ describe('model types a provider can be saved as', () => {
     });
   }
 
-  // Set-default still validates every type; for these four its health check then answers 400.
-  it('still accepts a stored model of any type on read, delete and set-default', () => {
+  // Promoting one of these four to default passes validation, then its health check answers 400.
+  it('still validates a stored model of any type on read, delete and set-default', () => {
     for (const type of UNCHECKED) {
       expect(modelTypeSchema.safeParse({ params: { modelType: type } }).success, type).to.equal(true);
       expect(deleteProviderSchema.safeParse({ params: { modelType: type, modelKey: 'mk' } }).success, type).to.equal(true);
