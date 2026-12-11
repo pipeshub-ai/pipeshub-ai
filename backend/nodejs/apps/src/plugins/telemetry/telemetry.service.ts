@@ -38,6 +38,7 @@ const DEFAULTS = {
 };
 
 const TIMEOUT_MS = 10000;
+const SHUTDOWN_FLUSH_MS = 3000;
 const START_DELAY_MS = 200;
 
 const firstNonEmpty = (...values: (string | undefined)[]): string => {
@@ -621,7 +622,17 @@ export class TelemetryService implements ITelemetryService {
   public async shutdown(): Promise<void> {
     this.stopMetricsPush();
     if (this.enableMetricCollection) {
-      await this.flush();
+      // Bounded: an unreachable collector must not hold the shutdown past its
+      // deadline, which would skip the disposals that follow.
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        this.flush().catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, SHUTDOWN_FLUSH_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+      this.abortInFlight();
     }
     if (TelemetryService.instance === this) {
       TelemetryService.instance = undefined;
@@ -640,6 +651,7 @@ export class TelemetryService implements ITelemetryService {
     this.abortInFlight();
     metricsBackend.reset();
     eventBuffer.drain();
+    this.v3.discard();
   }
 
   private async refreshInstallInfo(): Promise<void> {
