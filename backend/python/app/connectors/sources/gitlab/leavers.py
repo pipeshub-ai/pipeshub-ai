@@ -114,7 +114,8 @@ class LeaverWithdrawal:
         processor = c.data_entities_processor
         authenticator = await processor.get_app_authenticator_user(c.connector_id, c.created_by) or {}
         authenticator_key = authenticator.get("_key") or authenticator.get("id")
-        creator = await processor.get_user_by_user_id(c.created_by, raise_on_error=True) if c.created_by else None
+        creator = (await processor.get_user_by_user_id(c.created_by, raise_on_error=True, org_id=processor.org_id)
+                   if c.created_by else None)
         keys = {str(k) for k in (authenticator_key, getattr(creator, "id", None)) if k}
         return keys, str(authenticator_key) if authenticator_key else None
 
