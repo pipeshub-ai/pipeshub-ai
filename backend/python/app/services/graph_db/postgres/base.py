@@ -33,6 +33,13 @@ class NotImplementedInPostgres(NotImplementedError):
     pass
 
 
+def mark_graph_timeout(error: BaseException) -> None:
+    """A ``DbTimeout`` that left this graph provider. The document and KV stores raise the same class, and a sync
+    summary must not read one of those as the knowledge graph being busy."""
+    if isinstance(error, DbTimeout) and not isinstance(error, LockTimeout):
+        error.from_graph = True  # type: ignore[attr-defined]
+
+
 def _j(v: Any) -> str:  # noqa: ANN401
     return json.dumps(v, default=str)
 
@@ -149,6 +156,7 @@ class _Txn:
                     try:
                         result = await fn(tx)
                     except Exception as e:      # the caller decides; the unit is the caller's to roll back
+                        mark_graph_timeout(e)
                         if getattr(e, "sqlstate", None) == _IN_FAILED_TRANSACTION and self._last_failure is not None:
                             # A caller went on after the failure that aborted the unit: raised from it, the later one is classified by it
                             # (a timeout is retried), as the Neo4j driver raises "Transaction failed" from what ended its transaction.
@@ -164,6 +172,7 @@ class _Txn:
         except _Rollback:
             self._ended = TransactionClosed("the transaction was rolled back")
         except BaseException as e:   # the unit did not open, the connection was lost, the commit failed, or the task was cancelled
+            mark_graph_timeout(e)
             if isinstance(e, FailedTransaction) and self._last_failure is not None:
                 # The COMMIT of a unit a swallowed failure aborted: raised from that failure (not from the 25P02 its probe
                 # met, which says nothing of why), as a later statement is above.
@@ -254,11 +263,15 @@ class PgBase:
                  isolation: str = "read_committed", timeout_ms: int | None = None) -> Any:  # noqa: ANN401
         """``fn`` in the caller's transaction, or in a unit of its own (``isolation`` applies to that unit only);
         ``timeout_ms`` lowers that unit's statement limit (an open transaction keeps its own)."""
-        if transaction:
-            return await self._txn(transaction).run(fn)
-        limit = {"timeout_ms": timeout_ms} if timeout_ms else {}
-        # Fails closed: no ambient org raises MissingOrgContext. A system context (org enumeration at start-up) reads through the jobs role.
-        return await self._db.run(fn, write=write, isolation=isolation, jobs=current_or_system().kind == "system", **limit)
+        try:
+            if transaction:
+                return await self._txn(transaction).run(fn)
+            limit = {"timeout_ms": timeout_ms} if timeout_ms else {}
+            # Fails closed: no ambient org raises MissingOrgContext. A system context (org enumeration at start-up) reads through the jobs role.
+            return await self._db.run(fn, write=write, isolation=isolation, jobs=current_or_system().kind == "system", **limit)
+        except DbTimeout as error:
+            mark_graph_timeout(error)
+            raise
 
     async def _validate_upserts(self, collection: str, docs: list[dict], transaction: str | None = None) -> None:
         """Check every document before the first write. A payload lacking required fields is legal only for a node that exists: one read per batch
@@ -339,13 +352,14 @@ class PgBase:
     def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
         """A statement that ran past its ``statement_timeout`` (which also bounds a lock wait when it is the shorter one), or no pooled
         connection in time: the unit rolled back whole, or never began. Also a failure raised from one (a statement or the COMMIT sent
-        after a caller went on past the timeout, see ``_Txn``). A lock timeout is a transient conflict already. Like
+        after a caller went on past the timeout, see ``_Txn``). A lock timeout is a transient conflict already. A ``DbTimeout`` counts
+        only once this provider marked it (``mark_graph_timeout``): the document and KV stores raise the same class. Like
         ``is_transient_error`` here it does not read ``explicit``: every PostgreSQL graph transaction is a real one, and a
         decorated method that runs statements outside one re-runs them as it does after a lock timeout."""
         seen: set[int] = set()
         cause: BaseException | None = error
         while cause is not None and id(cause) not in seen:
-            if isinstance(cause, DbTimeout) and not isinstance(cause, LockTimeout):
+            if isinstance(cause, DbTimeout) and not isinstance(cause, LockTimeout) and getattr(cause, "from_graph", False):
                 return True
             seen.add(id(cause))
             cause = cause.__cause__ or cause.__context__

@@ -316,10 +316,14 @@ class HierarchyMixin(PgBase):
     async def get_record_group_by_id(
         self,
         record_group_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict | None:
-        """Get record group by ID"""
-        return await self.get_document(record_group_id, CollectionNames.RECORD_GROUPS.value, transaction)
+        """Get record group by ID. None means the group is absent."""
+        return await self.get_document(
+            record_group_id, CollectionNames.RECORD_GROUPS.value, transaction, raise_on_error=raise_on_error,
+        )
 
     async def _ancestor_chains(self, record_id: str, transaction: str | None) -> list[dict]:
         """Every canonical ancestor chain of a record (a child's ``externalParentId`` names its parent's external id or id), as the

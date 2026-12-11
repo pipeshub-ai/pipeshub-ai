@@ -2155,6 +2155,7 @@ class TestUpdateRecordGroupName:
         existing_group.id = "group-1"
         existing_group.name = "Old Name"
         tx_store.get_record_group_by_external_id.return_value = existing_group
+        proc.data_store_provider.graph_provider.get_record_group_path = AsyncMock(return_value=["Old Name"])
 
         await proc.update_record_group_name("folder-1", "New Name", "Old Name", "conn-1")
 

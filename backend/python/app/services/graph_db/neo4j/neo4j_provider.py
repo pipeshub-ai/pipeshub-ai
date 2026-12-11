@@ -7999,10 +7999,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def get_record_group_by_id(
         self,
         record_group_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict | None:
-        """Get record group by ID"""
-        return await self.get_document(record_group_id, CollectionNames.RECORD_GROUPS.value, transaction)
+        """Get record group by ID. None means the group is absent."""
+        return await self.get_document(
+            record_group_id, CollectionNames.RECORD_GROUPS.value, transaction, raise_on_error=raise_on_error,
+        )
 
     async def get_file_record_by_id(
         self,

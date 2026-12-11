@@ -6174,6 +6174,12 @@ class TestGetRecordGroupById:
         result = await connected_provider.get_record_group_by_id("rg1")
         assert result is None
 
+    @pytest.mark.asyncio
+    async def test_exception_raises_when_asked(self, connected_provider) -> None:
+        connected_provider.http_client.get_document.side_effect = RuntimeError("graph down")
+        with pytest.raises(RuntimeError, match="graph down"):
+            await connected_provider.get_record_group_by_id("rg1", raise_on_error=True)
+
 
 # ===========================================================================
 # NEW TESTS: get_file_record_by_id

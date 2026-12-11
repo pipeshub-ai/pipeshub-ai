@@ -10177,16 +10177,21 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     async def get_record_group_by_id(
         self,
         record_group_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict | None:
-        """Get record group by ID"""
+        """Get record group by ID. None means the group is absent."""
         try:
             return await self.http_client.get_document(
                 CollectionNames.RECORD_GROUPS.value,
                 record_group_id,
-                txn_id=transaction
+                txn_id=transaction,
+                raise_on_error=raise_on_error,
             )
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_record_group_by_id")
             return None

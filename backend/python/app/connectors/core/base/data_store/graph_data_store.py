@@ -100,6 +100,16 @@ async def wait_out_timeout() -> None:
     await asyncio.sleep(_timeout_delay())
 
 
+def _timeout_retry(store: object, error: BaseException, *, explicit: bool | None, used: int) -> bool:
+    """Whether this helper runs the block once more. One retry, from the run's budget, never the conflict count.
+    The caller already refused when an outer block owns the retry."""
+    if used >= 1 or getattr(error, "commit_outcome_unknown", False):
+        return False
+    if not isinstance(store, GraphDataStore) or store.is_transaction_timeout(error, explicit=explicit) is not True:
+        return False
+    return take_timeout_retry()
+
+
 def take_timeout_retry() -> bool:
     """Claim one retry of a timed-out write from the run's budget (or the outermost write's, outside a run)."""
     budget = current_timeout_budget()
@@ -212,6 +222,7 @@ def is_timeout(instance: object, exception: BaseException, *, explicit: bool | N
     store = getattr(instance, "data_store_provider", None)
     return (
         isinstance(store, DataStoreProvider) and isinstance(exception, Exception)
+        and not getattr(exception, "commit_outcome_unknown", False)
         and not _is_retryable(instance, exception)
         and store.is_transaction_timeout(exception, explicit=explicit) is True
     )
@@ -1925,7 +1936,11 @@ class GraphDataStore(DataStoreProvider):
         return self.graph_provider.is_transient_error(error, explicit=explicit)
 
     def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
-        return self.graph_provider.is_transaction_timeout(error, explicit=explicit)
+        # A test double that is not a full provider has no classifier. The interface's own answer then is False.
+        classify = getattr(self.graph_provider, "is_transaction_timeout", None)
+        if not callable(classify):
+            return False
+        return classify(error, explicit=explicit) is True
 
     async def compare_and_set_indexing_status(
         self, record_ids: list[str], expected: str, new_status: str
@@ -2083,27 +2098,51 @@ class GraphDataStore(DataStoreProvider):
         writers on the same nodes, a lock timeout) -- but only when the
         provider says the failed attempt rolled back cleanly, which is what
         ``is_transient_error`` answers; the default is never to retry.
+        A transaction timeout is retried once, on the run's timeout budget,
+        under the shorter limit, and never on the conflict count.
         ``explicit`` is passed to :meth:`transaction`.
         """
-        attempts = 0
+        conflicts = 0
+        timeouts = 0
         carried: set[tuple[str, str, str]] = set()      # what the attempts' team writes read (_write_team_memberships)
-        while True:
-            attempts += 1
-            try:
-                async with self.transaction(explicit=explicit) as tx_store:
-                    share = getattr(tx_store, "share_team_reads", None)      # the store's own hook: a stub without it is left alone
-                    if callable(share):
-                        share(carried)
-                    return await func(tx_store, *args, **kwargs)
-            except Exception as e:
-                if attempts >= _RETRY_ATTEMPTS or not self.is_transient_error(e, explicit=explicit):
+        own_budget = bind_timeout_budget(GraphTimeoutBudget()) if current_timeout_budget() is None else None
+        outer_retries = _RETRIES_TIMEOUTS.get()
+        try:
+            while True:
+                # Owned for every attempt of this transaction, including the last. outer_retries, read above, still
+                # decides whether this helper retries.
+                retrying = _RETRIES_TIMEOUTS.set(True)
+                try:
+                    with retried_transaction_timeout() if timeouts else contextlib.nullcontext():
+                        async with self.transaction(explicit=explicit) as tx_store:
+                            share = getattr(tx_store, "share_team_reads", None)      # the store's own hook: a stub without it is left alone
+                            if callable(share):
+                                share(carried)
+                            return await func(tx_store, *args, **kwargs)
+                except Exception as e:
+                    if conflicts < _RETRY_ATTEMPTS - 1 and self.is_transient_error(e, explicit=explicit):
+                        conflicts += 1
+                        delay = _retry_delay(conflicts - 1)
+                        self.logger.warning(
+                            "Transient graph transaction failure (attempt %d/%d), retrying in %.1fs: %s",
+                            conflicts, _RETRY_ATTEMPTS, delay, _error_kind(e),
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    if not outer_retries and _timeout_retry(self, e, explicit=explicit, used=timeouts):
+                        timeouts += 1
+                        self.logger.warning(
+                            "Graph transaction timed out (attempt %d/%d), retrying: %s",
+                            timeouts, _TIMEOUT_ATTEMPTS, _error_kind(e),
+                        )
+                        await wait_out_timeout()
+                        continue
                     raise
-                delay = _retry_delay(attempts - 1)
-                self.logger.warning(
-                    "Transient graph transaction failure (attempt %d/%d), retrying in %.1fs: %s",
-                    attempts, _RETRY_ATTEMPTS, delay, e,
-                )
-                await asyncio.sleep(delay)
+                finally:
+                    _RETRIES_TIMEOUTS.reset(retrying)
+        finally:
+            if own_budget is not None:
+                reset_timeout_budget(own_budget)
 
     async def execute_idempotent_in_transaction(
         self,
@@ -2118,28 +2157,50 @@ class GraphDataStore(DataStoreProvider):
         Unlike :meth:`execute_in_transaction` this retries even where the
         failed attempt may have partly landed (Neo4j auto-commit), so
         ``func`` must be safe to run again from the start: read what is
-        there, then write only the difference. ``explicit`` is passed to
-        :meth:`transaction`.
+        there, then write only the difference. A transaction timeout is
+        retried once on the timeout budget, as in :meth:`execute_in_transaction`.
+        ``explicit`` is passed to :meth:`transaction`.
         """
-        attempts = 0
+        conflicts = 0
+        timeouts = 0
         carried: set[tuple[str, str, str]] = set()      # what the attempts' team writes read (_write_team_memberships)
-        while True:
-            attempts += 1
-            try:
-                async with self.transaction(explicit=explicit) as tx_store:
-                    share = getattr(tx_store, "share_team_reads", None)      # the store's own hook: a stub without it is left alone
-                    if callable(share):
-                        share(carried)
-                    return await func(tx_store, *args, **kwargs)
-            except Exception as e:
-                if attempts >= _RETRY_ATTEMPTS or not (self.graph_provider.is_write_conflict(e) or isinstance(e, ScopeGenerationConflict)):
+        own_budget = bind_timeout_budget(GraphTimeoutBudget()) if current_timeout_budget() is None else None
+        outer_retries = _RETRIES_TIMEOUTS.get()
+        try:
+            while True:
+                retrying = _RETRIES_TIMEOUTS.set(True)
+                try:
+                    with retried_transaction_timeout() if timeouts else contextlib.nullcontext():
+                        async with self.transaction(explicit=explicit) as tx_store:
+                            share = getattr(tx_store, "share_team_reads", None)      # the store's own hook: a stub without it is left alone
+                            if callable(share):
+                                share(carried)
+                            return await func(tx_store, *args, **kwargs)
+                except Exception as e:
+                    conflict = self.graph_provider.is_write_conflict(e) or isinstance(e, ScopeGenerationConflict)
+                    if conflicts < _RETRY_ATTEMPTS - 1 and conflict:
+                        conflicts += 1
+                        delay = _retry_delay(conflicts - 1)
+                        self.logger.warning(
+                            "Graph write conflict (attempt %d/%d), retrying in %.1fs: %s",
+                            conflicts, _RETRY_ATTEMPTS, delay, _error_kind(e),
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    if not outer_retries and _timeout_retry(self, e, explicit=explicit, used=timeouts):
+                        timeouts += 1
+                        self.logger.warning(
+                            "Graph transaction timed out (attempt %d/%d), retrying: %s",
+                            timeouts, _TIMEOUT_ATTEMPTS, _error_kind(e),
+                        )
+                        await wait_out_timeout()
+                        continue
                     raise
-                delay = _retry_delay(attempts - 1)
-                self.logger.warning(
-                    "Graph write conflict (attempt %d/%d), retrying in %.1fs: %s",
-                    attempts, _RETRY_ATTEMPTS, delay, str(e)[:200],
-                )
-                await asyncio.sleep(delay)
+                finally:
+                    _RETRIES_TIMEOUTS.reset(retrying)
+        finally:
+            if own_budget is not None:
+                reset_timeout_budget(own_budget)
 
 
 # ---- the one place every structural write passes through -------------------------------------------------------------

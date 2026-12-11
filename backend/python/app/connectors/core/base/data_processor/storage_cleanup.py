@@ -161,7 +161,8 @@ class StorageCleanupHelper:
         *override_leaf_name* replaces the leaf group's own name — used to
         compute the old prefix during renames when the graph already holds
         the new name.  Falls back to the flat single-segment prefix when the
-        traversal returns nothing; returns None when the traversal fails.
+        traversal returns nothing; returns None when the traversal fails
+        outside a transaction. Inside one, a failed lookup is re-raised.
         """
         try:
             gp_kwargs: dict = {"raise_on_error": True}
@@ -170,8 +171,10 @@ class StorageCleanupHelper:
             group_names = await self.graph_provider.get_record_group_path(
                 record_group_id, **gp_kwargs
             )
-        except Exception as e:
-            self.logger.warning("get_record_group_path failed: %s", str(e))
+        except Exception:
+            if transaction is not None:
+                raise
+            self.logger.warning("get_record_group_path failed")
             # Unknown ancestry: a flat guess could name a different group's tree.
             return None
 
@@ -184,7 +187,7 @@ class StorageCleanupHelper:
         leaf = override_leaf_name
         if not leaf:
             try:
-                gp_kwargs = {}
+                gp_kwargs: dict = {"raise_on_error": True}
                 if transaction is not None:
                     gp_kwargs["transaction"] = transaction
                 group = await self.graph_provider.get_record_group_by_id(
@@ -193,7 +196,10 @@ class StorageCleanupHelper:
                 if group:
                     leaf = group.get("groupName") or group.get("name", "")
             except Exception:
-                pass
+                if transaction is not None:
+                    raise
+                self.logger.warning("get_record_group_by_id failed")
+                return None
         return _build_record_group_path(connector_id, leaf) if leaf else None
 
     # ------------------------------------------------------------------
