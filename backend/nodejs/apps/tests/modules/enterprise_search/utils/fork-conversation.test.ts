@@ -33,7 +33,7 @@ import { asRequestUser } from '../../../helpers/request-org-context'
 
 // As the fork route runs them: in the org of the request, which is the org each is given (the copy's, the source's).
 const copySessionUpToMessage = ((...args: Parameters<typeof copySessionUpToMessageUnbound>) =>
-  asRequestUser({ orgId: args[3] }, () => copySessionUpToMessageUnbound(...args))) as typeof copySessionUpToMessageUnbound
+  asRequestUser({ orgId: String(args[3]) }, () => copySessionUpToMessageUnbound(...args))) as typeof copySessionUpToMessageUnbound
 const copyArtifactsForFork = ((...args: Parameters<typeof copyArtifactsForForkUnbound>) =>
   asRequestUser({ orgId: String(args[0].orgId) }, () => copyArtifactsForForkUnbound(...args))) as typeof copyArtifactsForForkUnbound
 

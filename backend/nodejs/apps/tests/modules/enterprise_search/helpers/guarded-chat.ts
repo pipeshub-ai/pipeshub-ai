@@ -54,7 +54,7 @@ export function behindGuard(
 
 /** The signed-in user of a request, with its ids as the token carries them (strings; some tests put ObjectIds there). */
 const signedIn = (req: unknown): { orgId: string; userId?: string } | undefined => {
-  const user = (req as { user?: { orgId?: string | { toString(): string }; userId?: string | { toString(): string } } }).user
+  const user = (req as { user?: { orgId?: unknown; userId?: unknown } }).user
   if (!user?.orgId) return undefined
   return { orgId: String(user.orgId), ...(user.userId != null && { userId: String(user.userId) }) }
 }
