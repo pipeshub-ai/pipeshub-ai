@@ -674,7 +674,8 @@ config:
   codeEdgeFullRebuildIntervalSeconds: ""  # (604800)
   codeEdgeBuildMaxConcurrent: ""  # (2)
   codeEdgeBuildMaxPerOrg: ""  # (1)
-  codeEdgeBuildMaxBlocks: ""  # (300000)
+  codeEdgeBuildMaxBlocks: ""  # (3000000)
+  codeEdgeBuildChunkFiles: ""  # (2000)
   codeEdgeBuildMaxFailures: ""  # (6)
   codeGraphEnabled: "true"  # false: code indexed for search, no blocks or edges
   codeGraphBackfill: "false"  # true: re-index repos of an older code-graph version on start
