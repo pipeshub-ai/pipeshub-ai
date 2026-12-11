@@ -9,6 +9,7 @@ from app.agents.tools.factories.base import (
     ToolsetAuthError,
     ToolsetMisconfiguredError,
 )
+from app.config.redaction import REDACTED_PLACEHOLDER
 from app.modules.agents.qna.chat_state import ChatState
 from app.sources.client.jira.jira import (
     JiraClient,
@@ -20,6 +21,20 @@ from app.sources.external.common.atlassian import (
     atlassian_cloud_site_root,
     resolve_preferred_site_with_fallback,
 )
+
+# An Atlassian API token is one run of letters, digits and a few symbols. Spaces or quote marks mean something
+# else was pasted (a sentence, a quoted value), which Atlassian would only answer with 401 at the first call.
+_NOT_IN_AN_API_TOKEN = frozenset("\"'`\u201c\u201d\u2018\u2019")
+API_TOKEN_SHAPE_MESSAGE = (
+    "That is not a Jira API token: it has spaces or quote marks in it. Create an API token at "
+    "https://id.atlassian.com/manage-profile/security/api-tokens and paste the token itself."
+)
+
+
+def _looks_pasted(token: str) -> bool:
+    """True when ``token`` (once trimmed, as the client sends it) has whitespace or a quote mark inside it."""
+    return any(ch.isspace() or ch in _NOT_IN_AN_API_TOKEN for ch in token.strip())
+
 
 # ============================================================================
 # Jira Client Factory
@@ -81,6 +96,10 @@ class JiraClientFactory(ClientFactory):
         # OAuth needs no check here: its site is matched against the sites the token can reach.
         if not self._CLOUD_SITE_ONLY or (auth_type or "").strip().upper() != "API_TOKEN":
             return
+        token = (settings or {}).get("apiToken")
+        # A missing token is the route's to refuse; the masked form stands for the stored token and is kept.
+        if isinstance(token, str) and token != REDACTED_PLACEHOLDER and _looks_pasted(token):
+            raise ToolsetMisconfiguredError(API_TOKEN_SHAPE_MESSAGE)
         site = (settings or {}).get("baseUrl")
         if site is None or (isinstance(site, str) and not site.strip()):
             return  # no site saved yet
