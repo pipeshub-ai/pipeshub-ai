@@ -61,7 +61,7 @@ export interface AccessCheckDialogProps {
   connectorId: string;
   /** Portal host from the drawer, so the dialog stacks above it. */
   container?: HTMLElement | null;
-  /** Wording an edition uses for some results of this connector, in place of the dialog's own. */
+  /** Wording a build supplies for some results of this connector, in place of the dialog's own. */
   keys?: AccessCheckKeys;
 }
 
