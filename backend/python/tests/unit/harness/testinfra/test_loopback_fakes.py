@@ -29,14 +29,16 @@ def test_an_admitted_fake_jira_is_a_site_the_token_may_reach() -> None:
         JiraClientFactory().check_settings("API_TOKEN", {"baseUrl": FAKE})
 
 
-def test_a_fake_jira_is_refused_outside_the_admission() -> None:
+def test_a_fake_jira_is_refused_outside_the_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(ALLOWED_SITE_HOSTS_ENV, raising=False)
     with pytest.raises(ValueError, match=r"."):
         atlassian_cloud_site_root(FAKE)
     with pytest.raises(ToolsetMisconfiguredError):
         JiraClientFactory().check_settings("API_TOKEN", {"baseUrl": FAKE})
 
 
-def test_only_the_admitted_host_becomes_a_site() -> None:
+def test_only_the_admitted_host_becomes_a_site(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(ALLOWED_SITE_HOSTS_ENV, raising=False)
     with loopback_fakes.admitted(FAKE), pytest.raises(ValueError, match=r"."):
         atlassian_cloud_site_root("http://10.0.0.7:18431")
 
