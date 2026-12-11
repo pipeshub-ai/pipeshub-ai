@@ -3602,6 +3602,8 @@ describe('the asker\'s own answer once a source it used is deleted: shown to her
         const shape = (rows: Row[]) => rows.map((m) => ({ content: m.content, sealed: m._ref !== undefined }))
         expect(shape(failed), String(replyTo)).to.deep.equal(shape(lost))
         expect(failed[0]).to.include({ content: '' })
+        // Directly, not only as the lost case: the follow-up reaches no model either, even when she replies to it.
+        expect(failed[1], String(replyTo)).to.include({ content: '' }).and.not.have.property('_ref')
       }
     })
 
@@ -3630,8 +3632,9 @@ describe('the asker\'s own answer once a source it used is deleted: shown to her
       const deleted = await modelOf(deletedRows, world(deletedRows, { deleted: [R] }), extra(deletedRows))
       const lost = await modelOf(lostRows, losing(world(lostRows), [R]), extra(lostRows))
       expect(strip(deleted), String(replyTo)).to.deep.equal(strip(lost))
-      // Her first answer, built on R, reaches no model in either case.
+      // Her first answer, built on R, reaches no model in either case; nor does her follow-up on it, replied to or not.
       expect(deleted[1]).to.include({ content: '' })
+      expect(deleted[3], String(replyTo)).to.include({ content: '' }).and.not.have.property('_ref')
     }
   })
 })
