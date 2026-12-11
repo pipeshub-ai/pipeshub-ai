@@ -3254,6 +3254,9 @@ def parse_code(source: bytes, language: str, *, cython_source: bool = False) -> 
 
     walker = _Walker(src, cfg)
     parsed = walker.walk(tree.root_node)
+    if cython_source and not any(sym.name for sym in parsed.symbols):
+        # Declarations only (a .pxd), or a file the mask could not make readable: whole lines, not one giant block.
+        return _line_spans(source, cfg.name)
 
     # A partially-broken file still yields usable definitions above the break;
     # record where parsing degraded so callers can judge the result.
