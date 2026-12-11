@@ -1,8 +1,8 @@
 """The check a live SQL query passes before it runs, and which tables a person may be shown.
 
-``get_sql_table_guard()`` returns the guard the running edition installs (see
+``get_sql_table_guard()`` returns the guard the running build installs (see
 ``app.edition_services.sql_table_guard``). ``SqlTableGuard`` is the default: it allows every table and
-changes nothing, so the SQL tool behaves exactly as it did without a guard. An edition that limits who may
+changes nothing, so the SQL tool behaves exactly as it did without a guard. A build that limits who may
 read which table overrides what it limits.
 
 Imports stay lazy: ``app.edition_services`` is imported early.

@@ -65,7 +65,7 @@ interface GridCardProps {
   onMove?: (item: TableItem) => void;
   onDelete?: (item: TableItem) => void;
   onDownload?: (item: TableItem) => void;
-  /** Extra entries an edition adds to the card's ⋯ menu. */
+  /** Extra entries a build adds to the card's ⋯ menu. */
   extraActions?: MenuActionList;
   revealIndex?: number;
 }
@@ -520,7 +520,7 @@ interface KbGridViewProps {
   onDownload?: (item: TableItem) => void;
   /** False when no collection is open (a search at the Collections root): see `needsCollectionContext`. */
   hasCollectionContext?: boolean;
-  /** An edition's extras: its ⋯ menu entries per card, and its host (a panel those entries open). */
+  /** A build's extras: its ⋯ menu entries per card, and its host (a panel those entries open). */
   extraColumns?: KbListExtraColumns | null;
 }
 

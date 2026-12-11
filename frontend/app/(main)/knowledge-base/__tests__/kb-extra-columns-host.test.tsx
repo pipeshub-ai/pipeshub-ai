@@ -14,7 +14,7 @@ function DraftHost() {
   return <input aria-label="draft" value={draft} onChange={(e) => setDraft(e.target.value)} />;
 }
 const EXTRA = { header: null, cell: () => null, host: <DraftHost /> };
-// The edition's hook is read through the config seam, so that is what is replaced.
+// The hook is read through the config seam, so that is what is replaced.
 vi.mock('@/config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/config')>()),
   useKbListExtraColumns: () => EXTRA,
