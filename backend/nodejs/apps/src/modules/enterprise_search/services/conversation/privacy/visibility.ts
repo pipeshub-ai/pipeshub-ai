@@ -7791,7 +7791,8 @@ export async function includableRows<R extends object>(
     let withheld = false;
     for (const m of kept) {
       const row = m as unknown as ReaderRow;
-      if (row.messageType === 'user_query') {
+      // A `User selections:` or `Tool approval:` reply is part of its turn: only a question that opens one starts over.
+      if (startsTurn(row as ViewerMessage)) {
         cards = [];
         withheld = false;
       } else if (row.messageType === 'tool_call' && runOf(row) === undefined) {

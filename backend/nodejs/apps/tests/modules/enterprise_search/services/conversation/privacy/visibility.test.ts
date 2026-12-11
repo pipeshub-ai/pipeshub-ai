@@ -3366,8 +3366,21 @@ describe("the asker's own answer once she can no longer read what it was built o
     const given = await modelOf(rows, losing(world(rows), [R]))
     const byId = (row: { _id: unknown }) => given.find((m) => String(m._id) === String(row._id))
     for (const card of [before, after]) {
-      expect(byId(card), String(card._id)).to.not.include({ content: card.content })
+      expect(byId(card), card._id).to.not.include({ content: card.content })
     }
     expect(byId(kept)).to.include({ content: kept.content })
+  })
+
+  it('a reply to a card in the same turn (`Tool approval:`) does not start it over: a runless card after it stays blank', async () => {
+    const runless = () => ({ _id: nextId(), sessionId: ROOM, messageType: 'tool_call', requestedBy: DANA, content: 'card: create_ticket "The board file is R"' })
+    const q1 = question('What does R say?')
+    const lost = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+    const reply = question('Tool approval: approve create_ticket')
+    const after = runless()
+    const fine = answer('The ticket is filed.', {}, { direct: { records: [] } })
+    const rows = [q1, lost, reply, after, fine]
+    const given = await modelOf(rows, losing(world(rows), [R]))
+    const card = given.find((m) => String(m._id) === after._id)
+    expect(card).to.not.include({ content: after.content })
   })
 })

@@ -92,6 +92,8 @@ export interface RowVerdict {
   basis?: 'label' | 'asker' | 'before_labels';
   /** The reader's own answer, shown to them only by that rule while its label hides it for a parent: their model reads it only when they reply to it. */
   askerOnly?: true;
+  /** The reader's own answer, shown to them only by that rule while its label hides it for anything but a parent: their model reads none of it. */
+  askerLost?: true;
   /** A question that answers a card the reader may not see: the question shows, the card's words in it do not. */
   cardWithheld?: true;
 }
@@ -2287,7 +2289,9 @@ async function judgeRows(
           : {
               verdict: 'visible',
               basis: 'asker',
-              ...(verdict.reason === 'parent' && { askerOnly: true as const }),
+              ...(verdict.reason === 'parent'
+                ? { askerOnly: true as const }
+                : verdict.verdict === 'hidden' && { askerLost: true as const }),
               validUntil: now + UNCHECKED_TTL_MS,
             };
       }
@@ -3459,6 +3463,7 @@ export async function includableRows<R extends object>(
   // goes with it.
   const askerOnly = (row: ReaderRow): boolean => {
     const rowId = idOf(row._id);
+    if (rowId !== undefined && verdicts.get(rowId)?.askerLost === true) return true;
     return rowId !== undefined && rowId !== opts.replyTargetId && verdicts.get(rowId)?.askerOnly === true;
   };
   const askerOnlyRuns = new Set(
@@ -3467,7 +3472,29 @@ export async function includableRows<R extends object>(
       .map((row) => runOf(row))
       .filter((run): run is string => run !== undefined),
   );
-  return rows.filter((m) => !absentCopy(m)).map((m) => {
+  const kept = rows.filter((m) => !absentCopy(m));
+  // A card that names no run goes with its turn's answers: in a turn where one of them goes to no model, neither does it.
+  const runlessCards = new Set<object>();
+  {
+    let cards: object[] = [];
+    let withheld = false;
+    for (const m of kept) {
+      const row = m as unknown as ReaderRow;
+      // A `User selections:` or `Tool approval:` reply is part of its turn: only a question that opens one starts over.
+      if (startsTurn(row as ViewerMessage)) {
+        cards = [];
+        withheld = false;
+      } else if (row.messageType === 'tool_call' && runOf(row) === undefined) {
+        if (withheld) runlessCards.add(m);
+        else cards.push(m);
+      } else if (isLabelledType(row) && askerOnly(row)) {
+        withheld = true;
+        for (const card of cards) runlessCards.add(card);
+        cards = [];
+      }
+    }
+  }
+  return kept.map((m) => {
     const row = m as unknown as ReaderRow & Plain;
     const id = idOf(row._id);
     const verdict = id === undefined ? idlessVerdict(row) : verdicts.get(id);
@@ -3487,6 +3514,7 @@ export async function includableRows<R extends object>(
     }
     if (type === 'tool_call') {
       if (!own || verdict?.verdict !== 'visible') return blank(m);
+      if (runlessCards.has(m)) return blank(m);
       const run = runOf(row);
       if (run !== undefined && askerOnlyRuns.has(run)) return blank(m);
       // A card from before labels, where others read the chat, goes with its turn's answer.
