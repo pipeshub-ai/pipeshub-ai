@@ -1,0 +1,97 @@
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { Theme } from '@radix-ui/themes';
+import '@/lib/i18n';
+
+const push = vi.fn();
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
+const openAdd = vi.hoisted(() => vi.fn());
+vi.mock('@/app/(main)/workspace/ai-models/hooks/use-ai-models-manager', () => ({
+  useAiModelsManager: ({ registryCapability }: { registryCapability: string }) => ({
+    providers:
+      registryCapability === 'embedding'
+        ? [{ providerId: 'default', name: 'Default' }, { providerId: 'openAI', name: 'OpenAI' }]
+        : [{ providerId: 'anthropic', name: 'Anthropic' }],
+    loadingProviders: false,
+    openAdd,
+    dialogs: null,
+  }),
+}));
+
+import { SetupStepCard } from '../setup-step-card';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
+import { useSetupChatStore } from '@/lib/store/setup-chat-store';
+import { useUsersStore } from '@/app/(main)/workspace/users/store';
+import type { SetupStepId } from '@/app/(main)/components/setup-list/setup-status';
+
+const onSkip = vi.fn();
+const card = (step: SetupStepId, mailDone = true) =>
+  render(
+    <Theme>
+      <SetupStepCard step={step} mailDone={mailDone} onSkip={onSkip} onSaved={() => undefined} />
+    </Theme>,
+  );
+
+beforeEach(() => {
+  push.mockReset();
+  openAdd.mockReset();
+  onSkip.mockReset();
+  useSetupRequiredStore.setState({ missing: [], held: null, composers: 0 });
+  useSetupChatStore.setState({ skipped: {}, panel: null });
+  useUsersStore.getState().closeInvitePanel();
+});
+afterEach(() => cleanup());
+
+describe('SetupStepCard', () => {
+  it('opens the add-model form for the provider picked', () => {
+    card('model');
+    fireEvent.click(screen.getByRole('button', { name: 'Anthropic' }));
+    expect(openAdd).toHaveBeenCalledWith({ providerId: 'anthropic', name: 'Anthropic' }, 'text_generation');
+    // A model is needed: it cannot be put off.
+    expect(screen.queryByRole('button', { name: 'Not now' })).toBeNull();
+  });
+
+  it('offers the system-provided embedding model', () => {
+    card('embeddings');
+    fireEvent.click(screen.getByRole('button', { name: 'Default (system provided)' }));
+    expect(openAdd).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'default' }), 'embedding');
+  });
+
+  it('opens the storage and mail forms as panels', () => {
+    card('storage');
+    fireEvent.click(screen.getByRole('button', { name: 'Amazon S3' }));
+    expect(useSetupChatStore.getState().panel).toBe('storage');
+    cleanup();
+    card('mail');
+    fireEvent.click(screen.getByRole('button', { name: 'Set up email' }));
+    expect(useSetupChatStore.getState().panel).toBe('mail');
+  });
+
+  it('sends an app to Connectors and opens the invite form', () => {
+    card('app');
+    fireEvent.click(screen.getByRole('button', { name: 'Choose an app' }));
+    expect(push).toHaveBeenCalledWith('/workspace/connectors/team');
+    cleanup();
+    card('invite');
+    fireEvent.click(screen.getByRole('button', { name: 'Invite people' }));
+    expect(useUsersStore.getState().isInvitePanelOpen).toBe(true);
+  });
+
+  it('"Not now" puts the step off', () => {
+    card('mail');
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    expect(onSkip).toHaveBeenCalledWith('mail');
+  });
+
+  it('says invites wait for email while it is off', () => {
+    card('invite', false);
+    expect(screen.getByText("Email isn't on yet, so invites can't be sent until it is.")).toBeTruthy();
+  });
+
+  it('steps aside while the setup-required card is up', () => {
+    useSetupRequiredStore.setState({ missing: ['llm'] });
+    card('model');
+    expect(screen.queryByRole('group')).toBeNull();
+  });
+});

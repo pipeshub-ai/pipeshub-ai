@@ -117,12 +117,12 @@ describe('SignUpPage', () => {
     vi.unstubAllGlobals();
   });
 
-  it('signs the new admin in and opens onboarding, since creating the org returns no session', async () => {
+  it('signs the new admin in and opens the app, since creating the org returns no session', async () => {
     signInWithPassword.mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh' });
 
     await signUpThroughTheForm();
 
-    await waitFor(() => expect(push).toHaveBeenCalledWith('/onboarding'));
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/'));
     expect(signUp).toHaveBeenCalledWith(expect.objectContaining({ email: EMAIL, registeredName: 'Acme' }));
     expect(initAuth).toHaveBeenCalledTimes(1);
     expect(signInWithPassword).toHaveBeenCalledWith(EMAIL, PASSWORD);

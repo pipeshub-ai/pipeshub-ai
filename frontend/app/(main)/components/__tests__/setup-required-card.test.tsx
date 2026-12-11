@@ -1,0 +1,90 @@
+/**
+ * The setup card: what the last refused action needs. An admin gets the page that fixes it, a member is told
+ * who can; a held question is asked again from it; the floating copy steps aside while a composer shows it.
+ */
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { Theme } from '@radix-ui/themes';
+import '@/lib/i18n';
+import { SetupRequiredCard } from '../setup-required-card';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
+
+const who = vi.hoisted(() => ({ isAdmin: true as boolean | null }));
+
+vi.mock('@/lib/store/user-store', () => ({
+  useUserStore: (selector: (s: { isAdmin: boolean | null }) => unknown) => selector({ isAdmin: who.isAdmin }),
+  selectIsAdmin: (s: { isAdmin: boolean | null }) => s.isAdmin,
+}));
+
+const card = (props: React.ComponentProps<typeof SetupRequiredCard> = {}) =>
+  render(
+    <Theme>
+      <SetupRequiredCard {...props} />
+    </Theme>,
+  );
+
+describe('SetupRequiredCard', () => {
+  beforeEach(() => {
+    who.isAdmin = true;
+    useSetupRequiredStore.setState({ missing: [], held: null, composers: 0 });
+  });
+  afterEach(cleanup);
+
+  it('SC-01 shows nothing while no action waits on setup', () => {
+    card();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('SC-02 sends an admin to the page that fixes it', () => {
+    useSetupRequiredStore.getState().show(['llm']);
+    card();
+    expect(screen.getByText('Connect an AI model to continue')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Connect a model' }).getAttribute('href')).toBe('/workspace/ai-models');
+  });
+
+  it('SC-03 tells a member, or a role not yet known, who can set it up', () => {
+    for (const role of [false, null]) {
+      who.isAdmin = role;
+      useSetupRequiredStore.getState().show(['smtp']);
+      card();
+      expect(screen.queryByRole('link')).toBeNull();
+      expect(screen.getByText(/Only a workspace admin can set this up\./)).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it('SC-04 asks a held question again, once, and clears the card', () => {
+    const askAgain = vi.fn();
+    useSetupRequiredStore.getState().show(['llm'], { slotId: 's1', question: 'What is our leave policy?' });
+    card({ onAskAgain: askAgain });
+    expect(screen.getByText(/Your question is saved: “What is our leave policy\?”/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Ask it now' }));
+    expect(askAgain).toHaveBeenCalledWith('What is our leave policy?', 's1');
+    expect(useSetupRequiredStore.getState().missing).toEqual([]);
+  });
+
+  it('SC-05 dismisses', () => {
+    useSetupRequiredStore.getState().show(['smtp']);
+    card();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(useSetupRequiredStore.getState().missing).toEqual([]);
+  });
+
+  it('SC-06 floats only when no composer is on screen to hold it', () => {
+    useSetupRequiredStore.getState().show(['smtp']);
+    const unregister = useSetupRequiredStore.getState().registerComposer();
+    card({ floating: true });
+    expect(screen.queryByRole('status')).toBeNull();
+    cleanup();
+    unregister();
+    card({ floating: true });
+    expect(screen.getByRole('status')).toBeTruthy();
+  });
+
+  it('SC-07 sends an admin to the Storage settings page for storage', () => {
+    useSetupRequiredStore.getState().show(['storage']);
+    card();
+    expect(screen.getByRole('link').getAttribute('href')).toBe('/workspace/storage');
+  });
+});
