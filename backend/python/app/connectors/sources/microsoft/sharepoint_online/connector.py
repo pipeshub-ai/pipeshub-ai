@@ -112,11 +112,15 @@ from app.connectors.core.registry.types import (
     ValidationRuleType,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.microsoft.common.account_check import (
+    withdraw_unconfirmed_accounts,
+)
 from app.connectors.sources.microsoft.common.apps import SharePointOnlineApp
 from app.connectors.sources.microsoft.common.graph_people import source_person
 from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
     RecordUpdate,
+    UserListing,
     list_deleted_users,
 )
 from app.connectors.sources.microsoft.common.sharepoint_permission_scope import (
@@ -2472,6 +2476,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         # Whether this run's user listing was complete, and the object IDs it named (``_sync_users``).
         self._users_complete = True
         self._listed_user_ids: frozenset[str] = frozenset()
+        # Disabled accounts this run's listing named: not stored as users (``_sync_users``).
+        self._disabled_listed: tuple[AppUser, ...] = ()
         # Under Not in, while a value names nobody and the user listing was cut: every key of the users known. A
         # creator outside them may be the person the value names.
         self._known_creators: frozenset[str] | None = None
@@ -2519,7 +2525,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         applied = await applied_key(self.config_service, self.connector_id)
         if not scope.is_everything:
             kept = await resolved_key(self.config_service, self.connector_id)
-            users = await self._creator_users()
+            users = [*await self._creator_users(), *self._disabled_listed]
             scope = scope.located(users, self._principal_names)
             # The applied mark stands in only where nothing was ever kept (a filter applied before what is resolved
             # was kept on its own); once the filter was cleared, nothing does.
@@ -3927,55 +3933,23 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             return None
 
 
-    async def _withdraw_unlisted_app_users(self, listed: list[AppUser]) -> bool:
-        """Take the connector away from stored users (guest accounts included) the complete
-        user read lists disabled, or no longer lists and that Microsoft confirms are gone (a 404
-        on the user itself): a stale listing cannot withdraw anyone unlisted, nor can a failed or
-        throttled read of the user. Only called after a complete read; an empty list withdraws nobody (the
-        directory always has users), and so does a failed read of the stored users.
-        Restoring the account saves the user again.
-
-        Returns whether the listing can be trusted: every stored account it does not list was
-        confirmed gone. An empty listing, a failed read of the stored users, and an unlisted
-        account that was found or whose read failed make it untrusted."""
-        if not listed:
-            return False
+    async def _withdraw_unlisted_app_users(self, listed: UserListing) -> bool:
+        """Take the connector away from stored users (guest accounts included) that are disabled
+        or gone, by this listing or by a read of the account (``withdraw_unconfirmed_accounts``).
+        Enabling or restoring the account saves the user, and the access, again. Returns whether
+        the listing can be trusted."""
         try:
-            stored = await self.data_entities_processor.get_app_user_links(self.connector_id)
+            return await withdraw_unconfirmed_accounts(
+                self, self.user_sync_point, self.msgraph_client.get_user_status,
+                {u.source_user_id for u in listed if u.source_user_id},
+                {u.source_user_id for u in listed if u.source_user_id and u.is_active is False},
+                complete=getattr(listed, "complete", True),
+            )
         except Exception as e:
-            self.logger.error(f"Could not read the stored users; no user loses access this run: {e}")
+            # The run goes on to its group and grant rewrites; the listing is not trusted, so nothing else is
+            # taken as withdrawn, and the next sync tries again.
+            self.logger.error(f"Withdrawing deleted or disabled accounts failed; tried again next sync: {e}", exc_info=True)
             return False
-        # A disabled account ("`true` if the account is enabled; otherwise, `false`", accountEnabled,
-        # https://learn.microsoft.com/en-us/graph/api/resources/user) is withdrawn as in OneDrive: the listing says so.
-        kept = {u.source_user_id for u in listed if u.is_active is not False}
-        disabled = {u.source_user_id for u in listed} - kept
-        gone = []
-        trusted = True
-        for u in stored:
-            if not u.source_user_id or u.source_user_id in kept:
-                continue
-            if u.source_user_id in disabled:
-                gone.append(u)
-                continue
-            try:
-                if await self.msgraph_client.get_user_status(u.source_user_id) != "gone":
-                    trusted = False
-                    continue
-            except Exception as e:
-                self.logger.error(f"Could not confirm user {u.source_user_id} is gone; keeping the access: {e}")
-                trusted = False
-                continue
-            gone.append(u)
-        if gone:
-            try:
-                await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
-            except Exception as e:
-                # The run goes on to its group and grant rewrites; the listing is not trusted, so nothing else is
-                # taken as withdrawn, and the next sync tries again.
-                self.logger.error(f"Withdrawing deleted or disabled accounts failed; tried again next sync: {e}",
-                                  exc_info=True)
-                return False
-        return trusted
 
     async def _sync_users(self) -> None:
         """Sync the tenant's users, note who is disabled, and rewrite the tenant-wide claim groups.
@@ -3996,25 +3970,25 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 ),
                 recipient_user_ids=[self.created_by],
             )
+            # A listing that answered nothing vouches for nobody: the stored accounts are read one by one.
+            await self._withdraw_unlisted_app_users(UserListing())
             raise
         # A disabled account is not linked, as in OneDrive: Entra keeps the UPN and the proxy addresses each unique
         # ("These two attributes are required to be unique across all User, Group, or Contact objects",
         # https://learn.microsoft.com/en-us/entra/identity/hybrid/connect/how-to-connect-syncservice-duplicate-attribute-resiliency)
         # but says nothing of one account's mail against another's UPN, and the address here is either. Linked, a
         # disabled account sharing an enabled one's address reads as that address changing hands. Enabled again, it
-        # is linked on the next listing; one linked before is withdrawn after a complete listing.
+        # is linked on the next listing; one linked before is withdrawn by the listing that shows it disabled.
         enabled = [u for u in users if u.is_active is not False]
         if enabled:
             await self.data_entities_processor.on_new_app_users(enabled)
         self._principal_names = dict(getattr(users, "principal_names", None) or {})
         self._users_complete = bool(getattr(users, "complete", True))
         self._listed_user_ids = frozenset(u.source_user_id for u in users if getattr(u, "source_user_id", None))
+        # Not saved, yet still the creator of their files: the Created by filter resolves them too.
+        self._disabled_listed = tuple(u for u in users if u.is_active is False)
         self._confirmed_active_emails = {u.email.lower() for u in users if u.email and u.is_active is not False}
-        if not getattr(users, "complete", True):
-            # A cut listing takes nobody for gone, but an account it lists disabled is withdrawn.
-            await self.data_entities_processor.withdraw_reported_unusable(
-                self.connector_id, {u.source_user_id for u in users if u.is_active is False})
-        trusted = getattr(users, "complete", True) and await self._withdraw_unlisted_app_users(users)
+        trusted = await self._withdraw_unlisted_app_users(users)
         stored = await self.user_sync_point.read_sync_point(INACTIVE_USERS_SYNC_POINT_KEY)
         stored_emails = set((stored or {}).get("emails") or [])
         if trusted:
@@ -4028,7 +4002,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
         else:
             # Unknown is not empty: a listing that may be cut or stale replaces no membership and no disabled set.
-            self.logger.warning("User listing is not trusted; no user loses access and the claim groups keep their members this run")
+            self.logger.warning("User listing is not trusted; the claim groups keep their members this run")
             # The accounts a cut listing shows as disabled are disabled; the rest is the last good set. Used this run, never saved.
             self._inactive_emails = stored_emails | {user.email.lower() for user in users if user.email and user.is_active is False}
             self._refresh_all_groups = False
