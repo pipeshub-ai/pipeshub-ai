@@ -98,6 +98,12 @@ const nextId = (at: Date): string => {
   return `${seconds.toString(16).padStart(8, '0')}${counter.toString(16).padStart(16, '0')}`
 }
 
+/** A card's expiry: long past, or far ahead of any clock the check reads. */
+const EXPIRED = Date.UTC(2020, 0, 1)
+const NOT_EXPIRED = Date.UTC(2100, 0, 1)
+/** What a reply to a card in the same turn says. */
+const REPLIES = ['Tool approval: allow', 'Tool approval: deny', 'User selections:\n1. "Which?" → Yes']
+
 const emptyDirect = (): Record<string, unknown[]> => Object.fromEntries(DIRECT_KEYS.map((k) => [k, []]))
 
 /** An earlier version a label may name: a row and one of its versions, real or not. */
@@ -113,6 +119,8 @@ export function makeWorld(seed: number): World {
   const extra = new Rng(seed * 6700417)
   // Labels from before they said whether a run was given skill text its asker can't open, drawn apart too.
   const older = new Rng(seed * 15485863)
+  // Approval cards and the replies to them, drawn apart too.
+  const cards = new Rng(seed * 2147483647)
   const room: ReaderSession = {
     _id: ROOM,
     orgId: ORG,
@@ -306,6 +314,8 @@ export function makeWorld(seed: number): World {
     const roll = rng.next()
     if (roll < 0.15) {
       const q: Row = { _id: nextId(at), sessionId: chat, orgId: ORG, seq: ++seq, messageType: rng.chance(0.85) ? 'user_query' : 'note', authorUserId: asker, content: `Q${t}`, createdAt: at }
+      // Some are a reply to a card in the same turn, which opens no turn of its own (`startsTurn`).
+      if (q.messageType === 'user_query' && cards.chance(0.2)) q.content = cards.pick(REPLIES)
       rows.push(q)
       record('change', q)
       if (rng.chance(0.15)) {
@@ -353,7 +363,20 @@ export function makeWorld(seed: number): World {
     }
     const labelVer = nextId(at)
     const content = `Answer ${t}`
-    const parts = [{ type: 'text', content }]
+    // A call that waits on its asker's card, now and then: its own or a sub-agent's, answered or not, expired or not.
+    const holds = cards.chance(0.25)
+    const call = {
+      type: 'tool_call',
+      toolCallId: `call-${t}`,
+      toolName: 'tracker__create_issue',
+      status: 'awaiting_approval',
+      approval: { approvalId: `appr-${t}`, serverName: 'Tracker', toolName: 'create_issue', kind: 'write', expiresAt: cards.chance(0.15) ? EXPIRED : NOT_EXPIRED, arguments: { summary: 's' } },
+    }
+    const parts: Array<Record<string, unknown>> = !holds
+      ? [{ type: 'text', content }]
+      : cards.chance(0.35)
+        ? [{ type: 'text', content }, { type: 'tool_call', toolCallId: `sub-${t}`, toolName: 'agent__ask', status: 'success', parts: [call] }]
+        : [{ type: 'text', content }, call]
     const runId = `run-${t}`
     runs.push(runId)
     const row: Row = {
@@ -369,11 +392,23 @@ export function makeWorld(seed: number): World {
       runId,
       createdAt: at,
     }
+    if (holds && cards.chance(0.3)) row.approvalAnswered = { decision: cards.pick(['approved', 'denied']), ran: cards.chance(0.5) }
     if (!rng.chance(0.05)) row.provenance = labelFor(asker, chat, labelVer, content, parts)
     if (extra.chance(0.06)) row.respondingAgentKey = extra.pick(['agent-open', 'agent-open', ...AGENTS, 'agent-service', 'agent-lost'])
     rows.push(row)
     record('write', row)
     named.push({ row, vers: [labelVer] })
+    // Its card as a row that names no run, sometimes after a reply in the same turn.
+    if (holds && cards.chance(0.4)) {
+      if (cards.chance(0.4)) {
+        const reply: Row = { _id: nextId(at), sessionId: chat, orgId: ORG, seq: ++seq, messageType: 'user_query', authorUserId: asker, content: cards.pick(REPLIES), createdAt: at }
+        rows.push(reply)
+        record('change', reply)
+      }
+      const card: Row = { _id: nextId(at), sessionId: chat, orgId: ORG, seq: ++seq, messageType: 'tool_call', requestedBy: asker, content: 'card', createdAt: at }
+      rows.push(card)
+      record('change', card)
+    }
     // Shared at once, sometimes: later answers are made knowing it.
     if (rng.chance(0.08)) {
       row.consent = { by: row.requestedBy ?? DANA, at: new Date(clock), ver: labelVer, scope: 'everyone', ...asksMore(labelVer) }

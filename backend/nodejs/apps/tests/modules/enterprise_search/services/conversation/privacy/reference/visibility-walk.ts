@@ -58,6 +58,8 @@ import {
   type ViewerMessage,
 } from '../../../../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import type { AppConfig } from '../../../../../../../src/modules/tokens_manager/config/config';
+// A row-shape read only (does a call wait on its card now), taken from the check rather than copied.
+import { waitsForApproval } from '../../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { splitQuotedSelection } from '../../../../../../../src/modules/enterprise_search/utils/quoted-selection';
 import { getConversationRepository } from '../../../../../../../src/libs/repositories/conversation';
 
@@ -3463,8 +3465,18 @@ export async function includableRows<R extends object>(
   // goes with it.
   const askerOnly = (row: ReaderRow): boolean => {
     const rowId = idOf(row._id);
-    if (rowId !== undefined && verdicts.get(rowId)?.askerLost === true) return true;
-    return rowId !== undefined && rowId !== opts.replyTargetId && verdicts.get(rowId)?.askerOnly === true;
+    if (rowId === undefined) return false;
+    const verdict = verdicts.get(rowId);
+    if (verdict?.askerLost === true) return true;
+    if (verdict?.askerOnly === true && rowId !== opts.replyTargetId) return true;
+    // An answer whose call waits on its card goes only while its label, judged now, lets its asker read it.
+    const stored = tree.rows.get(rowId) ?? row;
+    return (
+      isLabelledType(row) &&
+      rowAuthorOf(row, ownerId) === reader.userId &&
+      verdict?.basis !== 'label' &&
+      waitsForApproval(stored, deps.now())
+    );
   };
   const askerOnlyRuns = new Set(
     asRows
@@ -3544,7 +3556,9 @@ export async function includableRows<R extends object>(
     // answer built on it names it as a text parent, which every reader the share covers may see.
     if (verdict.verdict === 'consented' || sharedWithSender(row)) {
       const stored = id === undefined ? undefined : tree.rows.get(id);
-      return stored ? sealed(sharedTextOf({ ...m, labelVer: stored.labelVer }, deps, stored)) : blank(m);
+      // A share of a run that waits on its card shows nothing.
+      const waits = stored !== undefined && waitsForApproval({ parts: stored.parts, approvalAnswered: row.approvalAnswered }, deps.now());
+      return stored && !waits ? sealed(sharedTextOf({ ...m, labelVer: stored.labelVer }, deps, stored)) : blank(m);
     }
     const replied = id !== undefined && id === opts.replyTargetId;
     // One they could read before the rules started: its text; where others read the chat, only while every member
