@@ -76,3 +76,10 @@ def test_a_cython_package_initializer_is_the_package() -> None:
     assert resolve_import_specifier("pkg", "tools/run.py", "py", files) == "src/pkg/__init__.pyx"
     assert resolve_import_specifier("mod", "tools/run.py", "py", files) is None
     assert resolve_import_specifier("pkg.mod", "tools/run.py", "py", files) == "src/pkg/mod.pyx"
+
+
+def test_a_stub_beside_a_cython_module_wins_from_any_importer() -> None:
+    """`.py`, `.pyi`, `.pyx`, `.pxd` in that order, whether the module is found relatively or under a source root."""
+    files = {"src/pkg/__init__.py", "src/pkg/mod.pyi", "src/pkg/mod.pyx", "src/pkg/user.py", "tools/run.py"}
+    assert resolve_import_specifier("pkg.mod", "tools/run.py", "py", files) == "src/pkg/mod.pyi"
+    assert resolve_import_specifier(".mod", "src/pkg/user.py", "py", files) == "src/pkg/mod.pyi"

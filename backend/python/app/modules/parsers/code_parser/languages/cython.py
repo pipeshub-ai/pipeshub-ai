@@ -198,7 +198,11 @@ def mask(src: bytes) -> bytes:
         close = _closing(code, func.end() - 1, line_end) if func else -1
         colon = code.find(b":", close + 1, line_end) if close >= 0 else -1
         if cls and flat[cls.end():line_end].lstrip().startswith(b":"):  # `cdef class C: pass` too
-            _rewrite(code, out, start, flat.index(b"class", start) + 5, b"class")
+            keyword = flat.index(b"class", start)
+            if (cut := _CONTINUATION.search(code, start, keyword)) and cut.start() < start + 5:
+                _rewrite(code, out, start, keyword, b"")  # `cdef\` + ` class C:`: no room for `class`, keep its own
+            else:
+                _rewrite(code, out, start, keyword + 5, b"class")
             if cls.group("c_names"):
                 _blank(out, cls.start("c_names"), cls.end("c_names"))
         elif func and colon >= 0:

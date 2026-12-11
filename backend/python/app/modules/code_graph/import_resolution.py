@@ -148,7 +148,9 @@ class ImportResolution:
             if len(by_root) == 1:
                 # One module per root: `_tree.pyx` and its `_tree.pxd` are one module, read from the .pyx.
                 root, paths = next(iter(by_root.items()))
-                match = min(paths, key=lambda p: _PY_EXTENSIONS.index(posixpath.splitext(p)[1]))
+                # A module in the full order (a `.pyi` the suffix index leaves out first), as a relative import finds it.
+                match = (min(paths, key=lambda p: _PY_EXTENSIONS.index(posixpath.splitext(p)[1])) if package
+                         else self._python_candidates(f"{root}/{rel}"))
                 # Only ever drops a match, never makes one: leaving a namespace folder out of an ambiguous set
                 # would hand `import asana` to whichever script folder (code-generator/asana.py) is left.
                 return None if self._inside_package(root, from_file) else match

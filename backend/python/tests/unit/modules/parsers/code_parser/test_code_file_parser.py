@@ -546,12 +546,23 @@ def test_a_one_line_cython_class_is_a_class() -> None:
 
 
 def test_cython_cast_masking_is_linear_in_the_statement() -> None:
-    """Each cast looks back only at the bytes before it, never at the whole statement so far."""
-    source = b"x = (" + b" and ".join([b"b <double>a", b"(<double>a)"] * 8000) + b")\n"
-    started = time.monotonic()
-    masked = cython.mask(source)
-    assert time.monotonic() - started < 2  # quadratic took ~16 s here
-    assert masked.count(b"<double>") == 8000 and len(masked) == len(source)
+    """Each cast looks back only at the bytes before it, never at the whole statement so far: four times the casts
+    take about four times as long, where the quadratic scan took sixteen."""
+    def statement(pairs: int) -> bytes:
+        return b"x = (" + b" and ".join([b"b <double>a", b"(<double>a)"] * pairs) + b")\n"
+
+    def fastest(source: bytes) -> float:
+        took = []
+        for _ in range(3):
+            started = time.perf_counter()
+            cython.mask(source)
+            took.append(time.perf_counter() - started)
+        return min(took)
+
+    small, large = statement(1000), statement(4000)
+    assert fastest(large) < 8 * fastest(small)
+    masked = cython.mask(large)
+    assert masked.count(b"<double>") == 4000 and len(masked) == len(large)
 
 
 def test_code_between_block_comments_is_not_a_trailing_comment() -> None:
@@ -562,11 +573,19 @@ def test_code_between_block_comments_is_not_a_trailing_comment() -> None:
         "void f() {} /*/ x */\n", "void g() {}\n"]
 
 
+def test_a_rust_attribute_after_a_definition_is_not_a_trailing_comment() -> None:
+    """`#` opens a comment in Python or Ruby, not in Rust (`#[inline]`) or C (`#define`)."""
+    source = b"fn a() {} #[inline] fn b() {\n    work();\n}\n"
+    b = next(s for s in parse_code(source, "rust").symbols if s.name == "b")
+    assert b.text.startswith("#[inline] fn b() {") or b.text.startswith("fn b() {")
+
+
 def test_a_cython_file_still_broken_after_masking_has_no_facts() -> None:
     """Facts read from a tree the mask could not repair are noise (a parameter name read as a call)."""
     parsed = parse_code(b"x = compute(1)\ny = ) (\n", "python", cython_source=True)
     assert parsed.symbols and all(s.name is None for s in parsed.symbols)
     assert parsed.pending == []
+    assert parsed.parse_error_line == 2
 
 
 def test_a_backslash_continued_cython_statement_is_masked_whole() -> None:
@@ -588,3 +607,11 @@ def test_a_backslash_continued_cython_header_is_a_definition() -> None:
     assert [(s.kind, s.name) for s in parsed.symbols if s.name] == [
         ("function", "wrap"), ("class", "Holder"), ("method", "m")]
     assert parsed.parse_error_line is None
+
+
+def test_a_cython_class_continued_right_after_cdef_keeps_its_class() -> None:
+    source = b"cdef\\\n class C:\n    def f(self): pass\n"
+    masked = cython.mask(source)
+    assert len(masked) == len(source) and masked.count(b"\n") == source.count(b"\n")
+    assert [(s.kind, s.name) for s in parse_code(source, "python", cython_source=True).symbols if s.name] == [
+        ("class", "C"), ("method", "f")]

@@ -2467,7 +2467,7 @@ class _Walker:
         """Past the rest of the line a span ended on at *cursor* when it holds only a `;`, `,` or a comment: that
         belongs to the span before, not to a gap of its own."""
         newline = self.src.find(b"\n", cursor, end)
-        if newline >= 0 and self.src[cursor - 1:cursor] != b"\n" and _trailer_only(self.src[cursor:newline]):
+        if newline >= 0 and self.src[cursor - 1:cursor] != b"\n" and self._trailer_only(cursor, newline):
             return newline + 1
         return cursor
 
@@ -2518,11 +2518,10 @@ class _Walker:
         # of nothing else joins the one before.
         kept = [tiled[0]]
         for span in tiled[1:]:
-            line_end = self.src.find(b"\n", span.start)
-            line_end = len(self.src) if line_end < 0 else line_end
+            line_start, line_end = self._line_bounds(span.start)
             if (span.kind != "definition" and span.end <= line_end + 1
-                    and self.src[self.src.rfind(b"\n", 0, span.start) + 1:span.start].strip()
-                    and _trailer_only(self.src[span.start:line_end])):
+                    and _BLANK.match(self.src, line_start, span.start).end() < span.start
+                    and self._trailer_only(span.start, line_end)):
                 continue
             kept.append(span)
         tiled = kept
@@ -2533,11 +2532,10 @@ class _Walker:
             # A member starts after its line's indentation; that indentation is the next span's, or the
             # span before would end on the next definition's first line.
             start = tiled[i + 1].start
-            line_start = self.src.rfind(b"\n", 0, start) + 1
-            line_end = self.src.find(b"\n", start)
-            if line_start > tiled[i].start and not self.src[line_start:start].strip():
+            line_start, line_end = self._line_bounds(start)
+            if line_start > tiled[i].start and _BLANK.match(self.src, line_start, start).end() == start:
                 tiled[i + 1].start = start = line_start
-            elif 0 <= line_end < tiled[i + 1].end - 1 and _trailer_only(self.src[start:line_end]):
+            elif line_end < tiled[i + 1].end - 1 and self._trailer_only(start, line_end):
                 # A span opens on the rest of the line the span before ends on: blank, a comment, `;` or `,`.
                 tiled[i + 1].start = start = line_end + 1
             tiled[i].end = start
@@ -3217,12 +3215,31 @@ class _Walker:
     def _line_at(self, offset: int) -> int:
         return bisect.bisect_right(self._line_starts, offset)
 
+    def _line_bounds(self, offset: int) -> tuple[int, int]:
+        """The start of *offset*'s line and its newline (the file's end on a last line without one)."""
+        line = bisect.bisect_right(self._line_starts, offset)
+        end = self._line_starts[line] - 1 if line < len(self._line_starts) else len(self.src)
+        return self._line_starts[line - 1], end
 
-def _trailer_only(rest: bytes) -> bool:
-    """Whether the rest of a line holds nothing but a `;` or `,` and a comment that ends on it."""
-    rest = rest.strip().lstrip(b";,").strip()
-    # One block comment only: `/*a*/ int x = f(); /*b*/` has code between two.
-    return not rest or rest.startswith((b"#", b"//")) or (rest.startswith(b"/*") and rest.find(b"*/", 2) == len(rest) - 2)
+    def _trailer_only(self, start: int, end: int) -> bool:
+        """Whether ``src[start:end]``, the rest of a line, holds nothing but a `;` or `,` and a comment that ends
+        on it. Read in place: a line of a thousand `a = 1; b = 2` members is not copied once per member."""
+        found = _TRAILER.match(self.src, start, end)
+        if found.group("hash"):
+            # `#` opens a comment only where the language says so: not Rust's `#[inline]`, C's `#define` or PHP's
+            # `#[Attr]`.
+            return self.cfg.name in _HASH_COMMENTS and not (
+                self.cfg.name == "php" and self.src[found.end():found.end() + 1] == b"[")
+        if found.group("block"):
+            # One block comment only: `/*a*/ int x = f(); /*b*/` has code between two.
+            close = self.src.find(b"*/", found.end(), end)
+            return close >= 0 and _BLANK.match(self.src, close + 2, end).end() == end
+        return bool(found.group("line")) or found.end() == end
+
+
+_TRAILER = re.compile(rb"\s*[;,]*\s*(?:(?P<line>//)|(?P<hash>#)|(?P<block>/\*))?")
+_BLANK = re.compile(rb"\s*")
+_HASH_COMMENTS = frozenset({"python", "ruby", "php"})
 
 
 def _line_spans(source: bytes, language: str) -> ParsedFile:
@@ -3288,7 +3305,9 @@ def parse_code(source: bytes, language: str, *, cython_source: bool = False) -> 
     if cython_source and not any(sym.name for sym in parsed.symbols):
         # Declarations only (a .pxd), or a file the mask could not make readable: whole lines, not one giant block.
         if tree.root_node.has_error:
-            return _line_spans(source, cfg.name)  # facts from a tree the mask could not repair are noise
+            lines = _line_spans(source, cfg.name)  # facts from a tree the mask could not repair are noise
+            lines.parse_error_line = _first_error_line(tree.root_node)
+            return lines
         parsed.symbols = _line_spans(source, cfg.name).symbols  # its imports and calls stay, on the line spans
 
     # A partially-broken file still yields usable definitions above the break;
