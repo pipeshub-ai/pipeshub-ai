@@ -1594,8 +1594,15 @@ parsing:
   # empty answerSeconds = inflightSeconds - 10. The chart refuses a grace period that cannot hold the sequence; an
   # extraEnv entry with one of the PARSING_DRAIN_* names replaces the value and is the one checked. delaySeconds: 0
   # stops at once, with no in-flight bound and the answer window the grace period less 20 s, as before.
-  # An empty delaySeconds is "not set": 10, or less (down to 0) when the grace period is too short to hold the sequence, so a
-  # release that does not set it always renders (NOTES says when it was shortened). Values you set are refused when they do not fit.
+  # An empty delaySeconds is "not set": as long as the Service may still route to a stopping pod. While other parsing pods are
+  # ready a deleted pod leaves at once, but the only pod (one replica, a node drain, the last pod of a scale-down), and a pod the
+  # kubelet stops without deleting it (a liveness restart, an eviction, a node shutdown), stay routed until
+  # healthCheck.readinessProbe has failed: failureThreshold x max(periodSeconds, timeoutSeconds), plus 10 s for the change to
+  # reach every node (40 s with the probe below). The pod parses as usual during the delay, so with computed inflight and answer
+  # windows a parse running at the stop is answered at the same time whatever the delay (grace - 40 s). The delay is shortened
+  # when the grace period cannot hold it with the in-flight bound, never below 10 s (or grace - 45, down to 0), so a release
+  # that does not set it always renders (NOTES says when it was shortened, and when a delay you set is shorter than that
+  # window). Values you set are refused when they do not fit.
   drain:
     delaySeconds: ""
     inflightSeconds: ""
@@ -1619,6 +1626,7 @@ parsing:
       periodSeconds: 10
       timeoutSeconds: 5
       failureThreshold: 60
+    # Also sets how long a stopping pod keeps accepting when parsing.drain.delaySeconds is empty (see above).
     readinessProbe:
       periodSeconds: 10
       timeoutSeconds: 5

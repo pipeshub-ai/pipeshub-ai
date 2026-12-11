@@ -1265,6 +1265,57 @@ Usage: include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")
 {{- end -}}
 
 {{/*
+The parsing pod's stop settings as they stand before the checks in templates/parsing.yaml, as JSON:
+  delay, inflight, answer: the PARSING_DRAIN_* value as set (an extraEnv entry wins over parsing.drain), "" when not set
+    (empty or null); a blank extraEnv entry is not set.
+  overridden: the PARSING_DRAIN_* names an extraEnv entry sets (the chart does not render its own for them).
+  window: how long the Service may still route to the pod after it is told to stop. A deleted pod leaves the Service's
+    ready endpoints at once while other pods are ready. When it is the only one (one replica, a node drain, the last pod
+    of a scale-down) the Service keeps routing to it while it is serving, and so does it for a pod the kubelet stops
+    without deleting it (a liveness restart, an eviction for node pressure, a node shutdown, as far as the kubelet's own
+    grace period allows): until /health/ready has failed readinessProbe.failureThreshold times, max(periodSeconds,
+    timeoutSeconds) apart. The change then takes up to 10 s to reach every node. A pod that stops accepting before the
+    window ends refuses requests, which the caller cannot tell from an outage.
+  default: the delay when none is set: the window, shortened to what the grace period leaves after the in-flight bound
+    (the one set, the answer window set plus 10 s, or at least 15 s) and the 30 s after it, but never below the earlier
+    default (10 s, or grace - 45 down to 0), so a release that does not set the delay renders as it did before.
+  graceForWindow: the grace period that holds the full window with that in-flight bound.
+*/}}
+{{- define "pipeshub-ai.parsingDrainSettings" -}}
+{{- $drain := .Values.parsing.drain | default dict -}}
+{{- $names := dict "PARSING_DRAIN_DELAY_SECONDS" "delay" "PARSING_DRAIN_INFLIGHT_SECONDS" "inflight" "PARSING_DRAIN_ANSWER_SECONDS" "answer" -}}
+{{- $drainSet := dict "delay" (toString $drain.delaySeconds) "inflight" (toString $drain.inflightSeconds) "answer" (toString $drain.answerSeconds) -}}
+{{- $overridden := list -}}
+{{- range .Values.parsing.extraEnv -}}
+{{- $v := toString .value -}}
+{{- if and (hasKey $names .name) (not (and (hasKey . "value") (or (eq $v "") (eq $v "<nil>")))) -}}
+{{- $_ := set $drainSet (get $names .name) $v -}}
+{{- $overridden = append $overridden .name -}}
+{{- end -}}
+{{- end -}}
+{{- range $key, $v := $drainSet -}}{{- if eq $v "<nil>" -}}{{- $_ := set $drainSet $key "" -}}{{- end -}}{{- end -}}
+{{- $probe := (.Values.parsing.healthCheck | default dict).readinessProbe | default dict -}}
+{{- /* A probe that hangs fails only at its timeout, so failures are max(period, timeout) apart. */ -}}
+{{- $spacing := max (int ($probe.periodSeconds | default 10)) (int ($probe.timeoutSeconds | default 1)) -}}
+{{- $window := add (mul $spacing (int ($probe.failureThreshold | default 3))) 10 -}}
+{{- $inflightNeeded := 15 -}}
+{{- if regexMatch "^[0-9]+$" $drainSet.inflight -}}
+{{- $inflightNeeded = int $drainSet.inflight -}}
+{{- else if regexMatch "^[0-9]+$" $drainSet.answer -}}
+{{- $inflightNeeded = max 15 (add (int $drainSet.answer) 10) -}}
+{{- end -}}
+{{- $grace := int .Values.parsing.terminationGracePeriodSeconds -}}
+{{- $room := sub (sub $grace 30) $inflightNeeded -}}
+{{- /* Never below the earlier default (10 s, shortened to grace - 45), so a release that rendered before renders the same. */ -}}
+{{- $earlier := max 0 (min 10 (sub $grace 45)) -}}
+{{- $_ := set $drainSet "overridden" $overridden -}}
+{{- $_ := set $drainSet "window" $window -}}
+{{- $_ := set $drainSet "default" (max $earlier (min $window $room)) -}}
+{{- $_ := set $drainSet "graceForWindow" (add (add $window 30) $inflightNeeded) -}}
+{{- $drainSet | toJson -}}
+{{- end -}}
+
+{{/*
 The path the parsing pod's liveness probe asks. An explicit parsing.healthCheck.livenessProbe.path always wins. Otherwise
 the shallow /health/live, when the image can answer it (capability live-probes), and the deep /health when it cannot:
 a chart upgraded ahead of its image would otherwise probe a route the image lacks, get a 404 and restart the pod in a loop.
