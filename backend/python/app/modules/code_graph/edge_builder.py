@@ -43,6 +43,7 @@ from app.modules.parsers.code_parser.models import (
     DECORATOR,
     FIXTURE_MARK,
     INITIALIZER,
+    PROPERTY_DONOR,
     READ,
     RETURNS,
     STAR_EXPORTS_MARK,
@@ -566,6 +567,8 @@ class _Builder:
                     names[row.name] = [held, block_id]
         # Names some property has: a Python attribute read or write of any other name runs nothing.
         self._accessor_names = {row.name for row in index.rows.values() if row.is_accessor and row.name}
+        # (class, property name) -> (getter, setter) the class ends up with.
+        self._property_cache: dict[tuple[str, str], tuple[str | None, str | None]] = {}
 
     def forget_per_file_lookups(self) -> None:
         """Drop the lookups worked out for one calling file at a time, rebuilt when asked again.
@@ -994,8 +997,10 @@ class _Builder:
                 for one in (target if isinstance(target, list) else [target] if target else []):
                     if resolution == RESOLUTION_NAME or not self.index.rows[one].is_accessor:
                         continue
-                    accessor = self._setter_for(one) if fact["context"] == WRITE else self._getter_of(one)
-                    if accessor:
+                    owner = self.index.rows[one].parent_block_id
+                    getter, setter = self._property_roles(owner, name) if owner else (one, None)
+                    accessor = setter if fact["context"] == WRITE else getter
+                    if accessor and self.index.rows[accessor].is_accessor:
                         self._add_edge(self._source_key(block_id, fact), self._block_key(accessor), relation,
                                        confidence=confidence, line=fact.get("line"), resolution=resolution,
                                        context=fact["context"])
@@ -1240,52 +1245,50 @@ class _Builder:
             return None
         line = fact.get("line") or 0
         indirect = fact.get("relation") == _INDIRECT
-        above = [(self.index.rows[cid].start_line or 0, cid) for cid in self._named_in(row.record_id, name)
-                 if cid != block_id and self.index.rows[cid].parent_block_id == row.parent_block_id
+        # Every definition of *name*, a later-rebound one too (`C.f#2`): the use sees the one above it.
+        rows = self.index.rows
+        above = [(rows[cid].start_line or 0, cid) for cid in self.index.blocks_by_record.get(row.record_id, ())
+                 if rows[cid].name == name and cid != block_id and rows[cid].parent_block_id == row.parent_block_id
                  and (cid in self.index.callable_blocks or not indirect and cid in self.index.type_blocks)
-                 and (self.index.rows[cid].start_line or 0) < line]
+                 and (rows[cid].start_line or 0) < line]
         return max(above)[1] if above else None
 
-    def _base_accessor(self, accessor: str) -> str | None:
-        """The nearest base's same-named definition: the property a subclass's `@Base.x.setter` copies."""
-        row = self.index.rows[accessor]
-        owner = row.parent_block_id or ""
-        return next((found for base, _ in self._type_chain(owner) if base != owner
-                     and (found := self._resolve_self_method(base, row.name or "", prefer_body=False))), None)
+    def _property_roles(self, owner: str, name: str, seen: frozenset[str] = frozenset()) -> tuple[str | None, str | None]:
+        """(getter, setter) of the property *name* class *owner* ends up with, from its same-named definitions in
+        order: `@property` starts one, `@x.getter` / `@x.setter` replace a part, `@Base.x.setter` copies Base's first
+        (`.deleter` keeps both)."""
+        if (owner, name) in self._property_cache:
+            return self._property_cache[owner, name]
+        rows = self.index.rows
+        getter = setter = None
+        if owner not in seen and owner in rows:
+            defs = sorted((rows[b].start_line or 0, b) for b in self.index.blocks_by_record.get(rows[owner].record_id, ())
+                          if rows[b].parent_block_id == owner and rows[b].name == name)
+            for _, block_id in defs:
+                mods = rows[block_id].modifiers
+                donor = next((m[len(PROPERTY_DONOR):] for m in mods if m.startswith(PROPERTY_DONOR)), None)
+                if donor is not None:
+                    getter, setter = self._donor_roles(owner, donor, name, seen | {owner})
+                elif "getter" not in mods and "setter" not in mods and "deleter" not in mods:
+                    getter, setter = block_id, None   # a new binding
+                if "getter" in mods:
+                    getter = block_id
+                elif "setter" in mods:
+                    setter = block_id
+        if not seen:
+            self._property_cache[owner, name] = getter, setter
+        return getter, setter
 
-    def _getter_of(self, accessor: str) -> str | None:
-        """What a read of *accessor* runs: itself, or for a subclass's `@Base.x.setter` / `.deleter` (no getter of
-        its own) the getter it copied, nearest first."""
-        seen: set[str] = set()   # a base cycle
-        while accessor and accessor not in seen \
-                and ("setter" in (mods := self.index.rows[accessor].modifiers) or "deleter" in mods):
-            seen.add(accessor)
-            accessor = self._base_accessor(accessor)
-        return None if accessor in seen else accessor
-
-    def _setter_for(self, accessor: str) -> str | None:
-        """What an assignment through *accessor* runs: a setter itself; a class's own property, its `@x.setter` or
-        nothing (read-only); a subclass's `.getter` / `.deleter` copy, the setter it copied, nearest first."""
-        seen: set[str] = set()   # a base cycle
-        while accessor and accessor not in seen:
-            seen.add(accessor)
-            mods = self.index.rows[accessor].modifiers
-            if "setter" in mods:
-                return accessor
-            if "getter" not in mods and "deleter" not in mods:
-                return self._setter_of(accessor)
-            accessor = self._base_accessor(accessor)
-        return None
-
-    def _setter_of(self, getter: str) -> str | None:
-        """A property's setter: the getter's same-named definition marked `setter` (`@x.setter`, `Box.name#2` of
-        `Box.name`); None for a read-only property, whose assignment raises."""
-        prefix = f"{self.index.rows[getter].qualified_name}#"
-        return next((block_id
-                     for block_id in self.index.blocks_by_record.get(self.index.record_by_block.get(getter, ""), ())
-                     if (row := self.index.rows.get(block_id)) and "setter" in row.modifiers
-                     and (row.qualified_name or "").startswith(prefix)
-                     and row.qualified_name[len(prefix):].isdigit()), None)
+    def _donor_roles(self, owner: str, donor: str, name: str, seen: frozenset[str]) -> tuple[str | None, str | None]:
+        """The (getter, setter) `@<donor>.x.setter` copies: the base named *donor*'s property, else the nearest
+        base's."""
+        bases = [base for base, _ in self._type_chain(owner) if base != owner]
+        last = donor.rpartition(".")[2]
+        named = [base for base in bases if (row := self.index.rows.get(base)) and row.name == last]
+        found = next((found for base in (*named, *bases)
+                      if (found := self._resolve_self_method(base, name, prefer_body=False))), None)
+        parent = self.index.rows[found].parent_block_id if found else None
+        return self._property_roles(parent, name, seen) if parent else (None, None)
 
     def _resolve_within_record(self, record_id: str, name: str) -> str | None:
         for block_id in self.index.blocks_by_record.get(record_id, ()):

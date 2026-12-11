@@ -224,3 +224,41 @@ async def test_a_call_nested_in_a_decorator_reads_the_class_body(graph, index_fi
     edges = {(e["_from"].partition("/")[2], e["_to"].partition("/")[2]) for e in graph.code_edges(CALLS)}
     assert _callers_of(graph, edges, "method:K.make_decorator") == {"method:K.m"}
     assert _callers_of(graph, edges, "function:make_decorator") == {"method:K.n"}
+
+
+BUILTIN_OUTER = b'''
+def make_decorator():
+    return None
+
+
+def f():
+    return 1
+
+
+class K:
+    def make_decorator():
+        return None
+
+    @getattr(make_decorator(), "wrap")
+    def m(self):
+        return 1
+
+    def f():
+        return 1
+
+    value = f()
+
+    def f():
+        return 2
+'''
+
+
+async def test_a_decorator_under_a_builtin_and_a_redefined_class_name(graph, index_file) -> None:
+    # `getattr` is a builtin with no fact of its own, so the nested call is the first; `value = f()` runs the first
+    # `f`, which the second rebinds after it.
+    await index_file("recG", "app/g.py", BUILTIN_OUTER, "python")
+    await _build(graph)
+    edges = {(e["_from"].partition("/")[2], e["_to"].partition("/")[2]) for e in graph.code_edges(CALLS)}
+    assert _callers_of(graph, edges, "method:K.make_decorator") == {"method:K.m"}
+    assert _callers_of(graph, edges, "method:K.f#2") == {"field:K.value"}
+    assert not _callers_of(graph, edges, "function:make_decorator") | _callers_of(graph, edges, "function:f")

@@ -31,6 +31,7 @@ from app.modules.parsers.code_parser.models import (
     DECLARATION,
     DECORATOR,
     FIXTURE_MARK,
+    PROPERTY_DONOR,
     READ,
     STAR_EXPORTS_MARK,
     WRITE,
@@ -2715,7 +2716,7 @@ class _Walker:
                 # `@wrap(make())`: what the decorator expression runs now reads the class body as it does; a lambda
                 # or comprehension inside it has its own scope.
                 deferred = _nested_scopes(expr)
-                for fact in self.out.pending[before + 1:]:
+                for fact in self.out.pending[before:]:
                     if fact.context is None and not any(a <= fact.byte_offset < b for a, b in deferred):
                         fact.context = DECORATOR
 
@@ -3334,7 +3335,9 @@ class _Walker:
         # `del` or read runs.
         if kind == "method" and self.cfg.type_table_handler_name == "python":
             words = (*words, *(role for d in span.decorators
-                               if (role := d.strip().rpartition(".")[2]) in _PROPERTY_ROLES and "." in d))
+                               if (role := d.strip().rpartition(".")[2]) in _PROPERTY_ROLES and "." in d),
+                     *(f"{PROPERTY_DONOR}{d.strip().lstrip('@').rsplit('.', 2)[0]}" for d in span.decorators
+                       if d.strip().rpartition(".")[2] in _PROPERTY_ROLES and d.count(".") >= 2))
         return words
 
     def _line_at(self, offset: int) -> int:

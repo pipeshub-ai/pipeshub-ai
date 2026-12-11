@@ -44,6 +44,7 @@ __all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "PARSER_VERSION"]
 # except a closed same-file class's own plain `self` attributes and builtin-typed receivers;
 # a Python decorator's CALLS fact has context "decorator".
 # A Python property's setter/deleter/`.getter` methods carry the modifier "setter"/"deleter"/"getter".
+# `@Base.x.setter` (a role decorator naming a class) also carries "copies:Base".
 # A chained receiver (`self.engine.power`) is typed as a call on it is; a property decorator imported under an
 # alias (`cached_property as fcp`) makes an accessor.
 PARSER_VERSION = "2026.12.11"
