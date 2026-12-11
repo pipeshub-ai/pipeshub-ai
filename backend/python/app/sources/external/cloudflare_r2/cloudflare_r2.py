@@ -21,8 +21,12 @@ _ACTIONABLE_ERRORS = {
 
 def _ssl_error_text(e: SSLError) -> str:
     # Cloudflare ends the handshake for an account ID it does not know, so a mistyped ID shows up as this.
+    # The alert itself only says the handshake failed, so the account is named as the likely cause.
     if "HANDSHAKE_FAILURE" in str(e).upper():
-        return "Cloudflare does not recognise this account ID; check the Account ID on the R2 overview page"
+        return (
+            "Cloudflare refused the secure connection, as it does for an account ID it does not know; "
+            "check the Account ID on the R2 overview page"
+        )
     return "Could not open a secure connection to Cloudflare R2"
 
 

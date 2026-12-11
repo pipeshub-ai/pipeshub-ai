@@ -172,8 +172,10 @@ from app.utils.time_conversion import (
 _shared_mailbox: ContextVar[str | None] = ContextVar("outlook_shared_mailbox", default=None)
 # A shared mailbox's source user id, so its mailbox root (``mailbox:shared:<address>``) names it.
 SHARED_MAILBOX_PREFIX = "shared:"
-# One "@", and a domain of dot-separated labels: anything else would reach Graph as a mailbox name.
-_MAILBOX_ADDRESS = re.compile(r"[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+")
+# Anything else would reach Graph as a mailbox name. No "/" in the local part: the address is a path segment.
+_MAILBOX_ADDRESS = re.compile(
+    r"[A-Za-z0-9!#$%&'*+=?^_`{|}~.-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
+)
 _USERS_METHODS = {
     "me_list_mail_folders": "users_list_mail_folders",
     "me_get_mail_folders": "users_get_mail_folders",
@@ -687,9 +689,11 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         entry = sync_values.get(SyncFilterKey.SHARED_MAILBOXES.value)
         raw = entry.get("value") if isinstance(entry, dict) else None
         items = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
+        # A picked option is saved as {id, label}; the sync reads its id, so the id is what is checked.
+        saved = [value["id"] if isinstance(value, dict) and "id" in value else value for value in items]
         return [
             f"Shared Mailboxes: entry {n} is not an email address."
-            for n, value in enumerate(items, start=1)
+            for n, value in enumerate(saved, start=1)
             if not (isinstance(value, str) and (not value.strip() or _MAILBOX_ADDRESS.fullmatch(value.strip())))
         ]
 

@@ -89,3 +89,24 @@ async def test_an_outlook_personal_entry_that_is_not_an_address_is_a_400(action:
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "Shared Mailboxes: entry 3 is not an email address."
     assert "not-an-email" not in exc_info.value.detail
+
+
+@pytest.mark.parametrize("bad", ["helpdesk@contoso.com,", "helpdesk@contoso.com/path", "help/desk@contoso.com", "a@-contoso.com"])
+async def test_an_address_with_a_character_no_mailbox_has_is_a_400(bad: str) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        await _save(PERSONAL_FIELDS, "Outlook Personal", _config(shared_mailboxes=("in", [bad])))
+
+    assert exc_info.value.detail == "Shared Mailboxes: entry 1 is not an email address."
+
+
+async def test_a_picked_option_is_judged_by_its_id() -> None:
+    def picked(*ids: str) -> dict:
+        return {"filters": {"sync": {"values": {"shared_mailboxes": {
+            "operator": "in", "type": "list", "value": [{"id": i, "label": "Helpdesk"} for i in ids],
+        }}}}}
+
+    await _save(PERSONAL_FIELDS, "Outlook Personal", picked("helpdesk@contoso.com", "it.desk+eu@mail.contoso.co.uk"))
+    with pytest.raises(HTTPException) as exc_info:
+        await _save(PERSONAL_FIELDS, "Outlook Personal", picked("helpdesk@contoso.com", "x@@y"))
+
+    assert exc_info.value.detail == "Shared Mailboxes: entry 2 is not an email address."

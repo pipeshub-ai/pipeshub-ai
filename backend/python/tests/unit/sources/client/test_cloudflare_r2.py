@@ -260,7 +260,10 @@ class TestResponses:
         )
         response = await self._data_source(s3_client).list_buckets()
         assert not response.success
-        assert response.error == "Cloudflare does not recognise this account ID; check the Account ID on the R2 overview page"
+        assert response.error == (
+            "Cloudflare refused the secure connection, as it does for an account ID it does not know; "
+            "check the Account ID on the R2 overview page"
+        )
 
     async def test_another_secure_connection_failure_is_named_without_driver_text(self) -> None:
         s3_client = AsyncMock()
