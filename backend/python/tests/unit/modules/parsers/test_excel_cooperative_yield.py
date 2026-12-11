@@ -11,8 +11,10 @@ from __future__ import annotations
 import asyncio
 import gc
 import os
+import sys
 import threading
 import time
+from collections import Counter
 from typing import Any
 
 import pytest
@@ -192,8 +194,10 @@ class TurnCountingPacer(CooperativeYield):
         super().__init__(**kwargs)
         self.pauses = 0
         self.loop_turns = 0
+        self.callers: Counter[str] = Counter()
 
     async def pause(self) -> None:
+        self.callers[sys._getframe(1).f_code.co_name] += 1
         turned: list[bool] = []
         asyncio.get_running_loop().call_soon(turned.append, True)
         await super().pause()
@@ -213,9 +217,12 @@ class NoopPausePacer(TurnCountingPacer):
 
 async def test_loop_takes_turns_during_xlsx_parse(monkeypatch: pytest.MonkeyPatch) -> None:
     """Loop turns are counted, not timed. With a budget of zero every ``due()`` is a pause, so a parse that keeps its yield sites takes a turn
-    at every one of them: one for each of the workbook's 60,000 cells at least, and every pause really handed the loop back. A parser that lost
-    most of its yield sites (the row loops of ``stored_row_texts`` alone give about a hundred) falls far below that count. The counts follow the
-    workbook, never the speed of the host; the pacer's own 10 ms budget is judged by ``test_excel_no_unyielded_stretch_over_budget``, on CPU time."""
+    at each of them, and every pause really hands the loop back. The count follows the workbook, never the speed of the host; the pacer's own
+    10 ms budget is judged by ``test_excel_no_unyielded_stretch_over_budget``, on CPU time.
+
+    The floor of one pause per cell is the cell loop of ``get_table`` alone, so the pauses are also counted by the function that took them: each
+    pass over the table that has yield sites (the scan, the cell loop, the summaries, the row digests, the row texts, the container) must still
+    pause on its own."""
     patch_model_calls(monkeypatch)
     rows, cols = 2_000, 30
     pacer = TurnCountingPacer(budget_seconds=0.0, check_every=1)
@@ -223,6 +230,33 @@ async def test_loop_takes_turns_during_xlsx_parse(monkeypatch: pytest.MonkeyPatc
 
     assert pacer.pauses >= rows * cols, pacer.pauses
     assert pacer.loop_turns == pacer.pauses, (pacer.loop_turns, pacer.pauses)
+    assert pacer.callers["get_table"] >= rows * cols, pacer.callers
+    # (the row passes pause per row or per slice of rows: far fewer than one per cell, and each is a loop on its own)
+    for passes in ("find_tables", "process_sheet_with_summaries", "paced_dict_row_digest", "get_rows_text", "get_blocks_from_workbook"):
+        assert pacer.callers[passes] >= 1, (passes, pacer.callers)
+    assert pacer.callers["process_sheet_with_summaries"] >= rows // 20 and pacer.callers["paced_dict_row_digest"] >= rows // 20, pacer.callers
+
+
+async def test_every_cell_read_to_generate_headers_is_followed_by_a_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A table without headers reads a bounded sample of its cells again to generate them (``get_table``, ``EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT``):
+    a loop of its own. With a budget of zero every cell the parser reads is followed by a pause, so the pauses of ``get_table`` are at least the
+    cells it read (``_process_cell`` calls); with the sampling loop's pause removed they fall about 30,000 short on this workbook."""
+    patch_model_calls(monkeypatch)
+    pacer = TurnCountingPacer(budget_seconds=0.0, check_every=1)
+    parser = make_parser(tall_grid(60, 4), has_headers=False, pacer=pacer)
+    read = 0
+    real = parser._process_cell
+
+    def counting(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        nonlocal read
+        read += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(parser, "_process_cell", counting)
+    await _blocks(parser)
+
+    assert read > 0
+    assert pacer.callers["get_table"] >= read, (pacer.callers["get_table"], read)
 
 
 async def test_the_turn_counter_sees_a_pause_that_does_not_hand_the_loop_back(monkeypatch: pytest.MonkeyPatch) -> None:
